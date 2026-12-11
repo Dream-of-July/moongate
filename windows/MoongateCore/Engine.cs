@@ -1663,11 +1663,25 @@ public class YtDlpEngine : IDownloadEngine
             var name = Path.GetFileName(file);
             if (!name.Contains(marker)) continue;
             var ext = ExtensionOf(file);
-            if (ext == "part" || ext == "ytdl" || name.Contains(".part-Frag"))
+            if (ext == "part" || ext == "ytdl" || name.Contains(".part-Frag")
+                || IsSeparateStreamLeftover(name, marker))
             {
                 try { File.Delete(file); } catch { /* 忽略 */ }
             }
         }
+    }
+
+    /// <summary>
+    /// yt-dlp 合并前的分轨文件 "title [id].f137.mp4" 与合并临时文件 "title [id].temp.mp4"。
+    /// 只认 marker 之后紧跟的 ".f数字….ext" / ".temp.ext"：字幕 "[id].fr.srt"、成品 "[id].mp4" 都不匹配。
+    /// </summary>
+    internal static bool IsSeparateStreamLeftover(string name, string marker)
+    {
+        var index = name.LastIndexOf(marker, StringComparison.Ordinal);
+        if (index < 0) return false;
+        return System.Text.RegularExpressions.Regex.IsMatch(
+            name[(index + marker.Length)..],
+            @"^\.(?:f\d[A-Za-z0-9_-]*|temp)\.[A-Za-z0-9]+$");
     }
 
     private static readonly string[] ProcessingPrefixes =
@@ -1717,13 +1731,18 @@ public class YtDlpEngine : IDownloadEngine
     /// 两段式文案：中文主句 + 换行 + 原始 ERROR 行（截断 200 字符），UI 分层展示。
     /// 需要登录的情况已在上游由 DetectLoginRequired 拦截为 LoginRequired。
     /// </summary>
-    internal static string FriendlyDownloadReason(string stderrTail)
+    internal static string FriendlyDownloadReason(string stderrTail, bool? denoInstalled = null)
     {
         var rawLine = SummarizeStderr(stderrTail);
+        // DRM 视频先挡掉：重新下载组件、更新月之门都救不了，不能被下面两类带偏。
+        if (IsDrmProtectedFailure(stderrTail))
+        {
+            return DrmProtectedMessage() + "\n" + rawLine;
+        }
         // 先缺运行时、再过旧：两者最后一行都是 "Requested format is not available"，但修复动作不同。
         if (IsMissingScriptRuntimeFailure(stderrTail))
         {
-            return MissingScriptRuntimeMessage() + "\n" + rawLine;
+            return ScriptRuntimeFailureMessage(denoInstalled) + "\n" + rawLine;
         }
         if (IsOutdatedDownloaderFailure(stderrTail))
         {
@@ -1941,9 +1960,7 @@ public class YtDlpEngine : IDownloadEngine
     {
         var lower = stderr.ToLowerInvariant();
         if (!HasNoScriptRuntimeWarning(lower)) return false;
-        var lastError = lower.Split('\n')
-            .Select(l => l.Trim())
-            .LastOrDefault(l => l.StartsWith("error", StringComparison.Ordinal));
+        var lastError = LastErrorLine(lower);
         if (lastError is not null)
         {
             return lastError.Contains("requested format is not available");
@@ -1962,11 +1979,44 @@ public class YtDlpEngine : IDownloadEngine
     {
         var lower = stderr.ToLowerInvariant();
         if (HasNoScriptRuntimeWarning(lower)) return false;
+        // 警告之后另有原因的失败（磁盘满、断网、权限…）不能被它带成「过旧」：
+        // 有 ERROR 行时，最后一条必须是格式缺失，或本身就是 nsig / 签名提取失败。
+        var lastError = LastErrorLine(lower);
+        if (lastError is not null
+            && !lastError.Contains("requested format is not available")
+            && !lastError.Contains("nsig extraction failed")
+            && !lastError.Contains("signature extraction failed"))
+        {
+            return false;
+        }
         return lower.Contains("n challenge solving failed")
             || lower.Contains("nsig extraction failed")
             || lower.Contains("signature extraction failed")
             || lower.Contains("only images are available");
     }
+
+    private static string? LastErrorLine(string lower) =>
+        lower.Split('\n')
+            .Select(l => l.Trim())
+            .LastOrDefault(l => l.StartsWith("error", StringComparison.Ordinal));
+
+    /// <summary>
+    /// 缺运行时的失败里 deno 其实已装：yt-dlp 不认它（版本不合），重新下载拿到的是同一个文件，
+    /// 要靠新版月之门带来新的受管组件，所以按「过旧」处理。denoInstalled 供测试注入。
+    /// </summary>
+    private static string ScriptRuntimeFailureMessage(bool? denoInstalled) =>
+        (denoInstalled ?? BinaryLocator.Locate("deno") is not null)
+            ? OutdatedDownloaderMessage()
+            : MissingScriptRuntimeMessage();
+
+    /// <summary>DRM 视频：yt-dlp 保留 DRM 格式再过滤掉，只剩缩略图，最后同样报 "Requested format is not available"。</summary>
+    internal static bool IsDrmProtectedFailure(string stderr) =>
+        stderr.Contains("drm protected", StringComparison.OrdinalIgnoreCase);
+
+    private static string DrmProtectedMessage() =>
+        L10n.T("这个视频有 DRM 保护，无法下载。",
+            "這個影片有 DRM 保護，無法下載。",
+            "This video is DRM protected and cannot be downloaded.");
 
     private static string MissingScriptRuntimeMessage() =>
         L10n.T("缺少脚本运行时（deno），解不开网站的播放器校验。请在「设置」里重新下载依赖组件后重试。",
@@ -1974,18 +2024,22 @@ public class YtDlpEngine : IDownloadEngine
             "The script runtime (deno) is missing, so the site's player check cannot be solved. Re-download the components in Settings and try again.");
 
     private static string OutdatedDownloaderMessage() =>
-        L10n.T("下载组件版本过旧，解不开网站现在的播放器校验。请在「设置」里重新下载依赖组件后重试。",
-            "下載元件版本過舊，解不開網站目前的播放器驗證。請在「設定」裡重新下載依賴元件後重試。",
-            "The downloader is out of date and can no longer read this site's player. Re-download the components in Settings and try again.");
+        L10n.T("下载组件版本过旧，解不开网站现在的播放器校验。请更新月之门后重试。",
+            "下載元件版本過舊，解不開網站目前的播放器驗證。請更新月之門後再試。",
+            "The downloader is out of date and can no longer read this site's player. Update Moongate and try again.");
 
     /// <summary>解析阶段错误的中文化（自动重试一次后仍失败才会走到这里）。</summary>
-    internal static string FriendlyAnalyzeMessage(string stderr)
+    internal static string FriendlyAnalyzeMessage(string stderr, bool? denoInstalled = null)
     {
+        if (IsDrmProtectedFailure(stderr))
+        {
+            return DrmProtectedMessage();
+        }
         // 必须先于下面的「临时风控」分支：缺脚本运行时、下载器过旧时最后一行同样是
         // "Requested format is not available"。顺序：缺运行时 → 过旧 → 其余。
         if (IsMissingScriptRuntimeFailure(stderr))
         {
-            return MissingScriptRuntimeMessage();
+            return ScriptRuntimeFailureMessage(denoInstalled);
         }
         if (IsOutdatedDownloaderFailure(stderr))
         {

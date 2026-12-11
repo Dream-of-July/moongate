@@ -47,10 +47,13 @@ public class FailureMappingTests
         // The mapped message names the remedy; the genuine and unrelated cases must not.
         var mentionsRuntime = message.Contains("deno") || message.Contains("脚本运行时") || message.Contains("腳本執行環境");
         var mentionsOutdated = message.Contains("版本过旧") || message.Contains("版本過舊") || message.Contains("out of date");
+        // The remedy differs: the pinned yt-dlp only moves with a new Moongate, deno is fixed by re-downloading.
+        var redownloads = message.Contains("重新下载") || message.Contains("重新下載") || message.Contains("Re-download");
+        var updatesApp = message.Contains("更新月之门") || message.Contains("更新月之門") || message.Contains("Update Moongate");
         return expected switch
         {
-            Kind.Missing => mentionsRuntime && !mentionsOutdated ? "ok" : "not missing: " + message,
-            Kind.Outdated => mentionsOutdated && !mentionsRuntime ? "ok" : "not outdated: " + message,
+            Kind.Missing => mentionsRuntime && !mentionsOutdated && redownloads && !updatesApp ? "ok" : "not missing: " + message,
+            Kind.Outdated => mentionsOutdated && !mentionsRuntime && updatesApp && !redownloads ? "ok" : "not outdated: " + message,
             _ => !mentionsRuntime && !mentionsOutdated ? "ok" : "unexpected component message: " + message,
         };
     }
@@ -66,7 +69,7 @@ public class FailureMappingTests
             L10n.Language = language;
             try
             {
-                var message = YtDlpEngine.FriendlyAnalyzeMessage(stderr);
+                var message = YtDlpEngine.FriendlyAnalyzeMessage(stderr, denoInstalled: false);
                 Assert.Equal("ok", Classify(message, analyze));
                 if (analyze != Kind.Other)
                 {
@@ -93,7 +96,7 @@ public class FailureMappingTests
             L10n.Language = language;
             try
             {
-                var reason = YtDlpEngine.FriendlyDownloadReason(stderr);
+                var reason = YtDlpEngine.FriendlyDownloadReason(stderr, denoInstalled: false);
                 Assert.Equal("ok", Classify(reason.Split('\n')[0], download));
             }
             finally
@@ -110,11 +113,108 @@ public class FailureMappingTests
         L10n.Language = CoreLanguage.Chinese;
         try
         {
-            Assert.Contains("临时风控", YtDlpEngine.FriendlyAnalyzeMessage(FormatError));
+            Assert.Contains("临时风控", YtDlpEngine.FriendlyAnalyzeMessage(FormatError, denoInstalled: false));
         }
         finally
         {
             L10n.Language = previous;
+        }
+    }
+
+    private const string DrmWarning =
+        "WARNING: This video is drm protected and only images are available for download. use --list-formats to see them";
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Drm_IsNeitherMissingNorOutdated(bool withRuntimeWarning, bool deno)
+    {
+        var stderr = withRuntimeWarning
+            ? Join(RuntimeWarning, NChallengeWarning, DrmWarning, FormatError)
+            : Join(DrmWarning, FormatError);
+        foreach (var language in new[] { CoreLanguage.Chinese, CoreLanguage.TraditionalChinese, CoreLanguage.English })
+        {
+            var previous = L10n.Language;
+            L10n.Language = language;
+            try
+            {
+                foreach (var message in new[]
+                {
+                    YtDlpEngine.FriendlyAnalyzeMessage(stderr, deno),
+                    YtDlpEngine.FriendlyDownloadReason(stderr, deno).Split('\n')[0],
+                })
+                {
+                    Assert.Contains("DRM", message);
+                    Assert.Equal("ok", Classify(message, Kind.Other));
+                }
+            }
+            finally
+            {
+                L10n.Language = previous;
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("ERROR: unable to write data: [Errno 28] No space left on device")]
+    [InlineData("ERROR: unable to download video data: <urlopen error [Errno 54] Connection reset by peer>")]
+    [InlineData("ERROR: unable to open file for writing: [Errno 13] Permission denied")]
+    public void LaterUnrelatedError_AfterChallengeWarning_IsNotOutdated(string tail)
+    {
+        var stderr = Join(NChallengeWarning, tail);
+        var previous = L10n.Language;
+        L10n.Language = CoreLanguage.Chinese;
+        try
+        {
+            Assert.DoesNotContain("版本过旧", YtDlpEngine.FriendlyDownloadReason(stderr, denoInstalled: true).Split('\n')[0]);
+            Assert.DoesNotContain("版本过旧", YtDlpEngine.FriendlyAnalyzeMessage(stderr, denoInstalled: true));
+        }
+        finally
+        {
+            L10n.Language = previous;
+        }
+    }
+
+    [Fact]
+    public void RuntimeFailure_WithDenoInstalled_IsOutdatedAndPointsToUpdatingMoongate()
+    {
+        var stderr = Join(RuntimeWarning, NChallengeWarning, ImagesWarning, FormatError);
+        var previous = L10n.Language;
+        L10n.Language = CoreLanguage.Chinese;
+        try
+        {
+            Assert.Equal("ok", Classify(YtDlpEngine.FriendlyAnalyzeMessage(stderr, denoInstalled: true), Kind.Outdated));
+            Assert.Equal("ok", Classify(YtDlpEngine.FriendlyAnalyzeMessage(stderr, denoInstalled: false), Kind.Missing));
+        }
+        finally
+        {
+            L10n.Language = previous;
+        }
+    }
+
+    [Fact]
+    public void CancelCleanup_RemovesOnlyThisTasksSeparateStreamFiles()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"moongate-streamcleanup-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string[] removed = ["Title [abc123].f137.mp4", "Title [abc123].f251-drc.webm", "Title [abc123].temp.mp4"];
+            string[] kept =
+            [
+                "Title [abc123].mp4", "Title [abc123].fr.srt", "Title [abc1234].f137.mp4",
+                "Title [other].f137.mp4", "Title [other].temp.mp4", "Title abc123.f137.mp4",
+            ];
+            foreach (var name in removed.Concat(kept)) File.WriteAllText(Path.Combine(dir, name), "x");
+            YtDlpEngine.CleanupTemporaryFiles(dir, "abc123");
+            foreach (var name in removed) Assert.False(File.Exists(Path.Combine(dir, name)), name);
+            foreach (var name in kept) Assert.True(File.Exists(Path.Combine(dir, name)), name);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
         }
     }
 }

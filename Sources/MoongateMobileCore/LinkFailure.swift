@@ -29,6 +29,9 @@ public enum LinkFailureClassifier {
         "no suitable extractor",
         "no video formats found",
         "no media found",
+        // DRM streams: no component install or update can fix them. Engine.drmProtectedMessage
+        // already replaced the raw lines with localized copy.
+        "drm protected", "有 drm 保护", "有 drm 保護",
     ]
 
     private static let missingComponentMarkers: [String] = [

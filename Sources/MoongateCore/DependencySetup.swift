@@ -41,6 +41,11 @@ public enum DependencySetup {
         check(locate: find)
     }
 
+    /// deno 是否已装在本机。失败映射用它区分「没装运行时」和「装了但 yt-dlp 不认（版本过旧）」。
+    public static func isScriptRuntimeInstalled() -> Bool {
+        find("deno") != nil
+    }
+
     internal static func check(locate: (String) -> String?) -> [Component] {
         let ytDlpPath = locate("yt-dlp")
         let subtitleRendererFfmpegPath = FFmpegBurner.locateSubtitleRendererFFmpeg()
