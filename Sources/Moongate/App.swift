@@ -274,10 +274,25 @@ struct WindowAccessor: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSWindowDelegate {
         private let presenter = MainWindowPresenter.shared
+        /// SwiftUI's own delegate. It keeps getting every event not handled
+        /// here. Held strongly because NSWindow remembers what its delegate
+        /// responds to.
+        private nonisolated(unsafe) var systemDelegate: NSWindowDelegate?
 
         func adopt(_ window: NSWindow) {
+            if window.delegate !== self { systemDelegate = window.delegate }
             window.delegate = self
             presenter.attach(window)
+        }
+
+        nonisolated override func responds(to selector: Selector!) -> Bool {
+            super.responds(to: selector) || systemDelegate?.responds(to: selector) == true
+        }
+
+        nonisolated override func forwardingTarget(for selector: Selector!) -> Any? {
+            systemDelegate?.responds(to: selector) == true
+                ? systemDelegate
+                : super.forwardingTarget(for: selector)
         }
 
         func windowShouldClose(_ sender: NSWindow) -> Bool {
