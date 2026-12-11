@@ -22,6 +22,36 @@ struct QueueDurableSynchronizationGate<Signature: Equatable> {
     }
 }
 
+/// Files the person located by hand in this session, by library version. A
+/// task that stays in the queue still names the old path, and saving its state
+/// again must not undo the repair.
+struct RelinkedArtifacts {
+    private var replacements: [UUID: [String: LibraryArtifact]] = [:]
+
+    mutating func record(_ original: LibraryArtifact, as replacement: LibraryArtifact, versionID: UUID) {
+        // The same file may have been located before and moved once more.
+        var paths = (replacements[versionID] ?? [:]).mapValues {
+            $0.relativePath == original.relativePath ? replacement : $0
+        }
+        paths[original.relativePath] = replacement
+        replacements[versionID] = paths
+    }
+
+    /// A file that is back at its old path, for example after a retry, is
+    /// used again.
+    func applied(
+        to artifacts: [LibraryArtifact],
+        versionID: UUID,
+        isMissing: (LibraryArtifact) -> Bool
+    ) -> [LibraryArtifact] {
+        guard let paths = replacements[versionID] else { return artifacts }
+        return artifacts.map { artifact in
+            guard let replacement = paths[artifact.relativePath], isMissing(artifact) else { return artifact }
+            return replacement
+        }
+    }
+}
+
 /// File menu commands the library carries out itself.
 extension AppWorkspaceCommand {
     static let findVideosOnDiskRequested = Notification.Name("com.moongate.workspace.findVideosOnDiskRequested")
@@ -315,6 +345,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     private var queueSyncTask: Task<Void, Never>?
     private var queueSyncGeneration = 0
     private var artifactSnapshotCache: [UUID: CachedQueueArtifacts] = [:]
+    private var relinkedArtifacts = RelinkedArtifacts()
     private var removedItemForUndo: MoongateCore.LibraryItem?
     /// Downloads of this session that are only in `envelope`, because the
     /// library file could not be used when they were added.
@@ -828,13 +859,15 @@ final class LibraryWorkspaceModel: ObservableObject {
             return nil
         }
         let artifacts = item.versions[versionIndex].artifacts
-        guard let artifactIndex = artifacts.firstIndex(where: { artifact in
-            guard let url = absoluteURL(for: artifact) else { return true }
-            return !FileManager.default.fileExists(atPath: url.path)
-        }) else {
+        guard let artifactIndex = artifacts.firstIndex(where: isFileMissing) else {
             return nil
         }
         return (versionIndex, artifactIndex)
+    }
+
+    private func isFileMissing(_ artifact: LibraryArtifact) -> Bool {
+        guard let url = absoluteURL(for: artifact) else { return true }
+        return !FileManager.default.fileExists(atPath: url.path)
     }
 
     private func relinkMissingArtifact(for itemID: UUID, selectedURL: URL) {
@@ -860,11 +893,40 @@ final class LibraryWorkspaceModel: ObservableObject {
                 size: size,
                 modifiedAt: modifiedAt
             )
-            saveEdit {
-                try await $0.relinkArtifact(original, to: replacement, itemID: itemID, versionID: versionID)
+            useRelinkedArtifact(replacement, insteadOf: original, versionID: versionID)
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await store.relinkArtifact(original, to: replacement, itemID: itemID, versionID: versionID)
+                    try await reloadLibrary()
+                    // A queue update that was already on its way may have put
+                    // the old path back.
+                    replayQueue()
+                } catch {
+                    libraryOperationFailed(error)
+                }
             }
         } catch {
             showToast(CoreL10n.t(L.Library.selectedFileOutsideManagedFolder), style: .warning)
+        }
+    }
+
+    private func useRelinkedArtifact(
+        _ replacement: LibraryArtifact,
+        insteadOf original: LibraryArtifact,
+        versionID: UUID
+    ) {
+        relinkedArtifacts.record(original, as: replacement, versionID: versionID)
+        for item in appModel.queue.items where item.libraryVersionID == versionID {
+            guard let cached = artifactSnapshotCache[item.id] else { continue }
+            artifactSnapshotCache[item.id] = CachedQueueArtifacts(
+                fingerprint: cached.fingerprint,
+                artifacts: relinkedArtifacts.applied(
+                    to: cached.artifacts,
+                    versionID: versionID,
+                    isMissing: isFileMissing
+                )
+            )
         }
     }
 
@@ -1179,7 +1241,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         // A task that is still working keeps its record: removal is undoable,
         // stopping a download is not. The user cancels first, then removes.
         guard canRemoveFromLibrary(itemID: targetItemID) else { return }
-        if accessProblem != nil, unsavedItemIDs.contains(targetItemID) {
+        if isUnsaved(targetItemID) {
             removeUnsavedItem(targetItemID)
             return
         }
@@ -1207,7 +1269,7 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     func undoRemoveFromLibrary() {
         guard let removedItemForUndo else { return }
-        if accessProblem != nil, unsavedItemIDs.contains(removedItemForUndo.id) {
+        if isUnsaved(removedItemForUndo.id) {
             undoRemoveUnsavedItem(removedItemForUndo)
             return
         }
@@ -1215,8 +1277,8 @@ final class LibraryWorkspaceModel: ObservableObject {
             guard let self else { return }
             do {
                 try await store.insertIfAbsent(removedItemForUndo)
-                suppressedQueueLibraryItemIDs.remove(removedItemForUndo.id)
                 try await reloadLibrary()
+                resumeQueueUpdates(for: [removedItemForUndo.id])
                 selectedItemID = removedItemForUndo.id
                 discardUndo()
             } catch {
@@ -1225,12 +1287,29 @@ final class LibraryWorkspaceModel: ObservableObject {
         }
     }
 
+    /// Records that are back in the library follow their tasks again. What a
+    /// task did in the meantime was seen but not saved, so it is sent again.
+    private func resumeQueueUpdates(for itemIDs: [UUID]) {
+        suppressedQueueLibraryItemIDs.subtract(itemIDs)
+        replayQueue()
+    }
+
+    private func replayQueue() {
+        queueSynchronizationGate.invalidateAfterFailure()
+        receiveQueue(appModel.queue.items)
+    }
+
     private func discardUndo() {
         removedItemForUndo = nil
         undoRemovalAvailable = false
         if toast?.action == .undoRemoval {
             dismissToast()
         }
+    }
+
+    /// Listed for this session only, because the library cannot be opened.
+    private func isUnsaved(_ itemID: UUID) -> Bool {
+        accessProblem != nil && unsavedItemIDs.contains(itemID)
     }
 
     /// A download that was never written to the library only has to leave the
@@ -1245,10 +1324,10 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     private func undoRemoveUnsavedItem(_ item: MoongateCore.LibraryItem) {
-        suppressedQueueLibraryItemIDs.remove(item.id)
         if libraryItem(id: item.id) == nil {
             envelope.items.append(item)
         }
+        resumeQueueUpdates(for: [item.id])
         selectedItemID = item.id
         discardUndo()
     }
@@ -1291,6 +1370,8 @@ final class LibraryWorkspaceModel: ObservableObject {
             showToast(CoreL10n.t(L.Library.waitBeforeTrash), style: .warning)
             return
         }
+        // Files never go to the Trash while their record cannot follow.
+        guard isUnsaved(item.id) || libraryAcceptsChanges() else { return }
         let urls = Array(Set(
             item.versions
                 .flatMap(\.artifacts)
@@ -1321,15 +1402,27 @@ final class LibraryWorkspaceModel: ObservableObject {
                 dismissToast()
             }
             suppressedQueueLibraryItemIDs.insert(item.id)
+            if isUnsaved(item.id) {
+                envelope.items.removeAll { $0.id == item.id }
+                return
+            }
             Task { [weak self] in
                 guard let self else { return }
+                var isRemoved = false
                 do {
                     _ = try await store.remove(itemID: item.id)
+                    isRemoved = true
                     try await reloadLibrary()
                     if selectedItemID == item.id {
                         selectedItemID = nil
                     }
                 } catch {
+                    // The record is still there, so its tasks are saved again
+                    // from the next queue change on.
+                    if !isRemoved {
+                        suppressedQueueLibraryItemIDs.remove(item.id)
+                        queueSynchronizationGate.invalidateAfterFailure()
+                    }
                     showToast(CoreL10n.t(L.Library.movedToTrashRemoveFailed), style: .warning)
                 }
             }
@@ -1534,9 +1627,12 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// the main window first, or while a sheet is up. The request waits until
     /// the library is there and the sheet is gone.
     private func runPendingLibraryCommand() {
-        guard isLoaded, !isPresentingSheet,
-              let command = AppWorkspaceCommand.pendingLibraryCommand else { return }
+        guard isLoaded, let command = AppWorkspaceCommand.pendingLibraryCommand else { return }
+        let showsItsSheet = Self.isSheetOpen(for: command, recovery: showRecoverySheet, backups: showBackupSheet)
+        guard showsItsSheet || !isPresentingSheet else { return }
         AppWorkspaceCommand.pendingLibraryCommand = nil
+        // Its sheet is already up; asking again must not reopen it later.
+        guard !showsItsSheet else { return }
         switch command {
         case AppWorkspaceCommand.findVideosOnDiskRequested:
             findVideosOnDisk()
@@ -1544,6 +1640,14 @@ final class LibraryWorkspaceModel: ObservableObject {
             presentBackups()
         default:
             break
+        }
+    }
+
+    nonisolated static func isSheetOpen(for command: Notification.Name, recovery: Bool, backups: Bool) -> Bool {
+        switch command {
+        case AppWorkspaceCommand.findVideosOnDiskRequested: return recovery
+        case AppWorkspaceCommand.restoreFromBackupRequested: return backups
+        default: return false
         }
     }
 
@@ -1618,9 +1722,7 @@ final class LibraryWorkspaceModel: ObservableObject {
                 if let removedItemForUndo, Self.isBack(removedItemForUndo, in: restored) {
                     discardUndo()
                 }
-                suppressedQueueLibraryItemIDs.subtract(restored.map(\.id))
-                queueSynchronizationGate.invalidateAfterFailure()
-                receiveQueue(appModel.queue.items)
+                resumeQueueUpdates(for: restored.map(\.id))
                 showToast(
                     Self.restoreResult(restored: count, unreadable: backup.unreadableItemCount),
                     style: backup.unreadableItemCount > 0 ? .warning : .info
@@ -1782,7 +1884,11 @@ final class LibraryWorkspaceModel: ObservableObject {
         if let cached = artifactSnapshotCache[item.id], cached.fingerprint == fingerprint {
             return cached.artifacts
         }
-        let artifacts = QueueLibrarySnapshot.libraryArtifacts(from: item)
+        let artifacts = relinkedArtifacts.applied(
+            to: QueueLibrarySnapshot.libraryArtifacts(from: item),
+            versionID: item.libraryVersionID,
+            isMissing: isFileMissing
+        )
         artifactSnapshotCache[item.id] = CachedQueueArtifacts(
             fingerprint: fingerprint,
             artifacts: artifacts

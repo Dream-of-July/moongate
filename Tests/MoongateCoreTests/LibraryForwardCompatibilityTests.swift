@@ -850,6 +850,37 @@ final class LibraryForwardCompatibilityTests: XCTestCase {
         XCTAssertEqual(stored.versions[0].artifacts, [found, subtitle], "The missing artifact is already gone.")
     }
 
+    func testRelinkedFileReplacesThePathATaskStillNames() throws {
+        let version = UUID()
+        let old = try LibraryArtifact(role: .video, relativePath: "a.mp4")
+        let subtitle = try LibraryArtifact(role: .sourceSubtitle, relativePath: "a.srt")
+        let moved = try LibraryArtifact(role: .video, relativePath: "Talks/a.mp4")
+        let movedAgain = try LibraryArtifact(role: .video, relativePath: "Best/a.mp4")
+        var relinked = RelinkedArtifacts()
+        relinked.record(old, as: moved, versionID: version)
+
+        func result(_ artifacts: [LibraryArtifact], version: UUID, missing: Set<String>) -> [LibraryArtifact] {
+            relinked.applied(to: artifacts, versionID: version) { missing.contains($0.relativePath) }
+        }
+        XCTAssertEqual(result([old, subtitle], version: version, missing: ["a.mp4"]), [moved, subtitle])
+        XCTAssertEqual(result([old], version: UUID(), missing: ["a.mp4"]), [old], "Other versions keep their files.")
+        XCTAssertEqual(result([old], version: version, missing: []), [old], "A retry wrote the file again.")
+
+        relinked.record(moved, as: movedAgain, versionID: version)
+        let missing: Set<String> = ["a.mp4", "Talks/a.mp4"]
+        XCTAssertEqual(result([old, subtitle], version: version, missing: missing), [movedAgain, subtitle])
+        XCTAssertEqual(result([moved], version: version, missing: missing), [movedAgain])
+    }
+
+    func testACommandOnlyCountsAsAnsweredByItsOwnSheet() {
+        let find = AppWorkspaceCommand.findVideosOnDiskRequested
+        let restore = AppWorkspaceCommand.restoreFromBackupRequested
+        XCTAssertTrue(LibraryWorkspaceModel.isSheetOpen(for: find, recovery: true, backups: false))
+        XCTAssertFalse(LibraryWorkspaceModel.isSheetOpen(for: find, recovery: false, backups: true))
+        XCTAssertTrue(LibraryWorkspaceModel.isSheetOpen(for: restore, recovery: false, backups: true))
+        XCTAssertFalse(LibraryWorkspaceModel.isSheetOpen(for: restore, recovery: true, backups: false))
+    }
+
     func testUndoNeverReplacesARecordThatCameBack() async throws {
         let store = LibraryStore(directory: directory)
         let item = MoongateCore.LibraryItem(title: "Video")
