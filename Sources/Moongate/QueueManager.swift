@@ -12,6 +12,8 @@ struct QueueCompletionNotification: Equatable {
     let failedCount: Int
     let cancelledCount: Int
     let titles: [String]
+    /// 已完成任务所属的资料库条目，顺序与 `titles` 一致。
+    let libraryItemIDs: [UUID]
 }
 
 @MainActor
@@ -38,6 +40,10 @@ final class SystemQueueCompletionNotifier: QueueCompletionNotifying {
             content.body = body(for: notification)
             if settings.completionSoundEnabled {
                 content.sound = .default
+            }
+            // 一批任务合成一条通知时，点击回到第一个完成的视频。
+            if let itemID = notification.libraryItemIDs.first {
+                content.userInfo = CompletionNotificationPayload(libraryItemID: itemID).userInfo
             }
             let request = UNNotificationRequest(
                 identifier: "moongate.queue-complete.\(UUID().uuidString)",
@@ -184,6 +190,22 @@ final class QueueManager: ObservableObject {
         /// its download stage begins, so the task reference is the stable
         /// boundary between a deferred draft and an already frozen run.
         var isDeferredDraft: Bool { stage == .queued && task == nil }
+
+        /// 防休眠判断用的快照：草稿、已暂停、正在取消和已结束的任务都不算在运行。
+        var keepAwakeActivity: KeepAwakeTracker.TaskActivity {
+            let isWorking: Bool
+            switch stage {
+            case .queued: isWorking = !isDeferredDraft
+            case .downloading, .translating, .burning: isWorking = true
+            case .cancelling, .done, .failed, .cancelled: isWorking = false
+            }
+            return KeepAwakeTracker.TaskActivity(
+                id: id,
+                isRunning: isWorking && !isPaused,
+                stage: "\(stage)/\(progressPhase?.rawValue ?? "")/\(isPostDownloadProcessing)",
+                progress: progress
+            )
+        }
 
         @MainActor
         var canRetryWithLocalASR: Bool {
@@ -1792,7 +1814,8 @@ final class QueueManager: ObservableObject {
             partialFailureCount: completedItems.filter(\.partialFailure).count,
             failedCount: failedCount,
             cancelledCount: cancelledCount,
-            titles: completedItems.map(\.title)
+            titles: completedItems.map(\.title),
+            libraryItemIDs: completedItems.map(\.libraryItemID)
         ))
     }
 
