@@ -9,18 +9,17 @@ enum RootSheet: String, Identifiable, CaseIterable {
     case login
     case dependencySetup
     case onboarding
-    case newDownload
 
     var id: String { rawValue }
 
-    /// 多个请求同时存在时的呈现顺序：修复流程（登录、组件）先于欢迎页和新建下载。
-    static let presentationOrder: [RootSheet] = [.login, .dependencySetup, .onboarding, .newDownload]
+    /// 多个请求同时存在时的呈现顺序：修复流程（登录、组件）先于欢迎页。
+    static let presentationOrder: [RootSheet] = [.login, .dependencySetup, .onboarding]
 }
 
-/// 主窗口根视图：资料库 + 根级 sheet 路由。
+/// 主窗口根视图：浏览窗口 + 根级 sheet 路由。
 ///
-/// 登录、新建下载、组件安装和欢迎页都只在这里呈现；资料库通过 `ViewModel` 的方法或
-/// `AppWorkspaceCommand` 通知发起，不自己再挂一份。
+/// 登录、组件安装和欢迎页都只在这里呈现；浏览窗口通过 `ViewModel` 的方法发起，不自己再挂一份。
+/// 新建下载走浏览窗口自己的添加浮层（`AddRequests`）。
 struct ContentView: View {
     @ObservedObject var model: ViewModel
     @EnvironmentObject private var localizer: Localizer
@@ -28,9 +27,7 @@ struct ContentView: View {
     @Environment(\.dismissWindow) private var dismissWindow
     /// 资料库模型由根视图持有，生命周期与主窗口一致。
     @StateObject private var libraryWorkspace: LibraryWorkspaceModel
-    /// 「新建下载」的呈现请求；其余 sheet 的请求状态在 `ViewModel` 里。
-    @State private var wantsNewDownload = false
-    /// 当前真正呈现的那一张 sheet。
+    /// 当前真正呈现的那一张 sheet；请求状态在 `ViewModel` 里。
     @State private var presentedSheet: RootSheet?
     @State private var didRequestNotificationAuthorization = false
 
@@ -40,15 +37,12 @@ struct ContentView: View {
     }
 
     var body: some View {
-        mainWindow
+        BrowseShell(model: model, workspace: libraryWorkspace, localizer: localizer)
             .frame(minWidth: 980, minHeight: 560)
             .onAppear {
                 MainWindowPresenter.shared.registerSceneOpener { openWindow(id: "main") }
                 model.onAppear()
                 reconcileSheets()
-                if AppWorkspaceCommand.pendingNewDownloadRequest {
-                    requestNewDownload()
-                }
                 selectPendingLibraryItem()
             }
             .onReceive(NotificationCenter.default.publisher(for: AppWorkspaceCommand.showLibraryItemRequested)) { _ in
@@ -58,13 +52,6 @@ struct ContentView: View {
             .onReceive(NotificationCenter.default.publisher(for: MainWindowPresenter.didShow)) { _ in
                 // 窗口回来时补上还没呈现的请求：请求状态没有变化时，onChange 不会再触发。
                 reconcileSheets()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: AppWorkspaceCommand.newDownloadRequested)) { _ in
-                requestNewDownload()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: AppWorkspaceCommand.pasteLinksRequested)) { _ in
-                // Sheet 打开时会自己读剪贴板里的链接；已经打开时由 sheet 追加。
-                requestNewDownload()
             }
             .onReceive(model.queue.$items) { items in
                 requestNotificationAuthorizationIfNeeded(hasTasks: !items.isEmpty)
@@ -95,15 +82,6 @@ struct ContentView: View {
             }
     }
 
-    @ViewBuilder
-    private var mainWindow: some View {
-        if MainWindowChoice.usesBrowseShell {
-            BrowseShell(model: model, workspace: libraryWorkspace, localizer: localizer)
-        } else {
-            LibraryWorkspaceView(model: model, workspace: libraryWorkspace)
-        }
-    }
-
     // MARK: - Sheet 路由
 
     private func isRequested(_ sheet: RootSheet) -> Bool {
@@ -114,30 +92,11 @@ struct ContentView: View {
             return model.showDependencySetup
         case .onboarding:
             return model.showOnboarding
-        case .newDownload:
-            return wantsNewDownload
         }
     }
 
-    private func requestNewDownload() {
-        // The browse window adds through its own popover (AddRequests).
-        guard !MainWindowChoice.usesBrowseShell else { return }
-        AppWorkspaceCommand.pendingNewDownloadRequest = false
-        wantsNewDownload = true
-        if presentedSheet == nil {
-            presentedSheet = nextSheet(includingNewDownload: true)
-        }
-    }
-
-    private func nextSheet(includingNewDownload: Bool) -> RootSheet? {
-        for sheet in RootSheet.presentationOrder {
-            if sheet == .newDownload {
-                if includingNewDownload || wantsNewDownload { return sheet }
-            } else if isRequested(sheet) {
-                return sheet
-            }
-        }
-        return nil
+    private func nextSheet() -> RootSheet? {
+        RootSheet.presentationOrder.first { isRequested($0) }
     }
 
     /// 让呈现状态跟上请求状态：请求撤销就收起；空闲时呈现下一张。
@@ -149,7 +108,7 @@ struct ContentView: View {
             }
             return
         }
-        presentedSheet = nextSheet(includingNewDownload: false)
+        presentedSheet = nextSheet()
     }
 
     /// Sheet 自己收起（取消按钮、`dismiss()`）时，把对应的请求一并清掉，避免它马上又弹出来。
@@ -163,8 +122,6 @@ struct ContentView: View {
             if model.showDependencySetup { model.closeDependencySetup() }
         case .onboarding:
             if model.showOnboarding { model.showOnboarding = false }
-        case .newDownload:
-            wantsNewDownload = false
         }
     }
 
@@ -178,9 +135,6 @@ struct ContentView: View {
                 .environmentObject(localizer)
         case .onboarding:
             DownloadFirstOnboardingView(model: model)
-                .environmentObject(localizer)
-        case .newDownload:
-            RootNewDownloadSheet(model: model)
                 .environmentObject(localizer)
         }
     }

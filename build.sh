@@ -144,11 +144,6 @@ if [[ -d "$ICON_DOC" ]] && xcrun --find actool >/dev/null 2>&1; then
     fi
 fi
 
-# 新主界面先用单独的试用版看（MOONGATE_BROWSE_SHELL=true），定下来后连同旧界面一起去掉这个开关。
-MOONGATE_BROWSE_SHELL="${MOONGATE_BROWSE_SHELL:-false}"
-[[ "$MOONGATE_BROWSE_SHELL" == true || "$MOONGATE_BROWSE_SHELL" == false ]] || {
-    echo "MOONGATE_BROWSE_SHELL 只能是 true 或 false" >&2; exit 1; }
-
 echo "==> 组装 $APP"
 rm -rf "$TMP_APP"
 mkdir -p "$TMP_APP/Contents/MacOS" "$TMP_APP/Contents/Resources" "$TMP_APP/Contents/Frameworks"
@@ -184,7 +179,6 @@ cat > "$TMP_APP/Contents/Info.plist" <<PLIST
     <key>NSHumanReadableCopyright</key>       <string>MIT License</string>
     <key>SUFeedURL</key>                      <string>$SPARKLE_FEED_URL</string>
     <key>SUPublicEDKey</key>                  <string>$SPARKLE_PUBLIC_ED_KEY</string>
-    <key>MoongateBrowseShell</key>            <$MOONGATE_BROWSE_SHELL/>
     <key>SUEnableAutomaticChecks</key>        <true/>
     <key>SUAutomaticallyUpdate</key>          <false/>
     <key>SUScheduledCheckInterval</key>       <integer>86400</integer>

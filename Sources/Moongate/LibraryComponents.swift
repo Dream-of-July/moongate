@@ -123,32 +123,6 @@ enum LibraryDisplay {
         return state.isRunning && state != .cancelling
     }
 
-    static func percentText(_ processing: ProcessingSummary) -> String {
-        "\(Int((processing.progress * 100).rounded()))%"
-    }
-
-    /// The single secondary line of a list row.
-    static func rowSummary(
-        item: MoongateCore.LibraryItem,
-        processing: ProcessingSummary?,
-        details: LibraryWorkspaceModel.LiveQueueDetails?,
-        localizer: Localizer
-    ) -> String {
-        let line = status(processing, details: details, localizer: localizer)
-        guard let processing else { return line.text }
-        if processing.state == .completed {
-            return completedDetail(item, localizer: localizer)
-        }
-        guard showsProgress(processing), details?.isWaitingForSlot != true else {
-            return line.text
-        }
-        var parts: [String] = [line.text, percentText(processing)]
-        if details?.isPaused != true, let speed = details?.speedText, !speed.isEmpty {
-            parts.append(speed)
-        }
-        return parts.joined(separator: " · ")
-    }
-
     static func queuedReadinessDetail(
         _ details: LibraryWorkspaceModel.LiveQueueDetails?,
         localizer: Localizer
@@ -263,13 +237,6 @@ enum LibraryDisplay {
     }
 
     // MARK: Item facts
-
-    static func completedDetail(_ item: MoongateCore.LibraryItem, localizer: Localizer) -> String {
-        guard let format = videoFormat(item) else {
-            return localizer.t(L.Library.saved)
-        }
-        return localizer.t(L.Library.savedWithFormat, format)
-    }
 
     static func videoFormat(_ item: MoongateCore.LibraryItem) -> String? {
         guard let artifact = item.latestVersion?.artifacts.first(where: {
@@ -410,66 +377,5 @@ struct LibraryStatusLabel: View {
 
     private var usesWarningColor: Bool {
         status.tone == .warning && prominence != .increased
-    }
-}
-
-/// The workspace's one transient message above the bottom edge. Plain
-/// notices leave by themselves; a removal adds an Undo button that stays.
-struct LibraryToastView: View {
-    let toast: LibraryWorkspaceModel.Toast
-    let performAction: (LibraryWorkspaceModel.Toast.Action) -> Void
-    let dismiss: () -> Void
-    @EnvironmentObject private var localizer: Localizer
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbol)
-                .foregroundStyle(toast.style == .warning ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
-                .accessibilityHidden(true)
-            Text(toast.message)
-                .lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true)
-            if let action = toast.action {
-                Button(actionTitle(action)) {
-                    performAction(action)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
-            }
-            .buttonStyle(.borderless)
-            .help(localizer.t(L.Library.dismissNotice))
-            .accessibilityLabel(localizer.t(L.Library.dismissNotice))
-        }
-        .font(.callout)
-        .padding(.leading, 14)
-        .padding(.trailing, 10)
-        .padding(.vertical, 8)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Radius.panel, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Radius.panel, style: .continuous)
-                .strokeBorder(.quaternary, lineWidth: Stroke.hairline)
-        )
-        .shadow(color: .black.opacity(0.14), radius: 10, y: 3)
-        .frame(maxWidth: 480)
-        .accessibilityElement(children: .contain)
-    }
-
-    private var symbol: String {
-        switch toast.style {
-        case .info: return "info.circle"
-        case .warning: return "exclamationmark.triangle.fill"
-        }
-    }
-
-    private func actionTitle(_ action: LibraryWorkspaceModel.Toast.Action) -> String {
-        switch action {
-        case .undoRemoval: return localizer.t(L.Library.undo)
-        }
     }
 }

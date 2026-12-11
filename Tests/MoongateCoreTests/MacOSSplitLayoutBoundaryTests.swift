@@ -1,27 +1,18 @@
 import XCTest
 
-/// 资料库工作台（侧边栏 · 列表 · 详情 + 检查器）的源码扫描守护。
-/// App target 的 SwiftUI 视图无法 @testable import，只能读源码；因此这里只钉产品与安全不变量：
-/// 系统三栏不被强制改列、破坏性操作要确认且可撤销的才提供撤销、失败原因先脱敏再显示、
-/// 进度刷新不触盘不重排、粘贴/拖入不会绕过「新建下载」的确认。布局细节不在此列。
+/// 资料库模型与仍在用的资料库视图（侧边栏、检查器、选项 Sheet、条目菜单）的源码扫描守护。
+/// 只钉产品与安全不变量：破坏性操作要确认且可撤销的才提供撤销、失败原因先脱敏再显示、
+/// 进度刷新不触盘不重排。旧三栏窗口已退役；浏览窗口的交互由 GridTests、CommandsTests、
+/// AddTests 和 MainWindowTests 的行为测试覆盖。布局细节不在此列。
 final class MacOSSplitLayoutBoundaryTests: XCTestCase {
 
     // MARK: 结构
 
-    func testWorkspaceIsASystemSplitViewThatNeverForcesColumnVisibility() throws {
-        let view = try source("LibraryWorkspaceView.swift")
+    func testSidebarAndInspectorTogglesHaveMenuEquivalents() throws {
         let app = try source("App.swift")
 
-        XCTAssertTrue(view.contains("NavigationSplitView(columnVisibility: $columnVisibility)"))
-        XCTAssertTrue(view.contains(".inspector(isPresented: $workspace.showInspector)"),
-                      "检查器用系统 inspector，由用户决定是否打开")
-        XCTAssertTrue(view.contains(".inspectorColumnWidth("))
-        XCTAssertTrue(app.contains("InspectorCommands()"), "检查器开关需要菜单栏等价入口")
         XCTAssertTrue(app.contains("SidebarCommands()"), "侧边栏开关需要菜单栏等价入口")
-
-        XCTAssertFalse(view.contains("GeometryReader"), "不按窗口宽度改列")
-        XCTAssertFalse(view.contains("columnVisibility = "), "列的显示与否只属于用户")
-        XCTAssertFalse(view.contains("showInspector = true"), "检查器不能因为窗口变宽自己弹出")
+        XCTAssertTrue(app.contains("BrowseCommands(localizer: localizer)"), "检查器开关等菜单命令由浏览窗口提供")
     }
 
     func testSidebarUsesBadgedSourceListAndShowsTagsOnlyWhenTheyExist() throws {
@@ -38,96 +29,35 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
 
     func testMenuCommandsReachTheWorkspaceWithoutASecondNotificationHop() throws {
         let model = try source("LibraryWorkspaceModel.swift")
-        let view = try source("LibraryWorkspaceView.swift")
 
         XCTAssertTrue(model.contains("AppWorkspaceCommand.searchRequested"))
         XCTAssertTrue(model.contains("self?.presentSearch()"))
         XCTAssertTrue(model.contains("AppWorkspaceCommand.startAllRequested"))
         XCTAssertTrue(model.contains("self?.startAllWaitingTasks()"))
-        XCTAssertTrue(view.contains("isPresented: $workspace.searchPresented"),
-                      "⌘F 通过 searchable 的 isPresented 聚焦工具栏搜索框")
         XCTAssertFalse(model.contains("moongateLibrarySearchFocus"))
     }
 
-    // MARK: 列表
+    // MARK: 状态文字
 
-    func testListOffersKeyboardContextMenuAndNativeEmptyStates() throws {
-        let list = try source("LibraryList.swift")
-        let delete = try XCTUnwrap(slice(list, from: ".onDeleteCommand", to: ".onPasteCommand"))
-
-        XCTAssertTrue(list.contains("List(selection: workspace.selectedItemBinding)"))
-        XCTAssertTrue(list.contains(".contextMenu(forSelectionType: UUID.self)"))
-        XCTAssertTrue(list.contains("primaryAction:"), "回车 / 双击要有动作")
-        XCTAssertTrue(delete.contains("workspace.removeFromLibrary(itemID: itemID)"),
-                      "Delete 键只做可撤销的移出资料库")
-        XCTAssertFalse(delete.contains("moveArtifactsToTrash"), "Delete 键不能直接把文件移到废纸篓")
-        XCTAssertTrue(list.contains("ContentUnavailableView.search(text: workspace.searchText)"))
-        XCTAssertTrue(list.contains("workspace.isLoaded, workspace.projectedItems.isEmpty"),
-                      "资料库还在读取时不显示空状态")
-    }
-
-    func testRowShowsOneStatusLineAndNeverRendersRawQueueText() throws {
-        let list = try source("LibraryList.swift")
+    func testStatusTextNeverRendersStoredOrRawQueueText() throws {
         let components = try source("LibraryComponents.swift")
-        let row = try XCTUnwrap(slice(list, from: "struct LibraryVideoRow", to: "struct LibraryItemMenu"))
 
-        XCTAssertEqual(row.components(separatedBy: "LibraryStatusLabel(").count - 1, 1,
-                       "一行只有一条状态文字")
-        XCTAssertTrue(row.contains(".lineLimit(2)"))
-        XCTAssertTrue(row.contains("ProgressView(value: processing.progress)"))
         XCTAssertTrue(components.contains("L.Library.paused"), "暂停要有文字和符号，不能只靠颜色")
         XCTAssertTrue(components.contains("L.Library.waitingForSlot"), "排队中不能显示成「下载中 0%」")
 
-        for text in [list, components, try source("LibraryDetail.swift"), try source("LibraryInspector.swift")] {
+        for text in [components, try source("LibraryInspector.swift")] {
             XCTAssertFalse(text.contains("attention.title"), "已保存的异常标题可能来自旧语言，应按类型重新渲染")
             XCTAssertFalse(text.contains("attention.summary"), "已保存的异常摘要可能来自旧语言，应按类型重新渲染")
             XCTAssertFalse(text.contains("statusText"), "队列的原始状态文字不直接上屏")
         }
     }
 
-    func testEmptyLibraryOffersNewDownloadAndMentionsPaste() throws {
-        let detail = try source("LibraryDetail.swift")
-        let empty = try XCTUnwrap(body(of: "emptyLibrary", in: detail))
+    // MARK: 主操作
 
-        XCTAssertTrue(empty.contains("ContentUnavailableView"))
-        XCTAssertTrue(empty.contains("workspace.requestNewDownload()"))
-        XCTAssertTrue(empty.contains(".buttonStyle(.borderedProminent)"))
-        XCTAssertTrue(empty.contains("L.Library.pasteHint"))
-    }
-
-    // MARK: 粘贴与拖入
-
-    func testPasteAndDropOnlyOpenNewDownloadPrefilled() throws {
-        let view = try source("LibraryWorkspaceView.swift")
-        let list = try source("LibraryList.swift")
+    func testPrimaryActionsTakeRealRecoveryRoutes() throws {
         let model = try source("LibraryWorkspaceModel.swift")
-        let offer = try XCTUnwrap(body(of: "offerNewDownload", in: model))
-
-        XCTAssertTrue(list.contains(".onPasteCommand("))
-        XCTAssertTrue(view.contains(".dropDestination(for: String.self)"))
-        XCTAssertTrue(view.contains("model.clipboardLinksForNewDownload()"))
-        XCTAssertTrue(offer.contains("ViewModel.extractURLs(from: text).isEmpty"), "没有链接时什么也不做")
-        XCTAssertTrue(offer.contains("appModel.presentNewDownload(prefilledWith: text)"))
-        for forbidden in ["queue.enqueue", "processBatch", "startQueuedTask", "startDownloads"] {
-            XCTAssertFalse(offer.contains(forbidden), "粘贴或拖入不能不经确认就开始下载：\(forbidden)")
-            XCTAssertFalse(view.contains(forbidden), "粘贴或拖入不能不经确认就开始下载：\(forbidden)")
-        }
-    }
-
-    // MARK: 详情
-
-    func testDetailHasOnePrimaryActionAndRealRecoveryRoutes() throws {
-        let detail = try source("LibraryDetail.swift")
-        let model = try source("LibraryWorkspaceModel.swift")
-        let detailView = try XCTUnwrap(slice(detail, from: "struct LibraryDetailView", to: "struct LibraryStageView"))
         let perform = try XCTUnwrap(body(of: "perform", in: model))
         let login = try XCTUnwrap(body(of: "openLogin", in: model))
-
-        XCTAssertEqual(detailView.components(separatedBy: ".buttonStyle(.borderedProminent)").count - 1, 1,
-                       "详情只有一个主操作")
-        XCTAssertTrue(detailView.contains("workspace.primaryAction(for: item.id)"))
-        XCTAssertTrue(detailView.contains("LibraryItemMenu("), "其余操作收进「更多」")
-        XCTAssertEqual(detailView.components(separatedBy: "Text(item.title)").count - 1, 1, "标题只出现一次")
 
         XCTAssertTrue(login.contains("appModel.openLoginForQueueItem("), "登录要打开登录窗口，而不是设置页")
         XCTAssertTrue(perform.contains("appModel.showDependencySetup = true"))
@@ -153,9 +83,9 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
 
     func testViewsNeverTouchTheDiskWhileProgressTicks() throws {
         let model = try source("LibraryWorkspaceModel.swift")
-        for file in ["LibraryWorkspaceView.swift", "LibrarySidebar.swift", "LibraryList.swift",
-                     "LibraryDetail.swift", "LibraryInspector.swift", "LibraryComponents.swift",
-                     "LibraryProcessingOptionsSheet.swift"] {
+        for file in ["LibrarySidebar.swift", "LibraryInspector.swift", "LibraryComponents.swift",
+                     "LibraryProcessingOptionsSheet.swift", "Shared/LibraryItemMenu.swift",
+                     "Shared/LibraryRecoverySheet.swift", "Player/NativeVideoPlayer.swift"] {
             XCTAssertFalse(try source(file).contains("FileManager"), "\(file) 的视图不应直接查磁盘")
         }
         let selection = try XCTUnwrap(slice(model, from: "@Published var selectedItemID", to: "@Published var searchText"))
@@ -164,13 +94,10 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
                        "进度刷新不查文件")
     }
 
-    func testPlayerStopsOnTeardownAndPlaysAnExplicitRequestOnce() throws {
-        let detail = try source("LibraryDetail.swift")
+    /// The player itself (stops on teardown, plays a request once) is a
+    /// behaviour test in MainWindowTests.
+    func testPlayRecordsAnExplicitRequest() throws {
         let model = try source("LibraryWorkspaceModel.swift")
-
-        XCTAssertTrue(detail.contains("playerView.player?.pause()"), "离开详情时播放器要停下")
-        XCTAssertTrue(detail.contains("handledPlaybackRequestID != playbackRequestID"))
-        XCTAssertTrue(detail.contains("workspace.consumePlaybackRequest(id: requestID)"))
         XCTAssertTrue(model.contains("playbackRequest = PlaybackRequest(itemID: itemID)"))
     }
 
@@ -207,7 +134,6 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
 
     func testRemovalIsUndoableThroughTheSingleTransientToast() throws {
         let model = try source("LibraryWorkspaceModel.swift")
-        let view = try source("LibraryWorkspaceView.swift")
         let remove = try XCTUnwrap(body(of: "removeFromLibrary", in: model))
         let undo = try XCTUnwrap(body(of: "undoRemoveFromLibrary", in: model))
         let restoreRecords = try XCTUnwrap(body(of: "restoreRecords", in: model))
@@ -229,29 +155,27 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         XCTAssertTrue(finishUndo.contains("resumeQueueUpdates(for: items.map(\\.id))"))
         XCTAssertTrue(synchronize.contains("!suppressedQueueLibraryItemIDs.contains($0.libraryItemID)"))
         XCTAssertTrue(toast.contains("Task.sleep("), "提示会自己消失")
-        XCTAssertTrue(view.contains("LibraryToastView("))
-        XCTAssertFalse(view.contains(".alert("), "普通反馈不用模态提醒")
         XCTAssertFalse(model.contains("errorMessage"))
     }
 
     func testMoveToTrashIsConfirmedGuardedAndNotUndoable() throws {
-        let view = try source("LibraryWorkspaceView.swift")
-        let list = try source("LibraryList.swift")
+        let menu = try source("Shared/LibraryItemMenu.swift")
         let inspector = try source("LibraryInspector.swift")
-        let detail = try source("LibraryDetail.swift")
         let model = try source("LibraryWorkspaceModel.swift")
         let trash = try XCTUnwrap(body(of: "moveArtifactsToTrash", in: model))
-        let dialog = try XCTUnwrap(slice(view, from: ".confirmationDialog(", to: "private var splitView"))
 
-        XCTAssertTrue(dialog.contains("role: .destructive"))
-        XCTAssertTrue(dialog.contains("role: .cancel"))
-        XCTAssertTrue(dialog.contains("guard let itemID = trashItemID else { return }"),
-                      "确认时只处理打开对话框的那一项，不能退回到当前选中项")
-        XCTAssertTrue(dialog.contains("workspace.moveArtifactsToTrash(itemID: itemID)"))
-        for file in [list, inspector, detail] {
-            XCTAssertFalse(file.contains("moveArtifactsToTrash"), "废纸篓只能经确认对话框执行")
+        // Whichever view moves files to the Trash does it from a confirmation dialog.
+        let callers = try appSources().filter { name, text in
+            name != "LibraryWorkspaceModel.swift" && text.contains("moveArtifactsToTrash(")
         }
-        XCTAssertTrue(list.contains("requestTrash(itemID)"))
+        XCTAssertFalse(callers.isEmpty)
+        for (name, text) in callers {
+            XCTAssertTrue(text.contains(".confirmationDialog("), "\(name)：废纸篓只能经确认对话框执行")
+            XCTAssertTrue(text.contains("role: .destructive"), name)
+        }
+        XCTAssertFalse(menu.contains("moveArtifactsToTrash"), "菜单只请求确认")
+        XCTAssertFalse(inspector.contains("moveArtifactsToTrash"), "检查器只请求确认")
+        XCTAssertTrue(menu.contains("requestTrash(itemID)"))
         XCTAssertTrue(inspector.contains("requestTrash(item.id)"))
         XCTAssertTrue(inspector.contains(".disabled(isActive)"), "任务还在用的文件不能移到废纸篓")
 
@@ -285,10 +209,10 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
     }
 
     func testCopyLinkIsOfferedOnlyWhenTheLinkStillIdentifiesTheVideo() throws {
-        let list = try source("LibraryList.swift")
+        let menu = try source("Shared/LibraryItemMenu.swift")
         let copyable = try XCTUnwrap(body(of: "copyableSourceLink", in: try source("LibraryWorkspaceModel.swift")))
 
-        XCTAssertTrue(list.contains("if workspace.copyableSourceLink(itemID: itemID) != nil"))
+        XCTAssertTrue(menu.contains("if workspace.copyableSourceLink(itemID: itemID) != nil"))
         XCTAssertTrue(copyable.contains("request.url"), "任务还在时复制用户粘贴的原链接")
         XCTAssertTrue(copyable.contains("source.supportsRestart"), "只剩去掉参数的链接且已无法定位视频时不提供复制")
     }
@@ -298,14 +222,12 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
     func testOptionsSheetEditsItsOwnDraftForTheItemItWasOpenedFor() throws {
         let sheet = try source("LibraryProcessingOptionsSheet.swift")
         let model = try source("LibraryWorkspaceModel.swift")
-        let view = try source("LibraryWorkspaceView.swift")
         let apply = try XCTUnwrap(body(of: "applyQueuedOptions", in: model))
 
         XCTAssertTrue(sheet.contains("@State private var draft: LibraryProcessingConfiguration"))
         XCTAssertTrue(sheet.contains("private var itemID: UUID { mode.itemID }"))
         XCTAssertFalse(sheet.contains("selectedItem"), "Sheet 不能跟着背后的选中项换内容")
         XCTAssertFalse(model.contains("processingDraft"), "草稿属于 Sheet，不属于当前选中项")
-        XCTAssertTrue(view.contains("configuration: workspace.configuration(for: sheet.itemID)"))
         XCTAssertTrue(sheet.contains(".keyboardShortcut(.cancelAction)"))
         XCTAssertTrue(sheet.contains(".keyboardShortcut(.defaultAction)"))
         XCTAssertFalse(sheet.contains(".navigationTitle("), "macOS 的 sheet 没有标题栏，标题要自己画出来")
@@ -377,19 +299,11 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
 
     // MARK: 资料库打不开、找回与恢复
 
-    func testLibraryThatCannotBeOpenedIsNeverShownAsEmpty() throws {
-        let list = try source("LibraryList.swift")
-        let detail = try XCTUnwrap(body(of: "content", in: try source("LibraryDetail.swift")))
+    func testLibraryThatCannotBeOpenedIsNeverSavedOver() throws {
         let model = try source("LibraryWorkspaceModel.swift")
         let bootstrap = try XCTUnwrap(body(of: "bootstrap", in: model))
         let synchronize = try XCTUnwrap(body(of: "synchronizeQueue", in: model))
 
-        let listProblem = try XCTUnwrap(list.range(of: "workspace.accessProblem != nil"))
-        let listEmpty = try XCTUnwrap(list.range(of: "} else if workspace.isLibraryEmpty {"))
-        XCTAssertLessThan(listProblem.lowerBound, listEmpty.lowerBound)
-        let detailProblem = try XCTUnwrap(detail.range(of: "LibraryAccessProblemView("))
-        let detailEmpty = try XCTUnwrap(detail.range(of: "emptyLibrary"))
-        XCTAssertLessThan(detailProblem.lowerBound, detailEmpty.lowerBound)
         XCTAssertTrue(bootstrap.contains("accessProblem = Self.accessProblem(for: error)"))
         XCTAssertTrue(synchronize.contains("guard accessProblem == nil else {"),
                       "打不开时，下载只显示在本次会话里，不写盘")
@@ -398,8 +312,6 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
     func testProblemScreensOfferTheStepThatHelps() throws {
         let views = try source("LibraryRestoreViews.swift")
         let model = try source("LibraryWorkspaceModel.swift")
-        let detail = try XCTUnwrap(body(of: "content", in: try source("LibraryDetail.swift")))
-        let list = try source("LibraryList.swift")
         let action = try XCTUnwrap(slice(views, from: "private struct LibraryAccessProblemAction", to: "private struct LibraryCheckForUpdatesButton"))
         let update = try XCTUnwrap(body(of: "checkForUpdates", in: model))
 
@@ -409,13 +321,6 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
                        "详情和列表下方的提示都给出同一个操作")
         XCTAssertTrue(update.contains("guard !updater.blockInstallDueToOpenTasks(count: appModel.queue.openTaskCount) else {"),
                       "和菜单里的检查更新走同一条路")
-
-        let unreadable = try XCTUnwrap(detail.range(of: "LibraryUnreadableItemsView("))
-        let firstRun = try XCTUnwrap(detail.range(of: "emptyLibrary"))
-        XCTAssertLessThan(unreadable.lowerBound, firstRun.lowerBound, "有视频读不出来时不能显示成第一次使用")
-        let listUnreadable = try XCTUnwrap(list.range(of: "workspace.unreadableItemCount > 0"))
-        let listEmpty = try XCTUnwrap(list.range(of: "} else if workspace.isLibraryEmpty {"))
-        XCTAssertLessThan(listUnreadable.lowerBound, listEmpty.lowerBound)
     }
 
     func testEditsWaitForALibraryThatOpensAndNeverWriteBackAWholeItem() throws {
@@ -493,23 +398,9 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
 
     // MARK: 无障碍
 
-    func testIconOnlyControlsCarryLabelsAndHelp() throws {
-        let detail = try source("LibraryDetail.swift")
-        let components = try source("LibraryComponents.swift")
+    func testIconOnlyControlsCarryLabels() throws {
         let inspector = try source("LibraryInspector.swift")
-        let list = try source("LibraryList.swift")
-
-        for name in ["inspectorButton"] {
-            let button = try XCTUnwrap(body(of: name, in: detail))
-            XCTAssertTrue(button.contains("Label("), "\(name) 需要文字标签")
-            XCTAssertTrue(button.contains(".help("), "\(name) 需要提示")
-            XCTAssertTrue(button.contains(".disabled(") || name == "inspectorButton",
-                          "\(name) 在没有选中项时应停用而不是消失")
-        }
-        XCTAssertTrue(detail.contains(".accessibilityLabel(localizer.t(L.Library.openInDefaultApp))"))
-        XCTAssertTrue(components.contains(".accessibilityLabel(localizer.t(L.Library.dismissNotice))"))
         XCTAssertTrue(inspector.contains(".accessibilityLabel(localizer.t(L.Library.removeTag, tag))"))
-        XCTAssertTrue(list.contains(".accessibilityValue(accessibilityValue)"), "列表行要把状态和进度读给旁白")
     }
 
     // MARK: Helpers
@@ -522,6 +413,20 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
                 .appendingPathComponent(fileName),
             encoding: .utf8
         )
+    }
+
+    /// Every Swift file of the app target, keyed by its path below `Sources/Moongate`.
+    private func appSources() throws -> [String: String] {
+        let root = packageRoot().appendingPathComponent("Sources").appendingPathComponent("Moongate")
+        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?
+            .compactMap { $0 as? URL }
+            .filter { $0.pathExtension == "swift" } ?? []
+        var sources: [String: String] = [:]
+        for file in files {
+            let name = String(file.standardizedFileURL.path.dropFirst(root.standardizedFileURL.path.count + 1))
+            sources[name] = try String(contentsOf: file, encoding: .utf8)
+        }
+        return sources
     }
 
     private func packageRoot() -> URL {

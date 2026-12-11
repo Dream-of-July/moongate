@@ -126,10 +126,14 @@ final class LocalRecognitionCapabilityBoundaryTests: XCTestCase {
         let settings = try settingsSource()
         let capabilitySheet = try String(contentsOf: packageRoot()
             .appendingPathComponent("Sources/Moongate/LocalRecognitionCapabilitySheet.swift"))
-        let newDownload = try String(contentsOf: packageRoot()
-            .appendingPathComponent("Sources/Moongate/AppRootHost.swift"))
-        let workspace = try String(contentsOf: packageRoot()
-            .appendingPathComponent("Sources/Moongate/LibraryWorkspaceView.swift"))
+        // The add popover and its menus are the whole New Download path now.
+        let addDirectory = packageRoot().appendingPathComponent("Sources/Moongate/Add")
+        let addFlow = try FileManager.default.contentsOfDirectory(atPath: addDirectory.path)
+            .filter { $0.hasSuffix(".swift") }
+            .sorted()
+            .map { try String(contentsOf: addDirectory.appendingPathComponent($0)) }
+            .joined(separator: "\n")
+        XCTAssertFalse(addFlow.isEmpty)
 
         let ordinarySettings = [
             try XCTUnwrap(functionBody(named: "settingsPaneDetail", in: settings)),
@@ -138,11 +142,6 @@ final class LocalRecognitionCapabilityBoundaryTests: XCTestCase {
             try XCTUnwrap(functionBody(named: "componentsSection", in: settings)),
             try XCTUnwrap(functionBody(named: "storageSection", in: settings)),
         ].joined(separator: "\n")
-        let newDownloadDefaultPath = try XCTUnwrap(section(
-            in: newDownload,
-            from: "var body: some View {",
-            to: "DisclosureGroup(localizer.t(L.Download.moreOptions)"
-        ))
         let settingsBody = try XCTUnwrap(section(
             in: settings,
             from: "var body: some View {",
@@ -152,12 +151,12 @@ final class LocalRecognitionCapabilityBoundaryTests: XCTestCase {
         for term in ["PreparationCenter", "Whisper", "VAD", "系统语言包"] {
             XCTAssertFalse(ordinarySettings.localizedCaseInsensitiveContains(term), "常规设置不应暴露 \(term)")
             XCTAssertFalse(capabilitySheet.localizedCaseInsensitiveContains(term), "能力 Sheet 不应暴露 \(term)")
-            XCTAssertFalse(newDownloadDefaultPath.localizedCaseInsensitiveContains(term), "默认新建下载路径不应暴露 \(term)")
+            XCTAssertFalse(addFlow.localizedCaseInsensitiveContains(term), "添加浮层不应暴露 \(term)")
         }
 
         XCTAssertFalse(ordinarySettings.localizedCaseInsensitiveContains("runtime"))
         XCTAssertFalse(ordinarySettings.localizedCaseInsensitiveContains("sha256"))
-        XCTAssertFalse(newDownloadDefaultPath.localizedCaseInsensitiveContains("runtime"))
+        XCTAssertFalse(addFlow.localizedCaseInsensitiveContains("runtime"))
         XCTAssertFalse(capabilitySheet.contains("运行时"))
         XCTAssertFalse(capabilitySheet.contains("下载运行时"))
 
@@ -172,12 +171,7 @@ final class LocalRecognitionCapabilityBoundaryTests: XCTestCase {
         XCTAssertFalse(ordinarySettings.contains(".path"), "存储和设置路径不得展示绝对路径")
         XCTAssertFalse(settingsBody.contains("refreshDependencies()"), "打开普通设置不应触发底层组件体检")
         XCTAssertFalse(capabilitySheet.contains("下载运行时"), "当前没有可验证运行时下载资产时，不得承诺可下载")
-        XCTAssertTrue(newDownloadDefaultPath.contains("Picker(localizer.t(L.Download.subtitleResult)"))
-        XCTAssertFalse(newDownloadDefaultPath.contains("Picker(localizer.t(L.Download.quality)"),
-                       "画质收在更多选项里")
-        XCTAssertFalse(newDownload.contains("TranscriptionModelPicker"))
-        XCTAssertTrue(workspace.contains("NavigationSplitView"))
-        XCTAssertTrue(workspace.contains(".inspector(isPresented:"))
+        XCTAssertFalse(addFlow.contains("TranscriptionModelPicker"), "识别模型不属于添加")
     }
 
     /// 设置拆成了多个 `Settings*.swift`；主文件排在最前，`var body` 等定位仍落在它上面。
