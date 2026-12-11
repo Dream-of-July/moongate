@@ -841,6 +841,15 @@ public enum L {
         public static let openItem = "L.Library.OpenItem"
         public static let largerCovers = "L.Library.LargerCovers"
         public static let smallerCovers = "L.Library.SmallerCovers"
+
+        // MARK: m1-finish
+        public static let subtitleOutcomeNone = "L.Library.SubtitleOutcomeNone"
+        public static let subtitleOutcomeBurnOriginal = "L.Library.SubtitleOutcomeBurnOriginal"
+        public static let subtitleOutcomeTranslatedFile = "L.Library.SubtitleOutcomeTranslatedFile"
+        public static let subtitleOutcomeBurnTranslation = "L.Library.SubtitleOutcomeBurnTranslation"
+        public static let moveSeveralToTrashConfirmation = "L.Library.MoveSeveralToTrashConfirmation"
+        public static let moveSeveralToTrashDetail = "L.Library.MoveSeveralToTrashDetail"
+        public static let showAllVideos = "L.Library.ShowAllVideos"
     }
 
     public enum Core {

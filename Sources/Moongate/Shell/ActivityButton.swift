@@ -24,7 +24,11 @@ struct ActivityButton: View {
         .help(running.isEmpty
             ? localizer.t(L.Library.activity)
             : localizer.t(L.Library.activityRunning, running.count))
-        .accessibilityValue(running.isEmpty ? "" : localizer.t(L.Library.activityRunning, running.count))
+        // The ring is drawn, so its count and progress are spoken here.
+        .accessibilityLabel(localizer.t(L.Library.activity))
+        .accessibilityValue(BrowseAccessibility.activityValue(
+            running: running.count, progress: browse.overallProgress, localizer: localizer
+        ))
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             ActivityList(browse: browse, workspace: workspace) { isPresented = false }
                 .environmentObject(localizer)
@@ -44,6 +48,7 @@ struct ActivityButton: View {
                     .font(.system(size: 8, weight: .bold))
             }
             .frame(width: 17, height: 17)
+            .accessibilityHidden(true)
         } else {
             Image(systemName: "arrow.down.circle")
         }
@@ -111,6 +116,7 @@ private struct ActivityRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(card.title)
+            .accessibilityValue(BrowseAccessibility.coverValue(card, localizer: localizer))
 
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 Text(card.title)
@@ -130,8 +136,15 @@ private struct ActivityRow: View {
                         .help(card.failure?.message ?? "")
                 }
                 if card.failure != nil, let action {
-                    Button(LibraryDisplay.actionTitle(action, localizer: localizer)) { run(action) }
-                        .controlSize(.small)
+                    HStack(spacing: Spacing.md) {
+                        Button(LibraryDisplay.actionTitle(action, localizer: localizer)) { run(action) }
+                        // After a fix such as updating components, the task
+                        // still has to run again.
+                        if action != .retry, workspace.offersSecondaryRetry(for: card.id) {
+                            Button(localizer.t(L.Common.retry)) { run(.retry) }
+                        }
+                    }
+                    .controlSize(.small)
                 }
             }
             Spacer(minLength: 0)

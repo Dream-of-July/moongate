@@ -77,7 +77,7 @@ struct LibraryInspector: View {
             if let format = LibraryDisplay.videoFormat(item) {
                 LabeledContent(localizer.t(L.Library.fieldFormat), value: format)
             }
-            if let subtitles = LibraryDisplay.subtitleOutcome(processing?.configuration, localizer: localizer) {
+            if let subtitles = BrowseWording.subtitleOutcome(processing?.configuration, localizer: localizer) {
                 LabeledContent(localizer.t(L.Library.fieldSubtitles), value: subtitles)
             }
             Toggle(localizer.t(L.Library.pinVideo), isOn: pinnedBinding)

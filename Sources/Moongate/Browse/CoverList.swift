@@ -57,6 +57,7 @@ struct CoverList: View {
                         }
                         .frame(width: 56, height: 32)
                         .clipShape(.rect(cornerRadius: Radius.thumbnailRow, style: .continuous))
+                        .accessibilityHidden(true)
                     Text(card.title)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -64,10 +65,14 @@ struct CoverList: View {
                         Image(systemName: "pin.fill")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .accessibilityLabel(localizer.t(L.Library.alreadyPinned))
                     }
                 }
                 .padding(.vertical, Spacing.xxs)
+                // The row's first cell says everything about the video, as the
+                // grid's cover does.
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(BrowseAccessibility.coverLabel(card))
+                .accessibilityValue(BrowseAccessibility.coverValue(card, localizer: localizer))
             }
             .width(min: 220, ideal: 420)
             TableColumn(localizer.t(L.Library.columnStatus)) { card in
@@ -76,6 +81,7 @@ struct CoverList: View {
                         ProgressView(value: activity.progress)
                             .progressViewStyle(.linear)
                             .frame(width: 72)
+                            .accessibilityLabel(card.status.text)
                         Text(activity.detail.isEmpty ? card.status.text : activity.detail)
                             .monospacedDigit()
                             .lineLimit(1)
