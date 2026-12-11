@@ -1756,14 +1756,16 @@ final class ViewModel: ObservableObject {
             subtitleKind = configuredSubtitleKind == .cloudASR ? .cloudASR : .localASR
             selectedSubtitle = nil
         } else if requiresSubtitleInput {
-            guard let configuredSubtitleKind else {
-                throw MoongateError.analyzeFailed(CoreL10n.t(L.Download.reprocessChooseSubtitleSource))
-            }
-            switch configuredSubtitleKind {
+            // "Automatic" carries no explicit source. Resolve it to something
+            // the pipeline can run: reuse the subtitles this item already has,
+            // otherwise recognize them on this Mac.
+            let resolvedSubtitleKind: SubtitleSourceKind = configuredSubtitleKind
+                ?? (existingSourceSubtitle != nil ? .importedFile : .localASR)
+            switch resolvedSubtitleKind {
             case .localASR, .cloudASR:
                 // The planner normally reaches this through `requiresASR`.
                 // Keep the choice explicit if a migrated record gets here.
-                subtitleKind = configuredSubtitleKind
+                subtitleKind = resolvedSubtitleKind
                 selectedSubtitle = nil
             case .manual, .platformAuto, .hlsManifest, .importedFile:
                 guard let existingSourceSubtitle else {
