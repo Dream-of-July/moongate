@@ -1,0 +1,267 @@
+import Combine
+import Foundation
+import MoongateCore
+import Observation
+import SwiftUI
+
+/// One video as the grid and the list draw it.
+struct ItemCard: Identifiable, Equatable {
+    let id: UUID
+    let title: String
+    let coverURL: URL?
+    let status: LibraryStatusLine
+    /// Set while a task runs; nil inside means the amount is unknown.
+    let activity: Activity?
+    let failure: Failure?
+    let isPinned: Bool
+    let site: String
+    let addedAt: Date
+
+    struct Activity: Equatable {
+        let progress: Double?
+        let isPaused: Bool
+        /// Speed and remaining time, or empty.
+        let detail: String
+    }
+}
+
+struct PlayerRoute: Hashable {}
+
+enum BrowseLayout: String, CaseIterable {
+    case grid
+    case list
+}
+
+enum BrowseOrder: String, CaseIterable {
+    /// Pinned and running items first, then the most recently changed.
+    case recent
+    case added
+    case title
+
+    func sorted(_ cards: [ItemCard]) -> [ItemCard] {
+        switch self {
+        case .recent:
+            return cards
+        case .added:
+            return cards.sorted { $0.addedAt > $1.addedAt }
+        case .title:
+            return cards.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        }
+    }
+}
+
+/// Everything the main window's views may know about the library and its
+/// tasks, and everything they may ask for.
+///
+/// It wraps the existing workspace model and queue for now. Moving the
+/// pipeline later changes this file, not the views.
+///
+/// `ObservableObject` is only here so that a `StateObject` can create it once;
+/// views observe the properties themselves.
+@MainActor
+@Observable
+final class BrowseModel: ObservableObject {
+    private(set) var cards: [ItemCard] = []
+    /// Running tasks and those that need the person, whatever the filter shows.
+    private(set) var activity: [ItemCard] = []
+
+    var selection: Set<UUID> = [] {
+        didSet {
+            guard selection != oldValue else { return }
+            shareSelection()
+        }
+    }
+    /// The full page is one fixed place in the navigation. Showing another
+    /// video changes its content only: a navigation stack whose path is
+    /// replaced while a page is open does not go back any more.
+    var path: [PlayerRoute] = [] {
+        didSet {
+            guard path != oldValue else { return }
+            shareSelection()
+        }
+    }
+    /// Kept after going back, so the page does not go blank while it leaves.
+    private(set) var playerItemID: UUID?
+    var openItemID: UUID? { path.isEmpty ? nil : playerItemID }
+    var layout: BrowseLayout {
+        didSet { defaults.set(layout.rawValue, forKey: Self.layoutKey) }
+    }
+    var order: BrowseOrder {
+        didSet {
+            defaults.set(order.rawValue, forKey: Self.orderKey)
+            refresh()
+        }
+    }
+
+    @ObservationIgnored private let workspace: LibraryWorkspaceModel
+    @ObservationIgnored private let localizer: Localizer
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var subscriptions = Set<AnyCancellable>()
+    @ObservationIgnored private var refreshIsScheduled = false
+
+    private static let layoutKey = "browse.layout"
+    private static let orderKey = "browse.order"
+
+    init(workspace: LibraryWorkspaceModel, localizer: Localizer, defaults: UserDefaults = .standard) {
+        self.workspace = workspace
+        self.localizer = localizer
+        self.defaults = defaults
+        layout = defaults.string(forKey: Self.layoutKey).flatMap(BrowseLayout.init) ?? .grid
+        order = defaults.string(forKey: Self.orderKey).flatMap(BrowseOrder.init) ?? .recent
+
+        workspace.objectWillChange
+            .merge(with: localizer.objectWillChange)
+            .sink { [weak self] _ in self?.scheduleRefresh() }
+            .store(in: &subscriptions)
+        workspace.$selectedItemID
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] id in self?.adoptSelection(id) }
+            .store(in: &subscriptions)
+        refresh()
+        if let selected = workspace.selectedItemID { selection = [selected] }
+    }
+
+    // MARK: Cards
+
+    /// Changes arrive in bursts and before they take effect, so they are read
+    /// once on the next turn.
+    private func scheduleRefresh() {
+        guard !refreshIsScheduled else { return }
+        refreshIsScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.refreshIsScheduled = false
+            self?.refresh()
+        }
+    }
+
+    private func refresh() {
+        let visible = order.sorted(workspace.projectedItems.map { card(for: $0) })
+        if visible != cards { cards = visible }
+
+        let working = LibraryProjection
+            .items(in: workspace.envelope, filter: .active, liveProcessing: workspace.liveProcessing)
+        let waiting = LibraryProjection
+            .items(in: workspace.envelope, filter: .needsAttention, liveProcessing: workspace.liveProcessing)
+        let entries = (working + waiting).map { card(for: $0) }
+        if entries != activity { activity = entries }
+
+        // Items that are gone cannot stay selected or open.
+        let known = Set(workspace.envelope.items.map(\.id))
+        if !selection.isSubset(of: known) { selection.formIntersection(known) }
+        if let open = openItemID, !known.contains(open) { path = [] }
+    }
+
+    private func card(for projected: LibraryProjectedItem) -> ItemCard {
+        let item = projected.item
+        let processing = projected.processing
+        let details = workspace.queueDetails(for: item.id)
+        var activity: ItemCard.Activity?
+        if let processing, LibraryDisplay.showsProgress(processing) {
+            let isPaused = details?.isPaused == true
+            activity = ItemCard.Activity(
+                progress: processing.progress,
+                isPaused: isPaused,
+                detail: isPaused ? "" : LibraryDisplay.liveDetail(details, localizer: localizer)
+            )
+        }
+        let failure = Failure.kind(
+            state: processing?.state,
+            attention: processing?.attention?.kind,
+            linkFailure: details?.failureKind
+        ).map { kind in
+            Failure(
+                kind: kind,
+                message: LibraryDisplay.problemDetail(processing, details: details, localizer: localizer)
+                    ?? LibraryDisplay.stageLabel(processing, localizer: localizer),
+                action: workspace.primaryAction(for: item.id)
+            )
+        }
+        return ItemCard(
+            id: item.id,
+            title: item.title,
+            coverURL: item.thumbnail.flatMap { URL(string: $0.urlString) },
+            status: LibraryDisplay.status(processing, details: details, localizer: localizer),
+            activity: activity,
+            failure: failure,
+            isPinned: item.isPinned,
+            site: LibraryDisplay.sourceSite(item) ?? "",
+            addedAt: item.createdAt
+        )
+    }
+
+    /// Progress of all running tasks together, for the toolbar.
+    var runningCards: [ItemCard] { activity.filter { $0.activity != nil } }
+
+    var overallProgress: Double? {
+        let known = runningCards.compactMap(\.activity?.progress)
+        return known.isEmpty ? nil : known.reduce(0, +) / Double(known.count)
+    }
+
+    // MARK: Selection
+
+    /// The item the inspector, Share and the player are about.
+    var focusedItemID: UUID? {
+        openItemID ?? (selection.count == 1 ? selection.first : nil)
+    }
+
+    private func shareSelection() {
+        if workspace.selectedItemID != focusedItemID {
+            workspace.selectedItemID = focusedItemID
+        }
+    }
+
+    /// The workspace also selects: from a notification, an undo, a new task.
+    private func adoptSelection(_ id: UUID?) {
+        guard id == workspace.selectedItemID, id != focusedItemID else { return }
+        guard let id else {
+            // Hidden by a filter or removed. Several selected items are no
+            // single selection, so there is nothing to clear then.
+            if let open = openItemID {
+                // A filter hid the open video, for example when it finished.
+                // Its page stays.
+                workspace.selectedItemID = open
+            } else if selection.count == 1 {
+                selection = []
+            }
+            return
+        }
+        path = []
+        selection = [id]
+    }
+
+    // MARK: Commands
+
+    func perform(_ action: LibraryWorkspaceModel.ItemAction, on id: UUID) {
+        if action == .play {
+            open(id)
+        } else {
+            workspace.perform(action, itemID: id)
+        }
+    }
+
+    /// Opens the full page, and starts the video when it can be shown there.
+    func open(_ id: UUID) {
+        let files = workspace.fileStatus(for: id)
+        playerItemID = id
+        path = [PlayerRoute()]
+        // Going back finds it selected, wherever it was opened from.
+        selection = [id]
+        shareSelection()
+        switch files.embeddedPlayback {
+        case .supported, .checking:
+            if files.videoExists { workspace.play(itemID: id, explainsInPlace: true) }
+        case .undecodable, .unavailable:
+            break
+        }
+    }
+
+    func setPinned(_ pinned: Bool, on ids: Set<UUID>) {
+        for id in ids { workspace.setPinned(pinned, itemID: id) }
+    }
+
+    /// Files that exist, for dragging out, Quick Look and Finder.
+    func fileURL(for id: UUID) -> URL? {
+        workspace.fileStatus(for: id).revealURL
+    }
+}

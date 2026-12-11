@@ -40,7 +40,7 @@ struct ContentView: View {
     }
 
     var body: some View {
-        LibraryWorkspaceView(model: model, workspace: libraryWorkspace)
+        mainWindow
             .frame(minWidth: 980, minHeight: 560)
             .onAppear {
                 MainWindowPresenter.shared.registerSceneOpener { openWindow(id: "main") }
@@ -93,6 +93,15 @@ struct ContentView: View {
                 sheetContent(for: sheet)
                     .sheetFollowsContentHeight()
             }
+    }
+
+    @ViewBuilder
+    private var mainWindow: some View {
+        if MainWindowChoice.usesBrowseShell {
+            BrowseShell(model: model, workspace: libraryWorkspace, localizer: localizer)
+        } else {
+            LibraryWorkspaceView(model: model, workspace: libraryWorkspace)
+        }
     }
 
     // MARK: - Sheet 路由

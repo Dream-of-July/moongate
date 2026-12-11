@@ -710,7 +710,8 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// Plays in the built-in player when it can show the video. A container it
     /// does not open goes to the default app. A picture this Mac cannot decode
     /// would fail there as well, so the detail explains and offers other apps.
-    func play(itemID: UUID) {
+    /// `explainsInPlace`: the caller shows that explanation itself.
+    func play(itemID: UUID, explainsInPlace: Bool = false) {
         let files = fileStatus(for: itemID)
         guard let url = files.videoURL, files.videoExists else {
             showToast(CoreL10n.t(L.Library.embeddedPlaybackUnavailable), style: .warning)
@@ -722,6 +723,7 @@ final class LibraryWorkspaceModel: ObservableObject {
             playbackRequest = PlaybackRequest(itemID: itemID)
         case .undecodable(let codec):
             selectedItemID = itemID
+            guard !explainsInPlace else { return }
             showToast(
                 codec.map { CoreL10n.t(L.Library.pictureUndecodableCodec, $0) } ?? CoreL10n.t(L.Library.pictureUndecodable),
                 style: .warning
@@ -733,7 +735,7 @@ final class LibraryWorkspaceModel: ObservableObject {
                 // The person may have moved on; a file that keeps changing is
                 // not worth chasing either.
                 guard selectedItemID == itemID, selectedFiles.embeddedPlayback != .checking else { return }
-                play(itemID: itemID)
+                play(itemID: itemID, explainsInPlace: explainsInPlace)
             }
         case .unavailable:
             NSWorkspace.shared.open(url)
