@@ -751,6 +751,8 @@ extension LocalizationTables {
         L.Library.backupNewer: "Needs a newer Moongate",
         L.Library.backupRestored: "Videos added: %d",
         L.Library.backupNothingNew: "Every video in this backup is already in the library",
+        L.Library.backupRestoredUnreadable: "Videos added: %d. Could not be read: %d.",
+        L.Library.backupNothingNewUnreadable: "No new videos to add. Could not be read: %d.",
         L.Library.backupFailed: "Could not restore from the backup.",
         L.Library.cannotOpen: "The Library Can’t Be Opened",
         L.Library.cannotOpenNewer: "It was saved by a newer version of Moongate. Update Moongate to open it. Until then, downloads are saved as files but not added to the library.",

@@ -1,4 +1,5 @@
 import XCTest
+@testable import Moongate
 @testable import MoongateCore
 
 /// The library file may have been written by another version of the app. What
@@ -277,6 +278,9 @@ final class LibraryForwardCompatibilityTests: XCTestCase {
             "schemaVersion",
             "items[0].versions[0].processing.progress",
             "items[0].versions[0].artifacts[0].relativePath",
+            // Free text is scrubbed on every write, whatever the kind is.
+            "items[0].versions[0].processing.attention.title",
+            "items[0].versions[0].processing.attention.summary",
         ])
     }
 
@@ -560,6 +564,220 @@ final class LibraryForwardCompatibilityTests: XCTestCase {
         XCTAssertEqual(restored.latestVersion?.processing.attention?.primaryAction, .restart)
     }
 
+    // MARK: Restore after a disk scan
+
+    func testRestoreReplacesBareScanRecordsWithTheBackupsRecord() async throws {
+        let store = LibraryStore(directory: directory)
+        try await store.importRecovered(["Talk/a.mp4", "Talk/b.mp4", "Other/c.mp4"].map(candidate))
+
+        var rich = item(id: itemA, versions: [version(artifacts: [
+            artifact(path: "Talk/a.mp4"), artifact(path: "Talk/b.mp4"), artifact(path: "Talk/a.srt"),
+        ])])
+        rich["title"] = "A talk"
+        rich["note"] = "Watch again"
+        rich["tags"] = ["Talks"]
+        rich["folderID"] = "F1"
+        try write(library(items: [rich]), name: "library.old.json")
+        let backupURL = directory.appendingPathComponent("library.old.json")
+
+        let first = try await store.importBackup(at: backupURL)
+        let afterFirst = try Data(contentsOf: fileURL)
+        let second = try await store.importBackup(at: backupURL)
+
+        XCTAssertEqual(first, 1)
+        XCTAssertEqual(second, 0)
+        XCTAssertEqual(try Data(contentsOf: fileURL), afterFirst)
+        let saved = items(in: try read())
+        XCTAssertEqual(saved.map { $0["title"] as? String }, ["A talk", "c"])
+        XCTAssertEqual(try differingPaths(rich, saved[0]), [])
+        let loaded = try await store.load()
+        XCTAssertEqual(Set(loaded.tags.map(\.name)), ["已恢复", "Talks"], "c still uses the tag")
+
+        // A later scan finds nothing that the restored record already has.
+        let rescanned = try await store.importRecovered([candidate("Talk/a.mp4"), candidate("Talk/b.mp4")])
+        XCTAssertEqual(rescanned, 0)
+    }
+
+    func testRestoreDropsTheRecoveredTagOnlyWhenNothingUsesIt() async throws {
+        try write(library(items: [item(id: itemA, versions: [version(artifacts: [artifact(path: "a.mp4")])])]),
+                  name: "library.old.json")
+        let backupURL = directory.appendingPathComponent("library.old.json")
+        let store = LibraryStore(directory: directory)
+
+        try await store.importRecovered([candidate("a.mp4")])
+        let first = try await store.importBackup(at: backupURL)
+        var loaded = try await store.load()
+        XCTAssertEqual(first, 1)
+        XCTAssertEqual(loaded.items.map(\.id.uuidString), [itemA])
+        XCTAssertEqual(loaded.tags, [])
+
+        // An item this version cannot read still counts as a user of the tag.
+        try write(["schemaVersion": 4, "items": [["id": itemB, "tags": ["已恢复"]]]])
+        try await store.importRecovered([candidate("a.mp4")])
+        let second = try await store.importBackup(at: backupURL)
+        loaded = try await store.load()
+        XCTAssertEqual(second, 1)
+        XCTAssertEqual(loaded.tags.map(\.name), ["已恢复"])
+    }
+
+    func testRestoreLeavesScanRecordsAloneOnceTheyWereEdited() async throws {
+        try write(library(items: [item(id: itemA, versions: [version(artifacts: [artifact(path: "a.mp4")])])]),
+                  name: "library.old.json")
+        let backupURL = directory.appendingPathComponent("library.old.json")
+        let source = try XCTUnwrap(LibrarySourceDescriptor(urlString: "https://example.com/v/1"))
+        let edits: [(String, (inout MoongateCore.LibraryItem) -> Void)] = [
+            ("title", { $0.title = "Mine" }),
+            ("note", { $0.note = "Mine" }),
+            ("added tag", { $0.tags.append("Mine") }),
+            ("removed tag", { $0.tags = [] }),
+            ("pinned", { $0.isPinned = true }),
+            ("source", { $0.source = source }),
+            ("relinked", { $0.updatedAt = Date() }),
+            ("second version", { $0.versions.append(LibraryVersion(number: 2, processing: $0.versions[0].processing)) }),
+            ("stage", { $0.versions[0].processing.stage = .complete }),
+        ]
+        for (name, edit) in edits {
+            try? FileManager.default.removeItem(at: fileURL)
+            let store = LibraryStore(directory: directory)
+            try await store.importRecovered([candidate("a.mp4")])
+            var loaded = try await store.load()
+            edit(&loaded.items[0])
+            try await store.save(loaded)
+            let before = try Data(contentsOf: fileURL)
+
+            let count = try await store.importBackup(at: backupURL)
+            XCTAssertEqual(count, 0, name)
+            XCTAssertEqual(try Data(contentsOf: fileURL), before, name)
+        }
+    }
+
+    func testRestoreKeepsAScanRecordThatHoldsUnknownFields() async throws {
+        try write(library(items: [item(id: itemA, versions: [version(artifacts: [artifact(path: "a.mp4")])])]),
+                  name: "library.old.json")
+        let store = LibraryStore(directory: directory)
+        try await store.importRecovered([candidate("a.mp4")])
+        var stored = try read()
+        var storedItems = items(in: stored)
+        storedItems[0]["rating"] = 5
+        stored["items"] = storedItems
+        try write(stored)
+
+        let count = try await store.importBackup(at: directory.appendingPathComponent("library.old.json"))
+        XCTAssertEqual(count, 0)
+        XCTAssertEqual(items(in: try read()).first?["rating"] as? Int, 5)
+    }
+
+    func testRestoreKeepsAScanRecordWhoseFileTheBackupDoesNotHave() async throws {
+        let store = LibraryStore(directory: directory)
+        try await store.importRecovered([candidate("a.mp4")])
+        try write(library(items: [item(id: itemA, versions: [version(artifacts: [artifact(path: "b.mp4")])])]),
+                  name: "library.old.json")
+        let count = try await store.importBackup(at: directory.appendingPathComponent("library.old.json"))
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(items(in: try read()).map { $0["title"] as? String }, ["a", "Video"])
+    }
+
+    func testBackupReportsItemsItCannotRead() async throws {
+        try write(library(items: [item(id: itemA), ["id": itemB, "title": 1]]), name: "library.old.json")
+        let store = LibraryStore(directory: directory)
+        let backups = try await store.backups()
+        XCTAssertEqual(backups.first?.itemCount, 1)
+        XCTAssertEqual(backups.first?.unreadableItemCount, 1)
+        let count = try await store.importBackup(at: directory.appendingPathComponent("library.old.json"))
+        XCTAssertEqual(count, 1)
+    }
+
+    @MainActor
+    func testRestoreResultMentionsUnreadableItemsOnlyWhenThereAreAny() {
+        let previous = CoreL10n.language
+        defer { CoreL10n.setLanguage(previous) }
+        CoreL10n.setLanguage(.zhHans)
+        XCTAssertEqual(LibraryWorkspaceModel.restoreResult(restored: 16, unreadable: 0), "已加入 16 个视频")
+        XCTAssertEqual(LibraryWorkspaceModel.restoreResult(restored: 14, unreadable: 2), "已加入 14 个视频，另有 2 个无法读取。")
+        XCTAssertEqual(LibraryWorkspaceModel.restoreResult(restored: 0, unreadable: 0), "备份里的视频都已在资料库中")
+        XCTAssertEqual(LibraryWorkspaceModel.restoreResult(restored: 0, unreadable: 2), "没有新的视频可加入，另有 2 个无法读取。")
+    }
+
+    // MARK: Privacy
+
+    func testEveryWriteScrubsWhatReadingScrubs() async throws {
+        let original = libraryWithUnsafeText()
+        try write(original)
+        let before = try Data(contentsOf: fileURL)
+        let store = LibraryStore(directory: directory)
+
+        _ = try await store.load()
+        XCTAssertEqual(try Data(contentsOf: fileURL), before, "Reading never writes.")
+
+        // The write is about something else entirely.
+        try await store.upsert(LibraryItem(title: "New"))
+
+        var expected = items(in: original)[0]
+        var saved = items(in: try read())[0]
+        let attention = "versions[0].processing.attention"
+        XCTAssertEqual(try differingPaths(expected, saved), [
+            "source", "thumbnail.urlString", "\(attention).title", "\(attention).summary",
+        ])
+        XCTAssertEqual(saved["source"] as? String, "https://example.com/v/1")
+        XCTAssertEqual((saved["thumbnail"] as? Object)?["urlString"] as? String, "https://img.example.com/t.png")
+        XCTAssertEqual((saved["thumbnail"] as? Object)?["width"] as? Int, 320)
+        let text = try String(contentsOf: fileURL, encoding: .utf8)
+        for secret in ["sk-live-secret", "hunter2", "token=", "/Users/july"] {
+            XCTAssertFalse(text.contains(secret), secret)
+        }
+        XCTAssertTrue(text.contains("处理未完成，可重试。"))
+
+        // Once clean, the next write changes nothing more.
+        expected = saved
+        try await store.upsert(LibraryItem(title: "Another"))
+        saved = items(in: try read())[0]
+        XCTAssertEqual(try differingPaths(expected, saved), [])
+    }
+
+    func testRestoredAndUndoneRecordsAreScrubbedToo() async throws {
+        try write(libraryWithUnsafeText(), name: "library.old.json")
+        let store = LibraryStore(directory: directory)
+        try await store.importBackup(at: directory.appendingPathComponent("library.old.json"))
+        XCTAssertFalse(try String(contentsOf: fileURL, encoding: .utf8).contains("sk-live-secret"))
+
+        try write(libraryWithUnsafeText())
+        let possiblyRemoved = try await store.remove(itemID: try XCTUnwrap(UUID(uuidString: itemA)))
+        try await store.upsert(try XCTUnwrap(possiblyRemoved))
+        let text = try String(contentsOf: fileURL, encoding: .utf8)
+        XCTAssertFalse(text.contains("sk-live-secret"))
+        XCTAssertTrue(text.contains("xAttention"))
+    }
+
+    func testAllOwnedSummariesRoundTripUnchanged() async throws {
+        let summaries: [String?] = [
+            nil, "本地字幕识别尚未准备好。", "云端字幕识别尚未准备好。", "请登录 example.com 后重试。",
+        ]
+        let attentions = ProcessingAttentionKind.allCases.flatMap { kind in
+            summaries.map { summary in
+                ProcessingAttention(
+                    kind: kind, summary: summary, primaryAction: .retry, stage: .recovery,
+                    occurredAt: Date(timeIntervalSinceReferenceDate: 1)
+                )
+            }
+        }
+        let libraryItems = attentions.map { attention in
+            LibraryItem(
+                title: "Video",
+                source: LibrarySourceDescriptor(urlString: "https://example.com/视频/a b?x=1"),
+                versions: [LibraryVersion(number: 1, processing: ProcessingSummary(
+                    state: .failed, stage: .recovery, progress: 0, attention: attention
+                ))]
+            )
+        }
+        var original = try LibraryDocument.encodedObject(LibraryEnvelope(items: libraryItems))
+        original["schemaVersion"] = 3
+        try write(original)
+
+        let store = LibraryStore(directory: directory)
+        try await store.save(try await store.load())
+        XCTAssertEqual(try differingPaths(original, read()), ["schemaVersion"])
+    }
+
     func testRestoreIntoAMissingLibrary() async throws {
         try write(library(items: [item(id: itemA)]), name: "library.old.json")
         let store = LibraryStore(directory: directory)
@@ -688,6 +906,30 @@ final class LibraryForwardCompatibilityTests: XCTestCase {
 
     private func artifact(path: String) -> Object {
         ["id": UUID().uuidString, "role": "video", "relativePath": path]
+    }
+
+    private func candidate(_ path: String) -> LibraryRecoveredCandidate {
+        LibraryRecoveredCandidate(
+            title: URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent,
+            relativePath: path,
+            size: 10,
+            modifiedAt: Date(timeIntervalSinceReferenceDate: 782_345_678.123456)
+        )
+    }
+
+    private func libraryWithUnsafeText() -> Object {
+        var object = items(in: libraryWithUnknownFields())[0]
+        object["source"] = "https://july:hunter2@example.com/v/1?token=abc#t"
+        object["thumbnail"] = ["urlString": "https://img.example.com/t.png?token=abc", "width": 320] as Object
+        var versions = object["versions"] as! [Object]
+        var processing = versions[0]["processing"] as! Object
+        var attention = processing["attention"] as! Object
+        attention["title"] = "Failed in /Users/july/Movies"
+        attention["summary"] = "HTTP 401 Authorization: Bearer sk-live-secret /Users/july/private.mov"
+        processing["attention"] = attention
+        versions[0]["processing"] = processing
+        object["versions"] = versions
+        return library(items: [object])
     }
 
     private func libraryWithUnknownFields() -> Object {

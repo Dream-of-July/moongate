@@ -54,12 +54,21 @@ public struct LibraryBackup: Sendable, Equatable, Identifiable {
     public let date: Date
     /// Videos that can be restored. Zero unless the backup is readable.
     public let itemCount: Int
+    /// Videos in the backup that this version cannot read and will not restore.
+    public let unreadableItemCount: Int
     public let readability: Readability
 
-    public init(url: URL, date: Date, itemCount: Int, readability: Readability) {
+    public init(
+        url: URL,
+        date: Date,
+        itemCount: Int,
+        unreadableItemCount: Int = 0,
+        readability: Readability
+    ) {
         self.url = url
         self.date = date
         self.itemCount = itemCount
+        self.unreadableItemCount = unreadableItemCount
         self.readability = readability
     }
 }
@@ -324,7 +333,7 @@ public actor LibraryStore {
             envelope.items.append(
                 LibraryItem(
                     title: candidate.title,
-                    tags: ["已恢复"],
+                    tags: [Self.recoveredTagName],
                     versions: [version],
                     createdAt: timestamp,
                     updatedAt: timestamp
@@ -334,12 +343,39 @@ public actor LibraryStore {
         }
 
         if importedCount > 0 {
-            if !envelope.tags.contains(where: { $0.name == "已恢复" }) {
-                envelope.tags.append(LibraryTag(name: "已恢复"))
+            if !envelope.tags.contains(where: { $0.name == Self.recoveredTagName }) {
+                envelope.tags.append(LibraryTag(name: Self.recoveredTagName))
             }
             try save(envelope)
         }
         return importedCount
+    }
+
+    /// Stored in library files; never translate or rename it.
+    private static let recoveredTagName = "已恢复"
+
+    /// A record exactly as `importRecovered` creates it. It holds nothing but
+    /// the file's own name and date, so nobody's work is lost with it.
+    private static func isBareRecoveredRecord(_ item: LibraryItem) -> Bool {
+        guard item.versions.count == 1, let version = item.versions.first,
+              version.number == 1,
+              version.artifacts.count == 1, let artifact = version.artifacts.first,
+              artifact.role == .video else {
+            return false
+        }
+        let fileName = (artifact.relativePath as NSString).lastPathComponent
+        return version.processing.state == .completed
+            && version.processing.stage == .recovery
+            && version.processing.attention == nil
+            && version.processing.actualModels == LibraryActualModels()
+            && version.processing.configuration == LibraryProcessingConfiguration()
+            && item.title == (fileName as NSString).deletingPathExtension
+            && item.tags == [recoveredTagName]
+            && item.source == nil
+            && item.thumbnail == nil
+            && item.note == nil
+            && !item.isPinned
+            && item.updatedAt == item.createdAt
     }
 
     // MARK: - Backups
@@ -367,6 +403,7 @@ public actor LibraryStore {
                     url: url,
                     date: date,
                     itemCount: document.envelope.items.count,
+                    unreadableItemCount: document.unreadableItemCount,
                     readability: .readable
                 )
             } catch LibraryStoreError.unsupportedSchemaVersion {
@@ -378,9 +415,11 @@ public actor LibraryStore {
         .sorted { $0.date == $1.date ? $0.url.path < $1.url.path : $0.date > $1.date }
     }
 
-    /// Adds the videos from a backup that the library does not have. Existing
-    /// records are never changed, the backup is only read, and importing it
-    /// again adds nothing. Returns the number of added videos.
+    /// Adds the videos from a backup that the library does not have. A bare
+    /// record made by finding the same file on disk gives way to the backup's
+    /// record; every other existing record stays as it is. The backup is only
+    /// read, and importing it again adds nothing. Returns the number of
+    /// restored videos.
     @discardableResult
     public func importBackup(at url: URL, now: Date = Date()) throws -> Int {
         guard isBackupFile(url) else { throw LibraryStoreError.unreadableBackup }
@@ -398,17 +437,36 @@ public actor LibraryStore {
 
         var knownIDs = live.itemIDs
         let knownPaths = live.artifactPaths
+        let liveRecords = live.rawRecords(inArray: "items")
+        var bareIDs = Set(envelope.items.filter { item in
+            Self.isBareRecoveredRecord(item)
+                && liveRecords[item.id].map(LibraryDocument.isFullyUnderstood) == true
+        }.map(\.id))
+        var replacedIDs = Set<UUID>()
         var imported: [LibraryItem] = []
         for var item in restored.items where !knownIDs.contains(item.id) {
-            let paths = item.versions.flatMap(\.artifacts).map(\.relativePath)
+            let paths = Set(item.versions.flatMap(\.artifacts).map(\.relativePath))
+            // Another bare record would add nothing to the one that is there.
+            let replaced = Self.isBareRecoveredRecord(item) ? [] : envelope.items.filter { existing in
+                bareIDs.contains(existing.id)
+                    && existing.versions.flatMap(\.artifacts).allSatisfy { paths.contains($0.relativePath) }
+            }.map(\.id)
             // A record without files has nothing that could already be known.
-            guard paths.isEmpty || !paths.allSatisfy(knownPaths.contains) else { continue }
+            guard !replaced.isEmpty || paths.isEmpty || !paths.isSubset(of: knownPaths) else { continue }
             knownIDs.insert(item.id)
             _ = interruptIfRunning(&item, now: now)
             imported.append(item)
+
+            if let position = envelope.items.firstIndex(where: { replaced.contains($0.id) }) {
+                envelope.items[position] = item
+                envelope.items.removeAll { replaced.contains($0.id) }
+                bareIDs.subtract(replaced)
+                replacedIDs.formUnion(replaced)
+            } else {
+                envelope.items.append(item)
+            }
         }
         guard !imported.isEmpty else { return 0 }
-        envelope.items.append(contentsOf: imported)
 
         // The sidebar lists envelope tags, so bring the ones now in use.
         let backupTags = backup.rawRecords(inArray: "tags")
@@ -421,6 +479,12 @@ public actor LibraryStore {
             } else {
                 envelope.tags.append(LibraryTag(name: name))
             }
+        }
+
+        if !replacedIDs.isEmpty,
+           !imported.contains(where: { $0.tags.contains(Self.recoveredTagName) }),
+           !live.isTagUsed(Self.recoveredTagName, ignoringItems: replacedIDs) {
+            envelope.tags.removeAll { $0.name == Self.recoveredTagName }
         }
 
         let previouslyCarried = carriedRecords

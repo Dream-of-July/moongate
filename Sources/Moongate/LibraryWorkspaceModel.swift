@@ -1582,12 +1582,22 @@ final class LibraryWorkspaceModel: ObservableObject {
             do {
                 let count = try await store.importBackup(at: backup.url)
                 try await reloadLibrary()
-                showToast(count == 0
-                    ? CoreL10n.t(L.Library.backupNothingNew)
-                    : CoreL10n.t(L.Library.backupRestored, count))
+                showToast(
+                    Self.restoreResult(restored: count, unreadable: backup.unreadableItemCount),
+                    style: backup.unreadableItemCount > 0 ? .warning : .info
+                )
             } catch {
                 showToast(CoreL10n.t(L.Library.backupFailed), style: .warning)
             }
+        }
+    }
+
+    static func restoreResult(restored: Int, unreadable: Int) -> String {
+        switch (restored, unreadable) {
+        case (0, 0): return CoreL10n.t(L.Library.backupNothingNew)
+        case (0, _): return CoreL10n.t(L.Library.backupNothingNewUnreadable, unreadable)
+        case (_, 0): return CoreL10n.t(L.Library.backupRestored, restored)
+        default: return CoreL10n.t(L.Library.backupRestoredUnreadable, restored, unreadable)
         }
     }
 

@@ -793,6 +793,8 @@ public enum L {
         public static let backupNewer = "L.Library.BackupNewer"
         public static let backupRestored = "L.Library.BackupRestored"
         public static let backupNothingNew = "L.Library.BackupNothingNew"
+        public static let backupRestoredUnreadable = "L.Library.BackupRestoredUnreadable"
+        public static let backupNothingNewUnreadable = "L.Library.BackupNothingNewUnreadable"
         public static let backupFailed = "L.Library.BackupFailed"
         public static let cannotOpen = "L.Library.CannotOpen"
         public static let cannotOpenNewer = "L.Library.CannotOpenNewer"
