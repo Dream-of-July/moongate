@@ -1720,6 +1720,15 @@ public class YtDlpEngine : IDownloadEngine
     internal static string FriendlyDownloadReason(string stderrTail)
     {
         var rawLine = SummarizeStderr(stderrTail);
+        // 先缺运行时、再过旧：两者最后一行都是 "Requested format is not available"，但修复动作不同。
+        if (IsMissingScriptRuntimeFailure(stderrTail))
+        {
+            return MissingScriptRuntimeMessage() + "\n" + rawLine;
+        }
+        if (IsOutdatedDownloaderFailure(stderrTail))
+        {
+            return OutdatedDownloaderMessage() + "\n" + rawLine;
+        }
         if (stderrTail.Contains("HTTP Error 403") || stderrTail.Contains("403 Forbidden"))
         {
             return L10n.T("资源拒绝访问（403），可能存在防盗链或地区限制。可先在浏览器确认视频能正常播放，或换一个候选来源。",
@@ -1918,9 +1927,70 @@ public class YtDlpEngine : IDownloadEngine
             "The site triggered access protection (HTTP 412) and refused the request. Retry later or switch networks.");
     }
 
+    private static bool HasNoScriptRuntimeWarning(string lower) =>
+        lower.Contains("no supported javascript runtime") || lower.Contains("runtime could not be found");
+
+    /// <summary>
+    /// 缺脚本运行时（deno）：yt-dlp 解 YouTube 的 n challenge 必须有 JS 运行时。没有运行时的每次 YouTube 解析
+    /// 都会先打一行 "No supported JavaScript runtime could be found"，所以这行警告本身不是证据：
+    /// 私享视频、地区限制、断网时它同样出现。只有失败本身表现为「格式被跳光」才算：最后一条 ERROR 是
+    /// "Requested format is not available"，或没有 ERROR 行但有 challenge 失败 / 只剩缩略图的警告。
+    /// 与 macOS isMissingScriptRuntimeFailure 同构。
+    /// </summary>
+    internal static bool IsMissingScriptRuntimeFailure(string stderr)
+    {
+        var lower = stderr.ToLowerInvariant();
+        if (!HasNoScriptRuntimeWarning(lower)) return false;
+        var lastError = lower.Split('\n')
+            .Select(l => l.Trim())
+            .LastOrDefault(l => l.StartsWith("error", StringComparison.Ordinal));
+        if (lastError is not null)
+        {
+            return lastError.Contains("requested format is not available");
+        }
+        return lower.Contains("n challenge solving failed")
+            || lower.Contains("signature solving failed")
+            || lower.Contains("only images are available");
+    }
+
+    /// <summary>
+    /// 下载器过旧：解不开站点当前的播放器校验（n challenge / 签名），于是只剩缩略图可用。
+    /// 缺脚本运行时也会让校验失败，但那是「安装组件」而不是「更新组件」，这里排除。
+    /// 与 macOS isOutdatedDownloaderFailure 同构。
+    /// </summary>
+    internal static bool IsOutdatedDownloaderFailure(string stderr)
+    {
+        var lower = stderr.ToLowerInvariant();
+        if (HasNoScriptRuntimeWarning(lower)) return false;
+        return lower.Contains("n challenge solving failed")
+            || lower.Contains("nsig extraction failed")
+            || lower.Contains("signature extraction failed")
+            || lower.Contains("only images are available");
+    }
+
+    private static string MissingScriptRuntimeMessage() =>
+        L10n.T("缺少脚本运行时（deno），解不开网站的播放器校验。请在「设置」里重新下载依赖组件后重试。",
+            "缺少腳本執行環境（deno），解不開網站的播放器驗證。請在「設定」裡重新下載依賴元件後重試。",
+            "The script runtime (deno) is missing, so the site's player check cannot be solved. Re-download the components in Settings and try again.");
+
+    private static string OutdatedDownloaderMessage() =>
+        L10n.T("下载组件版本过旧，解不开网站现在的播放器校验。请在「设置」里重新下载依赖组件后重试。",
+            "下載元件版本過舊，解不開網站目前的播放器驗證。請在「設定」裡重新下載依賴元件後重試。",
+            "The downloader is out of date and can no longer read this site's player. Re-download the components in Settings and try again.");
+
     /// <summary>解析阶段错误的中文化（自动重试一次后仍失败才会走到这里）。</summary>
     internal static string FriendlyAnalyzeMessage(string stderr)
     {
+        // 必须先于下面的「临时风控」分支：缺脚本运行时、下载器过旧时最后一行同样是
+        // "Requested format is not available"。顺序：缺运行时 → 过旧 → 其余。
+        if (IsMissingScriptRuntimeFailure(stderr))
+        {
+            return MissingScriptRuntimeMessage();
+        }
+        if (IsOutdatedDownloaderFailure(stderr))
+        {
+            return OutdatedDownloaderMessage();
+        }
         if (stderr.Contains("Requested format is not available"))
         {
             return L10n.T("站点暂时没有返回可用的清晰度（多为临时风控），请稍后重试；若反复出现，可在设置里重新登录。",
