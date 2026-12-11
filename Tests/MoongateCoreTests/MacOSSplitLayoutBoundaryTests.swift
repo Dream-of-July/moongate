@@ -222,7 +222,7 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         XCTAssertFalse(remove.contains("cancelTask("), "移出资料库不能顺手停止下载")
         XCTAssertTrue(undo.contains("store.insertIfAbsent(removedItemForUndo)"),
                       "撤销只补回缺少的记录，不覆盖已经回来的那一条")
-        XCTAssertTrue(undo.contains("suppressedQueueLibraryItemIDs.remove(removedItemForUndo.id)"))
+        XCTAssertTrue(undo.contains("resumeQueueUpdates(for: [removedItemForUndo.id])"))
         XCTAssertTrue(synchronize.contains("!suppressedQueueLibraryItemIDs.contains($0.libraryItemID)"))
         XCTAssertTrue(toast.contains("Task.sleep("), "提示会自己消失")
         XCTAssertTrue(view.contains("LibraryToastView("))
@@ -253,6 +253,12 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
 
         XCTAssertTrue(trash.contains("guard processing(for: item.id)?.state.isActive != true"),
                       "模型层也要拒绝进行中任务的废纸篓操作")
+        let accepts = try XCTUnwrap(trash.range(of: "guard isUnsaved(item.id) || libraryAcceptsChanges() else { return }"))
+        let trashing = try XCTUnwrap(trash.range(of: "FileManager.default.trashItem("))
+        XCTAssertLessThan(accepts.lowerBound, trashing.lowerBound, "资料库打不开时，先拒绝，再谈动文件")
+        let failure = try XCTUnwrap(slice(trash, from: "// The record is still there", to: "movedToTrashRemoveFailed"))
+        XCTAssertTrue(failure.contains("suppressedQueueLibraryItemIDs.remove(item.id)"),
+                      "记录没移掉，它的任务结果就还要继续保存")
         XCTAssertTrue(trash.contains("guard !existingURLs.isEmpty"))
         XCTAssertTrue(trash.contains("FileManager.default.trashItem(at: url, resultingItemURL: nil)"),
                       "只移到废纸篓，不直接删除")
@@ -415,7 +421,7 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         }
         XCTAssertFalse(model.contains("store.upsert("), "内存里的整条记录可能比磁盘上的旧")
         let remove = try XCTUnwrap(body(of: "removeFromLibrary", in: model))
-        XCTAssertTrue(remove.contains("if accessProblem != nil, unsavedItemIDs.contains(targetItemID) {"),
+        XCTAssertTrue(remove.contains("if isUnsaved(targetItemID) {"),
                       "没有存进资料库的下载可以直接移出列表")
         XCTAssertTrue(try XCTUnwrap(body(of: "libraryOperationFailed", in: model)).contains("L.Library.cannotOpen"))
     }
@@ -423,7 +429,7 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
     func testMenuCommandStaysPendingWhileASheetIsUp() throws {
         let model = try source("LibraryWorkspaceModel.swift")
         let run = try XCTUnwrap(body(of: "runPendingLibraryCommand", in: model))
-        let guarded = try XCTUnwrap(run.range(of: "!isPresentingSheet"))
+        let guarded = try XCTUnwrap(run.range(of: "guard showsItsSheet || !isPresentingSheet else { return }"))
         let cleared = try XCTUnwrap(run.range(of: "AppWorkspaceCommand.pendingLibraryCommand = nil"))
         XCTAssertLessThan(guarded.lowerBound, cleared.lowerBound, "弹窗还在时不能把请求丢掉")
         XCTAssertTrue(model.contains("publisher(for: NSWindow.didEndSheetNotification)"), "弹窗收起后接着执行")
@@ -436,12 +442,27 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         XCTAssertEqual(model.components(separatedBy: "AccessibilityNotification.Announcement(").count - 1, 1)
     }
 
-    func testRestoreLetsRestoredVideosBeSavedAgainAndDropsAStaleUndo() throws {
-        let restore = try XCTUnwrap(body(of: "restore", in: try source("LibraryWorkspaceModel.swift")))
-        XCTAssertTrue(restore.contains("suppressedQueueLibraryItemIDs.subtract(restored.map(\\.id))"))
-        XCTAssertTrue(restore.contains("queueSynchronizationGate.invalidateAfterFailure()"))
-        XCTAssertTrue(restore.contains("receiveQueue(appModel.queue.items)"))
+    func testVideosThatComeBackAreSavedAgainAndAStaleUndoIsDropped() throws {
+        let model = try source("LibraryWorkspaceModel.swift")
+        let restore = try XCTUnwrap(body(of: "restore", in: model))
+        let resume = try XCTUnwrap(body(of: "resumeQueueUpdates", in: model))
+        let replay = try XCTUnwrap(body(of: "replayQueue", in: model))
+
+        XCTAssertTrue(restore.contains("resumeQueueUpdates(for: restored.map(\\.id))"))
         XCTAssertTrue(restore.contains("Self.isBack(removedItemForUndo, in: restored)"))
+        XCTAssertTrue(try XCTUnwrap(body(of: "undoRemoveUnsavedItem", in: model)).contains("resumeQueueUpdates(for: [item.id])"))
+        XCTAssertTrue(resume.contains("suppressedQueueLibraryItemIDs.subtract(itemIDs)"))
+        XCTAssertTrue(resume.contains("replayQueue()"))
+        XCTAssertTrue(replay.contains("queueSynchronizationGate.invalidateAfterFailure()"))
+        XCTAssertTrue(replay.contains("receiveQueue(appModel.queue.items)"))
+    }
+
+    func testARelinkedFileIsUsedForEveryLaterQueueSnapshot() throws {
+        let model = try source("LibraryWorkspaceModel.swift")
+        let relink = try XCTUnwrap(body(of: "relinkMissingArtifact", in: model))
+        XCTAssertTrue(relink.contains("useRelinkedArtifact(replacement, insteadOf: original, versionID: versionID)"))
+        XCTAssertTrue(relink.contains("replayQueue()"))
+        XCTAssertTrue(try XCTUnwrap(body(of: "artifactsForQueueItem", in: model)).contains("relinkedArtifacts.applied("))
     }
 
     func testRestoreFromBackupNeedsAnExplicitConfirmation() throws {
