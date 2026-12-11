@@ -90,6 +90,13 @@ private struct BrowseViewMenuItems: View {
         }
         .disabled(browse == nil)
 
+        Button(localizer.t(L.Library.largerCovers)) { _ = browse?.enlargeCovers() }
+            .keyboardShortcut("+", modifiers: .command)
+            .disabled(browse?.layout != .grid || browse?.canEnlargeCovers != true || availability.canGoBack)
+        Button(localizer.t(L.Library.smallerCovers)) { _ = browse?.shrinkCovers() }
+            .keyboardShortcut("-", modifiers: .command)
+            .disabled(browse?.layout != .grid || browse?.canShrinkCovers != true || availability.canGoBack)
+
         Divider()
 
         let showsInspector = target?.workspace.showInspector == true

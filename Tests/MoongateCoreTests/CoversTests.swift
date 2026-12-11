@@ -197,7 +197,7 @@ final class CoversTests: XCTestCase {
         XCTAssertTrue(ThumbnailCoverRequest.shows(loadedFor: pictureOnly, current: pictureOnly))
         XCTAssertFalse(ThumbnailCoverRequest.shows(loadedFor: pictureOnly, current: other))
         XCTAssertFalse(ThumbnailCoverRequest.shows(loadedFor: nil, current: pictureOnly))
-        XCTAssertFalse(ThumbnailCoverRequest.shows(loadedFor: pictureOnly, current: withVideo))
+        XCTAssertTrue(ThumbnailCoverRequest.shows(loadedFor: pictureOnly, current: withVideo), "The cover stays while the downloaded file arrives")
         // Both share one memory entry, so the switch is redrawn at once.
         XCTAssertEqual(pictureOnly.memoryKey, withVideo.memoryKey)
         XCTAssertEqual(ThumbnailCoverRequest(remoteURL: nil, videoFileURL: video).memoryKey, video)

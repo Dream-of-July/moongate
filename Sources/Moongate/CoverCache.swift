@@ -27,8 +27,12 @@ struct ThumbnailCoverRequest: Hashable, Sendable {
     /// Whether an image that was loaded for one request may be drawn while
     /// the view shows another. SwiftUI draws a reused view with its new input
     /// before `onChange` runs, so the body checks this as well.
+    /// Requests that share a memory entry show the same picture, so a video
+    /// file arriving under an existing cover keeps it on screen instead of
+    /// blinking to the placeholder while the new request reloads.
     static func shows(loadedFor: Self?, current: Self) -> Bool {
-        loadedFor == current
+        guard let loadedFor else { return false }
+        return loadedFor == current || (loadedFor.memoryKey != nil && loadedFor.memoryKey == current.memoryKey)
     }
 }
 

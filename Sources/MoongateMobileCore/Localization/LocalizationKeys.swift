@@ -839,6 +839,8 @@ public enum L {
         public static let showActivity = "L.Library.ShowActivity"
         public static let goBack = "L.Library.GoBack"
         public static let openItem = "L.Library.OpenItem"
+        public static let largerCovers = "L.Library.LargerCovers"
+        public static let smallerCovers = "L.Library.SmallerCovers"
     }
 
     public enum Core {

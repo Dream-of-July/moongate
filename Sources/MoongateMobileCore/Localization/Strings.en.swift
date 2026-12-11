@@ -797,6 +797,8 @@ extension LocalizationTables {
         L.Library.showActivity: "Show Activity",
         L.Library.goBack: "Back",
         L.Library.openItem: "Open",
+        L.Library.largerCovers: "Bigger Covers",
+        L.Library.smallerCovers: "Smaller Covers",
 
         L.Core.errorBinaryNotFound: "Cannot find %1$@. Confirm it was installed with Homebrew (brew install %2$@).",
         L.Core.errorSniffFailed: "No downloadable video was found on this page. %@",
