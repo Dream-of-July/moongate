@@ -741,11 +741,13 @@ final class LibraryForwardCompatibilityTests: XCTestCase {
         try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
         let intermediates = [
             "Talk [abc-1_2].transcoding.1A2B3C4D.mp4", "Talk [abc-1_2].f137.mp4", "Talk [abc-1_2].f251-drc.webm", "Talk [abc-1_2].f30080.mp4",
-            "Talk [abc-1_2].fhls-1080p.mp4", "Talk [abc-1_2].temp.mp4"
+            "Talk [abc-1_2].fhls-1080p.mp4", "Talk [abc-1_2].temp.mp4",
+            "Talk [abc-1_2].fhls-audio-en.mp4", "Talk [abc-1_2].fhls-fastly_skyfire-audio-high-Original.mp4",
+            "Talk [abc-1_2].fhttp-dash-audio.mp4"
         ]
         let videos = [
             "Aperture.f16.mp4", "Talk [abc-1_2].final.mp4", "Talk [abc-1_2].mp4",
-            "Talk [abc-1_2].zh.mp4", "Weather.temp.mp4"
+            "Talk [abc-1_2].zh.mp4", "Weather.temp.mp4", "Talk [abc-1_2].fr.mp4", "Talk [abc-1_2].fil.mp4"
         ]
         for name in intermediates + videos {
             try Data("movie".utf8).write(to: downloads.appendingPathComponent(name))

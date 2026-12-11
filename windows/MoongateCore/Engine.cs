@@ -1427,7 +1427,12 @@ public class YtDlpEngine : IDownloadEngine
             var destPrefix = destDir.EndsWith(sep) ? destDir : destDir + sep;
             var printedPaths = new List<string>();
             var printedLock = new object();
+            var ownOutputNames = new HashSet<string>(StringComparer.Ordinal);
             var progressTracker = new DownloadProgressTracker(ExpectedMediaDownloadCount(request.FormatId));
+            IReadOnlySet<string> SnapshotOwnNames()
+            {
+                lock (printedLock) return new HashSet<string>(ownOutputNames, StringComparer.Ordinal);
+            }
             int status = -1;
             string stderrTail = "";
             // 首次下载偶发 "Requested format is not available"（YouTube n-challenge 冷启动 /
@@ -1435,7 +1440,7 @@ public class YtDlpEngine : IDownloadEngine
             // 自动重试一次省掉用户手动再点；仅对该可恢复错误重试，其它错误立即上抛。
             for (var attempt = 0; attempt < 2; attempt++)
             {
-                lock (printedLock) printedPaths.Clear();
+                lock (printedLock) { printedPaths.Clear(); ownOutputNames.Clear(); }
                 try
                 {
                     (status, stderrTail) = await RunDownloadProcessHookAsync(
@@ -1446,6 +1451,10 @@ public class YtDlpEngine : IDownloadEngine
                         onLine: line =>
                         {
                             if (ParseProgressLine(line, progressTracker) is { } update) progress(update);
+                            foreach (var own in OwnOutputNames(line))
+                            {
+                                lock (printedLock) ownOutputNames.Add(own);
+                            }
                             if (line.StartsWith(destPrefix, StringComparison.Ordinal))
                             {
                                 lock (printedLock)
@@ -1472,7 +1481,7 @@ public class YtDlpEngine : IDownloadEngine
                     // 取消路径：进程已确认退出，先清掉残留的临时文件再上抛。
                     if (e is MoongateException { Kind: MoongateErrorKind.Cancelled } or OperationCanceledException)
                     {
-                        CleanupTemporaryFiles(destDir, request.VideoId);
+                        CleanupTemporaryFiles(destDir, request.VideoId, SnapshotOwnNames());
                     }
                     throw;
                 }
@@ -1488,7 +1497,7 @@ public class YtDlpEngine : IDownloadEngine
             // control 取消会直接杀进程树（不经由 ct）：归一化为取消而非「下载失败」。
             if (control?.IsCancelled == true)
             {
-                CleanupTemporaryFiles(destDir, request.VideoId);
+                CleanupTemporaryFiles(destDir, request.VideoId, SnapshotOwnNames());
                 throw MoongateException.Cancelled();
             }
 
@@ -1646,7 +1655,7 @@ public class YtDlpEngine : IDownloadEngine
     }
 
     /// <summary>取消后清理 yt-dlp 留下的临时文件（.part / .ytdl / 分片 .part-Frag…）。</summary>
-    internal static void CleanupTemporaryFiles(string directory, string videoId)
+    internal static void CleanupTemporaryFiles(string directory, string videoId, IReadOnlySet<string>? ownOutputNames = null)
     {
         var marker = $"[{videoId}]";
         string[] contents;
@@ -1664,7 +1673,7 @@ public class YtDlpEngine : IDownloadEngine
             if (!name.Contains(marker)) continue;
             var ext = ExtensionOf(file);
             if (ext == "part" || ext == "ytdl" || name.Contains(".part-Frag")
-                || IsSeparateStreamLeftover(name, marker))
+                || (ownOutputNames is not null && ownOutputNames.Contains(name) && IsSeparateStreamFileName(name)))
             {
                 try { File.Delete(file); } catch { /* 忽略 */ }
             }
@@ -1672,16 +1681,44 @@ public class YtDlpEngine : IDownloadEngine
     }
 
     /// <summary>
-    /// yt-dlp 合并前的分轨文件 "title [id].f137.mp4" 与合并临时文件 "title [id].temp.mp4"。
-    /// 只认 marker 之后紧跟的 ".f数字….ext" / ".temp.ext"：字幕 "[id].fr.srt"、成品 "[id].mp4" 都不匹配。
+    /// 分轨文件与合并临时文件的命名规则，取消清理共用（与 macOS DownloadIntermediateNaming 同构）。
+    /// yt-dlp 把每路流命名为 "title [id].f&lt;format_id&gt;.ext"，合并中间文件为 "title [id].temp.ext"。
+    /// format_id 可以是数字开头（137、251-drc）、协议前缀（hls-1080、hls-audio-en、http-dash-audio、dash-video=1000，
+    /// 可以不含数字），或 "字母-…数字…"。字幕 "[id].fr.srt"、成品 "[id].mp4"、不带 "[id]" 的名字一律不匹配。
     /// </summary>
-    internal static bool IsSeparateStreamLeftover(string name, string marker)
+    internal static bool IsSeparateStreamFileName(string name)
     {
-        var index = name.LastIndexOf(marker, StringComparison.Ordinal);
-        if (index < 0) return false;
+        var ext = ExtensionOf(name);
+        if (SubtitleExtensions.Contains(ext)) return false;
+        var dot = name.LastIndexOf('.');
+        if (dot <= 0) return false;
         return System.Text.RegularExpressions.Regex.IsMatch(
-            name[(index + marker.Length)..],
-            @"^\.(?:f\d[A-Za-z0-9_-]*|temp)\.[A-Za-z0-9]+$");
+            name[..dot],
+            @"\[[^\[\]]+\]\.(?:temp|f(?:[0-9][\w-]*|(?:hls|dash|http|https|m3u8|rtmp|ism|mss)(?:-[\w.=-]*)?|[A-Za-z]+-[\w.=-]*[0-9][\w.=-]*))$");
+    }
+
+    /// <summary>
+    /// 本次运行里 yt-dlp 自己报出的文件名："[download] Destination: path" 与 "[Merger] Merging formats into \"path\""
+    /// （后者连带合并临时文件 "stem.temp.ext"）。取消清理只动这些：同一视频别的任务留下的分轨文件不在其中。
+    /// </summary>
+    internal static IReadOnlyList<string> OwnOutputNames(string line)
+    {
+        const string destination = "[download] Destination: ";
+        const string merging = "[Merger] Merging formats into \"";
+        static string BaseName(string path) => path[(path.LastIndexOfAny(['/', '\\']) + 1)..];
+        if (line.StartsWith(destination, StringComparison.Ordinal))
+        {
+            var name = BaseName(line[destination.Length..].Trim());
+            return name.Length == 0 ? [] : [name];
+        }
+        if (line.StartsWith(merging, StringComparison.Ordinal) && line.EndsWith('"'))
+        {
+            var name = BaseName(line[merging.Length..^1]);
+            if (name.Length == 0) return [];
+            var dot = name.LastIndexOf('.');
+            return dot <= 0 ? [name, name + ".temp"] : [name, name[..dot] + ".temp" + name[dot..]];
+        }
+        return [];
     }
 
     private static readonly string[] ProcessingPrefixes =
@@ -1740,13 +1777,9 @@ public class YtDlpEngine : IDownloadEngine
             return DrmProtectedMessage() + "\n" + rawLine;
         }
         // 先缺运行时、再过旧：两者最后一行都是 "Requested format is not available"，但修复动作不同。
-        if (IsMissingScriptRuntimeFailure(stderrTail))
+        if (IsMissingScriptRuntimeFailure(stderrTail) || IsOutdatedDownloaderFailure(stderrTail))
         {
             return ScriptRuntimeFailureMessage(denoInstalled) + "\n" + rawLine;
-        }
-        if (IsOutdatedDownloaderFailure(stderrTail))
-        {
-            return OutdatedDownloaderMessage() + "\n" + rawLine;
         }
         if (stderrTail.Contains("HTTP Error 403") || stderrTail.Contains("403 Forbidden"))
         {
@@ -1963,7 +1996,9 @@ public class YtDlpEngine : IDownloadEngine
         var lastError = LastErrorLine(lower);
         if (lastError is not null)
         {
-            return lastError.Contains("requested format is not available");
+            // 运行时警告已在前面保证；"No video formats found" 只在它同时出现时才算（普通不支持的链接没有这行警告）。
+            return lastError.Contains("requested format is not available")
+                || lastError.Contains("no video formats found");
         }
         return lower.Contains("n challenge solving failed")
             || lower.Contains("signature solving failed")
@@ -1982,12 +2017,19 @@ public class YtDlpEngine : IDownloadEngine
         // 警告之后另有原因的失败（磁盘满、断网、权限…）不能被它带成「过旧」：
         // 有 ERROR 行时，最后一条必须是格式缺失，或本身就是 nsig / 签名提取失败。
         var lastError = LastErrorLine(lower);
-        if (lastError is not null
-            && !lastError.Contains("requested format is not available")
-            && !lastError.Contains("nsig extraction failed")
-            && !lastError.Contains("signature extraction failed"))
+        if (lastError is not null)
         {
-            return false;
+            if (lastError.Contains("no video formats found"))
+            {
+                // 所有格式都被跳光时 yt-dlp 以此结尾；必须同时有 challenge 失败的警告，普通不支持的链接不受影响。
+                return lower.Contains("n challenge solving failed") || lower.Contains("signature solving failed");
+            }
+            if (!lastError.Contains("requested format is not available")
+                && !lastError.Contains("nsig extraction failed")
+                && !lastError.Contains("signature extraction failed"))
+            {
+                return false;
+            }
         }
         return lower.Contains("n challenge solving failed")
             || lower.Contains("nsig extraction failed")
@@ -2004,6 +2046,8 @@ public class YtDlpEngine : IDownloadEngine
     /// 缺运行时的失败里 deno 其实已装：yt-dlp 不认它（版本不合），重新下载拿到的是同一个文件，
     /// 要靠新版月之门带来新的受管组件，所以按「过旧」处理。denoInstalled 供测试注入。
     /// </summary>
+    // 没装 deno（含登录态下 yt-dlp 不打运行时警告、只留 n challenge 失败的情形）→ 重新下载组件会装上；
+    // 已装 deno 仍失败 → 下载器或 deno 过旧，按「过旧」处理。
     private static string ScriptRuntimeFailureMessage(bool? denoInstalled) =>
         (denoInstalled ?? BinaryLocator.Locate("deno") is not null)
             ? OutdatedDownloaderMessage()
@@ -2025,9 +2069,9 @@ public class YtDlpEngine : IDownloadEngine
             "The script runtime (deno) is missing, so the site's player check cannot be solved. Re-download the components in Settings and try again.");
 
     private static string OutdatedDownloaderMessage() =>
-        L10n.T("下载组件版本过旧，解不开网站现在的播放器校验。请更新月之门后重试。",
-            "下載元件版本過舊，解不開網站目前的播放器驗證。請更新月之門後再試。",
-            "The downloader is out of date and can no longer read this site's player. Update Moongate and try again.");
+        L10n.T("下载组件版本过旧，解不开网站现在的播放器校验。请先更新月之门，再到设置里重新下载组件。",
+            "下載元件版本過舊，解不開網站目前的播放器驗證。請先更新月之門，再到設定裡重新下載元件。",
+            "The downloader is out of date and can no longer read this site's player. Update Moongate first, then re-download the components in Settings.");
 
     /// <summary>解析阶段错误的中文化（自动重试一次后仍失败才会走到这里）。</summary>
     internal static string FriendlyAnalyzeMessage(string stderr, bool? denoInstalled = null)
@@ -2038,13 +2082,9 @@ public class YtDlpEngine : IDownloadEngine
         }
         // 必须先于下面的「临时风控」分支：缺脚本运行时、下载器过旧时最后一行同样是
         // "Requested format is not available"。顺序：缺运行时 → 过旧 → 其余。
-        if (IsMissingScriptRuntimeFailure(stderr))
+        if (IsMissingScriptRuntimeFailure(stderr) || IsOutdatedDownloaderFailure(stderr))
         {
             return ScriptRuntimeFailureMessage(denoInstalled);
-        }
-        if (IsOutdatedDownloaderFailure(stderr))
-        {
-            return OutdatedDownloaderMessage();
         }
         if (stderr.Contains("Requested format is not available"))
         {

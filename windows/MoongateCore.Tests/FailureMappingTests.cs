@@ -25,19 +25,23 @@ public class FailureMappingTests
 
     public enum Kind { Missing, Outdated, Other }
 
-    public static TheoryData<string, string, Kind, Kind> Samples => new()
+    public static TheoryData<string, string, Kind, Kind, bool> Samples => new()
     {
-        { "missing runtime, formats skipped", Join(RuntimeWarning, NChallengeWarning, ImagesWarning, FormatError), Kind.Missing, Kind.Missing },
-        { "missing runtime, warning and format error only", Join(RuntimeWarning, FormatError), Kind.Missing, Kind.Missing },
-        { "missing runtime, no ERROR line but formats degraded", Join(RuntimeWarning, NChallengeWarning, ImagesWarning), Kind.Missing, Kind.Missing },
-        { "outdated downloader with a runtime present", Join(OutdatedWarning, ProviderWarning, NChallengeWarning, ImagesWarning, FormatError), Kind.Outdated, Kind.Outdated },
-        { "both signals: runtime wins", Join(OutdatedWarning, RuntimeWarning, NChallengeWarning, ImagesWarning, FormatError), Kind.Missing, Kind.Missing },
-        { "genuine format error, neither signal", FormatError, Kind.Other, Kind.Other },
-        { "private video with the runtime warning", Join(RuntimeWarning, "ERROR: [youtube] abc123: Private video. Sign in if you've been granted access to this video"), Kind.Other, Kind.Other },
-        { "geo block with the runtime warning", Join(RuntimeWarning, "ERROR: [youtube] abc123: The uploader has not made this video available in your country"), Kind.Other, Kind.Other },
-        { "network down with the runtime warning", Join(RuntimeWarning, "ERROR: [youtube] abc123: Unable to download API page: <urlopen error timed out>"), Kind.Other, Kind.Other },
-        { "network drop mid download after degraded formats", Join(RuntimeWarning, NChallengeWarning, "ERROR: unable to download video data: <urlopen error [Errno 54] Connection reset by peer>"), Kind.Other, Kind.Other },
-        { "403 with the runtime warning", Join(RuntimeWarning, "ERROR: unable to download video data: HTTP Error 403: Forbidden"), Kind.Other, Kind.Other },
+        { "missing runtime, formats skipped", Join(RuntimeWarning, NChallengeWarning, ImagesWarning, FormatError), Kind.Missing, Kind.Missing, false },
+        { "missing runtime, warning and format error only", Join(RuntimeWarning, FormatError), Kind.Missing, Kind.Missing, false },
+        { "missing runtime, no ERROR line but formats degraded", Join(RuntimeWarning, NChallengeWarning, ImagesWarning), Kind.Missing, Kind.Missing, false },
+        { "outdated downloader with a runtime present", Join(OutdatedWarning, ProviderWarning, NChallengeWarning, ImagesWarning, FormatError), Kind.Outdated, Kind.Outdated, true },
+        { "both signals: runtime wins", Join(OutdatedWarning, RuntimeWarning, NChallengeWarning, ImagesWarning, FormatError), Kind.Missing, Kind.Missing, false },
+        { "outdated signals but deno not installed (no runtime warning)", Join(NChallengeWarning, ImagesWarning, FormatError), Kind.Missing, Kind.Missing, false },
+        { "challenge failed and no formats left, deno installed", Join(NChallengeWarning, "ERROR: [youtube] abc123: No video formats found!; please report this issue"), Kind.Outdated, Kind.Outdated, true },
+        { "runtime missing and no formats left", Join(RuntimeWarning, NChallengeWarning, "ERROR: [youtube] abc123: No video formats found!; please report this issue"), Kind.Missing, Kind.Missing, false },
+        { "ordinary unsupported link keeps its own message", "ERROR: [generic] example: No video formats found!; please report this issue", Kind.Other, Kind.Other, true },
+        { "genuine format error, neither signal", FormatError, Kind.Other, Kind.Other, false },
+        { "private video with the runtime warning", Join(RuntimeWarning, "ERROR: [youtube] abc123: Private video. Sign in if you've been granted access to this video"), Kind.Other, Kind.Other, false },
+        { "geo block with the runtime warning", Join(RuntimeWarning, "ERROR: [youtube] abc123: The uploader has not made this video available in your country"), Kind.Other, Kind.Other, false },
+        { "network down with the runtime warning", Join(RuntimeWarning, "ERROR: [youtube] abc123: Unable to download API page: <urlopen error timed out>"), Kind.Other, Kind.Other, false },
+        { "network drop mid download after degraded formats", Join(RuntimeWarning, NChallengeWarning, "ERROR: unable to download video data: <urlopen error [Errno 54] Connection reset by peer>"), Kind.Other, Kind.Other, false },
+        { "403 with the runtime warning", Join(RuntimeWarning, "ERROR: unable to download video data: HTTP Error 403: Forbidden"), Kind.Other, Kind.Other, false },
     };
 
     private static string Join(params string[] lines) => string.Join("\n", lines);
@@ -47,20 +51,20 @@ public class FailureMappingTests
         // The mapped message names the remedy; the genuine and unrelated cases must not.
         var mentionsRuntime = message.Contains("deno") || message.Contains("脚本运行时") || message.Contains("腳本執行環境");
         var mentionsOutdated = message.Contains("版本过旧") || message.Contains("版本過舊") || message.Contains("out of date");
-        // The remedy differs: the pinned yt-dlp only moves with a new Moongate, deno is fixed by re-downloading.
-        var redownloads = message.Contains("重新下载") || message.Contains("重新下載") || message.Contains("Re-download");
+        // The remedy differs: a missing deno is fixed by re-downloading; an outdated yt-dlp needs a new Moongate first, then a re-download.
+        var redownloads = message.Contains("重新下载") || message.Contains("重新下載") || message.Contains("e-download");
         var updatesApp = message.Contains("更新月之门") || message.Contains("更新月之門") || message.Contains("Update Moongate");
         return expected switch
         {
             Kind.Missing => mentionsRuntime && !mentionsOutdated && redownloads && !updatesApp ? "ok" : "not missing: " + message,
-            Kind.Outdated => mentionsOutdated && !mentionsRuntime && updatesApp && !redownloads ? "ok" : "not outdated: " + message,
+            Kind.Outdated => mentionsOutdated && !mentionsRuntime && updatesApp && redownloads ? "ok" : "not outdated: " + message,
             _ => !mentionsRuntime && !mentionsOutdated ? "ok" : "unexpected component message: " + message,
         };
     }
 
     [Theory]
     [MemberData(nameof(Samples))]
-    public void FriendlyAnalyzeMessage_FollowsSignalPrecedence(string name, string stderr, Kind analyze, Kind download)
+    public void FriendlyAnalyzeMessage_FollowsSignalPrecedence(string name, string stderr, Kind analyze, Kind download, bool deno)
     {
         _ = name; _ = download;
         foreach (var language in new[] { CoreLanguage.Chinese, CoreLanguage.TraditionalChinese, CoreLanguage.English })
@@ -69,7 +73,7 @@ public class FailureMappingTests
             L10n.Language = language;
             try
             {
-                var message = YtDlpEngine.FriendlyAnalyzeMessage(stderr, denoInstalled: false);
+                var message = YtDlpEngine.FriendlyAnalyzeMessage(stderr, denoInstalled: deno);
                 Assert.Equal("ok", Classify(message, analyze));
                 if (analyze != Kind.Other)
                 {
@@ -87,7 +91,7 @@ public class FailureMappingTests
 
     [Theory]
     [MemberData(nameof(Samples))]
-    public void FriendlyDownloadReason_FollowsSignalPrecedence(string name, string stderr, Kind analyze, Kind download)
+    public void FriendlyDownloadReason_FollowsSignalPrecedence(string name, string stderr, Kind analyze, Kind download, bool deno)
     {
         _ = name; _ = analyze;
         foreach (var language in new[] { CoreLanguage.Chinese, CoreLanguage.TraditionalChinese, CoreLanguage.English })
@@ -96,7 +100,7 @@ public class FailureMappingTests
             L10n.Language = language;
             try
             {
-                var reason = YtDlpEngine.FriendlyDownloadReason(stderr, denoInstalled: false);
+                var reason = YtDlpEngine.FriendlyDownloadReason(stderr, denoInstalled: deno);
                 Assert.Equal("ok", Classify(reason.Split('\n')[0], download));
             }
             finally
@@ -205,26 +209,59 @@ public class FailureMappingTests
     }
 
     [Fact]
-    public void CancelCleanup_RemovesOnlyThisTasksSeparateStreamFiles()
+    public void CancelCleanup_RemovesOnlyStreamsNamedInThisRunsOutput()
     {
         var dir = Path.Combine(Path.GetTempPath(), $"moongate-streamcleanup-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         try
         {
-            string[] removed = ["Title [abc123].f137.mp4", "Title [abc123].f251-drc.webm", "Title [abc123].temp.mp4"];
+            var own = new HashSet<string>();
+            foreach (var line in new[]
+            {
+                $"[download] Destination: {dir}/Title [abc123].f137.mp4",
+                $"[download] Destination: {dir}/Title [abc123].fhls-audio-en.mp4",
+                $"[Merger] Merging formats into \"{dir}/Title [abc123].mp4\"",
+            })
+            {
+                foreach (var name in YtDlpEngine.OwnOutputNames(line)) own.Add(name);
+            }
+            Assert.Contains("Title [abc123].temp.mp4", own);
+            string[] removed = ["Title [abc123].f137.mp4", "Title [abc123].fhls-audio-en.mp4", "Title [abc123].temp.mp4", "Title [abc123].f999.mp4.part"];
             string[] kept =
             [
-                "Title [abc123].mp4", "Title [abc123].fr.srt", "Title [abc1234].f137.mp4",
-                "Title [other].f137.mp4", "Title [other].temp.mp4", "Title abc123.f137.mp4",
+                "Title [abc123].f136.mp4", "Title [abc123].fhls-1080.mp4",
+                "Title [abc123].mp4", "Title [abc123].fr.srt", "Title [abc123].fil.vtt",
+                "Title [abc1234].f137.mp4", "Title [other].f137.mp4", "Title [other].temp.mp4", "Title abc123.f137.mp4",
             ];
             foreach (var name in removed.Concat(kept)) File.WriteAllText(Path.Combine(dir, name), "x");
-            YtDlpEngine.CleanupTemporaryFiles(dir, "abc123");
+            YtDlpEngine.CleanupTemporaryFiles(dir, "abc123", own);
             foreach (var name in removed) Assert.False(File.Exists(Path.Combine(dir, name)), name);
             foreach (var name in kept) Assert.True(File.Exists(Path.Combine(dir, name)), name);
         }
         finally
         {
             Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void SeparateStreamNamingRule()
+    {
+        foreach (var name in new[]
+        {
+            "T [x].f137.mp4", "T [x].f251-drc.webm", "T [x].fhls-1080p.mp4", "T [x].fhls-audio-en.mp4",
+            "T [x].fhls-fastly_skyfire-audio-high-Original.mp4", "T [x].fhttp-dash-audio.m4a",
+            "T [x].fdash-video=1000.mp4", "T [x].temp.mp4",
+        })
+        {
+            Assert.True(YtDlpEngine.IsSeparateStreamFileName(name), name);
+        }
+        foreach (var name in new[]
+        {
+            "T [x].fr.srt", "T [x].fil.vtt", "T [x].fr.mp4", "T [x].fil.mp4", "T [x].mp4", "T.f137.mp4", "T [x].f137.srt",
+        })
+        {
+            Assert.False(YtDlpEngine.IsSeparateStreamFileName(name), name);
         }
     }
 }

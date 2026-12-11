@@ -26,6 +26,22 @@ private final class DataBuffer: @unchecked Sendable {
     }
 }
 
+/// yt-dlp 合并前分轨文件与合并临时文件的命名规则，取消清理和「在磁盘上找视频」共用。
+/// yt-dlp 把每路流命名为 "<title> [id].f<format_id>.<ext>"，合并中间文件为 "<title> [id].temp.<ext>"。
+/// format_id 可以是数字开头（137、251-drc）、协议前缀（hls-1080、hls-audio-en、http-dash-audio、dash-video=1000，
+/// 可以不含数字），或 "<字母>-…数字…"。字幕 "[id].fr.srt"、成品 "[id].mp4"、不带 "[id]" 的名字一律不匹配。
+enum DownloadIntermediateNaming {
+    private static let subtitleExtensions: Set<String> = ["srt", "vtt", "ass", "ssa", "lrc", "ttml"]
+    private static let pattern =
+        #"\[[^\[\]]+\]\.(?:temp|f(?:[0-9][\w-]*|(?:hls|dash|http|https|m3u8|rtmp|ism|mss)(?:-[\w.=-]*)?|[A-Za-z]+-[\w.=-]*[0-9][\w.=-]*))$"#
+
+    static func isSeparateStream(fileName: String) -> Bool {
+        let url = URL(fileURLWithPath: fileName)
+        guard !subtitleExtensions.contains(url.pathExtension.lowercased()) else { return false }
+        return url.deletingPathExtension().lastPathComponent.range(of: pattern, options: .regularExpression) != nil
+    }
+}
+
 /// 收集 yt-dlp --print 输出的产出文件路径（输出回调线程并发追加）。
 private final class PathCollector: @unchecked Sendable {
     private let lock = NSLock()
@@ -699,18 +715,18 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     }
 
     /// 测试用：暴露解析失败文案分类，验证「下载器过旧」不会被说成临时风控。
-    static func _testFriendlyAnalyzeMessage(_ stderr: String, denoInstalled: Bool = false) -> String {
+    static func _testFriendlyAnalyzeMessage(_ stderr: String, denoInstalled: Bool = true) -> String {
         friendlyAnalyzeMessage(stderr, denoInstalled: denoInstalled)
     }
 
     /// 测试用：暴露下载失败文案分类，验证磁盘满/写权限/网络/403/通用各走对应的可行动中文提示。
-    static func _testFriendlyDownloadReason(stderrTail: String, denoInstalled: Bool = false) -> String {
+    static func _testFriendlyDownloadReason(stderrTail: String, denoInstalled: Bool = true) -> String {
         friendlyDownloadReason(stderrTail: stderrTail, denoInstalled: denoInstalled)
     }
 
     /// 测试用：暴露取消后的临时文件清理，验证只删本视频的 .part/.ytdl/.part-Frag，不碰产物与他视频。
-    static func _testCleanupTemporaryFiles(in directory: URL, videoID: String) {
-        cleanupTemporaryFiles(in: directory, videoID: videoID)
+    static func _testCleanupTemporaryFiles(in directory: URL, videoID: String, ownOutputNames: Set<String> = []) {
+        cleanupTemporaryFiles(in: directory, videoID: videoID, ownOutputNames: ownOutputNames)
     }
 
     // MARK: 信息缓存
@@ -1408,6 +1424,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
 
         let destPrefix = destDir.path.hasSuffix("/") ? destDir.path : destDir.path + "/"
         let printedPaths = PathCollector()
+        let ownOutputNames = PathCollector()
         let progressTracker = DownloadProgressTracker(
             expectedMediaDownloads: Self.expectedMediaDownloadCount(for: request.formatID)
         )
@@ -1418,6 +1435,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         // 这里自动重试一次，省掉用户手动再点。仅对该可恢复错误重试，其它错误立即上抛。
         for attempt in 0..<2 {
             printedPaths.reset()
+            ownOutputNames.reset()
             do {
                 (status, stderrTail) = try await Self.runStreamingProcess(
                     executable: ytdlp,
@@ -1433,6 +1451,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                 ) { line in
                     Self.handleOutputLine(line, state: progressTracker, progress: progress)
                     if line.hasPrefix(destPrefix) { printedPaths.append(line) }
+                    for name in Self.ownOutputNames(fromLine: line) { ownOutputNames.append(name) }
                 }
                 control?.setActivePID(0)
             } catch is ProcessStalledError {
@@ -1449,7 +1468,11 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                 control?.setActivePID(0)
                 // 取消路径：进程已确认退出，先清掉残留的临时文件再上抛。
                 if case MoongateError.cancelled = error {
-                    Self.cleanupTemporaryFiles(in: destDir, videoID: request.videoID)
+                    Self.cleanupTemporaryFiles(
+                        in: destDir,
+                        videoID: request.videoID,
+                        ownOutputNames: Set(ownOutputNames.values)
+                    )
                 }
                 throw error
             }
@@ -1581,7 +1604,11 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     }
 
     /// 取消后清理 yt-dlp 留下的临时文件（.part / .ytdl / 分片 .part-Frag…）。
-    private static func cleanupTemporaryFiles(in directory: URL, videoID: String) {
+    private static func cleanupTemporaryFiles(
+        in directory: URL,
+        videoID: String,
+        ownOutputNames: Set<String> = []
+    ) {
         let marker = "[\(videoID)]"
         guard let contents = try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: nil
@@ -1591,21 +1618,32 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             guard name.contains(marker) else { continue }
             let ext = file.pathExtension.lowercased()
             if ext == "part" || ext == "ytdl" || name.contains(".part-Frag")
-                || isSeparateStreamLeftover(name, marker: marker) {
+                || (ownOutputNames.contains(name) && DownloadIntermediateNaming.isSeparateStream(fileName: name)) {
                 try? FileManager.default.removeItem(at: file)
             }
         }
     }
 
-    /// yt-dlp 合并前的分轨文件 "<title> [id].f137.mp4" 与合并临时文件 "<title> [id].temp.mp4"。
-    /// 只认 marker 之后紧跟的 ".f<数字…>.<ext>" / ".temp.<ext>"：字幕 "[id].fr.srt"、成品 "[id].mp4" 都不匹配。
-    static func isSeparateStreamLeftover(_ name: String, marker: String) -> Bool {
-        guard let range = name.range(of: marker, options: .backwards) else { return false }
-        let rest = String(name[range.upperBound...])
-        return rest.range(
-            of: #"^\.(?:f\d[A-Za-z0-9_-]*|temp)\.[A-Za-z0-9]+$"#,
-            options: .regularExpression
-        ) != nil
+    /// 本次运行里 yt-dlp 自己报出的文件名："[download] Destination: <path>" 与
+    /// "[Merger] Merging formats into \"<path>\""（后者连带合并临时文件 "<stem>.temp.<ext>"）。
+    /// 取消清理只动这些：同一视频别的任务留下的分轨文件不在其中。
+    static func ownOutputNames(fromLine line: String) -> [String] {
+        let destination = "[download] Destination: "
+        let merging = "[Merger] Merging formats into \""
+        if line.hasPrefix(destination) {
+            let path = String(line.dropFirst(destination.count)).trimmingCharacters(in: .whitespaces)
+            guard !path.isEmpty else { return [] }
+            return [URL(fileURLWithPath: path).lastPathComponent]
+        }
+        if line.hasPrefix(merging), line.hasSuffix("\"") {
+            let path = String(line.dropFirst(merging.count).dropLast())
+            guard !path.isEmpty else { return [] }
+            let url = URL(fileURLWithPath: path)
+            let stem = url.deletingPathExtension().lastPathComponent
+            let ext = url.pathExtension
+            return [url.lastPathComponent, ext.isEmpty ? "\(stem).temp" : "\(stem).temp.\(ext)"]
+        }
+        return []
     }
 
     static func handleOutputLine(
@@ -1670,11 +1708,10 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             return drmProtectedMessage() + "\n" + rawLine
         }
         // 先缺运行时、再过旧：两者最后一行都是 "Requested format is not available"，但修复动作不同。
-        if isMissingScriptRuntimeFailure(stderrTail) {
-            return scriptRuntimeFailureMessage(denoInstalled: denoInstalled()) + "\n" + rawLine
-        }
-        if isOutdatedDownloaderFailure(stderrTail) {
-            return outdatedDownloaderMessage() + "\n" + rawLine
+        if isMissingScriptRuntimeFailure(stderrTail) || isOutdatedDownloaderFailure(stderrTail) {
+            // "No video formats found" 的原始行会被 LinkFailureClassifier 当成「不支持」，组件提示下不附原始行。
+            let suffix = rawLine.lowercased().contains("no video formats found") ? "" : "\n" + rawLine
+            return scriptRuntimeFailureMessage(denoInstalled: denoInstalled()) + suffix
         }
         if stderrTail.contains("HTTP Error 403") || stderrTail.contains("403 Forbidden") {
             return CoreL10n.text(
@@ -2039,7 +2076,9 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         guard lower.contains("no supported javascript runtime")
             || lower.contains("runtime could not be found") else { return false }
         if let lastError = lastErrorLine(lower) {
+            // 运行时警告已在前面保证；"No video formats found" 只在它同时出现时才算（普通不支持的链接没有这行警告）。
             return lastError.contains("requested format is not available")
+                || lastError.contains("no video formats found")
         }
         return lower.contains("n challenge solving failed")
             || lower.contains("signature solving failed")
@@ -2064,11 +2103,16 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         guard !runtimeMissing else { return false }
         // 警告之后另有原因的失败（磁盘满、断网、权限…）不能被它带成「过旧」：
         // 有 ERROR 行时，最后一条必须是格式缺失，或本身就是 nsig / 签名提取失败。
-        if let lastError = lastErrorLine(lower),
-           !lastError.contains("requested format is not available"),
-           !lastError.contains("nsig extraction failed"),
-           !lastError.contains("signature extraction failed") {
-            return false
+        if let lastError = lastErrorLine(lower) {
+            if lastError.contains("no video formats found") {
+                // 所有格式都被跳光时 yt-dlp 以此结尾；必须同时有 challenge 失败的警告，普通不支持的链接不受影响。
+                return lower.contains("n challenge solving failed") || lower.contains("signature solving failed")
+            }
+            if !lastError.contains("requested format is not available"),
+               !lastError.contains("nsig extraction failed"),
+               !lastError.contains("signature extraction failed") {
+                return false
+            }
         }
         return lower.contains("n challenge solving failed")
             || lower.contains("nsig extraction failed")
@@ -2082,8 +2126,9 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             .last(where: { $0.hasPrefix("error") })
     }
 
-    /// 缺运行时的失败里 deno 其实已装：多半是 deno 比 yt-dlp 要求的最低版本旧（yt-dlp 同样报"没有可用运行时"）。
-    /// 装不出新东西，要走「更新组件」，所以按过旧处理。
+    /// 缺运行时或过旧的信号，修复动作由 deno 在不在决定：
+    /// 没装 deno（含登录态下 yt-dlp 不打运行时警告、只留 n challenge 失败的情形）→ 安装组件；
+    /// 已装 deno 仍失败：多半是 deno 比 yt-dlp 要求的最低版本旧，或下载器过旧 → 更新组件。
     private static func scriptRuntimeFailureMessage(denoInstalled: Bool) -> String {
         denoInstalled ? outdatedDownloaderMessage() : missingScriptRuntimeMessage()
     }
@@ -2130,11 +2175,8 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         if isDRMProtectedFailure(stderr) {
             return drmProtectedMessage()
         }
-        if isMissingScriptRuntimeFailure(stderr) {
+        if isMissingScriptRuntimeFailure(stderr) || isOutdatedDownloaderFailure(stderr) {
             return scriptRuntimeFailureMessage(denoInstalled: denoInstalled())
-        }
-        if isOutdatedDownloaderFailure(stderr) {
-            return outdatedDownloaderMessage()
         }
         if stderr.contains("Requested format is not available") {
             return CoreL10n.text(

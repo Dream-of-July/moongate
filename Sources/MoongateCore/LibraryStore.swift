@@ -404,10 +404,11 @@ public actor LibraryStore {
     /// itself gives a download match, so nobody's own file is skipped. The same
     /// goes for `Title.transcoding.1A2B3C4D.mp4`, a conversion cut off by a quit.
     private static func isDownloadIntermediate(_ url: URL) -> Bool {
-        url.deletingPathExtension().lastPathComponent.range(
-            of: #"\[[^\[\]]+\]\.(temp|f([0-9][\w-]*|[A-Za-z]+-[\w.=-]*[0-9][\w.=-]*))$|\.transcoding\.[0-9A-F]{8}$"#,
-            options: .regularExpression
-        ) != nil
+        DownloadIntermediateNaming.isSeparateStream(fileName: url.lastPathComponent)
+            || url.deletingPathExtension().lastPathComponent.range(
+                of: #"\.transcoding\.[0-9A-F]{8}$"#,
+                options: .regularExpression
+            ) != nil
     }
 
     /// Creates stable recovered records only after the user has confirmed the
