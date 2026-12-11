@@ -400,7 +400,7 @@ final class QueueManager: ObservableObject {
         self.localASRRunProvider = localASRRunProvider
         self.cloudASRRunProvider = cloudASRRunProvider
         self.completionNotifier = completionNotifier
-        let settings = AppSettings.load()
+        let settings = AppSettings.load(readCredentials: false)
         self.maxConcurrentDownloads = settings.maxConcurrentDownloads
         self.maxConcurrentBurns = settings.maxConcurrentBurns
         self.effectiveBurnCapacity = settings.effectiveMaxConcurrentBurns

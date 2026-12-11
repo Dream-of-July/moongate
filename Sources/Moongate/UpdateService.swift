@@ -22,10 +22,12 @@ final class UpdateService: NSObject, ObservableObject {
     private var canCheckObservation: NSKeyValueObservation?
     private var openTasksSubscription: AnyCancellable?
 
-    override init() {
+    /// Tests pass false: outside an app bundle Sparkle shows an error alert
+    /// and waits for a click.
+    init(startsUpdater: Bool = true) {
         super.init()
         updaterController = SPUStandardUpdaterController(
-            startingUpdater: true,
+            startingUpdater: startsUpdater,
             updaterDelegate: self,
             userDriverDelegate: self
         )

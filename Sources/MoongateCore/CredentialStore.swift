@@ -30,7 +30,30 @@ import Security
 /// 仅本用户可读；settings.json 不再含明文。
 public final class KeychainCredentialStore: CredentialStore, @unchecked Sendable {
     private let service: String
-    public init(service: String = "moongate.credentials") { self.service = service }
+    private let copyMatching: @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+    private let deleteMatching: @Sendable (CFDictionary) -> OSStatus
+    private let lock = NSLock()
+    /// Keys that exist but could not be read, e.g. because access was denied.
+    private var unreadableKeys = Set<String>()
+
+    public convenience init(service: String = "moongate.credentials") {
+        self.init(service: service, copyMatching: SecItemCopyMatching, deleteMatching: SecItemDelete)
+    }
+
+    init(
+        service: String,
+        copyMatching: @escaping @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus,
+        deleteMatching: @escaping @Sendable (CFDictionary) -> OSStatus
+    ) {
+        self.service = service
+        self.copyMatching = copyMatching
+        self.deleteMatching = deleteMatching
+    }
+
+    private func markUnreadable(_ key: String, _ unreadable: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        if unreadable { unreadableKeys.insert(key) } else { unreadableKeys.remove(key) }
+    }
 
     private func baseQuery(_ key: String) -> [String: Any] {
         [
@@ -45,7 +68,8 @@ public final class KeychainCredentialStore: CredentialStore, @unchecked Sendable
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        let status = copyMatching(query as CFDictionary, &item)
+        markUnreadable(key, status != errSecSuccess && status != errSecItemNotFound)
         guard status == errSecSuccess, let data = item as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
@@ -55,7 +79,10 @@ public final class KeychainCredentialStore: CredentialStore, @unchecked Sendable
         // 先尝试更新已存在项，不存在再新增。
         let update: [String: Any] = [kSecValueData as String: data]
         let updateStatus = SecItemUpdate(baseQuery(key) as CFDictionary, update as CFDictionary)
-        if updateStatus == errSecSuccess { return }
+        if updateStatus == errSecSuccess {
+            markUnreadable(key, false)
+            return
+        }
         if updateStatus == errSecItemNotFound {
             var add = baseQuery(key)
             add[kSecValueData as String] = data
@@ -69,8 +96,14 @@ public final class KeychainCredentialStore: CredentialStore, @unchecked Sendable
         throw NSError(domain: NSOSStatusErrorDomain, code: Int(updateStatus))
     }
 
+    /// An unreadable item reaches the settings as an empty token, and saving
+    /// an empty token deletes. Keep the item: the user never cleared it.
     public func delete(_ key: String) {
-        SecItemDelete(baseQuery(key) as CFDictionary)
+        lock.lock()
+        let unreadable = unreadableKeys.contains(key)
+        lock.unlock()
+        guard !unreadable else { return }
+        _ = deleteMatching(baseQuery(key) as CFDictionary)
     }
 }
 #endif
