@@ -42,6 +42,27 @@ final class BrowsePresentationTests: XCTestCase {
         XCTAssertEqual(Failure.kind(state: .failed, attention: nil, linkFailure: nil), .other)
     }
 
+    // MARK: Note
+
+    func testAnUntouchedNoteFollowsTheSavedOneAndIsNeverWrittenBack() {
+        var note = NoteDraft(saved: "old")
+        note.savedNoteChanged(to: "written elsewhere")
+        XCTAssertEqual(note.text, "written elsewhere")
+        XCTAssertFalse(note.isEdited)
+    }
+
+    func testTypingSurvivesASaveThatArrivesLate() {
+        var note = NoteDraft(saved: nil)
+        note.text = "a"
+        XCTAssertTrue(note.isEdited)
+        note.text = "ab"
+        note.savedNoteChanged(to: "a")
+        XCTAssertEqual(note.text, "ab")
+        XCTAssertTrue(note.isEdited)
+        note.text = ""
+        XCTAssertTrue(note.isEdited, "Clearing it again has to remove the saved text")
+    }
+
     // MARK: Order
 
     func testOrders() {

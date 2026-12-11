@@ -98,6 +98,7 @@ struct CoverGrid: NSViewRepresentable {
             isApplyingSelection = true
             collection.selectionIndexPaths = wanted
             isApplyingSelection = false
+            collection.refreshPreview()
             if wanted.count == 1, let only = wanted.first,
                let frame = collection.layoutAttributesForItem(at: only)?.frame,
                !collection.visibleRect.intersects(frame) {
@@ -109,6 +110,7 @@ struct CoverGrid: NSViewRepresentable {
             guard !isApplyingSelection, let collection, let source else { return }
             let ids = Set(collection.selectionIndexPaths.compactMap { source.itemIdentifier(for: $0) })
             if grid.selection != ids { grid.selection = ids }
+            collection.refreshPreview()
         }
 
         func collectionView(_ view: NSCollectionView, didSelectItemsAt paths: Set<IndexPath>) { selectionChanged() }
@@ -267,6 +269,25 @@ final class CoverCollectionView: NSCollectionView, QLPreviewPanelDataSource {
         previewed = actions?.previewURLs ?? []
         guard !previewed.isEmpty else { return NSSound.beep() }
         panel.makeKeyAndOrderFront(nil)
+    }
+
+    /// An open preview shows the selection, as in Finder.
+    func refreshPreview() {
+        guard QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(),
+              panel.isVisible, panel.dataSource === self else { return }
+        let urls = actions?.previewURLs ?? []
+        guard !urls.isEmpty, urls != previewed else { return }
+        previewed = urls
+        panel.reloadData()
+    }
+
+    /// The panel belongs to the app, so it would outlive the grid it shows.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        guard newWindow == nil, QLPreviewPanel.sharedPreviewPanelExists(),
+              let panel = QLPreviewPanel.shared(), panel.dataSource === self else { return }
+        panel.orderOut(nil)
+        panel.dataSource = nil
     }
 
     override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }

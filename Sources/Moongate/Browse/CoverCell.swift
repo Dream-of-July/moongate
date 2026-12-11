@@ -14,6 +14,7 @@ struct CoverCell: View {
     /// status.
     static func height(forWidth width: CGFloat) -> CGFloat { (width * 9 / 16).rounded() + 66 }
     private static let cornerRadius: CGFloat = 12
+    @EnvironmentObject private var localizer: Localizer
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.md) {
@@ -96,6 +97,7 @@ struct CoverCell: View {
     }
 
     private var accessibilityValue: String {
-        [card.status.text, card.activity?.detail ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
+        [card.status.text, card.activity?.detail ?? "", card.isPinned ? localizer.t(L.Library.alreadyPinned) : ""]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }

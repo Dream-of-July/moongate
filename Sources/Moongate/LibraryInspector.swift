@@ -14,7 +14,7 @@ struct LibraryInspector: View {
     let processing: ProcessingSummary?
     @ObservedObject var workspace: LibraryWorkspaceModel
     let requestTrash: (UUID) -> Void
-    @State private var noteDraft: String
+    @State private var note: NoteDraft
     @State private var tagInput = ""
     @EnvironmentObject private var localizer: Localizer
 
@@ -28,7 +28,7 @@ struct LibraryInspector: View {
         self.processing = processing
         self.workspace = workspace
         self.requestTrash = requestTrash
-        self._noteDraft = State(initialValue: item.note ?? "")
+        self._note = State(initialValue: NoteDraft(saved: item.note))
     }
 
     private var isActive: Bool { processing?.state.isActive == true }
@@ -42,11 +42,14 @@ struct LibraryInspector: View {
             removalSection
         }
         .formStyle(.grouped)
-        .task(id: noteDraft) {
+        .task(id: note.text) {
             await saveNoteAfterPause()
         }
+        .onChange(of: item.note) { _, saved in
+            note.savedNoteChanged(to: saved)
+        }
         .onDisappear {
-            workspace.updateNote(noteDraft, itemID: item.id)
+            if note.isEdited { workspace.updateNote(note.text, itemID: item.id) }
         }
         .accessibilityLabel(localizer.t(L.Library.inspectorAccessibility))
     }
@@ -155,7 +158,7 @@ struct LibraryInspector: View {
 
     private var noteSection: some View {
         Section(localizer.t(L.Library.note)) {
-            TextEditor(text: $noteDraft)
+            TextEditor(text: $note.text)
                 .font(.body)
                 .frame(minHeight: 88)
                 .scrollContentBackground(.hidden)
@@ -166,8 +169,8 @@ struct LibraryInspector: View {
     /// Runs again for every edit; only the last one, after a short pause, is
     /// written. An unchanged note returns before waiting.
     private func saveNoteAfterPause() async {
-        let draft = noteDraft
-        guard draft.trimmingCharacters(in: .whitespacesAndNewlines) != (item.note ?? "") else { return }
+        let draft = note.text
+        guard note.isEdited else { return }
         try? await Task.sleep(nanoseconds: 800_000_000)
         guard !Task.isCancelled else { return }
         workspace.updateNote(draft, itemID: item.id)
@@ -194,5 +197,26 @@ struct LibraryInspector: View {
         } footer: {
             Text(localizer.t(L.Library.removeHint))
         }
+    }
+}
+
+/// The text being typed and the saved note it started from. The same note can
+/// be open in two inspectors; one that nobody typed in follows the saved note
+/// and never writes its old text back.
+struct NoteDraft: Equatable {
+    var text: String
+    private var saved: String
+
+    init(saved: String?) {
+        text = saved ?? ""
+        self.saved = saved ?? ""
+    }
+
+    var isEdited: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines) != saved }
+
+    mutating func savedNoteChanged(to note: String?) {
+        let wasEdited = isEdited
+        saved = note ?? ""
+        if !wasEdited { text = saved }
     }
 }

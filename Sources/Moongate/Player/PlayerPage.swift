@@ -108,8 +108,11 @@ struct PlayerPage: View {
                 }
                 .menuStyle(.button)
                 .fixedSize()
-            } else if files.videoExists {
+            } else if files.videoExists, files.embeddedPlayback == .unavailable {
                 Button(localizer.t(L.Library.openInDefaultApp)) { workspace.play(itemID: itemID) }
+            } else if files.videoExists {
+                // Nothing installed here can show this picture.
+                Button(localizer.t(L.Library.revealInFinder)) { workspace.revealInFinder(itemID: itemID) }
             } else if let action = workspace.primaryAction(for: itemID) {
                 Button(
                     LibraryDisplay.actionTitle(action, localizer: localizer),

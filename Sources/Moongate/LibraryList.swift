@@ -236,18 +236,22 @@ struct LibraryItemMenu: View {
     @ObservedObject var workspace: LibraryWorkspaceModel
     let includesPrimaryAction: Bool
     let requestTrash: (UUID) -> Void
+    /// How this window carries out the main action; opening a video differs.
+    let perform: (LibraryWorkspaceModel.ItemAction) -> Void
     @EnvironmentObject private var localizer: Localizer
 
     init(
         itemID: UUID,
         workspace: LibraryWorkspaceModel,
         includesPrimaryAction: Bool,
-        requestTrash: @escaping (UUID) -> Void
+        requestTrash: @escaping (UUID) -> Void,
+        perform: ((LibraryWorkspaceModel.ItemAction) -> Void)? = nil
     ) {
         self.itemID = itemID
         self.workspace = workspace
         self.includesPrimaryAction = includesPrimaryAction
         self.requestTrash = requestTrash
+        self.perform = perform ?? { workspace.perform($0, itemID: itemID) }
     }
 
     private var item: MoongateCore.LibraryItem? { workspace.item(for: itemID) }
@@ -285,7 +289,7 @@ struct LibraryItemMenu: View {
     private var taskActions: some View {
         if includesPrimaryAction, let action = workspace.primaryAction(for: itemID) {
             Button(LibraryDisplay.actionTitle(action, localizer: localizer)) {
-                workspace.perform(action, itemID: itemID)
+                perform(action)
             }
         }
         if workspace.offersSecondaryRetry(for: itemID) {

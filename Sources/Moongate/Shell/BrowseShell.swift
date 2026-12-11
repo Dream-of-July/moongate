@@ -186,7 +186,8 @@ struct BrowseShell: View {
         if ids.count == 1, let id = ids.first {
             LibraryItemMenu(
                 itemID: id, workspace: workspace, includesPrimaryAction: true,
-                requestTrash: { trashItemID = $0 }
+                requestTrash: { trashItemID = $0 },
+                perform: { browse.perform($0, on: id) }
             )
         } else if ids.isEmpty {
             Button(localizer.t(L.Library.newDownload)) { workspace.requestNewDownload() }

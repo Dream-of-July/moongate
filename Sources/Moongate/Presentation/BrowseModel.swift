@@ -77,6 +77,7 @@ final class BrowseModel: ObservableObject {
     var path: [PlayerRoute] = [] {
         didSet {
             guard path != oldValue else { return }
+            dropHiddenSelection()
             shareSelection()
         }
     }
@@ -148,8 +149,16 @@ final class BrowseModel: ObservableObject {
 
         // Items that are gone cannot stay selected or open.
         let known = Set(workspace.envelope.items.map(\.id))
-        if !selection.isSubset(of: known) { selection.formIntersection(known) }
         if let open = openItemID, !known.contains(open) { path = [] }
+        dropHiddenSelection()
+    }
+
+    /// Commands act on the selection, so it never holds a video that the grid
+    /// does not show. The open video is the exception until its page closes.
+    private func dropHiddenSelection() {
+        guard openItemID == nil else { return }
+        let visible = selection.intersection(cards.map(\.id))
+        if visible != selection { selection = visible }
     }
 
     private func card(for projected: LibraryProjectedItem) -> ItemCard {

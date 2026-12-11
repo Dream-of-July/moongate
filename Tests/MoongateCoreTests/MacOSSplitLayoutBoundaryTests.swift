@@ -193,7 +193,7 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         let model = try source("LibraryWorkspaceModel.swift")
         let updateNote = try XCTUnwrap(body(of: "updateNote", in: model))
 
-        XCTAssertTrue(inspector.contains(".task(id: noteDraft)"), "备注在停止输入后才保存")
+        XCTAssertTrue(inspector.contains(".task(id: note.text)"), "备注在停止输入后才保存")
         XCTAssertFalse(inspector.contains(".onAppear"), "显示一个项目不应触发任何写入")
         XCTAssertFalse(inspector.contains(".onChange(of: note"))
         XCTAssertTrue(updateNote.contains("guard next != item.note else { return }"))
