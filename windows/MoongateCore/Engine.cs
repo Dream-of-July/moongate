@@ -2011,7 +2011,8 @@ public class YtDlpEngine : IDownloadEngine
 
     /// <summary>DRM 视频：yt-dlp 保留 DRM 格式再过滤掉，只剩缩略图，最后同样报 "Requested format is not available"。</summary>
     internal static bool IsDrmProtectedFailure(string stderr) =>
-        stderr.Contains("drm protected", StringComparison.OrdinalIgnoreCase);
+        // Whole phrase: downloadable videos also get "Some … formats have been skipped as they are DRM protected".
+        stderr.Contains("this video is drm protected", StringComparison.OrdinalIgnoreCase);
 
     private static string DrmProtectedMessage() =>
         L10n.T("这个视频有 DRM 保护，无法下载。",

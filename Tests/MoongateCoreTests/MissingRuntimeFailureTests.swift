@@ -177,6 +177,22 @@ final class MissingRuntimeFailureTests: XCTestCase {
         }
     }
 
+    /// yt-dlp prints this for videos that still have downloadable formats (extractor/youtube/_video.py).
+    func testSkippedDRMFormatsWarningDoesNotLabelOtherFailuresAsDRM() {
+        let skipped = "WARNING: [youtube] abc123: Some web client https formats have been skipped as they are DRM protected. "
+        CoreL10n.setLanguage(.zhHans)
+        for tail in ["ERROR: unable to write data: [Errno 28] No space left on device", Self.formatError] {
+            let stderr = [skipped, tail].joined(separator: "\n")
+            for message in [
+                YtDlpEngine._testFriendlyAnalyzeMessage(stderr),
+                YtDlpEngine._testFriendlyDownloadReason(stderrTail: stderr),
+            ] {
+                XCTAssertFalse(message.contains("有 DRM 保护"), message)
+                XCTAssertNotEqual(LinkFailureClassifier.classify(diagnostic: message), .unsupported, message)
+            }
+        }
+    }
+
     func testLaterUnrelatedErrorAfterChallengeWarningIsNotOutdated() {
         let tails = [
             "ERROR: unable to write data: [Errno 28] No space left on device",

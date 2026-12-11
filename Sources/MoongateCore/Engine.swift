@@ -2098,7 +2098,8 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
 
     /// DRM 视频：yt-dlp 保留 DRM 格式再过滤掉，只剩缩略图，最后同样报 "Requested format is not available"。
     private static func isDRMProtectedFailure(_ stderr: String) -> Bool {
-        stderr.lowercased().contains("drm protected")
+        // 要整句匹配：能下载的视频也会有 "Some … formats have been skipped as they are DRM protected" 警告。
+        stderr.lowercased().contains("this video is drm protected")
     }
 
     /// 文案里的「DRM」同时是 LinkFailureClassifier 认出「不支持」的标记（不给重试），改动时两边一起改。

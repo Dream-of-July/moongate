@@ -157,6 +157,16 @@ public class FailureMappingTests
         }
     }
 
+    [Fact]
+    public void SkippedDrmFormatsWarning_DoesNotLabelOtherFailuresAsDrm()
+    {
+        var stderr = Join(
+            "WARNING: [youtube] abc123: Some web client https formats have been skipped as they are DRM protected. ",
+            "ERROR: unable to write data: [Errno 28] No space left on device");
+        Assert.False(YtDlpEngine.IsDrmProtectedFailure(stderr));
+        Assert.True(YtDlpEngine.IsDrmProtectedFailure(Join(DrmWarning, FormatError)));
+    }
+
     [Theory]
     [InlineData("ERROR: unable to write data: [Errno 28] No space left on device")]
     [InlineData("ERROR: unable to download video data: <urlopen error [Errno 54] Connection reset by peer>")]
