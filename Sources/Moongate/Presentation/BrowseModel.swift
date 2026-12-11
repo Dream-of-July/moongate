@@ -16,6 +16,9 @@ struct ItemCard: Identifiable, Equatable {
     let isPinned: Bool
     let site: String
     let addedAt: Date
+    /// The downloaded video, whether or not it is still there; a cover is
+    /// taken from it when there is no picture.
+    var videoFileURL: URL? = nil
 
     struct Activity: Equatable {
         let progress: Double?
@@ -195,7 +198,8 @@ final class BrowseModel: ObservableObject {
             failure: failure,
             isPinned: item.isPinned,
             site: LibraryDisplay.sourceSite(item) ?? "",
-            addedAt: item.createdAt
+            addedAt: item.createdAt,
+            videoFileURL: Self.coverVideoURL(for: item, in: workspace)
         )
     }
 

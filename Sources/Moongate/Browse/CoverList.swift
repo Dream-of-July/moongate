@@ -14,7 +14,12 @@ struct CoverList: View {
             TableColumn(localizer.t(L.Library.columnTitle)) { card in
                 HStack(spacing: Spacing.lg) {
                     Color.clear
-                        .overlay { VideoThumbnail(url: card.coverURL, cornerRadius: 0, placeholderFont: .caption) }
+                        .overlay {
+                            VideoThumbnail(
+                                url: card.coverURL, cornerRadius: 0, placeholderFont: .caption,
+                                videoFileURL: card.videoFileURL, showsProgressWhileLoading: false
+                            )
+                        }
                         .frame(width: 56, height: 32)
                         .clipShape(.rect(cornerRadius: Radius.thumbnailRow, style: .continuous))
                     Text(card.title)

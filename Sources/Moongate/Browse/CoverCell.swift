@@ -38,7 +38,12 @@ struct CoverCell: View {
 
     private var cover: some View {
         Color.clear
-            .overlay { VideoThumbnail(url: card.coverURL, cornerRadius: 0, placeholderFont: .largeTitle) }
+            .overlay {
+                VideoThumbnail(
+                    url: card.coverURL, cornerRadius: 0, placeholderFont: .largeTitle,
+                    videoFileURL: card.videoFileURL, showsProgressWhileLoading: false
+                )
+            }
             .overlay(alignment: .bottom) { progress }
             .overlay(alignment: .topTrailing) { pin }
             .aspectRatio(16 / 9, contentMode: .fit)
