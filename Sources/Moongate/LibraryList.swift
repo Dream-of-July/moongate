@@ -112,11 +112,8 @@ struct LibraryListColumn: View {
             if !workspace.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ContentUnavailableView.search(text: workspace.searchText)
             } else if workspace.isLibraryEmpty {
-                ContentUnavailableView(
-                    localizer.t(L.Library.noVideos),
-                    systemImage: "tray",
-                    description: Text(localizer.t(L.Library.pasteHint))
-                )
+                // The detail column owns first run and its paste hint.
+                ContentUnavailableView(localizer.t(L.Library.noVideos), systemImage: "tray")
             } else {
                 ContentUnavailableView(
                     emptyFilterTitle,
@@ -172,7 +169,7 @@ struct LibraryVideoRow: View {
         HStack(alignment: .center, spacing: 10) {
             VideoThumbnail(
                 url: item.thumbnail.flatMap { URL(string: $0.urlString) },
-                cornerRadius: 6,
+                cornerRadius: Radius.control,
                 placeholderFont: .caption
             )
             .frame(width: 80, height: 45)
@@ -256,10 +253,16 @@ struct LibraryItemMenu: View {
         item?.latestVersion?.artifacts.contains { $0.role == .video || $0.role == .renderedVideo } == true
     }
 
+    /// Only a queued item with a live task behind it can still change options.
+    private var hasEditableQueuedOptions: Bool {
+        state?.isQueued == true && !workspace.isOrphanedQueuedRecord(itemID)
+    }
+
     private var hasTaskActions: Bool {
         if includesPrimaryAction, workspace.primaryAction(for: itemID) != nil { return true }
         if workspace.canCancelTask(for: itemID) { return true }
-        if state?.isQueued == true { return true }
+        if workspace.offersSecondaryRetry(for: itemID) { return true }
+        if hasEditableQueuedOptions { return true }
         return !isActive && hasVideo
     }
 
@@ -280,12 +283,17 @@ struct LibraryItemMenu: View {
                 workspace.perform(action, itemID: itemID)
             }
         }
+        if workspace.offersSecondaryRetry(for: itemID) {
+            Button(localizer.t(L.Common.retry)) {
+                workspace.perform(.retry, itemID: itemID)
+            }
+        }
         if workspace.canCancelTask(for: itemID) {
             Button(localizer.t(L.Library.cancelDownload)) {
                 workspace.cancelTask(for: itemID)
             }
         }
-        if state?.isQueued == true {
+        if hasEditableQueuedOptions {
             Button(localizer.t(L.Library.changeOptions)) {
                 workspace.showQueuedOptions(for: itemID)
             }
@@ -329,6 +337,7 @@ struct LibraryItemMenu: View {
         Button(localizer.t(L.Library.removeFromLibrary)) {
             workspace.removeFromLibrary(itemID: itemID)
         }
+        .disabled(!workspace.canRemoveFromLibrary(itemID: itemID))
         // Files a running task still writes to cannot go to the Trash.
         if !isActive {
             Button(localizer.t(L.Library.moveToTrashEllipsis), role: .destructive) {

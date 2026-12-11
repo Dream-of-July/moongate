@@ -86,7 +86,7 @@ final class LocalizerTests: XCTestCase {
                 L.Download.subtitleResultTranslated,
                 L.Download.subtitleResultEmbedded,
             ].map { LocalizedStrings.string($0, language: .zhHans) },
-            ["无字幕", "原字幕", "翻译字幕", "翻译并嵌入"]
+            ["无", "原字幕（嵌入画面）", "翻译字幕（单独文件）", "翻译字幕（嵌入画面）"]
         )
         XCTAssertEqual(
             LocalizedStrings.format(L.Download.subtitleHintEmbedded, language: .zhHans, ["简体中文"]),
@@ -243,11 +243,11 @@ final class LocalizerTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.string(L.Settings.performanceSection, language: .en), "Performance")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.notificationsSection, language: .zhHans), "完成提醒")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.completionSound, language: .zhHant), "佇列完成時播放提示音")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.localASRSection, language: .en), "Subtitle recognition")
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.localASRSection, language: .en), "Subtitle Recognition")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleRecognitionAutomatic, language: .zhHans), "自动（推荐）")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.componentStatusOptional, language: .zhHant), "可稍後")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.localASRRepairSetup, language: .zhHans), "修复/配置")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRSection, language: .en), "Cloud precise recognition")
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRSection, language: .en), "Cloud Recognition")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASREnabled, language: .zhHans), "允许使用云端精准识别")
         XCTAssertEqual(
             LocalizedStrings.string(L.Settings.cloudASRExperimentalHelp, language: .zhHans),
@@ -283,14 +283,14 @@ final class LocalizerTests: XCTestCase {
     func testAppAndSummaryStringsAreLocalized() {
         XCTAssertEqual(
             LocalizedStrings.format(L.App.abortRunningTasks, language: .en, [2]),
-            "There are 2 active tasks in the queue. Closing will stop them all."
+            "Downloads are still in progress (2)."
         )
         XCTAssertEqual(
             LocalizedStrings.format(L.App.abortPausedTasks, language: .zhHant, [3, 1]),
-            "佇列中還有 3 個任務（含 1 個已暫停），關閉會全部中止。"
+            "仍有 3 個下載未完成（含 1 個已暫停）。"
         )
-        XCTAssertEqual(LocalizedStrings.string(L.App.keepTasks, language: .en), "Keep tasks and continue")
-        XCTAssertEqual(LocalizedStrings.string(L.App.abortTasks, language: .zhHant), "中止任務並關閉")
+        XCTAssertEqual(LocalizedStrings.string(L.App.keepTasks, language: .en), "Keep Downloading")
+        XCTAssertEqual(LocalizedStrings.string(L.App.abortTasks, language: .zhHant), "停止下載")
     }
 
     func testLoginStringsAreLocalized() {

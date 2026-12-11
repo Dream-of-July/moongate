@@ -64,27 +64,13 @@ struct LibraryDetailColumn: View {
 
     // MARK: Toolbar
 
-    private var selectedID: UUID? { workspace.selectedItem?.id }
-
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        // 只放高频的分享与检查器；在访达中显示、置顶、移出资料库在「更多」菜单、右键菜单和检查器里。
         ToolbarItemGroup(placement: .primaryAction) {
-            revealButton
             shareControl
-            pinButton
-            removeButton
             inspectorButton
         }
-    }
-
-    private var revealButton: some View {
-        Button {
-            if let selectedID { workspace.revealInFinder(itemID: selectedID) }
-        } label: {
-            Label(localizer.t(L.Library.revealInFinder), systemImage: "folder")
-        }
-        .help(localizer.t(L.Library.revealInFinder))
-        .disabled(workspace.selectedFiles.revealURL == nil)
     }
 
     @ViewBuilder
@@ -102,28 +88,6 @@ struct LibraryDetailColumn: View {
             .help(localizer.t(L.Library.share))
             .disabled(true)
         }
-    }
-
-    private var pinButton: some View {
-        let isPinned = workspace.selectedItem?.isPinned == true
-        let title = isPinned ? localizer.t(L.Library.unpin) : localizer.t(L.Library.pin)
-        return Button {
-            if let selectedID { workspace.setPinned(!isPinned, itemID: selectedID) }
-        } label: {
-            Label(title, systemImage: isPinned ? "pin.slash" : "pin")
-        }
-        .help(title)
-        .disabled(selectedID == nil)
-    }
-
-    private var removeButton: some View {
-        Button {
-            if let selectedID { workspace.removeFromLibrary(itemID: selectedID) }
-        } label: {
-            Label(localizer.t(L.Library.removeFromLibrary), systemImage: "minus.circle")
-        }
-        .help(localizer.t(L.Library.removeHint))
-        .disabled(selectedID == nil)
     }
 
     private var inspectorButton: some View {
@@ -286,14 +250,24 @@ struct LibraryDetailView: View {
         .font(.callout)
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
     }
 
     // MARK: Actions
 
+    /// The built-in player already has its own play control, so a finished
+    /// video it can show gets no second, prominent Play button.
+    private var visiblePrimaryAction: LibraryWorkspaceModel.ItemAction? {
+        guard let action = workspace.primaryAction(for: item.id) else { return nil }
+        if action == .play, files.videoExists, files.supportsEmbeddedPlayback {
+            return nil
+        }
+        return action
+    }
+
     private var actionBar: some View {
         HStack(spacing: 10) {
-            if let action = workspace.primaryAction(for: item.id) {
+            if let action = visiblePrimaryAction {
                 Button {
                     workspace.perform(action, itemID: item.id)
                 } label: {
@@ -365,10 +339,10 @@ struct LibraryStageView: View {
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
             .frame(maxWidth: .infinity)
             .background(Color.black.opacity(0.85))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(.quaternary, lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: Radius.panel, style: .continuous)
+                    .strokeBorder(.quaternary, lineWidth: Stroke.hairline)
             )
     }
 
@@ -408,11 +382,6 @@ struct LibraryStageView: View {
                     .padding(14)
             }
         }
-        .overlay(alignment: .bottom) {
-            if let processing, LibraryDisplay.showsProgress(processing) {
-                progressStrip(processing.progress)
-            }
-        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(caption?.text ?? localizer.t(L.Library.previewUnavailableAccessibility))
     }
@@ -446,16 +415,10 @@ struct LibraryStageView: View {
                 tone: .warning
             )
         }
-        guard let processing else { return nil }
-        let line = LibraryDisplay.status(processing, details: details, localizer: localizer)
-        guard LibraryDisplay.showsProgress(processing), details?.isWaitingForSlot != true else {
-            return line
-        }
-        return LibraryStatusLine(
-            text: line.text + " · " + LibraryDisplay.percentText(processing),
-            symbol: line.symbol,
-            tone: line.tone
-        )
+        // While a task runs, the header's status and progress bar below the
+        // stage already say where it stands.
+        guard let processing, !LibraryDisplay.showsProgress(processing) else { return nil }
+        return LibraryDisplay.status(processing, details: details, localizer: localizer)
     }
 
     private func captionBadge(_ line: LibraryStatusLine) -> some View {
@@ -471,20 +434,6 @@ struct LibraryStageView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(.regularMaterial, in: Capsule())
-    }
-
-    private func progressStrip(_ progress: Double) -> some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .leading) {
-                Rectangle()
-                    .fill(Color.white.opacity(0.25))
-                Rectangle()
-                    .fill(details?.isPaused == true ? Color.white.opacity(0.7) : Color.accentColor)
-                    .frame(width: proxy.size.width * CGFloat(min(max(progress, 0), 1)))
-            }
-        }
-        .frame(height: 4)
-        .accessibilityHidden(true)
     }
 }
 

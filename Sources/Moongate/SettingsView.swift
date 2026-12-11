@@ -67,6 +67,10 @@ struct SettingsView: View {
     @ObservedObject var model: ViewModel
     @EnvironmentObject var localizer: Localizer
     @ObservedObject var updater: UpdateService
+    /// 设置窗口自己负责关闭自己、把主窗口带回来：不依赖主窗口是否开着，
+    /// 也不依赖 showSettings 是否和窗口状态一致（从「窗口」菜单或状态恢复打开时它可能是 false）。
+    @Environment(\.openWindow) var openWindow
+    @Environment(\.dismissWindow) var dismissWindow
 
     // MARK: 草稿
     @State var draft = AppSettings()
@@ -165,6 +169,10 @@ struct SettingsView: View {
     private func lifecycleBound<Content: View>(_ content: Content) -> some View {
         content
             .onAppear {
+                // 让 showSettings 与窗口一致（从「窗口」菜单或状态恢复打开时没人置过它）。
+                if !model.showSettings {
+                    model.showSettings = true
+                }
                 // 打开设置即补齐凭证，使密钥输入框反映已保存的状态、连接检查可用。
                 model.hydrateCredentials()
                 draft = sanitizeRemovedRecognitionExpertSettings(model.settings)
@@ -257,6 +265,13 @@ struct SettingsView: View {
         settingsDraftCoordinator.commitImmediately {
             persistDraft(draft)
         }
+    }
+
+    /// 接下来的流程（欢迎页、组件安装）出现在主窗口上：先把主窗口打开或带到最前，再关掉设置窗口。
+    /// 设置窗口的 onDisappear 会复位 showSettings 并消费挂起的动作。
+    func closeSettingsRevealingMainWindow() {
+        openWindow(id: "main")
+        dismissWindow(id: "settings")
     }
 
     /// 界面上已经没有的专家项：保持关闭，避免旧配置在看不见的地方继续生效。

@@ -41,10 +41,13 @@ struct ContentView: View {
 
     var body: some View {
         LibraryWorkspaceView(model: model, workspace: libraryWorkspace)
-            .frame(minWidth: 860, minHeight: 560)
+            .frame(minWidth: 980, minHeight: 560)
             .onAppear {
                 model.onAppear()
                 reconcileSheets()
+                if AppWorkspaceCommand.pendingNewDownloadRequest {
+                    requestNewDownload()
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: AppWorkspaceCommand.newDownloadRequested)) { _ in
                 requestNewDownload()
@@ -64,6 +67,11 @@ struct ContentView: View {
                 } else {
                     dismissWindow(id: "settings")
                 }
+            }
+            .onChange(of: model.settingsWindowRequest) {
+                // 设置窗口已经开着但被挡在主窗口后面时，showSettings 不会再变；
+                // 每次请求都 openWindow 一次，把它带到最前。
+                openWindow(id: "settings")
             }
             .onChange(of: model.showOnboarding) { reconcileSheets() }
             .onChange(of: model.showDependencySetup) { reconcileSheets() }
@@ -92,6 +100,7 @@ struct ContentView: View {
     }
 
     private func requestNewDownload() {
+        AppWorkspaceCommand.pendingNewDownloadRequest = false
         wantsNewDownload = true
         if presentedSheet == nil {
             presentedSheet = nextSheet(includingNewDownload: true)

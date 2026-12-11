@@ -68,10 +68,14 @@ extension SettingsView {
         componentStatus = missingCount == 0 ? .ready : .missing(missingCount)
     }
 
-    /// 组件面板由主窗口呈现：先保存草稿，再把设置收起。
+    /// 组件面板由主窗口呈现：先保存草稿，再把设置收起、把主窗口带到前面。
+    /// 主窗口关着也一样：这里自己关掉设置窗口，不靠主窗口去响应 showSettings。
     private func openComponentSetup() {
         guard commitDraftImmediately() else { return }
         model.requestDependencySetup()
+        // requestDependencySetup 保存失败时会写 settingsNotice 并保持设置打开。
+        guard model.settingsNotice == nil else { return }
+        closeSettingsRevealingMainWindow()
     }
 
     // MARK: 占用空间
@@ -111,7 +115,7 @@ extension SettingsView {
             storageRow(
                 title: localizer.t(L.Settings.storageCache),
                 size: storageSizes["cache"],
-                actionTitle: localizer.t(L.Settings.storageClearCache),
+                actionTitle: localizer.t(L.Settings.storageClearCacheEllipsis),
                 action: { showClearCacheConfirm = true }
             )
             .confirmationDialog(
@@ -154,7 +158,8 @@ extension SettingsView {
                     Text(localizer.t(L.Settings.storageCalculating))
                 }
                 if let action, let actionTitle {
-                    Button(actionTitle, role: .destructive, action: action)
+                    // 行内按钮只是打开确认框，红色的「破坏性」样式留给确认框里的按钮。
+                    Button(actionTitle, action: action)
                         .disabled((size ?? 0) == 0)
                 }
             }

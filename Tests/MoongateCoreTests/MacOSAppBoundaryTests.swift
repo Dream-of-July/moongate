@@ -29,7 +29,7 @@ final class MacOSAppBoundaryTests: XCTestCase {
         XCTAssertTrue(source.contains("Window(localizer.t(L.App.title), id: \"main\")"))
         XCTAssertTrue(source.contains(".defaultSize(width: 1180, height: 760)"))
         XCTAssertTrue(source.contains(".windowResizability(.contentMinSize)"))
-        XCTAssertTrue(content.contains(".frame(minWidth: 860, minHeight: 560)"))
+        XCTAssertTrue(content.contains(".frame(minWidth: 980, minHeight: 560)"))
 
         // 新建下载 ⌘N、粘贴链接 ⇧⌘V、查找 ⌘F、设置 ⌘,、检查更新。
         XCTAssertTrue(source.contains("command: AppWorkspaceCommand.newDownloadRequested,\n                    key: \"n\","))

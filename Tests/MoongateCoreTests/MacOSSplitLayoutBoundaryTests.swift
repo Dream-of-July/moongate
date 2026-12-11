@@ -215,7 +215,9 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         XCTAssertTrue(remove.contains("suppressedQueueLibraryItemIDs.insert(targetItemID)"),
                       "移出后，仍在内存里的任务不能把记录带回来")
         XCTAssertTrue(remove.contains("self.selectedItemID = nil"), "移出选中项后回到空状态，不跳到另一条")
-        XCTAssertTrue(remove.contains("cancelTask(for: targetItemID)"), "移出仍在进行的任务时一并停止，不留下看不见的下载")
+        XCTAssertTrue(remove.contains("guard canRemoveFromLibrary(itemID: targetItemID) else { return }"),
+                      "进行中的任务不能被移出资料库：移出可撤销，停止下载不可撤销")
+        XCTAssertFalse(remove.contains("cancelTask("), "移出资料库不能顺手停止下载")
         XCTAssertTrue(undo.contains("store.upsert(removedItemForUndo)"))
         XCTAssertTrue(undo.contains("suppressedQueueLibraryItemIDs.remove(removedItemForUndo.id)"))
         XCTAssertTrue(synchronize.contains("!suppressedQueueLibraryItemIDs.contains($0.libraryItemID)"))
@@ -291,8 +293,9 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         XCTAssertFalse(sheet.contains("selectedItem"), "Sheet 不能跟着背后的选中项换内容")
         XCTAssertFalse(model.contains("processingDraft"), "草稿属于 Sheet，不属于当前选中项")
         XCTAssertTrue(view.contains("configuration: workspace.configuration(for: sheet.itemID)"))
-        XCTAssertTrue(sheet.contains("ToolbarItem(placement: .cancellationAction)"))
-        XCTAssertTrue(sheet.contains("ToolbarItem(placement: .confirmationAction)"))
+        XCTAssertTrue(sheet.contains(".keyboardShortcut(.cancelAction)"))
+        XCTAssertTrue(sheet.contains(".keyboardShortcut(.defaultAction)"))
+        XCTAssertFalse(sheet.contains(".navigationTitle("), "macOS 的 sheet 没有标题栏，标题要自己画出来")
         XCTAssertTrue(apply.contains("queueItem.isDeferredDraft"), "已经开始的任务不能再改选项")
         XCTAssertTrue(apply.contains("appModel.updateQueuedTaskConfiguration(id: queueItem.id, configuration: configuration)"))
     }
@@ -378,7 +381,7 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         let inspector = try source("LibraryInspector.swift")
         let list = try source("LibraryList.swift")
 
-        for name in ["revealButton", "pinButton", "removeButton", "inspectorButton"] {
+        for name in ["inspectorButton"] {
             let button = try XCTUnwrap(body(of: name, in: detail))
             XCTAssertTrue(button.contains("Label("), "\(name) 需要文字标签")
             XCTAssertTrue(button.contains(".help("), "\(name) 需要提示")

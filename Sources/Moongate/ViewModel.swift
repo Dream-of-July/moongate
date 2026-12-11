@@ -173,6 +173,10 @@ final class ViewModel: ObservableObject {
     }
     @Published var showSettings = false
     @Published var pendingSettingsPaneID: String?
+    /// Bumped on every `openSettings` call. The main window opens (or raises) the
+    /// Settings window on each change, even while `showSettings` is already true
+    /// and the window sits behind the main window.
+    @Published private(set) var settingsWindowRequest: Int = 0
     /// A transient request from a queue/library recovery action. The Settings
     /// view consumes it once and presents the user-facing capability sheet.
     @Published var localRecognitionCapabilitySetupRequest: LocalRecognitionCapabilitySetupRequest?
@@ -296,6 +300,13 @@ final class ViewModel: ObservableObject {
             self?.dismissSheetsForUpdateUI()
         }
         CoreL10n.sync(from: settings)
+        // Every retry route (library, login completion, local recognition)
+        // goes through the queue; refresh service settings there once.
+        self.queue.retrySettingsRefresher = { [weak self] taskSettings in
+            guard let self else { return taskSettings }
+            self.hydrateCredentials()
+            return self.refreshingServiceSettings(of: taskSettings)
+        }
     }
 
     /// 首次真正需要 API 凭证（打开设置 / 开始下载翻译 / 总结）时，从 Keychain 补齐 Token。
@@ -857,7 +868,7 @@ final class ViewModel: ObservableObject {
               item.stage == .queued else {
             return false
         }
-        let settingsWithCredentials = applyingCurrentCredentials(to: item.settings)
+        let settingsWithCredentials = refreshingServiceSettings(of: item.settings)
         guard queue.updateQueuedConfiguration(
             id: id,
             request: item.request,
@@ -1000,7 +1011,7 @@ final class ViewModel: ObservableObject {
             id: id,
             request: item.request,
             mode: item.chineseMode,
-            settings: applyingCurrentCredentials(to: taskSettings)
+            settings: refreshingServiceSettings(of: taskSettings)
         )
         return startAfterSetup(id: id, wasWaiting: wasWaiting, updated: updated)
     }
@@ -1022,7 +1033,7 @@ final class ViewModel: ObservableObject {
             id: id,
             request: item.request,
             mode: item.chineseMode,
-            settings: applyingCurrentCredentials(to: taskSettings)
+            settings: refreshingServiceSettings(of: taskSettings)
         )
         return startAfterSetup(id: id, wasWaiting: wasWaiting, updated: updated)
     }
@@ -1061,13 +1072,11 @@ final class ViewModel: ObservableObject {
         )
     }
 
-    private func applyingCurrentCredentials(to taskSettings: AppSettings) -> AppSettings {
-        var snapshot = taskSettings
-        snapshot.translationAuthToken = settings.translationAuthToken
-        snapshot.aiAuthToken = settings.aiAuthToken
-        snapshot.summaryAuthToken = settings.summaryAuthToken
-        snapshot.cloudASRAuthToken = settings.cloudASRAuthToken
-        return snapshot
+    /// Brings a task snapshot up to date with the current translation/AI
+    /// service setup and credentials while keeping the task's own choices
+    /// (subtitle outcome, target language, style, quality, recognition).
+    private func refreshingServiceSettings(of taskSettings: AppSettings) -> AppSettings {
+        QueuedProcessingConfiguration.refreshingServiceSettings(of: taskSettings, from: settings)
     }
 
     private func queuedSubtitlePolicy(
@@ -2180,6 +2189,7 @@ final class ViewModel: ObservableObject {
     func openSettings(paneID: String? = nil) {
         pendingSettingsPaneID = paneID
         showSettings = true
+        settingsWindowRequest &+= 1
     }
 
     func openLocalASRSettings() {

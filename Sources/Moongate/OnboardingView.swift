@@ -185,14 +185,23 @@ struct DownloadFirstOnboardingView: View {
 
     /// 第一次使用且选了翻译字幕、而当前翻译方式还需要先填服务信息时，默认用系统翻译，
     /// 这样不用任何配置就能得到译文。重看欢迎页时不改动已有的翻译设置。
+    /// 系统翻译只在 macOS 26 起可用（与设置里的翻译面板同口径）；更早的系统保留原来的翻译方式。
     private var systemTranslationDefault: Bool? {
         let needsTranslation = subtitleOutcome == .translatedFile || subtitleOutcome == .embeddedTranslation
         guard needsTranslation,
               !model.settings.onboardingCompleted,
-              model.settings.translationEngine.requiresCloudConfiguration else {
+              model.settings.translationEngine.requiresCloudConfiguration,
+              Self.systemTranslationRuns else {
             return nil
         }
         return true
+    }
+
+    private static var systemTranslationRuns: Bool {
+        if #available(macOS 26.0, *) {
+            return true
+        }
+        return false
     }
 
     private func subtitleMode(for outcome: DownloadSubtitleOutcome) -> ChineseSubtitleMode {

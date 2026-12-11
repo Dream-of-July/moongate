@@ -83,8 +83,8 @@ final class LibraryWorkspaceModel: ObservableObject {
 
         var actionTitle: String {
             switch self {
-            case .localSpeech: CoreL10n.t(L.Library.openSubtitlesSettings)
-            case .cloudASR: CoreL10n.t(L.Library.openServicesSettings)
+            case .localSpeech: CoreL10n.t(L.Library.setUpLocalRecognition)
+            case .cloudASR: CoreL10n.t(L.Library.setUpCloudRecognition)
             }
         }
     }
@@ -483,7 +483,17 @@ final class LibraryWorkspaceModel: ObservableObject {
         if processing(for: itemID)?.state == .cancelled {
             return .downloadAgain
         }
+        if isOrphanedQueuedRecord(itemID) {
+            return .downloadAgain
+        }
         return fileAction(for: itemID)
+    }
+
+    /// The queue lives in memory only, so a record saved as queued in an
+    /// earlier session has no task behind it. It cannot be started, edited or
+    /// cancelled; it can only be downloaded again.
+    func isOrphanedQueuedRecord(_ itemID: UUID) -> Bool {
+        processing(for: itemID)?.state == .queued && queueItem(for: itemID) == nil
     }
 
     private func failedTaskAction(for itemID: UUID, queueItem: QueueManager.QueueItem) -> ItemAction {
@@ -672,26 +682,49 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     /// Shows a short, non-modal message that goes away by itself. A message
     /// with an action stays a little longer.
+    /// Shows one transient notice. A removal's Undo stays up until it is used,
+    /// closed or replaced by the next removal; a plain notice that arrives in
+    /// the meantime shows for a few seconds and then hands Undo back.
     func showToast(_ message: String, style: Toast.Style = .info, action: Toast.Action? = nil) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let next = Toast(message: trimmed, style: style, action: action)
         toast = next
         toastDismissTask?.cancel()
-        let seconds: UInt64 = action == nil ? 4 : 8
+        toastDismissTask = nil
+        guard action == nil else { return }
         toastDismissTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard !Task.isCancelled, let self else { return }
             if self.toast?.id == next.id {
-                self.toast = nil
+                self.toast = self.pendingUndoToast()
             }
         }
+    }
+
+    /// The Undo notice for the last removal, while that undo is still possible.
+    private func pendingUndoToast() -> Toast? {
+        guard undoRemovalAvailable, removedItemForUndo != nil else { return nil }
+        return Toast(message: CoreL10n.t(L.Library.removed), action: .undoRemoval)
     }
 
     func dismissToast() {
         toastDismissTask?.cancel()
         toastDismissTask = nil
         toast = nil
+    }
+
+    /// The notice's close button. Closing the Undo notice gives up that undo;
+    /// closing any other notice brings a pending Undo back.
+    func closeToast() {
+        if toast?.action == .undoRemoval {
+            removedItemForUndo = nil
+            undoRemovalAvailable = false
+            dismissToast()
+        } else {
+            dismissToast()
+            toast = pendingUndoToast()
+        }
     }
 
     func performToastAction(_ action: Toast.Action) {
@@ -835,6 +868,23 @@ final class LibraryWorkspaceModel: ObservableObject {
         appModel.queue.cancel(queueItem.id)
     }
 
+    /// Remove from Library is offered only when no live task still works on
+    /// the item, so it never stops a download behind the user's back.
+    func canRemoveFromLibrary(itemID: UUID) -> Bool {
+        !canCancelTask(for: itemID)
+    }
+
+    /// A failed task whose primary action is a fix (components, recognition,
+    /// a missing file) still needs a plain Retry once the fix is done.
+    func offersSecondaryRetry(for itemID: UUID) -> Bool {
+        guard let queueItem = queueItem(for: itemID),
+              queueItem.stage == .failed,
+              queueItem.needsLogin == nil else {
+            return false
+        }
+        return primaryAction(for: itemID) != .retry
+    }
+
     func canCancelTask(for itemID: UUID) -> Bool {
         guard let state = processing(for: itemID)?.state, state.isActive, state != .cancelling else {
             return false
@@ -878,7 +928,7 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     func showQueuedOptions(for itemID: UUID) {
         selectedItemID = itemID
-        guard processing(for: itemID)?.state.isQueued == true else { return }
+        guard processing(for: itemID)?.state.isQueued == true, !isOrphanedQueuedRecord(itemID) else { return }
         processingSheet = .queued(itemID)
     }
 
@@ -1111,11 +1161,9 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// the UI can offer a genuine undo rather than pretending media was erased.
     func removeFromLibrary(itemID: UUID? = nil) {
         guard let targetItemID = itemID ?? selectedItemID else { return }
-        // A task that is still working stops with its record. Left running,
-        // it would keep a download slot with no row to show or cancel it.
-        if canCancelTask(for: targetItemID) {
-            cancelTask(for: targetItemID)
-        }
+        // A task that is still working keeps its record: removal is undoable,
+        // stopping a download is not. The user cancels first, then removes.
+        guard canRemoveFromLibrary(itemID: targetItemID) else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -1258,6 +1306,10 @@ final class LibraryWorkspaceModel: ObservableObject {
                     ?? CoreL10n.t(L.Library.cannotCreateReprocess)
             )
         }
+        if reprocessNeedsMissingBurner(configuration: configuration, plan: plan) {
+            offerComponentSetupAfterClosingProcessingSheet()
+            return .failure(CoreL10n.t(L.Download.reprocessDependenciesNeeded))
+        }
         do {
             _ = try await appModel.enqueueLibraryReprocess(
                 item: item,
@@ -1265,8 +1317,37 @@ final class LibraryWorkspaceModel: ObservableObject {
                 plan: plan
             )
             return .success
+        } catch MoongateError.analyzeFailed(let reason) {
+            // These reasons are already short, localized and free of paths.
+            return .failure(reason)
         } catch {
             return .failure(CoreL10n.t(L.Library.cannotCreateReprocess))
+        }
+    }
+
+    /// Mirrors how `enqueueLibraryReprocess` picks the subtitle mode: burning
+    /// in needs the full ffmpeg build. Checked only when the person confirms,
+    /// because the check probes the installed tools.
+    private func reprocessNeedsMissingBurner(
+        configuration: LibraryProcessingConfiguration,
+        plan: ReprocessPlan
+    ) -> Bool {
+        let configuredMode = ChineseSubtitleMode(rawValue: configuration.subtitleMode ?? "")
+        let needsBurner = configuredMode?.requiresBurner ?? plan.steps.contains(.burn)
+        guard needsBurner else { return false }
+        return DependencySetup.missing.contains(where: { $0.id == "ffmpeg" })
+    }
+
+    /// The component sheet belongs to the main window's sheet router. Close the
+    /// options sheet first and ask for components once it has gone, so the two
+    /// sheets never compete for the same window.
+    private func offerComponentSetupAfterClosingProcessingSheet() {
+        processingSheet = nil
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard let self else { return }
+            self.appModel.settingsNotice = CoreL10n.t(L.Settings.installFfmpegFullNotice)
+            self.appModel.showDependencySetup = true
         }
     }
 

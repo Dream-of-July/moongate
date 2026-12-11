@@ -161,6 +161,15 @@ extension SettingsView {
         if let engine = provider.apiEngine {
             if primaryServiceSlot == .translation {
                 setEngine(engine, for: .translation)
+            } else if !draft.translationEngine.requiresCloudConfiguration,
+                      !draft.aiEngine.requiresCloudConfiguration,
+                      hasSavedTranslationSlotService {
+                // 从系统翻译切回 API 服务，而主服务不是 API 服务：字幕翻译之前单独配过的那组
+                // 地址和密钥还在，接着用它，不切到空的主服务。
+                // 先恢复这组字段原来的接口，换成别的接口时由 setEngine 按规则处理模型名。
+                draft.translationEngine = TranslationEngine.compatible(with: draft.translationProvider)
+                setEngine(engine, for: .translation)
+                draft.translationFollowsDefault = false
             } else {
                 setEngine(engine, for: .main)
                 if !draft.translationEngine.requiresCloudConfiguration {
@@ -174,6 +183,12 @@ extension SettingsView {
             draft.translationFollowsDefault = false
         }
         refreshDraftRuntimeReadiness()
+    }
+
+    /// 字幕翻译自己那组字段里存着一个填好的 API 服务（地址和密钥都有）。
+    var hasSavedTranslationSlotService: Bool {
+        !draft.translationBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !draft.translationAuthToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// 换接口类型：不同接口的模型名不通用，清掉旧模型；地址是空的或仍是官方默认值时换成新接口的默认地址。

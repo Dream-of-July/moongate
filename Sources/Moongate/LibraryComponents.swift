@@ -393,6 +393,9 @@ enum LibraryDisplay {
 struct LibraryStatusLabel: View {
     let status: LibraryStatusLine
     var text: String?
+    /// `.increased` on a selected (accent-highlighted) row, where a fixed
+    /// orange would lose contrast.
+    @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
         Label {
@@ -402,12 +405,16 @@ struct LibraryStatusLabel: View {
             Image(systemName: status.symbol)
                 .accessibilityHidden(true)
         }
-        .foregroundStyle(status.tone == .warning ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
+        .foregroundStyle(usesWarningColor ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
+    }
+
+    private var usesWarningColor: Bool {
+        status.tone == .warning && prominence != .increased
     }
 }
 
-/// The workspace's one transient message: a capsule above the bottom edge
-/// that leaves by itself. Removal adds an Undo button.
+/// The workspace's one transient message above the bottom edge. Plain
+/// notices leave by themselves; a removal adds an Undo button that stays.
 struct LibraryToastView: View {
     let toast: LibraryWorkspaceModel.Toast
     let performAction: (LibraryWorkspaceModel.Toast.Action) -> Void
@@ -443,8 +450,11 @@ struct LibraryToastView: View {
         .padding(.leading, 14)
         .padding(.trailing, 10)
         .padding(.vertical, 8)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(.quaternary, lineWidth: 0.5))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Radius.panel, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Radius.panel, style: .continuous)
+                .strokeBorder(.quaternary, lineWidth: Stroke.hairline)
+        )
         .shadow(color: .black.opacity(0.14), radius: 10, y: 3)
         .frame(maxWidth: 480)
         .accessibilityElement(children: .contain)
@@ -452,7 +462,7 @@ struct LibraryToastView: View {
 
     private var symbol: String {
         switch toast.style {
-        case .info: return "checkmark.circle"
+        case .info: return "info.circle"
         case .warning: return "exclamationmark.triangle.fill"
         }
     }

@@ -86,10 +86,85 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
             }
         }
         if let translationModel {
+            // Pin the task to the service it would have used anyway; only the
+            // model name is the task's own choice. Copying the effective
+            // endpoint first keeps a "follow default" setup from silently
+            // switching to the (possibly stale) separate translation slot.
+            snapshot = snapshot.applyingTranslationConfig(snapshot.effectiveTranslationConfig)
             snapshot.translationModel = translationModel
             snapshot.translationFollowsDefault = false
         }
         return snapshot
+    }
+
+    /// Brings a task's frozen settings snapshot up to date with the person's
+    /// current translation / AI service setup before the task runs again.
+    ///
+    /// A queue item freezes a full `AppSettings` copy when it is created. If
+    /// translation was not set up then, finishing the setup later must reach
+    /// the retried task, otherwise it keeps failing with the old, incomplete
+    /// service. The refreshed fields are the global service configuration:
+    /// engine/provider, service addresses, model names, credentials, whether
+    /// translation and summary follow the default AI setup, and AI translation
+    /// planning. Everything the person chose for this task stays as it was:
+    /// subtitle mode, target language, style, quality/format and recognition.
+    ///
+    /// The task's translation model survives only when the task's own
+    /// service setup was complete (so the task was not waiting for setup) and
+    /// the current setup still points at the same service (engine and
+    /// address). When the task froze an incomplete setup, the setup the person
+    /// finished since then is taken as a whole, model included; a model picked
+    /// for a service that is no longer configured would just fail again.
+    static func refreshingServiceSettings(
+        of task: AppSettings,
+        from current: AppSettings
+    ) -> AppSettings {
+        var refreshed = task
+
+        refreshed.translationProvider = current.translationProvider
+        refreshed.translationEngine = current.translationEngine
+        refreshed.translationBaseURL = current.translationBaseURL
+        refreshed.translationModel = current.translationModel
+        refreshed.translationAuthToken = current.translationAuthToken
+        refreshed.translationFollowsDefault = current.translationFollowsDefault
+
+        refreshed.aiEngine = current.aiEngine
+        refreshed.aiBaseURL = current.aiBaseURL
+        refreshed.aiModel = current.aiModel
+        refreshed.aiAuthToken = current.aiAuthToken
+
+        refreshed.summaryFollowsDefault = current.summaryFollowsDefault
+        refreshed.summaryEngine = current.summaryEngine
+        refreshed.summaryBaseURL = current.summaryBaseURL
+        refreshed.summaryModel = current.summaryModel
+        refreshed.summaryAuthToken = current.summaryAuthToken
+
+        refreshed.smartTranslationPromptsEnabled = current.smartTranslationPromptsEnabled
+
+        // Credentials are never part of a task's own choices.
+        refreshed.cloudASRAuthToken = current.cloudASRAuthToken
+
+        let previous = task.effectiveTranslationConfig
+        let now = current.effectiveTranslationConfig
+        if previous.isCloudConfigurationComplete,
+           let taskModel = nonEmpty(previous.model),
+           previous.engine == now.engine,
+           sameAddress(previous.baseURL, now.baseURL),
+           taskModel != now.model.trimmingCharacters(in: .whitespacesAndNewlines) {
+            refreshed = refreshed.applyingTranslationConfig(now)
+            refreshed.translationModel = taskModel
+            refreshed.translationFollowsDefault = false
+        }
+        return refreshed
+    }
+
+    private static func sameAddress(_ lhs: String, _ rhs: String) -> Bool {
+        func normalized(_ value: String) -> String {
+            var trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            while trimmed.hasSuffix("/") { trimmed.removeLast() }
+            return trimmed
+        }
+        return normalized(lhs) == normalized(rhs)
     }
 
     var libraryConfiguration: LibraryProcessingConfiguration {

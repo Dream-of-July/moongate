@@ -180,6 +180,7 @@ struct LibraryInspector: View {
             Button(localizer.t(L.Library.removeFromLibrary)) {
                 workspace.removeFromLibrary(itemID: item.id)
             }
+            .disabled(!workspace.canRemoveFromLibrary(itemID: item.id))
             .help(localizer.t(L.Library.removeHint))
             .accessibilityHint(localizer.t(L.Library.removeHint))
 

@@ -218,12 +218,9 @@ struct DependencySetupSheet: View {
         HStack(spacing: Spacing.lg) {
             componentStatusIcon(component)
                 .frame(width: 20, height: 20)
-            VStack(alignment: .leading, spacing: Spacing.xxs) {
-                Text(componentPurposeText(component))
-                Text(component.id)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            // 工具名只放在悬停提示里，正文只说它做什么。
+            Text(componentPurposeText(component))
+                .help(component.id)
             Spacer(minLength: Spacing.md)
             Text(componentStatusText(component))
                 .foregroundStyle(.secondary)

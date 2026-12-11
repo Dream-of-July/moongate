@@ -26,7 +26,7 @@ struct LibraryWorkspaceView: View {
         splitView
             .inspector(isPresented: $workspace.showInspector) {
                 inspectorContent
-                    .inspectorColumnWidth(min: 260, ideal: 300, max: 400)
+                    .inspectorColumnWidth(min: 240, ideal: 280, max: 360)
             }
             .searchable(
                 text: $workspace.searchText,
@@ -77,19 +77,21 @@ struct LibraryWorkspaceView: View {
     private var splitView: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             LibrarySidebar(workspace: workspace)
-                .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 280)
+                .navigationSplitViewColumnWidth(min: 160, ideal: 200, max: 280)
         } content: {
             LibraryListColumn(
                 workspace: workspace,
                 pasteLinks: pasteLinks,
                 requestTrash: requestTrash
             )
-            .navigationSplitViewColumnWidth(min: 280, ideal: 340, max: 460)
+            .navigationSplitViewColumnWidth(min: 260, ideal: 320, max: 440)
         } detail: {
+            // 详情列也要有下限：边栏 160 + 列表 260 + 详情 320 + 检查器 240 = 窗口最小宽度 980。
             LibraryDetailColumn(
                 workspace: workspace,
                 requestTrash: requestTrash
             )
+            .navigationSplitViewColumnWidth(min: 320, ideal: 560)
         }
     }
 
@@ -104,11 +106,11 @@ struct LibraryWorkspaceView: View {
             )
             .id(item.id)
         } else {
-            ContentUnavailableView(
-                localizer.t(L.Library.noSelectedVideo),
-                systemImage: "info.circle",
-                description: Text(localizer.t(L.Library.noSelectedVideoDetail))
-            )
+            // A quiet placeholder, as Finder's and Pages' inspectors use; the
+            // detail column already explains what to do.
+            Text(localizer.t(L.Library.noSelectedVideo))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -121,7 +123,7 @@ struct LibraryWorkspaceView: View {
                 LibraryToastView(
                     toast: toast,
                     performAction: { action in workspace.performToastAction(action) },
-                    dismiss: { workspace.dismissToast() }
+                    dismiss: { workspace.closeToast() }
                 )
                 .id(toast.id)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -152,7 +154,7 @@ struct LibraryWorkspaceView: View {
                     .font(.title2.weight(.semibold))
                     .padding(.horizontal, 22)
                     .padding(.vertical, 14)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Radius.panel, style: .continuous))
             }
             .overlay(
                 Rectangle()
@@ -167,7 +169,7 @@ struct LibraryWorkspaceView: View {
     /// them filled in. Nothing starts until the person confirms there.
     private func pasteLinks() {
         guard let links = model.clipboardLinksForNewDownload() else {
-            workspace.showToast(localizer.t(L.Library.clipboardHasNoLinks))
+            workspace.showToast(localizer.t(L.Library.clipboardHasNoLinks), style: .warning)
             return
         }
         workspace.offerNewDownload(from: links)

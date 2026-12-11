@@ -301,6 +301,14 @@ final class QueueManager: ObservableObject {
         self.effectiveBurnCapacity = settings.effectiveMaxConcurrentBurns
     }
 
+    /// Called right before a finished/failed task runs again. The owner uses
+    /// it to bring the task's frozen settings snapshot up to date with the
+    /// current translation/AI service setup and credentials, so finishing a
+    /// setup that a task needed actually reaches the retried run. Per-task
+    /// choices stay with the task (see
+    /// `QueuedProcessingConfiguration.refreshingServiceSettings`).
+    var retrySettingsRefresher: (@MainActor (AppSettings) -> AppSettings)?
+
     var hasLocalASRGenerator: Bool { localASRGenerator != nil }
     var hasCloudASRGenerator: Bool { cloudASRGenerator != nil }
 
@@ -1617,8 +1625,10 @@ final class QueueManager: ObservableObject {
             Self.videoExtensions.contains($0.pathExtension.lowercased())
         }
         let skipDownload = hasVideo && old.chineseMode != .off
+        let refreshedSettings = retrySettingsRefresher?(old.settings) ?? old.settings
         let newControl = TaskControlToken()
         update(id) {
+            $0.settings = refreshedSettings
             $0.control = newControl
             $0.generation += 1
             $0.stage = .queued
@@ -1654,10 +1664,12 @@ final class QueueManager: ObservableObject {
         old.task?.cancel()
         wakeFromAllPools(id)
 
+        let refreshedSettings = retrySettingsRefresher?(old.settings) ?? old.settings
         let newControl = TaskControlToken()
         update(id) {
             $0.request = request
             $0.chineseMode = retryMode
+            $0.settings = refreshedSettings
             $0.progressPlan = Self.progressPlan(for: request, mode: retryMode)
             $0.workPlan = Self.workPlan(for: request, mode: retryMode)
             $0.control = newControl

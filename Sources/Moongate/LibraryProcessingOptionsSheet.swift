@@ -45,35 +45,54 @@ struct ProcessingOptionsSheet: View {
         ChineseSubtitleMode(rawValue: draft.subtitleMode ?? "") ?? .off
     }
 
+    // A macOS sheet has no title bar, so the sheet draws its own title and
+    // bottom buttons, like New Download.
     var body: some View {
-        NavigationStack {
-            Form {
-                subtitleSection
-                moreOptionsSection
-                if !isQueued {
-                    planSection
-                }
-                if let errorText {
-                    Section {
-                        Label(errorText, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                    }
-                }
-            }
-            .formStyle(.grouped)
-            .navigationTitle(isQueued ? localizer.t(L.Library.changeOptionsTitle) : localizer.t(L.Library.reprocessTitle))
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(localizer.t(L.Common.cancel)) { close() }
-                        .disabled(isWorking)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    confirmButton
-                }
-            }
+        VStack(alignment: .leading, spacing: 0) {
+            Text(sheetTitle)
+                .font(.headline)
+                .padding(.horizontal, Spacing.xxl)
+                .padding(.top, Spacing.xxl)
+            optionsForm
+            buttonRow
+                .padding(.horizontal, Spacing.xxl)
+                .padding(.bottom, Spacing.xxl)
         }
         .frame(minWidth: 460, minHeight: 440)
         .interactiveDismissDisabled(isWorking)
+    }
+
+    private var sheetTitle: String {
+        isQueued ? localizer.t(L.Library.changeOptionsTitle) : localizer.t(L.Library.reprocessTitle)
+    }
+
+    private var optionsForm: some View {
+        Form {
+            subtitleSection
+            moreOptionsSection
+            if !isQueued {
+                planSection
+            }
+            if let errorText {
+                Section {
+                    Label(errorText, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var buttonRow: some View {
+        HStack {
+            Spacer()
+            Button(localizer.t(L.Common.cancel)) { close() }
+                .keyboardShortcut(.cancelAction)
+                .disabled(isWorking)
+            confirmButton
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+        }
     }
 
     // MARK: Subtitles

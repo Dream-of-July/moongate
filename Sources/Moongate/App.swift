@@ -122,6 +122,7 @@ private struct WorkspaceCommandButton: View {
     var body: some View {
         Button(title) {
             if opensMainWindow {
+                AppWorkspaceCommand.pendingNewDownloadRequest = true
                 openWindow(id: "main")
             }
             // 主窗口刚被重新打开时，它的内容要到下一轮才开始监听，所以晚一拍再发。

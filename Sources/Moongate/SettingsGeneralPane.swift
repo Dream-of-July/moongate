@@ -44,25 +44,28 @@ extension SettingsView {
 
     private var updateSection: some View {
         Section {
+            // 一行：左边是当前版本，右边是检查按钮；发布页链接放在说明里。
             LabeledContent(localizer.t(L.Update.currentVersion)) {
-                Text("v\(updater.currentVersion)")
+                HStack(spacing: Spacing.lg) {
+                    Text(updater.currentVersion)
+                        .monospacedDigit()
+                        .textSelection(.enabled)
+                    Button(localizer.t(updateCheckTitleKey)) {
+                        startUpdateCheckFromSettings()
+                    }
+                    .disabled(!updater.canCheckForUpdates)
+                }
             }
             if case .failed(let reason) = updater.state {
                 SettingsStatusLabel(text: reason, tone: .warning)
             }
-            LabeledContent {
-                Button(localizer.t(updateCheckTitleKey)) {
-                    startUpdateCheckFromSettings()
-                }
-                .disabled(!updater.canCheckForUpdates)
-            } label: {
-                Button(localizer.t(updateFallbackTitleKey)) {
-                    updater.openReleasesPage()
-                }
-                .buttonStyle(.link)
-            }
         } header: {
             Text(localizer.t(L.Update.sectionTitle))
+        } footer: {
+            Button(localizer.t(updateFallbackTitleKey)) {
+                updater.openReleasesPage()
+            }
+            .buttonStyle(.link)
         }
     }
 
@@ -82,7 +85,7 @@ extension SettingsView {
             return
         }
         // 更新界面属于主程序；先把设置窗口收起，再交给 Sparkle。
-        model.showSettings = false
+        dismissWindow(id: "settings")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             updater.checkForUpdates()
         }
@@ -102,6 +105,7 @@ extension SettingsView {
                 Button(localizer.t(L.Settings.restartInitialSetup)) {
                     guard commitDraftImmediately() else { return }
                     model.restartOnboarding()
+                    closeSettingsRevealingMainWindow()
                 }
             }
         } header: {

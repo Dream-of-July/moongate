@@ -13,6 +13,9 @@ enum AppWorkspaceCommand {
     static let searchRequested = Notification.Name("com.moongate.workspace.searchRequested")
     /// ⇧⌘V：把剪贴板里的链接带进「新建下载」。
     static let pasteLinksRequested = Notification.Name("com.moongate.workspace.pasteLinksRequested")
+    /// ⌘N / ⇧⌘V 发出时主窗口可能还没建好、收不到通知；先记下请求，
+    /// 主窗口出现时（ContentView.onAppear）补上。收到通知或补上后清掉。
+    @MainActor static var pendingNewDownloadRequest = false
 }
 
 /// 根级「新建下载」sheet：粘贴链接，选好字幕，点「下载」就开始。
