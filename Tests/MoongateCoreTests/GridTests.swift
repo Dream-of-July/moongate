@@ -164,7 +164,7 @@ final class GridTests: XCTestCase {
         XCTAssertEqual(afterRetry.count, 3, "Trying the undo again adds nothing twice")
     }
 
-    func testARemovalThatFailsHalfwayKeepsWhatLeftForUndo() async throws {
+    func testAFailedRemovalTakesNothingAway() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("MoongateGridTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -172,15 +172,71 @@ final class GridTests: XCTestCase {
         let items = ["One", "Two"].map(libraryItem)
         let writes = WriteCounter()
         let store = LibraryStore(directory: directory) { data, url in
-            // The first save sets up the library, the second removes one record.
-            guard writes.next() <= 2 else { throw WriteFailure.injected }
+            // The first save sets up the library; the removal's save fails.
+            guard writes.next() <= 1 else { throw WriteFailure.injected }
             try data.write(to: url, options: .atomic)
         }
         try await store.save(LibraryEnvelope(items: items))
 
         let result = await LibraryWorkspaceModel.removeRecords(items.map(\.id), from: store)
-        XCTAssertEqual(result.removed.map(\.id), [items[0].id])
+        XCTAssertEqual(result.removed, [], "Nothing is offered for Undo")
         XCTAssertNotNil(result.error)
+        let left = try await store.load().items.map(\.id)
+        XCTAssertEqual(left, items.map(\.id), "Every record is still there")
+    }
+
+    func testSeveralRecordsLeaveInOneWrite() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MoongateGridTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let items = ["One", "Two", "Three", "Four"].map(libraryItem)
+        let writes = WriteCounter()
+        let store = LibraryStore(directory: directory) { data, url in
+            _ = writes.next()
+            try data.write(to: url, options: .atomic)
+        }
+        try await store.save(LibraryEnvelope(items: items))
+        let before = writes.next()
+
+        let result = await LibraryWorkspaceModel.removeRecords([items[3].id, items[1].id, items[3].id], from: store)
+        XCTAssertEqual(result.removed.map(\.id), [items[3].id, items[1].id], "Asked twice, given once")
+        XCTAssertEqual(writes.next(), before + 2, "One write for the whole selection")
+
+        try await LibraryWorkspaceModel.restoreRecords(result.removed, into: store)
+        XCTAssertEqual(writes.next(), before + 4, "One write brings them all back")
+
+        let nothing = await LibraryWorkspaceModel.removeRecords([UUID()], from: store)
+        XCTAssertEqual(nothing.removed, [])
+        XCTAssertNil(nothing.error)
+        XCTAssertEqual(writes.next(), before + 5, "Nothing to remove writes nothing")
+    }
+
+    func testRestoringKeepsARecordThatCameBackMeanwhile() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MoongateGridTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LibraryStore(directory: directory)
+        let items = ["One", "Two"].map(libraryItem)
+        try await store.save(LibraryEnvelope(items: items))
+        let result = await LibraryWorkspaceModel.removeRecords(items.map(\.id), from: store)
+
+        var newer = items[0]
+        newer.title = "One, from a backup"
+        try await store.insertIfAbsent(newer)
+        try await LibraryWorkspaceModel.restoreRecords(result.removed, into: store)
+        let restored = try await store.load().items
+        XCTAssertEqual(restored.count, 2)
+        XCTAssertEqual(restored.first { $0.id == items[0].id }?.title, "One, from a backup")
+    }
+
+    func testARemovalThatTookNothingKeepsTheLastUndo() {
+        let earlier = ["Earlier"].map(libraryItem)
+        let now = ["Now"].map(libraryItem)
+        XCTAssertEqual(LibraryWorkspaceModel.undoAfterRemoval(previous: earlier, removed: []), earlier,
+                       "A second press while the first was saving finds nothing to remove")
+        XCTAssertEqual(LibraryWorkspaceModel.undoAfterRemoval(previous: earlier, removed: now), now)
     }
 
     func testTheNoticeCountsSeveralVideos() {

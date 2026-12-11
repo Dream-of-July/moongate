@@ -278,9 +278,10 @@ final class CoverCollectionView: NSCollectionView, QLPreviewPanelDataSource {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         switch (modifiers, event.specialKey) {
         case ([], .carriageReturn?), ([], .enter?), (.command, .downArrow?):
-            actions?.openSelection()
+            // A held key opens or removes once, not again with every repeat.
+            if !event.isARepeat { actions?.openSelection() }
         case ([], .delete?), ([], .deleteForward?), ([], .backspace?), (.command, .delete?), (.command, .backspace?):
-            actions?.removeSelection()
+            if !event.isARepeat { actions?.removeSelection() }
         case (.command, nil) where ["=", "+"].contains(event.charactersIgnoringModifiers),
              ([.command, .shift], nil) where event.charactersIgnoringModifiers == "+":
             actions?.resizeCovers(larger: true)

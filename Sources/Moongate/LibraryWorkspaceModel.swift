@@ -1311,10 +1311,12 @@ final class LibraryWorkspaceModel: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             let result = await Self.removeRecords(targets, from: store)
-            // A removal that failed before anything left keeps the last Undo.
-            if result.error == nil || !result.removed.isEmpty {
-                removedItemsForUndo = result.removed
-                undoRemovalAvailable = !result.removed.isEmpty
+            // A removal that took nothing away, because it failed or because
+            // the records had already left (a second press while the first
+            // was saving), keeps the last Undo.
+            removedItemsForUndo = Self.undoAfterRemoval(previous: removedItemsForUndo, removed: result.removed)
+            if !result.removed.isEmpty {
+                undoRemovalAvailable = true
                 suppressedQueueLibraryItemIDs.formUnion(result.removed.map(\.id))
             }
             do {
@@ -1323,12 +1325,13 @@ final class LibraryWorkspaceModel: ObservableObject {
                 libraryOperationFailed(error)
                 return
             }
-            if let selectedItemID, targets.contains(selectedItemID) {
+            // A failed removal leaves the selection where it was.
+            if result.error == nil, let selectedItemID, targets.contains(selectedItemID) {
                 self.selectedItemID = nil
             }
             if let error = result.error {
                 libraryOperationFailed(error)
-            } else if undoRemovalAvailable {
+            } else if !result.removed.isEmpty {
                 showToast(Self.removalMessage(count: result.removed.count), action: .undoRemoval)
             }
         }
@@ -1341,28 +1344,60 @@ final class LibraryWorkspaceModel: ObservableObject {
         removeFromLibrary(itemIDs: [targetItemID])
     }
 
-    /// Removes the records one by one and keeps those that left, also when a
-    /// later one fails, so that Undo can still bring them back.
+    /// Removes the records in one write: all of them leave, or, when saving
+    /// fails, none does. One write also keeps a large selection from
+    /// rewriting the library file once per video.
     nonisolated static func removeRecords(
         _ itemIDs: [UUID],
         from store: LibraryStore
     ) async -> (removed: [MoongateCore.LibraryItem], error: Error?) {
-        var removed: [MoongateCore.LibraryItem] = []
-        for id in itemIDs {
-            do {
-                if let item = try await store.remove(itemID: id) { removed.append(item) }
-            } catch {
-                return (removed, error)
+        let found = RecordBox()
+        do {
+            try await store.mutate { library in
+                let wanted = Set(itemIDs)
+                var byID: [UUID: MoongateCore.LibraryItem] = [:]
+                for item in library.items where wanted.contains(item.id) && byID[item.id] == nil {
+                    byID[item.id] = item
+                }
+                var seen = Set<UUID>()
+                found.items = itemIDs.compactMap { seen.insert($0).inserted ? byID[$0] : nil }
+                library.items.removeAll { wanted.contains($0.id) }
             }
+            return (found.items, nil)
+        } catch {
+            return ([], error)
         }
-        return (removed, nil)
     }
 
-    /// Puts removed records back. Records that are already there stay as
-    /// they are, so trying again after a failure is safe.
+    /// Puts removed records back in one write. A record that has the same id
+    /// by now, for example from a restored backup, is newer and stays as it
+    /// is, so trying again after a failure is safe.
     nonisolated static func restoreRecords(_ items: [MoongateCore.LibraryItem], into store: LibraryStore) async throws {
-        for item in items {
-            try await store.insertIfAbsent(item)
+        try await store.mutate { library in
+            var present = Set(library.items.map(\.id))
+            for item in items where present.insert(item.id).inserted {
+                library.items.append(item)
+            }
+        }
+    }
+
+    /// What one Undo brings back after a removal: the records that just
+    /// left, or the previous ones when nothing left.
+    nonisolated static func undoAfterRemoval(
+        previous: [MoongateCore.LibraryItem],
+        removed: [MoongateCore.LibraryItem]
+    ) -> [MoongateCore.LibraryItem] {
+        removed.isEmpty ? previous : removed
+    }
+
+    /// Carries what `LibraryStore.mutate` found out of its closure.
+    private final class RecordBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [MoongateCore.LibraryItem] = []
+
+        var items: [MoongateCore.LibraryItem] {
+            get { lock.withLock { stored } }
+            set { lock.withLock { stored = newValue } }
         }
     }
 

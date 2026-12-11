@@ -223,7 +223,7 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
                       "进行中的任务不能被移出资料库：移出可撤销，停止下载不可撤销")
         XCTAssertFalse(remove.contains("cancelTask("), "移出资料库不能顺手停止下载")
         XCTAssertTrue(undo.contains("Self.restoreRecords(saved, into: store)"))
-        XCTAssertTrue(restoreRecords.contains("store.insertIfAbsent(item)"),
+        XCTAssertTrue(restoreRecords.contains("where present.insert(item.id).inserted"),
                       "撤销只补回缺少的记录，不覆盖已经回来的那一条")
         XCTAssertTrue(undo.contains("finishUndo(of: items)"))
         XCTAssertTrue(finishUndo.contains("resumeQueueUpdates(for: items.map(\\.id))"))
