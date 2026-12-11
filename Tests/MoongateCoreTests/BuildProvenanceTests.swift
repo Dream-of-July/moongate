@@ -41,7 +41,7 @@ final class BuildProvenanceTests: XCTestCase {
         XCTAssertFalse(script.contains("cat > \"$TMP_APP/Contents/Resources/source-manifest.json\""))
         let stampRange = try XCTUnwrap(script.range(of: "scripts/stamp-build-provenance.sh"))
         let signingRange = try XCTUnwrap(
-            script.range(of: "codesign --force --sign - \"$TMP_APP\"")
+            script.range(of: "codesign --force --sign \"$MOONGATE_SIGN_IDENTITY\" \"$TMP_APP\"")
         )
         XCTAssertLessThan(stampRange.lowerBound, signingRange.lowerBound, "The signature must cover the stamp")
         XCTAssertTrue(script.contains("APP_VERSION=\"${MOONGATE_VERSION:-0.8.2}\""))

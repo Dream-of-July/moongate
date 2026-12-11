@@ -24,6 +24,21 @@ MOONGATE_WHISPER_CPP_RUNTIME_DIR="${MOONGATE_WHISPER_CPP_RUNTIME_DIR:-}"
 # 否则 macOS 按 CFBundleIconName 从 Assets.car 取分层图标时会落空（Tahoe Liquid Glass 失效）。
 ICON_SOURCE_NAME="$APP_NAME"
 # 默认装到系统级 /Applications；打包脚本可通过 INSTALL_DIR 指向临时 staging，避免覆盖本机已安装 App。
+# 装到本机时用这台 Mac 上的 Apple Development 证书签名：身份固定，钥匙串里「始终允许」的授权
+# 重装后仍然有效。临时签名的身份每次构建都变，重装后每个密钥都会再要一次登录密码。
+# 证书里有开发者的邮箱，所以打包脚本（它们都指定 INSTALL_DIR）和没有证书的机器仍用临时签名。
+# 想自己指定就设 MOONGATE_SIGN_IDENTITY（"-" 是临时签名，"local" 是本机证书）。
+if [[ -z "${MOONGATE_SIGN_IDENTITY:-}" ]]; then
+    if [[ -z "${INSTALL_DIR:-}" ]]; then MOONGATE_SIGN_IDENTITY=local; else MOONGATE_SIGN_IDENTITY=-; fi
+fi
+if [[ "$MOONGATE_SIGN_IDENTITY" == local ]]; then
+    MOONGATE_SIGN_IDENTITY="$(security find-identity -v -p codesigning \
+        | awk '/Apple Development/ && !/REVOKED/ { identity = $2 } END { print identity }')"
+    if [[ -z "$MOONGATE_SIGN_IDENTITY" ]]; then
+        echo "没有可用的 Apple Development 证书，改用临时签名；重装后系统会再问钥匙串密码。" >&2
+        MOONGATE_SIGN_IDENTITY=-
+    fi
+fi
 INSTALL_DIR="${INSTALL_DIR:-/Applications}"
 APP="$INSTALL_DIR/$APP_NAME.app"
 TMP_APP="$INSTALL_DIR/.$APP_NAME.app.new"
@@ -187,9 +202,9 @@ MOONGATE_BUILD_TIMESTAMP="$BUILD_TIMESTAMP" \
     "$TMP_APP/Contents/Resources/source-manifest.json"
 printf 'APPL????' > "$TMP_APP/Contents/PkgInfo"
 
-echo "==> ad-hoc 签名"
-codesign --force --deep --sign - "$TMP_APP/Contents/Frameworks/Sparkle.framework"
-codesign --force --sign - "$TMP_APP"
+if [[ "$MOONGATE_SIGN_IDENTITY" == - ]]; then echo "==> 临时签名"; else echo "==> 本机证书签名"; fi
+codesign --force --deep --sign "$MOONGATE_SIGN_IDENTITY" "$TMP_APP/Contents/Frameworks/Sparkle.framework"
+codesign --force --sign "$MOONGATE_SIGN_IDENTITY" "$TMP_APP"
 
 rm -rf "$BACKUP_APP"
 if [[ -e "$APP" ]]; then
