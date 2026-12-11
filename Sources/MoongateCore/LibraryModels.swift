@@ -1,5 +1,47 @@
 import Foundation
 
+// MARK: - Tolerant decoding
+
+/// An array element that may have been written by a newer version of the app.
+/// Decoding it never fails, so one unreadable record cannot hide the others;
+/// `LibraryStore` keeps the original record in the file.
+private struct LossyElement<Value: Decodable>: Decodable {
+    let value: Value?
+
+    init(from decoder: Decoder) throws {
+        value = try? Value(from: decoder)
+    }
+}
+
+/// A persisted enum together with the raw value this version does not know.
+private struct TolerantEnum<Value: RawRepresentable> where Value.RawValue == String {
+    let value: Value
+    let unknownRawValue: String?
+}
+
+private extension KeyedDecodingContainer {
+    func decodeReadableElements<Value: Decodable>(
+        _ type: Value.Type,
+        forKey key: Key
+    ) throws -> [Value] {
+        try decodeIfPresent([LossyElement<Value>].self, forKey: key)?.compactMap(\.value) ?? []
+    }
+
+    /// Only an unknown string falls back. A missing or differently typed value
+    /// still fails, which leaves the whole record untouched in the file.
+    func decodeTolerantEnum<Value: RawRepresentable>(
+        _ type: Value.Type,
+        forKey key: Key,
+        fallback: Value
+    ) throws -> TolerantEnum<Value> where Value.RawValue == String {
+        let rawValue = try decode(String.self, forKey: key)
+        guard let value = Value(rawValue: rawValue) else {
+            return TolerantEnum(value: fallback, unknownRawValue: rawValue)
+        }
+        return TolerantEnum(value: value, unknownRawValue: nil)
+    }
+}
+
 // MARK: - Persisted library contracts
 
 /// A safe, portable description of the source page. It deliberately omits
@@ -41,7 +83,12 @@ public struct LibrarySourceDescriptor: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        let storedURL = try container.decode(String.self)
+        let storedURL: String
+        if let keyed = try? decoder.container(keyedBy: CodingKeys.self) {
+            storedURL = try keyed.decode(String.self, forKey: .urlString)
+        } else {
+            storedURL = try container.decode(String.self)
+        }
         guard let descriptor = Self(urlString: storedURL) else {
             throw DecodingError.dataCorruptedError(
                 in: container,
@@ -54,6 +101,10 @@ public struct LibrarySourceDescriptor: Codable, Sendable, Equatable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
         try container.encode(urlString)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case urlString
     }
 }
 
@@ -85,6 +136,8 @@ public struct LibraryArtifact: Codable, Sendable, Equatable, Identifiable {
     public let relativePath: String
     public let size: Int64?
     public let modifiedAt: Date?
+    /// The stored role when this version does not know it; `role` is `.other`.
+    fileprivate var unknownRole: String?
 
     public init(
         id: UUID = UUID(),
@@ -107,13 +160,24 @@ public struct LibraryArtifact: Codable, Sendable, Equatable, Identifiable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let storedRole = try container.decodeTolerantEnum(LibraryArtifactRole.self, forKey: .role, fallback: .other)
         self = try Self(
             id: try container.decode(UUID.self, forKey: .id),
-            role: try container.decode(LibraryArtifactRole.self, forKey: .role),
+            role: storedRole.value,
             relativePath: try container.decode(String.self, forKey: .relativePath),
             size: try container.decodeIfPresent(Int64.self, forKey: .size),
             modifiedAt: try container.decodeIfPresent(Date.self, forKey: .modifiedAt)
         )
+        unknownRole = storedRole.unknownRawValue
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(unknownRole ?? role.rawValue, forKey: .role)
+        try container.encode(relativePath, forKey: .relativePath)
+        try container.encodeIfPresent(size, forKey: .size)
+        try container.encodeIfPresent(modifiedAt, forKey: .modifiedAt)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -177,13 +241,15 @@ public enum LibraryArtifactRelinker {
         ) else {
             throw LibraryArtifactRelinkError.outsideManagedDirectory
         }
-        return try LibraryArtifact(
+        var replacement = try LibraryArtifact(
             id: original.id,
             role: original.role,
             relativePath: relativePath,
             size: size,
             modifiedAt: modifiedAt
         )
+        replacement.unknownRole = original.unknownRole
+        return replacement
     }
 
     /// Returns a safe relative path only when both paths resolve to the same
@@ -314,6 +380,10 @@ public struct ProcessingAttention: Codable, Sendable, Equatable {
     public let primaryAction: ProcessingAttentionAction
     public let stage: LibraryProcessingStage
     public let occurredAt: Date
+    /// Stored values this version does not know, written back unchanged.
+    private var unknownKind: String?
+    private var unknownPrimaryAction: String?
+    private var unknownStage: String?
 
     public init(
         kind: ProcessingAttentionKind,
@@ -341,22 +411,37 @@ public struct ProcessingAttention: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            kind: try container.decode(ProcessingAttentionKind.self, forKey: .kind),
-            summary: try container.decodeIfPresent(String.self, forKey: .summary),
-            primaryAction: try container.decode(ProcessingAttentionAction.self, forKey: .primaryAction),
-            stage: try container.decode(LibraryProcessingStage.self, forKey: .stage),
-            occurredAt: try container.decodeIfPresent(Date.self, forKey: .occurredAt) ?? Date()
+        let storedKind = try container.decodeTolerantEnum(
+            ProcessingAttentionKind.self, forKey: .kind, fallback: .needsReview
         )
+        let storedAction = try container.decodeTolerantEnum(
+            ProcessingAttentionAction.self, forKey: .primaryAction, fallback: .review
+        )
+        let storedStage = try container.decodeTolerantEnum(
+            LibraryProcessingStage.self, forKey: .stage, fallback: .recovery
+        )
+        self.init(
+            kind: storedKind.value,
+            summary: try container.decodeIfPresent(String.self, forKey: .summary),
+            primaryAction: storedAction.value,
+            stage: storedStage.value,
+            // A fixed date, not "now": reading the same file twice must give
+            // the same record, or the store would see a change nobody made.
+            occurredAt: try container.decodeIfPresent(Date.self, forKey: .occurredAt)
+                ?? Date(timeIntervalSince1970: 0)
+        )
+        unknownKind = storedKind.unknownRawValue
+        unknownPrimaryAction = storedAction.unknownRawValue
+        unknownStage = storedStage.unknownRawValue
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(kind, forKey: .kind)
+        try container.encode(unknownKind ?? kind.rawValue, forKey: .kind)
         try container.encode(title, forKey: .title)
         try container.encode(summary, forKey: .summary)
-        try container.encode(primaryAction, forKey: .primaryAction)
-        try container.encode(stage, forKey: .stage)
+        try container.encode(unknownPrimaryAction ?? primaryAction.rawValue, forKey: .primaryAction)
+        try container.encode(unknownStage ?? stage.rawValue, forKey: .stage)
         try container.encode(occurredAt, forKey: .occurredAt)
     }
 
@@ -547,13 +632,21 @@ public struct LibraryProcessingConfiguration: Codable, Sendable, Equatable {
 }
 
 public struct ProcessingSummary: Codable, Sendable, Equatable {
-    public var state: LibraryItemState
-    public var stage: LibraryProcessingStage
+    public var state: LibraryItemState {
+        didSet { unknownState = nil }
+    }
+    public var stage: LibraryProcessingStage {
+        didSet { unknownStage = nil }
+    }
     public var progress: Double
     public var actualModels: LibraryActualModels
     public var configuration: LibraryProcessingConfiguration
     public var attention: ProcessingAttention?
     public var updatedAt: Date
+    /// Stored values this version does not know. They are written back until
+    /// the app assigns the property, even when it assigns the fallback value.
+    private var unknownState: String?
+    private var unknownStage: String?
 
     public init(
         state: LibraryItemState,
@@ -571,6 +664,50 @@ public struct ProcessingSummary: Codable, Sendable, Equatable {
         self.configuration = configuration
         self.attention = attention
         self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case state
+        case stage
+        case progress
+        case actualModels
+        case configuration
+        case attention
+        case updatedAt
+    }
+
+    /// An unknown state reads as "needs attention": it is neither running nor
+    /// claimed to be finished.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let storedState = try container.decodeTolerantEnum(
+            LibraryItemState.self, forKey: .state, fallback: .needsAttention
+        )
+        let storedStage = try container.decodeTolerantEnum(
+            LibraryProcessingStage.self, forKey: .stage, fallback: .recovery
+        )
+        state = storedState.value
+        stage = storedStage.value
+        progress = try container.decodeIfPresent(Double.self, forKey: .progress) ?? 0
+        actualModels = try container.decodeIfPresent(LibraryActualModels.self, forKey: .actualModels) ?? .init()
+        configuration = try container.decodeIfPresent(
+            LibraryProcessingConfiguration.self, forKey: .configuration
+        ) ?? .init()
+        attention = try container.decodeIfPresent(ProcessingAttention.self, forKey: .attention)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        unknownState = storedState.unknownRawValue
+        unknownStage = storedStage.unknownRawValue
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(unknownState ?? state.rawValue, forKey: .state)
+        try container.encode(unknownStage ?? stage.rawValue, forKey: .stage)
+        try container.encode(progress, forKey: .progress)
+        try container.encode(actualModels, forKey: .actualModels)
+        try container.encode(configuration, forKey: .configuration)
+        try container.encodeIfPresent(attention, forKey: .attention)
+        try container.encode(updatedAt, forKey: .updatedAt)
     }
 }
 
@@ -593,6 +730,15 @@ public struct LibraryVersion: Codable, Sendable, Equatable, Identifiable {
         self.processing = processing
         self.artifacts = artifacts
         self.createdAt = createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        number = try container.decode(Int.self, forKey: .number)
+        processing = try container.decode(ProcessingSummary.self, forKey: .processing)
+        artifacts = try container.decodeReadableElements(LibraryArtifact.self, forKey: .artifacts)
+        createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? processing.updatedAt
     }
 }
 
@@ -655,17 +801,28 @@ public struct LibraryItem: Codable, Sendable, Equatable, Identifiable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let versions = try container.decodeReadableElements(LibraryVersion.self, forKey: .versions)
+        // Missing dates come from the record itself, never from the clock, so
+        // reading the same file twice always gives the same record.
+        let storedCreatedAt = try container.decodeIfPresent(Date.self, forKey: .createdAt)
+        let storedUpdatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt)
+        let createdAt = storedCreatedAt
+            ?? storedUpdatedAt
+            ?? versions.map(\.createdAt).min()
+            ?? Date(timeIntervalSince1970: 0)
         self.init(
             id: try container.decode(UUID.self, forKey: .id),
             title: try container.decode(String.self, forKey: .title),
-            source: try container.decodeIfPresent(LibrarySourceDescriptor.self, forKey: .source),
-            thumbnail: try container.decodeIfPresent(LibrarySourceDescriptor.self, forKey: .thumbnail),
+            // A source or thumbnail in a form this version cannot read must
+            // not hide the video. The store keeps the stored value.
+            source: try? container.decodeIfPresent(LibrarySourceDescriptor.self, forKey: .source),
+            thumbnail: try? container.decodeIfPresent(LibrarySourceDescriptor.self, forKey: .thumbnail),
             tags: try container.decodeIfPresent([String].self, forKey: .tags) ?? [],
             isPinned: try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false,
             note: try container.decodeIfPresent(String.self, forKey: .note),
-            versions: try container.decodeIfPresent([LibraryVersion].self, forKey: .versions) ?? [],
-            createdAt: try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date(),
-            updatedAt: try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+            versions: versions,
+            createdAt: createdAt,
+            updatedAt: storedUpdatedAt ?? createdAt
         )
     }
 
@@ -695,7 +852,7 @@ public struct LibraryTag: Codable, Sendable, Equatable, Identifiable {
 }
 
 public struct LibraryEnvelope: Codable, Sendable, Equatable {
-    public static let currentSchemaVersion = 2
+    public static let currentSchemaVersion = 4
 
     public var schemaVersion: Int
     public var tags: [LibraryTag]
@@ -719,11 +876,13 @@ public struct LibraryEnvelope: Codable, Sendable, Equatable {
 
     /// A version-less file is the v0 library shape. The store owns advancing it
     /// to `currentSchemaVersion` after decoding so migration remains explicit.
+    /// Records this version cannot read are left out here and kept in the file
+    /// by the store.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 0
-        tags = try container.decodeIfPresent([LibraryTag].self, forKey: .tags) ?? []
-        items = try container.decodeIfPresent([LibraryItem].self, forKey: .items) ?? []
+        tags = try container.decodeReadableElements(LibraryTag.self, forKey: .tags)
+        items = try container.decodeReadableElements(LibraryItem.self, forKey: .items)
     }
 
     public func encode(to encoder: Encoder) throws {

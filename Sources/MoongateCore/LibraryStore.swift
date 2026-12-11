@@ -5,6 +5,8 @@ public enum LibraryStoreError: LocalizedError, Sendable, Equatable {
     case corruptBackupFailed(String)
     case missingLibraryItem(UUID)
     case missingLibraryVersion(UUID)
+    case upgradeBackupFailed(String)
+    case unreadableBackup
 
     public var errorDescription: String? {
         switch self {
@@ -16,6 +18,10 @@ public enum LibraryStoreError: LocalizedError, Sendable, Equatable {
             return "The selected video is no longer in the library."
         case .missingLibraryVersion:
             return "The selected output version is no longer in the library."
+        case .upgradeBackupFailed(let reason):
+            return "Moongate could not back up the library before updating it: \(reason)"
+        case .unreadableBackup:
+            return "This library backup cannot be read."
         }
     }
 }
@@ -35,16 +41,52 @@ public struct LibraryRecoveredCandidate: Sendable, Equatable, Identifiable {
     }
 }
 
+/// A copy of the library found next to the live file.
+public struct LibraryBackup: Sendable, Equatable, Identifiable {
+    public enum Readability: Sendable, Equatable {
+        case readable
+        case damaged
+        case newerVersion
+    }
+
+    public var id: URL { url }
+    public let url: URL
+    public let date: Date
+    /// Videos that can be restored. Zero unless the backup is readable.
+    public let itemCount: Int
+    public let readability: Readability
+
+    public init(url: URL, date: Date, itemCount: Int, readability: Readability) {
+        self.url = url
+        self.date = date
+        self.itemCount = itemCount
+        self.readability = readability
+    }
+}
+
 /// The serial owner of `Application Support/月之门/library.json`. The actor
 /// keeps concurrent queue callbacks from racing one another, while writes use
 /// a same-directory temporary file and replacement so an interrupted write
 /// cannot silently destroy the previous library.
+///
+/// Every write merges into the JSON on disk (see `LibraryDocument`), so fields
+/// and records from another version of the app survive. A file with a newer
+/// schema is never written.
 public actor LibraryStore {
     public typealias DataWriter = @Sendable (_ data: Data, _ destination: URL) throws -> Void
 
     public nonisolated let fileURL: URL
     private let directory: URL
     private let injectedDataWriter: DataWriter?
+    /// Raw records that left the library or wait to enter it. Undo and restore
+    /// use them to bring back fields the model does not hold.
+    private var carriedRecords: [UUID: LibraryDocument.Object] = [:]
+
+    /// Videos in the file that this version cannot read, as of the last read
+    /// or write.
+    public private(set) var unreadableItemCount = 0
+    /// Where a damaged library file was moved by this store, if it was.
+    public private(set) var damagedFileURL: URL?
 
     public init(
         directory: URL = LibraryStore.defaultDirectory,
@@ -61,37 +103,50 @@ public actor LibraryStore {
             .appendingPathComponent("月之门", isDirectory: true)
     }
 
+    /// A damaged file is moved aside and an empty library is returned;
+    /// `damagedFileURL` then says where the original is.
     public func load() throws -> LibraryEnvelope {
-        let fileManager = FileManager.default
-        guard fileManager.fileExists(atPath: fileURL.path) else {
-            return LibraryEnvelope()
+        let document = try readDocument()
+        var envelope = document.envelope
+        let migratedContent = try migrate(&envelope)
+        // A version number alone is no reason to rewrite the file. It advances
+        // with the first real change.
+        if migratedContent {
+            try save(envelope)
         }
-
-        let data = try Data(contentsOf: fileURL)
-        let decodedEnvelope: LibraryEnvelope
-        do {
-            decodedEnvelope = try JSONDecoder().decode(LibraryEnvelope.self, from: data)
-        } catch {
-            // Only invalid JSON (or an invalid decoded shape) is corrupt. A
-            // later migration write failure must leave this valid file in
-            // place and reach the caller for recovery.
-            try backupCorruptLibrary()
-            return LibraryEnvelope()
-        }
-
-        var envelope = decodedEnvelope
-        try migrate(&envelope)
         return envelope
     }
 
     public func save(_ envelope: LibraryEnvelope) throws {
+        let document = try readDocument()
         var persisted = envelope
         persisted.schemaVersion = LibraryEnvelope.currentSchemaVersion
+        let merged = try document.merging(persisted, carried: carriedRecords)
+        let data = try LibraryDocument.serialized(merged)
 
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(persisted)
+        if document.schemaVersion < LibraryEnvelope.currentSchemaVersion {
+            try backUpBeforeUpgrade()
+        }
         try writeAtomically(data)
+
+        let keptIDs = Set(envelope.items.map(\.id))
+        for (id, record) in document.rawRecords(inArray: "items") where !keptIDs.contains(id) {
+            carriedRecords[id] = record
+        }
+    }
+
+    /// Reads, changes and writes in one step, so a change that was saved in
+    /// the meantime by another caller is never overwritten with older data.
+    /// Nothing is written when `change` leaves the library as it was.
+    @discardableResult
+    public func mutate(_ change: @Sendable (inout LibraryEnvelope) throws -> Void) throws -> LibraryEnvelope {
+        let original = try load()
+        var updated = original
+        try change(&updated)
+        if updated != original {
+            try save(updated)
+        }
+        return updated
     }
 
     /// Inserts or replaces an item by stable library id. It is the only
@@ -150,28 +205,39 @@ public actor LibraryStore {
         var changedCount = 0
 
         for itemIndex in envelope.items.indices {
-            guard let versionIndex = latestVersionIndex(in: envelope.items[itemIndex]),
-                  envelope.items[itemIndex].versions[versionIndex].processing.state.isRunning else {
-                continue
+            if interruptIfRunning(&envelope.items[itemIndex], now: now) {
+                changedCount += 1
             }
-
-            envelope.items[itemIndex].versions[versionIndex].processing.state = .interrupted
-            envelope.items[itemIndex].versions[versionIndex].processing.stage = .recovery
-            envelope.items[itemIndex].versions[versionIndex].processing.attention = ProcessingAttention(
-                kind: .interrupted,
-                primaryAction: .restart,
-                stage: .recovery,
-                occurredAt: now
-            )
-            envelope.items[itemIndex].versions[versionIndex].processing.updatedAt = now
-            envelope.items[itemIndex].updatedAt = now
-            changedCount += 1
         }
 
         if changedCount > 0 {
             try save(envelope)
         }
         return changedCount
+    }
+
+    private func interruptIfRunning(_ item: inout LibraryItem, now: Date) -> Bool {
+        guard let versionIndex = latestVersionIndex(in: item),
+              item.versions[versionIndex].processing.state.isRunning else {
+            return false
+        }
+        item.versions[versionIndex].processing.state = .interrupted
+        item.versions[versionIndex].processing.stage = .recovery
+        item.versions[versionIndex].processing.attention = ProcessingAttention(
+            kind: .interrupted,
+            primaryAction: .restart,
+            stage: .recovery,
+            occurredAt: now
+        )
+        item.versions[versionIndex].processing.updatedAt = now
+        item.updatedAt = now
+        return true
+    }
+
+    /// Every artifact path the library file mentions, including records this
+    /// version cannot read.
+    public func knownArtifactPaths() throws -> Set<String> {
+        try readDocument().artifactPaths
     }
 
     /// Reads a former downloads directory without moving any files or creating
@@ -232,11 +298,7 @@ public actor LibraryStore {
     @discardableResult
     public func importRecovered(_ candidates: [LibraryRecoveredCandidate], now: Date = Date()) throws -> Int {
         var envelope = try load()
-        var knownPaths = Set(
-            envelope.items.flatMap { item in
-                item.versions.flatMap(\.artifacts).map(\.relativePath)
-            }
-        )
+        var knownPaths = try readDocument().artifactPaths
         var importedCount = 0
 
         for candidate in candidates where knownPaths.insert(candidate.relativePath).inserted {
@@ -280,11 +342,154 @@ public actor LibraryStore {
         return importedCount
     }
 
-    private func migrate(_ envelope: inout LibraryEnvelope) throws {
+    // MARK: - Backups
+
+    /// Copies of the library next to the live file, newest first.
+    public func backups() throws -> [LibraryBackup] {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
+        let urls = try FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: Array(keys)
+        )
+        return urls.compactMap { url -> LibraryBackup? in
+            guard isBackupFile(url),
+                  let values = try? url.resourceValues(forKeys: keys),
+                  values.isRegularFile == true else {
+                return nil
+            }
+            let date = Self.timestamp(inFileName: url.lastPathComponent)
+                ?? values.contentModificationDate
+                ?? Date(timeIntervalSince1970: 0)
+            do {
+                let document = try LibraryDocument(data: Data(contentsOf: url))
+                return LibraryBackup(
+                    url: url,
+                    date: date,
+                    itemCount: document.envelope.items.count,
+                    readability: .readable
+                )
+            } catch LibraryStoreError.unsupportedSchemaVersion {
+                return LibraryBackup(url: url, date: date, itemCount: 0, readability: .newerVersion)
+            } catch {
+                return LibraryBackup(url: url, date: date, itemCount: 0, readability: .damaged)
+            }
+        }
+        .sorted { $0.date == $1.date ? $0.url.path < $1.url.path : $0.date > $1.date }
+    }
+
+    /// Adds the videos from a backup that the library does not have. Existing
+    /// records are never changed, the backup is only read, and importing it
+    /// again adds nothing. Returns the number of added videos.
+    @discardableResult
+    public func importBackup(at url: URL, now: Date = Date()) throws -> Int {
+        guard isBackupFile(url) else { throw LibraryStoreError.unreadableBackup }
+        var envelope = try load()
+        let live = try readDocument()
+
+        let backup: LibraryDocument
+        do {
+            backup = try LibraryDocument(data: Data(contentsOf: url))
+        } catch LibraryDocument.ParseError.damaged {
+            throw LibraryStoreError.unreadableBackup
+        }
+        var restored = backup.envelope
+        try migrate(&restored)
+
+        var knownIDs = live.itemIDs
+        let knownPaths = live.artifactPaths
+        var imported: [LibraryItem] = []
+        for var item in restored.items where !knownIDs.contains(item.id) {
+            let paths = item.versions.flatMap(\.artifacts).map(\.relativePath)
+            // A record without files has nothing that could already be known.
+            guard paths.isEmpty || !paths.allSatisfy(knownPaths.contains) else { continue }
+            knownIDs.insert(item.id)
+            _ = interruptIfRunning(&item, now: now)
+            imported.append(item)
+        }
+        guard !imported.isEmpty else { return 0 }
+        envelope.items.append(contentsOf: imported)
+
+        // The sidebar lists envelope tags, so bring the ones now in use.
+        let backupTags = backup.rawRecords(inArray: "tags")
+        var tagRecords: [UUID: LibraryDocument.Object] = [:]
+        for name in imported.flatMap(\.tags) where !envelope.tags.contains(where: { $0.name == name }) {
+            if let tag = restored.tags.first(where: { $0.name == name }),
+               !envelope.tags.contains(where: { $0.id == tag.id }) {
+                envelope.tags.append(tag)
+                tagRecords[tag.id] = backupTags[tag.id]
+            } else {
+                envelope.tags.append(LibraryTag(name: name))
+            }
+        }
+
+        let previouslyCarried = carriedRecords
+        let importedIDs = Set(imported.map(\.id))
+        carriedRecords.merge(
+            backup.rawRecords(inArray: "items").filter { importedIDs.contains($0.key) }
+        ) { _, record in record }
+        carriedRecords.merge(tagRecords) { _, record in record }
+        defer { carriedRecords = previouslyCarried }
+        try save(envelope)
+        return imported.count
+    }
+
+    /// `library.<anything>.json`, never the live file.
+    private func isBackupFile(_ url: URL) -> Bool {
+        let name = url.lastPathComponent
+        let liveName = fileURL.lastPathComponent
+        let stem = fileURL.deletingPathExtension().lastPathComponent
+        return name != liveName
+            && name.hasPrefix(stem + ".")
+            && name.hasSuffix(".json")
+            && name.count > liveName.count
+            && url.deletingLastPathComponent().standardizedFileURL.path == directory.standardizedFileURL.path
+    }
+
+    private static func timestampFormatter() -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        return formatter
+    }
+
+    private static func timestamp(inFileName name: String) -> Date? {
+        guard let range = name.range(of: "[0-9]{8}T[0-9]{6}Z", options: .regularExpression) else { return nil }
+        return timestampFormatter().date(from: String(name[range]))
+    }
+
+    // MARK: - Reading and migration
+
+    private func readDocument() throws -> LibraryDocument {
+        let data: Data
+        do {
+            data = try Data(contentsOf: fileURL)
+        } catch CocoaError.fileReadNoSuchFile {
+            // Only a file that is really absent is an empty library. Any other
+            // read error reaches the caller.
+            unreadableItemCount = 0
+            return LibraryDocument()
+        }
+        let document: LibraryDocument
+        do {
+            document = try LibraryDocument(data: data)
+        } catch LibraryDocument.ParseError.damaged {
+            damagedFileURL = try backupCorruptLibrary()
+            unreadableItemCount = 0
+            return LibraryDocument()
+        }
+        unreadableItemCount = document.unreadableItemCount
+        return document
+    }
+
+    /// Returns whether a record changed, not only the version number.
+    @discardableResult
+    private func migrate(_ envelope: inout LibraryEnvelope) throws -> Bool {
         guard envelope.schemaVersion <= LibraryEnvelope.currentSchemaVersion else {
             throw LibraryStoreError.unsupportedSchemaVersion(envelope.schemaVersion)
         }
-        guard envelope.schemaVersion < LibraryEnvelope.currentSchemaVersion else { return }
+        let original = envelope
 
         // v1 did not persist raw queue error strings. Preserve its state but
         // give old attention records a deliberately generic, actionable next
@@ -319,16 +524,52 @@ public actor LibraryStore {
                     }
                 }
                 envelope.schemaVersion = 2
+            case 2:
+                envelope.schemaVersion = 3
+            case 3:
+                envelope.schemaVersion = 4
             default:
                 throw LibraryStoreError.unsupportedSchemaVersion(envelope.schemaVersion)
             }
         }
-        try save(envelope)
+        return envelope.items != original.items
+    }
+
+    // MARK: - Writing
+
+    /// Keeps the exact bytes of an older file before it is replaced for the
+    /// first time. The caller must not write when this throws.
+    private func backUpBeforeUpgrade() throws {
+        do {
+            let original = try Data(contentsOf: fileURL)
+            let prefix = "library.before-v\(LibraryEnvelope.currentSchemaVersion)-"
+            let existing = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent.hasPrefix(prefix) }
+            // A write that failed after its backup must not leave one more
+            // copy behind on every retry.
+            guard !existing.contains(where: { (try? Data(contentsOf: $0)) == original }) else { return }
+
+            let stem = prefix + Self.timestampFormatter().string(from: Date())
+            var backupURL = directory.appendingPathComponent(stem + ".json")
+            var suffix = 2
+            while FileManager.default.fileExists(atPath: backupURL.path) {
+                backupURL = directory.appendingPathComponent("\(stem)-\(suffix).json")
+                suffix += 1
+            }
+            try writeAtomically(original, to: backupURL)
+            guard try Data(contentsOf: backupURL) == original else { throw CocoaError(.fileWriteUnknown) }
+        } catch {
+            throw LibraryStoreError.upgradeBackupFailed(error.localizedDescription)
+        }
     }
 
     private func writeAtomically(_ data: Data) throws {
+        try writeAtomically(data, to: fileURL)
+    }
+
+    private func writeAtomically(_ data: Data, to destination: URL) throws {
         if let injectedDataWriter {
-            try injectedDataWriter(data, fileURL)
+            try injectedDataWriter(data, destination)
             return
         }
 
@@ -345,13 +586,13 @@ public actor LibraryStore {
         }
 
         do {
-            if fileManager.fileExists(atPath: fileURL.path) {
-                _ = try fileManager.replaceItemAt(fileURL, withItemAt: temporaryURL)
+            if fileManager.fileExists(atPath: destination.path) {
+                _ = try fileManager.replaceItemAt(destination, withItemAt: temporaryURL)
             } else {
-                try fileManager.moveItem(at: temporaryURL, to: fileURL)
+                try fileManager.moveItem(at: temporaryURL, to: destination)
             }
             #if !os(Windows)
-            try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+            try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
             #endif
         } catch {
             try? fileManager.removeItem(at: temporaryURL)
@@ -359,7 +600,7 @@ public actor LibraryStore {
         }
     }
 
-    private func backupCorruptLibrary() throws {
+    private func backupCorruptLibrary() throws -> URL {
         let fileManager = FileManager.default
         let backupURL = directory.appendingPathComponent(
             "library.corrupt-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString).json"
@@ -369,6 +610,7 @@ public actor LibraryStore {
             #if !os(Windows)
             try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backupURL.path)
             #endif
+            return backupURL
         } catch {
             throw LibraryStoreError.corruptBackupFailed(error.localizedDescription)
         }
