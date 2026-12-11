@@ -210,19 +210,23 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         let view = try source("LibraryWorkspaceView.swift")
         let remove = try XCTUnwrap(body(of: "removeFromLibrary", in: model))
         let undo = try XCTUnwrap(body(of: "undoRemoveFromLibrary", in: model))
+        let restoreRecords = try XCTUnwrap(body(of: "restoreRecords", in: model))
+        let finishUndo = try XCTUnwrap(body(of: "finishUndo", in: model))
         let synchronize = try XCTUnwrap(body(of: "synchronizeQueue", in: model))
         let toast = try XCTUnwrap(body(of: "showToast", in: model))
 
-        XCTAssertTrue(remove.contains("showToast(CoreL10n.t(L.Library.removed), action: .undoRemoval)"))
-        XCTAssertTrue(remove.contains("suppressedQueueLibraryItemIDs.insert(targetItemID)"),
+        XCTAssertTrue(remove.contains("showToast(Self.removalMessage(count: result.removed.count), action: .undoRemoval)"))
+        XCTAssertTrue(remove.contains("suppressedQueueLibraryItemIDs.formUnion(result.removed.map(\\.id))"),
                       "移出后，仍在内存里的任务不能把记录带回来")
         XCTAssertTrue(remove.contains("self.selectedItemID = nil"), "移出选中项后回到空状态，不跳到另一条")
-        XCTAssertTrue(remove.contains("guard canRemoveFromLibrary(itemID: targetItemID) else { return }"),
+        XCTAssertTrue(remove.contains("canRemoveFromLibrary(itemID: $0)"),
                       "进行中的任务不能被移出资料库：移出可撤销，停止下载不可撤销")
         XCTAssertFalse(remove.contains("cancelTask("), "移出资料库不能顺手停止下载")
-        XCTAssertTrue(undo.contains("store.insertIfAbsent(removedItemForUndo)"),
+        XCTAssertTrue(undo.contains("Self.restoreRecords(saved, into: store)"))
+        XCTAssertTrue(restoreRecords.contains("where present.insert(item.id).inserted"),
                       "撤销只补回缺少的记录，不覆盖已经回来的那一条")
-        XCTAssertTrue(undo.contains("resumeQueueUpdates(for: [removedItemForUndo.id])"))
+        XCTAssertTrue(undo.contains("finishUndo(of: items)"))
+        XCTAssertTrue(finishUndo.contains("resumeQueueUpdates(for: items.map(\\.id))"))
         XCTAssertTrue(synchronize.contains("!suppressedQueueLibraryItemIDs.contains($0.libraryItemID)"))
         XCTAssertTrue(toast.contains("Task.sleep("), "提示会自己消失")
         XCTAssertTrue(view.contains("LibraryToastView("))
@@ -263,7 +267,7 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         XCTAssertTrue(trash.contains("FileManager.default.trashItem(at: url, resultingItemURL: nil)"),
                       "只移到废纸篓，不直接删除")
         XCTAssertFalse(trash.contains("removeItem(at:"))
-        XCTAssertTrue(trash.contains("removedItemForUndo = nil"), "文件进了废纸篓就不能只恢复一条记录")
+        XCTAssertTrue(trash.contains("removedItemsForUndo = []"), "文件进了废纸篓就不能只恢复一条记录")
         XCTAssertTrue(trash.contains("undoRemovalAvailable = false"))
         XCTAssertTrue(model.contains("guard candidate.path.hasPrefix(rootPrefix) else { return nil }"),
                       "只处理下载文件夹里的文件")
@@ -421,7 +425,7 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         }
         XCTAssertFalse(model.contains("store.upsert("), "内存里的整条记录可能比磁盘上的旧")
         let remove = try XCTUnwrap(body(of: "removeFromLibrary", in: model))
-        XCTAssertTrue(remove.contains("if isUnsaved(targetItemID) {"),
+        XCTAssertTrue(remove.contains("removeUnsavedItems(unsaved)"),
                       "没有存进资料库的下载可以直接移出列表")
         XCTAssertTrue(try XCTUnwrap(body(of: "libraryOperationFailed", in: model)).contains("L.Library.cannotOpen"))
     }
@@ -449,8 +453,8 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         let replay = try XCTUnwrap(body(of: "replayQueue", in: model))
 
         XCTAssertTrue(restore.contains("resumeQueueUpdates(for: restored.map(\\.id))"))
-        XCTAssertTrue(restore.contains("Self.isBack(removedItemForUndo, in: restored)"))
-        XCTAssertTrue(try XCTUnwrap(body(of: "undoRemoveUnsavedItem", in: model)).contains("resumeQueueUpdates(for: [item.id])"))
+        XCTAssertTrue(restore.contains("Self.isBack($0, in: restored)"))
+        XCTAssertTrue(try XCTUnwrap(body(of: "finishUndo", in: model)).contains("resumeQueueUpdates(for: items.map(\\.id))"))
         XCTAssertTrue(resume.contains("suppressedQueueLibraryItemIDs.subtract(itemIDs)"))
         XCTAssertTrue(resume.contains("replayQueue()"))
         XCTAssertTrue(replay.contains("queueSynchronizationGate.invalidateAfterFailure()"))

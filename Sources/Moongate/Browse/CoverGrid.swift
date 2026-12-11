@@ -8,10 +8,21 @@ import SwiftUI
 struct CoverGrid: NSViewRepresentable {
     let cards: [ItemCard]
     @Binding var selection: Set<UUID>
+    /// The narrowest a cover may be; Command-Plus and Command-Minus change it.
+    var minimumWidth: CGFloat = CoverCell.minimumWidth
     let open: (UUID) -> Void
     let remove: () -> Void
     let paste: () -> Void
+    /// Files for Quick Look.
     let fileURL: (UUID) -> URL?
+    /// The file a cover gives when dragged out, or nil.
+    let dragURL: (UUID) -> URL?
+    /// Selects the first title that starts with the search; false if none does.
+    let selectTitle: (String) -> Bool
+    /// Command-Plus and Command-Minus while the grid has the keyboard, for as
+    /// long as no menu command answers them first. False at the end of the
+    /// range.
+    let resizeCovers: (_ larger: Bool) -> Bool
     /// The menu for the clicked items, or for the empty background.
     let menu: (Set<UUID>) -> NSMenu
     let localizer: Localizer
@@ -49,6 +60,7 @@ struct CoverGrid: NSViewRepresentable {
         private var source: NSCollectionViewDiffableDataSource<Int, UUID>?
         private var cards: [UUID: ItemCard] = [:]
         private var isApplyingSelection = false
+        private var typing = TypeSelection()
 
         init(_ grid: CoverGrid) { self.grid = grid }
 
@@ -72,6 +84,12 @@ struct CoverGrid: NSViewRepresentable {
             self.grid = grid
             cards = Dictionary(uniqueKeysWithValues: grid.cards.map { ($0.id, $0) })
             guard let source, let collection else { return }
+
+            if let layout = collection.collectionViewLayout as? CoverLayout,
+               layout.minimumItemWidth != grid.minimumWidth {
+                layout.minimumItemWidth = grid.minimumWidth
+                layout.invalidateLayout()
+            }
 
             let ids = grid.cards.map(\.id)
             if source.snapshot().itemIdentifiers != ids {
@@ -130,8 +148,9 @@ struct CoverGrid: NSViewRepresentable {
             url(at: path) as NSURL?
         }
 
+        /// Items without a file, or still being worked on, stay behind.
         private func url(at path: IndexPath) -> URL? {
-            source?.itemIdentifier(for: path).flatMap(grid.fileURL)
+            source?.itemIdentifier(for: path).flatMap(grid.dragURL)
         }
     }
 }
@@ -142,7 +161,21 @@ extension CoverGrid.Coordinator: CoverCollectionActions {
     }
 
     func openSelection() {
-        if grid.selection.count == 1, let id = grid.selection.first { grid.open(id) }
+        guard grid.selection.count == 1, let id = grid.selection.first else { return NSSound.beep() }
+        grid.open(id)
+    }
+
+    func typeSelect(_ characters: String) -> Bool {
+        let now = Date()
+        guard TypeSelection.isSearchable(characters, continuing: typing.isTyping(at: now)) else { return false }
+        _ = grid.selectTitle(typing.type(characters, at: now))
+        return true
+    }
+
+    func cancelTypeSelect() { typing.reset() }
+
+    func resizeCovers(larger: Bool) {
+        if !grid.resizeCovers(larger) { NSSound.beep() }
     }
 
     func removeSelection() { grid.remove() }
@@ -168,6 +201,9 @@ extension CoverGrid.Coordinator: CoverCollectionActions {
 /// As many columns as fit, stretched to fill the row, so the gaps stay even at
 /// every window width.
 final class CoverLayout: NSCollectionViewFlowLayout {
+    /// The narrowest a cover may be before a row holds one column fewer.
+    var minimumItemWidth = CoverCell.minimumWidth
+
     override init() {
         super.init()
         minimumInteritemSpacing = Spacing.xxl
@@ -184,7 +220,8 @@ final class CoverLayout: NSCollectionViewFlowLayout {
             itemSize = Self.itemSize(
                 forWidth: scroll.contentView.bounds.width - insets.left - insets.right
                     - sectionInset.left - sectionInset.right,
-                spacing: minimumInteritemSpacing
+                spacing: minimumInteritemSpacing,
+                minimumWidth: minimumItemWidth
             )
         }
         super.prepare()
@@ -194,9 +231,11 @@ final class CoverLayout: NSCollectionViewFlowLayout {
         newBounds.width != collectionView?.bounds.width || super.shouldInvalidateLayout(forBoundsChange: newBounds)
     }
 
-    static func itemSize(forWidth available: CGFloat, spacing: CGFloat) -> NSSize {
-        let columns = max(1, ((available + spacing) / (CoverCell.minimumWidth + spacing)).rounded(.down))
-        let width = max(CoverCell.minimumWidth, ((available - spacing * (columns - 1)) / columns).rounded(.down))
+    static func itemSize(
+        forWidth available: CGFloat, spacing: CGFloat, minimumWidth: CGFloat = CoverCell.minimumWidth
+    ) -> NSSize {
+        let columns = max(1, ((available + spacing) / (minimumWidth + spacing)).rounded(.down))
+        let width = max(minimumWidth, ((available - spacing * (columns - 1)) / columns).rounded(.down))
         return NSSize(width: width, height: CoverCell.height(forWidth: width))
     }
 }
@@ -205,19 +244,25 @@ final class CoverLayout: NSCollectionViewFlowLayout {
 protocol CoverCollectionActions: AnyObject {
     func openItem(at path: IndexPath)
     func openSelection()
+    /// Handles typed characters as a search; false when they are not one.
+    func typeSelect(_ characters: String) -> Bool
+    func cancelTypeSelect()
+    func resizeCovers(larger: Bool)
     func removeSelection()
     func pasteLinks()
     func menu(forItemAt path: IndexPath?) -> NSMenu
     var previewURLs: [URL] { get }
 }
 
-/// Adds what `NSCollectionView` leaves out: Return and double-click, Space
-/// for Quick Look, Delete, Paste and the context menu.
+/// Adds what `NSCollectionView` leaves out: Return, Command-Down Arrow and
+/// double-click, Space for Quick Look, Delete and Command-Delete, type to
+/// select, Paste and the context menu.
 final class CoverCollectionView: NSCollectionView, QLPreviewPanelDataSource {
     weak var actions: CoverCollectionActions?
     private var previewed: [URL] = []
 
     override func mouseDown(with event: NSEvent) {
+        actions?.cancelTypeSelect()
         super.mouseDown(with: event)
         guard event.clickCount == 2,
               let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)) else { return }
@@ -231,12 +276,26 @@ final class CoverCollectionView: NSCollectionView, QLPreviewPanelDataSource {
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        guard modifiers.isEmpty else { return super.keyDown(with: event) }
-        switch event.specialKey {
-        case .carriageReturn?, .enter?: actions?.openSelection()
-        case .delete?, .deleteForward?, .backspace?: actions?.removeSelection()
+        switch (modifiers, event.specialKey) {
+        case ([], .carriageReturn?), ([], .enter?), (.command, .downArrow?):
+            // A held key opens or removes once, not again with every repeat.
+            if !event.isARepeat { actions?.openSelection() }
+        case ([], .delete?), ([], .deleteForward?), ([], .backspace?), (.command, .delete?), (.command, .backspace?):
+            if !event.isARepeat { actions?.removeSelection() }
+        case (.command, nil) where ["=", "+"].contains(event.charactersIgnoringModifiers),
+             ([.command, .shift], nil) where event.charactersIgnoringModifiers == "+":
+            actions?.resizeCovers(larger: true)
+        case (.command, nil) where event.charactersIgnoringModifiers == "-":
+            actions?.resizeCovers(larger: false)
+        case ([], nil), (.shift, nil):
+            // Letters search the titles; a space opens Quick Look unless a
+            // search is still being typed.
+            if let characters = event.characters, actions?.typeSelect(characters) == true { return }
+            if modifiers.isEmpty, event.charactersIgnoringModifiers == " " { return togglePreview() }
+            super.keyDown(with: event)
         default:
-            if event.charactersIgnoringModifiers == " " { togglePreview() } else { super.keyDown(with: event) }
+            actions?.cancelTypeSelect()
+            super.keyDown(with: event)
         }
     }
 

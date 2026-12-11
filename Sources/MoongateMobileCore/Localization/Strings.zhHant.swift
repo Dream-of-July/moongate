@@ -787,6 +787,9 @@ extension LocalizationTables {
         L.Library.damagedSetAside: "資料庫檔案已損壞。原檔案已保留，資料庫已重新建立。",
         L.Library.unreadableItems: "%d 支影片無法讀取，記錄已保留。",
         L.Library.allUnreadable: "資料庫裡的影片無法讀取",
+        // MARK: grid
+        L.Library.removedCount: "已將 %d 支影片移出資料庫",
+        L.Library.removeSkippedBusy: "正在處理的影片要先取消才能移出",
 
         L.Core.errorBinaryNotFound: "找不到 %1$@。請確認已透過 Homebrew 安裝（brew install %2$@）。",
         L.Core.errorSniffFailed: "沒有在這個頁面裡找到可下載的影片。%@",

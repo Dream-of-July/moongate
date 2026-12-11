@@ -786,6 +786,9 @@ extension LocalizationTables {
         L.Library.damagedSetAside: "资料库文件已损坏。原文件已保留，资料库已重新建立。",
         L.Library.unreadableItems: "%d 个视频无法读取，记录已保留。",
         L.Library.allUnreadable: "资料库里的视频无法读取",
+        // MARK: grid
+        L.Library.removedCount: "已将 %d 个视频移出资料库",
+        L.Library.removeSkippedBusy: "正在处理的视频要先取消才能移出",
 
         L.Core.errorBinaryNotFound: "找不到 %1$@。请确认已通过 Homebrew 安装（brew install %2$@）。",
         L.Core.errorSniffFailed: "没有在这个页面里找到可下载的视频。%@",

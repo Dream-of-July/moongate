@@ -94,9 +94,9 @@ final class BrowseModel: ObservableObject {
         }
     }
 
-    @ObservationIgnored private let workspace: LibraryWorkspaceModel
+    @ObservationIgnored let workspace: LibraryWorkspaceModel
     @ObservationIgnored private let localizer: Localizer
-    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored private var subscriptions = Set<AnyCancellable>()
     @ObservationIgnored private var refreshIsScheduled = false
 
