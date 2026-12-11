@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(VideoToolbox)
+import VideoToolbox
+#endif
 
 // MARK: - 下载后转码 / remux
 
@@ -32,6 +35,18 @@ public struct Transcoder: Sendable {
         }
     }
 
+    /// Asking ffmpeg for hardware decoding makes it use its own AV1 decoder,
+    /// which cannot fall back to software: without the hardware, not one frame
+    /// comes out. Other codecs fall back by themselves.
+    static func hardwareDecodes(_ codec: String?) -> Bool {
+        guard FFmpegBurner.normalizedVideoCodec(codec) == "av1" else { return true }
+        #if canImport(VideoToolbox)
+        return VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
+        #else
+        return false
+        #endif
+    }
+
     /// 是否需要处理：original 一律跳过；其余按目标格式决定。
     public static func needsProcessing(_ format: OutputFormat) -> Bool {
         format != .original
@@ -49,7 +64,8 @@ public struct Transcoder: Sendable {
         x265Available: Bool,
         backend: EncodeBackend = .software,
         hevcVTAvailable: Bool = false,
-        h264VTAvailable: Bool = false
+        h264VTAvailable: Bool = false,
+        hardwareDecodesSource: Bool = true
     ) -> Plan {
         let codec = (sourceVCodec ?? "").lowercased()
         let wantHW = backend.prefersHardware
@@ -79,7 +95,7 @@ public struct Transcoder: Sendable {
             }
             // 转 H.264：8-bit SDR，HDR 源会丢 HDR（tonemap）。硬件可用时用 h264_videotoolbox 恒定质量。
             let usesHardwareEncode = wantHW && h264VTAvailable
-            let requiresCPUVideoFilter = sourceIsHDR
+            let requiresCPUVideoFilter = sourceIsHDR || !hardwareDecodesSource
             let family: HardwareAccelerationFamily = usesHardwareEncode ? .videoToolbox : .none
             var args = ["-y"]
                 + HardwareAccelerationPlanner.inputArgs(
@@ -118,7 +134,7 @@ public struct Transcoder: Sendable {
             // 否则软件 libx265（HDR 用 10-bit hdr-opt）。两者都不可用 HDR 时退回 libx265 8-bit（丢 HDR）。
             let usesHardwareEncode = wantHW && hevcVTAvailable
             let family: HardwareAccelerationFamily = usesHardwareEncode ? .videoToolbox : .none
-            let requiresCPUVideoFilter = false
+            let requiresCPUVideoFilter = !hardwareDecodesSource
             var args = ["-y"]
                 + HardwareAccelerationPlanner.inputArgs(
                     family: family,
@@ -254,7 +270,8 @@ public struct Transcoder: Sendable {
             x265Available: x265,
             backend: backend,
             hevcVTAvailable: hevcVT,
-            h264VTAvailable: h264VT
+            h264VTAvailable: h264VT,
+            hardwareDecodesSource: Self.hardwareDecodes(resolvedVCodec)
         )
         // 最终落地文件名：与输入同容器时允许就地替换（原文件随后删除），否则避让已存在文件。
         var output = dir.appendingPathComponent("\(stem).\(p.outputExtension)")

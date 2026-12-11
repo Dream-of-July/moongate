@@ -828,6 +828,11 @@ public struct FFmpegBurner: SubtitleBurner {
         await probe(video: file).duration
     }
 
+    static func probeVideoShape(file: URL) async -> (codec: String?, width: Int?, height: Int?) {
+        let result = await probe(video: file)
+        return (result.codecName, result.width, result.height)
+    }
+
     /// 转码用：探测下载产物的实际动态范围。nil 表示 ffprobe 无法判断。
     static func probeVideoHDRStatus(file: URL) async -> Bool? {
         let result = await probe(video: file)

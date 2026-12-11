@@ -1386,6 +1386,59 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         return "\(clean) [%(id)s].%(ext)s"
     }
 
+    static func numberedTemplate(_ template: String, _ number: Int) -> String {
+        template.replacingOccurrences(of: ".%(ext)s", with: " \(number).%(ext)s", options: .backwards)
+    }
+
+    /// The output template to use when this video is already in the folder: the
+    /// plain one if that file is what the request would fetch, a numbered one
+    /// otherwise. `arguments` is the full download command without the URL.
+    private static func templateAvoidingOtherVersions(
+        _ template: String,
+        ytdlp: String,
+        arguments: [String],
+        mergeContainer: String,
+        request: DownloadRequest,
+        control: TaskControlToken?
+    ) async throws -> String {
+        let existing = collectOutputFiles(in: request.destinationDirectory, videoID: request.videoID)
+        guard existing.contains(where: { !subtitleExtensions.contains($0.pathExtension.lowercased()) }) else {
+            return template
+        }
+        let lines = PathCollector()
+        do {
+            _ = try await runStreamingProcess(
+                executable: ytdlp,
+                arguments: arguments + ["--simulate", "--print", ExistingDownload.Choice.template, request.url],
+                stallTimeout: 120,
+                isSuspended: { control?.isPaused ?? false },
+                onStart: { pid in control?.setActivePID(pid) }
+            ) { lines.append($0) }
+            control?.setActivePID(0)
+        } catch {
+            control?.setActivePID(0)
+            if case MoongateError.cancelled = error { throw error }
+        }
+        // Without an answer the download itself will most likely fail too, and
+        // says why; it behaves as it always has.
+        guard let choice = lines.values.lazy.compactMap(ExistingDownload.Choice.init(line:)).first else {
+            return template
+        }
+        let number = await ExistingDownload.suffix(
+            for: choice,
+            mergeContainer: mergeContainer,
+            fileExists: { FileManager.default.fileExists(atPath: $0.path) },
+            holdsChoice: { file in
+                // A conversion replaces the file it starts from, and this one
+                // may belong to another library item.
+                guard request.outputFormat == .original else { return false }
+                let shape = await FFmpegBurner.probeVideoShape(file: file)
+                return choice.matches(codec: shape.codec, width: shape.width, height: shape.height)
+            }
+        )
+        return number.map { numberedTemplate(template, $0) } ?? template
+    }
+
     public func download(
         _ request: DownloadRequest,
         control: TaskControlToken?,
@@ -1396,13 +1449,14 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         let destDir = request.destinationDirectory
         try? FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
 
+        let plainTemplate = Self.outputTemplate(preferredTitle: request.preferredTitle)
         var args: [String] = [
             "--no-playlist", "--newline", "--no-mtime",
             "--progress-template",
             "download:MGP|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
             "--ffmpeg-location", ffmpegDir,
             "-P", destDir.path,
-            "-o", Self.outputTemplate(preferredTitle: request.preferredTitle),
+            "-o", plainTemplate,
             // 网络韧性：分片并发提速 + 读超时 + 重试，缓解通用站点的下载中途停滞。
             "-N", "4",
             "--socket-timeout", "30",
@@ -1422,6 +1476,13 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             )
             let mergeContainer = request.preferHDR ? "mkv" : "mp4"
             args += ["-f", formatSelector, "--merge-output-format", mergeContainer]
+            if control?.isCancelled == true { throw MoongateError.cancelled }
+            progress(DownloadProgress(phase: .preparing))
+            let template = try await Self.templateAvoidingOtherVersions(
+                plainTemplate, ytdlp: ytdlp, arguments: args, mergeContainer: mergeContainer,
+                request: request, control: control
+            )
+            if let index = args.firstIndex(of: plainTemplate) { args[index] = template }
         }
         let subtitleLangs = request.ytDlpSubtitleLangs
         let autoSubtitleLangs = request.ytDlpAutoSubtitleLangs
@@ -1528,9 +1589,12 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             files = Self.collectOutputFiles(in: destDir, videoID: request.videoID)
         } else if !allSubLangs.isEmpty {
             // --print 不会打印字幕文件，用目录扫描补齐字幕。
+            // 同一视频的其它版本（"… 2.mp4"）各有自己的字幕，只认和本次视频同名的。
             let known = Set(files.map(\.path))
-            files += Self.collectOutputFiles(in: destDir, videoID: request.videoID).filter {
-                Self.subtitleExtensions.contains($0.pathExtension.lowercased()) && !known.contains($0.path)
+            let stems = files.map { $0.deletingPathExtension().lastPathComponent + "." }
+            files += Self.collectOutputFiles(in: destDir, videoID: request.videoID).filter { file in
+                Self.subtitleExtensions.contains(file.pathExtension.lowercased()) && !known.contains(file.path)
+                    && stems.contains { file.lastPathComponent.hasPrefix($0) }
             }
         }
         guard !files.isEmpty else {
