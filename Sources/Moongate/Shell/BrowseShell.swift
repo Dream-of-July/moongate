@@ -2,13 +2,6 @@ import AppKit
 import MoongateCore
 import SwiftUI
 
-/// Which main window this build shows. The new one is tried out from a
-/// separate build first; after that the old one and this switch go away.
-enum MainWindowChoice {
-    static let usesBrowseShell =
-        Bundle.main.object(forInfoDictionaryKey: "MoongateBrowseShell") as? Bool ?? false
-}
-
 /// The main window: the system's glass sidebar and toolbar over a grid of
 /// covers, and a full page for one video.
 struct BrowseShell: View {

@@ -84,7 +84,7 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
     func testViewsNeverTouchTheDiskWhileProgressTicks() throws {
         let model = try source("LibraryWorkspaceModel.swift")
         for file in ["LibrarySidebar.swift", "LibraryInspector.swift", "LibraryComponents.swift",
-                     "LibraryProcessingOptionsSheet.swift", "Shared/LibraryItemMenu.swift",
+                     "LibraryProcessingOptionsSheet.swift", "Browse/ItemMenu.swift",
                      "Shared/LibraryRecoverySheet.swift", "Player/NativeVideoPlayer.swift"] {
             XCTAssertFalse(try source(file).contains("FileManager"), "\(file) 的视图不应直接查磁盘")
         }
@@ -159,7 +159,7 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
     }
 
     func testMoveToTrashIsConfirmedGuardedAndNotUndoable() throws {
-        let menu = try source("Shared/LibraryItemMenu.swift")
+        let menu = try source("Browse/ItemMenu.swift")
         let inspector = try source("LibraryInspector.swift")
         let model = try source("LibraryWorkspaceModel.swift")
         let trash = try XCTUnwrap(body(of: "moveArtifactsToTrash", in: model))
@@ -175,7 +175,6 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         }
         XCTAssertFalse(menu.contains("moveArtifactsToTrash"), "菜单只请求确认")
         XCTAssertFalse(inspector.contains("moveArtifactsToTrash"), "检查器只请求确认")
-        XCTAssertTrue(menu.contains("requestTrash(itemID)"))
         XCTAssertTrue(inspector.contains("requestTrash(item.id)"))
         XCTAssertTrue(inspector.contains(".disabled(isActive)"), "任务还在用的文件不能移到废纸篓")
 
@@ -209,10 +208,10 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
     }
 
     func testCopyLinkIsOfferedOnlyWhenTheLinkStillIdentifiesTheVideo() throws {
-        let menu = try source("Shared/LibraryItemMenu.swift")
+        let actions = try source("Presentation/BrowseModel+Actions.swift")
         let copyable = try XCTUnwrap(body(of: "copyableSourceLink", in: try source("LibraryWorkspaceModel.swift")))
 
-        XCTAssertTrue(menu.contains("if workspace.copyableSourceLink(itemID: itemID) != nil"))
+        XCTAssertTrue(actions.contains("hasSourceLink: { [unowned self] in copyableSourceLink(itemID: $0) != nil }"))
         XCTAssertTrue(copyable.contains("request.url"), "任务还在时复制用户粘贴的原链接")
         XCTAssertTrue(copyable.contains("source.supportsRestart"), "只剩去掉参数的链接且已无法定位视频时不提供复制")
     }

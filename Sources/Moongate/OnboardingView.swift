@@ -205,15 +205,6 @@ struct DownloadFirstOnboardingView: View {
     }
 
     private func subtitleMode(for outcome: DownloadSubtitleOutcome) -> ChineseSubtitleMode {
-        switch outcome {
-        case .none:
-            return .off
-        case .original:
-            return .burnOriginal
-        case .translatedFile:
-            return .srtOnly
-        case .embeddedTranslation:
-            return .burnIn
-        }
+        outcome.subtitleMode
     }
 }

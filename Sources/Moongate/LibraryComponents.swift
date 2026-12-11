@@ -264,12 +264,7 @@ enum LibraryDisplay {
     }
 
     static func subtitleOutcomeKey(_ mode: ChineseSubtitleMode) -> String {
-        switch mode {
-        case .off: return DownloadSubtitleOutcome.none.localizationKey
-        case .burnOriginal: return DownloadSubtitleOutcome.original.localizationKey
-        case .srtOnly: return DownloadSubtitleOutcome.translatedFile.localizationKey
-        case .burnIn: return DownloadSubtitleOutcome.embeddedTranslation.localizationKey
-        }
+        BrowseWording.subtitleOutcomeKey(mode)
     }
 
     static func fileSize(_ bytes: Int64?) -> String? {

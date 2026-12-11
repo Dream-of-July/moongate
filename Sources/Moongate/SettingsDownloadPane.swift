@@ -93,22 +93,11 @@ extension SettingsView {
     }
 
     static func subtitleOutcome(forStoredMode rawValue: String?) -> DownloadSubtitleOutcome {
-        let mode: ChineseSubtitleMode = rawValue.flatMap { ChineseSubtitleMode(rawValue: $0) } ?? .off
-        switch mode {
-        case .off: return .none
-        case .srtOnly: return .translatedFile
-        case .burnIn: return .embeddedTranslation
-        case .burnOriginal: return .original
-        }
+        DownloadSubtitleOutcome(subtitleMode: rawValue.flatMap { ChineseSubtitleMode(rawValue: $0) } ?? .off)
     }
 
     static func storedSubtitleMode(for outcome: DownloadSubtitleOutcome) -> ChineseSubtitleMode {
-        switch outcome {
-        case .none: return .off
-        case .original: return .burnOriginal
-        case .translatedFile: return .srtOnly
-        case .embeddedTranslation: return .burnIn
-        }
+        outcome.subtitleMode
     }
 
     private func revealDownloadsFolder() {
