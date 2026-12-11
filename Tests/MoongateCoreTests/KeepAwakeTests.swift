@@ -173,7 +173,7 @@ final class QueueKeepAwakeTests: XCTestCase {
     }
 
     func testDownloadCallbacksWithoutPercentageReachTheSnapshot() async throws {
-        let engine = LiveStreamEngine()
+        let engine = UnknownSizeEngine()
         let queue = QueueManager(engine: engine)
         let item = makeItem()
         let id = queue.enqueue(
@@ -220,8 +220,8 @@ final class QueueKeepAwakeTests: XCTestCase {
     }
 }
 
-/// Reports data without a percentage, as yt-dlp does for a live stream, then waits.
-private struct LiveStreamEngine: DownloadEngine {
+/// Reports data without a percentage, as yt-dlp's own downloader does for a file of unknown size, then waits.
+private struct UnknownSizeEngine: DownloadEngine {
     func resolveCandidates(for input: String) async throws -> [VideoCandidate] { [] }
     func analyze(url: String) async throws -> VideoInfo { throw MoongateError.cancelled }
     func download(

@@ -25,16 +25,20 @@ protocol QueueCompletionNotifying: AnyObject {
 final class SystemQueueCompletionNotifier: QueueCompletionNotifying {
     private let settingsProvider: () -> AppSettings
     private let resultIsOnScreen: @MainActor () -> Bool
-    private let post: @MainActor (UNNotificationRequest) -> Void
+    private let post: @MainActor (UNNotificationRequest) async -> Bool
+    private let playSound: @MainActor () -> Void
 
+    /// - Parameter post: 发出通知，返回系统是否收下。
     init(
         settingsProvider: @escaping () -> AppSettings,
         resultIsOnScreen: @escaping @MainActor () -> Bool = { SystemQueueCompletionNotifier.resultIsOnScreen() },
-        post: @escaping @MainActor (UNNotificationRequest) -> Void = SystemQueueCompletionNotifier.postToSystem
+        post: @escaping @MainActor (UNNotificationRequest) async -> Bool = SystemQueueCompletionNotifier.postToSystem,
+        playSound: @escaping @MainActor () -> Void = { NSSound.beep() }
     ) {
         self.settingsProvider = settingsProvider
         self.resultIsOnScreen = resultIsOnScreen
         self.post = post
+        self.playSound = playSound
     }
 
     /// App 在前台、主窗口也在屏幕上时，用户直接看得到结果，不用再发通知。
@@ -44,9 +48,21 @@ final class SystemQueueCompletionNotifier: QueueCompletionNotifying {
     }
 
     /// 没有 bundle id 的环境（`swift run`、单元测试）里取通知中心会直接崩溃。
-    private static func postToSystem(_ request: UNNotificationRequest) {
-        guard Bundle.main.bundleIdentifier != nil else { return }
-        UNUserNotificationCenter.current().add(request)
+    private static func postToSystem(_ request: UNNotificationRequest) async -> Bool {
+        guard Bundle.main.bundleIdentifier != nil else { return false }
+        let center = UNUserNotificationCenter.current()
+        guard allowsPosting(await center.notificationSettings().authorizationStatus) else { return false }
+        do {
+            try await center.add(request)
+            return true
+        } catch {
+            NSLog("Moongate: completion notification could not be posted: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    static func allowsPosting(_ status: UNAuthorizationStatus) -> Bool {
+        status == .authorized || status == .provisional
     }
 
     func queueDidComplete(_ notification: QueueCompletionNotification) {
@@ -69,9 +85,13 @@ final class SystemQueueCompletionNotifier: QueueCompletionNotifying {
                 content: content,
                 trigger: nil
             )
-            post(request)
+            // 提示音随通知一起响；通知发不出去（比如用户没允许）时，才由 App 自己响一声。
+            Task { [post, playSound] in
+                let posted = await post(request)
+                if !posted, settings.completionSoundEnabled { playSound() }
+            }
         } else if settings.completionSoundEnabled {
-            NSSound.beep()
+            playSound()
         }
     }
 
@@ -168,6 +188,8 @@ final class QueueManager: ObservableObject {
         var overallProgress: Double?
         var speedText: String?
         /// 收到过多少次「确实有数据在传」的下载回调。没有百分比的下载靠它区分在下载和卡住。
+        /// 直播由 ffmpeg 下载，中途没有回调；断流后 ffmpeg 仍不停输出状态，引擎的停滞看门狗也不会触发，
+        /// 所以不能把「下载中」一律当作有进展，直播仍受 30 分钟规则约束。
         var transferTicks = 0
         var remainingSeconds: Double?
         var remainingIsApproximate: Bool = false
