@@ -317,4 +317,43 @@ final class AddTests: XCTestCase {
         XCTAssertTrue(adds.entries.isEmpty)
         XCTAssertEqual(reported, [1])
     }
+
+    // MARK: After a read
+
+    func testARunWarningTheCardCannotShowIsSaidOnceAndTheSummaryIsDropped() {
+        let warning = NewDownloadIssue(
+            url: "", host: "", reason: "Translation is not ready for this video",
+            recovery: .translationSettings, keepsLink: false
+        )
+        let result = NewDownloadResult(startedCount: 1, issues: [warning])
+        let summary = ViewModel.batchSummary(for: result)!
+        let notice = AddQueue.notice(after: result, held: [summary, "Reprocessing started"])
+        XCTAssertEqual(notice?.text, "Reprocessing started · Translation is not ready for this video")
+        XCTAssertEqual(notice?.isWarning, true)
+
+        XCTAssertNil(AddQueue.notice(after: NewDownloadResult(startedCount: 1), held: [ViewModel.batchSummary(for: NewDownloadResult(startedCount: 1))!]))
+        XCTAssertEqual(AddQueue.notice(after: NewDownloadResult(startedCount: 1), held: ["Other"])?.isWarning, false)
+    }
+
+    func testEveryReadThatSettlesIsReportedAndPendingSelectionFollowsTheCards() async {
+        var settled: [Int] = []
+        let adds = AddQueue(
+            submit: { link, _ in
+                link.hasSuffix("/b")
+                    ? NewDownloadResult(issues: [NewDownloadIssue(url: link, host: "example.com", reason: "No", recovery: .retry, keepsLink: true)])
+                    : NewDownloadResult(startedCount: 1)
+            },
+            isBusy: { false },
+            cancelCurrent: {}
+        )
+        adds.didSettle = { settled.append($0.startedCount) }
+        adds.add(["https://example.com/a", "https://example.com/b"], configuration: QueuedProcessingConfiguration())
+        adds.selected = Set(adds.entries.map(\.id))
+        await adds.waitUntilIdle()
+
+        XCTAssertEqual(settled.sorted(), [0, 1])
+        XCTAssertEqual(adds.selected, Set(adds.entries.map(\.id)), "Only the failed card is still there and selected")
+        adds.remove(adds.entries[0].id)
+        XCTAssertTrue(adds.selected.isEmpty)
+    }
 }

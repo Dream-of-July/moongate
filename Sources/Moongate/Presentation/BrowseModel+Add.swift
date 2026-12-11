@@ -222,6 +222,11 @@ final class AddQueue {
     @ObservationIgnored private(set) var isReading = false
     /// The video of a link is already in the library or downloading.
     @ObservationIgnored var reportDuplicate: (@MainActor (Int) -> Void)?
+    /// A read finished, whatever its outcome except being interrupted.
+    @ObservationIgnored var didSettle: (@MainActor (NewDownloadResult) -> Void)?
+    /// Pending cards the person selected. They are not videos, so they stay
+    /// out of the library's selection.
+    var selected: Set<UUID> = []
 
     init(
         submit: @escaping Submit,
@@ -239,8 +244,9 @@ final class AddQueue {
                 guard let model else { return NewDownloadResult(wasCancelled: true) }
                 let result = await model.startNewDownloads(from: link, configuration: configuration)
                 // Its summary would repeat, in a second place, what the card
-                // shows. The window drops it too if it got there first.
-                model.enqueueNotice = nil
+                // shows. Only that summary is cleared, not a notice another
+                // action left meanwhile.
+                if model.enqueueNotice == ViewModel.batchSummary(for: result) { model.enqueueNotice = nil }
                 return result
             },
             isBusy: { [weak model] in model?.isParsing ?? false },
@@ -279,6 +285,7 @@ final class AddQueue {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         let wasReading = entries[index].state == .resolving
         entries.remove(at: index)
+        selected.remove(id)
         if wasReading { cancelCurrent() }
     }
 
@@ -324,12 +331,27 @@ final class AddQueue {
         }
         if let issue = result.issues.first(where: \.keepsLink) {
             entries[index].state = .failed(issue)
+            didSettle?(result)
             return
         }
         // Started, or already there. Anything else it needs is shown on the
-        // library item that now exists.
+        // library item that now exists, or by `didSettle`.
+        selected.remove(entries[index].id)
         entries.remove(at: index)
         if result.duplicateCount > 0 { reportDuplicate?(result.duplicateCount) }
+        didSettle?(result)
+    }
+
+    /// What the window says once a read settles: notices other actions left
+    /// while it ran, and warnings the card cannot show, such as translation
+    /// not being ready for this video. The read's own summary is dropped.
+    static func notice(after result: NewDownloadResult, held: [String]) -> (text: String, isWarning: Bool)? {
+        let summary = ViewModel.batchSummary(for: result)
+        let others = held.filter { $0 != summary }
+        let warnings = result.issues.filter { !$0.keepsLink && !$0.reason.isEmpty }.map(\.reason)
+        let parts = others + warnings
+        guard !parts.isEmpty else { return nil }
+        return (parts.joined(separator: " · "), !warnings.isEmpty)
     }
 
     private static func interruptedIssue(for link: String) -> NewDownloadIssue {

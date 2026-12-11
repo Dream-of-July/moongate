@@ -11,6 +11,8 @@ struct CoverList: View {
     /// Links still being added, shown before the videos. They are not
     /// videos yet, so they are never part of the selection.
     var pending: [ItemCard] = []
+    /// Which pending rows are selected; kept apart from the videos'.
+    var pendingSelection: Binding<Set<UUID>> = .constant([])
     /// Opens a pending row; false when the id is not one of them.
     var openPending: (UUID) -> Bool = { _ in false }
     @EnvironmentObject private var localizer: Localizer
@@ -25,8 +27,12 @@ struct CoverList: View {
 
     private var selection: Binding<Set<UUID>> {
         Binding(
-            get: { browse.selection },
-            set: { ids in browse.selection = ids.subtracting(pending.map(\.id)) }
+            get: { browse.selection.union(pendingSelection.wrappedValue) },
+            set: { ids in
+                let pendingIDs = Set(pending.map(\.id))
+                pendingSelection.wrappedValue = ids.intersection(pendingIDs)
+                browse.selection = ids.subtracting(pendingIDs)
+            }
         )
     }
 

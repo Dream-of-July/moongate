@@ -21,6 +21,8 @@ struct BrowseShell: View {
     @State private var adds: AddQueue
     /// The open add popover; a fresh one each time, so nothing is preselected.
     @State private var addPopover: AddPopoverModel?
+    /// Notices that arrived while a link was being read.
+    @State private var heldNotices: [String] = []
     @State private var showsActivity = false
     @EnvironmentObject private var localizer: Localizer
 
@@ -71,7 +73,10 @@ struct BrowseShell: View {
         .modifier(AddRequests(model: model, adds: adds, workspace: workspace, present: presentAdd(with:)))
         .onChange(of: workspace.sidebarDestination) { browse.path = [] }
         .onChange(of: workspace.searchText) { browse.path = [] }
-        .onAppear { forwardNotice(model.enqueueNotice) }
+        .onAppear {
+            adds.didSettle = { addDidSettle($0) }
+            forwardNotice(model.enqueueNotice)
+        }
         .onChange(of: model.enqueueNotice) { _, notice in forwardNotice(notice) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             workspace.refreshSelectedFiles()
@@ -149,8 +154,11 @@ struct BrowseShell: View {
                 cards: browse.cards(adding: addCards),
                 // Links being added are not videos yet, so they are not selected.
                 selection: Binding(
-                    get: { browse.selection },
-                    set: { browse.selection = $0.filter { !adds.contains($0) } }
+                    get: { browse.selection.union(adds.selected) },
+                    set: { ids in
+                        adds.selected = ids.filter(adds.contains)
+                        browse.selection = ids.filter { !adds.contains($0) }
+                    }
                 ),
                 minimumWidth: browse.coverMinimumWidth,
                 open: { id in
@@ -175,6 +183,7 @@ struct BrowseShell: View {
                 paste: pasteLinks,
                 menu: { AnyView(menu(for: $0, browse)) },
                 pending: addCards,
+                pendingSelection: Binding(get: { adds.selected }, set: { adds.selected = $0 }),
                 openPending: { id in
                     guard let entry = adds.entry(id) else { return false }
                     openPendingAdd(entry)
@@ -295,8 +304,15 @@ struct BrowseShell: View {
     }
 
     /// All selected videos leave in one step that one Undo takes back.
+    /// Selected links that are still being added are simply dropped.
     private func removeSelected(_ browse: BrowseModel) {
-        if browse.selection.isEmpty { NSSound.beep() } else { browse.removeSelection() }
+        let pending = adds.selected
+        pending.forEach(adds.remove)
+        if !browse.selection.isEmpty {
+            browse.removeSelection()
+        } else if pending.isEmpty {
+            NSSound.beep()
+        }
     }
 
     private func pasteLinks() {
@@ -309,13 +325,23 @@ struct BrowseShell: View {
 
     private func forwardNotice(_ notice: String?) {
         guard let notice else { return }
-        // A link being added shows its own result on its card.
+        model.enqueueNotice = nil
+        // While a link is read its summary may arrive here first. Hold every
+        // notice until the read settles, then show all but that summary.
         guard !adds.isReading else {
-            model.enqueueNotice = nil
+            heldNotices.append(notice)
             return
         }
         workspace.showToast(notice)
-        model.enqueueNotice = nil
+    }
+
+    /// The card shows a failed link, and the new item shows a started one.
+    /// What neither can show is said once here: notices held during the read,
+    /// and warnings such as translation not being ready for this video.
+    private func addDidSettle(_ result: NewDownloadResult) {
+        let notice = AddQueue.notice(after: result, held: heldNotices)
+        heldNotices = []
+        if let notice { workspace.showToast(notice.text, style: notice.isWarning ? .warning : .info) }
     }
 
     // MARK: Inspector, notices and empty states

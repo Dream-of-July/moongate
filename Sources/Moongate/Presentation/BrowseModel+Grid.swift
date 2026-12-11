@@ -156,7 +156,8 @@ extension BrowseModel {
 
     @discardableResult
     func removeFromLibrary(_ ids: Set<UUID>) -> Bool {
-        guard cards.contains(where: { ids.contains($0.id) }) else { return false }
+        let ids = ids.filter { workspace.item(for: $0) != nil }
+        guard !ids.isEmpty else { return false }
         let removable = Self.removable(ids, in: cards) { workspace.canRemoveFromLibrary(itemID: $0) }
         guard !removable.isEmpty else {
             workspace.showToast(CoreL10n.t(L.Library.removeSkippedBusy), style: .warning)
@@ -167,8 +168,12 @@ extension BrowseModel {
     }
 
     /// The ids that can leave the library, in the order the grid shows them.
+    /// The open video can be hidden by the filter and still be removed; such
+    /// ids follow the shown ones.
     static func removable(_ ids: Set<UUID>, in cards: [ItemCard], canRemove: (UUID) -> Bool) -> [UUID] {
-        cards.map(\.id).filter { ids.contains($0) && canRemove($0) }
+        let shown = cards.map(\.id).filter(ids.contains)
+        let hidden = ids.subtracting(shown).sorted { $0.uuidString < $1.uuidString }
+        return (shown + hidden).filter(canRemove)
     }
 
     // MARK: Dragging out

@@ -358,9 +358,20 @@ enum ThumbnailImageLoader {
         }.value
         let key = CoverCacheKey.videoFrame(fileURL: fileURL, modifiedAt: modifiedAt)
         if let cached = await decodedCover(fromCache: diskCache, key: key) { return cached }
+        // A file AVFoundation cannot read fails the same way every time; a
+        // replaced file has a new key and is tried again.
+        guard !FailedFrames.shared.contains(key) else { throw LoadingError.noSource }
 
-        let frame = try await limiter.run {
-            ThumbnailCGImage(try await VideoFrameGenerator.frame(from: fileURL))
+        let frame: ThumbnailCGImage
+        do {
+            frame = try await limiter.run {
+                ThumbnailCGImage(try await VideoFrameGenerator.frame(from: fileURL))
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            FailedFrames.shared.insert(key)
+            throw error
         }
         try Task.checkCancellation()
         return await keep(frame, in: diskCache, key: key)

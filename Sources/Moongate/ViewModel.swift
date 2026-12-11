@@ -843,7 +843,7 @@ final class ViewModel: ObservableObject {
     }
 
     /// 给资料库提示条用的一句话结果。
-    private static func batchSummary(for result: NewDownloadResult) -> String? {
+    static func batchSummary(for result: NewDownloadResult) -> String? {
         var parts: [String] = []
         if result.startedCount > 0 {
             parts.append(CoreL10n.t(L.Main.batchAdded, result.startedCount))

@@ -273,3 +273,13 @@ actor CoverWorkLimiter {
         }
     }
 }
+
+/// Frame keys whose video could not be read, for this run of the app.
+final class FailedFrames: @unchecked Sendable {
+    static let shared = FailedFrames()
+    private let lock = NSLock()
+    private var keys = Set<String>()
+
+    func contains(_ key: String) -> Bool { lock.withLock { keys.contains(key) } }
+    func insert(_ key: String) { lock.withLock { _ = keys.insert(key) } }
+}

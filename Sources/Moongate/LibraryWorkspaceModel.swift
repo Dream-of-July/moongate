@@ -798,8 +798,10 @@ final class LibraryWorkspaceModel: ObservableObject {
            let url = absoluteURL(for: video) {
             status.videoURL = url
             status.videoExists = FileManager.default.fileExists(atPath: url.path)
-            // The file decides, not its extension: see `EmbeddedPlayback.examine`.
-            if status.videoExists {
+            // In the new window the file decides, not its extension (see
+            // `EmbeddedPlayback.examine`); the old window keeps its rule.
+            if status.videoExists,
+               MainWindowChoice.usesBrowseShell || ["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased()) {
                 status.embeddedPlayback = examinedPlayback[PlaybackFileIdentity(url)] ?? .checking
             }
             if case .undecodable = status.embeddedPlayback {

@@ -131,12 +131,22 @@ final class GridTests: XCTestCase {
 
     func testRemovableItemsFollowTheGridAndSkipBusyOnes() {
         let cards = [card("a"), card("b"), card("c"), card("d")]
-        let ids: Set<UUID> = [cards[3].id, cards[0].id, cards[2].id, UUID()]
+        let ids: Set<UUID> = [cards[3].id, cards[0].id, cards[2].id]
         XCTAssertEqual(
             BrowseModel.removable(ids, in: cards, canRemove: { $0 != cards[2].id }),
             [cards[0].id, cards[3].id]
         )
         XCTAssertEqual(BrowseModel.removable([], in: cards, canRemove: { _ in true }), [])
+    }
+
+    func testTheOpenVideoCanBeRemovedWhileTheFilterHidesIt() {
+        let cards = [card("a"), card("b")]
+        let hidden = UUID()
+        XCTAssertEqual(
+            BrowseModel.removable([hidden, cards[1].id], in: cards, canRemove: { _ in true }),
+            [cards[1].id, hidden],
+            "Shown videos first, then the hidden open one"
+        )
     }
 
     func testSeveralRecordsLeaveTogetherAndOneUndoBringsAllBack() async throws {
