@@ -10,12 +10,8 @@ import MoongateCore
 @MainActor
 final class UpdateService: NSObject, ObservableObject {
 
-    enum State: Equatable {
-        case idle
-        case failed(String)
-    }
-
-    @Published private(set) var state: State = .idle
+    /// 因为还有任务没完成而没去检查更新时的提示，数字跟着队列走。
+    @Published private(set) var taskBlock = UpdateTaskBlock()
     @Published private(set) var canCheckForUpdates = false
     @Published private var badgeState: UpdateBadgeState = .none
     /// Sparkle 找到了还没处理的更新时为 true；用于驱动设置里的红点。
@@ -24,6 +20,7 @@ final class UpdateService: NSObject, ObservableObject {
 
     private var updaterController: SPUStandardUpdaterController!
     private var canCheckObservation: NSKeyValueObservation?
+    private var openTasksSubscription: AnyCancellable?
 
     override init() {
         super.init()
@@ -61,20 +58,22 @@ final class UpdateService: NSObject, ObservableObject {
     /// SUScheduledCheckInterval）。此处只暴露用户主动触发的显式检查；不再保留之前那个
     /// silent=true 直接 return 的 no-op（它从不真正检查，注释却声称会，属误导）。
     func checkForUpdates() {
-        state = .idle
         updaterController.checkForUpdates(nil)
     }
 
-    func cancel() {
-        state = .idle
+    /// 「检查更新」的各个入口共用：还有任务没完成时先不检查，原因由设置里的更新区显示。
+    func blockInstallDueToOpenTasks(count: Int) -> Bool {
+        taskBlock.refusesCheck(openTaskCount: count)
     }
 
-    /// 「检查更新」的两个入口（App 菜单和设置）共用：还有任务没完成时先不检查，
-    /// 把原因写进 `state`，由设置里的更新区显示。
-    func blockInstallDueToOpenTasks(count: Int) -> Bool {
-        guard count > 0 else { return false }
-        state = .failed(t(L.Update.openTasksBeforeInstall, count))
-        return true
+    /// 让提示里的数字跟上队列；任务全部结束后提示自己消失。
+    func followOpenTasks(in queue: QueueManager) {
+        openTasksSubscription = queue.$items
+            .map { QueueManager.openTaskCount(in: $0) }
+            .removeDuplicates()
+            .sink { [weak self] count in
+                self?.taskBlock.openTaskCountDidChange(to: count)
+            }
     }
 
     func openReleasesPage() {
@@ -83,11 +82,6 @@ final class UpdateService: NSObject, ObservableObject {
 
     func openRepoPage() {
         NSWorkspace.shared.open(repoURL)
-    }
-
-    private func t(_ key: String, _ args: CVarArg...) -> String {
-        let language = (AppLanguage(rawValue: AppSettings.load().appLanguage) ?? .auto).resolved()
-        return LocalizedStrings.format(key, language: language, args)
     }
 }
 

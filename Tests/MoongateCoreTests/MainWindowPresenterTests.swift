@@ -1,4 +1,5 @@
 import AppKit
+import AVKit
 import XCTest
 @testable import Moongate
 
@@ -49,7 +50,10 @@ final class MainWindowPresenterTests: XCTestCase {
         XCTAssertEqual(window.calls, ["orderOut"])
         XCTAssertTrue(presenter.isHidden)
 
-        presenter.show(openScene: { XCTFail("The existing window must be reused") })
+        XCTAssertFalse(presenter.isOnScreen)
+        presenter.registerSceneOpener { XCTFail("The existing window must be reused") }
+        presenter.show()
+        XCTAssertTrue(presenter.isOnScreen)
         XCTAssertEqual(window.calls, ["orderOut", "front"])
         XCTAssertFalse(presenter.isHidden)
         XCTAssertEqual(activations, 1)
@@ -59,6 +63,7 @@ final class MainWindowPresenterTests: XCTestCase {
         window.fakeMiniaturized = true
         window.fakeVisible = false
         XCTAssertFalse(presenter.isHidden)
+        XCTAssertFalse(presenter.isOnScreen)
         presenter.show()
         XCTAssertEqual(window.calls, ["deminiaturize", "front"])
     }
@@ -96,10 +101,6 @@ final class MainWindowPresenterTests: XCTestCase {
     }
 
     func testDockClick() {
-        XCTAssertTrue(
-            MainWindowPresenter(activateApp: {}).handleReopen(hasVisibleWindows: false),
-            "Without a window SwiftUI creates one"
-        )
         _ = window
         XCTAssertTrue(presenter.handleReopen(hasVisibleWindows: true))
         presenter.hide()
@@ -113,10 +114,74 @@ final class MainWindowPresenterTests: XCTestCase {
         XCTAssertFalse(window.fakeMiniaturized)
     }
 
-    func testShowOpensTheSceneWhenThereIsNoWindow() {
+    func testOnlySettingsRestoredAtLaunchStillLeadsToTheMainWindow() {
+        let presenter = MainWindowPresenter(activateApp: {})
+        XCTAssertTrue(presenter.handleReopen(hasVisibleWindows: false), "SwiftUI creates it by itself")
+
         var opened = 0
-        MainWindowPresenter(activateApp: {}).show(openScene: { opened += 1 })
+        presenter.registerSceneOpener { opened += 1 }
+        XCTAssertEqual(opened, 0)
+        XCTAssertFalse(presenter.handleReopen(hasVisibleWindows: true))
+        XCTAssertEqual(opened, 1, "Dock")
+        presenter.show()
+        XCTAssertEqual(opened, 2, "Notification")
+    }
+
+    func testARequestBeforeAnySceneExistsIsKept() {
+        let early = MainWindowPresenter(activateApp: {})
+        early.show()
+        var opened = 0
+        early.registerSceneOpener { opened += 1 }
+        early.registerSceneOpener { opened += 1 }
         XCTAssertEqual(opened, 1)
+
+        let attached = MainWindowPresenter(activateApp: {})
+        attached.show()
+        attached.attach(window)
+        attached.registerSceneOpener { XCTFail("The window is already there") }
+    }
+
+    func testClosingWhileEnteringFullScreenWaitsForTheTransition() async {
+        _ = window
+        presenter.windowWillEnterFullScreen()
+        window.fakeFullScreen = true
+        presenter.hide()
+        XCTAssertEqual(window.calls, [], "AppKit ignores a toggle during the transition")
+        presenter.windowDidEnterFullScreen()
+        await nextMainTurn()
+        XCTAssertEqual(window.calls, ["toggleFullScreen"])
+        presenter.windowWillExitFullScreen()
+        window.fakeFullScreen = false
+        presenter.windowDidExitFullScreen()
+        await nextMainTurn()
+        XCTAssertEqual(window.calls, ["toggleFullScreen", "orderOut"])
+
+        // Nothing is left over for the next, ordinary visit to full screen.
+        presenter.show()
+        window.calls = []
+        presenter.windowWillEnterFullScreen()
+        presenter.windowDidEnterFullScreen()
+        await nextMainTurn()
+        presenter.windowWillExitFullScreen()
+        presenter.windowDidExitFullScreen()
+        await nextMainTurn()
+        XCTAssertEqual(window.calls, [])
+    }
+
+    func testHidingPausesPlaybackAndShowingDoesNotResumeIt() throws {
+        let view = AVPlayerView()
+        let coordinator = NativeVideoPlayer.Coordinator()
+        coordinator.load(
+            URL(fileURLWithPath: "/nonexistent.mp4"), into: view,
+            playbackRequestID: UUID(), onPlaybackRequestHandled: { _ in }
+        )
+        let player = try XCTUnwrap(view.player)
+        XCTAssertEqual(player.rate, 1)
+        _ = window
+        presenter.hide()
+        XCTAssertEqual(player.rate, 0)
+        presenter.show()
+        XCTAssertEqual(player.rate, 0)
     }
 
     func testCloseButtonHidesAndNeverCloses() {

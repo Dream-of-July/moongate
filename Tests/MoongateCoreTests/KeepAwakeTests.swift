@@ -63,6 +63,21 @@ final class KeepAwakeTrackerTests: XCTestCase {
         XCTAssertTrue(tracker.shouldStayAwake, "A new stage counts as movement")
     }
 
+    func testArrivingDataKeepsADownloadWithoutPercentageAlive() {
+        var tracker = makeTracker()
+        func download(ticks: Int) -> KeepAwakeTracker.TaskActivity {
+            .init(id: id, isRunning: true, stage: "downloading", progress: nil, transferTicks: ticks)
+        }
+        tracker.update([download(ticks: 1)])
+        clock.advance(minutes: 29)
+        tracker.update([download(ticks: 2)])
+        clock.advance(minutes: 29)
+        XCTAssertTrue(tracker.shouldStayAwake)
+        tracker.update([download(ticks: 2)])
+        clock.advance(minutes: 1)
+        XCTAssertFalse(tracker.shouldStayAwake, "A hung process reports no data and still times out")
+    }
+
     func testOneMovingTaskIsEnough() {
         var tracker = makeTracker()
         let other = UUID()
@@ -148,6 +163,31 @@ final class QueueKeepAwakeTests: XCTestCase {
         XCTAssertNotEqual(item.keepAwakeActivity, before)
     }
 
+    func testOnlyARealSpeedCountsAsData() {
+        for text in ["1.23MiB/s", " 512.00KiB/s", "3B/s"] {
+            XCTAssertTrue(QueueManager.reportsDataTransfer(speedText: text), text)
+        }
+        for text in [nil, "", "0.00B/s", "Unknown B/s", "N/A"] {
+            XCTAssertFalse(QueueManager.reportsDataTransfer(speedText: text), text ?? "nil")
+        }
+    }
+
+    func testDownloadCallbacksWithoutPercentageReachTheSnapshot() async throws {
+        let engine = LiveStreamEngine()
+        let queue = QueueManager(engine: engine)
+        let item = makeItem()
+        let id = queue.enqueue(
+            info: item.info, request: item.request, chineseMode: .off, settings: AppSettings()
+        )
+        defer { queue.cancel(id) }
+        for _ in 0..<200 where queue.items.first?.transferTicks != 2 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let running = try XCTUnwrap(queue.items.first)
+        XCTAssertNil(running.progress)
+        XCTAssertEqual(running.keepAwakeActivity.transferTicks, 2, "The 0.00B/s callback is not data")
+    }
+
     private func makeItem() -> QueueManager.QueueItem {
         QueueManager.QueueItem(
             id: UUID(),
@@ -178,4 +218,25 @@ final class QueueKeepAwakeTests: XCTestCase {
             skipDownloadWhenStarted: false
         )
     }
+}
+
+/// Reports data without a percentage, as yt-dlp does for a live stream, then waits.
+private struct LiveStreamEngine: DownloadEngine {
+    func resolveCandidates(for input: String) async throws -> [VideoCandidate] { [] }
+    func analyze(url: String) async throws -> VideoInfo { throw MoongateError.cancelled }
+    func download(
+        _ request: DownloadRequest,
+        control: TaskControlToken?,
+        progress: @escaping @Sendable (DownloadProgress) -> Void
+    ) async throws -> DownloadResult {
+        for speed in ["1.00MiB/s", "0.00B/s", "2.00MiB/s"] {
+            progress(DownloadProgress(phase: .downloading, speedText: speed))
+        }
+        try await Task.sleep(nanoseconds: 60_000_000_000)
+        return DownloadResult(files: [])
+    }
+    func fetchSubtitleText(
+        url: String, preferredLanguages: [String], control: TaskControlToken?
+    ) async throws -> String? { nil }
+    func invalidateInfoCache(for url: String) {}
 }

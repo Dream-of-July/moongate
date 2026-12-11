@@ -144,7 +144,8 @@ private struct WorkspaceCommandButton: View {
                     || command == AppWorkspaceCommand.pasteLinksRequested {
                     AppWorkspaceCommand.pendingNewDownloadRequest = true
                 }
-                MainWindowPresenter.shared.show(openScene: { openWindow(id: "main") })
+                MainWindowPresenter.shared.registerSceneOpener { openWindow(id: "main") }
+                MainWindowPresenter.shared.show()
             }
             // 主窗口刚被带回来时，它的内容要到下一轮才准备好，所以晚一拍再发。
             let name: Notification.Name = command
@@ -285,6 +286,22 @@ struct WindowAccessor: NSViewRepresentable {
             return false
         }
 
+        func windowWillEnterFullScreen(_ notification: Notification) {
+            presenter.windowWillEnterFullScreen()
+        }
+
+        func windowDidEnterFullScreen(_ notification: Notification) {
+            presenter.windowDidEnterFullScreen()
+        }
+
+        func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+            presenter.windowDidExitFullScreen()
+        }
+
+        func windowWillExitFullScreen(_ notification: Notification) {
+            presenter.windowWillExitFullScreen()
+        }
+
         func windowDidExitFullScreen(_ notification: Notification) {
             presenter.windowDidExitFullScreen()
         }
@@ -363,8 +380,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// 没有实现 willPresent：App 在前台时系统照旧不弹横幅。
 extension AppDelegate: UNUserNotificationCenterDelegate {
+    /// 主窗口就在眼前时照旧不弹横幅；窗口已隐藏或最小化时，App 虽在前台也要告诉用户。
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        await SystemQueueCompletionNotifier.resultIsOnScreen() ? [] : [.banner, .list, .sound]
+    }
+
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse

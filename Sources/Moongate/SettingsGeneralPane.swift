@@ -50,33 +50,23 @@ extension SettingsView {
                     Text(updater.currentVersion)
                         .monospacedDigit()
                         .textSelection(.enabled)
-                    Button(localizer.t(updateCheckTitleKey)) {
+                    Button(localizer.t(L.Update.check)) {
                         startUpdateCheckFromSettings()
                     }
                     .disabled(!updater.canCheckForUpdates)
                 }
             }
-            if case .failed(let reason) = updater.state {
-                SettingsStatusLabel(text: reason, tone: .warning)
+            if let count = updater.taskBlock.visibleCount {
+                SettingsStatusLabel(text: localizer.t(L.Update.openTasksBeforeInstall, count), tone: .warning)
             }
         } header: {
             Text(localizer.t(L.Update.sectionTitle))
         } footer: {
-            Button(localizer.t(updateFallbackTitleKey)) {
+            Button(localizer.t(L.Update.openReleases)) {
                 updater.openReleasesPage()
             }
             .buttonStyle(.link)
         }
-    }
-
-    private var updateCheckTitleKey: String {
-        if case .failed = updater.state { return L.Common.retry }
-        return L.Update.check
-    }
-
-    private var updateFallbackTitleKey: String {
-        if case .failed = updater.state { return L.Update.openGitHubDownload }
-        return L.Update.openReleases
     }
 
     private func startUpdateCheckFromSettings() {
