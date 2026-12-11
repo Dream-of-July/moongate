@@ -38,6 +38,8 @@ public enum LinkFailureClassifier {
         "ffmpeg not found",
         "ffprobe not found",
         "ffmpeg is not installed",
+        // Engine.missingScriptRuntimeMessage already replaced the raw lines with localized copy.
+        "install the download components", "安装下载组件", "安裝下載元件",
     ]
 
     private static let networkMarkers: [String] = [
