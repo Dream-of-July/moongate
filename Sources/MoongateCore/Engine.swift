@@ -1650,6 +1650,10 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     /// 需要登录的情况已在上游由 detectLoginRequired 拦截为 loginRequired。
     private static func friendlyDownloadReason(stderrTail: String) -> String {
         let rawLine = summarizeStderr(stderrTail)
+        // 先缺运行时、再过旧：两者最后一行都是 "Requested format is not available"，但修复动作不同。
+        if isMissingScriptRuntimeFailure(stderrTail) {
+            return missingScriptRuntimeMessage() + "\n" + rawLine
+        }
         if isOutdatedDownloaderFailure(stderrTail) {
             return outdatedDownloaderMessage() + "\n" + rawLine
         }
@@ -2005,6 +2009,37 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         )
     }
 
+    /// 缺脚本运行时（deno）：yt-dlp 解 YouTube 的 n challenge 必须有 JS 运行时。
+    /// yt-dlp 在没有运行时的每次 YouTube 解析里都会先打一行
+    /// "No supported JavaScript runtime could be found"（2026.12.6 源码 youtube/_video.py），
+    /// 所以这行警告本身不能当证据：私享视频、地区限制、断网时它同样出现。
+    /// 只有失败本身表现为「格式被跳光」才算：最后一条 ERROR 是 "Requested format is not available"，
+    /// 或没有 ERROR 行但有 challenge 失败 / 只剩缩略图的警告。
+    private static func isMissingScriptRuntimeFailure(_ stderr: String) -> Bool {
+        let lower = stderr.lowercased()
+        guard lower.contains("no supported javascript runtime")
+            || lower.contains("runtime could not be found") else { return false }
+        let lastError = lower
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .last(where: { $0.hasPrefix("error") })
+        if let lastError {
+            return lastError.contains("requested format is not available")
+        }
+        return lower.contains("n challenge solving failed")
+            || lower.contains("signature solving failed")
+            || lower.contains("only images are available")
+    }
+
+    /// 文案里的「安装下载组件」同时是 LinkFailureClassifier 认出「缺组件」的标记，改动时两边一起改。
+    private static func missingScriptRuntimeMessage() -> String {
+        CoreL10n.text(
+            en: "The script runtime (deno) is missing, so the site's player check cannot be solved. Install the download components, then try again.",
+            zhHans: "缺少脚本运行时（deno），解不开网站的播放器校验。请安装下载组件后重试。",
+            zhHant: "缺少腳本執行環境（deno），解不開網站的播放器驗證。請安裝下載元件後再試。"
+        )
+    }
+
     /// 下载器过旧：解不开站点当前的播放器校验（n challenge / 签名），于是只剩缩略图可用。
     /// 缺脚本运行时也会让校验失败，但那是「安装组件」而不是「更新组件」，这里排除。
     private static func isOutdatedDownloaderFailure(_ stderr: String) -> Bool {
@@ -2029,7 +2064,11 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
 
     /// 解析阶段错误的中文化（自动重试一次后仍失败才会走到这里）。
     private static func friendlyAnalyzeMessage(_ stderr: String) -> String {
-        // 必须先于下面的「临时风控」分支：下载器过旧时最后一行同样是 "Requested format is not available"。
+        // 必须先于下面的「临时风控」分支：缺脚本运行时、下载器过旧时最后一行同样是
+        // "Requested format is not available"。顺序：缺运行时 → 过旧 → 其余。
+        if isMissingScriptRuntimeFailure(stderr) {
+            return missingScriptRuntimeMessage()
+        }
         if isOutdatedDownloaderFailure(stderr) {
             return outdatedDownloaderMessage()
         }
