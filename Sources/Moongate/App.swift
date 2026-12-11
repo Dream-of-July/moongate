@@ -95,14 +95,9 @@ struct MoongateApp: App {
                     isEnabled: !rootFlowIsBusy
                 )
             }
-            // 显示：系统标准的显示/隐藏边栏（⌃⌘S）与检查器（⌃⌘I），窗口里没有对应部件时自动置灰。
+            // 显示：系统标准的显示/隐藏边栏（⌃⌘S）；主窗口自带的显示菜单项（含检查器 ⌥⌘I）和「视频」菜单。
             SidebarCommands()
-            // 新主窗口自带显示菜单项（含检查器 ⌥⌘I）和「视频」菜单；旧窗口保持原样。
-            if MainWindowChoice.usesBrowseShell {
-                BrowseCommands(localizer: localizer)
-            } else {
-                InspectorCommands()
-            }
+            BrowseCommands(localizer: localizer)
         }
 
         // 设置是独立窗口，设置项即时生效，没有「完成」按钮。

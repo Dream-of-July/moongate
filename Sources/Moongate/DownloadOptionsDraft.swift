@@ -19,6 +19,27 @@ enum DownloadSubtitleOutcome: String, CaseIterable, Identifiable, Sendable {
         case .embeddedTranslation: L.Download.subtitleResultEmbedded
         }
     }
+
+    /// The one mapping from a subtitle outcome to the processing mode the
+    /// pipeline runs. Every case has exactly one mode and back, so stored
+    /// modes round-trip unchanged.
+    var subtitleMode: ChineseSubtitleMode {
+        switch self {
+        case .none: .off
+        case .original: .burnOriginal
+        case .translatedFile: .srtOnly
+        case .embeddedTranslation: .burnIn
+        }
+    }
+
+    init(subtitleMode: ChineseSubtitleMode) {
+        switch subtitleMode {
+        case .off: self = .none
+        case .srtOnly: self = .translatedFile
+        case .burnIn: self = .embeddedTranslation
+        case .burnOriginal: self = .original
+        }
+    }
 }
 
 /// A deliberately small, human-facing choice. Exact models remain an
@@ -64,7 +85,7 @@ struct DownloadOptionsDraft: Equatable, Sendable {
     init(configuration: QueuedProcessingConfiguration) {
         quality = configuration.quality
         outputFormat = configuration.outputFormat
-        subtitleOutcome = Self.outcome(for: configuration.subtitleMode)
+        subtitleOutcome = DownloadSubtitleOutcome(subtitleMode: configuration.subtitleMode)
         subtitleSourcePolicy = configuration.subtitleSourcePolicy
         recognitionChoice = Self.recognitionChoice(for: configuration.subtitleSourcePolicy)
         targetLanguage = configuration.targetLanguage
@@ -110,32 +131,16 @@ struct DownloadOptionsDraft: Equatable, Sendable {
     }
 
     func queuedConfiguration() -> QueuedProcessingConfiguration {
-        let subtitleMode: ChineseSubtitleMode = switch subtitleOutcome {
-        case .none: ChineseSubtitleMode.off
-        case .original: .burnOriginal
-        case .translatedFile: .srtOnly
-        case .embeddedTranslation: .burnIn
-        }
-
-        return QueuedProcessingConfiguration(
+        QueuedProcessingConfiguration(
             quality: quality,
             outputFormat: outputFormat,
-            subtitleMode: subtitleMode,
+            subtitleMode: subtitleOutcome.subtitleMode,
             subtitleSourcePolicy: subtitleSourcePolicy,
             targetLanguage: targetLanguage,
             transcriptionModel: showsRecognitionOptions && recognitionChoice == .local ? localModelID : nil,
             translationModel: showsTranslationOptions ? translationModel : nil,
             subtitleStyle: subtitleStyle
         )
-    }
-
-    private static func outcome(for mode: ChineseSubtitleMode) -> DownloadSubtitleOutcome {
-        switch mode {
-        case .off: .none
-        case .srtOnly: .translatedFile
-        case .burnIn: .embeddedTranslation
-        case .burnOriginal: .original
-        }
     }
 
     private static func recognitionChoice(for policy: SubtitleSourcePolicy) -> DownloadRecognitionChoice {

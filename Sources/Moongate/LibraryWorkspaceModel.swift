@@ -455,10 +455,6 @@ final class LibraryWorkspaceModel: ObservableObject {
         selectedItemID = itemID
     }
 
-    var selectedItemBinding: Binding<UUID?> {
-        Binding(get: { self.selectedItemID }, set: { self.selectedItemID = $0 })
-    }
-
     var isLibraryEmpty: Bool { envelope.items.isEmpty }
 
     var availableTags: [LibraryTag] {
@@ -700,15 +696,6 @@ final class LibraryWorkspaceModel: ObservableObject {
         NotificationCenter.default.post(name: AppWorkspaceCommand.newDownloadRequested, object: nil)
     }
 
-    /// Pasting or dropping text on the library: links open New Download filled
-    /// in; anything else is ignored. Returns whether links were found.
-    @discardableResult
-    func offerNewDownload(from text: String) -> Bool {
-        guard !ViewModel.extractURLs(from: text).isEmpty else { return false }
-        appModel.presentNewDownload(prefilledWith: text)
-        return true
-    }
-
     /// Plays in the built-in player when it can show the video. A container it
     /// does not open goes to the default app. A picture this Mac cannot decode
     /// would fail there as well, so the detail explains and offers other apps.
@@ -798,10 +785,8 @@ final class LibraryWorkspaceModel: ObservableObject {
            let url = absoluteURL(for: video) {
             status.videoURL = url
             status.videoExists = FileManager.default.fileExists(atPath: url.path)
-            // In the new window the file decides, not its extension (see
-            // `EmbeddedPlayback.examine`); the old window keeps its rule.
-            if status.videoExists,
-               MainWindowChoice.usesBrowseShell || ["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased()) {
+            // The file decides, not its extension (see `EmbeddedPlayback.examine`).
+            if status.videoExists {
                 status.embeddedPlayback = examinedPlayback[PlaybackFileIdentity(url)] ?? .checking
             }
             if case .undecodable = status.embeddedPlayback {

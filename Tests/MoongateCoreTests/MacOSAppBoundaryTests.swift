@@ -54,11 +54,20 @@ final class MacOSAppBoundaryTests: XCTestCase {
         XCTAssertFalse(source.contains("pasteAndParse"))
 
         XCTAssertTrue(rootHost.contains("static let pasteLinksRequested"))
-        XCTAssertTrue(content.contains("AppWorkspaceCommand.pasteLinksRequested"),
-                      "⇧⌘V 打开新建下载，窗口会用剪贴板里的链接预填")
-        XCTAssertTrue(rootHost.contains("model.clipboardLinksForNewDownload()"))
-        XCTAssertTrue(rootHost.contains("await model.startNewDownloads(from: text, configuration: configuration)"),
-                      "⌘N 的新建下载 sheet 确认后直接开始下载")
+        // ⌘N / ⇧⌘V 由浏览窗口的添加浮层接住（AddRequests）；添加后立即开始由 AddTests 的行为测试覆盖。
+        XCTAssertFalse(rootHost.contains("RootNewDownloadSheet"), "旧的新建下载弹窗已退役")
+        XCTAssertFalse(content.contains("AppWorkspaceCommand.newDownloadRequested"),
+                       "根视图不再接新建下载，免得和添加浮层各弹一次")
+        XCTAssertFalse(content.contains("AppWorkspaceCommand.pasteLinksRequested"))
+
+        // 只有一个主窗口：浏览窗口，没有试用开关。
+        XCTAssertTrue(content.contains("BrowseShell(model: model, workspace: libraryWorkspace, localizer: localizer)"))
+        XCTAssertTrue(source.contains("BrowseCommands(localizer: localizer)"))
+        for text in [source, content] {
+            XCTAssertFalse(text.contains("MainWindowChoice"), "旧窗口退役后不再有界面开关")
+            XCTAssertFalse(text.contains("LibraryWorkspaceView"))
+            XCTAssertFalse(text.contains("InspectorCommands()"), "检查器开关由 BrowseCommands 提供")
+        }
     }
 
     func testRootPresentsOneSheetAtATimeAndLosesNone() throws {
@@ -69,23 +78,20 @@ final class MacOSAppBoundaryTests: XCTestCase {
         XCTAssertTrue(content.contains(".sheet(item: $presentedSheet, onDismiss: { reconcileSheets() })"),
                       "前一张收起后接着呈现排队中的下一张")
         for hosted in [
-            "RootNewDownloadSheet(model: model)",
             "DownloadFirstOnboardingView(model: model)",
             "DependencySetupSheet(model: model)",
             "LoginSheet(",
         ] {
             XCTAssertTrue(content.contains(hosted), "\(hosted) 由根视图呈现")
         }
-        XCTAssertTrue(content.contains("LibraryWorkspaceView(model: model, workspace: libraryWorkspace)"))
 
         let reconcile = try XCTUnwrap(functionBody(prefix: "private func reconcileSheets", in: content))
         XCTAssertTrue(reconcile.contains("if !isRequested(current) {"))
-        XCTAssertTrue(reconcile.contains("presentedSheet = nextSheet(includingNewDownload: false)"))
+        XCTAssertTrue(reconcile.contains("presentedSheet = nextSheet()"))
 
         let closed = try XCTUnwrap(functionBody(prefix: "private func sheetDidChange", in: content))
         XCTAssertTrue(closed.contains("model.cancelLogin()"))
         XCTAssertTrue(closed.contains("model.closeDependencySetup()"))
-        XCTAssertTrue(closed.contains("wantsNewDownload = false"))
     }
 
     func testNotificationPermissionWaitsForTheFirstDownload() throws {
@@ -223,18 +229,6 @@ final class MacOSAppBoundaryTests: XCTestCase {
         XCTAssertTrue(update.contains("item.stage == .queued"))
         XCTAssertTrue(source.contains("private func updateQueuedTaskConfiguration"))
         XCTAssertTrue(source.contains("queue.updateQueuedConfiguration("))
-    }
-
-    func testNewDownloadSheetKeepsAsyncResolutionFeedbackVisible() throws {
-        let rootHost = try appRootHostSource()
-        let viewModel = try viewModelSource()
-
-        XCTAssertTrue(rootHost.contains("@State private var isSubmitting"))
-        XCTAssertTrue(rootHost.contains("model.newDownloadProgress"))
-        XCTAssertTrue(rootHost.contains("localizer.t(L.Download.resolvingLinks)"))
-        XCTAssertTrue(rootHost.contains(".interactiveDismissDisabled(isSubmitting)"))
-        XCTAssertTrue(viewModel.contains("@Published private(set) var newDownloadProgress: NewDownloadProgress?"))
-        XCTAssertTrue(viewModel.contains("newDownloadProgress = NewDownloadProgress(current: index + 1, total: urls.count)"))
     }
 
     func testInterruptedLibraryItemRestartsWithItsStableIdentity() throws {
