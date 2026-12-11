@@ -495,6 +495,54 @@ final class QueueManagerLifecycleTests: XCTestCase {
         XCTAssertEqual(downloads, 2)
     }
 
+    func testConversionRetryLeavesAFileAnotherTaskDelivered() async throws {
+        let (queue, engine, id, video, directory) = try await makeFailedConversion()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let other = queue.enqueue(
+            info: makeVideoInfo(), request: makeRequest(), chineseMode: .off, settings: AppSettings()
+        )
+        try await waitForStage(.done, id: other, in: queue)
+
+        queue.retry(id)
+        XCTAssertEqual(queue.items.first { $0.id == id }?.skipDownloadWhenStarted, false)
+        try await waitForFailure(id: id, in: queue)
+        let downloads = await engine.downloadCallCount
+        XCTAssertEqual(downloads, 3)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: video.path))
+    }
+
+    func testCancellingARetryBeforeItConvertsKeepsTheDownload() async throws {
+        let (queue, _, id, video, directory) = try await makeFailedConversion()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        queue.retry(id)
+        queue.cancel(id)
+        try await waitForStage(.cancelled, id: id, in: queue)
+        queue.retry(id)
+
+        let retried = try XCTUnwrap(queue.items.first { $0.id == id })
+        XCTAssertTrue(retried.skipDownloadWhenStarted)
+        XCTAssertEqual(retried.resultFiles, [video])
+        try await waitForFailure(id: id, in: queue)
+    }
+
+    private func makeFailedConversion() async throws
+        -> (QueueManager, ControlledDownloadEngine, UUID, URL, URL) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("queue-conversion-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let video = directory.appendingPathComponent("not-a-video.mp4")
+        try Data("not a video".utf8).write(to: video)
+        let engine = ControlledDownloadEngine(mode: .immediate(DownloadResult(files: [video])))
+        let queue = QueueManager(engine: engine)
+        let id = queue.enqueue(
+            info: makeVideoInfo(), request: makeRequest(outputFormat: .mp4H264),
+            chineseMode: .off, settings: AppSettings()
+        )
+        try await waitForFailure(id: id, in: queue)
+        return (queue, engine, id, video, directory)
+    }
+
     func testConversionOnlyRemovesAFileTheTaskDownloaded() {
         let video = URL(fileURLWithPath: "/v/a.webm")
         // A reprocess starts from an earlier version's file.
@@ -512,11 +560,13 @@ final class QueueManagerLifecycleTests: XCTestCase {
         XCTFail("Timed out waiting for the conversion to fail")
     }
 
-    func testSheetHeightFollowsFixedContentOnly() {
+    func testSheetHeightStaysWithinWhatItsContentAllows() {
         XCTAssertEqual(SheetHeightFollower.fittingHeight(current: 238, minimum: 294, maximum: 294), 294)
         XCTAssertEqual(SheetHeightFollower.fittingHeight(current: 294, minimum: 238, maximum: 238), 238)
         XCTAssertNil(SheetHeightFollower.fittingHeight(current: 294, minimum: 294, maximum: 294))
         XCTAssertNil(SheetHeightFollower.fittingHeight(current: 500, minimum: 440, maximum: 900))
+        // Several links make the field flexible, so the limits differ.
+        XCTAssertEqual(SheetHeightFollower.fittingHeight(current: 237, minimum: 269, maximum: 301), 269)
         XCTAssertNil(SheetHeightFollower.fittingHeight(current: 238, minimum: 0, maximum: .greatestFiniteMagnitude))
     }
 

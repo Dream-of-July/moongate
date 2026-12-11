@@ -19,12 +19,12 @@ struct SheetHeightFollower: NSViewRepresentable {
 
     func updateNSView(_ view: FollowerView, context: Context) { view.scheduleFit() }
 
-    /// The height a sheet should change to, or nil when it should stay. Equal
-    /// limits mean the content has one fixed height; anything else is a sheet
-    /// the person may resize.
+    /// The height a sheet should change to, or nil when it already lies within
+    /// what its content allows.
     static func fittingHeight(current: CGFloat, minimum: CGFloat, maximum: CGFloat) -> CGFloat? {
-        guard minimum > 0, abs(maximum - minimum) < 1, abs(current - minimum) >= 1 else { return nil }
-        return minimum
+        guard minimum > 0, maximum >= minimum else { return nil }
+        let height = min(max(current, minimum), maximum)
+        return abs(height - current) >= 1 ? height : nil
     }
 
     final class FollowerView: NSView {

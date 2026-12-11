@@ -69,6 +69,8 @@ final class ExistingDownloadTests: XCTestCase {
         XCTAssertNil(landscape)
         let portrait = await suffix(choice, onDisk: ["a [x].mp4": ("h264", 1080, 1920)])
         XCTAssertNil(portrait)
+        let widescreen = await suffix(choice, onDisk: ["a [x].mp4": ("h264", 1920, 800)])
+        XCTAssertNil(widescreen)
     }
 
     func testNumberGoesBeforeTheExtension() {

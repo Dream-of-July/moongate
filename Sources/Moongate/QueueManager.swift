@@ -367,6 +367,9 @@ final class QueueManager: ObservableObject {
     private var holdingPool: [UUID: (generation: Int, pool: StageSlotPool)] = [:]
     /// 暂停时让出的槽位池：恢复时需先重新领到槽位再 SIGCONT。
     private var resumePool: [UUID: (generation: Int, pool: StageSlotPool)] = [:]
+    /// Which tasks delivered a downloaded file. A second download of the same
+    /// video may reuse the file of an earlier one.
+    private var downloadedBy: [URL: Set<UUID>] = [:]
     private var progressPhaseStarts: [UUID: (generation: Int, phase: QueueProgressPhase, startedAt: Date)] = [:]
     private var phaseDurationSamples: [QueueProgressPhase: [Double]] = [:]
     private var localASRGenerator: (any LocalASRSubtitleGenerator)?
@@ -957,6 +960,7 @@ final class QueueManager: ObservableObject {
                 }
                 guard ensureRunActive(context) else { return }
                 downloadFiles = result.files
+                for file in result.files { downloadedBy[file.standardizedFileURL, default: []].insert(id) }
                 // A quality/original-format refresh may start with isolated
                 // v1 subtitle artifacts. Keep those alongside the freshly
                 // downloaded video; otherwise mode == .off would complete
@@ -1771,11 +1775,17 @@ final class QueueManager: ObservableObject {
         let hasVideo = old.resultFiles.contains {
             Self.videoExtensions.contains($0.pathExtension.lowercased())
         }
-        let canResumeConversion = old.isConversionPending && old.resultFiles.contains {
+        // Converting replaces or removes the source, so a file another task
+        // delivered as its own result must not be converted here.
+        let sourceIsShared = old.isConversionPending && old.resultFiles.contains {
+            !(downloadedBy[$0.standardizedFileURL] ?? []).subtracting([id]).isEmpty
+        }
+        let canResumeConversion = old.isConversionPending && !sourceIsShared && old.resultFiles.contains {
             Self.videoExtensions.contains($0.pathExtension.lowercased())
                 && FileManager.default.fileExists(atPath: $0.path)
         }
-        let skipDownload = canResumeConversion || (hasVideo && old.chineseMode != .off)
+        let skipDownload = canResumeConversion
+            || (hasVideo && old.chineseMode != .off && !sourceIsShared)
         let refreshedSettings = retrySettingsRefresher?(old.settings) ?? old.settings
         let newControl = TaskControlToken()
         update(id) {
@@ -1795,7 +1805,9 @@ final class QueueManager: ObservableObject {
                 $0.resultFiles = []
                 $0.downloadedVideo = nil
             }
-            $0.isConversionPending = false
+            // Kept while waiting, so cancelling before the conversion starts
+            // does not lose it.
+            $0.isConversionPending = canResumeConversion
             $0.skipDownloadWhenStarted = skipDownload
             $0.task = nil
         }
