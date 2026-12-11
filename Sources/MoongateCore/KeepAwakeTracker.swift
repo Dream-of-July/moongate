@@ -2,8 +2,8 @@ import Foundation
 
 /// Decides whether the Mac should stay awake for the download queue.
 ///
-/// A task counts while it is running and its stage or progress has changed
-/// within `stallLimit`. A task that shows no change for that long stops
+/// A task counts while it is running and its stage, progress or transferred
+/// data has changed within `stallLimit`. A task that shows no change for that long stops
 /// counting until it moves again, so a hung download cannot keep the Mac
 /// awake all night. The caller owns the actual power assertion.
 public struct KeepAwakeTracker {
@@ -13,12 +13,15 @@ public struct KeepAwakeTracker {
         public let isRunning: Bool
         public let stage: String
         public let progress: Double?
+        /// Grows whenever data arrives, for downloads without a percentage.
+        public let transferTicks: Int
 
-        public init(id: UUID, isRunning: Bool, stage: String, progress: Double?) {
+        public init(id: UUID, isRunning: Bool, stage: String, progress: Double?, transferTicks: Int = 0) {
             self.id = id
             self.isRunning = isRunning
             self.stage = stage
             self.progress = progress
+            self.transferTicks = transferTicks
         }
     }
 

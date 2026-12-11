@@ -315,6 +315,7 @@ final class ViewModel: ObservableObject {
             completionNotifier: SystemQueueCompletionNotifier(settingsProvider: { AppSettings.load(readCredentials: false) })
         )
         self.updater = updater ?? UpdateService()
+        self.updater.followOpenTasks(in: self.queue)
         self.runtimeReadinessEvaluator = runtimeReadinessEvaluator
         self.updater.prepareForUpdateUI = { [weak self] in
             self?.dismissSheetsForUpdateUI()

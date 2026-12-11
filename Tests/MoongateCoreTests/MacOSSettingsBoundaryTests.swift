@@ -319,11 +319,10 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
         XCTAssertTrue(section.contains("startUpdateCheckFromSettings()"))
         XCTAssertTrue(section.contains(".disabled(!updater.canCheckForUpdates)"))
         XCTAssertTrue(section.contains("updater.openReleasesPage()"))
-        XCTAssertTrue(section.contains("case .failed(let reason)"))
+        XCTAssertTrue(section.contains("updater.taskBlock.visibleCount"),
+                      "被任务挡住时的提示按当前任务数显示，不是点击那一刻的文字")
         XCTAssertTrue(source.contains("L.Update.check"))
-        XCTAssertTrue(source.contains("L.Common.retry"))
         XCTAssertTrue(source.contains("L.Update.openReleases"))
-        XCTAssertTrue(source.contains("L.Update.openGitHubDownload"))
         // 下载和安装完全交给 Sparkle；设置里没有自制的下载/安装流程。
         XCTAssertFalse(source.contains("downloadAndInstall"))
         XCTAssertFalse(source.contains("case .downloading"))

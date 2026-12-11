@@ -24,17 +24,36 @@ protocol QueueCompletionNotifying: AnyObject {
 @MainActor
 final class SystemQueueCompletionNotifier: QueueCompletionNotifying {
     private let settingsProvider: () -> AppSettings
+    private let resultIsOnScreen: @MainActor () -> Bool
+    private let post: @MainActor (UNNotificationRequest) -> Void
 
-    init(settingsProvider: @escaping () -> AppSettings) {
+    init(
+        settingsProvider: @escaping () -> AppSettings,
+        resultIsOnScreen: @escaping @MainActor () -> Bool = { SystemQueueCompletionNotifier.resultIsOnScreen() },
+        post: @escaping @MainActor (UNNotificationRequest) -> Void = SystemQueueCompletionNotifier.postToSystem
+    ) {
         self.settingsProvider = settingsProvider
+        self.resultIsOnScreen = resultIsOnScreen
+        self.post = post
+    }
+
+    /// App 在前台、主窗口也在屏幕上时，用户直接看得到结果，不用再发通知。
+    /// 关窗只是隐藏，App 仍是前台，所以只看 isActive 不够。
+    static func resultIsOnScreen() -> Bool {
+        NSApplication.shared.isActive && MainWindowPresenter.shared.isOnScreen
+    }
+
+    /// 没有 bundle id 的环境（`swift run`、单元测试）里取通知中心会直接崩溃。
+    private static func postToSystem(_ request: UNNotificationRequest) {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        UNUserNotificationCenter.current().add(request)
     }
 
     func queueDidComplete(_ notification: QueueCompletionNotification) {
         let settings = settingsProvider()
         guard settings.completionNotificationsEnabled || settings.completionSoundEnabled else { return }
 
-        let active = NSApp.isActive
-        if settings.completionNotificationsEnabled, !active {
+        if settings.completionNotificationsEnabled, !resultIsOnScreen() {
             let content = UNMutableNotificationContent()
             content.title = title(for: notification)
             content.body = body(for: notification)
@@ -50,7 +69,7 @@ final class SystemQueueCompletionNotifier: QueueCompletionNotifying {
                 content: content,
                 trigger: nil
             )
-            UNUserNotificationCenter.current().add(request)
+            post(request)
         } else if settings.completionSoundEnabled {
             NSSound.beep()
         }
@@ -148,6 +167,8 @@ final class QueueManager: ObservableObject {
         /// 整条任务的 0...1 进度；跨下载 / 转码 / 翻译 / 烧录保持单调。
         var overallProgress: Double?
         var speedText: String?
+        /// 收到过多少次「确实有数据在传」的下载回调。没有百分比的下载靠它区分在下载和卡住。
+        var transferTicks = 0
         var remainingSeconds: Double?
         var remainingIsApproximate: Bool = false
         var isEstimatingRemaining: Bool = false
@@ -203,7 +224,8 @@ final class QueueManager: ObservableObject {
                 id: id,
                 isRunning: isWorking && !isPaused,
                 stage: "\(stage)/\(progressPhase?.rawValue ?? "")/\(isPostDownloadProcessing)",
-                progress: progress
+                progress: progress,
+                transferTicks: transferTicks
             )
         }
 
@@ -449,7 +471,11 @@ final class QueueManager: ObservableObject {
     /// 未到终态的任务数（queued/downloading/translating/burning，含已暂停）。
     /// 关窗确认据此统计，避免「只剩暂停任务」时静默丢弃。
     var openTaskCount: Int {
-        items.filter { Self.isOpen($0.stage) }.count
+        Self.openTaskCount(in: items)
+    }
+
+    static func openTaskCount(in items: [QueueItem]) -> Int {
+        items.filter { isOpen($0.stage) }.count
     }
 
     /// 其中处于暂停态的数量。
@@ -1427,6 +1453,13 @@ final class QueueManager: ObservableObject {
         item.isEstimatingRemaining = remaining == nil && normalized != 1 && !item.isPaused
     }
 
+    /// yt-dlp 的速度文本以大于 0 的数字开头（如 "1.2MiB/s"）才算有数据；"0.00B/s" 和 "Unknown B/s" 不算。
+    static func reportsDataTransfer(speedText: String?) -> Bool {
+        guard let speedText else { return false }
+        let number = speedText.drop(while: \.isWhitespace).prefix { $0.isNumber || $0 == "." }
+        return (Double(number) ?? 0) > 0
+    }
+
     /// 下载进度上报：转 0...1（processing 阶段进度不确定，置 nil）。
     /// 节流：进度变化 < 1% 时不写 items，避免高频 objectWillChange 在长队列时拖累 UI。
     private func applyDownloadProgress(id: UUID, generation: Int, _ p: DownloadProgress) {
@@ -1448,6 +1481,7 @@ final class QueueManager: ObservableObject {
                     speedText: p.speedText,
                     etaText: p.etaText
                 )
+                if Self.reportsDataTransfer(speedText: p.speedText) { $0.transferTicks &+= 1 }
                 $0.isPostDownloadProcessing = nextState.isProcessing
                 $0.postDownloadProcessingKind = nextState.isProcessing ? .generic : nil
             case .preparing:

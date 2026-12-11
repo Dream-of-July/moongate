@@ -168,6 +168,8 @@ struct SettingsView: View {
     private func lifecycleBound<Content: View>(_ content: Content) -> some View {
         content
             .onAppear {
+                // 启动时系统可能只恢复了设置窗口；Dock 图标和通知要靠它打开主窗口。
+                MainWindowPresenter.shared.registerSceneOpener { openWindow(id: "main") }
                 // 让 showSettings 与窗口一致（从「窗口」菜单或状态恢复打开时没人置过它）。
                 if !model.showSettings {
                     model.showSettings = true
@@ -270,7 +272,7 @@ struct SettingsView: View {
     /// 挂起的动作在这里直接消费，不只靠设置窗口的 onDisappear：它没触发时请求会无声丢掉。
     /// 两处都会调用，但每个请求只会被消费一次。
     func closeSettingsRevealingMainWindow() {
-        MainWindowPresenter.shared.show(openScene: { openWindow(id: "main") })
+        MainWindowPresenter.shared.show()
         dismissWindow(id: "settings")
         DispatchQueue.main.async {
             model.showSettings = false

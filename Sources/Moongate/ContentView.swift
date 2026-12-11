@@ -43,6 +43,7 @@ struct ContentView: View {
         LibraryWorkspaceView(model: model, workspace: libraryWorkspace)
             .frame(minWidth: 980, minHeight: 560)
             .onAppear {
+                MainWindowPresenter.shared.registerSceneOpener { openWindow(id: "main") }
                 model.onAppear()
                 reconcileSheets()
                 if AppWorkspaceCommand.pendingNewDownloadRequest {

@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import AVKit
+import Combine
 import MoongateCore
 import SwiftUI
 
@@ -444,7 +445,8 @@ struct LibraryStageView: View {
 }
 
 /// AVKit's player with the system controls. It stops when the view goes
-/// away, and an explicit Play request starts playback exactly once.
+/// away or the main window is hidden, and an explicit Play request starts
+/// playback exactly once.
 struct NativeVideoPlayer: NSViewRepresentable {
     let url: URL
     let playbackRequestID: UUID?
@@ -483,6 +485,7 @@ struct NativeVideoPlayer: NSViewRepresentable {
     final class Coordinator {
         private var loadedURL: URL?
         private var handledPlaybackRequestID: UUID?
+        private var pauseWhenHidden: AnyCancellable?
 
         func load(
             _ url: URL,
@@ -492,7 +495,13 @@ struct NativeVideoPlayer: NSViewRepresentable {
         ) {
             if loadedURL != url {
                 loadedURL = url
-                playerView.player = AVPlayer(url: url)
+                let player = AVPlayer(url: url)
+                playerView.player = player
+                // Hiding the window keeps this view alive, so it has to stop the
+                // sound itself. Playback stays paused when the window returns.
+                pauseWhenHidden = NotificationCenter.default
+                    .publisher(for: MainWindowPresenter.didHide)
+                    .sink { [weak player] _ in player?.pause() }
             }
             if let playbackRequestID, handledPlaybackRequestID != playbackRequestID {
                 handledPlaybackRequestID = playbackRequestID
@@ -503,6 +512,7 @@ struct NativeVideoPlayer: NSViewRepresentable {
 
         func unload() {
             loadedURL = nil
+            pauseWhenHidden = nil
         }
     }
 }
