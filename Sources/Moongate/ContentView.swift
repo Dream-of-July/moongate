@@ -48,6 +48,15 @@ struct ContentView: View {
                 if AppWorkspaceCommand.pendingNewDownloadRequest {
                     requestNewDownload()
                 }
+                selectPendingLibraryItem()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AppWorkspaceCommand.showLibraryItemRequested)) { _ in
+                selectPendingLibraryItem()
+            }
+            .onChange(of: libraryWorkspace.isLoaded) { selectPendingLibraryItem() }
+            .onReceive(NotificationCenter.default.publisher(for: MainWindowPresenter.didShow)) { _ in
+                // 窗口回来时补上还没呈现的请求：请求状态没有变化时，onChange 不会再触发。
+                reconcileSheets()
             }
             .onReceive(NotificationCenter.default.publisher(for: AppWorkspaceCommand.newDownloadRequested)) { _ in
                 requestNewDownload()
@@ -177,6 +186,13 @@ struct ContentView: View {
     }
 
     // MARK: - 完成通知
+
+    /// 资料库还没读完时先留着，`isLoaded` 变化后再来一次。
+    private func selectPendingLibraryItem() {
+        guard libraryWorkspace.isLoaded, let itemID = AppWorkspaceCommand.pendingLibraryItemID else { return }
+        AppWorkspaceCommand.pendingLibraryItemID = nil
+        libraryWorkspace.selectItemFromNotification(itemID)
+    }
 
     /// 第一次有下载任务时才请求「下载完成」通知权限，而不是一启动就弹系统对话框。
     private func requestNotificationAuthorizationIfNeeded(hasTasks: Bool) {

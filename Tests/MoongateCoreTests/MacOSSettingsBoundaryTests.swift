@@ -290,19 +290,17 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
         XCTAssertFalse(sources.contains("SPUStandardUpdaterController"), "更新只经由共享的 Sparkle 更新器")
     }
 
-    func testStorageRemovalIsConfirmedAndDownloadsGoToTrash() throws {
+    func testStorageRemovalIsConfirmedAndNeverTouchesDownloads() throws {
         let source = try settingsFile("SettingsStoragePane.swift")
 
-        XCTAssertEqual(source.components(separatedBy: ".confirmationDialog(").count - 1, 3)
-        try assertOnlyCalledFromConfirmation("deleteAllDownloads", in: source)
+        XCTAssertEqual(source.components(separatedBy: ".confirmationDialog(").count - 1, 2)
         try assertOnlyCalledFromConfirmation("deleteAllLocalRecognitionAssets", in: source)
         try assertOnlyCalledFromConfirmation("clearRecognitionCache", in: source)
 
-        // 已下载的视频只移到废纸篓，而且只动月之门自己的文件夹。
-        let downloads = try XCTUnwrap(body(of: "deleteAllDownloads", in: source))
-        XCTAssertTrue(downloads.contains("trashItem(at: downloadsDir"))
-        XCTAssertFalse(downloads.contains("removeItem"))
+        // 已下载的视频在这里只显示大小；删除只在资料库里逐个进行，才知道有没有任务在用。
+        XCTAssertFalse(source.contains("trashItem"))
         XCTAssertTrue(source.contains("ViewModel.appDownloadsDirectory"))
+        XCTAssertTrue(source.contains("size: storageSizes[\"downloads\"],\n                actionTitle: nil,"))
         XCTAssertFalse(source.contains(".downloadsDirectory, in: .userDomainMask"))
 
         // 失败提示可照做，不带内部路径或系统原始错误。
@@ -333,7 +331,7 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
 
         let helper = try XCTUnwrap(body(of: "startUpdateCheckFromSettings", in: source))
         XCTAssertTrue(helper.contains("model.queue.openTaskCount"))
-        XCTAssertTrue(helper.contains("updater.blockInstallDueToOpenTasks"))
+        XCTAssertTrue(helper.contains("guard !updater.blockInstallDueToOpenTasks"))
         XCTAssertTrue(helper.contains("updater.checkForUpdates()"))
         XCTAssertEqual(source.components(separatedBy: "updater.checkForUpdates()").count - 1, 1,
                        "检查更新只由按钮触发")
@@ -355,6 +353,10 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
         XCTAssertFalse(source.contains("guard !silent else { return }"))
         XCTAssertTrue(source.contains("NSWorkspace.shared.open(releasesPageURL)"))
         XCTAssertFalse(source.contains("hasAvailableUpdate"))
+        // 红点来自 Sparkle 的更新回调，不来自「将要弹出对话框」。
+        XCTAssertTrue(source.contains("updaterDelegate: self"))
+        let modalAlert = try XCTUnwrap(body(of: "standardUserDriverWillShowModalAlert", in: source))
+        XCTAssertFalse(modalAlert.contains("badge"))
     }
 
     // MARK: - 工具

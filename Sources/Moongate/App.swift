@@ -24,7 +24,7 @@ struct MoongateApp: App {
         Window(localizer.t(L.App.title), id: "main") {
             ContentView(model: model)
                 .environmentObject(localizer)
-                .background(WindowAccessor(model: model, localizer: localizer))
+                .background(WindowAccessor())
                 .onAppear {
                     appDelegate.model = model
                     appDelegate.localizer = localizer
@@ -37,7 +37,7 @@ struct MoongateApp: App {
             CommandGroup(after: .appInfo) {
                 CheckForUpdatesCommandButton(
                     title: localizer.t(L.App.checkForUpdatesCommand),
-                    updater: model.updater
+                    model: model
                 )
             }
             CommandGroup(replacing: .appSettings) {
@@ -91,7 +91,7 @@ struct MoongateApp: App {
                     command: AppWorkspaceCommand.searchRequested,
                     key: "f",
                     modifiers: .command,
-                    opensMainWindow: false,
+                    opensMainWindow: true,
                     isEnabled: !rootFlowIsBusy
                 )
             }
@@ -130,7 +130,7 @@ private struct WorkspaceCommandButton: View {
     let command: Notification.Name
     var key: KeyEquivalent?
     var modifiers: EventModifiers = .command
-    /// 主窗口被关掉时先把它带回来。
+    /// 主窗口被隐藏或最小化时先把它带回来。
     let opensMainWindow: Bool
     let isEnabled: Bool
     @Environment(\.openWindow) private var openWindow
@@ -140,12 +140,13 @@ private struct WorkspaceCommandButton: View {
             if opensMainWindow {
                 if AppWorkspaceCommand.libraryCommands.contains(command) {
                     AppWorkspaceCommand.pendingLibraryCommand = command
-                } else {
+                } else if command == AppWorkspaceCommand.newDownloadRequested
+                    || command == AppWorkspaceCommand.pasteLinksRequested {
                     AppWorkspaceCommand.pendingNewDownloadRequest = true
                 }
-                openWindow(id: "main")
+                MainWindowPresenter.shared.show(openScene: { openWindow(id: "main") })
             }
-            // 主窗口刚被重新打开时，它的内容要到下一轮才开始监听，所以晚一拍再发。
+            // 主窗口刚被带回来时，它的内容要到下一轮才准备好，所以晚一拍再发。
             let name: Notification.Name = command
             DispatchQueue.main.async {
                 NotificationCenter.default.post(name: name, object: nil)
@@ -171,13 +172,27 @@ private struct SettingsCommandButton: View {
     }
 }
 
-/// 「检查更新…」：交给 Sparkle；它正忙时置灰。
+/// 「检查更新…」：交给 Sparkle；它正忙时置灰。还有任务没完成时和设置里的按钮一样先不检查，
+/// 并打开设置的更新区说明原因。
 private struct CheckForUpdatesCommandButton: View {
     let title: String
-    @ObservedObject var updater: UpdateService
+    let model: ViewModel
+    @ObservedObject private var updater: UpdateService
+    @Environment(\.openWindow) private var openWindow
+
+    init(title: String, model: ViewModel) {
+        self.title = title
+        self.model = model
+        self._updater = ObservedObject(wrappedValue: model.updater)
+    }
 
     var body: some View {
         Button(title) {
+            guard !updater.blockInstallDueToOpenTasks(count: model.queue.openTaskCount) else {
+                model.openSettings(paneID: SettingsPane.general.rawValue)
+                openWindow(id: "settings")
+                return
+            }
             updater.checkForUpdates()
         }
         .disabled(!updater.canCheckForUpdates)
@@ -203,7 +218,7 @@ private struct StartAllCommandButton: View {
     }
 }
 
-/// 关窗 / 退出确认文案：队列里有未到终态（含已暂停）的任务时给出提示，否则返回 nil。
+/// 退出确认文案：队列里有未到终态（含已暂停）的任务时给出提示，否则返回 nil。
 @MainActor
 private func abortConfirmationMessage(for model: ViewModel, localizer: Localizer) -> String? {
     let count = model.queue.openTaskCount
@@ -215,7 +230,7 @@ private func abortConfirmationMessage(for model: ViewModel, localizer: Localizer
     return localizer.t(L.App.abortRunningTasks, count)
 }
 
-/// 关窗 / 退出前的确认弹窗。返回 true 表示用户选择中止。
+/// 退出前的确认弹窗。返回 true 表示用户选择中止。
 @MainActor
 private func confirmAbortDownload(message: String, localizer: Localizer) -> Bool {
     let alert = NSAlert()
@@ -235,17 +250,14 @@ private func abortAllTasks(_ model: ViewModel) {
     }
 }
 
-/// 把 window.delegate 接到 Coordinator，下载中点关闭按钮时先确认。
+/// 把 window.delegate 接到 Coordinator：关闭按钮只隐藏主窗口，任务继续进行。
 struct WindowAccessor: NSViewRepresentable {
-    let model: ViewModel
-    let localizer: Localizer
-
-    func makeCoordinator() -> Coordinator { Coordinator(model: model, localizer: localizer) }
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         DispatchQueue.main.async {
-            view.window?.delegate = context.coordinator
+            if let window = view.window { context.coordinator.adopt(window) }
         }
         return view
     }
@@ -253,36 +265,52 @@ struct WindowAccessor: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         DispatchQueue.main.async {
             if let window = nsView.window, window.delegate !== context.coordinator {
-                window.delegate = context.coordinator
+                context.coordinator.adopt(window)
             }
         }
     }
 
     @MainActor
     final class Coordinator: NSObject, NSWindowDelegate {
-        private let model: ViewModel
-        private let localizer: Localizer
+        private let presenter = MainWindowPresenter.shared
 
-        init(model: ViewModel, localizer: Localizer) {
-            self.model = model
-            self.localizer = localizer
+        func adopt(_ window: NSWindow) {
+            window.delegate = self
+            presenter.attach(window)
         }
 
         func windowShouldClose(_ sender: NSWindow) -> Bool {
-            guard let message = abortConfirmationMessage(for: model, localizer: localizer) else { return true }
-            guard confirmAbortDownload(message: message, localizer: localizer) else { return false }
-            abortAllTasks(model)
-            return true
+            // 有弹窗挂着时不隐藏，免得把没做完的步骤一起藏起来。
+            if sender.attachedSheet == nil { presenter.hide() }
+            return false
+        }
+
+        func windowDidExitFullScreen(_ notification: Notification) {
+            presenter.windowDidExitFullScreen()
+        }
+
+        func windowDidFailToExitFullScreen(_ window: NSWindow) {
+            presenter.windowDidFailToExitFullScreen()
         }
     }
 }
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    weak var model: ViewModel?
+    weak var model: ViewModel? {
+        didSet {
+            guard let model, model !== oldValue else { return }
+            keepAwake = QueueKeepAwake(queue: model.queue)
+        }
+    }
     weak var localizer: Localizer?
+    private var keepAwake: QueueKeepAwake?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // 必须在启动完成前设好，App 没运行时点的通知才收得到。无 bundle id 的环境原因同下。
+        if Bundle.main.bundleIdentifier != nil {
+            UNUserNotificationCenter.current().delegate = self
+        }
         // 凭证/登录隔离的启动维护：把旧的全局 cookies.txt 拆分到按站点隔离的 jar，然后删除旧文件。
         // 尽力而为，失败不阻塞启动（旧文件仍在，下次再试）。
         CookieMigration.migrateGlobalToPerSite(
@@ -307,6 +335,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// 主窗口关掉只是隐藏，任务还在继续：没有可见窗口时也不退出。
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    /// 点 Dock 图标：把隐藏或最小化的主窗口带回来。
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MainWindowPresenter.shared.handleReopen(hasVisibleWindows: flag)
+    }
+
+    /// 点了完成通知：带回主窗口，并选中那个视频。条目已不在资料库时只显示窗口。
+    private func openFromNotification(_ payload: CompletionNotificationPayload?) {
+        MainWindowPresenter.shared.show()
+        guard let payload else { return }
+        AppWorkspaceCommand.pendingLibraryItemID = payload.libraryItemID
+        NotificationCenter.default.post(name: AppWorkspaceCommand.showLibraryItemRequested, object: nil)
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model, let localizer, let message = abortConfirmationMessage(for: model, localizer: localizer) else {
             return .terminateNow
@@ -314,5 +360,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard confirmAbortDownload(message: message, localizer: localizer) else { return .terminateCancel }
         abortAllTasks(model)
         return .terminateNow
+    }
+}
+
+/// 没有实现 willPresent：App 在前台时系统照旧不弹横幅。
+extension AppDelegate: UNUserNotificationCenterDelegate {
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        let payload = CompletionNotificationPayload(userInfo: response.notification.request.content.userInfo)
+        await openFromNotification(payload)
     }
 }

@@ -107,7 +107,6 @@ struct SettingsView: View {
     @State var storageSizes: [String: Int64] = [:]
     @State var storageCalculating = false
     @State var showDeleteModelsConfirm = false
-    @State var showDeleteDownloadsConfirm = false
     @State var showClearCacheConfirm = false
     @State var storageFeedback: String?
     @State var componentStatus: SettingsComponentStatus = .unknown
@@ -267,11 +266,16 @@ struct SettingsView: View {
         }
     }
 
-    /// 接下来的流程（欢迎页、组件安装）出现在主窗口上：先把主窗口打开或带到最前，再关掉设置窗口。
-    /// 设置窗口的 onDisappear 会复位 showSettings 并消费挂起的动作。
+    /// 接下来的流程（欢迎页、组件安装）出现在主窗口上：先把主窗口带到最前，再关掉设置窗口。
+    /// 挂起的动作在这里直接消费，不只靠设置窗口的 onDisappear：它没触发时请求会无声丢掉。
+    /// 两处都会调用，但每个请求只会被消费一次。
     func closeSettingsRevealingMainWindow() {
-        openWindow(id: "main")
+        MainWindowPresenter.shared.show(openScene: { openWindow(id: "main") })
         dismissWindow(id: "settings")
+        DispatchQueue.main.async {
+            model.showSettings = false
+            model.consumePendingSettingsActions()
+        }
     }
 
     /// 界面上已经没有的专家项：保持关闭，避免旧配置在看不见的地方继续生效。

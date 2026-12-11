@@ -399,6 +399,17 @@ final class LibraryWorkspaceModel: ObservableObject {
         libraryItem(id: itemID)
     }
 
+    /// Selects the video a completion notification was about. A filter or
+    /// search that hides it is cleared; a removed video changes nothing.
+    func selectItemFromNotification(_ itemID: UUID) {
+        guard libraryItem(id: itemID) != nil else { return }
+        if !projectedItems.contains(where: { $0.id == itemID }) {
+            sidebarDestination = .all
+            searchText = ""
+        }
+        selectedItemID = itemID
+    }
+
     var selectedItemBinding: Binding<UUID?> {
         Binding(get: { self.selectedItemID }, set: { self.selectedItemID = $0 })
     }

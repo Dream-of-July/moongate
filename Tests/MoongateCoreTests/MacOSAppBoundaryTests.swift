@@ -38,6 +38,8 @@ final class MacOSAppBoundaryTests: XCTestCase {
         XCTAssertTrue(source.contains("AppWorkspaceCommand.startAllRequested"))
         XCTAssertTrue(source.contains("updater.checkForUpdates()"))
         XCTAssertTrue(source.contains(".disabled(!updater.canCheckForUpdates)"))
+        XCTAssertTrue(source.contains("guard !updater.blockInstallDueToOpenTasks"),
+                      "菜单和设置里的「检查更新」用同一套条件")
         XCTAssertTrue(source.contains(".disabled(!hasWaitingTasks)"),
                       "没有待开始或已暂停的任务时「全部开始」置灰")
         XCTAssertTrue(source.contains("item.isDeferredDraft || (item.isPaused && item.stage != .cancelling)"),

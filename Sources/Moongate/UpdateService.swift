@@ -17,8 +17,9 @@ final class UpdateService: NSObject, ObservableObject {
 
     @Published private(set) var state: State = .idle
     @Published private(set) var canCheckForUpdates = false
-    /// Sparkle 已发现可用更新时为 true；用于驱动设置按钮红点。
-    @Published private(set) var updateAvailable = false
+    @Published private var badgeState: UpdateBadgeState = .none
+    /// Sparkle 找到了还没处理的更新时为 true；用于驱动设置里的红点。
+    var updateAvailable: Bool { badgeState.showsBadge }
     var prepareForUpdateUI: (@MainActor () -> Void)?
 
     private var updaterController: SPUStandardUpdaterController!
@@ -28,7 +29,7 @@ final class UpdateService: NSObject, ObservableObject {
         super.init()
         updaterController = SPUStandardUpdaterController(
             startingUpdater: true,
-            updaterDelegate: nil,
+            updaterDelegate: self,
             userDriverDelegate: self
         )
         canCheckForUpdates = updaterController.updater.canCheckForUpdates
@@ -68,8 +69,12 @@ final class UpdateService: NSObject, ObservableObject {
         state = .idle
     }
 
-    func blockInstallDueToOpenTasks(count: Int) {
+    /// 「检查更新」的两个入口（App 菜单和设置）共用：还有任务没完成时先不检查，
+    /// 把原因写进 `state`，由设置里的更新区显示。
+    func blockInstallDueToOpenTasks(count: Int) -> Bool {
+        guard count > 0 else { return false }
         state = .failed(t(L.Update.openTasksBeforeInstall, count))
+        return true
     }
 
     func openReleasesPage() {
@@ -88,9 +93,52 @@ final class UpdateService: NSObject, ObservableObject {
 
 extension UpdateService: SPUStandardUserDriverDelegate {
     nonisolated func standardUserDriverWillShowModalAlert() {
+        // 「已是最新版本」和各种错误也会弹这个框，所以这里只收起设置，不动红点。
         Task { @MainActor [weak self] in
-            self?.updateAvailable = true
             self?.prepareForUpdateUI?()
+        }
+    }
+}
+
+/// 红点只跟随 Sparkle 的检查结果和用户的选择。Sparkle 在主线程调用这些方法。
+extension UpdateService: SPUUpdaterDelegate {
+    nonisolated func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        applyBadgeEvent(.foundUpdate)
+    }
+
+    nonisolated func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: any Error) {
+        applyBadgeEvent(.noUpdateFound)
+    }
+
+    nonisolated func updater(
+        _ updater: SPUUpdater,
+        userDidMake choice: SPUUserUpdateChoice,
+        forUpdate updateItem: SUAppcastItem,
+        state: SPUUserUpdateState
+    ) {
+        switch choice {
+        case .skip:
+            applyBadgeEvent(.skipped)
+        case .install:
+            applyBadgeEvent(.installChosen)
+        case .dismiss:
+            break
+        @unknown default:
+            break
+        }
+    }
+
+    nonisolated func userDidCancelDownload(_ updater: SPUUpdater) {
+        applyBadgeEvent(.aborted)
+    }
+
+    nonisolated func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
+        applyBadgeEvent(.aborted)
+    }
+
+    private nonisolated func applyBadgeEvent(_ event: UpdateBadgeState.Event) {
+        MainActor.assumeIsolated {
+            badgeState.apply(event)
         }
     }
 }

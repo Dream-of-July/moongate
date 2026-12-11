@@ -80,10 +80,7 @@ extension SettingsView {
     }
 
     private func startUpdateCheckFromSettings() {
-        if model.queue.openTaskCount > 0 {
-            updater.blockInstallDueToOpenTasks(count: model.queue.openTaskCount)
-            return
-        }
+        guard !updater.blockInstallDueToOpenTasks(count: model.queue.openTaskCount) else { return }
         // 更新界面属于主程序；先把设置窗口收起，再交给 Sparkle。
         dismissWindow(id: "settings")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
@@ -100,6 +97,14 @@ extension SettingsView {
                     updater.openRepoPage()
                 }
                 .buttonStyle(.link)
+            }
+            if let buildLabel = BuildProvenance.current.displayLabel {
+                LabeledContent(localizer.t(L.Settings.aboutBuild)) {
+                    Text(buildLabel)
+                        .font(.callout.monospaced())
+                        .textSelection(.enabled)
+                }
+                .foregroundStyle(.secondary)
             }
             LabeledContent(localizer.t(L.Settings.initialSetupSection)) {
                 Button(localizer.t(L.Settings.restartInitialSetup)) {

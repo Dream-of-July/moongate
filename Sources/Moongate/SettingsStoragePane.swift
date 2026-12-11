@@ -85,18 +85,9 @@ extension SettingsView {
             storageRow(
                 title: localizer.t(L.Settings.storageDownloadedVideos),
                 size: storageSizes["downloads"],
-                actionTitle: localizer.t(L.Settings.storageMoveToTrash),
-                action: { showDeleteDownloadsConfirm = true }
+                actionTitle: nil,
+                action: nil
             )
-            .confirmationDialog(
-                localizer.t(L.Settings.storageDeleteDownloadsConfirm),
-                isPresented: $showDeleteDownloadsConfirm
-            ) {
-                Button(localizer.t(L.Settings.storageDeleteDownloads), role: .destructive) {
-                    deleteAllDownloads()
-                }
-                Button(localizer.t(L.Common.cancel), role: .cancel) {}
-            }
             storageRow(
                 title: localizer.t(L.Settings.storageLocalRecognitionFiles),
                 size: storageSizes.isEmpty ? nil : localRecognitionStorageBytes,
@@ -233,25 +224,6 @@ extension SettingsView {
     }
 
     // MARK: 删除
-
-    /// 只把月之门自己的下载文件夹移到废纸篓；「下载」里的其他文件不会被触碰。
-    private func deleteAllDownloads() {
-        do {
-            let downloadsDir: URL = appDownloadsDirectoryURL
-            guard FileManager.default.fileExists(atPath: downloadsDir.path) else {
-                storageFeedback = localizer.t(L.Settings.storageDeleted)
-                storageSizes["downloads"] = 0
-                return
-            }
-            var trashedURL: NSURL?
-            try FileManager.default.trashItem(at: downloadsDir, resultingItemURL: &trashedURL)
-            storageFeedback = localizer.t(L.Settings.storageMovedToTrash)
-            storageSizes["downloads"] = 0
-            recalculateStorage()
-        } catch {
-            storageFeedback = localizer.t(L.Settings.storageDeletionFailedPlain)
-        }
-    }
 
     /// 本机识别用到的文件作为一个整体删除；它由哪些文件组成不在界面上展开。
     private func deleteAllLocalRecognitionAssets() {

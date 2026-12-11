@@ -9,6 +9,13 @@ SCRATCH="$HOME/Library/Caches/vdl-build"
 APP_NAME="月之门"
 APP_VERSION="${MOONGATE_VERSION:-0.8.2}"
 APP_BUILD_NUMBER="${MOONGATE_BUILD_NUMBER:-8201}"
+BUILD_REVISION="$(git -C "$PROJ_DIR" rev-parse --verify HEAD 2>/dev/null || print -r -- unknown)"
+BUILD_TIMESTAMP="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+if [[ -n "$(git -C "$PROJ_DIR" status --porcelain --untracked-files=normal 2>/dev/null)" ]]; then
+    BUILD_DIRTY=true
+else
+    BUILD_DIRTY=false
+fi
 SPARKLE_FEED_URL="${SPARKLE_FEED_URL:-https://dream-of-july.github.io/moongate/appcast.xml}"
 SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY:-}"
 SPARKLE_PUBLIC_ED_KEY_FILE="${SPARKLE_PUBLIC_ED_KEY_FILE:-$PROJ_DIR/sparkle-public-ed-key.txt}"
@@ -164,6 +171,14 @@ cat > "$TMP_APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+MOONGATE_VERSION="$APP_VERSION" \
+MOONGATE_BUILD_NUMBER="$APP_BUILD_NUMBER" \
+MOONGATE_BUILD_REVISION="$BUILD_REVISION" \
+MOONGATE_BUILD_DIRTY="$BUILD_DIRTY" \
+MOONGATE_BUILD_TIMESTAMP="$BUILD_TIMESTAMP" \
+/bin/zsh "$PROJ_DIR/scripts/stamp-build-provenance.sh" \
+    "$TMP_APP/Contents/Info.plist" \
+    "$TMP_APP/Contents/Resources/source-manifest.json"
 printf 'APPL????' > "$TMP_APP/Contents/PkgInfo"
 
 echo "==> ad-hoc 签名"
