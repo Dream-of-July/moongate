@@ -120,6 +120,8 @@ struct ContentView: View {
     }
 
     private func requestNewDownload() {
+        // The browse window adds through its own popover (AddRequests).
+        guard !MainWindowChoice.usesBrowseShell else { return }
         AppWorkspaceCommand.pendingNewDownloadRequest = false
         wantsNewDownload = true
         if presentedSheet == nil {

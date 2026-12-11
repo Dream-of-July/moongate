@@ -1,0 +1,309 @@
+import MoongateCore
+import MoongateMobileCore
+import XCTest
+@testable import Moongate
+
+@MainActor
+final class AddTests: XCTestCase {
+    private var defaults: UserDefaults!
+    private var suiteName: String!
+
+    override func setUp() {
+        super.setUp()
+        suiteName = "AddTests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults = nil
+        super.tearDown()
+    }
+
+    private func configuredSettings() -> AppSettings {
+        AppSettings(
+            translationEngine: .anthropicCompatible,
+            translationBaseURL: "https://example.com",
+            translationModel: "model",
+            translationAuthToken: "token",
+            translationFollowsDefault: false
+        )
+    }
+
+    private func unconfiguredSettings() -> AppSettings {
+        AppSettings(
+            translationEngine: .anthropicCompatible,
+            translationBaseURL: "https://example.com",
+            translationModel: "model",
+            translationAuthToken: "",
+            translationFollowsDefault: false
+        )
+    }
+
+    // MARK: Choice to mode
+
+    func testEachChoiceMapsToOneExistingSubtitleMode() {
+        let options = { (language: String?) in AddOptions(targetLanguage: language, resolution: .best) }
+        let settings = configuredSettings()
+        func mode(_ choice: AddChoice, _ language: String?) -> ChineseSubtitleMode? {
+            options(language).configuration(for: choice, settings: settings)?.subtitleMode
+        }
+
+        XCTAssertEqual(mode(.videoOnly, "zh-Hans"), .off)
+        XCTAssertEqual(mode(.videoOnly, nil), .off)
+        XCTAssertEqual(mode(.subtitleFile, "en"), .srtOnly)
+        XCTAssertNil(mode(.subtitleFile, nil), "No original-only subtitle file mode exists yet")
+        XCTAssertEqual(mode(.burnIn, "zh-Hant"), .burnIn)
+        XCTAssertEqual(mode(.burnIn, nil), .burnOriginal)
+    }
+
+    func testTheConfigurationCarriesLanguageAndQuality() throws {
+        let options = AddOptions(targetLanguage: "en", resolution: .upTo1080p)
+        let configuration = try XCTUnwrap(options.configuration(for: .subtitleFile, settings: configuredSettings()))
+        XCTAssertEqual(configuration.targetLanguage, "en")
+        XCTAssertEqual(DownloadResolution(identifier: configuration.quality), .upTo1080p)
+    }
+
+    // MARK: No preselection
+
+    func testAFreshPopoverHasNoChoiceEvenAfterAnEarlierPick() {
+        var settings = configuredSettings()
+        settings.lastSubtitleMode = ChineseSubtitleMode.burnIn.rawValue
+
+        let first = AddPopoverModel(links: ["https://example.com/a"], settings: settings, defaults: defaults)
+        XCTAssertNil(first.choice)
+        guard case .start = first.pick(.burnIn, settings: settings) else { return XCTFail("Expected a start") }
+        XCTAssertEqual(first.choice, .burnIn)
+
+        let second = AddPopoverModel(links: ["https://example.com/b"], settings: settings, defaults: defaults)
+        XCTAssertNil(second.choice)
+        guard case .start(_, let configuration) = second.pick(.videoOnly, settings: settings) else {
+            return XCTFail("Expected a start")
+        }
+        XCTAssertEqual(configuration.subtitleMode, .off, "The last subtitle mode in Settings must not leak in")
+    }
+
+    func testLinksThatComeWithThePopoverAreShownNotEdited() {
+        let settings = configuredSettings()
+        XCTAssertFalse(AddPopoverModel(links: ["https://example.com/a"], settings: settings, defaults: defaults).isEditingLinks)
+        XCTAssertTrue(AddPopoverModel(links: [], settings: settings, defaults: defaults).isEditingLinks)
+    }
+
+    // MARK: Remembered options
+
+    func testLanguageAndQualityAreRememberedAndFollowSettingsUntilThen() {
+        var settings = configuredSettings()
+        settings.translationTargetLanguage = "zh-Hant"
+        settings.defaultDownloadResolution = .upTo720p
+
+        let fresh = AddPopoverModel(links: [], settings: settings, defaults: defaults)
+        XCTAssertEqual(fresh.options, AddOptions(targetLanguage: "zh-Hant", resolution: .upTo720p))
+
+        fresh.options.targetLanguage = nil
+        fresh.options.resolution = .upTo2160p
+        let next = AddPopoverModel(links: [], settings: settings, defaults: defaults)
+        XCTAssertEqual(next.options, AddOptions(targetLanguage: nil, resolution: .upTo2160p))
+
+        next.options.targetLanguage = "en"
+        XCTAssertEqual(AddPopoverModel(links: [], settings: settings, defaults: defaults).options.targetLanguage, "en")
+    }
+
+    // MARK: Translation gate
+
+    func testAChoiceThatTranslatesWaitsForTranslationSetup() {
+        let settings = unconfiguredSettings()
+        let popover = AddPopoverModel(links: ["https://example.com/a"], settings: settings, defaults: defaults)
+        popover.options.targetLanguage = "zh-Hans"
+
+        XCTAssertEqual(popover.pick(.subtitleFile, settings: settings), .needsTranslationSetup)
+        XCTAssertNotNil(popover.translationProblem)
+        XCTAssertNil(popover.choice, "Nothing starts")
+        XCTAssertEqual(popover.pick(.burnIn, settings: settings), .needsTranslationSetup)
+
+        guard case .start = popover.pick(.videoOnly, settings: settings) else { return XCTFail("Video only needs no translation") }
+        XCTAssertNil(popover.translationProblem)
+    }
+
+    func testBurningTheOriginalNeedsNoTranslationService() {
+        let settings = unconfiguredSettings()
+        let popover = AddPopoverModel(links: ["https://example.com/a"], settings: settings, defaults: defaults)
+        popover.options.targetLanguage = nil
+        guard case .start(_, let configuration) = popover.pick(.burnIn, settings: settings) else {
+            return XCTFail("Expected a start")
+        }
+        XCTAssertEqual(configuration.subtitleMode, .burnOriginal)
+    }
+
+    func testAConfiguredServiceStartsAtOnce() {
+        let settings = configuredSettings()
+        let popover = AddPopoverModel(links: ["https://example.com/a"], settings: settings, defaults: defaults)
+        popover.options.targetLanguage = "zh-Hans"
+        guard case .start = popover.pick(.subtitleFile, settings: settings) else { return XCTFail("Expected a start") }
+        XCTAssertNil(AddPopoverModel.translationSetupProblem(in: settings))
+    }
+
+    func testOnDeviceTranslationIsLeftToTheRunBecauseItDependsOnTheVideo() {
+        let settings = AppSettings(translationEngine: .appleTranslationLowLatency, translationFollowsDefault: false)
+        XCTAssertNil(AddPopoverModel.translationSetupProblem(in: settings))
+    }
+
+    func testASubtitleFileWithoutTranslationIsDisabledWithAReason() {
+        let settings = configuredSettings()
+        let popover = AddPopoverModel(links: ["https://example.com/a"], settings: settings, defaults: defaults)
+        popover.options.targetLanguage = nil
+        XCTAssertEqual(popover.unavailableReasonKey(for: .subtitleFile), L.Add.subtitleFileNeedsLanguage)
+        XCTAssertNil(popover.unavailableReasonKey(for: .videoOnly))
+        XCTAssertNil(popover.unavailableReasonKey(for: .burnIn))
+        XCTAssertEqual(popover.pick(.subtitleFile, settings: settings), .unavailable)
+    }
+
+    func testNothingStartsWithoutALink() {
+        let settings = configuredSettings()
+        let popover = AddPopoverModel(links: [], settings: settings, defaults: defaults)
+        popover.linkText = "not a link"
+        XCTAssertEqual(popover.pick(.videoOnly, settings: settings), .noLinks)
+    }
+
+    // MARK: Several links
+
+    func testSeveralLinksShareOnePopoverAndOneChoice() {
+        let settings = configuredSettings()
+        let popover = AddPopoverModel(
+            links: ["https://example.com/a", "https://example.com/b"], settings: settings, defaults: defaults
+        )
+        popover.append("https://example.com/b https://example.com/c")
+        guard case .start(let links, let configuration) = popover.pick(.videoOnly, settings: settings) else {
+            return XCTFail("Expected a start")
+        }
+        XCTAssertEqual(links, ["https://example.com/a", "https://example.com/b", "https://example.com/c"])
+        XCTAssertEqual(configuration.subtitleMode, .off)
+    }
+
+    func testLinksAreReadOneAtATimeAndOnlyFailuresStay() async {
+        var submitted: [String] = []
+        let adds = AddQueue(
+            submit: { link, _ in
+                submitted.append(link)
+                if link.hasSuffix("/b") {
+                    return NewDownloadResult(issues: [
+                        NewDownloadIssue(
+                            url: link, host: "example.com", reason: "Sign in first",
+                            kind: .loginRequired, recovery: .login(site: "example.com", url: nil), keepsLink: true
+                        ),
+                    ])
+                }
+                return NewDownloadResult(startedCount: 1)
+            },
+            isBusy: { false },
+            cancelCurrent: {}
+        )
+        let links = ["https://example.com/a", "https://example.com/b", "https://example.com/c"]
+        adds.add(links, configuration: QueuedProcessingConfiguration())
+        XCTAssertEqual(adds.entries.count, 3)
+        await adds.waitUntilIdle()
+
+        XCTAssertEqual(submitted, links, "Read in the order they were added")
+        XCTAssertEqual(adds.entries.map(\.link), ["https://example.com/b"])
+
+        let localizer = Localizer(language: .en)
+        let attention = adds.cards(in: .needsAttention, searching: "", localizer: localizer)
+        XCTAssertEqual(attention.count, 1)
+        XCTAssertEqual(attention.first?.failure?.kind, .signInRequired)
+        XCTAssertEqual(attention.first?.failure?.message, "Sign in first")
+        XCTAssertTrue(adds.cards(in: .active, searching: "", localizer: localizer).isEmpty)
+        XCTAssertTrue(adds.cards(in: .completed, searching: "", localizer: localizer).isEmpty)
+        XCTAssertTrue(adds.cards(in: .all, searching: "cat", localizer: localizer).isEmpty)
+    }
+
+    func testAFailedLinkCanBeRetriedOrRemoved() async throws {
+        var attempts = 0
+        let adds = AddQueue(
+            submit: { link, _ in
+                attempts += 1
+                return NewDownloadResult(issues: [
+                    NewDownloadIssue(url: link, host: "", reason: "Offline", kind: .network, recovery: .retry, keepsLink: true),
+                ])
+            },
+            isBusy: { false },
+            cancelCurrent: {}
+        )
+        adds.add(["https://example.com/a"], configuration: QueuedProcessingConfiguration())
+        await adds.waitUntilIdle()
+        let id = try XCTUnwrap(adds.entries.first?.id)
+        XCTAssertEqual(attempts, 1)
+
+        adds.retry(id)
+        await adds.waitUntilIdle()
+        XCTAssertEqual(attempts, 2)
+
+        adds.remove(id)
+        XCTAssertTrue(adds.entries.isEmpty)
+    }
+
+    func testAddingTheSameLinkTwiceReadsItOnce() async {
+        var attempts = 0
+        let adds = AddQueue(
+            submit: { _, _ in
+                attempts += 1
+                return NewDownloadResult(startedCount: 1)
+            },
+            isBusy: { false },
+            cancelCurrent: {}
+        )
+        adds.add(["https://example.com/a", "https://example.com/a"], configuration: QueuedProcessingConfiguration())
+        adds.add(["https://example.com/a"], configuration: QueuedProcessingConfiguration())
+        await adds.waitUntilIdle()
+        XCTAssertEqual(attempts, 1)
+    }
+
+    func testABusyReaderIsWaitedForInsteadOfFailing() async {
+        var busyChecks = 0
+        var attempts = 0
+        let adds = AddQueue(
+            submit: { _, _ in
+                attempts += 1
+                return NewDownloadResult(startedCount: 1)
+            },
+            isBusy: {
+                busyChecks += 1
+                return busyChecks < 3
+            },
+            cancelCurrent: {}
+        )
+        adds.add(["https://example.com/a"], configuration: QueuedProcessingConfiguration())
+        await adds.waitUntilIdle()
+        XCTAssertEqual(attempts, 1)
+        XCTAssertTrue(adds.entries.isEmpty)
+    }
+
+    func testAReadThatKeepsBeingTakenOverEndsAsAFailureNotALoop() async {
+        var attempts = 0
+        let adds = AddQueue(
+            submit: { _, _ in
+                attempts += 1
+                return NewDownloadResult(wasCancelled: true)
+            },
+            isBusy: { false },
+            cancelCurrent: {}
+        )
+        adds.add(["https://example.com/a"], configuration: QueuedProcessingConfiguration())
+        await adds.waitUntilIdle()
+        XCTAssertEqual(attempts, 2)
+        guard case .failed(let issue) = adds.entries.first?.state else { return XCTFail("Expected a failure") }
+        XCTAssertEqual(issue.recovery, .retry)
+    }
+
+    func testADuplicateLeavesAndIsReported() async {
+        var reported: [Int] = []
+        let adds = AddQueue(
+            submit: { _, _ in NewDownloadResult(duplicateCount: 1) },
+            isBusy: { false },
+            cancelCurrent: {}
+        )
+        adds.reportDuplicate = { reported.append($0) }
+        adds.add(["https://example.com/a"], configuration: QueuedProcessingConfiguration())
+        await adds.waitUntilIdle()
+        XCTAssertTrue(adds.entries.isEmpty)
+        XCTAssertEqual(reported, [1])
+    }
+}

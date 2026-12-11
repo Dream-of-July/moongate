@@ -1,0 +1,222 @@
+import AppKit
+import MoongateCore
+import SwiftUI
+
+/// The popover under ＋: the links, three choices side by side with none
+/// picked, and one quiet row for language and quality. Picking a choice,
+/// by click or by 1, 2 or 3, starts at once and closes it.
+struct AddPopover: View {
+    @Bindable var popover: AddPopoverModel
+    let adds: AddQueue
+    @ObservedObject var model: ViewModel
+    let close: () -> Void
+    @EnvironmentObject private var localizer: Localizer
+    @FocusState private var linkFieldFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.lg) {
+            linkSection
+            choices
+            if popover.translationProblem != nil {
+                translationNotice
+            }
+            secondaryOptions
+        }
+        .padding(Spacing.xl)
+        .frame(width: 480)
+        .onAppear { linkFieldFocused = popover.isEditingLinks }
+        .onChange(of: popover.options) { popover.clearTranslationProblem() }
+        .onPasteCommand(of: [.url, .utf8PlainText, .plainText]) { _ in
+            // The link field pastes for itself; this is for the rest.
+            if let links = model.clipboardLinksForNewDownload() { popover.append(links) }
+        }
+    }
+
+    // MARK: Links
+
+    @ViewBuilder
+    private var linkSection: some View {
+        if popover.isEditingLinks {
+            TextField(localizer.t(L.Download.linkPlaceholder), text: $popover.linkText, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(1...4)
+                .focused($linkFieldFocused)
+                .onSubmit {
+                    // Return leaves the field, so the number keys choose again.
+                    if !popover.links.isEmpty { popover.isEditingLinks = false }
+                }
+                .accessibilityLabel(localizer.t(L.Main.urlInputAccessibility))
+        } else {
+            HStack(spacing: Spacing.md) {
+                Image(systemName: "link")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text(linkSummary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(popover.links.joined(separator: "\n"))
+                Spacer(minLength: Spacing.md)
+                Button(localizer.t(L.Add.editLinks)) {
+                    popover.isEditingLinks = true
+                    linkFieldFocused = true
+                }
+                .buttonStyle(.link)
+            }
+        }
+    }
+
+    private var linkSummary: String {
+        let links = popover.links
+        if links.count == 1, let only = links.first { return only }
+        return localizer.t(L.Download.linkCount, links.count)
+    }
+
+    // MARK: Choices
+
+    private var choices: some View {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
+            HStack(spacing: Spacing.md) {
+                ForEach(AddChoice.allCases) { choice in
+                    choiceButton(choice)
+                }
+            }
+            if let reason = unavailableReason {
+                Text(reason)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var unavailableReason: String? {
+        AddChoice.allCases.lazy.compactMap { popover.unavailableReasonKey(for: $0) }.first.map { localizer.t($0) }
+    }
+
+    private func choiceButton(_ choice: AddChoice) -> some View {
+        let reason = popover.unavailableReasonKey(for: choice).map { localizer.t($0) }
+        let number = Character(String(choice.rawValue))
+        return Button { pick(choice) } label: {
+            VStack(spacing: Spacing.xs) {
+                Image(systemName: choice.symbol)
+                    .font(.title2)
+                    .frame(height: 28)
+                    .accessibilityHidden(true)
+                Text(localizer.t(choice.titleKey))
+                    .font(.callout.weight(.medium))
+                Text(localizer.t(choice.detailKey))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Text(String(number))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, Spacing.sm)
+                    .overlay(Capsule().strokeBorder(.tertiary))
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 116)
+            .padding(.vertical, Spacing.md)
+            .padding(.horizontal, Spacing.sm)
+            .contentShape(.rect)
+        }
+        .buttonStyle(AddChoiceButtonStyle())
+        // Number keys would type into the link field while it is being edited.
+        .keyboardShortcut(linkFieldFocused ? nil : KeyboardShortcut(KeyEquivalent(number), modifiers: []))
+        .disabled(reason != nil || popover.links.isEmpty)
+        .help(reason ?? localizer.t(L.Add.choiceShortcut, choice.rawValue))
+        .accessibilityHint(localizer.t(L.Add.choiceShortcut, choice.rawValue))
+    }
+
+    private func pick(_ choice: AddChoice) {
+        // A run reads the saved keys too; the check must see what it will see.
+        model.hydrateCredentials()
+        switch popover.pick(choice, settings: model.settings) {
+        case .start(let links, let configuration):
+            adds.add(links, configuration: configuration)
+            close()
+        case .needsTranslationSetup:
+            break
+        case .unavailable, .noLinks:
+            NSSound.beep()
+        }
+    }
+
+    // MARK: Translation not set up
+
+    private var translationNotice: some View {
+        HStack(spacing: Spacing.md) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            Text(localizer.t(L.Add.translationNotReady))
+                .font(.callout)
+                .help(popover.translationProblem ?? "")
+            Spacer(minLength: Spacing.md)
+            Button(localizer.t(L.Download.actionTranslationSettings)) {
+                model.openSettings(paneID: "aiServices")
+                close()
+            }
+        }
+    }
+
+    // MARK: Language and quality
+
+    private var secondaryOptions: some View {
+        HStack(spacing: Spacing.xl) {
+            Picker(localizer.t(L.Add.translateInto), selection: $popover.options.targetLanguage) {
+                ForEach(AddOptions.listedLanguages, id: \.self) { code in
+                    Text(languageName(code)).tag(Optional(code))
+                }
+                if let current = popover.options.targetLanguage, !AddOptions.listedLanguages.contains(current) {
+                    Text(current).tag(Optional(current))
+                }
+                Divider()
+                Text(localizer.t(L.Add.noTranslation)).tag(String?.none)
+            }
+            .fixedSize()
+            Picker(localizer.t(L.Download.quality), selection: $popover.options.resolution) {
+                ForEach(DownloadResolution.allCases) { resolution in
+                    Text(localizer.t(resolution.localizationKey)).tag(resolution)
+                }
+            }
+            .fixedSize()
+            Spacer(minLength: 0)
+        }
+        .controlSize(.small)
+        .font(.callout)
+        .foregroundStyle(.secondary)
+    }
+
+    private func languageName(_ code: String) -> String {
+        switch code {
+        case "zh-Hans": localizer.t(L.Download.languageChineseSimplified)
+        case "zh-Hant": localizer.t(L.Download.languageChineseTraditional)
+        case "en": localizer.t(L.Download.languageEnglish)
+        default: code
+        }
+    }
+}
+
+/// A plain tile: the popover is the glass, the choices sit on it.
+private struct AddChoiceButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                    .fill(fill(isPressed: configuration.isPressed))
+            )
+            .opacity(isEnabled ? 1 : 0.45)
+            .onHover { isHovered = $0 }
+    }
+
+    private func fill(isPressed: Bool) -> Color {
+        if isPressed { return Color.primary.opacity(0.16) }
+        if isHovered, isEnabled { return Color.primary.opacity(0.1) }
+        return Color.primary.opacity(0.05)
+    }
+}

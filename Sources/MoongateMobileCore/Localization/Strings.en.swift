@@ -828,5 +828,23 @@ extension LocalizationTables {
         L.Core.youtubeVideoTitle: "YouTube video %@",
         L.Core.vimeoVideoTitle: "Vimeo video %@",
 
+        // MARK: add
+        L.Add.videoOnly: "Video Only",
+        L.Add.subtitleFile: "Subtitle File",
+        L.Add.burnIn: "Burn In Subtitles",
+        L.Add.videoOnlyDetail: "Saved as it is",
+        L.Add.subtitleFileDetail: "Video unchanged, subtitles alongside",
+        L.Add.burnInDetail: "Adds a copy with subtitles in the picture",
+        L.Add.translateInto: "Translate To",
+        L.Add.noTranslation: "Don’t Translate",
+        L.Add.subtitleFileNeedsLanguage: "A subtitle file needs a language.",
+        L.Add.translationNotReady: "Translation isn’t set up yet.",
+        L.Add.editLinks: "Edit",
+        L.Add.waitingToResolve: "Waiting",
+        L.Add.resolving: "Reading link…",
+        L.Add.cancelAdd: "Cancel",
+        L.Add.remove: "Remove",
+        L.Add.choiceShortcut: "Press %d",
+
     ]
 }
