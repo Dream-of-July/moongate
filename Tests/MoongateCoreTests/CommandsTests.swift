@@ -1,0 +1,263 @@
+import AppKit
+import AVFoundation
+import Foundation
+import XCTest
+@testable import Moongate
+
+@MainActor
+final class CommandsTests: XCTestCase {
+    private let a = UUID()
+    private let b = UUID()
+    private let c = UUID()
+
+    /// A small library: `a` pinned with a file and a link, `b` running
+    /// without a file, `c` plain with a file.
+    private func facts(missing: Set<UUID> = []) -> BrowseCommandAvailability.Facts {
+        let a = a, b = b
+        return BrowseCommandAvailability.Facts(
+            exists: { !missing.contains($0) },
+            isPinned: { $0 == a },
+            hasFile: { $0 != b },
+            canRemove: { $0 != b },
+            canTrash: { $0 != b },
+            hasSourceLink: { $0 == a }
+        )
+    }
+
+    private func evaluate(
+        _ selection: Set<UUID>, open: UUID? = nil, missing: Set<UUID> = []
+    ) -> BrowseCommandAvailability {
+        BrowseCommandAvailability.evaluate(
+            selection: selection, openItemID: open, order: [a, b, c], facts: facts(missing: missing)
+        )
+    }
+
+    // MARK: Enablement
+
+    func testNothingSelectedLeavesOnlyTheLibraryCommands() {
+        let result = evaluate([])
+        XCTAssertEqual(result.targets, [])
+        XCTAssertFalse(result.canOpen)
+        XCTAssertFalse(result.canReveal)
+        XCTAssertFalse(result.canCopySourceLink)
+        XCTAssertNil(result.pinChange)
+        XCTAssertFalse(result.canRemove)
+        XCTAssertFalse(result.canTrash)
+        XCTAssertFalse(result.canGoBack)
+        XCTAssertTrue(result.canShowActivity)
+    }
+
+    func testOneVideoAllowsWhatItsStateAllows() {
+        let pinned = evaluate([a])
+        XCTAssertEqual(pinned.single, a)
+        XCTAssertTrue(pinned.canOpen)
+        XCTAssertTrue(pinned.canReveal)
+        XCTAssertTrue(pinned.canCopySourceLink)
+        XCTAssertEqual(pinned.pinChange, .unpin)
+        XCTAssertTrue(pinned.canRemove)
+        XCTAssertTrue(pinned.canTrash)
+
+        let running = evaluate([b])
+        XCTAssertTrue(running.canOpen, "A running task still has a page")
+        XCTAssertFalse(running.canReveal)
+        XCTAssertFalse(running.canCopySourceLink)
+        XCTAssertEqual(running.pinChange, .pin)
+        XCTAssertFalse(running.canRemove, "A running task is cancelled before it is removed")
+        XCTAssertFalse(running.canTrash)
+    }
+
+    func testSeveralVideosArePinnedAndRemovedTogetherButTrashedOneAtATime() {
+        let result = evaluate([c, a])
+        XCTAssertEqual(result.targets, [a, c], "In the library's order")
+        XCTAssertNil(result.single)
+        XCTAssertFalse(result.canOpen)
+        XCTAssertTrue(result.canReveal)
+        XCTAssertFalse(result.canCopySourceLink)
+        XCTAssertEqual(result.pinChange, .pin, "One of them is not pinned yet")
+        XCTAssertTrue(result.canRemove, "All leave in one step that one Undo takes back")
+        XCTAssertFalse(result.canTrash)
+
+        XCTAssertEqual(evaluate([b, c]).canReveal, true, "Revealed when any of them has a file")
+        XCTAssertEqual(evaluate([b]).canReveal, false)
+    }
+
+    func testAllPinnedOffersUnpin() {
+        let pinnedOnly = BrowseCommandAvailability.evaluate(
+            selection: [a, c], openItemID: nil, order: [a, b, c],
+            facts: BrowseCommandAvailability.Facts(
+                exists: { _ in true }, isPinned: { _ in true }, hasFile: { _ in true },
+                canRemove: { _ in true }, canTrash: { _ in true }, hasSourceLink: { _ in true }
+            )
+        )
+        XCTAssertEqual(pinnedOnly.pinChange, .unpin)
+    }
+
+    func testVideosThatAreGoneAreNotActedOn() {
+        let result = evaluate([a, c], missing: [c])
+        XCTAssertEqual(result.targets, [a])
+        XCTAssertTrue(result.canRemove)
+        XCTAssertTrue(evaluate([c], missing: [c]).targets.isEmpty)
+        XCTAssertNil(evaluate([c], missing: [c]).pinChange)
+    }
+
+    func testTargetsKeepAStableOrderForAnythingNotShown() {
+        let hidden = UUID()
+        let targets = BrowseCommandAvailability.targets(selection: [hidden, c, a], openItemID: nil, order: [a, b, c])
+        XCTAssertEqual(targets, [a, c, hidden])
+    }
+
+    // MARK: Back from the player
+
+    func testTheOpenVideoIsWhatTheCommandsActOn() {
+        // Opening selects the video; the page shows it, so Open is off.
+        let open = evaluate([a], open: a)
+        XCTAssertTrue(open.canGoBack)
+        XCTAssertFalse(open.canOpen)
+        XCTAssertFalse(open.canShowActivity, "The activity button is on the library page")
+        XCTAssertEqual(open.targets, [a])
+        XCTAssertTrue(open.canRemove)
+
+        // A selection left over from the grid does not change that.
+        XCTAssertEqual(evaluate([c], open: a).targets, [a])
+
+        // After going back the video is still selected and can be opened again.
+        let back = evaluate([a], open: nil)
+        XCTAssertFalse(back.canGoBack)
+        XCTAssertTrue(back.canOpen)
+        XCTAssertEqual(back.targets, [a])
+    }
+
+    func testAnOpenVideoThatIsGoneLeavesNothingToActOn() {
+        let result = evaluate([a], open: a, missing: [a])
+        XCTAssertTrue(result.canGoBack)
+        XCTAssertTrue(result.targets.isEmpty)
+        XCTAssertFalse(result.canRemove)
+    }
+
+    // MARK: Restoration
+
+    func testTheWindowStateSurvivesARoundTrip() throws {
+        let saved = BrowseSceneState(
+            destination: .tag("Music"), layout: .list, order: .title, showsInspector: true, openItemID: a
+        )
+        let restored = try XCTUnwrap(BrowseSceneState.decode(saved.encoded()))
+        XCTAssertEqual(restored, saved)
+        XCTAssertEqual(restored.browseLayout, .list)
+        XCTAssertEqual(restored.browseOrder, .title)
+        XCTAssertTrue(restored.showsInspector)
+        XCTAssertEqual(restored.sidebarDestination(knownTags: ["Music"]), .tag("Music"))
+        XCTAssertEqual(restored.openItem(exists: { $0 == self.a }), a)
+    }
+
+    func testEveryDestinationComesBack() throws {
+        let destinations: [LibraryWorkspaceModel.SidebarDestination] = [
+            .all, .active, .needsAttention, .completed, .pinned, .tag("Talks"),
+        ]
+        for destination in destinations {
+            let saved = BrowseSceneState(
+                destination: destination, layout: .grid, order: .recent, showsInspector: false, openItemID: nil
+            )
+            let restored = try XCTUnwrap(BrowseSceneState.decode(saved.encoded()))
+            XCTAssertEqual(restored.sidebarDestination(knownTags: ["Talks"]), destination)
+        }
+    }
+
+    func testAVideoThatIsGoneFallsBackToTheLibrary() throws {
+        let saved = BrowseSceneState(
+            destination: .all, layout: .grid, order: .recent, showsInspector: false, openItemID: a
+        )
+        let restored = try XCTUnwrap(BrowseSceneState.decode(saved.encoded()))
+        XCTAssertNil(restored.openItem(exists: { _ in false }))
+        XCTAssertEqual(restored.browseLayout, .grid, "The rest still comes back")
+    }
+
+    func testATagThatIsGoneFallsBackToAllVideos() throws {
+        let saved = BrowseSceneState(
+            destination: .tag("Old"), layout: .grid, order: .recent, showsInspector: false, openItemID: nil
+        )
+        let restored = try XCTUnwrap(BrowseSceneState.decode(saved.encoded()))
+        XCTAssertEqual(restored.sidebarDestination(knownTags: ["New"]), .all)
+        XCTAssertEqual(restored.sidebarDestination(knownTags: ["old"]), .tag("old"), "Tags ignore case")
+        XCTAssertEqual(LibraryWorkspaceModel.SidebarDestination(restored.destination), .tag("Old"))
+    }
+
+    func testNothingSavedOrSomethingUnreadableRestoresNothing() {
+        XCTAssertNil(BrowseSceneState.decode(""))
+        XCTAssertNil(BrowseSceneState.decode("not json"))
+        XCTAssertNil(BrowseSceneState.decode(#"{"layout":"grid"}"#))
+    }
+
+    func testALayoutALaterVersionAddedIsSkipped() throws {
+        let saved = BrowseSceneState(
+            destination: .pinned, layout: .grid, order: .added, showsInspector: true, openItemID: nil
+        )
+        let edited = saved.encoded()
+            .replacingOccurrences(of: #""layout":"grid""#, with: #""layout":"columns""#)
+        let restored = try XCTUnwrap(BrowseSceneState.decode(edited))
+        XCTAssertNil(restored.browseLayout)
+        XCTAssertEqual(restored.browseOrder, .added)
+        XCTAssertEqual(restored.sidebarDestination(knownTags: []), .pinned)
+    }
+
+    // MARK: Shortcuts that also edit text
+
+    func testATypedShortcutEditsTheTextBeingEdited() {
+        XCTAssertTrue(TextEditing.givesKeysToText(editorIsEditable: true, eventType: .keyDown))
+        XCTAssertFalse(TextEditing.givesKeysToText(editorIsEditable: false, eventType: .keyDown))
+    }
+
+    func testAMenuItemChosenWithTheMouseRunsItsCommand() {
+        // Clicking Remove from Library while a note is being edited must not
+        // delete part of the note instead.
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp, .rightMouseUp] {
+            XCTAssertFalse(TextEditing.givesKeysToText(editorIsEditable: true, eventType: type))
+        }
+    }
+
+    // MARK: Playability
+
+    func testAContainerThePlayerCannotOpenGoesToTheDefaultApp() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("commands-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for name in ["video.mkv", "video.webm"] {
+            let url = folder.appendingPathComponent(name)
+            try Data("not a video the system can open".utf8).write(to: url)
+            let result = await EmbeddedPlayback.examine(url)
+            XCTAssertEqual(result, .unavailable, name)
+        }
+    }
+
+    func testAPlayableFileWithAnotherExtensionIsPlayedHere() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("commands-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("clip.qt")
+        try await writeTwoFrames(to: url)
+        let result = await EmbeddedPlayback.examine(url)
+        XCTAssertEqual(result, .supported)
+    }
+
+    /// Two black H.264 frames in a QuickTime file.
+    private func writeTwoFrames(to url: URL) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 90,
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+        writer.add(input)
+        XCTAssertTrue(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        for frame in 0..<2 {
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(nil, 160, 90, kCVPixelFormatType_32BGRA, nil, &buffer)
+            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertTrue(adaptor.append(
+                try XCTUnwrap(buffer), withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 10)
+            ))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed)
+    }
+}

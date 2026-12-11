@@ -740,6 +740,9 @@ final class LibraryWorkspaceModel: ObservableObject {
                 play(itemID: itemID, explainsInPlace: explainsInPlace)
             }
         case .unavailable:
+            // The full page offers the default app itself; a file found
+            // unplayable only after a check must not open another app on top.
+            guard !explainsInPlace else { return }
             NSWorkspace.shared.open(url)
         }
     }
@@ -795,7 +798,8 @@ final class LibraryWorkspaceModel: ObservableObject {
            let url = absoluteURL(for: video) {
             status.videoURL = url
             status.videoExists = FileManager.default.fileExists(atPath: url.path)
-            if status.videoExists, ["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased()) {
+            // The file decides, not its extension: see `EmbeddedPlayback.examine`.
+            if status.videoExists {
                 status.embeddedPlayback = examinedPlayback[PlaybackFileIdentity(url)] ?? .checking
             }
             if case .undecodable = status.embeddedPlayback {

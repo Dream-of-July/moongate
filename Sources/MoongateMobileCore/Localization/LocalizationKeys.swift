@@ -831,6 +831,14 @@ public enum L {
         // MARK: grid
         public static let removedCount = "L.Library.RemovedCount"
         public static let removeSkippedBusy = "L.Library.RemoveSkippedBusy"
+
+        // MARK: commands
+        public static let menuVideo = "L.Library.MenuVideo"
+        public static let viewAsGrid = "L.Library.ViewAsGrid"
+        public static let viewAsList = "L.Library.ViewAsList"
+        public static let showActivity = "L.Library.ShowActivity"
+        public static let goBack = "L.Library.GoBack"
+        public static let openItem = "L.Library.OpenItem"
     }
 
     public enum Core {

@@ -21,6 +21,7 @@ struct BrowseShell: View {
     @State private var adds: AddQueue
     /// The open add popover; a fresh one each time, so nothing is preselected.
     @State private var addPopover: AddPopoverModel?
+    @State private var showsActivity = false
     @EnvironmentObject private var localizer: Localizer
 
     init(model: ViewModel, workspace: LibraryWorkspaceModel, localizer: Localizer) {
@@ -76,6 +77,12 @@ struct BrowseShell: View {
             workspace.refreshSelectedFiles()
         }
         .modifier(BrowseDialogs(workspace: workspace, trashItemID: $trashItemID))
+        .modifier(BrowseSceneRestoration(browse: browse, workspace: workspace))
+        .focusedSceneValue(\.browseCommandTarget, BrowseCommandTarget(
+            browse: browse, workspace: workspace,
+            requestTrash: { trashItemID = $0 },
+            showActivity: { showsActivity = true }
+        ))
     }
 
     // MARK: Adding
@@ -211,7 +218,7 @@ struct BrowseShell: View {
         }
         ToolbarSpacer(.fixed)
         ToolbarItem {
-            ActivityButton(browse: browse, workspace: workspace)
+            ActivityButton(browse: browse, workspace: workspace, isPresented: $showsActivity)
         }
         ToolbarItem {
             Button(localizer.t(L.Library.newDownload), systemImage: "plus") { presentAdd(with: nil) }

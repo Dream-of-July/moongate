@@ -791,6 +791,14 @@ extension LocalizationTables {
         L.Library.removedCount: "已將 %d 支影片移出資料庫",
         L.Library.removeSkippedBusy: "正在處理的影片要先取消才能移出",
 
+        // MARK: commands
+        L.Library.menuVideo: "影片",
+        L.Library.viewAsGrid: "以網格顯示",
+        L.Library.viewAsList: "以列表顯示",
+        L.Library.showActivity: "顯示活動",
+        L.Library.goBack: "返回",
+        L.Library.openItem: "打開",
+
         L.Core.errorBinaryNotFound: "找不到 %1$@。請確認已透過 Homebrew 安裝（brew install %2$@）。",
         L.Core.errorSniffFailed: "沒有在這個頁面裡找到可下載的影片。%@",
         L.Core.errorAnalyzeFailed: "解析影片資訊失敗：%@",

@@ -16,8 +16,15 @@ enum EmbeddedPlayback: Equatable, Sendable {
     /// Only a picture that certainly cannot be decoded is kept from the player.
     /// A file that cannot be read may be readable a moment later (a network
     /// volume, a cloud file), so it still goes there and fails there.
+    ///
+    /// Other containers (WebM, MKV, …) are opened only when the file itself
+    /// says the system can play it; otherwise they go to the default app.
     static func examine(_ url: URL) async -> EmbeddedPlayback {
-        guard let tracks = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video) else {
+        let asset = AVURLAsset(url: url)
+        if !knownContainers.contains(url.pathExtension.lowercased()) {
+            guard (try? await asset.load(.isPlayable)) == true else { return .unavailable }
+        }
+        guard let tracks = try? await asset.loadTracks(withMediaType: .video) else {
             return .supported
         }
         for track in tracks {
@@ -30,6 +37,10 @@ enum EmbeddedPlayback: Equatable, Sendable {
         }
         return .supported
     }
+
+    /// Containers the built-in player opens. A file of this kind that cannot
+    /// be read right now is still given to the player (see `examine`).
+    static let knownContainers: Set<String> = ["mp4", "mov", "m4v"]
 
     /// H.265 can be labelled two ways, and the system player opens only "hvc1".
     /// A "hev1" file holds the same picture and only needs its label changed.
