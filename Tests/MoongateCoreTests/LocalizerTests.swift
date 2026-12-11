@@ -140,6 +140,8 @@ final class LocalizerTests: XCTestCase {
             L.Library.backupNewer,
             L.Library.backupRestored,
             L.Library.backupNothingNew,
+            L.Library.backupRestoredUnreadable,
+            L.Library.backupNothingNewUnreadable,
             L.Library.backupFailed,
             L.Library.cannotOpen,
             L.Library.cannotOpenNewer,

@@ -755,6 +755,8 @@ extension LocalizationTables {
         L.Library.backupNewer: "需要更新月之门",
         L.Library.backupRestored: "已加入 %d 个视频",
         L.Library.backupNothingNew: "备份里的视频都已在资料库中",
+        L.Library.backupRestoredUnreadable: "已加入 %d 个视频，另有 %d 个无法读取。",
+        L.Library.backupNothingNewUnreadable: "没有新的视频可加入，另有 %d 个无法读取。",
         L.Library.backupFailed: "未能从备份恢复。",
         L.Library.cannotOpen: "资料库打不开",
         L.Library.cannotOpenNewer: "它是用更新版本的月之门保存的，更新月之门后就能打开。在此之前，下载的视频只保存文件，不会记入资料库。",

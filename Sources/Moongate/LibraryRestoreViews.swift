@@ -166,6 +166,8 @@ struct LibraryBackupSheet: View {
 
     private func detail(_ backup: LibraryBackup) -> String {
         switch backup.readability {
+        case .readable where backup.itemCount == 0 && backup.unreadableItemCount > 0:
+            return localizer.t(L.Library.backupDamaged)
         case .readable: return localizer.t(L.Library.itemCount, backup.itemCount)
         case .damaged: return localizer.t(L.Library.backupDamaged)
         case .newerVersion: return localizer.t(L.Library.backupNewer)

@@ -756,6 +756,8 @@ extension LocalizationTables {
         L.Library.backupNewer: "需要更新月之門",
         L.Library.backupRestored: "已加入 %d 支影片",
         L.Library.backupNothingNew: "備份裡的影片都已在資料庫中",
+        L.Library.backupRestoredUnreadable: "已加入 %d 支影片，另有 %d 支無法讀取。",
+        L.Library.backupNothingNewUnreadable: "沒有新的影片可加入，另有 %d 支無法讀取。",
         L.Library.backupFailed: "未能從備份還原。",
         L.Library.cannotOpen: "資料庫打不開",
         L.Library.cannotOpenNewer: "它是用更新版本的月之門儲存的，更新月之門後就能打開。在此之前，下載的影片只儲存檔案，不會記入資料庫。",

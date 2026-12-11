@@ -82,17 +82,48 @@ struct LibraryDocument {
         return records
     }
 
+    /// Whether any stored item has this tag, including items this version
+    /// cannot read.
+    func isTagUsed(_ name: String, ignoringItems ignoredIDs: Set<UUID>) -> Bool {
+        rawItems.contains { element in
+            guard let item = element as? Object,
+                  !(Self.identifier(of: item).map(ignoredIDs.contains) ?? false) else { return false }
+            return (item["tags"] as? [Any] ?? []).contains { $0 as? String == name }
+        }
+    }
+
+    /// Whether this version understands everything stored in the item, so that
+    /// dropping it loses nothing it cannot show.
+    static func isFullyUnderstood(_ rawItem: Object) -> Bool {
+        guard let known = reencoded(rawItem, as: LibraryItem.self) else { return false }
+        return hasSameStructure(rawItem, within: known)
+    }
+
+    private static func hasSameStructure(_ stored: Any, within known: Any) -> Bool {
+        if let stored = stored as? Object {
+            guard let known = known as? Object else { return false }
+            return stored.allSatisfy { key, value in
+                known[key].map { hasSameStructure(value, within: $0) } ?? false
+            }
+        }
+        if let stored = stored as? [Any] {
+            guard let known = known as? [Any], known.count == stored.count else { return false }
+            return zip(stored, known).allSatisfy { hasSameStructure($0, within: $1) }
+        }
+        return isEqual(stored, known)
+    }
+
     /// - Parameter carried: raw records that are not in this document but may
     ///   come back, such as a removed item restored by undo.
     func merging(_ updated: LibraryEnvelope, carried: [UUID: Object]) throws -> Object {
         let base: Object = raw.isEmpty ? [:] : try Self.encodedObject(envelope)
-        return try Self.mergeObject(
+        return Self.scrubbed(try Self.mergeObject(
             raw: raw,
             base: base,
             updated: try Self.encodedObject(updated),
             shape: .envelope,
             carried: carried
-        )
+        ))
     }
 
     static func serialized(_ object: Object) throws -> Data {
@@ -112,6 +143,52 @@ struct LibraryDocument {
 
     private static func identifier(of element: Any) -> UUID? {
         ((element as? Object)?["id"] as? String).flatMap(UUID.init(uuidString:))
+    }
+
+    // MARK: - Privacy
+
+    /// Reading cleans a few values that may hold private text (see
+    /// `LibrarySourceDescriptor` and `ProcessingAttention`). An unchanged value
+    /// keeps its stored form in the merge, so the same cleaning is applied to
+    /// every write here. Unknown fields and unreadable records stay as they are.
+    private static func scrubbed(_ library: Object) -> Object {
+        var library = library
+        library["items"] = scrubbedRecords(library["items"], as: LibraryItem.self) { item in
+            for key in ["source", "thumbnail"] {
+                if let address = item[key] as? String {
+                    item[key] = LibrarySourceDescriptor(urlString: address)?.urlString ?? address
+                } else if var keyed = item[key] as? Object, let address = keyed["urlString"] as? String {
+                    keyed["urlString"] = LibrarySourceDescriptor(urlString: address)?.urlString ?? address
+                    item[key] = keyed
+                }
+            }
+            item["versions"] = scrubbedRecords(item["versions"], as: LibraryVersion.self) { version in
+                guard var processing = version["processing"] as? Object,
+                      var attention = processing["attention"] as? Object,
+                      let data = try? serialized(attention),
+                      let known = try? JSONDecoder().decode(ProcessingAttention.self, from: data) else { return }
+                if attention["title"] is String { attention["title"] = known.title }
+                if attention["summary"] is String { attention["summary"] = known.summary }
+                processing["attention"] = attention
+                version["processing"] = processing
+            }
+        }
+        return library
+    }
+
+    private static func scrubbedRecords<Value: Codable>(
+        _ stored: Any?,
+        as type: Value.Type,
+        scrub: (inout Object) -> Void
+    ) -> Any? {
+        guard let records = stored as? [Any] else { return stored }
+        return records.map { element -> Any in
+            guard let original = element as? Object else { return element }
+            var cleaned = original
+            scrub(&cleaned)
+            guard !isEqual(original, cleaned), reencoded(original, as: type) != nil else { return element }
+            return cleaned
+        }
     }
 
     // MARK: - Merge
