@@ -171,9 +171,105 @@ public actor LibraryStore {
         try save(envelope)
     }
 
+    /// Puts a removed item back. A record that has the same id by now, for
+    /// example from a restored backup, is newer and stays as it is.
+    public func insertIfAbsent(_ item: LibraryItem) throws {
+        try mutate { library in
+            guard !library.items.contains(where: { $0.id == item.id }) else { return }
+            library.items.append(item)
+        }
+    }
+
+    // MARK: - Edits by the person
+    //
+    // Each edit changes one field of the item as it is stored now. The caller's
+    // copy may be older than what a running task has just saved. An item that
+    // was removed in the meantime is left alone.
+
+    public func setPinned(_ pinned: Bool, itemID: UUID) throws {
+        try updateItem(itemID) { $0.isPinned = pinned }
+    }
+
+    public func setNote(_ note: String?, itemID: UUID) throws {
+        try updateItem(itemID) { $0.note = note }
+    }
+
+    public func addTag(_ tag: String, itemID: UUID) throws {
+        try mutate { library in
+            guard let index = library.items.firstIndex(where: { $0.id == itemID }),
+                  !library.items[index].tags.contains(where: { Self.isSameTag($0, tag) }) else { return }
+            library.items[index].tags.append(tag)
+            if !library.tags.contains(where: { Self.isSameTag($0.name, tag) }) {
+                library.tags.append(LibraryTag(name: tag))
+            }
+        }
+    }
+
+    /// A tag that no item uses any more also leaves the library.
+    public func removeTag(_ tag: String, itemID: UUID) throws {
+        try mutate { library in
+            guard let index = library.items.firstIndex(where: { $0.id == itemID }) else { return }
+            library.items[index].tags.removeAll { $0 == tag }
+            if !library.items.contains(where: { $0.tags.contains { Self.isSameTag($0, tag) } }) {
+                library.tags.removeAll { Self.isSameTag($0.name, tag) }
+            }
+        }
+    }
+
+    /// Points an artifact at the file the person picked. Nothing changes when
+    /// the artifact was replaced in the meantime.
+    public func relinkArtifact(
+        _ original: LibraryArtifact,
+        to replacement: LibraryArtifact,
+        itemID: UUID,
+        versionID: UUID,
+        now: Date = Date()
+    ) throws {
+        try updateItem(itemID) { item in
+            guard let versionIndex = item.versions.firstIndex(where: { $0.id == versionID }),
+                  let artifactIndex = item.versions[versionIndex].artifacts.firstIndex(of: original) else { return }
+            item.versions[versionIndex].artifacts[artifactIndex] = replacement
+
+            // Re-linking a completed output is a resolved recovery. If the
+            // pipeline had not completed, make the remaining work explicit
+            // instead of silently declaring it finished.
+            var processing = item.versions[versionIndex].processing
+            if processing.attention?.kind == .fileMissing {
+                if processing.stage == .complete || processing.progress >= 1 {
+                    processing.state = .completed
+                    processing.stage = .complete
+                    processing.progress = 1
+                    processing.attention = nil
+                } else {
+                    processing.state = .failed
+                    processing.attention = ProcessingAttention(
+                        kind: .processingFailed,
+                        primaryAction: .retry,
+                        stage: processing.stage
+                    )
+                }
+                processing.updatedAt = now
+                item.versions[versionIndex].processing = processing
+            }
+            item.updatedAt = now
+        }
+    }
+
+    private func updateItem(_ itemID: UUID, _ change: @Sendable (inout LibraryItem) -> Void) throws {
+        try mutate { library in
+            guard let index = library.items.firstIndex(where: { $0.id == itemID }) else { return }
+            change(&library.items[index])
+        }
+    }
+
+    private static func isSameTag(_ lhs: String, _ rhs: String) -> Bool {
+        lhs.compare(rhs, options: .caseInsensitive) == .orderedSame
+    }
+
     /// Removing an index record intentionally does not touch media files. The
-    /// caller can retain the returned value and restore it with `upsert` for an
-    /// undo action; moving a file to the Trash is a separate UI flow.
+    /// caller can retain the returned value and put it back with
+    /// `insertIfAbsent` for an undo action; moving a file to the Trash is a
+    /// separate UI flow.
     @discardableResult
     public func remove(itemID: UUID) throws -> LibraryItem? {
         var envelope = try load()
@@ -279,6 +375,7 @@ public actor LibraryStore {
             guard values?.isRegularFile == true,
                   values?.isSymbolicLink != true,
                   videoExtensions.contains(fileURL.pathExtension.lowercased()),
+                  !Self.isDownloadIntermediate(fileURL),
                   fileURL.standardizedFileURL.path.hasPrefix(rootPrefix) else {
                 continue
             }
@@ -300,6 +397,16 @@ public actor LibraryStore {
         return candidates.sorted {
             $0.relativePath.compare($1.relativePath, options: [.literal]) == .orderedAscending
         }
+    }
+
+    /// A single stream or an unfinished merge that yt-dlp left behind, such as
+    /// `Title [id].f137.mp4` or `Title [id].temp.mp4`. Only names that Moongate
+    /// itself gives a download match, so nobody's own file is skipped.
+    private static func isDownloadIntermediate(_ url: URL) -> Bool {
+        url.deletingPathExtension().lastPathComponent.range(
+            of: #"\[[^\[\]]+\]\.(temp|f([0-9][\w-]*|[A-Za-z]+-[\w.=-]*[0-9][\w.=-]*))$"#,
+            options: .regularExpression
+        ) != nil
     }
 
     /// Creates stable recovered records only after the user has confirmed the

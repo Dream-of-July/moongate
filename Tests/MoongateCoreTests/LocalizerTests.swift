@@ -132,6 +132,7 @@ final class LocalizerTests: XCTestCase {
             L.Library.findOnDiskMenu,
             L.Library.findOnDiskNothingNew,
             L.Library.findOnDiskWait,
+            L.Library.findOnDiskPaused,
             L.Library.restoreFromBackupMenu,
             L.Library.backupTitle,
             L.Library.backupDetail,
@@ -149,6 +150,7 @@ final class LocalizerTests: XCTestCase {
             L.Library.notSaving,
             L.Library.damagedSetAside,
             L.Library.unreadableItems,
+            L.Library.allUnreadable,
         ]
 
         for key in keys {
