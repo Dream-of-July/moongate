@@ -14,6 +14,8 @@ struct QueueCompletionNotification: Equatable {
     let titles: [String]
     /// 已完成任务所属的资料库条目，顺序与 `titles` 一致。
     let libraryItemIDs: [UUID]
+    /// 第一个完成的视频的封面，和点击通知后打开的条目一致。
+    var coverURL: URL? = nil
 }
 
 @MainActor
@@ -27,18 +29,23 @@ final class SystemQueueCompletionNotifier: QueueCompletionNotifying {
     private let resultIsOnScreen: @MainActor () -> Bool
     private let post: @MainActor (UNNotificationRequest) async -> Bool
     private let playSound: @MainActor () -> Void
+    private let coverFile: @MainActor (URL) async -> URL?
 
-    /// - Parameter post: 发出通知，返回系统是否收下。
+    /// - Parameters:
+    ///   - post: 发出通知，返回系统是否收下。
+    ///   - coverFile: 把封面存成通知能用的临时图片；取不到时返回 nil。
     init(
         settingsProvider: @escaping () -> AppSettings,
         resultIsOnScreen: @escaping @MainActor () -> Bool = { SystemQueueCompletionNotifier.resultIsOnScreen() },
         post: @escaping @MainActor (UNNotificationRequest) async -> Bool = SystemQueueCompletionNotifier.postToSystem,
-        playSound: @escaping @MainActor () -> Void = { NSSound.beep() }
+        playSound: @escaping @MainActor () -> Void = { NSSound.beep() },
+        coverFile: @escaping @MainActor (URL) async -> URL? = { await NotificationCover.file(for: $0) }
     ) {
         self.settingsProvider = settingsProvider
         self.resultIsOnScreen = resultIsOnScreen
         self.post = post
         self.playSound = playSound
+        self.coverFile = coverFile
     }
 
     /// App 在前台、主窗口也在屏幕上时，用户直接看得到结果，不用再发通知。
@@ -80,14 +87,20 @@ final class SystemQueueCompletionNotifier: QueueCompletionNotifying {
             if let itemID = notification.libraryItemIDs.first {
                 content.userInfo = CompletionNotificationPayload(libraryItemID: itemID).userInfo
             }
-            let request = UNNotificationRequest(
-                identifier: "moongate.queue-complete.\(UUID().uuidString)",
-                content: content,
-                trigger: nil
-            )
             // 提示音随通知一起响；通知发不出去（比如用户没允许）时，才由 App 自己响一声。
-            Task { [post, playSound] in
-                let posted = await post(request)
+            Task { [post, playSound, coverFile] in
+                var cover: URL?
+                if let coverURL = notification.coverURL { cover = await coverFile(coverURL) }
+                if let cover, let attachment = try? UNNotificationAttachment(identifier: "cover", url: cover) {
+                    content.attachments = [attachment]
+                }
+                let posted = await post(UNNotificationRequest(
+                    identifier: "moongate.queue-complete.\(UUID().uuidString)",
+                    content: content,
+                    trigger: nil
+                ))
+                // 系统收下通知时会把图片移走；没收下就自己清掉。
+                if let cover { try? FileManager.default.removeItem(at: cover) }
                 if !posted, settings.completionSoundEnabled { playSound() }
             }
         } else if settings.completionSoundEnabled {
@@ -1871,7 +1884,8 @@ final class QueueManager: ObservableObject {
             failedCount: failedCount,
             cancelledCount: cancelledCount,
             titles: completedItems.map(\.title),
-            libraryItemIDs: completedItems.map(\.libraryItemID)
+            libraryItemIDs: completedItems.map(\.libraryItemID),
+            coverURL: completedItems.first?.thumbnailURL
         ))
     }
 

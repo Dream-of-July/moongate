@@ -209,7 +209,7 @@ final class ThumbnailImageCache {
 /// AppKit objects are constructed in a utility-priority task and become
 /// immutable before the main actor consumes them. This wrapper keeps that
 /// narrow handoff explicit rather than making the cache itself cross-actor.
-private final class ThumbnailDecodedImage: @unchecked Sendable {
+final class ThumbnailDecodedImage: @unchecked Sendable {
     let image: NSImage
 
     init(_ image: NSImage) {
@@ -217,7 +217,7 @@ private final class ThumbnailDecodedImage: @unchecked Sendable {
     }
 }
 
-private enum ThumbnailImageLoader {
+enum ThumbnailImageLoader {
     private enum LoadingError: Error {
         case unsuccessfulResponse
         case unsupportedImage

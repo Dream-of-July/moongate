@@ -188,7 +188,9 @@ final class LibraryWorkspaceModel: ObservableObject {
         /// Where the main video is expected, whether or not it is still there.
         var videoURL: URL?
         var videoExists = false
-        var supportsEmbeddedPlayback = false
+        var embeddedPlayback = EmbeddedPlayback.unavailable
+        /// Apps offered when the built-in player cannot show the picture.
+        var externalPlayers: [ExternalPlayer] = []
         /// An existing file that Finder can reveal.
         var revealURL: URL?
         var hasMissingArtifact = false
@@ -340,6 +342,8 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     private let appModel: ViewModel
     private let store: LibraryStore
+    private var examinedPlayback: [PlaybackFileIdentity: EmbeddedPlayback] = [:]
+    private var playbackExaminations: [PlaybackFileIdentity: Task<Void, Never>] = [:]
     private var queueSubscription: AnyCancellable?
     private var notificationSubscriptions = Set<AnyCancellable>()
     private var queueSyncTask: Task<Void, Never>?
@@ -703,20 +707,37 @@ final class LibraryWorkspaceModel: ObservableObject {
         return true
     }
 
-    /// Plays in the built-in player when the format allows it, otherwise in
-    /// the default app for that file.
+    /// Plays in the built-in player when it can show the video. A container it
+    /// does not open goes to the default app. A picture this Mac cannot decode
+    /// would fail there as well, so the detail explains and offers other apps.
     func play(itemID: UUID) {
         let files = fileStatus(for: itemID)
         guard let url = files.videoURL, files.videoExists else {
             showToast(CoreL10n.t(L.Library.embeddedPlaybackUnavailable), style: .warning)
             return
         }
-        if files.supportsEmbeddedPlayback {
+        switch files.embeddedPlayback {
+        case .supported:
             selectedItemID = itemID
             playbackRequest = PlaybackRequest(itemID: itemID)
-        } else {
+        case .undecodable:
+            selectedItemID = itemID
+        case .checking:
+            Task {
+                await examinePlayback(of: url)
+                // A file that keeps changing is not worth chasing.
+                if fileStatus(for: itemID).embeddedPlayback != .checking { play(itemID: itemID) }
+            }
+        case .unavailable:
             NSWorkspace.shared.open(url)
         }
+    }
+
+    func openSelectedVideo(with player: ExternalPlayer) {
+        guard let url = selectedFiles.videoURL else { return }
+        NSWorkspace.shared.open(
+            [url], withApplicationAt: player.url, configuration: NSWorkspace.OpenConfiguration()
+        )
     }
 
     // MARK: - Files on disk
@@ -732,6 +753,26 @@ final class LibraryWorkspaceModel: ObservableObject {
         if next != selectedFiles {
             selectedFiles = next
         }
+        if next.embeddedPlayback == .checking, let url = next.videoURL {
+            Task { await examinePlayback(of: url) }
+        }
+    }
+
+    /// Examines each state of a file once, then updates the selection.
+    private func examinePlayback(of url: URL) async {
+        let identity = PlaybackFileIdentity(url)
+        guard examinedPlayback[identity] == nil else { return }
+        if let running = playbackExaminations[identity] {
+            await running.value
+            return
+        }
+        let examination = Task {
+            examinedPlayback[identity] = await EmbeddedPlayback.examine(url)
+            playbackExaminations[identity] = nil
+            refreshSelectedFiles()
+        }
+        playbackExaminations[identity] = examination
+        await examination.value
     }
 
     private func computeFileStatus(for itemID: UUID) -> FileStatus {
@@ -743,8 +784,12 @@ final class LibraryWorkspaceModel: ObservableObject {
            let url = absoluteURL(for: video) {
             status.videoURL = url
             status.videoExists = FileManager.default.fileExists(atPath: url.path)
-            status.supportsEmbeddedPlayback = status.videoExists
-                && ["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased())
+            if status.videoExists, ["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased()) {
+                status.embeddedPlayback = examinedPlayback[PlaybackFileIdentity(url)] ?? .checking
+            }
+            if case .undecodable = status.embeddedPlayback {
+                status.externalPlayers = ExternalPlayer.available(for: url)
+            }
         }
         if status.videoExists {
             status.revealURL = status.videoURL

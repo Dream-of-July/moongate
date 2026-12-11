@@ -272,28 +272,51 @@ struct LibraryDetailView: View {
     // MARK: Actions
 
     /// The built-in player already has its own play control, so a finished
-    /// video it can show gets no second, prominent Play button.
+    /// video it can show gets no second, prominent Play button. One it cannot
+    /// show gets the other apps instead.
     private var visiblePrimaryAction: LibraryWorkspaceModel.ItemAction? {
         guard let action = workspace.primaryAction(for: item.id) else { return nil }
-        if action == .play, files.videoExists, files.supportsEmbeddedPlayback {
+        if action == .play, files.videoExists, files.embeddedPlayback != .unavailable {
             return nil
         }
         return action
     }
 
-    private var actionBar: some View {
-        HStack(spacing: 10) {
-            if let action = visiblePrimaryAction {
-                Button {
-                    workspace.perform(action, itemID: item.id)
-                } label: {
-                    Label(
-                        LibraryDisplay.actionTitle(action, localizer: localizer),
-                        systemImage: LibraryDisplay.actionSymbol(action)
-                    )
+    @ViewBuilder
+    private var externalPlayerMenu: some View {
+        if files.videoExists, !files.externalPlayers.isEmpty {
+            Menu(localizer.t(L.Library.openWithOtherApp)) {
+                ForEach(files.externalPlayers) { player in
+                    Button(player.name) { workspace.openSelectedVideo(with: player) }
                 }
-                .buttonStyle(.borderedProminent)
-            } else if processing?.state == .cancelling {
+            }
+            .menuStyle(.button)
+            .fixedSize()
+        }
+    }
+
+    private var actionBar: some View {
+        let playsFirst = workspace.primaryAction(for: item.id) == .play
+        return HStack(spacing: 10) {
+            Group {
+                if let action = visiblePrimaryAction {
+                    Button {
+                        workspace.perform(action, itemID: item.id)
+                    } label: {
+                        Label(
+                            LibraryDisplay.actionTitle(action, localizer: localizer),
+                            systemImage: LibraryDisplay.actionSymbol(action)
+                        )
+                    }
+                } else if playsFirst {
+                    externalPlayerMenu
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            if !playsFirst {
+                externalPlayerMenu
+            }
+            if processing?.state == .cancelling {
                 ProgressView()
                     .controlSize(.small)
                     .accessibilityHidden(true)
@@ -364,7 +387,7 @@ struct LibraryStageView: View {
 
     @ViewBuilder
     private var stage: some View {
-        if files.videoExists, files.supportsEmbeddedPlayback, let url = files.videoURL {
+        if files.videoExists, files.embeddedPlayback == .supported, let url = files.videoURL {
             NativeVideoPlayer(
                 url: url,
                 playbackRequestID: playbackRequestID,
@@ -388,7 +411,7 @@ struct LibraryStageView: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if files.videoExists {
+            if files.videoExists, files.embeddedPlayback == .unavailable {
                 externalPlayButton
             }
         }
@@ -402,7 +425,7 @@ struct LibraryStageView: View {
         .accessibilityLabel(caption?.text ?? localizer.t(L.Library.previewUnavailableAccessibility))
     }
 
-    /// A video that exists but that the built-in player cannot show.
+    /// A video in a container that the built-in player does not open.
     private var externalPlayButton: some View {
         Button {
             workspace.play(itemID: item.id)
@@ -421,7 +444,13 @@ struct LibraryStageView: View {
     /// What the poster says about the item, if anything needs saying.
     private var caption: LibraryStatusLine? {
         if files.videoExists {
-            return nil
+            guard case .undecodable(let codec) = files.embeddedPlayback else { return nil }
+            return LibraryStatusLine(
+                text: codec.map { localizer.t(L.Library.pictureUndecodableCodec, $0) }
+                    ?? localizer.t(L.Library.pictureUndecodable),
+                symbol: "eye.slash",
+                tone: .warning
+            )
         }
         if processing?.state == .completed {
             guard files.videoURL != nil else { return nil }
