@@ -102,7 +102,6 @@ struct CoverCell: View {
     }
 
     private var accessibilityValue: String {
-        [card.status.text, card.activity?.detail ?? "", card.isPinned ? localizer.t(L.Library.alreadyPinned) : ""]
-            .filter { !$0.isEmpty }.joined(separator: ", ")
+        BrowseAccessibility.coverValue(card, localizer: localizer)
     }
 }

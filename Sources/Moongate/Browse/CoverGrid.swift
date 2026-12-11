@@ -372,7 +372,7 @@ final class CoverItem: NSCollectionViewItem {
     private var localizer: Localizer?
     private var shown: (card: ItemCard, isSelected: Bool, isEmphasized: Bool)?
 
-    override func loadView() { view = NSView() }
+    override func loadView() { view = CoverItemView() }
 
     override var isSelected: Bool { didSet { refresh() } }
 
@@ -395,6 +395,10 @@ final class CoverItem: NSCollectionViewItem {
         let isEmphasized = collectionView.map { $0.window?.firstResponder === $0 } ?? false
         if let shown, shown == (card, looksSelected, isEmphasized) { return }
         shown = (card, looksSelected, isEmphasized)
+        // The SwiftUI cell is hidden from VoiceOver; the item speaks for it.
+        view.setAccessibilityLabel(BrowseAccessibility.coverLabel(card))
+        view.setAccessibilityValue(BrowseAccessibility.coverValue(card, localizer: localizer))
+        view.setAccessibilitySelected(looksSelected)
         let cell = AnyView(
             CoverCell(card: card, isSelected: looksSelected, isEmphasized: isEmphasized)
                 .environmentObject(localizer)
@@ -412,7 +416,35 @@ final class CoverItem: NSCollectionViewItem {
     }
 }
 
-/// Lets the collection view handle every click, drag and menu.
+/// One cover as VoiceOver finds it: a button with the title, where the video
+/// stands, and whether it is selected. Pressing it opens the video, as a
+/// double-click does.
+final class CoverItemView: NSView {
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let collection = enclosingCollectionView,
+              let item = collection.visibleItems().first(where: { $0.view === self }),
+              let path = collection.indexPath(for: item) else { return false }
+        collection.actions?.openItem(at: path)
+        return true
+    }
+
+    private var enclosingCollectionView: CoverCollectionView? {
+        var view = superview
+        while let current = view {
+            if let collection = current as? CoverCollectionView { return collection }
+            view = current.superview
+        }
+        return nil
+    }
+}
+
+/// Lets the collection view handle every click, drag and menu, and leaves
+/// VoiceOver to the item around it.
 private final class CoverHostingView: NSHostingView<AnyView> {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func isAccessibilityElement() -> Bool { false }
+    override func accessibilityChildren() -> [Any]? { [] }
 }

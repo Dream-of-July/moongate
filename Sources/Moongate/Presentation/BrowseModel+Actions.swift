@@ -1,0 +1,297 @@
+import AppKit
+import Foundation
+import MoongateCore
+
+// MARK: - Item actions
+
+/// Everything the main window can do to videos. The context menus, the
+/// Video menu and the tests all read `BrowseItemActions`, so they offer the
+/// same things for the same videos.
+enum BrowseItemCommand: Equatable {
+    /// The one action that moves a video forward: start, pause, resume, sign
+    /// in, update components, locate the file, play, download again…
+    case primary(LibraryWorkspaceModel.ItemAction)
+    case retry
+    case cancel
+    /// A queued task that has not started yet.
+    case changeOptions
+    /// A finished video, processed again as a new version.
+    case reprocess
+    case showInfo
+    case revealInFinder
+    case copySourceLink
+    case pin
+    case unpin
+    /// Undoable: the files stay where they are.
+    case removeFromLibrary
+    /// Asks first; cannot be undone from the app.
+    case moveToTrash
+}
+
+/// One command and the videos it acts on, in the order the library shows them.
+struct BrowseItemEntry: Equatable {
+    let command: BrowseItemCommand
+    let targets: [UUID]
+    var isEnabled = true
+}
+
+/// What the main window offers for some videos, in three groups that menus
+/// separate with dividers. One video gets everything that applies to it;
+/// several get the commands that make sense together (retry, cancel,
+/// Finder, pin, remove, Trash), each acting on the videos it applies to.
+struct BrowseItemActions: Equatable {
+    /// What one video allows. Each answer is asked only when a command needs
+    /// it, because some of them look at the disk.
+    struct Facts {
+        var primaryAction: (UUID) -> LibraryWorkspaceModel.ItemAction?
+        /// A fix comes first, and plain Retry is still needed after it.
+        var offersSecondaryRetry: (UUID) -> Bool
+        var canCancel: (UUID) -> Bool
+        var hasEditableQueuedOptions: (UUID) -> Bool
+        var canReprocess: (UUID) -> Bool
+        var hasFile: (UUID) -> Bool
+        var hasSourceLink: (UUID) -> Bool
+        var isPinned: (UUID) -> Bool
+        var canRemove: (UUID) -> Bool
+        var canTrash: (UUID) -> Bool
+    }
+
+    var task: [BrowseItemEntry] = []
+    var file: [BrowseItemEntry] = []
+    var removal: [BrowseItemEntry] = []
+
+    var all: [BrowseItemEntry] { task + file + removal }
+
+    /// The entry for a command, if it is offered.
+    func entry(_ command: BrowseItemCommand) -> BrowseItemEntry? {
+        all.first { $0.command == command }
+    }
+
+    /// The entry of the card's one action, if it is not one of the fixed
+    /// commands.
+    var primary: BrowseItemEntry? {
+        task.first { if case .primary = $0.command { return true } else { return false } }
+    }
+
+    /// `ids` in the order the library shows them; videos that are gone are
+    /// left out by the caller.
+    static func evaluate(_ ids: [UUID], facts: Facts) -> BrowseItemActions {
+        switch ids.count {
+        case 0: return BrowseItemActions()
+        case 1: return single(ids[0], facts: facts)
+        default: return several(ids, facts: facts)
+        }
+    }
+
+    private static func single(_ id: UUID, facts: Facts) -> BrowseItemActions {
+        var result = BrowseItemActions()
+        let primary = facts.primaryAction(id)
+        // Retry is one command whether it is the main action or follows a fix.
+        if primary == .retry || facts.offersSecondaryRetry(id) {
+            if let primary, primary != .retry {
+                result.task.append(BrowseItemEntry(command: .primary(primary), targets: [id]))
+            }
+            result.task.append(BrowseItemEntry(command: .retry, targets: [id]))
+        } else if let primary {
+            result.task.append(BrowseItemEntry(command: .primary(primary), targets: [id]))
+        }
+        if facts.canCancel(id) {
+            result.task.append(BrowseItemEntry(command: .cancel, targets: [id]))
+        }
+        if facts.hasEditableQueuedOptions(id) {
+            result.task.append(BrowseItemEntry(command: .changeOptions, targets: [id]))
+        } else if facts.canReprocess(id) {
+            result.task.append(BrowseItemEntry(command: .reprocess, targets: [id]))
+        }
+
+        result.file.append(BrowseItemEntry(command: .revealInFinder, targets: [id], isEnabled: facts.hasFile(id)))
+        if facts.hasSourceLink(id) {
+            result.file.append(BrowseItemEntry(command: .copySourceLink, targets: [id]))
+        }
+        result.file.append(BrowseItemEntry(command: facts.isPinned(id) ? .unpin : .pin, targets: [id]))
+        result.file.append(BrowseItemEntry(command: .showInfo, targets: [id]))
+
+        // Removing stays visible while a task runs, so it is clear why it
+        // cannot be used yet; files a task still writes to cannot go to the
+        // Trash at all.
+        result.removal.append(
+            BrowseItemEntry(command: .removeFromLibrary, targets: [id], isEnabled: facts.canRemove(id))
+        )
+        if facts.canTrash(id) {
+            result.removal.append(BrowseItemEntry(command: .moveToTrash, targets: [id]))
+        }
+        return result
+    }
+
+    private static func several(_ ids: [UUID], facts: Facts) -> BrowseItemActions {
+        var result = BrowseItemActions()
+        let retrying = ids.filter { facts.primaryAction($0) == .retry || facts.offersSecondaryRetry($0) }
+        if !retrying.isEmpty {
+            result.task.append(BrowseItemEntry(command: .retry, targets: retrying))
+        }
+        let cancelling = ids.filter(facts.canCancel)
+        if !cancelling.isEmpty {
+            result.task.append(BrowseItemEntry(command: .cancel, targets: cancelling))
+        }
+
+        // Which files exist is read when Finder is asked, not for the menu.
+        result.file.append(
+            BrowseItemEntry(command: .revealInFinder, targets: ids, isEnabled: ids.contains(where: facts.hasFile))
+        )
+        let unpinned = ids.filter { !facts.isPinned($0) }
+        if !unpinned.isEmpty {
+            result.file.append(BrowseItemEntry(command: .pin, targets: unpinned))
+        }
+        let pinned = ids.filter(facts.isPinned)
+        if !pinned.isEmpty {
+            result.file.append(BrowseItemEntry(command: .unpin, targets: pinned))
+        }
+
+        let removable = ids.filter(facts.canRemove)
+        result.removal.append(
+            BrowseItemEntry(command: .removeFromLibrary, targets: removable, isEnabled: !removable.isEmpty)
+        )
+        let trashable = ids.filter(facts.canTrash)
+        if !trashable.isEmpty {
+            result.removal.append(BrowseItemEntry(command: .moveToTrash, targets: trashable))
+        }
+        return result
+    }
+}
+
+/// The workspace call a command makes. Kept apart from making it, so the
+/// tests can check every route without a library on disk.
+enum BrowseItemCall: Equatable {
+    case perform(LibraryWorkspaceModel.ItemAction, UUID)
+    /// The full page, which plays what it can.
+    case open(UUID)
+    case cancelTask(UUID)
+    case showQueuedOptions(UUID)
+    case showReprocessOptions(UUID)
+    case showInformation(UUID)
+    /// One video: explains itself when its file has gone.
+    case revealInFinder(UUID)
+    /// Several videos: Finder selects the files that exist.
+    case revealFiles([UUID])
+    case copySourceLink(UUID)
+    case setPinned(Bool, [UUID])
+    case removeFromLibrary([UUID])
+    /// The window asks before anything goes to the Trash.
+    case confirmTrash([UUID])
+}
+
+extension BrowseItemEntry {
+    var calls: [BrowseItemCall] {
+        guard isEnabled, !targets.isEmpty else { return [] }
+        switch command {
+        case .primary(let action):
+            return targets.map { action == .play ? .open($0) : .perform(action, $0) }
+        case .retry:
+            return targets.map { .perform(.retry, $0) }
+        case .cancel:
+            return targets.map { .cancelTask($0) }
+        case .changeOptions:
+            return targets.prefix(1).map { .showQueuedOptions($0) }
+        case .reprocess:
+            return targets.prefix(1).map { .showReprocessOptions($0) }
+        case .showInfo:
+            return targets.prefix(1).map { .showInformation($0) }
+        case .revealInFinder:
+            if targets.count == 1, let only = targets.first { return [.revealInFinder(only)] }
+            return [.revealFiles(targets)]
+        case .copySourceLink:
+            return targets.prefix(1).map { .copySourceLink($0) }
+        case .pin:
+            return [.setPinned(true, targets)]
+        case .unpin:
+            return [.setPinned(false, targets)]
+        case .removeFromLibrary:
+            return [.removeFromLibrary(targets)]
+        case .moveToTrash:
+            return [.confirmTrash(targets)]
+        }
+    }
+}
+
+@MainActor
+extension BrowseItemCommand {
+    func title(localizer: Localizer) -> String {
+        switch self {
+        case .primary(let action): return LibraryDisplay.actionTitle(action, localizer: localizer)
+        case .retry: return localizer.t(L.Common.retry)
+        case .cancel: return localizer.t(L.Library.cancelDownload)
+        case .changeOptions: return localizer.t(L.Library.changeOptions)
+        case .reprocess: return localizer.t(L.Library.reprocess)
+        case .showInfo: return localizer.t(L.Library.viewInfo)
+        case .revealInFinder: return localizer.t(L.Library.revealInFinder)
+        case .copySourceLink: return localizer.t(L.Library.copySourceLink)
+        case .pin: return localizer.t(L.Library.pin)
+        case .unpin: return localizer.t(L.Library.unpin)
+        case .removeFromLibrary: return localizer.t(L.Library.removeFromLibrary)
+        case .moveToTrash: return localizer.t(L.Library.moveToTrashEllipsis)
+        }
+    }
+}
+
+@MainActor
+extension LibraryWorkspaceModel {
+    /// The facts `BrowseItemActions` asks about, read from the library and
+    /// the running tasks.
+    var browseItemFacts: BrowseItemActions.Facts {
+        BrowseItemActions.Facts(
+            primaryAction: { [unowned self] in primaryAction(for: $0) },
+            offersSecondaryRetry: { [unowned self] in offersSecondaryRetry(for: $0) },
+            canCancel: { [unowned self] in canCancelTask(for: $0) },
+            // Only a queued item with a live task behind it can still change options.
+            hasEditableQueuedOptions: { [unowned self] in
+                processing(for: $0)?.state.isQueued == true && !isOrphanedQueuedRecord($0)
+            },
+            canReprocess: { [unowned self] id in
+                guard processing(for: id)?.state.isActive != true else { return false }
+                return item(for: id)?.latestVersion?.artifacts.contains {
+                    $0.role == .video || $0.role == .renderedVideo
+                } == true
+            },
+            hasFile: { [unowned self] in fileStatus(for: $0).revealURL != nil },
+            hasSourceLink: { [unowned self] in copyableSourceLink(itemID: $0) != nil },
+            isPinned: { [unowned self] in item(for: $0)?.isPinned == true },
+            canRemove: { [unowned self] in canRemoveFromLibrary(itemID: $0) },
+            // Files a running task still writes to cannot go to the Trash.
+            canTrash: { [unowned self] in processing(for: $0)?.state.isActive != true }
+        )
+    }
+}
+
+extension BrowseModel {
+    /// The actions for the clicked or selected videos. Links still being
+    /// added and videos that are gone are left out.
+    func itemActions(for ids: Set<UUID>) -> BrowseItemActions {
+        let targets = BrowseCommandAvailability.targets(selection: ids, openItemID: nil, order: commandOrder)
+            .filter { workspace.item(for: $0) != nil }
+        return BrowseItemActions.evaluate(targets, facts: workspace.browseItemFacts)
+    }
+
+    /// Carries out a command. Moving to the Trash is handed back to the
+    /// window, which asks first.
+    func run(_ entry: BrowseItemEntry, confirmTrash: ([UUID]) -> Void) {
+        for call in entry.calls {
+            switch call {
+            case .perform(let action, let id): perform(action, on: id)
+            case .open(let id): open(id)
+            case .cancelTask(let id): workspace.cancelTask(for: id)
+            case .showQueuedOptions(let id): workspace.showQueuedOptions(for: id)
+            case .showReprocessOptions(let id): workspace.showReprocessOptions(for: id)
+            case .showInformation(let id): workspace.showInformation(for: id)
+            case .revealInFinder(let id): workspace.revealInFinder(itemID: id)
+            case .revealFiles(let ids):
+                let urls = ids.compactMap(fileURL(for:))
+                guard !urls.isEmpty else { NSSound.beep(); continue }
+                NSWorkspace.shared.activateFileViewerSelecting(urls)
+            case .copySourceLink(let id): workspace.copySourceLink(itemID: id)
+            case .setPinned(let pinned, let ids): setPinned(pinned, on: Set(ids))
+            case .removeFromLibrary(let ids): removeFromLibrary(Set(ids))
+            case .confirmTrash(let ids): confirmTrash(ids)
+            }
+        }
+    }
+}

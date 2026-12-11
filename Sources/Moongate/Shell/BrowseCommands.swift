@@ -9,7 +9,7 @@ struct BrowseCommandTarget {
     let browse: BrowseModel
     let workspace: LibraryWorkspaceModel
     /// The Trash asks first; the window owns that dialog.
-    let requestTrash: (UUID) -> Void
+    let requestTrash: ([UUID]) -> Void
     let showActivity: () -> Void
 }
 
@@ -43,6 +43,16 @@ extension BrowseCommandTarget {
                 hasSourceLink: { workspace.copyableSourceLink(itemID: $0) != nil }
             )
         )
+    }
+
+    /// The task and Trash commands for the same videos as `availability`.
+    func itemActions(for availability: BrowseCommandAvailability) -> BrowseItemActions {
+        BrowseItemActions.evaluate(availability.targets, facts: workspace.browseItemFacts)
+    }
+
+    func run(_ entry: BrowseItemEntry?) {
+        guard let entry else { return }
+        browse.run(entry, confirmTrash: requestTrash)
     }
 }
 
@@ -159,6 +169,7 @@ private struct BrowseVideoMenuItems: View {
     @ViewBuilder
     private func items(_ target: BrowseCommandTarget?) -> some View {
         let availability = target?.availability ?? BrowseCommandAvailability()
+        let actions = target?.itemActions(for: availability) ?? BrowseItemActions()
         let single = availability.single
 
         Button(localizer.t(L.Library.openItem)) {
@@ -170,6 +181,26 @@ private struct BrowseVideoMenuItems: View {
         .disabled(!availability.canOpen)
 
         Divider()
+
+        // The card's one action, when Open and Show in Finder do not already
+        // cover it: start, pause, resume, sign in, update components…
+        if let primary = actions.primary, case .primary(let action) = primary.command,
+           action != .play, action != .revealInFinder {
+            Button(primary.command.title(localizer: localizer)) { target?.run(primary) }
+        }
+        taskItem(.retry, in: actions, target: target)
+        taskItem(.cancel, in: actions, target: target)
+        if actions.entry(.changeOptions) != nil {
+            taskItem(.changeOptions, in: actions, target: target)
+        } else {
+            taskItem(.reprocess, in: actions, target: target)
+        }
+
+        Divider()
+
+        Button(localizer.t(L.Library.viewInfo)) { target?.run(actions.entry(.showInfo)) }
+            .keyboardShortcut("i", modifiers: .command)
+            .disabled(actions.entry(.showInfo) == nil)
 
         Button(localizer.t(L.Library.revealInFinder)) {
             guard let target else { return }
@@ -186,6 +217,9 @@ private struct BrowseVideoMenuItems: View {
         // The same file the toolbar's Share button offers.
         if let url = target?.workspace.selectedFiles.revealURL, single != nil {
             ShareLink(item: url) { Text(localizer.t(L.Library.share)) }
+        } else {
+            Button(localizer.t(L.Library.share)) {}
+                .disabled(true)
         }
 
         Divider()
@@ -206,10 +240,17 @@ private struct BrowseVideoMenuItems: View {
         .keyboardShortcut(.delete, modifiers: .command)
         .disabled(!availability.canRemove)
 
-        Button(localizer.t(L.Library.moveToTrashEllipsis)) {
-            if let single { target?.requestTrash(single) }
-        }
-        .disabled(!availability.canTrash)
+        // Several videos go together after one question, each video it
+        // applies to; one still being worked on stays.
+        Button(localizer.t(L.Library.moveToTrashEllipsis)) { target?.run(actions.entry(.moveToTrash)) }
+            .disabled(actions.entry(.moveToTrash) == nil)
+    }
+
+    /// A fixed place in the menu, disabled when the videos do not allow it.
+    private func taskItem(_ command: BrowseItemCommand, in actions: BrowseItemActions, target: BrowseCommandTarget?) -> some View {
+        let entry = actions.entry(command)
+        return Button(command.title(localizer: localizer)) { target?.run(entry) }
+            .disabled(entry?.isEnabled != true)
     }
 
     private func reveal(_ ids: [UUID], in target: BrowseCommandTarget) {

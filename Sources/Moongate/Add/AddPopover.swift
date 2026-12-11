@@ -200,8 +200,10 @@ struct AddPopover: View {
 }
 
 /// A plain tile: the popover is the glass, the choices sit on it.
+/// Under Increase Contrast each tile also gets a visible edge.
 private struct AddChoiceButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var isHovered = false
 
     func makeBody(configuration: Configuration) -> some View {
@@ -210,6 +212,12 @@ private struct AddChoiceButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
                     .fill(fill(isPressed: configuration.isPressed))
             )
+            .overlay {
+                if contrast == .increased {
+                    RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                        .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+                }
+            }
             .opacity(isEnabled ? 1 : 0.45)
             .onHover { isHovered = $0 }
     }

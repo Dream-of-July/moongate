@@ -15,7 +15,8 @@ struct BrowseShell: View {
     @ObservedObject var model: ViewModel
     @ObservedObject var workspace: LibraryWorkspaceModel
     @StateObject private var browseHolder: BrowseModel
-    @State private var trashItemID: UUID?
+    /// The videos whose files wait for the Trash confirmation.
+    @State private var trashItemIDs: [UUID] = []
     @State private var isDropTargeted = false
     /// Links being added, shown as cards before the library's own.
     @State private var adds: AddQueue
@@ -81,11 +82,11 @@ struct BrowseShell: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             workspace.refreshSelectedFiles()
         }
-        .modifier(BrowseDialogs(workspace: workspace, trashItemID: $trashItemID))
+        .modifier(BrowseDialogs(workspace: workspace, trashItemIDs: $trashItemIDs))
         .modifier(BrowseSceneRestoration(browse: browse, workspace: workspace))
         .focusedSceneValue(\.browseCommandTarget, BrowseCommandTarget(
             browse: browse, workspace: workspace,
-            requestTrash: { trashItemID = $0 },
+            requestTrash: { trashItemIDs = $0 },
             showActivity: { showsActivity = true }
         ))
     }
@@ -270,36 +271,20 @@ struct BrowseShell: View {
 
     // MARK: Menus and commands
 
+    /// A link still being added has its own menu; the background offers
+    /// adding; videos get what applies to them, for one or several at once.
     @ViewBuilder
     private func menu(for ids: Set<UUID>, _ browse: BrowseModel) -> some View {
         if ids.count == 1, let id = ids.first, let entry = adds.entry(id) {
             PendingAddMenu(entry: entry, adds: adds, model: model)
-        } else if ids.count == 1, let id = ids.first {
-            LibraryItemMenu(
-                itemID: id, workspace: workspace, includesPrimaryAction: true,
-                requestTrash: { trashItemID = $0 },
-                perform: { browse.perform($0, on: id) }
-            )
         } else if ids.isEmpty {
             Button(localizer.t(L.Library.newDownload)) { workspace.requestNewDownload() }
             Button(localizer.t(L.Library.startAll)) { workspace.startAllWaitingTasks() }
                 .disabled(!workspace.hasWaitingTasks)
         } else {
-            let urls = ids.compactMap { browse.fileURL(for: $0) }
-            let cards = browse.cards.filter { ids.contains($0.id) }
-            Button(localizer.t(L.Library.revealInFinder)) {
-                NSWorkspace.shared.activateFileViewerSelecting(urls)
+            BrowseItemMenu(actions: browse.itemActions(for: ids)) { entry in
+                browse.run(entry, confirmTrash: { trashItemIDs = $0 })
             }
-            .disabled(urls.isEmpty)
-            if cards.contains(where: { !$0.isPinned }) {
-                Button(localizer.t(L.Library.pin)) { browse.setPinned(true, on: ids) }
-            }
-            if cards.contains(where: \.isPinned) {
-                Button(localizer.t(L.Library.unpin)) { browse.setPinned(false, on: ids) }
-            }
-            Divider()
-            Button(localizer.t(L.Library.removeFromLibrary)) { browse.removeFromLibrary(ids) }
-                .disabled(!ids.contains { workspace.canRemoveFromLibrary(itemID: $0) })
         }
     }
 
@@ -355,7 +340,7 @@ struct BrowseShell: View {
         if let item = workspace.selectedItem {
             LibraryInspector(
                 item: item, processing: workspace.selectedProcessing, workspace: workspace,
-                requestTrash: { trashItemID = $0 }
+                requestTrash: { trashItemIDs = [$0] }
             )
             .id(item.id)
         } else {
@@ -378,33 +363,54 @@ struct BrowseShell: View {
         )
     }
 
-    /// Exactly one empty state, whatever the reason.
+    private var emptyStateKind: BrowseEmptyState? {
+        BrowseEmptyState.decide(
+            isLoaded: workspace.isLoaded,
+            hasCards: !workspace.projectedItems.isEmpty || !addCards.isEmpty,
+            searchText: workspace.searchText,
+            destination: workspace.sidebarDestination,
+            isLibraryEmpty: workspace.isLibraryEmpty,
+            accessProblem: workspace.accessProblem,
+            unreadableItemCount: workspace.unreadableItemCount
+        )
+    }
+
+    /// Exactly one empty state, whatever the reason; `BrowseEmptyState`
+    /// decides which.
     @ViewBuilder
     private var emptyState: some View {
-        if !workspace.isLoaded || !workspace.projectedItems.isEmpty || !addCards.isEmpty {
+        switch emptyStateKind {
+        case nil:
             EmptyView()
-        } else if !workspace.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            ContentUnavailableView.search(text: workspace.searchText)
-        } else if !workspace.isLibraryEmpty {
-            ContentUnavailableView(
-                LibraryDisplay.emptyFilterTitle(workspace.sidebarDestination, localizer: localizer),
-                systemImage: "tray",
-                description: Text(localizer.t(L.Library.emptyFilterDetail))
-            )
-        } else if let problem = workspace.accessProblem {
+        case .search(let text):
+            ContentUnavailableView.search(text: text)
+        case .filter(let destination):
+            ContentUnavailableView {
+                Label(
+                    LibraryDisplay.emptyFilterTitle(destination, localizer: localizer),
+                    systemImage: LibraryDisplay.emptyFilterSymbol(destination)
+                )
+            } description: {
+                Text(localizer.t(L.Library.emptyFilterDetail))
+            } actions: {
+                if emptyStateKind?.offersShowAll == true {
+                    Button(localizer.t(L.Library.showAllVideos)) { workspace.sidebarDestination = .all }
+                }
+            }
+        case .cannotOpen(let problem):
             LibraryAccessProblemView(
                 problem: problem, updater: workspace.updater,
                 checkForUpdates: { workspace.checkForUpdates() },
                 retry: { workspace.retryOpeningLibrary() },
                 showInFinder: { workspace.showLibraryFileInFinder() }
             )
-        } else if workspace.unreadableItemCount > 0 {
+        case .unreadable(let count):
             LibraryUnreadableItemsView(
-                count: workspace.unreadableItemCount, updater: workspace.updater,
+                count: count, updater: workspace.updater,
                 checkForUpdates: { workspace.checkForUpdates() },
                 showInFinder: { workspace.showLibraryFileInFinder() }
             )
-        } else {
+        case .emptyLibrary:
             ContentUnavailableView {
                 Label(localizer.t(L.Library.emptyLibraryTitle), systemImage: "arrow.down.circle")
             } description: {
@@ -431,12 +437,23 @@ extension LibraryDisplay {
         case .tag: return localizer.t(L.Library.emptyTag)
         }
     }
+
+    static func emptyFilterSymbol(_ destination: LibraryWorkspaceModel.SidebarDestination) -> String {
+        switch destination {
+        case .all: return "tray"
+        case .active: return "arrow.down.circle"
+        case .needsAttention: return "checkmark.seal"
+        case .completed: return "checkmark.circle"
+        case .pinned: return "pin"
+        case .tag: return "tag"
+        }
+    }
 }
 
 /// The library's own sheets and the Trash confirmation.
 private struct BrowseDialogs: ViewModifier {
     @ObservedObject var workspace: LibraryWorkspaceModel
-    @Binding var trashItemID: UUID?
+    @Binding var trashItemIDs: [UUID]
     @EnvironmentObject private var localizer: Localizer
 
     func body(content: Content) -> some View {
@@ -469,17 +486,24 @@ private struct BrowseDialogs: ViewModifier {
                 }
             }
             .confirmationDialog(
-                localizer.t(L.Library.moveToTrashConfirmation),
-                isPresented: Binding(get: { trashItemID != nil }, set: { if !$0 { trashItemID = nil } }),
+                trashTitle,
+                isPresented: Binding(get: { !trashItemIDs.isEmpty }, set: { if !$0 { trashItemIDs = [] } }),
                 titleVisibility: .visible,
-                presenting: trashItemID
-            ) { id in
+                presenting: trashItemIDs
+            ) { ids in
+                // Only the videos the dialog was opened for, never the selection.
                 Button(localizer.t(L.Library.moveToTrash), role: .destructive) {
-                    workspace.moveArtifactsToTrash(itemID: id)
+                    for id in ids { workspace.moveArtifactsToTrash(itemID: id) }
                 }
                 Button(localizer.t(L.Common.cancel), role: .cancel) {}
-            } message: { _ in
-                Text(localizer.t(L.Library.moveToTrashDetail))
+            } message: { ids in
+                Text(localizer.t(ids.count > 1 ? L.Library.moveSeveralToTrashDetail : L.Library.moveToTrashDetail))
             }
+    }
+
+    private var trashTitle: String {
+        trashItemIDs.count > 1
+            ? localizer.t(L.Library.moveSeveralToTrashConfirmation, trashItemIDs.count)
+            : localizer.t(L.Library.moveToTrashConfirmation)
     }
 }
