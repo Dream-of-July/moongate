@@ -6,11 +6,13 @@ import MoongateCore
 
 /// App 菜单与资料库工作台之间的轻量命令桥。
 ///
-/// 命令不依赖某个具体列或视图实例；新工作台、紧凑窗口和 legacy fallback 都可以按需监听。
+/// 命令不依赖某个具体列或视图实例：根视图监听新建下载与粘贴链接，资料库监听查找与全部开始。
 enum AppWorkspaceCommand {
     static let newDownloadRequested = Notification.Name("com.moongate.workspace.newDownloadRequested")
     static let startAllRequested = Notification.Name("com.moongate.workspace.startAllRequested")
     static let searchRequested = Notification.Name("com.moongate.workspace.searchRequested")
+    /// ⇧⌘V：把剪贴板里的链接带进「新建下载」。
+    static let pasteLinksRequested = Notification.Name("com.moongate.workspace.pasteLinksRequested")
 }
 
 /// 根级「新建下载」sheet：粘贴链接，选好字幕，点「下载」就开始。
@@ -56,6 +58,12 @@ struct RootNewDownloadSheet: View {
         .frame(width: 500)
         .interactiveDismissDisabled(isSubmitting)
         .onAppear { prepare() }
+        .onReceive(NotificationCenter.default.publisher(for: AppWorkspaceCommand.pasteLinksRequested)) { _ in
+            // 已经打开时再按 ⇧⌘V：把剪贴板里的链接追加进来。
+            if let links = model.clipboardLinksForNewDownload() {
+                _ = appendLinks(from: links)
+            }
+        }
         .onDisappear {
             if isSubmitting { model.cancelParse() }
             submitTask?.cancel()

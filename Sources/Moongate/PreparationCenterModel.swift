@@ -1,5 +1,8 @@
 import Combine
 import Foundation
+#if canImport(MoongateCore)
+import MoongateCore
+#endif
 
 /// Shared observable state for onboarding and Settings' preparation center.
 ///
@@ -29,9 +32,9 @@ final class PreparationCenterModel: ObservableObject {
             case .idle:
                 nil
             case .refreshing:
-                "正在检查组件…"
+                CoreL10n.t(L.Dependency.checking)
             case .cancelling:
-                "正在取消检查…"
+                CoreL10n.t(L.Dependency.cancellingCheck)
             case .failed(let message):
                 message
             }
@@ -136,6 +139,6 @@ final class PreparationCenterModel: ObservableObject {
         refreshTask = nil
         let message = (error as? LocalizedError)?.errorDescription
             ?? error.localizedDescription
-        refreshState = .failed(message.isEmpty ? "无法检查组件状态。" : message)
+        refreshState = .failed(message.isEmpty ? CoreL10n.t(L.Dependency.checkFailed) : message)
     }
 }

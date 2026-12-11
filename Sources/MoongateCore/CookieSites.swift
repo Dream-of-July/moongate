@@ -169,6 +169,27 @@ public enum CookieSites {
         )
     }
 
+    /// 设置里的站点登录状态：只看已保存的 jar 里有没有未过期的认证 cookie。
+    /// 只返回判定，不返回也不记录任何 cookie 内容。
+    /// - ready：有未过期的认证 cookie，下载时会带上登录状态。
+    /// - signedOut：jar 里只剩访客 cookie 或认证 cookie 都已过期。
+    /// - empty：没有属于该站点的可用记录。
+    public static func savedLoginVerdict(
+        _ site: CookieSite,
+        records: [NetscapeCookieFile.Record],
+        now: Date = Date()
+    ) -> CookieExportVerdict {
+        let nowSeconds = Int(now.timeIntervalSince1970)
+        let live = records.filter { record in
+            guard domainAllowed(site, record.domain) else { return false }
+            // 没有过期时间的是会话 cookie，下载器同样会带上。
+            guard let expiry = record.expiresEpochSeconds else { return true }
+            return expiry > nowSeconds
+        }
+        if live.isEmpty { return .empty }
+        return live.contains(where: { site.authCookieNames.contains($0.name) }) ? .ready : .signedOut
+    }
+
     /// 当前会话的认证 cookie 指纹（仅用于内存内比较「网页会话是否与已保存的 jar 相同」，绝不显示或写日志）。
     public static func authSignature(_ site: CookieSite, cookies: [HTTPCookie]) -> Set<String> {
         var signature = Set<String>()

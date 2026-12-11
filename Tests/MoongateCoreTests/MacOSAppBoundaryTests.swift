@@ -1,50 +1,104 @@
 import XCTest
 
 final class MacOSAppBoundaryTests: XCTestCase {
-    func testAppSettingsCommandOpensStandaloneSettingsWindow() throws {
+    func testSettingsCommandOpensTheSettingsWindow() throws {
         let source = try appSource()
-        let commandBody = try XCTUnwrap(functionBody(prefix: "CommandGroup(replacing: .appSettings)", in: source))
+        let commandBody = try XCTUnwrap(functionBody(prefix: "private struct SettingsCommandButton", in: source))
 
-        XCTAssertTrue(source.contains(".commands {"))
         XCTAssertTrue(source.contains("CommandGroup(replacing: .appSettings)"))
         XCTAssertTrue(commandBody.contains("model.showSettings = true"))
+        XCTAssertTrue(commandBody.contains("openWindow(id: \"settings\")"),
+                      "主窗口关着、或设置窗口被挡在后面时，⌘, 也要能把它带到最前")
         XCTAssertTrue(commandBody.contains(".keyboardShortcut(\",\", modifiers: .command)"))
-        // 不使用 SwiftUI 的 Settings 场景（那是 preferences 风格）；命令本身也不直接构造 SettingsView。
-        XCTAssertFalse(source.contains("Settings {"))
         XCTAssertFalse(commandBody.contains("SettingsView(model:"))
-        // 11c：设置改为独立 Window 场景，只保留红灯关闭；关闭时复位 showSettings 并消费挂起动作。
+
+        // 设置是一个普通的独立窗口；关闭时复位 showSettings 并接着弹出挂起的登录 / 组件安装。
         XCTAssertTrue(source.contains("Window(localizer.t(L.App.settingsWindowTitle), id: \"settings\")"))
         XCTAssertTrue(source.contains("SettingsView(model: model)"))
-        XCTAssertTrue(source.contains("SettingsWindowAccessor()"))
-        XCTAssertTrue(source.contains("standardWindowButton(.miniaturizeButton)?.isHidden = true"))
-        XCTAssertTrue(source.contains("standardWindowButton(.zoomButton)?.isHidden = true"))
-        XCTAssertTrue(source.contains("window.styleMask.remove([.miniaturizable, .resizable])"))
         XCTAssertTrue(source.contains("model.consumePendingSettingsActions()"))
+        XCTAssertFalse(source.contains("SettingsWindowAccessor"), "不再用 AppKit 改写设置窗口的按钮")
+        XCTAssertFalse(source.contains("standardWindowButton"))
+        XCTAssertFalse(source.contains("styleMask"))
     }
 
-    func testLibraryWorkspaceWindowAndCommandsHaveNativeFallbacks() throws {
+    func testMainWindowHasASensibleSizeAndStandardMenuCommands() throws {
         let source = try appSource()
         let content = try contentViewSource()
         let rootHost = try appRootHostSource()
 
-        XCTAssertTrue(source.contains(".defaultSize(width: 1440, height: 900)"))
+        XCTAssertTrue(source.contains("Window(localizer.t(L.App.title), id: \"main\")"))
+        XCTAssertTrue(source.contains(".defaultSize(width: 1180, height: 760)"))
         XCTAssertTrue(source.contains(".windowResizability(.contentMinSize)"))
-        XCTAssertTrue(content.contains(".frame(minWidth: 900, minHeight: 640)"))
+        XCTAssertTrue(content.contains(".frame(minWidth: 860, minHeight: 560)"))
 
-        XCTAssertTrue(source.contains("AppWorkspaceCommand.newDownloadRequested"))
-        XCTAssertTrue(source.contains(".keyboardShortcut(\"n\", modifiers: .command)"))
-        XCTAssertTrue(source.contains("AppWorkspaceCommand.searchRequested"))
-        XCTAssertTrue(source.contains(".keyboardShortcut(\"f\", modifiers: .command)"))
-        XCTAssertTrue(source.contains("Toggle(localizer.t(L.Library.workspaceToggle)"),
-                      "新布局必须保留菜单级 legacy fallback")
+        // 新建下载 ⌘N、粘贴链接 ⇧⌘V、查找 ⌘F、设置 ⌘,、检查更新。
+        XCTAssertTrue(source.contains("command: AppWorkspaceCommand.newDownloadRequested,\n                    key: \"n\","))
+        XCTAssertTrue(source.contains("command: AppWorkspaceCommand.pasteLinksRequested,\n                    key: \"v\",\n                    modifiers: [.command, .shift],"))
+        XCTAssertTrue(source.contains("command: AppWorkspaceCommand.searchRequested,\n                    key: \"f\","))
+        XCTAssertTrue(source.contains("AppWorkspaceCommand.startAllRequested"))
+        XCTAssertTrue(source.contains("updater.checkForUpdates()"))
+        XCTAssertTrue(source.contains(".disabled(!updater.canCheckForUpdates)"))
+        XCTAssertTrue(source.contains(".disabled(!hasWaitingTasks)"),
+                      "没有待开始或已暂停的任务时「全部开始」置灰")
+        XCTAssertTrue(source.contains("item.isDeferredDraft || (item.isPaused && item.stage != .cancelling)"),
+                      "菜单与资料库对「可以开始」的判断一致，暂停的任务也算")
+        XCTAssertTrue(source.contains("isEnabled: !rootFlowIsBusy"),
+                      "欢迎页、登录或组件安装占着窗口时，新建下载和查找置灰")
+
+        // 旧的双界面开关和不标准的快捷键都不再存在。
+        XCTAssertFalse(source.contains("useLibraryWorkspace"))
+        XCTAssertFalse(source.contains("key: \"l\""))
+        XCTAssertFalse(source.contains("keyboardShortcut(\"l\""))
+        XCTAssertFalse(source.contains("pasteAndParse"))
+
+        XCTAssertTrue(rootHost.contains("static let pasteLinksRequested"))
+        XCTAssertTrue(content.contains("AppWorkspaceCommand.pasteLinksRequested"),
+                      "⇧⌘V 打开新建下载，窗口会用剪贴板里的链接预填")
+        XCTAssertTrue(rootHost.contains("model.clipboardLinksForNewDownload()"))
         XCTAssertTrue(rootHost.contains("await model.startNewDownloads(from: text, configuration: configuration)"),
                       "⌘N 的新建下载 sheet 确认后直接开始下载")
     }
 
-    func testSearchCommandKeepsLegacyFallbackFunctional() throws {
+    func testRootPresentsOneSheetAtATimeAndLosesNone() throws {
+        let content = try contentViewSource()
+
+        XCTAssertEqual(content.components(separatedBy: ".sheet(").count - 1, 1,
+                       "根视图只有一个 sheet 出口，同一时间只会呈现一张")
+        XCTAssertTrue(content.contains(".sheet(item: $presentedSheet, onDismiss: { reconcileSheets() })"),
+                      "前一张收起后接着呈现排队中的下一张")
+        for hosted in [
+            "RootNewDownloadSheet(model: model)",
+            "DownloadFirstOnboardingView(model: model)",
+            "DependencySetupSheet(model: model)",
+            "LoginSheet(",
+        ] {
+            XCTAssertTrue(content.contains(hosted), "\(hosted) 由根视图呈现")
+        }
+        XCTAssertTrue(content.contains("LibraryWorkspaceView(model: model, workspace: libraryWorkspace)"))
+
+        let reconcile = try XCTUnwrap(functionBody(prefix: "private func reconcileSheets", in: content))
+        XCTAssertTrue(reconcile.contains("if !isRequested(current) {"))
+        XCTAssertTrue(reconcile.contains("presentedSheet = nextSheet(includingNewDownload: false)"))
+
+        let closed = try XCTUnwrap(functionBody(prefix: "private func sheetDidChange", in: content))
+        XCTAssertTrue(closed.contains("model.cancelLogin()"))
+        XCTAssertTrue(closed.contains("model.closeDependencySetup()"))
+        XCTAssertTrue(closed.contains("wantsNewDownload = false"))
+    }
+
+    func testNotificationPermissionWaitsForTheFirstDownload() throws {
         let source = try appSource()
-        XCTAssertTrue(source.contains("if useLibraryWorkspace {\n                    Button(localizer.t(L.Library.searchLibrary))"))
-        XCTAssertTrue(source.contains("} else {\n                    Button(localizer.t(L.Main.urlInputAccessibility))"))
+        let content = try contentViewSource()
+
+        let launch = try XCTUnwrap(functionBody(prefix: "func applicationDidFinishLaunching", in: source))
+        XCTAssertFalse(launch.contains("requestCompletionNotificationAuthorization"),
+                       "不在启动时弹通知权限对话框")
+        XCTAssertFalse(launch.contains("requestAuthorization"))
+        XCTAssertTrue(launch.contains("CookieMigration.migrateGlobalToPerSite("))
+
+        let request = try XCTUnwrap(functionBody(prefix: "private func requestNotificationAuthorizationIfNeeded", in: content))
+        XCTAssertTrue(request.contains("guard hasTasks, !didRequestNotificationAuthorization else { return }"))
+        XCTAssertTrue(request.contains("AppDelegate.requestCompletionNotificationAuthorization()"))
     }
 
     func testNewDownloadStartsImmediatelyAndSurfacesEveryBlocker() throws {

@@ -109,9 +109,10 @@ final class MacOSLoginBoundaryTests: XCTestCase {
     /// 关闭登录窗的任何途径都要清掉等待登录的状态；登录完成后重试在等这次登录的任务。
     func testDismissalAlwaysCancelsAndCompletionRetriesWaitingWork() throws {
         let contentView = try source(named: "ContentView.swift")
-        let bindingBody = try XCTUnwrap(functionBody(prefix: "private var loginSheetBinding", in: contentView))
-        XCTAssertTrue(bindingBody.contains("model.cancelLogin()"))
-        XCTAssertFalse(bindingBody.contains("model.loginSite = nil"))
+        let closedBody = try XCTUnwrap(functionBody(prefix: "private func sheetDidChange", in: contentView))
+        XCTAssertTrue(closedBody.contains("model.cancelLogin()"))
+        XCTAssertFalse(closedBody.contains("model.loginSite = nil"))
+        XCTAssertTrue(contentView.contains("onCancel: { model.cancelLogin() }"))
 
         let viewModel = try source(named: "ViewModel.swift")
         let cancelBody = try XCTUnwrap(functionBody(prefix: "func cancelLogin()", in: viewModel))

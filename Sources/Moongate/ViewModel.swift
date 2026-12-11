@@ -122,7 +122,6 @@ final class ViewModel: ObservableObject {
     @Published var importedSubtitleFileURL: URL?
     /// Ready 页语言区是否展开（默认折叠：只显示推荐语言，展开后才显示其他语言与来源细节）。
     @Published var languageSectionExpanded: Bool = false
-    @Published var showSourceLanguagePicker: Bool = false
     /// Ready 页单视频原声语言偏好。默认跟随全局设置；只影响当前选档页。
     @Published var readySourceLanguagePreference: String = "auto"
     var readySourceLanguageIntent: SourceLanguageIntent {
@@ -220,11 +219,6 @@ final class ViewModel: ObservableObject {
     /// 修复流程结束后 Sheet 重新打开并原样恢复，链接不会丢。只在内存里，不持久化。
     @Published private(set) var newDownloadCarryover: NewDownloadCarryover?
     private var pendingNewDownloadRecovery: PendingNewDownloadRecovery?
-    /// 触发器：自增时 ContentView 重新聚焦链接输入框（入队后方便继续粘贴）。
-    @Published var requestUrlFocus = 0
-    /// 队列浮层形态：true=铺满内容区，false=缩成底部小把手。
-    /// 开始解析新链接时自动收起（让位给下载设置），入队完成/回到空闲时自动铺满。
-    @Published var queueExpanded = false
     @Published private(set) var runtimeTranslationReadiness: TranslationReadiness?
     private var runtimeTranslationReadinessContext: TranslationContext?
     @Published private(set) var runtimeSummaryReadiness: TranslationReadiness?
@@ -327,7 +321,6 @@ final class ViewModel: ObservableObject {
     // MARK: - 行为
 
     func onAppear() {
-        prefillFromClipboardIfAppropriate()
         showOnboardingIfNeeded()
         checkForUpdatesIfNeeded()
         refreshTranslationRuntimeReadiness()
@@ -342,33 +335,6 @@ final class ViewModel: ObservableObject {
 
     func dismissSheetsForUpdateUI() {
         showSettings = false
-    }
-
-    /// 视图出现或 App 激活时：处于可输入阶段且输入框为空，用剪贴板里的链接预填（不自动解析）。
-    func prefillFromClipboardIfAppropriate() {
-        switch stage {
-        case .idle, .ready:
-            break
-        default:
-            return
-        }
-        guard urlText.isEmpty else { return }
-        guard let clip = NSPasteboard.general.string(forType: .string)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-            clip.lowercased().hasPrefix("http") else { return }
-        urlText = clip
-    }
-
-    /// 「一键粘贴」：直接读剪贴板（绕过输入框对多行粘贴的处理差异），填入后立即解析。
-    func pasteAndParse() {
-        guard !isParsing else { return }
-        guard let clip = NSPasteboard.general.string(forType: .string)?
-            .trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty else {
-            enqueueNotice = CoreL10n.t(L.Main.clipboardEmpty)
-            return
-        }
-        urlText = clip
-        parse()
     }
 
     func parse() {
@@ -395,7 +361,6 @@ final class ViewModel: ObservableObject {
             retryAction = nil
             failedNeedsLogin = nil
             failedNeedsDependency = false
-            queueExpanded = false
             stage = .failed(CoreL10n.t(L.Main.invalidURL))
             return
         }
@@ -405,7 +370,6 @@ final class ViewModel: ObservableObject {
         failedNeedsLogin = nil
         failedNeedsDependency = false
         enqueueNotice = nil
-        queueExpanded = false
         stage = .resolving
         chosenCandidate = nil
         parseTask?.cancel()
@@ -476,22 +440,6 @@ final class ViewModel: ObservableObject {
         return urls
     }
 
-    /// 三栏原型「添加任务」入口：从一段文本提取一或多个链接，按默认设置（最高画质、
-    /// 当前字幕模式）自动入队，不经 ready 配置页。复用批量自动入队引擎；对单个链接也走
-    /// 同一路径（直接入队，不进入单流程的 choosing/ready 阶段）。空输入或无有效链接时
-    /// 设 enqueueNotice 提示并返回。
-    func addTasks(from text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isParsing else { return }
-        hydrateCredentials()
-        let urls = Self.extractURLs(from: trimmed)
-        guard !urls.isEmpty else {
-            enqueueNotice = CoreL10n.t(L.Main.invalidURL)
-            return
-        }
-        processBatch(urls)
-    }
-
     // MARK: - 新建下载
 
     /// 「新建下载」的唯一入口：逐条解析链接并立即开始下载，返回结构化结果。
@@ -559,6 +507,19 @@ final class ViewModel: ObservableObject {
         guard let clip = NSPasteboard.general.string(forType: .string) else { return nil }
         let urls = Self.extractURLs(from: clip)
         return urls.isEmpty ? nil : urls.joined(separator: "\n")
+    }
+
+    /// 资料库把拖入、粘贴或要重新下载的链接交给「新建下载」：Sheet 打开时原样带入，
+    /// 由用户确认后才开始下载。文本里没有 http(s) 链接时什么也不做。
+    func presentNewDownload(prefilledWith text: String) {
+        let links = Self.extractURLs(from: text)
+        guard !links.isEmpty else { return }
+        newDownloadCarryover = NewDownloadCarryover(
+            text: links.joined(separator: "\n"),
+            draft: .defaults(from: settings),
+            issues: []
+        )
+        NotificationCenter.default.post(name: AppWorkspaceCommand.newDownloadRequested, object: nil)
     }
 
     /// Sheet 在收起自己之前调用：记下链接与选项，随后打开登录或组件安装流程。
@@ -1201,7 +1162,6 @@ final class ViewModel: ObservableObject {
         enqueueNotice = nil
         candidates = []
         chosenCandidate = nil
-        queueExpanded = false
         stage = .resolving
         let currentSettings = queuedConfiguration?.applying(to: settings) ?? settings
         let sourcePolicy = queuedConfiguration?.subtitleSourcePolicy ?? subtitleSourcePolicy
@@ -1401,8 +1361,6 @@ final class ViewModel: ObservableObject {
             )
         }
         enqueueNotice = Self.batchSummary(for: result)
-        queueExpanded = true
-        requestUrlFocus += 1
         return result
     }
 
@@ -1414,7 +1372,6 @@ final class ViewModel: ObservableObject {
         batchStatusText = nil
         newDownloadProgress = nil
         stage = .idle
-        queueExpanded = true
     }
 
     func cancelParse() {
@@ -1426,7 +1383,6 @@ final class ViewModel: ObservableObject {
             batchStatusText = nil
             newDownloadProgress = nil
             stage = .idle
-            queueExpanded = true
         case .analyzing:
             session += 1
             parseTask?.cancel()
@@ -1565,9 +1521,6 @@ final class ViewModel: ObservableObject {
         failedNeedsLogin = nil
         failedNeedsDependency = false
         enqueueNotice = CoreL10n.t(L.Main.enqueuedTitle, info.title)
-        // 入队即铺满队列（新任务落位可见），重新聚焦输入框方便直接粘贴下一条。
-        queueExpanded = true
-        requestUrlFocus += 1
     }
 
     /// Creates a distinct QueueItem for a completed library version. Each
@@ -1835,7 +1788,6 @@ final class ViewModel: ObservableObject {
             reuseExistingArtifacts: reuseExistingArtifacts
         )
         enqueueNotice = CoreL10n.t(L.Download.reprocessTaskCreated, item.title)
-        queueExpanded = true
         return taskID
     }
 
@@ -2375,7 +2327,6 @@ final class ViewModel: ObservableObject {
         urlText = ""
         resetSummary()
         stage = .idle
-        queueExpanded = true
         selectedFormatID = nil
         primarySubtitleTrackID = nil
         importedSubtitleFileURL = nil

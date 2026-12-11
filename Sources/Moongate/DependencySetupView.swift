@@ -138,182 +138,263 @@ final class DependencyInstaller: ObservableObject {
     }
 }
 
+/// 下载组件安装窗：列出需要的组件和状态，一个主按钮，安装时显示进度，失败时说清原因。
+/// 只有用户点了安装按钮才会运行安装；打开这个窗口本身只做本机检查。
 struct DependencySetupSheet: View {
     @ObservedObject var model: ViewModel
     @StateObject private var installer = DependencyInstaller()
     @EnvironmentObject private var localizer: Localizer
+    @State private var showLog = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.emptyStack) {
+        VStack(spacing: 0) {
+            header
+            Form {
+                componentSection
+                if !installer.brewAvailable {
+                    noBrewSection
+                }
+                if showsActivity {
+                    activitySection
+                }
+            }
+            .formStyle(.grouped)
+            .frame(minHeight: 260)
+            Divider()
+            actionBar
+        }
+        .frame(width: 500)
+        .animation(.smooth(duration: 0.3), value: installer.components)
+        .animation(.smooth(duration: 0.3), value: installer.inFlightFormulas)
+        .task { await installer.refresh() }
+    }
+
+    // MARK: - 标题
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
             Text(localizer.t(L.Dependency.title))
                 .font(.title3.weight(.semibold))
             Text(localizer.t(L.Dependency.description))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Spacing.xxl)
+        .padding(.top, Spacing.xxl)
+        .padding(.bottom, Spacing.md)
+    }
 
-            VStack(spacing: 0) {
-                if !installer.hasChecked {
-                    HStack(spacing: Spacing.md) {
-                        ProgressView()
-                            .controlSize(.small)
-                            .accessibilityLabel(localizer.t(L.Dependency.checkingAccessibility))
-                        Text(localizer.t(L.Dependency.checking))
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                    }
-                    .padding(.horizontal, Spacing.lg)
-                    .padding(.vertical, Spacing.rowGutter)
-                } else {
-                    ForEach(installer.components) { component in
-                        HStack(spacing: Spacing.rowGutter) {
-                            componentStatusIcon(component)
-                                .frame(width: 18, height: 18)
-                            VStack(alignment: .leading, spacing: Spacing.xxs) {
-                                HStack(spacing: Spacing.sm) {
-                                    Text(component.id)
-                                        .font(.body.monospaced())
-                                }
-                                Text(componentPurposeText(component))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text(componentStatusText(component))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .contentTransition(.opacity)
-                        }
-                        .padding(.horizontal, Spacing.lg)
-                        .padding(.vertical, Spacing.md)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel(componentAccessibilityLabel(component))
-                        .accessibilityValue(componentStatusText(component))
-                        if component.id != installer.components.last?.id {
-                            Divider().padding(.leading, Spacing.lg)
-                        }
-                    }
-                }
-            }
-            .animation(.smooth(duration: 0.35), value: installer.components)
-            .animation(.smooth(duration: 0.35), value: installer.inFlightFormulas)
-            .background(
-                RoundedRectangle(cornerRadius: Radius.thumbnailCard, style: .continuous)
-                    .fill(.quaternary.opacity(0.55))
-            )
+    // MARK: - 组件列表
 
-            if installer.brewAvailable {
-                if !installer.allInstalled {
-                    VStack(alignment: .leading, spacing: Spacing.xs) {
-                        Text(localizer.t(L.Dependency.installNotice))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(installer.missingFormulaList)
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
-                    }
-                    .padding(Spacing.rowGutter)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: Radius.thumbnailCard, style: .continuous)
-                            .fill(.quaternary.opacity(0.35))
-                    )
-                }
-                if !installer.log.isEmpty {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            Text(installer.log)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(Spacing.md)
-                                .id("tail")
-                        }
-                        .frame(height: 140)
-                        .background(
-                            RoundedRectangle(cornerRadius: Radius.thumbnailCard, style: .continuous)
-                                .fill(.quaternary.opacity(0.35))
-                        )
-                        .accessibilityLabel(localizer.t(L.Dependency.logAccessibility))
-                        .onChange(of: installer.log) {
-                            proxy.scrollTo("tail", anchor: .bottom)
-                        }
-                    }
+    private var componentSection: some View {
+        Section {
+            if installer.hasChecked {
+                ForEach(installer.components) { component in
+                    componentRow(component)
                 }
             } else {
-                VStack(alignment: .leading, spacing: Spacing.md) {
-                    Text(localizer.t(L.Dependency.noBrewTitle))
-                        .font(.callout)
-                    Text(localizer.t(L.Dependency.noBrewDescription))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button(localizer.t(L.Dependency.openBrew)) {
-                        NSWorkspace.shared.open(URL(string: "https://brew.sh/zh-cn/")!)
-                    }
-                    .buttonStyle(.bordered)
-                    .help(localizer.t(L.Dependency.openBrewHelp))
-                    .accessibilityHint(localizer.t(L.Dependency.openBrewHint))
-                }
+                checkingRow
             }
+        } footer: {
+            if installer.hasChecked, installer.brewAvailable, !installer.allInstalled {
+                installFootnote
+            }
+        }
+    }
 
-            if let errorText = dependencyErrorText(installer.error) {
-                Text(errorText)
+    private var checkingRow: some View {
+        HStack(spacing: Spacing.md) {
+            ProgressView()
+                .controlSize(.small)
+                .accessibilityLabel(localizer.t(L.Dependency.checkingAccessibility))
+            Text(localizer.t(L.Dependency.checking))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func componentRow(_ component: DependencySetup.Component) -> some View {
+        HStack(spacing: Spacing.lg) {
+            componentStatusIcon(component)
+                .frame(width: 20, height: 20)
+            VStack(alignment: .leading, spacing: Spacing.xxs) {
+                Text(componentPurposeText(component))
+                Text(component.id)
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: Spacing.md)
+            Text(componentStatusText(component))
+                .foregroundStyle(.secondary)
+                .contentTransition(.opacity)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(componentAccessibilityLabel(component))
+        .accessibilityValue(componentStatusText(component))
+    }
+
+    /// 安装前说清楚会发生什么：用 Homebrew 安装哪些东西。
+    private var installFootnote: some View {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            Text(localizer.t(L.Dependency.installNotice))
+                .fixedSize(horizontal: false, vertical: true)
+            Text(installer.missingFormulaList)
+                .textSelection(.enabled)
+        }
+    }
+
+    // MARK: - 没有 Homebrew
+
+    private var noBrewSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                Text(localizer.t(L.Dependency.noBrewTitle))
+                Text(localizer.t(L.Dependency.noBrewDescription))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
 
-            HStack {
-                Button(localizer.t(L.Dependency.refresh)) {
-                    Task { await installer.refresh() }
+    // MARK: - 进度与结果
+
+    private var showsActivity: Bool {
+        installer.isRunning || installer.error != nil || !installer.log.isEmpty
+    }
+
+    private var activitySection: some View {
+        Section {
+            if installer.isRunning {
+                installProgress
+            }
+            if let errorText = dependencyErrorText(installer.error) {
+                Label {
+                    Text(errorText)
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
                 }
-                .disabled(installer.isRunning || !installer.hasChecked)
-                .help(localizer.t(L.Dependency.refreshHelp))
-                .accessibilityHint(localizer.t(L.Dependency.refreshHint))
-                Spacer()
-                Button {
-                    installer.cancel()
-                    model.closeDependencySetup()
-                } label: {
-                    Text(installer.isRunning ? localizer.t(L.Dependency.cancelInstallAndClose) : localizer.t(L.Common.close))
-                }
-                .help(closeButtonHelpText)
-                .accessibilityHint(closeButtonHelpText)
-                if installer.hasChecked {
-                    if installer.allInstalled {
-                        Button(localizer.t(L.Dependency.done)) {
-                            model.completeDependencySetup()
-                        }
-                        .buttonStyle(.borderedProminent)
-                    } else if installer.brewAvailable {
-                        Button {
-                            installer.install()
-                        } label: {
-                            if installer.isRunning {
-                                HStack(spacing: Spacing.sm) {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                        .accessibilityLabel(localizer.t(L.Dependency.installingMissingAccessibility))
-                                    Text(localizer.t(L.Dependency.installing))
-                                }
-                            } else {
-                                Text(localizer.t(L.Dependency.installMissing))
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(installer.isRunning)
-                        .help(localizer.t(L.Dependency.installHelp))
-                        .accessibilityHint(localizer.t(L.Dependency.installHint))
-                    }
+            }
+            if !installer.log.isEmpty {
+                DisclosureGroup(localizer.t(L.Dependency.showLog), isExpanded: $showLog) {
+                    installLog
                 }
             }
         }
-        .padding(Spacing.xxl)
-        .frame(width: 480)
-        .task { await installer.refresh() }
+    }
+
+    private var installProgress: some View {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
+            Text(localizer.t(L.Dependency.installing))
+            ProgressView()
+                .progressViewStyle(.linear)
+                .accessibilityLabel(localizer.t(L.Dependency.installingMissingAccessibility))
+        }
+    }
+
+    private var installLog: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                Text(installer.log)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .id("tail")
+            }
+            .frame(height: 140)
+            .accessibilityLabel(localizer.t(L.Dependency.logAccessibility))
+            .onChange(of: installer.log) {
+                proxy.scrollTo("tail", anchor: .bottom)
+            }
+        }
+    }
+
+    // MARK: - 操作
+
+    private var actionBar: some View {
+        HStack(spacing: Spacing.md) {
+            refreshButton
+            Spacer(minLength: 0)
+            closeButton
+            primaryButton
+        }
+        .padding(.horizontal, Spacing.xxl)
+        .padding(.vertical, Spacing.lg)
+    }
+
+    private var refreshButton: some View {
+        Button(localizer.t(L.Dependency.refresh)) {
+            Task { await installer.refresh() }
+        }
+        .disabled(installer.isRunning || !installer.hasChecked)
+        .help(localizer.t(L.Dependency.refreshHelp))
+        .accessibilityHint(localizer.t(L.Dependency.refreshHint))
+    }
+
+    /// 安装进行中时，这个按钮会先终止安装再关闭，文案和说明都随之变化。
+    private var closeButton: some View {
+        Button {
+            installer.cancel()
+            model.closeDependencySetup()
+        } label: {
+            Text(installer.isRunning ? localizer.t(L.Dependency.cancelInstallAndClose) : localizer.t(L.Common.close))
+        }
+        .keyboardShortcut(installer.isRunning ? nil : KeyboardShortcut.cancelAction)
+        .help(closeButtonHelpText)
+        .accessibilityHint(closeButtonHelpText)
+    }
+
+    /// 任何时候只有一个主按钮：全部就绪 → 完成；能装 → 安装；没有 Homebrew → 去官网。
+    @ViewBuilder
+    private var primaryButton: some View {
+        if !installer.hasChecked {
+            EmptyView()
+        } else if installer.allInstalled {
+            Button(localizer.t(L.Dependency.done)) {
+                model.completeDependencySetup()
+            }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+        } else if installer.brewAvailable {
+            installButton
+        } else {
+            openBrewButton
+        }
+    }
+
+    private var installButton: some View {
+        Button(localizer.t(L.Dependency.installMissing)) {
+            installer.install()
+        }
+        .buttonStyle(.borderedProminent)
+        .keyboardShortcut(.defaultAction)
+        .disabled(installer.isRunning)
+        .help(localizer.t(L.Dependency.installHelp))
+        .accessibilityHint(localizer.t(L.Dependency.installHint))
+    }
+
+    private var openBrewButton: some View {
+        Button(localizer.t(L.Dependency.openBrew)) {
+            if let url = URL(string: brewHomepage) {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .help(localizer.t(L.Dependency.openBrewHelp))
+        .accessibilityHint(localizer.t(L.Dependency.openBrewHint))
+    }
+
+    /// Homebrew 官网按界面语言打开对应的页面。
+    private var brewHomepage: String {
+        switch localizer.resolved {
+        case .zhHans: return "https://brew.sh/zh-cn/"
+        case .zhHant: return "https://brew.sh/zh-tw/"
+        case .en: return "https://brew.sh/"
+        }
     }
 
     private func componentAccessibilityLabel(_ component: DependencySetup.Component) -> String {

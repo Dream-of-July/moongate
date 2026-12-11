@@ -133,8 +133,9 @@ final class LocalRecognitionCapabilityBoundaryTests: XCTestCase {
 
         let ordinarySettings = [
             try XCTUnwrap(functionBody(named: "settingsPaneDetail", in: settings)),
-            try XCTUnwrap(functionBody(named: "localRecognitionPreferencesSection", in: settings)),
-            try XCTUnwrap(functionBody(named: "translationConfigSection", in: settings)),
+            try XCTUnwrap(functionBody(named: "recognitionSection", in: settings)),
+            try XCTUnwrap(functionBody(named: "translationServiceSection", in: settings)),
+            try XCTUnwrap(functionBody(named: "componentsSection", in: settings)),
             try XCTUnwrap(functionBody(named: "storageSection", in: settings)),
         ].joined(separator: "\n")
         let newDownloadDefaultPath = try XCTUnwrap(section(
@@ -145,7 +146,7 @@ final class LocalRecognitionCapabilityBoundaryTests: XCTestCase {
         let settingsBody = try XCTUnwrap(section(
             in: settings,
             from: "var body: some View {",
-            to: "private func recordDraftChange"
+            to: "func recordDraftChange"
         ))
 
         for term in ["PreparationCenter", "Whisper", "VAD", "系统语言包"] {
@@ -160,7 +161,9 @@ final class LocalRecognitionCapabilityBoundaryTests: XCTestCase {
         XCTAssertFalse(capabilitySheet.contains("运行时"))
         XCTAssertFalse(capabilitySheet.contains("下载运行时"))
 
-        let queuedReadiness = try XCTUnwrap(functionBody(named: "queuedReadinessDetail", in: workspace))
+        let libraryDisplay = try String(contentsOf: packageRoot()
+            .appendingPathComponent("Sources/Moongate/LibraryComponents.swift"))
+        let queuedReadiness = try XCTUnwrap(functionBody(named: "queuedReadinessDetail", in: libraryDisplay))
         XCTAssertTrue(queuedReadiness.contains("L.Library.localRecognitionUnavailable"))
         XCTAssertTrue(queuedReadiness.contains("L.Library.cloudRecognitionUnavailable"))
         XCTAssertFalse(queuedReadiness.contains("return detail"), "底层队列诊断不可原样显示在工作台")
@@ -177,9 +180,15 @@ final class LocalRecognitionCapabilityBoundaryTests: XCTestCase {
         XCTAssertTrue(workspace.contains(".inspector(isPresented:"))
     }
 
+    /// 设置拆成了多个 `Settings*.swift`；主文件排在最前，`var body` 等定位仍落在它上面。
     private func settingsSource() throws -> String {
-        try String(contentsOf: packageRoot()
-            .appendingPathComponent("Sources/Moongate/SettingsView.swift"))
+        let directory = packageRoot().appendingPathComponent("Sources/Moongate")
+        let others = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .filter { $0.hasPrefix("Settings") && $0.hasSuffix(".swift") && $0 != "SettingsView.swift" }
+            .sorted()
+        return try (["SettingsView.swift"] + others)
+            .map { try String(contentsOf: directory.appendingPathComponent($0)) }
+            .joined(separator: "\n")
     }
 
     private func packageRoot() -> URL {
@@ -195,7 +204,8 @@ final class LocalRecognitionCapabilityBoundaryTests: XCTestCase {
             "private func \(name)(",
             "static func \(name)(",
             "private var \(name):",
-            "private var \(name) "
+            "private var \(name) ",
+            "var \(name):"
         ]
         guard let declaration = declarations.compactMap({ source.range(of: $0) }).first,
               let openingBrace = source[declaration.lowerBound...].firstIndex(of: "{") else {

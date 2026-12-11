@@ -81,13 +81,6 @@ final class LibraryWorkspaceModel: ObservableObject {
         case localSpeech
         case cloudASR
 
-        var settingsPaneID: String {
-            switch self {
-            case .localSpeech: "subtitlesLanguage"
-            case .cloudASR: "servicesAccounts"
-            }
-        }
-
         var actionTitle: String {
             switch self {
             case .localSpeech: CoreL10n.t(L.Library.openSubtitlesSettings)
@@ -102,11 +95,74 @@ final class LibraryWorkspaceModel: ObservableObject {
         let remainingSeconds: Double?
         let remainingIsApproximate: Bool
         let isEstimatingRemaining: Bool
-        let statusText: String?
+        /// Paused by the person. The pipeline state stays what it was.
+        let isPaused: Bool
+        /// Started, but still waiting for a free download slot.
+        let isWaitingForSlot: Bool
+        /// One sanitized line that explains a failure. It lives in memory
+        /// only and never contains query strings, credentials or full paths.
+        let failureReason: String?
+        let failureKind: LinkFailureKind?
         /// Queue diagnostics remain private to the queue implementation. The
         /// workspace only needs this typed recovery state to show a stable,
         /// localized explanation for a queued item that cannot start yet.
         let queuedReadiness: QueuedReadinessRecovery?
+    }
+
+    /// The single non-modal feedback channel of the workspace. It dismisses
+    /// itself; only removal offers an action.
+    struct Toast: Identifiable, Equatable {
+        enum Style: Equatable {
+            case info
+            case warning
+        }
+
+        enum Action: Equatable {
+            case undoRemoval
+        }
+
+        let id: UUID
+        let message: String
+        let style: Style
+        let action: Action?
+
+        init(message: String, style: Style = .info, action: Action? = nil) {
+            id = UUID()
+            self.message = message
+            self.style = style
+            self.action = action
+        }
+    }
+
+    /// What is known about the selected item's files on disk. It is computed
+    /// when the selection or the durable record changes, never while a task
+    /// merely reports progress.
+    struct FileStatus: Equatable {
+        /// Where the main video is expected, whether or not it is still there.
+        var videoURL: URL?
+        var videoExists = false
+        var supportsEmbeddedPlayback = false
+        /// An existing file that Finder can reveal.
+        var revealURL: URL?
+        var hasMissingArtifact = false
+    }
+
+    /// The one action that moves an item forward in its current state.
+    enum ItemAction: Equatable {
+        case start
+        case fixRecognition(QueuedReadinessRecovery)
+        case pause
+        case resume
+        case login
+        case updateComponents
+        case retry
+        case restart
+        case downloadAgain
+        case locateFile
+        case prepareLocalRecognition
+        case configureCloudRecognition
+        case play
+        case revealInFinder
     }
 
     struct PlaybackRequest: Equatable {
@@ -185,6 +241,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         didSet {
             rebuildProjectionCache()
             clearSelectionIfRemoved()
+            refreshSelectedFiles()
         }
     }
     @Published var sidebarDestination: SidebarDestination = .all {
@@ -195,8 +252,8 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
     @Published var selectedItemID: UUID? {
         didSet {
-            loadDraftForSelection()
             persistExplicitSelection()
+            refreshSelectedFiles()
         }
     }
     @Published var searchText = "" {
@@ -208,18 +265,23 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// A macOS inspector is opt-in. The system command and toolbar button share
     /// this single binding through SwiftUI's `.inspector(isPresented:)`.
     @Published var showInspector = false
+    /// Bound to the toolbar search field; the Find command sets it.
+    @Published var searchPresented = false
     @Published var processingSheet: ProcessingSheet?
     /// A one-way request from a list context-menu action to the AVKit stage.
     /// Its nonce makes repeated explicit plays of the same item distinguishable.
     @Published private(set) var playbackRequest: PlaybackRequest?
-    @Published var processingDraft = LibraryProcessingConfiguration()
     @Published var showRecoverySheet = false
     @Published private(set) var recoveryCandidates: [LibraryRecoveredCandidate] = []
     @Published private(set) var liveQueueDetails: [UUID: LiveQueueDetails] = [:]
     @Published private(set) var projectedItems: [LibraryProjectedItem] = []
     @Published private(set) var sidebarCounts: [LibraryFilter: Int] = [:]
-    @Published var errorMessage: String?
+    @Published private(set) var toast: Toast?
     @Published private(set) var undoRemovalAvailable = false
+    @Published private(set) var selectedFiles = FileStatus()
+    /// False until the saved library has been read, so an empty state is
+    /// never shown for a library that is still loading.
+    @Published private(set) var isLoaded = false
 
     private let appModel: ViewModel
     private let store: LibraryStore
@@ -229,6 +291,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     private var queueSyncGeneration = 0
     private var artifactSnapshotCache: [UUID: CachedQueueArtifacts] = [:]
     private var removedItemForUndo: MoongateCore.LibraryItem?
+    private var toastDismissTask: Task<Void, Never>?
     /// An index-only removal must not be resurrected by a still-resident
     /// QueueItem on its next progress update. This is session-scoped because
     /// QueueItem itself is intentionally not restored across app launches.
@@ -266,7 +329,10 @@ final class LibraryWorkspaceModel: ObservableObject {
                 self?.receiveQueue(items)
             }
         NotificationCenter.default.publisher(for: AppWorkspaceCommand.searchRequested)
-            .sink { [weak self] _ in self?.requestSearchFocus() }
+            .sink { [weak self] _ in self?.presentSearch() }
+            .store(in: &notificationSubscriptions)
+        NotificationCenter.default.publisher(for: AppWorkspaceCommand.startAllRequested)
+            .sink { [weak self] _ in self?.startAllWaitingTasks() }
             .store(in: &notificationSubscriptions)
 
         Task { [weak self] in
@@ -277,6 +343,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     deinit {
         queueSyncTask?.cancel()
         liveOverlayRefreshTask?.cancel()
+        toastDismissTask?.cancel()
     }
 
     func sidebarCount(for filter: LibraryFilter) -> Int {
@@ -305,6 +372,8 @@ final class LibraryWorkspaceModel: ObservableObject {
         Binding(get: { self.selectedItemID }, set: { self.selectedItemID = $0 })
     }
 
+    var isLibraryEmpty: Bool { envelope.items.isEmpty }
+
     var availableTags: [LibraryTag] {
         envelope.tags.sorted {
             $0.name.localizedStandardCompare($1.name) == .orderedAscending
@@ -313,11 +382,6 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     func queueDetails(for itemID: UUID) -> LiveQueueDetails? {
         liveQueueDetails[itemID]
-    }
-
-    var selectedQueueItem: QueueManager.QueueItem? {
-        guard let selectedItemID else { return nil }
-        return queueItem(for: selectedItemID)
     }
 
     func queueItem(for itemID: UUID) -> QueueManager.QueueItem? {
@@ -377,46 +441,263 @@ final class LibraryWorkspaceModel: ObservableObject {
         }
     }
 
-    /// A durable `ProcessingAttention` is intentionally rendered through one
-    /// typed action instead of reparsing a status sentence in every view.
-    func attentionActionTitle(for itemID: UUID) -> String? {
-        guard let action = processing(for: itemID)?.attention?.primaryAction else { return nil }
-        return switch action {
-        case .login: CoreL10n.t(L.Library.login)
-        case .locateFile: CoreL10n.t(L.Library.locateFileTitle)
-        case .prepareLocalRecognition: CoreL10n.t(L.Library.enableLocalRecognition)
-        case .configureCloudRecognition: CoreL10n.t(L.Library.configureCloudRecognition)
-        case .restart: CoreL10n.t(L.Library.restart)
-        case .retry: CoreL10n.t(L.Library.retryDownload)
-        case .review: CoreL10n.t(L.Library.reviewDetails)
+    /// The action that moves an item forward. A live task answers first; a
+    /// saved record falls back to its durable, typed attention and its files.
+    func primaryAction(for itemID: UUID) -> ItemAction? {
+        if let queueItem = queueItem(for: itemID) {
+            switch queueItem.stage {
+            case .queued:
+                if queueItem.isDeferredDraft {
+                    if let recovery = queuedReadinessRecovery(for: itemID) {
+                        return .fixRecognition(recovery)
+                    }
+                    return .start
+                }
+                return queueItem.isPaused ? .resume : .pause
+            case .downloading, .translating, .burning:
+                return queueItem.isPaused ? .resume : .pause
+            case .cancelling:
+                return nil
+            case .failed:
+                return failedTaskAction(for: itemID, queueItem: queueItem)
+            case .cancelled:
+                return .retry
+            case .done:
+                if queueItem.partialFailure,
+                   let action = attentionAction(for: itemID, hasLiveTask: true) {
+                    return action
+                }
+                return fileAction(for: itemID)
+            }
+        }
+        // A saved video whose subtitles did not finish is still a video:
+        // playing it comes first, and Reprocess stays in the menu.
+        if let saved = processing(for: itemID), saved.state == .partialSuccess,
+           saved.attention == nil || saved.attention?.primaryAction == .retry,
+           fileStatus(for: itemID).videoExists {
+            return .play
+        }
+        if let action = attentionAction(for: itemID, hasLiveTask: false) {
+            return action
+        }
+        if processing(for: itemID)?.state == .cancelled {
+            return .downloadAgain
+        }
+        return fileAction(for: itemID)
+    }
+
+    private func failedTaskAction(for itemID: UUID, queueItem: QueueManager.QueueItem) -> ItemAction {
+        if queueItem.needsLogin != nil {
+            return .login
+        }
+        if let action = attentionAction(for: itemID, hasLiveTask: true), action != .retry {
+            return action
+        }
+        switch liveQueueDetails[itemID]?.failureKind {
+        case .componentMissing, .componentOutdated:
+            return .updateComponents
+        case .loginRequired, .network, .unsupported, .other, .none:
+            return .retry
         }
     }
 
-    func performAttentionAction(for itemID: UUID) {
-        guard let action = processing(for: itemID)?.attention?.primaryAction else { return }
-        switch action {
+    private func attentionAction(for itemID: UUID, hasLiveTask: Bool) -> ItemAction? {
+        guard let attention = processing(for: itemID)?.attention else { return nil }
+        switch attention.primaryAction {
         case .login:
-            if let queueItem = queueItem(for: itemID), queueItem.needsLogin != nil {
-                recoverQueueTask(for: itemID)
-            } else {
-                appModel.openSettings(paneID: "servicesAccounts")
-            }
+            // A saved record has no task waiting for the sign-in. Opening New
+            // Download with its link lets that flow sign in and continue.
+            if hasLiveTask { return .login }
+            return libraryItem(id: itemID)?.source?.supportsRestart == true ? .downloadAgain : .login
+        case .locateFile:
+            return .locateFile
+        case .prepareLocalRecognition:
+            return .prepareLocalRecognition
+        case .configureCloudRecognition:
+            return .configureCloudRecognition
+        case .restart:
+            return libraryItem(id: itemID)?.source?.supportsRestart == true ? .restart : .downloadAgain
+        case .retry:
+            return hasLiveTask ? .retry : .downloadAgain
+        case .review:
+            return hasLiveTask ? .retry : .downloadAgain
+        }
+    }
+
+    private func fileAction(for itemID: UUID) -> ItemAction? {
+        let files = fileStatus(for: itemID)
+        if files.videoExists {
+            return .play
+        }
+        if files.hasMissingArtifact {
+            return .locateFile
+        }
+        if files.revealURL != nil {
+            return .revealInFinder
+        }
+        return nil
+    }
+
+    func perform(_ action: ItemAction, itemID: UUID) {
+        switch action {
+        case .start:
+            guard let queueItem = queueItem(for: itemID), queueItem.isDeferredDraft else { return }
+            _ = appModel.startQueuedTask(id: queueItem.id)
+        case .fixRecognition:
+            openQueuedReadinessRecovery(for: itemID)
+        case .pause:
+            pauseTask(for: itemID)
+        case .resume:
+            resumeTask(for: itemID)
+        case .login:
+            openLogin(for: itemID)
+        case .updateComponents:
+            appModel.showDependencySetup = true
+        case .retry:
+            recoverQueueTask(for: itemID)
+        case .restart:
+            restartInterruptedTask(for: itemID)
+        case .downloadAgain:
+            downloadAgain(itemID: itemID)
         case .locateFile:
             locateMissingArtifact(for: itemID)
         case .prepareLocalRecognition:
             appModel.openLocalASRSettings()
         case .configureCloudRecognition:
             appModel.openCloudASRSettings()
-        case .restart:
-            restartInterruptedTask(for: itemID)
-        case .retry:
-            if queueItem(for: itemID) != nil {
-                recoverQueueTask(for: itemID)
-            } else {
-                NotificationCenter.default.post(name: AppWorkspaceCommand.newDownloadRequested, object: nil)
+        case .play:
+            play(itemID: itemID)
+        case .revealInFinder:
+            revealInFinder(itemID: itemID)
+        }
+    }
+
+    private func openLogin(for itemID: UUID) {
+        if let prompt = queueItem(for: itemID)?.needsLogin {
+            appModel.openLoginForQueueItem(site: prompt.site, loginURL: prompt.loginURL)
+            return
+        }
+        if let source = libraryItem(id: itemID)?.source,
+           let url = URL(string: source.urlString),
+           let host = url.host {
+            appModel.openLoginForQueueItem(site: host, loginURL: url)
+            return
+        }
+        appModel.openSettings(paneID: "servicesAccounts")
+    }
+
+    /// Opens New Download with the saved link filled in. Nothing starts until
+    /// the person confirms in that sheet.
+    private func downloadAgain(itemID: UUID) {
+        if let source = libraryItem(id: itemID)?.source, source.supportsRestart {
+            appModel.presentNewDownload(prefilledWith: source.urlString)
+        } else {
+            requestNewDownload()
+        }
+    }
+
+    func requestNewDownload() {
+        NotificationCenter.default.post(name: AppWorkspaceCommand.newDownloadRequested, object: nil)
+    }
+
+    /// Pasting or dropping text on the library: links open New Download filled
+    /// in; anything else is ignored. Returns whether links were found.
+    @discardableResult
+    func offerNewDownload(from text: String) -> Bool {
+        guard !ViewModel.extractURLs(from: text).isEmpty else { return false }
+        appModel.presentNewDownload(prefilledWith: text)
+        return true
+    }
+
+    /// Plays in the built-in player when the format allows it, otherwise in
+    /// the default app for that file.
+    func play(itemID: UUID) {
+        let files = fileStatus(for: itemID)
+        guard let url = files.videoURL, files.videoExists else {
+            showToast(CoreL10n.t(L.Library.embeddedPlaybackUnavailable), style: .warning)
+            return
+        }
+        if files.supportsEmbeddedPlayback {
+            selectedItemID = itemID
+            playbackRequest = PlaybackRequest(itemID: itemID)
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    // MARK: - Files on disk
+
+    func fileStatus(for itemID: UUID) -> FileStatus {
+        itemID == selectedItemID ? selectedFiles : computeFileStatus(for: itemID)
+    }
+
+    /// Re-reads the selected item's files. Call it when the selection or the
+    /// saved record changes, or when the app becomes active again.
+    func refreshSelectedFiles() {
+        let next = selectedItemID.map { computeFileStatus(for: $0) } ?? FileStatus()
+        if next != selectedFiles {
+            selectedFiles = next
+        }
+    }
+
+    private func computeFileStatus(for itemID: UUID) -> FileStatus {
+        var status = FileStatus()
+        let artifacts = libraryItem(id: itemID)?.latestVersion?.artifacts ?? []
+        guard !artifacts.isEmpty else { return status }
+
+        if let video = artifacts.first(where: { $0.role == .video || $0.role == .renderedVideo }),
+           let url = absoluteURL(for: video) {
+            status.videoURL = url
+            status.videoExists = FileManager.default.fileExists(atPath: url.path)
+            status.supportsEmbeddedPlayback = status.videoExists
+                && ["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased())
+        }
+        if status.videoExists {
+            status.revealURL = status.videoURL
+        }
+        for artifact in artifacts {
+            guard let url = absoluteURL(for: artifact),
+                  FileManager.default.fileExists(atPath: url.path) else {
+                status.hasMissingArtifact = true
+                continue
             }
-        case .review:
-            showInformation(for: itemID)
+            if status.revealURL == nil {
+                status.revealURL = url
+            }
+        }
+        return status
+    }
+
+    // MARK: - Feedback
+
+    /// Shows a short, non-modal message that goes away by itself. A message
+    /// with an action stays a little longer.
+    func showToast(_ message: String, style: Toast.Style = .info, action: Toast.Action? = nil) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let next = Toast(message: trimmed, style: style, action: action)
+        toast = next
+        toastDismissTask?.cancel()
+        let seconds: UInt64 = action == nil ? 4 : 8
+        toastDismissTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            if self.toast?.id == next.id {
+                self.toast = nil
+            }
+        }
+    }
+
+    func dismissToast() {
+        toastDismissTask?.cancel()
+        toastDismissTask = nil
+        toast = nil
+    }
+
+    func performToastAction(_ action: Toast.Action) {
+        switch action {
+        case .undoRemoval:
+            undoRemoveFromLibrary()
         }
     }
 
@@ -425,7 +706,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// relinker accepts only a file still inside the managed downloads folder.
     func locateMissingArtifact(for itemID: UUID) {
         guard missingArtifactLocation(for: itemID) != nil else {
-            errorMessage = CoreL10n.t(L.Library.noMissingArtifact)
+            showToast(CoreL10n.t(L.Library.noMissingArtifact), style: .warning)
             return
         }
 
@@ -465,7 +746,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         guard FileManager.default.fileExists(atPath: selectedURL.path),
               var item = libraryItem(id: itemID),
               let location = missingArtifactLocation(for: itemID) else {
-            errorMessage = CoreL10n.t(L.Library.selectedFileUnavailable)
+            showToast(CoreL10n.t(L.Library.selectedFileUnavailable), style: .warning)
             return
         }
 
@@ -514,23 +795,51 @@ final class LibraryWorkspaceModel: ObservableObject {
             }
             persistItem(item)
         } catch {
-            errorMessage = CoreL10n.t(L.Library.selectedFileOutsideManagedFolder)
+            showToast(CoreL10n.t(L.Library.selectedFileOutsideManagedFolder), style: .warning)
         }
     }
 
-    var hasQueuedTasks: Bool {
-        appModel.queue.items.contains { $0.isDeferredDraft }
+    /// Tasks that are not moving until someone says so: not started yet, or paused.
+    var hasWaitingTasks: Bool {
+        appModel.queue.items.contains { item in
+            item.isDeferredDraft || (item.isPaused && item.stage != .cancelling)
+        }
     }
 
+    /// Starts everything that has not started and resumes everything paused.
     @discardableResult
-    func startSelectedQueuedTask() -> Bool {
-        guard let selectedQueueItem, selectedQueueItem.isDeferredDraft else { return false }
-        return appModel.startQueuedTask(id: selectedQueueItem.id)
+    func startAllWaitingTasks() -> Int {
+        var count = appModel.startAllQueuedTasks()
+        let pausedIDs = appModel.queue.items
+            .filter { $0.isPaused && $0.stage != .cancelling }
+            .map(\.id)
+        for id in pausedIDs where appModel.queue.resume(id) {
+            count += 1
+        }
+        return count
     }
 
-    @discardableResult
-    func startAllQueuedTasks() -> Int {
-        appModel.startAllQueuedTasks()
+    func pauseTask(for itemID: UUID) {
+        guard let queueItem = queueItem(for: itemID) else { return }
+        _ = appModel.queue.pause(queueItem.id)
+    }
+
+    func resumeTask(for itemID: UUID) {
+        guard let queueItem = queueItem(for: itemID) else { return }
+        _ = appModel.queue.resume(queueItem.id)
+    }
+
+    /// Stops a task that is waiting or running. Files that already exist stay.
+    func cancelTask(for itemID: UUID) {
+        guard let queueItem = queueItem(for: itemID) else { return }
+        appModel.queue.cancel(queueItem.id)
+    }
+
+    func canCancelTask(for itemID: UUID) -> Bool {
+        guard let state = processing(for: itemID)?.state, state.isActive, state != .cancelling else {
+            return false
+        }
+        return queueItem(for: itemID) != nil
     }
 
     func recoverQueueTask(for itemID: UUID) {
@@ -545,15 +854,16 @@ final class LibraryWorkspaceModel: ObservableObject {
             } else {
                 appModel.queue.retry(queueItem.id)
             }
-        case .cancelling, .downloading, .translating, .burning, .done, .cancelled:
+        case .cancelled:
+            appModel.queue.retry(queueItem.id)
+        case .done:
+            if queueItem.partialFailure {
+                appModel.queue.retry(queueItem.id)
+            }
+        case .cancelling, .downloading, .translating, .burning:
             break
         }
     }
-
-    /// Window width controls only NavigationSplitView columns. An inspector is
-    /// an explicit user choice and must not appear merely because a window is
-    /// resized.
-    func updateLayout(for _: CGFloat) {}
 
     func toggleInspector() {
         showInspector.toggle()
@@ -582,18 +892,9 @@ final class LibraryWorkspaceModel: ObservableObject {
         processingSheet = nil
     }
 
-    func revealSelectedInFinder() {
-        guard let selectedItemID else { return }
-        revealInFinder(itemID: selectedItemID)
-    }
-
-    func canRevealInFinder(itemID: UUID) -> Bool {
-        revealableArtifactURL(itemID: itemID) != nil
-    }
-
     func revealInFinder(itemID: UUID) {
         guard let url = revealableArtifactURL(itemID: itemID) else {
-            errorMessage = CoreL10n.t(L.Library.revealFileUnavailable)
+            showToast(CoreL10n.t(L.Library.revealFileUnavailable), style: .warning)
             return
         }
         NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -611,34 +912,30 @@ final class LibraryWorkspaceModel: ObservableObject {
         return url
     }
 
+    /// The link worth copying. While the task is still in memory this is the
+    /// exact link that was pasted. A saved record keeps only a link without
+    /// its query, so it is offered only when that still identifies the video.
+    func copyableSourceLink(itemID: UUID) -> String? {
+        if let live = queueItem(for: itemID)?.request.url,
+           let url = URL(string: live),
+           let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            return live
+        }
+        guard let source = libraryItem(id: itemID)?.source, source.supportsRestart else {
+            return nil
+        }
+        return source.urlString
+    }
+
     func copySourceLink(itemID: UUID) {
-        guard let source = libraryItem(id: itemID)?.source?.urlString,
-              !source.isEmpty else {
-            errorMessage = CoreL10n.t(L.Library.sourceLinkUnavailable)
+        guard let link = copyableSourceLink(itemID: itemID) else {
+            showToast(CoreL10n.t(L.Library.sourceLinkUnavailable), style: .warning)
             return
         }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(source, forType: .string)
-    }
-
-    func canPlayEmbeddedVideo(itemID: UUID) -> Bool {
-        guard let artifact = libraryItem(id: itemID)?.latestVersion?.artifacts.first(where: {
-            $0.role == .video || $0.role == .renderedVideo
-        }),
-        let url = absoluteURL(for: artifact) else {
-            return false
-        }
-        return ["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased())
-            && FileManager.default.fileExists(atPath: url.path)
-    }
-
-    func playEmbeddedVideo(itemID: UUID) {
-        guard canPlayEmbeddedVideo(itemID: itemID) else {
-            errorMessage = CoreL10n.t(L.Library.embeddedPlaybackUnavailable)
-            return
-        }
-        selectedItemID = itemID
-        playbackRequest = PlaybackRequest(itemID: itemID)
+        NSPasteboard.general.setString(link, forType: .string)
+        showToast(CoreL10n.t(L.Library.linkCopied))
     }
 
     func consumePlaybackRequest(id: UUID) {
@@ -646,96 +943,117 @@ final class LibraryWorkspaceModel: ObservableObject {
         playbackRequest = nil
     }
 
-    func requestSearchFocus() {
-        NotificationCenter.default.post(name: .moongateLibrarySearchFocus, object: nil)
+    /// Moves keyboard focus to the toolbar search field.
+    func presentSearch() {
+        guard searchPresented else {
+            searchPresented = true
+            return
+        }
+        // Already presented but focus may be elsewhere: present it again.
+        searchPresented = false
+        Task { @MainActor [weak self] in
+            self?.searchPresented = true
+        }
     }
 
-    func configurationBinding(
-        _ keyPath: WritableKeyPath<LibraryProcessingConfiguration, String?>
-    ) -> Binding<String> {
-        Binding(
-            get: { self.processingDraft[keyPath: keyPath] ?? "" },
-            set: { value in
-                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                self.processingDraft[keyPath: keyPath] = trimmed.isEmpty ? nil : trimmed
-                self.persistSelectedQueuedConfiguration()
-            }
-        )
+    // MARK: - Processing options
+
+    /// The options an item was, or will be, processed with. A sheet copies
+    /// this once for the item it was opened for and edits its own copy.
+    func configuration(for itemID: UUID) -> LibraryProcessingConfiguration {
+        processing(for: itemID)?.configuration
+            ?? libraryItem(id: itemID)?.latestVersion?.processing.configuration
+            ?? LibraryProcessingConfiguration()
     }
 
-    var draftSubtitleMode: ChineseSubtitleMode {
-        ChineseSubtitleMode(rawValue: processingDraft.subtitleMode ?? "") ?? .off
+    /// What the app would use when an item's own options leave these open.
+    var defaultTargetLanguage: String { appModel.settings.translationTargetLanguage }
+    var defaultSubtitleStyle: String { appModel.settings.subtitleStyle.rawValue }
+
+    /// Saves edited options into a task that has not started yet.
+    @discardableResult
+    func applyQueuedOptions(_ configuration: LibraryProcessingConfiguration, itemID: UUID) -> Bool {
+        guard let queueItem = queueItem(for: itemID), queueItem.isDeferredDraft else {
+            return false
+        }
+        return appModel.updateQueuedTaskConfiguration(id: queueItem.id, configuration: configuration)
     }
 
-    func setDraftSubtitleMode(_ mode: ChineseSubtitleMode) {
-        processingDraft.subtitleMode = mode.rawValue
-        persistSelectedQueuedConfiguration()
-    }
-
-    var changedFields: Set<ReprocessChangedField> {
-        guard let original = selectedItem?.latestVersion?.processing.configuration else { return [] }
+    func changedFields(
+        itemID: UUID,
+        draft: LibraryProcessingConfiguration
+    ) -> Set<ReprocessChangedField> {
+        guard let original = libraryItem(id: itemID)?.latestVersion?.processing.configuration else { return [] }
         var changes = Set<ReprocessChangedField>()
-        if original.subtitleMode != processingDraft.subtitleMode { changes.insert(.subtitleMode) }
-        if original.subtitleStyle != processingDraft.subtitleStyle { changes.insert(.subtitleStyle) }
-        if original.targetLanguage != processingDraft.targetLanguage { changes.insert(.targetLanguage) }
-        if original.translationModel != processingDraft.translationModel { changes.insert(.translationModel) }
-        if original.transcriptionModel != processingDraft.transcriptionModel { changes.insert(.transcriptionModel) }
-        if original.subtitleSource != processingDraft.subtitleSource { changes.insert(.subtitleSource) }
-        if original.outputFormat != processingDraft.outputFormat { changes.insert(.outputFormat) }
-        if original.quality != processingDraft.quality { changes.insert(.quality) }
+        if original.subtitleMode != draft.subtitleMode { changes.insert(.subtitleMode) }
+        if original.subtitleStyle != draft.subtitleStyle { changes.insert(.subtitleStyle) }
+        if original.targetLanguage != draft.targetLanguage { changes.insert(.targetLanguage) }
+        if original.translationModel != draft.translationModel { changes.insert(.translationModel) }
+        if original.transcriptionModel != draft.transcriptionModel { changes.insert(.transcriptionModel) }
+        if original.subtitleSource != draft.subtitleSource { changes.insert(.subtitleSource) }
+        if original.outputFormat != draft.outputFormat { changes.insert(.outputFormat) }
+        if original.quality != draft.quality { changes.insert(.quality) }
         return changes
     }
 
-    var reprocessPlan: ReprocessPlan? {
-        guard let version = selectedItem?.latestVersion,
-              !changedFields.isEmpty else {
+    func reprocessPlan(itemID: UUID, draft: LibraryProcessingConfiguration) -> ReprocessPlan? {
+        let changes = changedFields(itemID: itemID, draft: draft)
+        guard let version = libraryItem(id: itemID)?.latestVersion,
+              !changes.isEmpty else {
             return nil
         }
         return ReprocessPlanner.plan(for: ReprocessRequest(
             sourceVersionID: version.id,
-            changedFields: changedFields,
-            configuration: processingDraft,
+            changedFields: changes,
+            configuration: draft,
             previousConfiguration: version.processing.configuration
         ))
     }
 
-    var reprocessBlockerReason: String? {
-        guard let plan = reprocessPlan else { return nil }
-        return reprocessBlockerReason(for: plan)
+    func reprocessBlockerReason(itemID: UUID, draft: LibraryProcessingConfiguration) -> String? {
+        guard let plan = reprocessPlan(itemID: itemID, draft: draft) else { return nil }
+        return reprocessBlockerReason(for: plan, itemID: itemID)
     }
 
-    var canCreateReprocess: Bool {
-        reprocessPlan != nil && reprocessBlockerReason == nil
+    func canCreateReprocess(itemID: UUID, draft: LibraryProcessingConfiguration) -> Bool {
+        guard let plan = reprocessPlan(itemID: itemID, draft: draft) else { return false }
+        return reprocessBlockerReason(for: plan, itemID: itemID) == nil
     }
 
-    func reprocessBlockerReason(for plan: ReprocessPlan) -> String? {
+    func reprocessBlockerReason(for plan: ReprocessPlan, itemID: UUID) -> String? {
         guard !plan.steps.isEmpty else {
             return CoreL10n.t(L.Library.reprocessNoChange)
         }
         guard plan.steps.contains(.refreshVideo) else { return nil }
-        guard let source = selectedItem?.source, source.supportsRestart else {
+        guard let source = libraryItem(id: itemID)?.source, source.supportsRestart else {
             return CoreL10n.t(L.Library.reprocessRequiresOriginal)
         }
         return nil
     }
 
+    // Pinning, notes and tags describe an item; they are not activity. They
+    // leave `updatedAt` alone so editing them never reorders the list.
+
     func setPinned(_ pinned: Bool, itemID: UUID? = nil) {
-        guard var item = libraryItem(id: itemID ?? selectedItemID) else { return }
+        guard var item = libraryItem(id: itemID ?? selectedItemID),
+              item.isPinned != pinned else { return }
         item.isPinned = pinned
-        item.updatedAt = Date()
         persistItem(item)
     }
 
-    func updateNote(_ note: String) {
-        guard var item = selectedItem else { return }
+    /// Saves a note only when its text really changed, so opening an item
+    /// never rewrites it.
+    func updateNote(_ note: String, itemID: UUID) {
+        guard var item = libraryItem(id: itemID) else { return }
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        item.note = trimmed.isEmpty ? nil : trimmed
-        item.updatedAt = Date()
+        let next: String? = trimmed.isEmpty ? nil : trimmed
+        guard next != item.note else { return }
+        item.note = next
         persistItem(item)
     }
 
-    func addTag(_ rawTag: String) {
-        guard var item = selectedItem else { return }
+    func addTag(_ rawTag: String, itemID: UUID) {
+        guard var item = libraryItem(id: itemID) else { return }
         let tag = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !tag.isEmpty,
               !item.tags.contains(where: { $0.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame }) else {
@@ -743,7 +1061,6 @@ final class LibraryWorkspaceModel: ObservableObject {
         }
 
         item.tags.append(tag)
-        item.updatedAt = Date()
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -755,7 +1072,37 @@ final class LibraryWorkspaceModel: ObservableObject {
                 }
                 envelope = try await store.load()
             } catch {
-                errorMessage = CoreL10n.t(L.Library.updateFailed)
+                showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
+            }
+        }
+    }
+
+    /// Removes a tag from one item. A tag that no item uses any more also
+    /// leaves the sidebar.
+    func removeTag(_ tag: String, itemID: UUID) {
+        guard var item = libraryItem(id: itemID),
+              item.tags.contains(tag) else { return }
+        item.tags.removeAll { $0 == tag }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await store.upsert(item)
+                var updated = try await store.load()
+                let stillUsed = updated.items.contains { stored in
+                    stored.tags.contains { $0.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame }
+                }
+                if !stillUsed {
+                    updated.tags.removeAll {
+                        $0.name.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame
+                    }
+                    try await store.save(updated)
+                }
+                envelope = try await store.load()
+                if !stillUsed, sidebarDestination == .tag(tag) {
+                    sidebarDestination = .all
+                }
+            } catch {
+                showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
             }
         }
     }
@@ -764,6 +1111,11 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// the UI can offer a genuine undo rather than pretending media was erased.
     func removeFromLibrary(itemID: UUID? = nil) {
         guard let targetItemID = itemID ?? selectedItemID else { return }
+        // A task that is still working stops with its record. Left running,
+        // it would keep a download slot with no row to show or cancel it.
+        if canCancelTask(for: targetItemID) {
+            cancelTask(for: targetItemID)
+        }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -776,8 +1128,11 @@ final class LibraryWorkspaceModel: ObservableObject {
                 if selectedItemID == targetItemID {
                     self.selectedItemID = nil
                 }
+                if undoRemovalAvailable {
+                    showToast(CoreL10n.t(L.Library.removed), action: .undoRemoval)
+                }
             } catch {
-                errorMessage = CoreL10n.t(L.Library.updateFailed)
+                showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
             }
         }
     }
@@ -793,8 +1148,11 @@ final class LibraryWorkspaceModel: ObservableObject {
                 selectedItemID = removedItemForUndo.id
                 self.removedItemForUndo = nil
                 undoRemovalAvailable = false
+                if toast?.action == .undoRemoval {
+                    dismissToast()
+                }
             } catch {
-                errorMessage = CoreL10n.t(L.Library.updateFailed)
+                showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
             }
         }
     }
@@ -810,7 +1168,7 @@ final class LibraryWorkspaceModel: ObservableObject {
                 showRecoverySheet = false
                 UserDefaults.standard.set(true, forKey: Self.recoveryScanDefaultsKey)
             } catch {
-                errorMessage = CoreL10n.t(L.Library.updateFailed)
+                showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
             }
         }
     }
@@ -834,7 +1192,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     func moveArtifactsToTrash(itemID: UUID? = nil) {
         guard let item = libraryItem(id: itemID ?? selectedItemID) else { return }
         guard processing(for: item.id)?.state.isActive != true else {
-            errorMessage = CoreL10n.t(L.Library.waitBeforeTrash)
+            showToast(CoreL10n.t(L.Library.waitBeforeTrash), style: .warning)
             return
         }
         let urls = Array(Set(
@@ -843,13 +1201,13 @@ final class LibraryWorkspaceModel: ObservableObject {
                 .compactMap(absoluteURL(for:))
         ))
         guard !urls.isEmpty else {
-            errorMessage = CoreL10n.t(L.Library.noFileToTrash)
+            showToast(CoreL10n.t(L.Library.noFileToTrash), style: .warning)
             return
         }
 
         let existingURLs = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
         guard !existingURLs.isEmpty else {
-            errorMessage = CoreL10n.t(L.Library.fileMissingRemoveOnly)
+            showToast(CoreL10n.t(L.Library.fileMissingRemoveOnly), style: .warning)
             return
         }
 
@@ -863,6 +1221,9 @@ final class LibraryWorkspaceModel: ObservableObject {
             // non-destructive "从资料库移除" action.
             removedItemForUndo = nil
             undoRemovalAvailable = false
+            if toast?.action == .undoRemoval {
+                dismissToast()
+            }
             suppressedQueueLibraryItemIDs.insert(item.id)
             Task { [weak self] in
                 guard let self else { return }
@@ -873,11 +1234,11 @@ final class LibraryWorkspaceModel: ObservableObject {
                         selectedItemID = nil
                     }
                 } catch {
-                    errorMessage = CoreL10n.t(L.Library.movedToTrashRemoveFailed)
+                    showToast(CoreL10n.t(L.Library.movedToTrashRemoveFailed), style: .warning)
                 }
             }
         } catch {
-            errorMessage = CoreL10n.t(L.Library.partialTrashFailed)
+            showToast(CoreL10n.t(L.Library.partialTrashFailed), style: .warning)
         }
     }
 
@@ -885,28 +1246,28 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// cannot overwrite the completed record currently shown in the Inspector.
     /// The caller keeps its Sheet open until the real asynchronous enqueue has
     /// either succeeded or returned an actionable reason.
-    func createReprocessTask() async -> ReprocessCreationResult {
-        guard let item = selectedItem,
-              let plan = reprocessPlan,
-              reprocessBlockerReason(for: plan) == nil else {
-            return .failure(reprocessBlockerReason ?? CoreL10n.t(L.Library.cannotCreateReprocess))
+    func createReprocessTask(
+        itemID: UUID,
+        configuration: LibraryProcessingConfiguration
+    ) async -> ReprocessCreationResult {
+        guard let item = libraryItem(id: itemID),
+              let plan = reprocessPlan(itemID: itemID, draft: configuration),
+              reprocessBlockerReason(for: plan, itemID: itemID) == nil else {
+            return .failure(
+                reprocessBlockerReason(itemID: itemID, draft: configuration)
+                    ?? CoreL10n.t(L.Library.cannotCreateReprocess)
+            )
         }
-        let configuration = processingDraft
         do {
             _ = try await appModel.enqueueLibraryReprocess(
                 item: item,
                 configuration: configuration,
                 plan: plan
             )
-            processingDraft = item.latestVersion?.processing.configuration ?? .init()
             return .success
         } catch {
             return .failure(CoreL10n.t(L.Library.cannotCreateReprocess))
         }
-    }
-
-    func discardProcessingDraft() {
-        processingDraft = selectedItem?.latestVersion?.processing.configuration ?? .init()
     }
 
     func restartInterruptedTask(for itemID: UUID? = nil) {
@@ -924,9 +1285,11 @@ final class LibraryWorkspaceModel: ObservableObject {
             restoreExplicitSelectionIfAvailable()
             await discoverRecoveryIfNeeded()
             bootstrapFinished = true
+            isLoaded = true
             receiveQueue(appModel.queue.items)
         } catch {
-            errorMessage = CoreL10n.t(L.Library.updateFailed)
+            isLoaded = true
+            showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
         }
     }
 
@@ -945,7 +1308,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         } catch {
             // A read-only scan is helpful but must never prevent the app shell
             // from opening.
-            errorMessage = CoreL10n.t(L.Library.updateFailed)
+            showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
         }
     }
 
@@ -956,7 +1319,7 @@ final class LibraryWorkspaceModel: ObservableObject {
                 try await store.upsert(item)
                 envelope = try await store.load()
             } catch {
-                errorMessage = CoreL10n.t(L.Library.updateFailed)
+                showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
             }
         }
     }
@@ -1003,10 +1366,6 @@ final class LibraryWorkspaceModel: ObservableObject {
         return envelope.items.first { $0.id == id }
     }
 
-    private func loadDraftForSelection() {
-        processingDraft = selectedItem?.latestVersion?.processing.configuration ?? .init()
-    }
-
     private func restoreExplicitSelectionIfAvailable() {
         guard !restoredExplicitSelection else { return }
         restoredExplicitSelection = true
@@ -1024,17 +1383,6 @@ final class LibraryWorkspaceModel: ObservableObject {
         } else {
             UserDefaults.standard.removeObject(forKey: Self.selectedItemDefaultsKey)
         }
-    }
-
-    private func persistSelectedQueuedConfiguration() {
-        guard let selectedQueueItem,
-              selectedQueueItem.isDeferredDraft else {
-            return
-        }
-        _ = appModel.updateQueuedTaskConfiguration(
-            id: selectedQueueItem.id,
-            configuration: processingDraft
-        )
     }
 
     private static let recoveryScanDefaultsKey = "v0.9.libraryRecoveryScanV1"
@@ -1061,7 +1409,10 @@ final class LibraryWorkspaceModel: ObservableObject {
                     remainingSeconds: snapshot.remainingSeconds,
                     remainingIsApproximate: snapshot.remainingIsApproximate,
                     isEstimatingRemaining: snapshot.isEstimatingRemaining,
-                    statusText: snapshot.statusText,
+                    isPaused: snapshot.isPaused,
+                    isWaitingForSlot: snapshot.isWaitingForSlot,
+                    failureReason: snapshot.failureReason,
+                    failureKind: snapshot.failureKind,
                     queuedReadiness: snapshot.queuedReadiness
                 )
             }
@@ -1244,17 +1595,13 @@ final class LibraryWorkspaceModel: ObservableObject {
             }
         } catch {
             if isCurrentQueueSync(generation) {
-                errorMessage = CoreL10n.t(L.Library.updateFailed)
+                showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
                 // A failed write must not make the same durable state look
                 // settled. The next queue update may retry it safely.
                 queueSynchronizationGate.invalidateAfterFailure()
             }
         }
     }
-}
-
-extension Notification.Name {
-    static let moongateLibrarySearchFocus = Notification.Name("com.moongate.workspace.librarySearchFocus")
 }
 
 private struct QueueLibrarySnapshot: Sendable {
@@ -1270,7 +1617,10 @@ private struct QueueLibrarySnapshot: Sendable {
     let remainingSeconds: Double?
     let remainingIsApproximate: Bool
     let isEstimatingRemaining: Bool
-    let statusText: String?
+    let isPaused: Bool
+    let isWaitingForSlot: Bool
+    let failureReason: String?
+    let failureKind: LinkFailureKind?
     let queuedReadiness: LibraryWorkspaceModel.QueuedReadinessRecovery?
     let createdAt: Date
     let updatedAt: Date
@@ -1290,12 +1640,36 @@ private struct QueueLibrarySnapshot: Sendable {
         remainingSeconds = item.remainingSeconds
         remainingIsApproximate = item.remainingIsApproximate
         isEstimatingRemaining = item.isEstimatingRemaining
-        statusText = item.needsLogin.map {
-            CoreL10n.t(L.Library.loginRequired, $0.site)
-        } ?? item.statusText
+        isPaused = item.isPaused && item.stage != .cancelling
+        isWaitingForSlot = item.stage == .queued && !item.isDeferredDraft && !item.isPaused
+        let failure = Self.failure(for: item)
+        failureReason = failure?.reason
+        failureKind = failure?.kind
         queuedReadiness = LibraryWorkspaceModel.queuedReadiness(for: item)
         createdAt = now
         updatedAt = now
+    }
+
+    /// The reason a task stopped, reduced to one line that is safe to show:
+    /// no query strings, credential-looking values or full local paths.
+    @MainActor
+    private static func failure(for item: QueueManager.QueueItem) -> (reason: String, kind: LinkFailureKind)? {
+        let raw: String
+        switch item.stage {
+        case .failed(let reason):
+            raw = reason
+        case .done:
+            guard item.partialFailure, let status = item.statusText else { return nil }
+            raw = status
+        case .queued, .cancelling, .downloading, .translating, .burning, .cancelled:
+            return nil
+        }
+        let reason = LinkFailureClassifier.sanitizedReason(raw)
+        guard !reason.isEmpty else { return nil }
+        let kind: LinkFailureKind = item.needsLogin == nil
+            ? LinkFailureClassifier.classify(diagnostic: raw)
+            : .loginRequired
+        return (reason, kind)
     }
 
     @MainActor

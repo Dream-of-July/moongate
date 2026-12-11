@@ -103,72 +103,91 @@ final class DownloadFirstFlowBoundaryTests: XCTestCase {
                       "修复成功后重新出现的 Sheet 自动重试保留的链接")
     }
 
-    func testOnboardingIsAOptionalTwoStepEntryToTheFirstDownload() throws {
-        let source = try contentViewSource()
-        let onboarding = try XCTUnwrap(section(
-            in: source,
-            from: "private enum DownloadFirstOnboardingStep",
-            to: "\n}\n"
-        ))
-        let view = try XCTUnwrap(section(
-            in: source,
-            from: "private struct DownloadFirstOnboardingView",
-            to: "__end_of_file__"
-        ))
+    func testOnboardingIsOneCalmWelcomeSheet() throws {
+        let view = try onboardingSource()
+        let root = try contentViewSource()
 
-        XCTAssertTrue(onboarding.contains("case welcome"))
-        XCTAssertTrue(onboarding.contains("case defaults"))
-        XCTAssertFalse(onboarding.contains("case readiness"))
-        XCTAssertFalse(onboarding.contains("case subtitleSource"))
-        XCTAssertFalse(onboarding.contains("case translationMethod"))
+        XCTAssertTrue(root.contains("DownloadFirstOnboardingView(model: model)"),
+                      "欢迎页由根视图呈现")
+        XCTAssertFalse(root.contains("struct DownloadFirstOnboardingView"),
+                       "欢迎页有自己的文件")
+        XCTAssertFalse(view.contains("OnboardingStep"), "欢迎页只有一屏，没有步骤")
+        XCTAssertTrue(view.contains("localizer.t(L.Onboarding.welcomeTitle)"))
+        XCTAssertTrue(view.contains("localizer.t(L.Onboarding.welcomeSubtitle)"))
+        XCTAssertTrue(view.contains("localizer.t(L.Onboarding.saveLocation)"))
+        XCTAssertTrue(view.contains("localizer.t(L.Onboarding.start)"))
+        XCTAssertEqual(view.components(separatedBy: "Picker(").count - 1, 1,
+                       "欢迎页最多只有「字幕」这一个选择")
+        XCTAssertTrue(view.contains("Picker(localizer.t(L.Download.subtitleResult), selection: $subtitleOutcome)"))
+        XCTAssertEqual(view.components(separatedBy: ".buttonStyle(.borderedProminent)").count - 1, 1,
+                       "只有一个主按钮")
 
-        XCTAssertTrue(source.contains("DownloadFirstOnboardingView(model: model)"))
-        XCTAssertTrue(view.contains("Button(localizer.t(L.Onboarding.addFirstVideo))"))
-        XCTAssertTrue(view.contains("localizer.t(L.Onboarding.configureDownloadDefaults)"))
-        XCTAssertTrue(view.contains("localizer.t(L.Onboarding.setDefaultsLater)"))
-        XCTAssertTrue(view.contains("model.acknowledgeOnboardingKeepingCurrentDefaults()"),
-                      "欢迎页必须只确认 onboarding，不重写用户已有默认项")
-        XCTAssertTrue(view.contains("model.commitOnboardingDefaultEdits("),
-                      "只有默认项页才提交用户明确编辑的结果")
-        XCTAssertTrue(view.contains("AppWorkspaceCommand.newDownloadRequested"),
-                      "主操作完成 onboarding 后必须直接进入新建下载")
-        XCTAssertFalse(view.contains("PreparationCenterView"))
-        XCTAssertFalse(view.contains("showPreparationCenter"))
-        XCTAssertFalse(view.contains("onboardingAuthToken"))
-        XCTAssertFalse(view.contains("APIConfigEditor"))
+        for forbidden in [
+            "PreparationCenter", "onboardingAuthToken", "APIConfigEditor", "SecureField",
+            "TranscriptionModelPicker", "localASR", "cloudASR", "translationEngine =",
+            "requestAuthorization", "URLSession",
+        ] {
+            XCTAssertFalse(view.contains(forbidden), "欢迎页不应出现 \(forbidden)")
+        }
+        for key in [
+            L.Onboarding.welcomeTitle, L.Onboarding.welcomeSubtitle, L.Onboarding.saveLocation,
+            L.Onboarding.showSaveLocation, L.Onboarding.subtitleFooter, L.Onboarding.componentsMissing,
+            L.Onboarding.componentsSetUp, L.Onboarding.start,
+        ] {
+            for language in ResolvedLanguage.allCases {
+                let copy = LocalizedStrings.string(key, language: language)
+                XCTAssertNotEqual(copy, key)
+                for jargon in ["whisper", "vad", "runtime", "yt-dlp", "ffmpeg", "homebrew", "api"] {
+                    XCTAssertFalse(copy.lowercased().contains(jargon), "欢迎页文案不出现工程术语：\(copy)")
+                }
+                XCTAssertFalse(copy.contains("!") || copy.contains("！"))
+            }
+        }
+        XCTAssertEqual(LocalizedStrings.string(L.Onboarding.start, language: .zhHans), "开始使用")
     }
 
-    func testWelcomeAcknowledgesWithoutWritingDefaultsAndDefaultsRevealTranslationOnlyWhenNeeded() throws {
-        let source = try contentViewSource()
-        let welcome = try XCTUnwrap(section(
-            in: source,
-            from: "private var welcomeContent",
-            to: "private var defaultsContent"
+    func testOnboardingWritesOnlyWhatWasChangedAndNeverInstallsSilently() throws {
+        let view = try onboardingSource()
+        let finish = try XCTUnwrap(section(
+            in: view,
+            from: "private func finish(openComponentSetup: Bool)",
+            to: "private var systemTranslationDefault"
         ))
-        let defaults = try XCTUnwrap(section(
-            in: source,
-            from: "private var defaultsContent",
+        let check = try XCTUnwrap(section(
+            in: view,
+            from: "private func checkComponents()",
             to: "private func finish"
         ))
-        let acknowledgement = try XCTUnwrap(section(
-            in: source,
-            from: "private func acknowledgeOnboarding",
-            to: "private func commitDefaults"
-        ))
 
-        XCTAssertTrue(welcome.contains("acknowledgeOnboarding(openNewDownload:"))
-        XCTAssertFalse(welcome.contains("commitOnboardingDefaultEdits("))
-        XCTAssertFalse(welcome.contains("lastSubtitleMode"))
-        XCTAssertTrue(acknowledgement.contains("model.acknowledgeOnboardingKeepingCurrentDefaults()"))
-        XCTAssertFalse(acknowledgement.contains("commitOnboardingDefaultEdits("))
-        XCTAssertTrue(defaults.contains("if needsTranslationDefaults"))
-        XCTAssertTrue(defaults.contains("Picker(localizer.t(L.Onboarding.translateTo)"))
-        XCTAssertTrue(defaults.contains("Toggle(localizer.t(L.Onboarding.useSystemTranslation)"))
+        XCTAssertTrue(finish.contains("if subtitleOutcome == initialSubtitleOutcome {"))
+        XCTAssertTrue(finish.contains("model.acknowledgeOnboardingKeepingCurrentDefaults()"),
+                      "什么都没改时只确认欢迎页，不重写已有默认项")
+        XCTAssertTrue(finish.contains("model.commitOnboardingDefaultEdits("),
+                      "只提交用户明确改过的那一项")
+        XCTAssertTrue(finish.contains("translationTargetLanguage: nil"))
+        XCTAssertTrue(finish.contains("guard saved, openComponentSetup else { return }"))
+        XCTAssertTrue(finish.contains("model.showDependencySetup = true"),
+                      "组件安装走既有的安装窗，由用户在那里确认")
+
+        XCTAssertTrue(view.contains("if componentsMissing {"),
+                      "组件入口只在确实缺少时出现")
+        XCTAssertTrue(check.contains("DependencySetup.check()"))
+        XCTAssertTrue(check.contains("DependencySetup.missingRequired(from: components)"))
+        for sideEffect in ["install(", "runBrew", "Process(", "showDependencySetup"] {
+            XCTAssertFalse(check.contains(sideEffect), "检查组件不能顺手安装或弹窗：\(sideEffect)")
+        }
+        XCTAssertEqual(view.components(separatedBy: "finish(openComponentSetup: true)").count - 1, 1)
+        XCTAssertTrue(view.contains("Button(localizer.t(L.Onboarding.componentsSetUp))"))
     }
 
     private func appRootHostSource() throws -> String {
         try String(contentsOf: packageRoot()
             .appendingPathComponent("Sources/Moongate/AppRootHost.swift"))
+    }
+
+    private func onboardingSource() throws -> String {
+        try String(contentsOf: packageRoot()
+            .appendingPathComponent("Sources/Moongate/OnboardingView.swift"))
     }
 
     private func contentViewSource() throws -> String {
