@@ -873,4 +873,24 @@ public enum L {
         public static let vimeoVideoTitle = "L.Core.VimeoVideoTitle"
     }
 
+    // MARK: add
+    /// The add popover of the browse window and the links it is still reading.
+    public enum Add {
+        public static let videoOnly = "L.Add.VideoOnly"
+        public static let subtitleFile = "L.Add.SubtitleFile"
+        public static let burnIn = "L.Add.BurnIn"
+        public static let videoOnlyDetail = "L.Add.VideoOnlyDetail"
+        public static let subtitleFileDetail = "L.Add.SubtitleFileDetail"
+        public static let burnInDetail = "L.Add.BurnInDetail"
+        public static let translateInto = "L.Add.TranslateInto"
+        public static let noTranslation = "L.Add.NoTranslation"
+        public static let subtitleFileNeedsLanguage = "L.Add.SubtitleFileNeedsLanguage"
+        public static let translationNotReady = "L.Add.TranslationNotReady"
+        public static let editLinks = "L.Add.EditLinks"
+        public static let waitingToResolve = "L.Add.WaitingToResolve"
+        public static let resolving = "L.Add.Resolving"
+        public static let cancelAdd = "L.Add.CancelAdd"
+        public static let remove = "L.Add.Remove"
+        public static let choiceShortcut = "L.Add.ChoiceShortcut"
+    }
 }

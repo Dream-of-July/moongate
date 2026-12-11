@@ -7,10 +7,22 @@ struct CoverList: View {
     let remove: () -> Void
     let paste: () -> Void
     let menu: (Set<UUID>) -> AnyView
+    /// Links still being added, shown before the videos. They are not
+    /// videos yet, so they are never part of the selection.
+    var pending: [ItemCard] = []
+    /// Opens a pending row; false when the id is not one of them.
+    var openPending: (UUID) -> Bool = { _ in false }
     @EnvironmentObject private var localizer: Localizer
 
+    private var selection: Binding<Set<UUID>> {
+        Binding(
+            get: { browse.selection },
+            set: { ids in browse.selection = ids.subtracting(pending.map(\.id)) }
+        )
+    }
+
     var body: some View {
-        Table(browse.cards, selection: $browse.selection) {
+        Table(pending.isEmpty ? browse.cards : pending + browse.cards, selection: selection) {
             TableColumn(localizer.t(L.Library.columnTitle)) { card in
                 HStack(spacing: Spacing.lg) {
                     Color.clear
@@ -60,7 +72,7 @@ struct CoverList: View {
         .contextMenu(forSelectionType: UUID.self) { ids in
             menu(ids)
         } primaryAction: { ids in
-            if ids.count == 1, let id = ids.first { browse.open(id) }
+            if ids.count == 1, let id = ids.first, !openPending(id) { browse.open(id) }
         }
         .onDeleteCommand(perform: remove)
         .onPasteCommand(of: [.url, .utf8PlainText, .plainText]) { _ in paste() }

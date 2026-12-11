@@ -828,5 +828,23 @@ extension LocalizationTables {
         L.Core.youtubeVideoTitle: "YouTube 视频 %@",
         L.Core.vimeoVideoTitle: "Vimeo 视频 %@",
 
+        // MARK: add
+        L.Add.videoOnly: "只下载视频",
+        L.Add.subtitleFile: "字幕文件",
+        L.Add.burnIn: "字幕压进画面",
+        L.Add.videoOnlyDetail: "视频原样保存",
+        L.Add.subtitleFileDetail: "视频不改动，字幕另存",
+        L.Add.burnInDetail: "另存一份带字幕的视频",
+        L.Add.translateInto: "翻译成",
+        L.Add.noTranslation: "不翻译",
+        L.Add.subtitleFileNeedsLanguage: "字幕文件要选一种语言。",
+        L.Add.translationNotReady: "翻译服务还没设置好。",
+        L.Add.editLinks: "修改",
+        L.Add.waitingToResolve: "等待读取",
+        L.Add.resolving: "正在读取链接…",
+        L.Add.cancelAdd: "取消添加",
+        L.Add.remove: "移除",
+        L.Add.choiceShortcut: "按 %d",
+
     ]
 }

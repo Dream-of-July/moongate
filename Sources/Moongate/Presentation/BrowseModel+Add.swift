@@ -1,0 +1,417 @@
+import Foundation
+import MoongateCore
+import Observation
+
+// MARK: Choice
+
+/// The three ways to add a video. Nothing is chosen until the person picks
+/// one, and the pick is never remembered.
+enum AddChoice: Int, CaseIterable, Identifiable {
+    case videoOnly = 1
+    case subtitleFile = 2
+    case burnIn = 3
+
+    var id: Int { rawValue }
+
+    /// The one place where a choice becomes an existing subtitle outcome, and
+    /// through `DownloadOptionsDraft` a subtitle mode. nil: the pipeline has
+    /// no such combination yet (a subtitle file in the original language
+    /// only), so the choice is disabled instead of inventing one.
+    func subtitleOutcome(translatingTo language: String?) -> DownloadSubtitleOutcome? {
+        switch (self, language) {
+        case (.videoOnly, _): DownloadSubtitleOutcome.none
+        case (.subtitleFile, nil): nil
+        case (.subtitleFile, _): .translatedFile
+        case (.burnIn, nil): .original
+        case (.burnIn, _): .embeddedTranslation
+        }
+    }
+
+    var titleKey: String {
+        switch self {
+        case .videoOnly: L.Add.videoOnly
+        case .subtitleFile: L.Add.subtitleFile
+        case .burnIn: L.Add.burnIn
+        }
+    }
+
+    var detailKey: String {
+        switch self {
+        case .videoOnly: L.Add.videoOnlyDetail
+        case .subtitleFile: L.Add.subtitleFileDetail
+        case .burnIn: L.Add.burnInDetail
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .videoOnly: "play.rectangle"
+        case .subtitleFile: "captions.bubble"
+        case .burnIn: "rectangle.badge.plus"
+        }
+    }
+}
+
+// MARK: Remembered options
+
+/// The secondary row: target language and quality. Both are remembered for
+/// the next add; until then they follow Settings.
+struct AddOptions: Equatable {
+    /// A translation target such as "zh-Hans", or nil for no translation.
+    var targetLanguage: String?
+    var resolution: DownloadResolution
+
+    static let listedLanguages = ["zh-Hans", "zh-Hant", "en"]
+
+    private static let languageKey = "add.targetLanguage"
+    private static let resolutionKey = "add.resolution"
+    private static let noTranslation = "none"
+
+    static func load(from defaults: UserDefaults, settings: AppSettings) -> Self {
+        let language: String?
+        switch defaults.string(forKey: languageKey) {
+        case nil: language = settings.translationTargetLanguage
+        case noTranslation?: language = nil
+        case let stored?: language = stored
+        }
+        let resolution = defaults.string(forKey: resolutionKey).flatMap(DownloadResolution.init(rawValue:))
+            ?? settings.defaultDownloadResolution
+        return Self(targetLanguage: language, resolution: resolution)
+    }
+
+    func save(to defaults: UserDefaults) {
+        defaults.set(targetLanguage ?? Self.noTranslation, forKey: Self.languageKey)
+        defaults.set(resolution.rawValue, forKey: Self.resolutionKey)
+    }
+
+    /// The task configuration for a choice, built the way the old sheet
+    /// builds it: Settings first, then what the popover changed.
+    func configuration(for choice: AddChoice, settings: AppSettings) -> QueuedProcessingConfiguration? {
+        guard let outcome = choice.subtitleOutcome(translatingTo: targetLanguage) else { return nil }
+        var draft = DownloadOptionsDraft.defaults(from: settings)
+        draft.subtitleOutcome = outcome
+        if let targetLanguage { draft.targetLanguage = targetLanguage }
+        draft.resolution = resolution
+        return draft.queuedConfiguration()
+    }
+}
+
+// MARK: Popover
+
+/// One opening of the add popover. A new one is made every time, so nothing
+/// is chosen in advance.
+@MainActor
+@Observable
+final class AddPopoverModel {
+    enum Pick: Equatable {
+        /// Close the popover and add these links.
+        case start(links: [String], configuration: QueuedProcessingConfiguration)
+        /// Translation is needed and not set up: stay open and say so.
+        case needsTranslationSetup
+        case unavailable
+        case noLinks
+    }
+
+    var linkText: String
+    /// Links that came with the popover are shown, not edited, so number keys
+    /// pick a choice straight away.
+    var isEditingLinks: Bool
+    var options: AddOptions {
+        didSet { if options != oldValue { options.save(to: defaults) } }
+    }
+    /// The choice being started. Always nil when the popover opens.
+    private(set) var choice: AddChoice?
+    /// Set when a pick needed translation that is not set up.
+    private(set) var translationProblem: String?
+
+    @ObservationIgnored private let defaults: UserDefaults
+
+    init(links: [String], settings: AppSettings, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        linkText = links.joined(separator: "\n")
+        isEditingLinks = links.isEmpty
+        options = AddOptions.load(from: defaults, settings: settings)
+    }
+
+    var links: [String] { ViewModel.extractURLs(from: linkText) }
+
+    /// Links pasted or dropped while the popover is open join the others.
+    func append(_ text: String) {
+        let existing = links
+        let added = ViewModel.extractURLs(from: text).filter { !existing.contains($0) }
+        guard !added.isEmpty else { return }
+        linkText = (existing + added).joined(separator: "\n")
+    }
+
+    /// Why a choice cannot be picked with the current options, or nil.
+    func unavailableReasonKey(for choice: AddChoice) -> String? {
+        choice.subtitleOutcome(translatingTo: options.targetLanguage) == nil ? L.Add.subtitleFileNeedsLanguage : nil
+    }
+
+    /// `settings` should already carry the credentials, so the translation
+    /// check sees what a run would see.
+    func pick(_ choice: AddChoice, settings: AppSettings) -> Pick {
+        let links = links
+        guard !links.isEmpty else { return .noLinks }
+        guard let configuration = options.configuration(for: choice, settings: settings) else { return .unavailable }
+        if configuration.subtitleMode.requiresTranslation,
+           let problem = Self.translationSetupProblem(in: settings) {
+            translationProblem = problem
+            return .needsTranslationSetup
+        }
+        translationProblem = nil
+        self.choice = choice
+        return .start(links: links, configuration: configuration)
+    }
+
+    /// The options changed, so an earlier translation warning may not apply.
+    func clearTranslationProblem() { translationProblem = nil }
+
+    /// Only what is wrong whatever the video: a service that is not filled
+    /// in, or one that cannot run on this Mac. Whether Apple Translation has
+    /// the language pair depends on the video's language, which is known only
+    /// after the link is read, so that is still reported by the run.
+    static func translationSetupProblem(in settings: AppSettings) -> String? {
+        let readiness = settings.translationReadiness(
+            context: settings.makeTranslationContext(sourceLanguage: nil)
+        )
+        let blocking = readiness.issues.filter { $0.kind == .needsConfiguration || $0.kind == .pccUnavailable }
+        guard !blocking.isEmpty else { return nil }
+        return blocking.map(\.message).joined(separator: " ")
+    }
+}
+
+// MARK: Links being read
+
+/// Links waiting to be read, being read, or that could not be read. They are
+/// read one at a time through the existing new-download path; a link that
+/// starts becomes a library item and leaves this list, one that fails stays
+/// here with its reason until it is retried or removed.
+///
+/// Kept in memory only, like the old sheet's input: links still here when
+/// the app quits are not added.
+@MainActor
+@Observable
+final class AddQueue {
+    struct Entry: Identifiable, Equatable {
+        enum State: Equatable {
+            case waiting
+            case resolving
+            case failed(NewDownloadIssue)
+        }
+
+        let id: UUID
+        let link: String
+        let configuration: QueuedProcessingConfiguration
+        let addedAt: Date
+        var state: State
+        /// Reads that ended because something else took over the reader.
+        var interruptions = 0
+    }
+
+    typealias Submit = @MainActor (String, QueuedProcessingConfiguration) async -> NewDownloadResult
+
+    private(set) var entries: [Entry] = []
+
+    @ObservationIgnored private let submit: Submit
+    @ObservationIgnored private let isBusy: @MainActor () -> Bool
+    @ObservationIgnored private let cancelCurrent: @MainActor () -> Void
+    @ObservationIgnored private var runner: Task<Void, Never>?
+    /// True while a link is being read. The reader also writes a summary
+    /// notice; the window drops it, because the result is shown here.
+    @ObservationIgnored private(set) var isReading = false
+    /// The video of a link is already in the library or downloading.
+    @ObservationIgnored var reportDuplicate: (@MainActor (Int) -> Void)?
+
+    init(
+        submit: @escaping Submit,
+        isBusy: @escaping @MainActor () -> Bool,
+        cancelCurrent: @escaping @MainActor () -> Void
+    ) {
+        self.submit = submit
+        self.isBusy = isBusy
+        self.cancelCurrent = cancelCurrent
+    }
+
+    convenience init(model: ViewModel) {
+        self.init(
+            submit: { [weak model] link, configuration in
+                guard let model else { return NewDownloadResult(wasCancelled: true) }
+                let result = await model.startNewDownloads(from: link, configuration: configuration)
+                // Its summary would repeat, in a second place, what the card
+                // shows. The window drops it too if it got there first.
+                model.enqueueNotice = nil
+                return result
+            },
+            isBusy: { [weak model] in model?.isParsing ?? false },
+            cancelCurrent: { [weak model] in model?.cancelParse() }
+        )
+    }
+
+    func add(_ links: [String], configuration: QueuedProcessingConfiguration, now: Date = Date()) {
+        for link in links {
+            if let index = entries.firstIndex(where: { $0.link == link }) {
+                // Already waiting or being read: once is enough. A failed one
+                // is tried again with the new choice.
+                guard case .failed = entries[index].state else { continue }
+                entries.remove(at: index)
+            }
+            entries.insert(
+                Entry(id: UUID(), link: link, configuration: configuration, addedAt: now, state: .waiting),
+                at: 0
+            )
+        }
+        startReading()
+    }
+
+    func entry(_ id: UUID) -> Entry? { entries.first { $0.id == id } }
+
+    func contains(_ id: UUID) -> Bool { entries.contains { $0.id == id } }
+
+    func retry(_ id: UUID) {
+        guard let index = entries.firstIndex(where: { $0.id == id }), case .failed = entries[index].state else { return }
+        entries[index].state = .waiting
+        entries[index].interruptions = 0
+        startReading()
+    }
+
+    func remove(_ id: UUID) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        let wasReading = entries[index].state == .resolving
+        entries.remove(at: index)
+        if wasReading { cancelCurrent() }
+    }
+
+    /// Finishes when nothing is waiting any more. For tests.
+    func waitUntilIdle() async {
+        while let runner { await runner.value }
+    }
+
+    private func startReading() {
+        guard runner == nil else { return }
+        runner = Task { [weak self] in
+            await self?.readAll()
+            self?.runner = nil
+        }
+    }
+
+    private func readAll() async {
+        while let next = entries.last(where: { $0.state == .waiting }) {
+            // The old window or a retry elsewhere may be reading; wait rather
+            // than be turned away as busy.
+            while isBusy() {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            guard let index = entries.firstIndex(where: { $0.id == next.id }),
+                  entries[index].state == .waiting else { continue }
+            entries[index].state = .resolving
+            isReading = true
+            let result = await submit(next.link, next.configuration)
+            isReading = false
+            settle(next.id, with: result)
+        }
+    }
+
+    private func settle(_ id: UUID, with result: NewDownloadResult) {
+        // Removed while it was read.
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        if result.wasCancelled {
+            entries[index].interruptions += 1
+            entries[index].state = entries[index].interruptions > 1
+                ? .failed(Self.interruptedIssue(for: entries[index].link))
+                : .waiting
+            return
+        }
+        if let issue = result.issues.first(where: \.keepsLink) {
+            entries[index].state = .failed(issue)
+            return
+        }
+        // Started, or already there. Anything else it needs is shown on the
+        // library item that now exists.
+        entries.remove(at: index)
+        if result.duplicateCount > 0 { reportDuplicate?(result.duplicateCount) }
+    }
+
+    private static func interruptedIssue(for link: String) -> NewDownloadIssue {
+        NewDownloadIssue(
+            url: link,
+            host: LinkFailureClassifier.displayHost(for: link),
+            reason: CoreL10n.t(L.Download.failureBusy),
+            kind: .other,
+            recovery: .retry,
+            keepsLink: true
+        )
+    }
+}
+
+// MARK: Cards
+
+extension AddQueue {
+    /// The links as grid cards, newest first, in the filters where they
+    /// belong: being read with the running tasks, failed with those that need
+    /// attention. A search hides them.
+    func cards(
+        in destination: LibraryWorkspaceModel.SidebarDestination,
+        searching search: String,
+        localizer: Localizer
+    ) -> [ItemCard] {
+        guard search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        return entries.compactMap { entry -> ItemCard? in
+            let failed: Bool
+            if case .failed = entry.state { failed = true } else { failed = false }
+            switch destination {
+            case .all: break
+            case .active: guard !failed else { return nil }
+            case .needsAttention: guard failed else { return nil }
+            case .completed, .pinned, .tag: return nil
+            }
+            return Self.card(for: entry, localizer: localizer)
+        }
+    }
+
+    static func card(for entry: Entry, localizer: Localizer) -> ItemCard {
+        let status: LibraryStatusLine
+        var activity: ItemCard.Activity?
+        var failure: Failure?
+        switch entry.state {
+        case .waiting:
+            status = LibraryStatusLine(text: localizer.t(L.Add.waitingToResolve), symbol: "clock", tone: .active)
+        case .resolving:
+            status = LibraryStatusLine(text: localizer.t(L.Add.resolving), symbol: "link", tone: .active)
+            activity = ItemCard.Activity(progress: nil, isPaused: false, detail: "")
+        case .failed(let issue):
+            status = LibraryStatusLine(text: issue.reason, symbol: "exclamationmark.triangle.fill", tone: .warning)
+            failure = Failure(
+                kind: Failure.kind(state: .failed, attention: nil, linkFailure: issue.kind) ?? .other,
+                message: issue.reason,
+                action: nil
+            )
+        }
+        let title: String
+        if case .failed(let issue) = entry.state, let known = issue.title, !known.isEmpty {
+            title = known
+        } else {
+            title = entry.link
+        }
+        return ItemCard(
+            id: entry.id,
+            title: title,
+            coverURL: nil,
+            status: status,
+            activity: activity,
+            failure: failure,
+            isPinned: false,
+            site: LinkFailureClassifier.displayHost(for: entry.link),
+            addedAt: entry.addedAt
+        )
+    }
+}
+
+// MARK: Browse model
+
+extension BrowseModel {
+    /// The links being added come before the library's own cards.
+    func cards(adding adds: [ItemCard]) -> [ItemCard] {
+        adds.isEmpty ? cards : adds + cards
+    }
+}

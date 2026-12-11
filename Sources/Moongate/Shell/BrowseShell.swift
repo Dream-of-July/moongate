@@ -17,12 +17,17 @@ struct BrowseShell: View {
     @StateObject private var browseHolder: BrowseModel
     @State private var trashItemID: UUID?
     @State private var isDropTargeted = false
+    /// Links being added, shown as cards before the library's own.
+    @State private var adds: AddQueue
+    /// The open add popover; a fresh one each time, so nothing is preselected.
+    @State private var addPopover: AddPopoverModel?
     @EnvironmentObject private var localizer: Localizer
 
     init(model: ViewModel, workspace: LibraryWorkspaceModel, localizer: Localizer) {
         self.model = model
         self.workspace = workspace
         _browseHolder = StateObject(wrappedValue: BrowseModel(workspace: workspace, localizer: localizer))
+        _adds = State(initialValue: AddQueue(model: model))
     }
 
     var body: some View {
@@ -56,8 +61,13 @@ struct BrowseShell: View {
             FeedbackGlass(workspace: workspace, isDropTargeted: isDropTargeted)
         }
         .dropDestination(for: String.self) { items, _ in
-            workspace.offerNewDownload(from: items.joined(separator: "\n"))
+            let text = items.joined(separator: "\n")
+            guard !ViewModel.extractURLs(from: text).isEmpty else { return false }
+            presentAdd(with: text)
+            return true
         } isTargeted: { isDropTargeted = $0 }
+        .onPasteCommand(of: [.url, .utf8PlainText, .plainText]) { _ in pasteLinks() }
+        .modifier(AddRequests(model: model, adds: adds, workspace: workspace, present: presentAdd(with:)))
         .onChange(of: workspace.sidebarDestination) { browse.path = [] }
         .onChange(of: workspace.searchText) { browse.path = [] }
         .onAppear { forwardNotice(model.enqueueNotice) }
@@ -66,6 +76,47 @@ struct BrowseShell: View {
             workspace.refreshSelectedFiles()
         }
         .modifier(BrowseDialogs(workspace: workspace, trashItemID: $trashItemID))
+    }
+
+    // MARK: Adding
+
+    private var addCards: [ItemCard] {
+        adds.cards(in: workspace.sidebarDestination, searching: workspace.searchText, localizer: localizer)
+    }
+
+    private var addIsPresented: Binding<Bool> {
+        Binding(get: { addPopover != nil }, set: { if !$0 { addPopover = nil } })
+    }
+
+    /// Every way to add ends here: ＋, ⌘N, ⌘V, dragging links in, and the
+    /// library's own "download again". Links come from `text`, or else from
+    /// the clipboard. An open popover takes the new links instead.
+    private func presentAdd(with text: String?) {
+        if let addPopover {
+            if let text { addPopover.append(text) }
+            return
+        }
+        let links = ViewModel.extractURLs(from: text ?? model.clipboardLinksForNewDownload() ?? "")
+        let popover = AddPopoverModel(links: links, settings: model.settings)
+        guard browseHolder.path.isEmpty else {
+            // The popover hangs from ＋, which only the library's toolbar has.
+            browseHolder.path = []
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                // Another request may have opened it meanwhile: join it.
+                if let open = self.addPopover {
+                    open.append(popover.linkText)
+                } else {
+                    self.addPopover = popover
+                }
+            }
+            return
+        }
+        addPopover = popover
+    }
+
+    private func openPendingAdd(_ entry: AddQueue.Entry) {
+        guard case .failed(let issue) = entry.state else { return }
+        PendingAddFix.perform(issue, entryID: entry.id, adds: adds, model: model)
     }
 
     // MARK: Library
@@ -88,12 +139,18 @@ struct BrowseShell: View {
         switch browse.layout {
         case .grid:
             CoverGrid(
-                cards: browse.cards,
-                selection: $browse.selection,
-                open: { browse.open($0) },
+                cards: browse.cards(adding: addCards),
+                // Links being added are not videos yet, so they are not selected.
+                selection: Binding(
+                    get: { browse.selection },
+                    set: { browse.selection = $0.filter { !adds.contains($0) } }
+                ),
+                open: { id in
+                    if let entry = adds.entry(id) { openPendingAdd(entry) } else { browse.open(id) }
+                },
                 remove: { removeSelected(browse) },
                 paste: pasteLinks,
-                fileURL: { browse.fileURL(for: $0) },
+                fileURL: { adds.contains($0) ? nil : browse.fileURL(for: $0) },
                 menu: { NSHostingMenu(rootView: menu(for: $0, browse).environmentObject(localizer)) },
                 localizer: localizer,
                 accessibilityTitle: localizer.t(L.Library.title)
@@ -105,7 +162,13 @@ struct BrowseShell: View {
                 browse: browse,
                 remove: { removeSelected(browse) },
                 paste: pasteLinks,
-                menu: { AnyView(menu(for: $0, browse)) }
+                menu: { AnyView(menu(for: $0, browse)) },
+                pending: addCards,
+                openPending: { id in
+                    guard let entry = adds.entry(id) else { return false }
+                    openPendingAdd(entry)
+                    return true
+                }
             )
         }
     }
@@ -147,9 +210,15 @@ struct BrowseShell: View {
             ActivityButton(browse: browse, workspace: workspace)
         }
         ToolbarItem {
-            Button(localizer.t(L.Library.newDownload), systemImage: "plus") { workspace.requestNewDownload() }
+            Button(localizer.t(L.Library.newDownload), systemImage: "plus") { presentAdd(with: nil) }
                 .buttonStyle(.glassProminent)
                 .help(localizer.t(L.Library.newDownloadHelp))
+                .popover(isPresented: addIsPresented, arrowEdge: .bottom) {
+                    if let addPopover {
+                        AddPopover(popover: addPopover, adds: adds, model: model) { self.addPopover = nil }
+                            .environmentObject(localizer)
+                    }
+                }
         }
         ToolbarSpacer(.fixed)
     }
@@ -183,7 +252,9 @@ struct BrowseShell: View {
 
     @ViewBuilder
     private func menu(for ids: Set<UUID>, _ browse: BrowseModel) -> some View {
-        if ids.count == 1, let id = ids.first {
+        if ids.count == 1, let id = ids.first, let entry = adds.entry(id) {
+            PendingAddMenu(entry: entry, adds: adds, model: model)
+        } else if ids.count == 1, let id = ids.first {
             LibraryItemMenu(
                 itemID: id, workspace: workspace, includesPrimaryAction: true,
                 requestTrash: { trashItemID = $0 },
@@ -220,11 +291,16 @@ struct BrowseShell: View {
             workspace.showToast(localizer.t(L.Library.clipboardHasNoLinks), style: .warning)
             return
         }
-        workspace.offerNewDownload(from: links)
+        presentAdd(with: links)
     }
 
     private func forwardNotice(_ notice: String?) {
         guard let notice else { return }
+        // A link being added shows its own result on its card.
+        guard !adds.isReading else {
+            model.enqueueNotice = nil
+            return
+        }
         workspace.showToast(notice)
         model.enqueueNotice = nil
     }
@@ -266,7 +342,7 @@ struct BrowseShell: View {
     /// Exactly one empty state, whatever the reason.
     @ViewBuilder
     private var emptyState: some View {
-        if !workspace.isLoaded || !workspace.projectedItems.isEmpty {
+        if !workspace.isLoaded || !workspace.projectedItems.isEmpty || !addCards.isEmpty {
             EmptyView()
         } else if !workspace.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             ContentUnavailableView.search(text: workspace.searchText)
