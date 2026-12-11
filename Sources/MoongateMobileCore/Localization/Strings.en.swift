@@ -786,6 +786,9 @@ extension LocalizationTables {
         L.Library.damagedSetAside: "The library file was damaged. The original was kept, and the library was started again.",
         L.Library.unreadableItems: "Videos that can’t be read: %d. Their records are kept.",
         L.Library.allUnreadable: "Your Videos Can’t Be Read",
+        // MARK: grid
+        L.Library.removedCount: "Removed from Library: %d",
+        L.Library.removeSkippedBusy: "Videos that are still working stay. Cancel them first.",
 
         L.Core.errorBinaryNotFound: "Cannot find %1$@. Confirm it was installed with Homebrew (brew install %2$@).",
         L.Core.errorSniffFailed: "No downloadable video was found on this page. %@",

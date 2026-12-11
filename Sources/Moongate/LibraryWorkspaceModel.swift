@@ -350,7 +350,9 @@ final class LibraryWorkspaceModel: ObservableObject {
     private var queueSyncGeneration = 0
     private var artifactSnapshotCache: [UUID: CachedQueueArtifacts] = [:]
     private var relinkedArtifacts = RelinkedArtifacts()
-    private var removedItemForUndo: MoongateCore.LibraryItem?
+    /// The records of the last removal, in the order they were removed. One
+    /// Undo brings all of them back.
+    private var removedItemsForUndo: [MoongateCore.LibraryItem] = []
     /// Downloads of this session that are only in `envelope`, because the
     /// library file could not be used when they were added.
     private var unsavedItemIDs = Set<UUID>()
@@ -851,8 +853,8 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     /// The Undo notice for the last removal, while that undo is still possible.
     private func pendingUndoToast() -> Toast? {
-        guard undoRemovalAvailable, removedItemForUndo != nil else { return nil }
-        return Toast(message: CoreL10n.t(L.Library.removed), action: .undoRemoval)
+        guard undoRemovalAvailable, !removedItemsForUndo.isEmpty else { return nil }
+        return Toast(message: Self.removalMessage(count: removedItemsForUndo.count), action: .undoRemoval)
     }
 
     func dismissToast() {
@@ -865,7 +867,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// closing any other notice brings a pending Undo back.
     func closeToast() {
         if toast?.action == .undoRemoval {
-            removedItemForUndo = nil
+            removedItemsForUndo = []
             undoRemovalAvailable = false
             dismissToast()
         } else {
@@ -1288,57 +1290,115 @@ final class LibraryWorkspaceModel: ObservableObject {
         }
     }
 
-    /// Removes only the durable index. The returned item stays in memory so
-    /// the UI can offer a genuine undo rather than pretending media was erased.
-    func removeFromLibrary(itemID: UUID? = nil) {
-        guard let targetItemID = itemID ?? selectedItemID else { return }
-        // A task that is still working keeps its record: removal is undoable,
-        // stopping a download is not. The user cancels first, then removes.
-        guard canRemoveFromLibrary(itemID: targetItemID) else { return }
-        if isUnsaved(targetItemID) {
-            removeUnsavedItem(targetItemID)
+    /// Removes only the durable index. The returned items stay in memory so
+    /// the UI can offer a genuine undo rather than pretending media was
+    /// erased. Several records leave in one step, so one Undo brings all of
+    /// them back. Items a task still works on are left alone: removal is
+    /// undoable, stopping a download is not. The user cancels first, then
+    /// removes.
+    func removeFromLibrary(itemIDs: [UUID]) {
+        var seen = Set<UUID>()
+        let targets = itemIDs.filter { seen.insert($0).inserted && canRemoveFromLibrary(itemID: $0) }
+        guard !targets.isEmpty else { return }
+        // Unsaved downloads exist only while the library cannot be opened,
+        // and then saved records cannot change anyway.
+        let unsaved = targets.filter { isUnsaved($0) }
+        guard unsaved.isEmpty else {
+            removeUnsavedItems(unsaved)
             return
         }
         guard libraryAcceptsChanges() else { return }
         Task { [weak self] in
             guard let self else { return }
+            let result = await Self.removeRecords(targets, from: store)
+            // A removal that failed before anything left keeps the last Undo.
+            if result.error == nil || !result.removed.isEmpty {
+                removedItemsForUndo = result.removed
+                undoRemovalAvailable = !result.removed.isEmpty
+                suppressedQueueLibraryItemIDs.formUnion(result.removed.map(\.id))
+            }
             do {
-                removedItemForUndo = try await store.remove(itemID: targetItemID)
-                undoRemovalAvailable = removedItemForUndo != nil
-                if removedItemForUndo != nil {
-                    suppressedQueueLibraryItemIDs.insert(targetItemID)
-                }
                 try await reloadLibrary()
-                if selectedItemID == targetItemID {
-                    self.selectedItemID = nil
-                }
-                if undoRemovalAvailable {
-                    showToast(CoreL10n.t(L.Library.removed), action: .undoRemoval)
-                }
+            } catch {
+                libraryOperationFailed(error)
+                return
+            }
+            if let selectedItemID, targets.contains(selectedItemID) {
+                self.selectedItemID = nil
+            }
+            if let error = result.error {
+                libraryOperationFailed(error)
+            } else if undoRemovalAvailable {
+                showToast(Self.removalMessage(count: result.removed.count), action: .undoRemoval)
+            }
+        }
+    }
+
+    /// Removes only the durable index of one item, the selected one unless
+    /// another is named.
+    func removeFromLibrary(itemID: UUID? = nil) {
+        guard let targetItemID = itemID ?? selectedItemID else { return }
+        removeFromLibrary(itemIDs: [targetItemID])
+    }
+
+    /// Removes the records one by one and keeps those that left, also when a
+    /// later one fails, so that Undo can still bring them back.
+    nonisolated static func removeRecords(
+        _ itemIDs: [UUID],
+        from store: LibraryStore
+    ) async -> (removed: [MoongateCore.LibraryItem], error: Error?) {
+        var removed: [MoongateCore.LibraryItem] = []
+        for id in itemIDs {
+            do {
+                if let item = try await store.remove(itemID: id) { removed.append(item) }
+            } catch {
+                return (removed, error)
+            }
+        }
+        return (removed, nil)
+    }
+
+    /// Puts removed records back. Records that are already there stay as
+    /// they are, so trying again after a failure is safe.
+    nonisolated static func restoreRecords(_ items: [MoongateCore.LibraryItem], into store: LibraryStore) async throws {
+        for item in items {
+            try await store.insertIfAbsent(item)
+        }
+    }
+
+    nonisolated static func removalMessage(count: Int) -> String {
+        count > 1 ? CoreL10n.t(L.Library.removedCount, count) : CoreL10n.t(L.Library.removed)
+    }
+
+    func undoRemoveFromLibrary() {
+        let items = removedItemsForUndo
+        guard !items.isEmpty else { return }
+        let unsaved = items.filter { isUnsaved($0.id) }
+        let saved = items.filter { !isUnsaved($0.id) }
+        for item in unsaved where libraryItem(id: item.id) == nil {
+            envelope.items.append(item)
+        }
+        guard !saved.isEmpty else {
+            finishUndo(of: items)
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await Self.restoreRecords(saved, into: store)
+                try await reloadLibrary()
+                finishUndo(of: items)
             } catch {
                 libraryOperationFailed(error)
             }
         }
     }
 
-    func undoRemoveFromLibrary() {
-        guard let removedItemForUndo else { return }
-        if isUnsaved(removedItemForUndo.id) {
-            undoRemoveUnsavedItem(removedItemForUndo)
-            return
-        }
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await store.insertIfAbsent(removedItemForUndo)
-                try await reloadLibrary()
-                resumeQueueUpdates(for: [removedItemForUndo.id])
-                selectedItemID = removedItemForUndo.id
-                discardUndo()
-            } catch {
-                libraryOperationFailed(error)
-            }
-        }
+    /// The records follow their tasks again; the first one is selected.
+    private func finishUndo(of items: [MoongateCore.LibraryItem]) {
+        resumeQueueUpdates(for: items.map(\.id))
+        selectedItemID = items.first?.id
+        discardUndo()
     }
 
     /// Records that are back in the library follow their tasks again. What a
@@ -1354,7 +1414,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     private func discardUndo() {
-        removedItemForUndo = nil
+        removedItemsForUndo = []
         undoRemovalAvailable = false
         if toast?.action == .undoRemoval {
             dismissToast()
@@ -1366,24 +1426,17 @@ final class LibraryWorkspaceModel: ObservableObject {
         accessProblem != nil && unsavedItemIDs.contains(itemID)
     }
 
-    /// A download that was never written to the library only has to leave the
-    /// list of this session.
-    private func removeUnsavedItem(_ itemID: UUID) {
-        guard let item = libraryItem(id: itemID) else { return }
-        suppressedQueueLibraryItemIDs.insert(itemID)
-        envelope.items.removeAll { $0.id == itemID }
-        removedItemForUndo = item
+    /// Downloads that were never written to the library only have to leave
+    /// the list of this session.
+    private func removeUnsavedItems(_ itemIDs: [UUID]) {
+        let items = itemIDs.compactMap { libraryItem(id: $0) }
+        guard !items.isEmpty else { return }
+        let ids = Set(items.map(\.id))
+        suppressedQueueLibraryItemIDs.formUnion(ids)
+        envelope.items.removeAll { ids.contains($0.id) }
+        removedItemsForUndo = items
         undoRemovalAvailable = true
-        showToast(CoreL10n.t(L.Library.removed), action: .undoRemoval)
-    }
-
-    private func undoRemoveUnsavedItem(_ item: MoongateCore.LibraryItem) {
-        if libraryItem(id: item.id) == nil {
-            envelope.items.append(item)
-        }
-        resumeQueueUpdates(for: [item.id])
-        selectedItemID = item.id
-        discardUndo()
+        showToast(Self.removalMessage(count: items.count), action: .undoRemoval)
     }
 
     func importRecoveredVideos() {
@@ -1450,7 +1503,7 @@ final class LibraryWorkspaceModel: ObservableObject {
             // point of view: an index-only undo would restore a record whose
             // media is still in the Trash. Keep undo exclusively for the
             // non-destructive "从资料库移除" action.
-            removedItemForUndo = nil
+            removedItemsForUndo = []
             undoRemovalAvailable = false
             if toast?.action == .undoRemoval {
                 dismissToast()
@@ -1773,8 +1826,11 @@ final class LibraryWorkspaceModel: ObservableObject {
                 // A video that is back can be saved to again, and undoing its
                 // removal has nothing left to do.
                 let restored = envelope.items.filter { !previousIDs.contains($0.id) }
-                if let removedItemForUndo, Self.isBack(removedItemForUndo, in: restored) {
-                    discardUndo()
+                let stillRemoved = removedItemsForUndo.filter { !Self.isBack($0, in: restored) }
+                if stillRemoved.isEmpty {
+                    if !removedItemsForUndo.isEmpty { discardUndo() }
+                } else {
+                    removedItemsForUndo = stillRemoved
                 }
                 resumeQueueUpdates(for: restored.map(\.id))
                 showToast(

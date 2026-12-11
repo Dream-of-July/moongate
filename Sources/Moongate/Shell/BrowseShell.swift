@@ -90,10 +90,14 @@ struct BrowseShell: View {
             CoverGrid(
                 cards: browse.cards,
                 selection: $browse.selection,
+                minimumWidth: browse.coverMinimumWidth,
                 open: { browse.open($0) },
                 remove: { removeSelected(browse) },
                 paste: pasteLinks,
                 fileURL: { browse.fileURL(for: $0) },
+                dragURL: { browse.dragFileURL(for: $0) },
+                selectTitle: { browse.selectTitle(matching: $0) },
+                resizeCovers: { $0 ? browse.enlargeCovers() : browse.shrinkCovers() },
                 menu: { NSHostingMenu(rootView: menu(for: $0, browse).environmentObject(localizer)) },
                 localizer: localizer,
                 accessibilityTitle: localizer.t(L.Library.title)
@@ -206,13 +210,15 @@ struct BrowseShell: View {
             if cards.contains(where: \.isPinned) {
                 Button(localizer.t(L.Library.unpin)) { browse.setPinned(false, on: ids) }
             }
+            Divider()
+            Button(localizer.t(L.Library.removeFromLibrary)) { browse.removeFromLibrary(ids) }
+                .disabled(!ids.contains { workspace.canRemoveFromLibrary(itemID: $0) })
         }
     }
 
-    /// Undo holds one removal, so several videos cannot be removed at once yet.
+    /// All selected videos leave in one step that one Undo takes back.
     private func removeSelected(_ browse: BrowseModel) {
-        guard browse.selection.count == 1, let id = browse.selection.first else { return NSSound.beep() }
-        workspace.removeFromLibrary(itemID: id)
+        if browse.selection.isEmpty { NSSound.beep() } else { browse.removeSelection() }
     }
 
     private func pasteLinks() {

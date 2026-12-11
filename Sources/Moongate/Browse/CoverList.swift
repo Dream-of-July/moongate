@@ -1,17 +1,34 @@
+import AppKit
 import MoongateCore
 import SwiftUI
 
-/// The same videos as a table.
+/// The same videos as a table, with the grid's selection, keys and order.
 struct CoverList: View {
     @Bindable var browse: BrowseModel
     let remove: () -> Void
     let paste: () -> Void
     let menu: (Set<UUID>) -> AnyView
     @EnvironmentObject private var localizer: Localizer
+    @State private var typing = TypeSelection()
 
     var body: some View {
-        Table(browse.cards, selection: $browse.selection) {
-            TableColumn(localizer.t(L.Library.columnTitle)) { card in
+        ScrollViewReader { proxy in
+            table
+                .onKeyPress(phases: .down) { press in handle(press, scroll: proxy) }
+        }
+    }
+
+    /// Clicking Title or Added sorts as the toolbar's Sort By does.
+    private var sortOrder: Binding<[KeyPathComparator<ItemCard>]> {
+        Binding(
+            get: { BrowseModel.listSortOrder(for: browse.order) },
+            set: { if let order = BrowseModel.browseOrder(for: $0) { browse.order = order } }
+        )
+    }
+
+    private var table: some View {
+        Table(of: ItemCard.self, selection: $browse.selection, sortOrder: sortOrder) {
+            TableColumn(localizer.t(L.Library.columnTitle), sortUsing: BrowseModel.titleComparator) { card in
                 HStack(spacing: Spacing.lg) {
                     Color.clear
                         .overlay { VideoThumbnail(url: card.coverURL, cornerRadius: 0, placeholderFont: .caption) }
@@ -28,7 +45,6 @@ struct CoverList: View {
                     }
                 }
                 .padding(.vertical, Spacing.xxs)
-                .draggableFile(browse.fileURL(for:), id: card.id)
             }
             .width(min: 220, ideal: 420)
             TableColumn(localizer.t(L.Library.columnStatus)) { card in
@@ -51,27 +67,56 @@ struct CoverList: View {
                 Text(card.site).foregroundStyle(.secondary).lineLimit(1)
             }
             .width(min: 80, ideal: 120)
-            TableColumn(localizer.t(L.Library.columnAdded)) { card in
+            TableColumn(localizer.t(L.Library.columnAdded), sortUsing: BrowseModel.addedComparator) { card in
                 Text(card.addedAt, format: .dateTime.year().month().day())
                     .foregroundStyle(.secondary)
             }
             .width(min: 90, ideal: 110)
+        } rows: {
+            ForEach(browse.cards) { card in
+                // Dragging selected rows out gives their files; rows without
+                // one, or still being worked on, give nothing.
+                TableRow(card).itemProvider {
+                    browse.dragFileURL(for: card.id).map { NSItemProvider(object: $0 as NSURL) }
+                }
+            }
         }
         .contextMenu(forSelectionType: UUID.self) { ids in
             menu(ids)
         } primaryAction: { ids in
-            if ids.count == 1, let id = ids.first { browse.open(id) }
+            // Return and double-click.
+            if ids.count == 1, let id = ids.first { browse.open(id) } else { NSSound.beep() }
         }
         .onDeleteCommand(perform: remove)
         .onPasteCommand(of: [.url, .utf8PlainText, .plainText]) { _ in paste() }
         .accessibilityLabel(localizer.t(L.Library.title))
     }
-}
 
-private extension View {
-    /// Rows without a file on disk cannot be dragged.
-    @ViewBuilder
-    func draggableFile(_ url: (UUID) -> URL?, id: UUID) -> some View {
-        if let url = url(id) { draggable(url) } else { self }
+    /// Command-Down Arrow opens, Command-Delete removes, and letters search
+    /// the titles as in the grid.
+    private func handle(_ press: KeyPress, scroll proxy: ScrollViewProxy) -> KeyPress.Result {
+        let modifiers = press.modifiers.intersection([.command, .option, .control, .shift])
+        if modifiers == .command {
+            switch press.key {
+            case .downArrow:
+                if !browse.openSelection() { NSSound.beep() }
+                return .handled
+            case .delete:
+                remove()
+                return .handled
+            default:
+                return .ignored
+            }
+        }
+        guard modifiers.isEmpty || modifiers == .shift else { return .ignored }
+        let now = Date()
+        guard TypeSelection.isSearchable(press.characters, continuing: typing.isTyping(at: now)) else {
+            typing.reset()
+            return .ignored
+        }
+        if browse.selectTitle(matching: typing.type(press.characters, at: now)), let id = browse.selection.first {
+            proxy.scrollTo(id)
+        }
+        return .handled
     }
 }

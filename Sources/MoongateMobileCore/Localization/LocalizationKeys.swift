@@ -828,6 +828,9 @@ public enum L {
         public static let damagedSetAside = "L.Library.DamagedSetAside"
         public static let unreadableItems = "L.Library.UnreadableItems"
         public static let allUnreadable = "L.Library.AllUnreadable"
+        // MARK: grid
+        public static let removedCount = "L.Library.RemovedCount"
+        public static let removeSkippedBusy = "L.Library.RemoveSkippedBusy"
     }
 
     public enum Core {
