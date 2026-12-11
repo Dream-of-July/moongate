@@ -24,7 +24,7 @@ final class LibraryAttentionTests: XCTestCase {
 
         let loaded = try await LibraryStore(directory: directory).load()
 
-        XCTAssertEqual(loaded.schemaVersion, 2)
+        XCTAssertEqual(loaded.schemaVersion, LibraryEnvelope.currentSchemaVersion)
         let attentions = loaded.items.first?.versions.map(\.processing.attention)
         XCTAssertEqual(attentions?[0]?.kind, .needsReview)
         XCTAssertEqual(attentions?[1]?.kind, .needsReview)

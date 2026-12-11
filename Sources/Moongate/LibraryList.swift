@@ -111,6 +111,9 @@ struct LibraryListColumn: View {
         if workspace.isLoaded, workspace.projectedItems.isEmpty {
             if !workspace.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ContentUnavailableView.search(text: workspace.searchText)
+            } else if workspace.accessProblem != nil, workspace.isLibraryEmpty {
+                // The detail column explains why and offers what helps.
+                ContentUnavailableView(localizer.t(L.Library.cannotOpen), systemImage: "exclamationmark.triangle")
             } else if workspace.isLibraryEmpty {
                 // The detail column owns first run and its paste hint.
                 ContentUnavailableView(localizer.t(L.Library.noVideos), systemImage: "tray")

@@ -34,6 +34,12 @@ struct LibraryDetailColumn: View {
                 workspace: workspace,
                 requestTrash: requestTrash
             )
+        } else if let problem = workspace.accessProblem {
+            LibraryAccessProblemView(
+                problem: problem,
+                retry: { workspace.retryOpeningLibrary() },
+                showInFinder: { workspace.showLibraryFileInFinder() }
+            )
         } else if workspace.isLoaded, workspace.isLibraryEmpty {
             emptyLibrary
         } else {

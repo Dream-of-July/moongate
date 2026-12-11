@@ -66,6 +66,22 @@ struct MoongateApp: App {
                 Divider()
 
                 StartAllCommandButton(title: localizer.t(L.Library.startAll), queue: model.queue)
+
+                Divider()
+
+                WorkspaceCommandButton(
+                    title: localizer.t(L.Library.findOnDiskMenu),
+                    command: AppWorkspaceCommand.findVideosOnDiskRequested,
+                    opensMainWindow: true,
+                    isEnabled: !rootFlowIsBusy
+                )
+
+                WorkspaceCommandButton(
+                    title: localizer.t(L.Library.restoreFromBackupMenu),
+                    command: AppWorkspaceCommand.restoreFromBackupRequested,
+                    opensMainWindow: true,
+                    isEnabled: !rootFlowIsBusy
+                )
             }
             // 编辑：查找（⌘F）聚焦资料库搜索
             CommandGroup(after: .pasteboard) {
@@ -108,12 +124,12 @@ struct MoongateApp: App {
 
 // MARK: - 菜单命令
 
-/// 发给主窗口的命令（新建下载、粘贴链接、查找）。
+/// 发给主窗口的命令（新建下载、粘贴链接、查找、找回视频、从备份恢复）。
 private struct WorkspaceCommandButton: View {
     let title: String
     let command: Notification.Name
-    let key: KeyEquivalent
-    let modifiers: EventModifiers
+    var key: KeyEquivalent?
+    var modifiers: EventModifiers = .command
     /// 主窗口被关掉时先把它带回来。
     let opensMainWindow: Bool
     let isEnabled: Bool
@@ -122,7 +138,11 @@ private struct WorkspaceCommandButton: View {
     var body: some View {
         Button(title) {
             if opensMainWindow {
-                AppWorkspaceCommand.pendingNewDownloadRequest = true
+                if AppWorkspaceCommand.libraryCommands.contains(command) {
+                    AppWorkspaceCommand.pendingLibraryCommand = command
+                } else {
+                    AppWorkspaceCommand.pendingNewDownloadRequest = true
+                }
                 openWindow(id: "main")
             }
             // 主窗口刚被重新打开时，它的内容要到下一轮才开始监听，所以晚一拍再发。
@@ -131,7 +151,7 @@ private struct WorkspaceCommandButton: View {
                 NotificationCenter.default.post(name: name, object: nil)
             }
         }
-        .keyboardShortcut(key, modifiers: modifiers)
+        .keyboardShortcut(key.map { KeyboardShortcut($0, modifiers: modifiers) })
         .disabled(!isEnabled)
     }
 }
