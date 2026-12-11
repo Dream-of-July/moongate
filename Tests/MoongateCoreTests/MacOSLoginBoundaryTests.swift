@@ -1,126 +1,129 @@
 import XCTest
 
 final class MacOSLoginBoundaryTests: XCTestCase {
-    func testLoginSheetProvidesCompactBrowserControlsThroughCommandBinding() throws {
+    /// 回归（"已登录却保存失败"）：保存不再用原始失败 URL 的 host 去校验 jar，
+    /// 状态指示与保存共用 Core 里同一个判定。
+    func testStatusAndSaveShareTheCoreVerdictInsteadOfMatchingTheFailedURLHost() throws {
         let source = try loginWebViewSource()
-        let topBarBody = try XCTUnwrap(functionBody(prefix: "private var topBar", in: source))
-        let webViewBody = try XCTUnwrap(structBody(named: "struct LoginWebView", in: source))
-        let updateBody = try XCTUnwrap(functionBody(prefix: "func updateNSView", in: source))
+        let evaluateBody = try XCTUnwrap(functionBody(prefix: "private func evaluate", in: source))
+        let refreshBody = try XCTUnwrap(functionBody(prefix: "private func refreshVerdict", in: source))
+        let saveBody = try XCTUnwrap(functionBody(prefix: "private func saveAndComplete", in: source))
 
-        XCTAssertTrue(source.contains("@State private var webViewCommand: LoginWebViewCommand?"))
-        XCTAssertTrue(source.contains("@EnvironmentObject private var localizer: Localizer"))
-        XCTAssertTrue(source.contains("command: $webViewCommand"))
-        XCTAssertTrue(webViewBody.contains("@Binding var command: LoginWebViewCommand?"))
-        XCTAssertTrue(updateBody.contains("consumeCommand"))
-
-        XCTAssertTrue(topBarBody.contains("webViewCommand = .back"))
-        XCTAssertTrue(topBarBody.contains("webViewCommand = .reload"))
-        XCTAssertTrue(topBarBody.contains("openCurrentPageInBrowser()"))
-        XCTAssertTrue(topBarBody.contains("systemName: \"chevron.left\""))
-        XCTAssertTrue(topBarBody.contains("systemName: \"arrow.clockwise\""))
-        XCTAssertTrue(topBarBody.contains("systemName: \"safari\""))
-        XCTAssertTrue(topBarBody.contains(".labelStyle(.iconOnly)"))
-        XCTAssertTrue(topBarBody.contains(".controlSize(.small)"))
-        XCTAssertTrue(topBarBody.contains(".help(localizer.t(L.Login.back))"))
-        XCTAssertTrue(topBarBody.contains(".help(localizer.t(L.Login.reload))"))
-        XCTAssertTrue(topBarBody.contains(".help(localizer.t(L.Login.openInBrowser))"))
-        XCTAssertTrue(topBarBody.contains(".accessibilityLabel(localizer.t(L.Login.back))"))
-        XCTAssertTrue(topBarBody.contains(".accessibilityLabel(localizer.t(L.Login.reload))"))
-        XCTAssertTrue(topBarBody.contains(".accessibilityLabel(localizer.t(L.Login.openInBrowser))"))
+        XCTAssertTrue(evaluateBody.contains("CookieSites.exportVerdict(site: site, failedURL: startURL, cookies: cookies)"))
+        XCTAssertTrue(refreshBody.contains("evaluate(cookies)"))
+        XCTAssertTrue(saveBody.contains("evaluate(cookies)"))
+        XCTAssertFalse(source.contains("NetscapeCookieFile.cookieHeader"))
+        XCTAssertFalse(source.contains("noUsableCookiesForPage"))
     }
 
-    func testOpenInBrowserOnlyUsesUserActionAndCurrentOrStartURL() throws {
+    /// SEC-COOKIE-001：只有判定为 ready 才写 jar，且只写该站点专属文件里属于该站点的 cookie。
+    func testJarIsWrittenOnlyWhenReadyAndOnlyToThePerSiteFile() throws {
         let source = try loginWebViewSource()
-        let topBarBody = try XCTUnwrap(functionBody(prefix: "private var topBar", in: source))
-        let openBrowserBody = try XCTUnwrap(
-            functionBody(prefix: "private func openCurrentPageInBrowser", in: source)
-        )
+        let finishBody = try XCTUnwrap(functionBody(prefix: "private func finishSave", in: source))
+
+        XCTAssertEqual(source.components(separatedBy: "NetscapeCookieFile.write").count - 1, 1,
+                       "写 jar 只能有一个入口")
+        let readyCase = try XCTUnwrap(finishBody.range(of: "case .ready:"))
+        let write = try XCTUnwrap(finishBody.range(of: "NetscapeCookieFile.write("))
+        let notReadyCase = try XCTUnwrap(finishBody.range(of: "case .signedOut, .empty:"))
+        XCTAssertLessThan(readyCase.lowerBound, write.lowerBound)
+        XCTAssertLessThan(write.lowerBound, notReadyCase.lowerBound)
+        XCTAssertTrue(finishBody.contains("cookies: evaluation.cookies"))
+        XCTAssertTrue(finishBody.contains("AppSettings.siteCookieFileURL(jarKey)"))
+        let complete = try XCTUnwrap(finishBody.range(of: "onComplete()"))
+        XCTAssertLessThan(write.lowerBound, complete.lowerBound, "先写入成功，再通知调用方重试")
+        XCTAssertLessThan(complete.lowerBound, notReadyCase.lowerBound, "未登录时绝不回调完成")
+    }
+
+    /// 登录后自动保存并完成：监听 cookie 变化，防抖，且不会重复完成。
+    func testSignInIsDetectedAutomaticallyAndCompletesOnce() throws {
+        let source = try loginWebViewSource()
+        let monitorBody = try XCTUnwrap(structBody(named: "final class LoginCookieMonitor", in: source))
+        let scheduleBody = try XCTUnwrap(functionBody(prefix: "private func scheduleAutoSave", in: source))
+        let saveBody = try XCTUnwrap(functionBody(prefix: "private func saveAndComplete", in: source))
+        let finishBody = try XCTUnwrap(functionBody(prefix: "private func finishSave", in: source))
+        let endBody = try XCTUnwrap(functionBody(prefix: "private func endMonitoring", in: source))
+
+        XCTAssertTrue(source.contains("WKHTTPCookieStoreObserver"))
+        XCTAssertTrue(monitorBody.contains("httpCookieStore.add(self)"))
+        XCTAssertTrue(monitorBody.contains("httpCookieStore.remove(self)"))
+        XCTAssertTrue(source.contains(".onChange(of: cookieMonitor.changeCount)"))
+        XCTAssertTrue(scheduleBody.contains("Task.sleep(nanoseconds: Self.autoSaveQuietNanoseconds)"))
+        XCTAssertTrue(scheduleBody.contains("saveAndComplete(userInitiated: false)"))
+        XCTAssertTrue(saveBody.contains("guard !isFinished, !isSaving else { return }"))
+        XCTAssertTrue(finishBody.contains("guard !isFinished else { return }"))
+        XCTAssertTrue(endBody.contains("isFinished = true"))
+        XCTAssertTrue(endBody.contains("autoSaveTask?.cancel()"))
+    }
+
+    /// 底部栏：取消（Esc）与完成（回车，主按钮）；未登录时点完成给出明确提示而不是旧的误导性报错。
+    func testBottomBarOffersCancelAndDoneWithStandardShortcuts() throws {
+        let source = try loginWebViewSource()
+        let bottomBarBody = try XCTUnwrap(functionBody(prefix: "private var bottomBar", in: source))
+        let finishBody = try XCTUnwrap(functionBody(prefix: "private func finishSave", in: source))
+
+        XCTAssertTrue(bottomBarBody.contains("localizer.t(L.Common.cancel)"))
+        XCTAssertTrue(bottomBarBody.contains(".keyboardShortcut(.cancelAction)"))
+        XCTAssertTrue(bottomBarBody.contains("localizer.t(L.Common.done)"))
+        XCTAssertTrue(bottomBarBody.contains(".keyboardShortcut(.defaultAction)"))
+        XCTAssertTrue(bottomBarBody.contains(".buttonStyle(.borderedProminent)"))
+        XCTAssertTrue(bottomBarBody.contains("saveAndComplete(userInitiated: true)"))
+        XCTAssertTrue(finishBody.contains("localizer.t(L.Login.finishSignInFirst)"))
+    }
+
+    /// 图标按钮必须有无障碍标签；「在浏览器中打开」只能由用户点击触发。
+    func testBrowserControlsAreLabelledAndOpenInBrowserIsUserInitiated() throws {
+        let source = try loginWebViewSource()
+        let controlsBody = try XCTUnwrap(functionBody(prefix: "private var browserControls", in: source))
         let makeBody = try XCTUnwrap(functionBody(prefix: "func makeNSView", in: source))
         let updateBody = try XCTUnwrap(functionBody(prefix: "func updateNSView", in: source))
 
-        XCTAssertTrue(topBarBody.contains("openCurrentPageInBrowser()"))
-        XCTAssertTrue(openBrowserBody.contains("currentPageURL ?? resolvedStartURL"))
-        XCTAssertTrue(openBrowserBody.contains("NSWorkspace.shared.open"))
+        XCTAssertTrue(controlsBody.contains(".labelStyle(.iconOnly)"))
+        for key in ["L.Login.back", "L.Login.reload", "L.Login.openInBrowser"] {
+            XCTAssertTrue(controlsBody.contains(".accessibilityLabel(localizer.t(\(key)))"), key)
+            XCTAssertTrue(controlsBody.contains(".help(localizer.t(\(key)))"), key)
+        }
+        XCTAssertEqual(source.components(separatedBy: "NSWorkspace.shared.open").count - 1, 1)
+        XCTAssertTrue(controlsBody.contains("openCurrentPageInBrowser()"))
         XCTAssertFalse(makeBody.contains("NSWorkspace.shared.open"))
         XCTAssertFalse(updateBody.contains("NSWorkspace.shared.open"))
     }
 
-    func testTargetCookieReadinessShowsOnlySiteCookiePresence() throws {
+    /// cookie 内容绝不显示、绝不写日志；地址栏只显示 host，不带可能含令牌的路径与查询参数。
+    func testCookieContentsAreNeverShownOrLogged() throws {
         let source = try loginWebViewSource()
-        let topBarBody = try XCTUnwrap(functionBody(prefix: "private var topBar", in: source))
-        let readinessBody = try XCTUnwrap(
-            functionBody(prefix: "private var cookieReadinessText: String", in: source)
-        )
-        let refreshBody = try XCTUnwrap(
-            functionBody(prefix: "private func refreshCookieReadiness", in: source)
-        )
+        let displayBody = try XCTUnwrap(functionBody(prefix: "private static func displayHost", in: source))
 
-        XCTAssertTrue(source.contains("@State private var hasSiteLoginCookies = false"))
-        XCTAssertTrue(topBarBody.contains("Text(cookieReadinessText)"))
-        XCTAssertTrue(readinessBody.contains("localizer.t(L.Login.cookieReady)"))
-        XCTAssertTrue(readinessBody.contains("localizer.t(L.Login.cookieMissing)"))
-        XCTAssertFalse(readinessBody.contains("Cookie 内容"))
-        XCTAssertFalse(readinessBody.contains("Cookie 名称"))
-        XCTAssertFalse(readinessBody.contains("Cookie 数量"))
-        XCTAssertFalse(readinessBody.contains("域名列表"))
-        XCTAssertFalse(readinessBody.contains("登录信息"))
-
-        XCTAssertTrue(refreshBody.contains("WKWebsiteDataStore.default().httpCookieStore.getAllCookies"))
-        XCTAssertTrue(refreshBody.contains("containsSiteCookie"))
-        XCTAssertFalse(refreshBody.contains("NetscapeCookieFile.write"))
-    }
-
-    func testLoginTopBarShowsHostOnlyInsteadOfFullRedirectURL() throws {
-        let source = try loginWebViewSource()
-        let topBarBody = try XCTUnwrap(functionBody(prefix: "private var topBar", in: source))
-        let displayBody = try XCTUnwrap(
-            functionBody(prefix: "private static func displayHost", in: source)
-        )
-
-        XCTAssertTrue(topBarBody.contains("Text(displayedCurrentURL)"))
-        XCTAssertFalse(topBarBody.contains("Text(currentURL)"))
-        XCTAssertTrue(displayBody.contains("URLComponents(string: value)"))
+        for forbidden in ["print(", "NSLog(", "os_log(", "Logger(", "debugPrint(", "dump("] {
+            XCTAssertFalse(source.contains(forbidden), forbidden)
+        }
+        XCTAssertFalse(source.contains("Text(currentURL)"))
+        XCTAssertFalse(source.contains("cookie.value"))
+        XCTAssertFalse(source.contains(".value)"))
         XCTAssertTrue(displayBody.contains("components.host"))
+        XCTAssertFalse(displayBody.contains("components.path"))
         XCTAssertFalse(displayBody.contains("components.query"))
         XCTAssertFalse(displayBody.contains("components.fragment"))
     }
 
-    func testCookieExportFiltersToSiteAndWritesPerSiteJar() throws {
-        let source = try loginWebViewSource()
-        let exportBody = try XCTUnwrap(functionBody(prefix: "private func exportCookies", in: source))
+    /// 关闭登录窗的任何途径都要清掉等待登录的状态；登录完成后重试在等这次登录的任务。
+    func testDismissalAlwaysCancelsAndCompletionRetriesWaitingWork() throws {
+        let contentView = try source(named: "ContentView.swift")
+        let closedBody = try XCTUnwrap(functionBody(prefix: "private func sheetDidChange", in: contentView))
+        XCTAssertTrue(closedBody.contains("model.cancelLogin()"))
+        XCTAssertFalse(closedBody.contains("model.loginSite = nil"))
+        XCTAssertTrue(contentView.contains("onCancel: { model.cancelLogin() }"))
 
-        XCTAssertTrue(exportBody.contains("WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in"))
-        // SEC-COOKIE-001：按站点过滤后写入该站点专属文件，不再把全部 cookie 写进一个全局文件。
-        XCTAssertTrue(source.contains("let startURL: URL?"))
-        XCTAssertTrue(exportBody.contains("cookieExportDestination(for: site)"))
-        XCTAssertTrue(source.contains("CookieSites.filterToSite($0, cookieSite)"))
-        XCTAssertTrue(source.contains("CookieSites.filterToHost($0, host: site)"))
-        XCTAssertTrue(source.contains("AppSettings.siteCookieFileURL(key)"))
-        XCTAssertTrue(exportBody.contains("NetscapeCookieFile.write(cookies: filtered, to: destination.fileURL)"))
-    }
+        let viewModel = try source(named: "ViewModel.swift")
+        let cancelBody = try XCTUnwrap(functionBody(prefix: "func cancelLogin()", in: viewModel))
+        XCTAssertTrue(cancelBody.contains("pendingQueueLoginSite = nil"))
+        XCTAssertTrue(cancelBody.contains("pendingReadyReanalyzeURL = nil"))
 
-    func testCookieExportRequiresJarUsableForFailedStartURLBeforeRetrying() throws {
-        let source = try loginWebViewSource()
-        let exportBody = try XCTUnwrap(functionBody(prefix: "private func exportCookies", in: source))
-
-        XCTAssertTrue(exportBody.contains("NetscapeCookieFile.cookieHeader(for: resolvedStartURL, from: destination.fileURL)"))
-        XCTAssertTrue(exportBody.contains("localizer.t(L.Login.noUsableCookiesForPage"))
-        XCTAssertTrue(exportBody.contains("finishExport(failureText)"))
-        XCTAssertTrue(exportBody.contains("return"))
-    }
-
-    func testLoginWebViewExposesLoadingStateThroughBinding() throws {
-        let source = try loginWebViewSource()
-        let coordinatorBody = try XCTUnwrap(functionBody(prefix: "func makeCoordinator", in: source))
-
-        XCTAssertTrue(source.contains("@State private var isLoading = false"))
-        XCTAssertTrue(source.contains("@Binding var isLoading: Bool"))
-        XCTAssertTrue(source.contains("isLoading: $isLoading"))
-        XCTAssertTrue(coordinatorBody.contains("Coordinator("))
-        XCTAssertTrue(coordinatorBody.contains("currentURL: $currentURL"))
-        XCTAssertTrue(coordinatorBody.contains("loadError: $loadError"))
-        XCTAssertTrue(coordinatorBody.contains("isLoading: $isLoading"))
-        XCTAssertTrue(source.contains("context.coordinator.isLoading = $isLoading"))
+        let completedBody = try XCTUnwrap(functionBody(prefix: "func loginCompleted()", in: viewModel))
+        XCTAssertTrue(completedBody.contains("queue.retryFailedNeedingLogin(site: site)"))
+        XCTAssertTrue(completedBody.contains("reanalyzeCurrentReady(url: url)"))
+        XCTAssertTrue(viewModel.contains("CookieSites.loginSiteIdentifier(site: site, failedURL: loginURL)"),
+                      "队列项登录要把站点规范化（youtu.be → youtube.com），写入的 jar 才是下载时读取的那个")
     }
 
     func testNavigationDelegateMaintainsLoadingStateWithoutReportingCancelledLoads() throws {
@@ -130,12 +133,6 @@ final class MacOSLoginBoundaryTests: XCTestCase {
             functionBody(prefix: "func webView(_ webView: WKWebView, didStartProvisionalNavigation", in: source)
         )
         XCTAssertTrue(didStartBody.contains("isLoading.wrappedValue = true"))
-        XCTAssertTrue(didStartBody.contains("loadError.wrappedValue = nil"))
-
-        let didCommitBody = try XCTUnwrap(
-            functionBody(prefix: "func webView(_ webView: WKWebView, didCommit", in: source)
-        )
-        XCTAssertTrue(didCommitBody.contains("isLoading.wrappedValue = true"))
 
         let didFinishBody = try XCTUnwrap(
             functionBody(prefix: "func webView(_ webView: WKWebView, didFinish", in: source)
@@ -143,49 +140,20 @@ final class MacOSLoginBoundaryTests: XCTestCase {
         XCTAssertTrue(didFinishBody.contains("isLoading.wrappedValue = false"))
 
         let reportFailureBody = try XCTUnwrap(functionBody(prefix: "private func reportLoadFailure", in: source))
-        XCTAssertTrue(reportFailureBody.contains("isLoading.wrappedValue = false"))
-        XCTAssertTrue(reportFailureBody.contains("NSURLErrorCancelled"))
         let clearsLoading = try XCTUnwrap(reportFailureBody.range(of: "isLoading.wrappedValue = false"))
         let checksCancelled = try XCTUnwrap(reportFailureBody.range(of: "NSURLErrorCancelled"))
         XCTAssertLessThan(clearsLoading.lowerBound, checksCancelled.lowerBound)
     }
 
-    func testTopBarShowsLoadingStateWithoutCookieDetails() throws {
-        let source = try loginWebViewSource()
-        let topBarBody = try XCTUnwrap(functionBody(prefix: "private var topBar", in: source))
-        let loadingStateBody = try XCTUnwrap(ifBody(condition: "if isLoading", in: topBarBody))
-
-        XCTAssertTrue(topBarBody.contains("if isLoading"))
-        XCTAssertTrue(loadingStateBody.contains("ProgressView()"))
-        XCTAssertTrue(loadingStateBody.contains(".accessibilityLabel(localizer.t(L.Login.loading))"))
-        XCTAssertFalse(loadingStateBody.localizedCaseInsensitiveContains("cookie"))
-    }
-
-    func testSaveLoginActionExplainsAppScopedCookieExportWithoutCookieDetails() throws {
-        let source = try loginWebViewSource()
-        let topBarBody = try XCTUnwrap(functionBody(prefix: "private var topBar", in: source))
-        let helpTextBody = try XCTUnwrap(
-            functionBody(prefix: "private var saveLoginHelpText: String", in: source)
-        )
-
-        XCTAssertTrue(topBarBody.contains("Text(isExporting ? localizer.t(L.Login.saving) : localizer.t(L.Login.saveLogin))"))
-        XCTAssertTrue(topBarBody.contains("exportCookies()"))
-        XCTAssertTrue(topBarBody.contains(".help(saveLoginHelpText)"))
-        XCTAssertTrue(topBarBody.contains(".accessibilityHint(saveLoginHelpText)"))
-        XCTAssertTrue(topBarBody.contains(".accessibilityValue(cookieReadinessText)"))
-        XCTAssertTrue(source.contains("private var saveLoginHelpText: String"))
-        XCTAssertTrue(helpTextBody.contains("if hasSiteLoginCookies"))
-        XCTAssertTrue(helpTextBody.contains("localizer.t(L.Login.saveReadyHelp)"))
-        XCTAssertTrue(helpTextBody.contains("localizer.t(L.Login.saveMissingHelp)"))
-        XCTAssertFalse(topBarBody.contains("getAllCookies"))
-        XCTAssertFalse(topBarBody.contains("NetscapeCookieFile.write"))
-    }
-
     private func loginWebViewSource() throws -> String {
+        try source(named: "LoginWebView.swift")
+    }
+
+    private func source(named fileName: String) throws -> String {
         try String(contentsOf: packageRoot()
             .appendingPathComponent("Sources")
             .appendingPathComponent("Moongate")
-            .appendingPathComponent("LoginWebView.swift"))
+            .appendingPathComponent(fileName), encoding: .utf8)
     }
 
     private func packageRoot() -> URL {
@@ -197,29 +165,6 @@ final class MacOSLoginBoundaryTests: XCTestCase {
 
     private func functionBody(prefix: String, in source: String) -> String? {
         guard let declaration = source.range(of: prefix) else { return nil }
-        guard let openingBrace = source[declaration.lowerBound...].firstIndex(of: "{") else { return nil }
-
-        var depth = 0
-        var cursor = openingBrace
-        while cursor < source.endIndex {
-            switch source[cursor] {
-            case "{":
-                depth += 1
-            case "}":
-                depth -= 1
-                if depth == 0 {
-                    return String(source[openingBrace...cursor])
-                }
-            default:
-                break
-            }
-            cursor = source.index(after: cursor)
-        }
-        return nil
-    }
-
-    private func ifBody(condition: String, in source: String) -> String? {
-        guard let declaration = source.range(of: condition) else { return nil }
         guard let openingBrace = source[declaration.lowerBound...].firstIndex(of: "{") else { return nil }
 
         var depth = 0

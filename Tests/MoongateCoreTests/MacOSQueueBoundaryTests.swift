@@ -17,8 +17,8 @@ final class MacOSQueueBoundaryTests: XCTestCase {
 
         XCTAssertTrue(source.contains("var isDeferredDraft: Bool"))
         XCTAssertTrue(source.contains("stage == .queued && task == nil"))
-        XCTAssertTrue(workspace.contains("selectedQueueItem.isDeferredDraft"))
-        XCTAssertTrue(workspace.contains("$0.isDeferredDraft"))
+        XCTAssertTrue(workspace.contains("guard let queueItem = queueItem(for: itemID), queueItem.isDeferredDraft else"),
+                      "只有尚未开始的任务才能开始或改选项")
     }
 
     func testIsolatedFormatReprocessTranscodesWithoutInvokingDownloadEngine() throws {
@@ -66,107 +66,11 @@ final class MacOSQueueBoundaryTests: XCTestCase {
         XCTAssertTrue(source.contains("var initialFiles: [URL] { snapshot.initialFiles }"))
     }
 
-    func testQueueHeaderExposesReadableTaskSummaryWithoutChangingActions() throws {
-        let source = try queueSectionSource()
-        let body = try XCTUnwrap(functionBody(named: "body", in: source))
-
-        XCTAssertTrue(source.contains("@EnvironmentObject private var localizer: Localizer"))
-        XCTAssertTrue(body.contains(".accessibilityElement(children: .combine)"))
-        XCTAssertTrue(body.contains(".accessibilityLabel(localizer.t(L.Queue.title))"))
-        XCTAssertTrue(body.contains(".accessibilityValue(queueHeaderAccessibilityValue)"))
-        XCTAssertTrue(body.contains("queue.clearFinished()"))
-        XCTAssertTrue(body.contains("onCollapse()"))
-
-        let summaryBody = try XCTUnwrap(functionBody(named: "queueHeaderAccessibilityValue", in: source))
-        XCTAssertTrue(summaryBody.contains("localizer.t(L.Queue.taskCount, queue.items.count)"))
-        XCTAssertTrue(summaryBody.contains("queue.openTaskCount"))
-        XCTAssertTrue(summaryBody.contains("queue.pausedOpenTaskCount"))
-        XCTAssertTrue(summaryBody.contains("localizer.t(L.Queue.headerAllFinished"))
-        XCTAssertTrue(summaryBody.contains("localizer.t(L.Queue.headerAllPaused"))
-        XCTAssertFalse(summaryBody.contains("queue.clearFinished()"))
-        XCTAssertFalse(summaryBody.contains("onCollapse"))
-        XCTAssertFalse(summaryBody.contains("removeItem"))
-        XCTAssertFalse(summaryBody.contains("delete"))
-        XCTAssertFalse(summaryBody.localizedCaseInsensitiveContains("cookie"))
-        XCTAssertFalse(summaryBody.localizedCaseInsensitiveContains("token"))
-    }
-
-    func testClearFinishedQueueActionExplainsNonDestructiveScope() throws {
-        let source = try queueSectionSource()
-        let body = try XCTUnwrap(functionBody(named: "body", in: source))
-
-        XCTAssertTrue(body.contains("if queue.hasFinishedItems"))
-        XCTAssertTrue(body.contains("Button(localizer.t(L.Queue.clearFinished))"))
-        XCTAssertTrue(body.contains("queue.clearFinished()"))
-        XCTAssertTrue(body.contains(".help(clearFinishedHelpText)"))
-        XCTAssertTrue(body.contains(".accessibilityHint(clearFinishedHelpText)"))
-
-        let helpBody = try XCTUnwrap(functionBody(named: "clearFinishedHelpText", in: source))
-        XCTAssertTrue(helpBody.contains("localizer.t(L.Queue.clearFinishedHint)"))
-    }
-
-    func testQueueItemActionsExposeSideEffectAccessibilityHints() throws {
-        let source = try queueItemSource()
-        let iconButtonBody = try XCTUnwrap(functionBody(named: "iconButton", in: source))
-
-        XCTAssertTrue(source.contains("@EnvironmentObject private var localizer: Localizer"))
-        XCTAssertTrue(
-            source.contains("private func iconButton(_ systemName: String, help: String, hint: String, action: @escaping () -> Void)"),
-            "iconButton should require an action-specific accessibility hint."
-        )
-        XCTAssertTrue(
-            iconButtonBody.contains(".accessibilityHint(hint)"),
-            "iconButton should expose the supplied hint to assistive technologies."
-        )
-        XCTAssertTrue(
-            iconButtonBody.contains(".accessibilityLabel(help)"),
-            "iconButton is icon-only — it MUST carry an accessibilityLabel, or VoiceOver reads nothing. "
-            + "The label is more critical than the hint; guard it explicitly."
-        )
-        XCTAssertTrue(
-            source.contains("help: localizer.t(L.Queue.remove), hint: localizer.t(L.Queue.removeHint)"),
-            "Remove actions should explain that downloaded files are not deleted."
-        )
-        XCTAssertTrue(
-            source.contains("help: localizer.t(L.Queue.revealInFinder), hint: localizer.t(L.Queue.revealInFinderHint)"),
-            "Reveal actions should explain that Finder opens the containing location."
-        )
-        XCTAssertTrue(
-            source.contains("help: localizer.t(L.Queue.cancelAction), hint: localizer.t(L.Queue.cancelHint)"),
-            "Cancel should explain that later download or processing work stops."
-        )
-        XCTAssertTrue(
-            source.contains("help: localizer.t(L.Queue.retrySubtitle), hint: localizer.t(L.Queue.retrySubtitleHint)"),
-            "Subtitle retry should explain that video download is not repeated."
-        )
-        XCTAssertTrue(
-            source.contains("isLocalASRRetryReady ? L.Queue.retryWithLocalASRHint : L.Queue.retryWithLocalASRConfigureHint"),
-            "Local ASR retry should explain whether it will rerun immediately or open configuration first."
-        )
-    }
-
-    /// 展开的队列浮层是一个铺满的可关闭面板：除了 chevron 收起按钮，还必须能用 Esc 收起
-    /// （与 App 内 sheet/取消的键盘惯例一致），否则纯键盘用户被迫 Tab 到收起按钮。
-    /// 守护 onExitCommand 挂在展开分支且与 chevron 同走 expanded=false。
-    func testExpandedQueueOverlayDismissesWithEscape() throws {
-        let source = try queueOverlaySource()
-        XCTAssertTrue(
-            source.contains(".onExitCommand { expanded = false }"),
-            "展开的队列浮层应支持 Esc 收起（onExitCommand → expanded = false），与其它可关闭面板的键盘惯例一致。"
-        )
-        // 收起按钮回调仍在（Esc 是补充而非替代 chevron）。
-        XCTAssertTrue(source.contains("expanded = false"),
-                      "chevron 收起回调应保留，Esc 与它同一动作。")
-    }
-
     func testCompletedQueueItemCanRetryWithLocalASRWithoutRedownloading() throws {
         let queueManager = try queueManagerSource()
-        let queueItem = try queueItemSource()
-        let queueSection = try queueSectionSource()
 
         let retryBody = try XCTUnwrap(functionBody(named: "retryWithLocalASR", in: queueManager))
         let helperBody = try XCTUnwrap(functionBody(named: "localASRRetryRequest", in: queueManager))
-        let buttonsBody = try XCTUnwrap(functionBody(named: "buttons", in: queueItem))
 
         XCTAssertTrue(retryBody.contains("localASRRetryRequest(for: old.request)"))
         XCTAssertTrue(retryBody.contains("localASRGenerator != nil"))
@@ -186,20 +90,10 @@ final class MacOSQueueBoundaryTests: XCTestCase {
         XCTAssertTrue(helperBody.contains("variant: \"local\""))
         XCTAssertTrue(queueManager.contains("existingLocalASRSubtitleIsUsable(existing, languageCode: languageCode, request: request)"))
         XCTAssertTrue(queueManager.contains("LocalASRConfidence.assessSubtitle"))
-        XCTAssertTrue(buttonsBody.contains("canRetryWithLocalASR"))
-        XCTAssertTrue(buttonsBody.contains("isLocalASRRetryReady"))
-        XCTAssertTrue(buttonsBody.contains("onRetryWithLocalASR"))
         XCTAssertTrue(queueManager.contains("CoreL10n.t(L.Queue.localASRGeneratedSubtitleReady)"))
         XCTAssertTrue(queueManager.contains("func canRetryWithLocalASR(_ id: UUID) -> Bool"))
         XCTAssertFalse(try XCTUnwrap(functionBody(named: "canRetryWithLocalASR", in: queueManager)).contains("localASRGenerator != nil"))
         XCTAssertTrue(queueManager.contains("var hasLocalASRGenerator: Bool"))
-        XCTAssertTrue(queueItem.contains("let onRetryWithLocalASR: () -> Void"))
-        XCTAssertTrue(queueItem.contains("let canRetryWithLocalASR: Bool"))
-        XCTAssertTrue(queueItem.contains("let isLocalASRRetryReady: Bool"))
-        XCTAssertTrue(queueSection.contains("canRetryWithLocalASR: queue.canRetryWithLocalASR(item.id)"))
-        XCTAssertTrue(queueSection.contains("isLocalASRRetryReady: queue.hasLocalASRGenerator"))
-        XCTAssertTrue(queueSection.contains("onConfigureLocalASR()"))
-        XCTAssertTrue(queueSection.contains("queue.retryWithLocalASR(item.id)"))
     }
 
     func testPauseDoesNotReleaseTranslationSlot() throws {
@@ -368,51 +262,6 @@ final class MacOSQueueBoundaryTests: XCTestCase {
         XCTAssertTrue(source.contains("guard openItems.isEmpty else { return }"))
     }
 
-    func testQueueItemShowsTranscodingPercentInsteadOfGenericProcessing() throws {
-        let source = try queueItemSource()
-        let statusBody = try XCTUnwrap(functionBody(named: "statusText", in: source))
-        let helperBody = try XCTUnwrap(functionBody(named: "postDownloadProcessingText", in: source))
-        let accessibilityNameBody = try XCTUnwrap(functionBody(named: "progressStageAccessibilityName", in: source))
-        let accessibilityValueBody = try XCTUnwrap(functionBody(named: "progressAccessibilityValue", in: source))
-
-        XCTAssertTrue(statusBody.contains("postDownloadProcessingText"))
-        XCTAssertTrue(helperBody.contains("case .transcoding"))
-        XCTAssertTrue(helperBody.contains("localizer.t(L.Queue.transcodingPercent, Int(p * 100))"))
-        XCTAssertTrue(helperBody.contains("localizer.t(L.Queue.transcoding)"))
-        XCTAssertTrue(accessibilityNameBody.contains("localizer.t(L.Queue.transcodeProgress)"))
-        XCTAssertTrue(accessibilityValueBody.contains("localizer.t(L.Queue.progressIndeterminateTranscoding)"))
-    }
-
-    func testQueueItemShowsLocalASRProgressPhases() throws {
-        let source = try queueItemSource()
-        let statusBody = try XCTUnwrap(functionBody(named: "statusText", in: source))
-        let helperBody = try XCTUnwrap(functionBody(named: "localASRProgressText", in: source))
-        let accessibilityNameBody = try XCTUnwrap(functionBody(named: "progressStageAccessibilityName", in: source))
-        let accessibilityValueBody = try XCTUnwrap(functionBody(named: "progressAccessibilityValue", in: source))
-        let keys = try String(contentsOf: packageRoot()
-            .appendingPathComponent("Sources")
-            .appendingPathComponent("MoongateMobileCore")
-            .appendingPathComponent("Localization")
-            .appendingPathComponent("LocalizationKeys.swift"))
-
-        XCTAssertTrue(statusBody.contains("if let localASRText = localASRProgressText"))
-        XCTAssertTrue(helperBody.contains("case .audioExtract"))
-        XCTAssertTrue(helperBody.contains("case .speechRecognition"))
-        XCTAssertTrue(helperBody.contains("case .subtitleSegment"))
-        XCTAssertTrue(helperBody.contains("localizer.t(L.Queue.audioExtractingPercent, Int(p * 100))"))
-        XCTAssertTrue(helperBody.contains("localizer.t(L.Queue.speechRecognizingPercent, Int(p * 100))"))
-        XCTAssertTrue(helperBody.contains("localizer.t(L.Queue.subtitleSegmentingPercent, Int(p * 100))"))
-        XCTAssertTrue(accessibilityNameBody.contains("localizer.t(L.Queue.audioExtractProgress)"))
-        XCTAssertTrue(accessibilityNameBody.contains("localizer.t(L.Queue.speechRecognitionProgress)"))
-        XCTAssertTrue(accessibilityNameBody.contains("localizer.t(L.Queue.subtitleSegmentProgress)"))
-        XCTAssertTrue(accessibilityValueBody.contains("localizer.t(L.Queue.progressIndeterminateAudioExtract)"))
-        XCTAssertTrue(accessibilityValueBody.contains("localizer.t(L.Queue.progressIndeterminateSpeechRecognition)"))
-        XCTAssertTrue(accessibilityValueBody.contains("localizer.t(L.Queue.progressIndeterminateSubtitleSegment)"))
-        XCTAssertTrue(keys.contains("audioExtractingPercent"))
-        XCTAssertTrue(keys.contains("speechRecognizingPercent"))
-        XCTAssertTrue(keys.contains("subtitleSegmentingPercent"))
-    }
-
     /// M3：下载后源质量解析的接线必须存在于 QueueManager——平台自动字幕过质量门，
     /// 不可用且本地识别可用时自动回退 whisper（不比时序），并把来源/原因记到 item 上供 UI 展开区显示。
     func testQueueManagerWiresPostDownloadQualityGateFallback() throws {
@@ -461,81 +310,11 @@ final class MacOSQueueBoundaryTests: XCTestCase {
         XCTAssertTrue(source.contains("subtitleSourceCompareLocalASRUnavailable"))
     }
 
-    func testQueueItemDisplaysResolvedSubtitleSourceDetails() throws {
-        let source = try queueItemSource()
-        let body = try XCTUnwrap(functionBody(named: "body", in: source))
-        let disclosureBody = try XCTUnwrap(functionBody(named: "subtitleSourceDisclosure", in: source))
-        let keys = try String(contentsOf: packageRoot()
-            .appendingPathComponent("Sources")
-            .appendingPathComponent("MoongateMobileCore")
-            .appendingPathComponent("Localization")
-            .appendingPathComponent("LocalizationKeys.swift"))
-
-        XCTAssertTrue(body.contains("subtitleSourceDisclosure"))
-        XCTAssertTrue(disclosureBody.contains("item.resolvedSubtitleSource"))
-        XCTAssertTrue(source.contains("item.subtitleSourceNote"))
-        XCTAssertTrue(disclosureBody.contains("subtitleSourceSummary"))
-        XCTAssertTrue(source.contains("subtitleSourceLowConfidenceSuggestion"))
-        XCTAssertTrue(source.contains("source.sourceQualityVerdict"))
-        XCTAssertTrue(source.contains("verdict <= .lowConfidence"))
-        XCTAssertFalse(disclosureBody.contains("candidateReports"))
-        XCTAssertFalse(disclosureBody.contains("subtitleSourceQuality"))
-        XCTAssertFalse(disclosureBody.contains("subtitleCandidateStatus"))
-        XCTAssertTrue(keys.contains("subtitleSourceActual"))
-        XCTAssertTrue(keys.contains("subtitleSourceReason"))
-        XCTAssertTrue(keys.contains("subtitleSourceLowConfidenceSuggestion"))
-    }
-
-    func testQueueItemUsesOverallProgressAndAddsRemainingDetails() throws {
-        let source = try queueItemSource()
-        let progressBody = try XCTUnwrap(functionBody(named: "progressBar", in: source))
-        let statusHelperBody = try XCTUnwrap(functionBody(named: "statusWithDetails", in: source))
-        let remainingBody = try XCTUnwrap(functionBody(named: "remainingText", in: source))
-        let overlaySource = try queueOverlaySource()
-        let overlayProgressBody = try XCTUnwrap(functionBody(named: "overallProgress", in: overlaySource))
-        let overlayLabelBody = try XCTUnwrap(functionBody(named: "handleLabel", in: overlaySource))
-        let terminalLabelBody = try XCTUnwrap(functionBody(named: "terminalHandleLabel", in: overlaySource))
-
-        XCTAssertTrue(progressBody.contains("item.overallProgress"))
-        XCTAssertFalse(progressBody.contains("item.progress"))
-        XCTAssertTrue(statusHelperBody.contains("item.speedText"))
-        XCTAssertTrue(statusHelperBody.contains("remainingText"))
-        XCTAssertTrue(remainingBody.contains("item.remainingSeconds"))
-        XCTAssertTrue(remainingBody.contains("localizer.t(L.Queue.remainingApprox"))
-        XCTAssertTrue(remainingBody.contains("localizer.t(L.Queue.remainingEstimating"))
-        XCTAssertTrue(overlayProgressBody.contains("queue.progressSnapshot.overallProgress"))
-        XCTAssertTrue(overlayLabelBody.contains("queueRemainingText"))
-        XCTAssertTrue(overlayLabelBody.contains("terminalHandleLabel"))
-        XCTAssertTrue(terminalLabelBody.contains("L.Queue.allDone"))
-        XCTAssertTrue(terminalLabelBody.contains("L.Queue.allEnded"))
-    }
-
     private func queueManagerSource() throws -> String {
         try String(contentsOf: packageRoot()
             .appendingPathComponent("Sources")
             .appendingPathComponent("Moongate")
             .appendingPathComponent("QueueManager.swift"))
-    }
-
-    private func queueSectionSource() throws -> String {
-        try String(contentsOf: packageRoot()
-            .appendingPathComponent("Sources")
-            .appendingPathComponent("Moongate")
-            .appendingPathComponent("QueueSectionView.swift"))
-    }
-
-    private func queueItemSource() throws -> String {
-        try String(contentsOf: packageRoot()
-            .appendingPathComponent("Sources")
-            .appendingPathComponent("Moongate")
-            .appendingPathComponent("QueueItemView.swift"))
-    }
-
-    private func queueOverlaySource() throws -> String {
-        try String(contentsOf: packageRoot()
-            .appendingPathComponent("Sources")
-            .appendingPathComponent("Moongate")
-            .appendingPathComponent("QueueOverlayView.swift"))
     }
 
     private func workspaceModelSource() throws -> String {

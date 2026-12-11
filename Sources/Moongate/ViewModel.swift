@@ -61,6 +61,14 @@ enum LocalRecognitionCapabilitySetupRequest: Equatable {
     }
 }
 
+/// Why the download-component sheet is open. `.update` means a link failed
+/// because the installed downloader is out of date, so the sheet leads with
+/// "Update Components" instead of only checking what is installed.
+enum DependencySetupPurpose: Equatable, Sendable {
+    case setup
+    case update
+}
+
 /// A recovery choice made from the local-recognition capability sheet for a
 /// deferred task. These are outcomes a person can understand; model/runtime
 /// details remain in the capability implementation.
@@ -122,7 +130,6 @@ final class ViewModel: ObservableObject {
     @Published var importedSubtitleFileURL: URL?
     /// Ready 页语言区是否展开（默认折叠：只显示推荐语言，展开后才显示其他语言与来源细节）。
     @Published var languageSectionExpanded: Bool = false
-    @Published var showSourceLanguagePicker: Bool = false
     /// Ready 页单视频原声语言偏好。默认跟随全局设置；只影响当前选档页。
     @Published var readySourceLanguagePreference: String = "auto"
     var readySourceLanguageIntent: SourceLanguageIntent {
@@ -174,6 +181,10 @@ final class ViewModel: ObservableObject {
     }
     @Published var showSettings = false
     @Published var pendingSettingsPaneID: String?
+    /// Bumped on every `openSettings` call. The main window opens (or raises) the
+    /// Settings window on each change, even while `showSettings` is already true
+    /// and the window sits behind the main window.
+    @Published private(set) var settingsWindowRequest: Int = 0
     /// A transient request from a queue/library recovery action. The Settings
     /// view consumes it once and presents the user-facing capability sheet.
     @Published var localRecognitionCapabilitySetupRequest: LocalRecognitionCapabilitySetupRequest?
@@ -185,7 +196,13 @@ final class ViewModel: ObservableObject {
     /// 首启引导：选择 App 语言与默认译文目标；不强制配置 API。
     @Published var showOnboarding = false
     /// 非 nil 时弹出站点 Cookie 捕获窗（值为站点 host，如 "youtube.com"）
-    @Published var loginSite: String?
+    @Published var loginSite: String? {
+        didSet {
+            if oldValue != nil, loginSite == nil {
+                newDownloadRecoveryDidEnd(wasLogin: true)
+            }
+        }
+    }
     /// Cookie 捕获窗的起始 URL；nil 时使用该站点默认入口。
     @Published var loginStartURL: URL?
     /// 失败原因是需要登录/验证时记录站点，failed 页据此把主按钮换成站点验证入口。
@@ -195,21 +212,37 @@ final class ViewModel: ObservableObject {
     /// 失败原因是缺依赖（yt-dlp/ffmpeg 找不到）时，failed 页给「一键安装依赖」入口
     @Published var failedNeedsDependency = false
     /// 一键安装依赖的弹层
-    @Published var showDependencySetup = false
+    @Published var showDependencySetup = false {
+        didSet {
+            guard oldValue != showDependencySetup else { return }
+            if showDependencySetup {
+                // 每次打开都重新决定这次是「安装」还是「更新」，并清掉上一次的更新结果。
+                dependencySetupPurpose = requestedDependencySetupPurpose ?? .setup
+                requestedDependencySetupPurpose = nil
+                dependencyUpdateSucceededInSheet = false
+            } else {
+                newDownloadRecoveryDidEnd(wasLogin: false)
+            }
+        }
+    }
+    /// 组件窗这次为什么打开；窗口据此决定标题和主按钮。只在打开时改变。
+    @Published private(set) var dependencySetupPurpose: DependencySetupPurpose = .setup
+    /// 下一次打开组件窗时使用的目的；nil 表示普通的安装/检查。
+    private var requestedDependencySetupPurpose: DependencySetupPurpose?
+    /// 这次打开的组件窗里是否真的更新成功（换上了新版本）。只由用户点击更新后的结果写入。
+    private var dependencyUpdateSucceededInSheet = false
     /// 设置窗里的提示（保存失败 / 请先配置翻译服务）
     @Published var settingsNotice: String?
     /// 入队成功后的一行轻提示（如「已加入队列」）
     @Published var enqueueNotice: String?
     /// 批量粘贴多链接时的进度文案（解析中显示，如「批量解析中（2/5）」）
     @Published var batchStatusText: String?
-    /// 仅供“新建下载”Sheet 决定成功后是否可以自动收起。它不持久化，
-    /// 也不把“已排入待开始”伪装成已经下载完成。
-    @Published private(set) var deferredBatchAddedCount: Int?
-    /// 触发器：自增时 ContentView 重新聚焦链接输入框（入队后方便继续粘贴）。
-    @Published var requestUrlFocus = 0
-    /// 队列浮层形态：true=铺满内容区，false=缩成底部小把手。
-    /// 开始解析新链接时自动收起（让位给下载设置），入队完成/回到空闲时自动铺满。
-    @Published var queueExpanded = false
+    /// 正在解析第几条链接。「新建下载」据此显示「正在解析 2/3…」。
+    @Published private(set) var newDownloadProgress: NewDownloadProgress?
+    /// 「新建下载」为登录或组件安装让位时留下的链接、选项与失败原因。
+    /// 修复流程结束后 Sheet 重新打开并原样恢复，链接不会丢。只在内存里，不持久化。
+    @Published private(set) var newDownloadCarryover: NewDownloadCarryover?
+    private var pendingNewDownloadRecovery: PendingNewDownloadRecovery?
     @Published private(set) var runtimeTranslationReadiness: TranslationReadiness?
     private var runtimeTranslationReadinessContext: TranslationContext?
     @Published private(set) var runtimeSummaryReadiness: TranslationReadiness?
@@ -287,6 +320,13 @@ final class ViewModel: ObservableObject {
             self?.dismissSheetsForUpdateUI()
         }
         CoreL10n.sync(from: settings)
+        // Every retry route (library, login completion, local recognition)
+        // goes through the queue; refresh service settings there once.
+        self.queue.retrySettingsRefresher = { [weak self] taskSettings in
+            guard let self else { return taskSettings }
+            self.hydrateCredentials()
+            return self.refreshingServiceSettings(of: taskSettings)
+        }
     }
 
     /// 首次真正需要 API 凭证（打开设置 / 开始下载翻译 / 总结）时，从 Keychain 补齐 Token。
@@ -312,7 +352,6 @@ final class ViewModel: ObservableObject {
     // MARK: - 行为
 
     func onAppear() {
-        prefillFromClipboardIfAppropriate()
         showOnboardingIfNeeded()
         checkForUpdatesIfNeeded()
         refreshTranslationRuntimeReadiness()
@@ -327,33 +366,6 @@ final class ViewModel: ObservableObject {
 
     func dismissSheetsForUpdateUI() {
         showSettings = false
-    }
-
-    /// 视图出现或 App 激活时：处于可输入阶段且输入框为空，用剪贴板里的链接预填（不自动解析）。
-    func prefillFromClipboardIfAppropriate() {
-        switch stage {
-        case .idle, .ready:
-            break
-        default:
-            return
-        }
-        guard urlText.isEmpty else { return }
-        guard let clip = NSPasteboard.general.string(forType: .string)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-            clip.lowercased().hasPrefix("http") else { return }
-        urlText = clip
-    }
-
-    /// 「一键粘贴」：直接读剪贴板（绕过输入框对多行粘贴的处理差异），填入后立即解析。
-    func pasteAndParse() {
-        guard !isParsing else { return }
-        guard let clip = NSPasteboard.general.string(forType: .string)?
-            .trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty else {
-            enqueueNotice = CoreL10n.t(L.Main.clipboardEmpty)
-            return
-        }
-        urlText = clip
-        parse()
     }
 
     func parse() {
@@ -380,7 +392,6 @@ final class ViewModel: ObservableObject {
             retryAction = nil
             failedNeedsLogin = nil
             failedNeedsDependency = false
-            queueExpanded = false
             stage = .failed(CoreL10n.t(L.Main.invalidURL))
             return
         }
@@ -390,7 +401,6 @@ final class ViewModel: ObservableObject {
         failedNeedsLogin = nil
         failedNeedsDependency = false
         enqueueNotice = nil
-        queueExpanded = false
         stage = .resolving
         chosenCandidate = nil
         parseTask?.cancel()
@@ -461,37 +471,395 @@ final class ViewModel: ObservableObject {
         return urls
     }
 
-    /// 三栏原型「添加任务」入口：从一段文本提取一或多个链接，按默认设置（最高画质、
-    /// 当前字幕模式）自动入队，不经 ready 配置页。复用批量自动入队引擎；对单个链接也走
-    /// 同一路径（直接入队，不进入单流程的 choosing/ready 阶段）。空输入或无有效链接时
-    /// 设 enqueueNotice 提示并返回。
-    func addTasks(from text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isParsing else { return }
-        hydrateCredentials()
-        let urls = Self.extractURLs(from: trimmed)
+    // MARK: - 新建下载
+
+    /// 「新建下载」的唯一入口：逐条解析链接并立即开始下载，返回结构化结果。
+    /// 成功的链接已经在跑；没能开始的链接连同原因和修复方式一起返回，由 Sheet 留在输入框里。
+    func startNewDownloads(
+        from text: String,
+        configuration: QueuedProcessingConfiguration
+    ) async -> NewDownloadResult {
+        var result = NewDownloadResult()
+        let urls = Self.extractURLs(from: text)
         guard !urls.isEmpty else {
-            enqueueNotice = CoreL10n.t(L.Main.invalidURL)
-            return
+            result.issues = [
+                NewDownloadIssue(
+                    url: "",
+                    host: "",
+                    reason: CoreL10n.t(L.Download.noUsableLinks),
+                    recovery: .none,
+                    keepsLink: false
+                ),
+            ]
+            return result
         }
-        processBatch(urls)
+        guard !isParsing else {
+            result.issues = urls.map { url in
+                Self.keptLinkIssue(
+                    url: url,
+                    reason: CoreL10n.t(L.Download.failureBusy),
+                    kind: .other,
+                    recovery: .retry
+                )
+            }
+            return result
+        }
+        // 立即开始会冻结一份设置快照；必须先补齐凭证，否则翻译会拿到空 Token。
+        hydrateCredentials()
+        let mode = configuration.subtitleMode
+        if burnerComponentMissing(for: mode) {
+            // 不再静默返回：把缺的组件说清楚，链接原样保留，装好后自动继续。
+            result.issues = urls.map { url in
+                Self.keptLinkIssue(
+                    url: url,
+                    reason: CoreL10n.t(L.Download.failureSubtitleComponentMissing),
+                    kind: .componentMissing,
+                    recovery: .components
+                )
+            }
+            return result
+        }
+        let work = launchBatch(
+            urls,
+            mode: mode,
+            queuedConfiguration: configuration,
+            libraryItemID: nil,
+            libraryVersionID: nil
+        )
+        guard let finished = await work.value else {
+            result.wasCancelled = true
+            return result
+        }
+        return finished
     }
 
-    /// Resolves links into stable library records without starting their
-    /// processing pipelines. The per-task configuration stays editable until
-    /// the user explicitly starts this item or the queued batch.
-    @discardableResult
-    func enqueueDeferredDrafts(from text: String, configuration: QueuedProcessingConfiguration) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isParsing else { return false }
-        let urls = Self.extractURLs(from: trimmed)
-        guard !urls.isEmpty else {
-            enqueueNotice = CoreL10n.t(L.Main.invalidURL)
-            return false
+    /// 剪贴板里的 http(s) 链接，一行一个；没有则返回 nil。只在用户打开「新建下载」时读取。
+    func clipboardLinksForNewDownload() -> String? {
+        guard let clip = NSPasteboard.general.string(forType: .string) else { return nil }
+        let urls = Self.extractURLs(from: clip)
+        return urls.isEmpty ? nil : urls.joined(separator: "\n")
+    }
+
+    /// 资料库把拖入、粘贴或要重新下载的链接交给「新建下载」：Sheet 打开时原样带入，
+    /// 由用户确认后才开始下载。文本里没有 http(s) 链接时什么也不做。
+    func presentNewDownload(prefilledWith text: String) {
+        let links = Self.extractURLs(from: text)
+        guard !links.isEmpty else { return }
+        newDownloadCarryover = NewDownloadCarryover(
+            text: links.joined(separator: "\n"),
+            draft: .defaults(from: settings),
+            issues: []
+        )
+        NotificationCenter.default.post(name: AppWorkspaceCommand.newDownloadRequested, object: nil)
+    }
+
+    /// Sheet 在收起自己之前调用：记下链接与选项，随后打开登录或组件安装流程。
+    /// 同一个窗口一次只能有一张 sheet，所以等「新建下载」收起后再弹出修复流程。
+    func beginNewDownloadRecovery(
+        _ recovery: NewDownloadIssue.Recovery,
+        carryover: NewDownloadCarryover
+    ) {
+        let pending: PendingNewDownloadRecovery
+        switch recovery {
+        case .login(let site, let url):
+            pending = PendingNewDownloadRecovery(
+                recovery: recovery,
+                isLogin: true,
+                jarStamp: Self.loginJarStamp(site: site, url: url),
+                loginRetrySignal: queue.loginRetrySignal
+            )
+        case .components:
+            pending = PendingNewDownloadRecovery(
+                recovery: recovery,
+                isLogin: false,
+                jarStamp: nil,
+                loginRetrySignal: queue.loginRetrySignal,
+                needsComponentUpdate: Self.componentSetupPurpose(for: carryover.issues) == .update
+            )
+        case .retry, .translationSettings, .localRecognition, .cloudRecognition, .none:
+            return
         }
-        deferredBatchAddedCount = nil
-        processBatch(urls, queuedConfiguration: configuration, startImmediately: false)
-        return true
+        var kept = carryover
+        kept.retriesAutomatically = false
+        newDownloadCarryover = kept
+        pendingNewDownloadRecovery = pending
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: ViewModel.sheetHandoffDelayNanoseconds)
+            guard let self,
+                  let current = self.pendingNewDownloadRecovery,
+                  current.recovery == recovery else { return }
+            switch recovery {
+            case .login(let site, let url):
+                self.openLoginForQueueItem(site: site, loginURL: url)
+            case .components:
+                self.prepareDependencySetup(purpose: current.needsComponentUpdate ? .update : .setup)
+                self.showDependencySetup = true
+            case .retry, .translationSettings, .localRecognition, .cloudRecognition, .none:
+                break
+            }
+        }
+    }
+
+    /// 留着的链接里有「组件过旧」的，组件窗就以更新为主；否则只是检查和安装。
+    static func componentSetupPurpose(for issues: [NewDownloadIssue]) -> DependencySetupPurpose {
+        let needsUpdate = issues.contains { issue in
+            issue.recovery == .components && issue.kind == .componentOutdated
+        }
+        return needsUpdate ? .update : .setup
+    }
+
+    /// 下一次打开组件窗时以什么为主。窗口已经开着时直接切换。
+    func prepareDependencySetup(purpose: DependencySetupPurpose) {
+        if showDependencySetup {
+            dependencySetupPurpose = purpose
+        } else {
+            requestedDependencySetupPurpose = purpose
+        }
+    }
+
+    /// 组件窗关闭后，更新成功会不会自动重试「新建下载」里留着的链接（只有从那里因组件过旧打开时才会）。
+    var componentUpdateRetriesKeptLinks: Bool {
+        pendingNewDownloadRecovery?.needsComponentUpdate == true
+    }
+
+    /// 组件窗里的更新真的换上了新版本。关闭窗口时据此决定是否自动重试留着的链接。
+    func recordDependencyUpdateSucceeded() {
+        dependencyUpdateSucceededInSheet = true
+    }
+
+    /// Sheet 重新出现并取回保留内容后调用，避免同一份内容被恢复两次。
+    func consumeNewDownloadCarryover() {
+        newDownloadCarryover = nil
+        pendingNewDownloadRecovery = nil
+    }
+
+    private struct PendingNewDownloadRecovery: Sendable {
+        let recovery: NewDownloadIssue.Recovery
+        let isLogin: Bool
+        /// 登录前该站点验证信息文件的修改时间；登录后变了就说明保存成功。只比较时间，不读内容。
+        let jarStamp: Date?
+        let loginRetrySignal: Int
+        /// 链接因组件过旧失败：只有组件窗里真的更新成功才算修好。
+        var needsComponentUpdate = false
+    }
+
+    private static let sheetHandoffDelayNanoseconds: UInt64 = 450_000_000
+
+    /// 登录窗或组件安装窗关闭后：重新打开「新建下载」，修复成功时自动重试保留的链接。
+    private func newDownloadRecoveryDidEnd(wasLogin: Bool) {
+        guard let pending = pendingNewDownloadRecovery, pending.isLogin == wasLogin else { return }
+        pendingNewDownloadRecovery = nil
+        Task { @MainActor [weak self] in
+            // 登录完成的后续动作与关窗动画都在这之后才结束。
+            try? await Task.sleep(nanoseconds: ViewModel.sheetHandoffDelayNanoseconds)
+            guard let self, var carryover = self.newDownloadCarryover else { return }
+            carryover.retriesAutomatically = self.newDownloadRecoverySucceeded(pending)
+            self.newDownloadCarryover = carryover
+            NotificationCenter.default.post(name: AppWorkspaceCommand.newDownloadRequested, object: nil)
+        }
+    }
+
+    private func newDownloadRecoverySucceeded(_ pending: PendingNewDownloadRecovery) -> Bool {
+        guard pending.isLogin else {
+            // 缺组件：装齐即算修好。组件过旧：组件在不代表修好，必须这次真的更新成功。
+            return DependencySetup.componentRecoverySucceeded(
+                needsUpdate: pending.needsComponentUpdate,
+                updateSucceeded: dependencyUpdateSucceededInSheet,
+                requiredComponentsPresent: DependencySetup.missing.isEmpty
+            )
+        }
+        // loginCompleted() 会让队列重试登录类失败项；取消登录则不会。
+        if queue.loginRetrySignal != pending.loginRetrySignal { return true }
+        guard case .login(let site, let url) = pending.recovery else { return false }
+        return Self.loginJarStamp(site: site, url: url) != pending.jarStamp
+    }
+
+    /// 与登录窗写入的是同一个文件（短链、嵌入域名都归到已注册站点的 jar）。
+    private static func loginJarStamp(site: String, url: URL?) -> Date? {
+        let knownKey: String? = CookieSites.knownSite(site: site, failedURL: url)?.key
+        guard let key = knownKey ?? CookieSites.dynamicKey(forHost: site) else {
+            return nil
+        }
+        let path = AppSettings.siteCookieFileURL(key).path
+        let attributes = try? FileManager.default.attributesOfItem(atPath: path)
+        return attributes?[.modificationDate] as? Date
+    }
+
+    private static func keptLinkIssue(
+        url: String,
+        title: String? = nil,
+        reason: String,
+        detail: String? = nil,
+        kind: LinkFailureKind,
+        recovery: NewDownloadIssue.Recovery
+    ) -> NewDownloadIssue {
+        NewDownloadIssue(
+            url: url,
+            host: LinkFailureClassifier.displayHost(for: url),
+            title: title,
+            reason: reason,
+            detail: detail,
+            kind: kind,
+            recovery: recovery,
+            keepsLink: true
+        )
+    }
+
+    /// 把解析阶段的错误变成一条人能看懂、能处理的原因。绝不带出 Cookie、Token 或本机完整路径。
+    static func newDownloadIssue(for error: Error, urlString: String, title: String?) -> NewDownloadIssue {
+        guard let moongateError = error as? MoongateError else {
+            let detail = LinkFailureClassifier.sanitizedReason(error.localizedDescription)
+            return keptLinkIssue(
+                url: urlString,
+                title: title,
+                reason: detail.isEmpty ? CoreL10n.t(L.Download.failureUnknown) : detail,
+                kind: .other,
+                recovery: .retry
+            )
+        }
+        switch moongateError {
+        case .loginRequired(let site):
+            return keptLinkIssue(
+                url: urlString,
+                title: title,
+                reason: CoreL10n.t(L.Download.failureLoginRequired, site),
+                kind: .loginRequired,
+                recovery: .login(site: site, url: URL(string: urlString))
+            )
+        case .siteCookieRequired(let site, let failedURL, let reason):
+            // 这句原因是 App 自己写的完整说明，放宽长度上限，避免被截成半句。
+            let detail = LinkFailureClassifier.sanitizedReason(reason, limit: 320)
+            return keptLinkIssue(
+                url: urlString,
+                title: title,
+                reason: detail.isEmpty ? CoreL10n.t(L.Download.failureLoginRequired, site) : detail,
+                kind: .loginRequired,
+                recovery: .login(site: site, url: URL(string: failedURL) ?? URL(string: urlString))
+            )
+        case .binaryNotFound(let name):
+            return keptLinkIssue(
+                url: urlString,
+                title: title,
+                reason: CoreL10n.t(L.Download.failureComponentMissing, name),
+                kind: .componentMissing,
+                recovery: .components
+            )
+        case .sniffFailed(let diagnostic):
+            return newDownloadIssue(
+                diagnostic: diagnostic,
+                fallbackKind: .unsupported,
+                urlString: urlString,
+                title: title
+            )
+        case .analyzeFailed(let diagnostic):
+            return newDownloadIssue(
+                diagnostic: diagnostic,
+                fallbackKind: .other,
+                urlString: urlString,
+                title: title
+            )
+        default:
+            return newDownloadIssue(
+                diagnostic: moongateError.localizedDescription,
+                fallbackKind: .other,
+                urlString: urlString,
+                title: title
+            )
+        }
+    }
+
+    private static func newDownloadIssue(
+        diagnostic: String,
+        fallbackKind: LinkFailureKind,
+        urlString: String,
+        title: String?
+    ) -> NewDownloadIssue {
+        let classified = LinkFailureClassifier.classify(diagnostic: diagnostic)
+        let kind = classified == .other ? fallbackKind : classified
+        let sanitized = LinkFailureClassifier.sanitizedReason(diagnostic)
+        let detail: String? = sanitized.isEmpty ? nil : sanitized
+        let reason: String
+        let recovery: NewDownloadIssue.Recovery
+        var shownDetail: String? = detail
+        switch kind {
+        case .network:
+            reason = CoreL10n.t(L.Download.failureNetwork)
+            recovery = .retry
+        case .componentMissing:
+            reason = CoreL10n.t(L.Download.failureComponentsNeeded)
+            recovery = .components
+        case .componentOutdated:
+            reason = CoreL10n.t(L.Download.failureComponentOutdated)
+            recovery = .components
+        case .unsupported:
+            // 嗅探阶段给出的已经是写给人看的句子；下载器的原始报错则换成统一说法。
+            if classified == .other, let detail {
+                reason = detail
+                shownDetail = nil
+            } else {
+                reason = CoreL10n.t(L.Download.failureUnsupported)
+            }
+            recovery = .none
+        case .loginRequired, .other:
+            if let detail {
+                reason = detail
+                shownDetail = nil
+            } else {
+                reason = CoreL10n.t(L.Download.failureUnknown)
+            }
+            recovery = .retry
+        }
+        return keptLinkIssue(
+            url: urlString,
+            title: title,
+            reason: reason,
+            detail: shownDetail,
+            kind: kind,
+            recovery: recovery
+        )
+    }
+
+    /// 已加入但还不能开始的任务（本机或云端识别没准备好）：给出原因和直达的设置入口。
+    private static func blockedStartIssue(
+        for item: QueueManager.QueueItem,
+        urlString: String
+    ) -> NewDownloadIssue {
+        let status = item.statusText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let reason = status.isEmpty
+            ? CoreL10n.t(L.Download.noticeRecognitionNotReady)
+            : CoreL10n.t(L.Download.noticeWaitingForSetup, status)
+        let recovery: NewDownloadIssue.Recovery = item.request.subtitleSourcePolicy == .cloudASR
+            ? .cloudRecognition(queueID: item.id)
+            : .localRecognition(queueID: item.id)
+        return NewDownloadIssue(
+            url: urlString,
+            host: LinkFailureClassifier.displayHost(for: urlString),
+            title: item.title,
+            reason: reason,
+            recovery: recovery,
+            keepsLink: false
+        )
+    }
+
+    /// 给资料库提示条用的一句话结果。
+    private static func batchSummary(for result: NewDownloadResult) -> String? {
+        var parts: [String] = []
+        if result.startedCount > 0 {
+            parts.append(CoreL10n.t(L.Main.batchAdded, result.startedCount))
+        }
+        if result.duplicateCount > 0 {
+            parts.append(CoreL10n.t(L.Main.batchDuplicateCount, result.duplicateCount))
+        }
+        let failures = result.issues.filter(\.keepsLink)
+        if let first = failures.first {
+            let sample = first.host.isEmpty ? first.reason : first.host + " — " + first.reason
+            let suffix = failures.count > 1 ? CoreL10n.t(L.Main.batchFailedSuffix) : ""
+            parts.append(CoreL10n.t(L.Main.batchFailedCount, failures.count, sample, suffix))
+        }
+        if let attention = result.issues.first(where: { !$0.keepsLink }) {
+            parts.append(attention.reason)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     /// Restarts an interrupted library version as a fresh pipeline run. This
@@ -503,12 +871,12 @@ final class ViewModel: ObservableObject {
             return
         }
         guard let source = item.source, source.supportsRestart else {
-            enqueueNotice = "此记录未保存可安全重新开始的来源标识。请使用原链接新建下载。"
+            enqueueNotice = CoreL10n.t(L.Download.restartSourceUnsupported)
             return
         }
         let sourceURL = source.urlString
         guard !sourceURL.isEmpty else {
-            enqueueNotice = "此记录没有可重新开始的来源链接。"
+            enqueueNotice = CoreL10n.t(L.Download.restartSourceMissing)
             return
         }
 
@@ -545,8 +913,7 @@ final class ViewModel: ObservableObject {
             [sourceURL],
             queuedConfiguration: configuration,
             libraryItemID: item.id,
-            libraryVersionID: version.id,
-            startImmediately: true
+            libraryVersionID: version.id
         )
     }
 
@@ -557,7 +924,7 @@ final class ViewModel: ObservableObject {
               item.stage == .queued else {
             return false
         }
-        let settingsWithCredentials = applyingCurrentCredentials(to: item.settings)
+        let settingsWithCredentials = refreshingServiceSettings(of: item.settings)
         guard queue.updateQueuedConfiguration(
             id: id,
             request: item.request,
@@ -621,7 +988,10 @@ final class ViewModel: ObservableObject {
         let request = DownloadRequest(
             url: item.request.url,
             videoID: item.request.videoID,
-            formatID: configuration.quality == "best" ? item.request.formatID : configuration.quality,
+            // 切回「最佳」要回到解析时的首选档位，而不是沿用上一次手选的限高档。
+            formatID: configuration.quality == "best"
+                ? (item.info.formats.first?.id ?? item.request.formatID)
+                : configuration.quality,
             subtitleLangs: subtitleLangs,
             autoSubtitleLangs: autoSubtitleLangs,
             subtitleTracks: subtitleTracks,
@@ -670,7 +1040,9 @@ final class ViewModel: ObservableObject {
             configuration.transcriptionModel = nil
             configuration.translationModel = nil
         }
-        return updateQueuedTaskConfiguration(id: id, configuration: configuration)
+        let wasWaiting = Self.isWaitingForSetup(item)
+        let updated = updateQueuedTaskConfiguration(id: id, configuration: configuration)
+        return startAfterSetup(id: id, wasWaiting: wasWaiting, updated: updated)
     }
 
     /// The capability itself is global, but a deferred queue snapshot is
@@ -690,12 +1062,14 @@ final class ViewModel: ObservableObject {
         taskSettings.localASRModelPath = settings.localASRModelPath
         taskSettings.localASRVADModelPath = settings.localASRVADModelPath
         taskSettings.subtitleRecognitionMode = settings.subtitleRecognitionMode
-        return queue.updateQueuedConfiguration(
+        let wasWaiting = Self.isWaitingForSetup(item)
+        let updated = queue.updateQueuedConfiguration(
             id: id,
             request: item.request,
             mode: item.chineseMode,
-            settings: applyingCurrentCredentials(to: taskSettings)
+            settings: refreshingServiceSettings(of: taskSettings)
         )
+        return startAfterSetup(id: id, wasWaiting: wasWaiting, updated: updated)
     }
 
     @discardableResult
@@ -710,12 +1084,31 @@ final class ViewModel: ObservableObject {
         taskSettings.cloudASRBaseURL = settings.cloudASRBaseURL
         taskSettings.cloudASRModel = settings.cloudASRModel
         taskSettings.cloudASRAuthToken = settings.cloudASRAuthToken
-        return queue.updateQueuedConfiguration(
+        let wasWaiting = Self.isWaitingForSetup(item)
+        let updated = queue.updateQueuedConfiguration(
             id: id,
             request: item.request,
             mode: item.chineseMode,
-            settings: applyingCurrentCredentials(to: taskSettings)
+            settings: refreshingServiceSettings(of: taskSettings)
         )
+        return startAfterSetup(id: id, wasWaiting: wasWaiting, updated: updated)
+    }
+
+    /// 队列在启动时因识别能力缺失把条目留在「待开始」，并写下原因。
+    private static func isWaitingForSetup(_ item: QueueManager.QueueItem) -> Bool {
+        guard item.isDeferredDraft else { return false }
+        let status = item.statusText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return !status.isEmpty
+    }
+
+    /// 条目是因为缺少识别能力才没开始的：修好之后直接开始，不需要再点一次「开始」。
+    /// 仍未就绪时队列会重新写回原因，条目保持可修复状态。
+    private func startAfterSetup(id: UUID, wasWaiting: Bool, updated: Bool) -> Bool {
+        if updated, wasWaiting {
+            // startQueuedTask 会补齐凭证并把最新 Token 写进任务快照后再启动。
+            _ = startQueuedTask(id: id)
+        }
+        return updated
     }
 
     private func queuedProcessingConfiguration(
@@ -735,13 +1128,11 @@ final class ViewModel: ObservableObject {
         )
     }
 
-    private func applyingCurrentCredentials(to taskSettings: AppSettings) -> AppSettings {
-        var snapshot = taskSettings
-        snapshot.translationAuthToken = settings.translationAuthToken
-        snapshot.aiAuthToken = settings.aiAuthToken
-        snapshot.summaryAuthToken = settings.summaryAuthToken
-        snapshot.cloudASRAuthToken = settings.cloudASRAuthToken
-        return snapshot
+    /// Brings a task snapshot up to date with the current translation/AI
+    /// service setup and credentials while keeping the task's own choices
+    /// (subtitle outcome, target language, style, quality, recognition).
+    private func refreshingServiceSettings(of taskSettings: AppSettings) -> AppSettings {
+        QueuedProcessingConfiguration.refreshingServiceSettings(of: taskSettings, from: settings)
     }
 
     private func queuedSubtitlePolicy(
@@ -771,7 +1162,7 @@ final class ViewModel: ObservableObject {
             return request.subtitleTracks.first(where: { $0.sourceKind == .localASR })
                 ?? SubtitleChoice(
                     languageCode: sourceLanguage,
-                    label: "本地识别字幕",
+                    label: CoreL10n.t(L.Download.localRecognitionTrack),
                     sourceKind: .localASR,
                     provider: "whisper.cpp",
                     variant: "queued"
@@ -779,7 +1170,7 @@ final class ViewModel: ObservableObject {
         case .cloudASR:
             return SubtitleChoice(
                 languageCode: sourceLanguage,
-                label: "云端识别字幕",
+                label: CoreL10n.t(L.Download.cloudRecognitionTrack),
                 sourceKind: .cloudASR,
                 provider: "cloud-asr",
                 variant: "queued"
@@ -800,17 +1191,34 @@ final class ViewModel: ObservableObject {
         pattern: #"(?i)https?://(?:(?!https?://)\S)+"#
     )
 
-    /// 批量模式：逐个解析（多候选页取第一个，即页面主视频），按最高画质自动入队。
-    /// 当前已选字幕处理模式会沿用，并自动挑一条字幕作翻译源（真实字幕优先）。
+    /// 批量模式：逐个解析（多候选页取第一个，即页面主视频），按给定配置立即开始。
+    /// 字幕处理开启时自动挑一条字幕作翻译源（真实字幕优先）。
     private func processBatch(
         _ urls: [String],
         queuedConfiguration: QueuedProcessingConfiguration? = nil,
         libraryItemID: UUID? = nil,
-        libraryVersionID: UUID? = nil,
-        startImmediately: Bool = true
+        libraryVersionID: UUID? = nil
     ) {
         let mode = queuedConfiguration?.subtitleMode ?? chineseMode
-        guard !startImmediately || dependenciesReady(for: mode) else { return }
+        guard dependenciesReady(for: mode) else { return }
+        _ = launchBatch(
+            urls,
+            mode: mode,
+            queuedConfiguration: queuedConfiguration,
+            libraryItemID: libraryItemID,
+            libraryVersionID: libraryVersionID
+        )
+    }
+
+    /// 开始一轮解析并返回承载结果的任务。`parseTask` 只是它的可取消外壳，
+    /// 这样 cancelParse / 新一轮解析都能立刻打断仍在进行的网络请求。
+    private func launchBatch(
+        _ urls: [String],
+        mode: ChineseSubtitleMode,
+        queuedConfiguration: QueuedProcessingConfiguration?,
+        libraryItemID: UUID?,
+        libraryVersionID: UUID?
+    ) -> Task<NewDownloadResult?, Never> {
         session += 1
         let token = session
         retryAction = nil
@@ -819,158 +1227,216 @@ final class ViewModel: ObservableObject {
         enqueueNotice = nil
         candidates = []
         chosenCandidate = nil
-        queueExpanded = false
         stage = .resolving
         let currentSettings = queuedConfiguration?.applying(to: settings) ?? settings
         let sourcePolicy = queuedConfiguration?.subtitleSourcePolicy ?? subtitleSourcePolicy
         parseTask?.cancel()
-        parseTask = Task {
-            var added = 0
-            var duplicated = 0
-            var failedHosts: [String] = []
-            for (index, urlString) in urls.enumerated() {
-                guard token == self.session else { return }
-                self.batchStatusText = CoreL10n.t(L.Main.batchParsing, index + 1, urls.count)
-                do {
-                    let found = try await self.engine.resolveCandidates(for: urlString)
-                    guard token == self.session else { return }
-                    guard let candidate = found.first else { throw MoongateError.sniffFailed("") }
-                    var info = try await self.engine.analyze(url: candidate.url)
-                    guard token == self.session else { return }
-                    if candidate.kind == .pageMain || candidate.kind == .directFile,
-                       !candidate.title.isEmpty, candidate.title != info.title {
-                        info = VideoInfo(
-                            sourceURL: info.sourceURL, videoID: info.videoID, title: candidate.title,
-                            durationText: info.durationText, thumbnailURL: info.thumbnailURL,
-                            uploader: info.uploader, detectedLanguageCode: info.detectedLanguageCode,
-                            description: info.description,
-                            formats: info.formats, subtitles: info.subtitles,
-                            platformSubtitleHint: info.platformSubtitleHint
-                        )
-                    }
-                    let formatID: String
-                    if let quality = queuedConfiguration?.quality,
-                       quality != "best" {
-                        formatID = quality
-                    } else if let preferred = info.formats.first?.id {
-                        formatID = preferred
-                    } else {
-                        throw MoongateError.analyzeFailed(CoreL10n.t(L.Main.noAvailableFormat))
-                    }
-                    if self.queue.hasOpenDuplicate(
-                        videoID: info.videoID, sourceURL: info.sourceURL, formatID: formatID
-                    ) {
-                        duplicated += 1
-                        continue
-                    }
-                    // 字幕处理开启时自动选一条推荐语言；同语言内仍由 track 排序决定人工/自动/本地源。
-                    var subtitleLangs: [String] = []
-                    var autoSubtitleLangs: [String] = []
-                    var subtitleTracks: [SubtitleChoice] = []
-                    var primarySubtitleTrackID: String?
-                    let sourceDecision = self.subtitleSourceDecision(
-                        for: info,
-                        targetLanguage: currentSettings.translationTargetLanguage,
-                        sourcePolicy: sourcePolicy,
-                        preferredSourceLanguageCode: currentSettings.preferredSourceLanguage
-                    )
-                    let configuredCloudASRTrack: SubtitleChoice? = sourcePolicy == .cloudASR
-                        ? SubtitleChoice(
-                            languageCode: self.effectiveSourceLanguagePreference(for: info),
-                            label: "云端识别字幕",
-                            sourceKind: .cloudASR,
-                            provider: "cloud-asr",
-                            variant: "queued"
-                        )
-                        : nil
-                    if mode != .off,
-                       let sub = configuredCloudASRTrack ?? sourceDecision.selectedTrack {
-                        subtitleTracks = [sub]
-                        primarySubtitleTrackID = sub.id
-                        if sub.sourceKind == .platformAuto {
-                            autoSubtitleLangs = [sub.languageCode]
-                        } else if sub.sourceKind == .manual {
-                            subtitleLangs = [sub.languageCode]
-                        }
-                    }
-                    if startImmediately && shouldRequireTranslationReadiness(
-                        for: mode,
-                        info: info,
-                        subtitleLangs: subtitleLangs,
-                        autoSubtitleLangs: autoSubtitleLangs
-                    ) {
-                        let translationContext = currentSettings.makeTranslationContext(
-                            sourceLanguage: subtitleTracks.first?.languageCode
-                        )
-                        guard await blockIfTranslationNotReady(
-                            for: mode,
-                            settings: currentSettings,
-                            context: translationContext
-                        ) else {
-                            failedHosts.append(URL(string: urlString)?.host ?? urlString)
-                            continue
-                        }
-                    }
-                    let multiFile = mode != .off
-                        || !subtitleLangs.isEmpty || !autoSubtitleLangs.isEmpty
-                    let request = DownloadRequest(
-                        url: info.sourceURL,
-                        videoID: info.videoID,
-                        formatID: formatID,
-                        subtitleLangs: subtitleLangs,
-                        autoSubtitleLangs: autoSubtitleLangs,
-                        subtitleTracks: subtitleTracks,
-                        primarySubtitleTrackID: primarySubtitleTrackID,
-                        preferredSubtitleLanguageCode: primarySubtitleTrackID.map(normalizedLang),
-                        sourceLanguageIntent: self.readySourceLanguageIntent,
-                        subtitleSourcePolicy: sourcePolicy,
-                        destinationDirectory: Self.destinationDirectory(
-                            forTitle: info.title, multiFile: multiFile
-                        ),
-                        preferredTitle: (candidate.kind == .pageMain || candidate.kind == .directFile)
-                            ? info.title : nil,
-                        outputFormat: queuedConfiguration?.outputFormat ?? .original
-                    )
-                    self.queue.enqueue(
-                        info: info,
-                        request: request,
-                        chineseMode: mode,
-                        settings: currentSettings,
-                        libraryItemID: libraryItemID,
-                        libraryVersionID: libraryVersionID,
-                        startImmediately: startImmediately
-                    )
-                    added += 1
-                } catch is CancellationError {
-                    return
-                } catch {
-                    guard token == self.session else { return }
-                    if case MoongateError.cancelled = error { return }
-                    failedHosts.append(URL(string: urlString)?.host ?? urlString)
-                }
-            }
-            guard token == self.session else { return }
-            self.batchStatusText = nil
-            self.urlText = ""
-            self.selectedFormatID = nil
-            self.primarySubtitleTrackID = nil
-            self.importedSubtitleFileURL = nil
-            self.chineseMode = .off
-            self.stage = .idle
-            var parts: [String] = [CoreL10n.t(L.Main.batchAdded, added)]
-            if duplicated > 0 { parts.append(CoreL10n.t(L.Main.batchDuplicateCount, duplicated)) }
-            if !failedHosts.isEmpty {
-                let sample = failedHosts.prefix(2).joined(separator: "、")
-                let suffix = failedHosts.count > 2 ? CoreL10n.t(L.Main.batchFailedSuffix) : ""
-                parts.append(CoreL10n.t(L.Main.batchFailedCount, failedHosts.count, sample, suffix))
-            }
-            self.enqueueNotice = parts.joined(separator: "；")
-            if !startImmediately {
-                self.deferredBatchAddedCount = added
-            }
-            self.queueExpanded = true
-            self.requestUrlFocus += 1
+        let work = Task<NewDownloadResult?, Never> {
+            await self.resolveAndStart(
+                urls,
+                token: token,
+                mode: mode,
+                queuedConfiguration: queuedConfiguration,
+                currentSettings: currentSettings,
+                sourcePolicy: sourcePolicy,
+                libraryItemID: libraryItemID,
+                libraryVersionID: libraryVersionID
+            )
         }
+        parseTask = Task {
+            await withTaskCancellationHandler {
+                _ = await work.value
+            } onCancel: {
+                work.cancel()
+            }
+        }
+        return work
+    }
+
+    /// 逐条解析并立即开始。返回 nil 表示这一轮已被取消或被新的解析取代。
+    private func resolveAndStart(
+        _ urls: [String],
+        token: Int,
+        mode: ChineseSubtitleMode,
+        queuedConfiguration: QueuedProcessingConfiguration?,
+        currentSettings: AppSettings,
+        sourcePolicy: SubtitleSourcePolicy,
+        libraryItemID: UUID?,
+        libraryVersionID: UUID?
+    ) async -> NewDownloadResult? {
+        var result = NewDownloadResult()
+        var translationSetupReason: String?
+        for (index, urlString) in urls.enumerated() {
+            guard token == session else { return nil }
+            batchStatusText = CoreL10n.t(L.Main.batchParsing, index + 1, urls.count)
+            newDownloadProgress = NewDownloadProgress(current: index + 1, total: urls.count)
+            var knownTitle: String?
+            do {
+                let found = try await engine.resolveCandidates(for: urlString)
+                guard token == session else { return nil }
+                guard let candidate = found.first else { throw MoongateError.sniffFailed("") }
+                if !candidate.title.isEmpty, candidate.title != urlString {
+                    knownTitle = candidate.title
+                }
+                var info = try await engine.analyze(url: candidate.url)
+                guard token == session else { return nil }
+                if candidate.kind == .pageMain || candidate.kind == .directFile,
+                   !candidate.title.isEmpty, candidate.title != info.title {
+                    info = VideoInfo(
+                        sourceURL: info.sourceURL, videoID: info.videoID, title: candidate.title,
+                        durationText: info.durationText, thumbnailURL: info.thumbnailURL,
+                        uploader: info.uploader, detectedLanguageCode: info.detectedLanguageCode,
+                        description: info.description,
+                        formats: info.formats, subtitles: info.subtitles,
+                        platformSubtitleHint: info.platformSubtitleHint
+                    )
+                }
+                knownTitle = info.title
+                let formatID: String
+                if let quality = queuedConfiguration?.quality,
+                   quality != "best" {
+                    formatID = quality
+                } else if let preferred = info.formats.first?.id {
+                    formatID = preferred
+                } else {
+                    throw MoongateError.analyzeFailed(CoreL10n.t(L.Main.noAvailableFormat))
+                }
+                if queue.hasOpenDuplicate(
+                    videoID: info.videoID, sourceURL: info.sourceURL, formatID: formatID
+                ) {
+                    result.duplicateCount += 1
+                    continue
+                }
+                // 字幕处理开启时自动选一条推荐语言；同语言内仍由 track 排序决定人工/自动/本地源。
+                var subtitleLangs: [String] = []
+                var autoSubtitleLangs: [String] = []
+                var subtitleTracks: [SubtitleChoice] = []
+                var primarySubtitleTrackID: String?
+                let sourceDecision = self.subtitleSourceDecision(
+                    for: info,
+                    targetLanguage: currentSettings.translationTargetLanguage,
+                    sourcePolicy: sourcePolicy,
+                    preferredSourceLanguageCode: currentSettings.preferredSourceLanguage
+                )
+                let configuredCloudASRTrack: SubtitleChoice? = sourcePolicy == .cloudASR
+                    ? SubtitleChoice(
+                        languageCode: effectiveSourceLanguagePreference(for: info),
+                        label: CoreL10n.t(L.Download.cloudRecognitionTrack),
+                        sourceKind: .cloudASR,
+                        provider: "cloud-asr",
+                        variant: "queued"
+                    )
+                    : nil
+                if mode != .off,
+                   let sub = configuredCloudASRTrack ?? sourceDecision.selectedTrack {
+                    subtitleTracks = [sub]
+                    primarySubtitleTrackID = sub.id
+                    if sub.sourceKind == .platformAuto {
+                        autoSubtitleLangs = [sub.languageCode]
+                    } else if sub.sourceKind == .manual {
+                        subtitleLangs = [sub.languageCode]
+                    }
+                }
+                // 翻译没准备好不拦下载：视频照常开始，原因随结果交给界面说明并给出设置入口。
+                if translationSetupReason == nil, shouldRequireTranslationReadiness(
+                    for: mode,
+                    info: info,
+                    subtitleLangs: subtitleLangs,
+                    autoSubtitleLangs: autoSubtitleLangs
+                ) {
+                    let translationContext = currentSettings.makeTranslationContext(
+                        sourceLanguage: subtitleTracks.first?.languageCode
+                    )
+                    translationSetupReason = await translationNotReadyReason(
+                        for: mode,
+                        settings: currentSettings,
+                        context: translationContext
+                    )
+                    guard token == session else { return nil }
+                }
+                let multiFile = mode != .off
+                    || !subtitleLangs.isEmpty || !autoSubtitleLangs.isEmpty
+                let request = DownloadRequest(
+                    url: info.sourceURL,
+                    videoID: info.videoID,
+                    formatID: formatID,
+                    subtitleLangs: subtitleLangs,
+                    autoSubtitleLangs: autoSubtitleLangs,
+                    subtitleTracks: subtitleTracks,
+                    primarySubtitleTrackID: primarySubtitleTrackID,
+                    preferredSubtitleLanguageCode: primarySubtitleTrackID.map(normalizedLang),
+                    sourceLanguageIntent: readySourceLanguageIntent,
+                    subtitleSourcePolicy: sourcePolicy,
+                    destinationDirectory: Self.destinationDirectory(
+                        forTitle: info.title, multiFile: multiFile
+                    ),
+                    preferredTitle: (candidate.kind == .pageMain || candidate.kind == .directFile)
+                        ? info.title : nil,
+                    outputFormat: queuedConfiguration?.outputFormat ?? .original
+                )
+                let queueID = queue.enqueue(
+                    info: info,
+                    request: request,
+                    chineseMode: mode,
+                    settings: currentSettings,
+                    libraryItemID: libraryItemID,
+                    libraryVersionID: libraryVersionID,
+                    startImmediately: true
+                )
+                // 队列因识别能力缺失拒绝启动时，条目会停在「待开始」：把它说出来，而不是什么都不发生。
+                if let queued = queue.items.first(where: { $0.id == queueID }), queued.isDeferredDraft {
+                    result.issues.append(Self.blockedStartIssue(for: queued, urlString: urlString))
+                } else {
+                    result.startedCount += 1
+                }
+            } catch is CancellationError {
+                abandonBatchIfCurrent(token)
+                return nil
+            } catch {
+                guard token == session else { return nil }
+                if case MoongateError.cancelled = error {
+                    abandonBatchIfCurrent(token)
+                    return nil
+                }
+                // 每条链接保留自己的失败原因与修复方式，不再只剩一个域名。
+                result.issues.append(
+                    Self.newDownloadIssue(for: error, urlString: urlString, title: knownTitle)
+                )
+            }
+        }
+        guard token == session else { return nil }
+        batchStatusText = nil
+        newDownloadProgress = nil
+        urlText = ""
+        selectedFormatID = nil
+        primarySubtitleTrackID = nil
+        importedSubtitleFileURL = nil
+        chineseMode = .off
+        stage = .idle
+        let addedCount = result.startedCount + result.issues.filter { !$0.keepsLink }.count
+        if let translationSetupReason, addedCount > 0 {
+            result.issues.append(
+                NewDownloadIssue(
+                    url: "",
+                    host: "",
+                    reason: CoreL10n.t(L.Download.noticeTranslationNotReady, translationSetupReason),
+                    recovery: .translationSettings,
+                    keepsLink: false
+                )
+            )
+        }
+        enqueueNotice = Self.batchSummary(for: result)
+        return result
+    }
+
+    /// 这一轮解析被打断、又没有新的解析接手时，把界面状态还原，
+    /// 否则会一直停在「解析中」，之后的新建下载都会被当成正忙。
+    private func abandonBatchIfCurrent(_ token: Int) {
+        guard token == session, case .resolving = stage else { return }
+        session += 1
+        batchStatusText = nil
+        newDownloadProgress = nil
+        stage = .idle
     }
 
     func cancelParse() {
@@ -980,8 +1446,8 @@ final class ViewModel: ObservableObject {
             parseTask?.cancel()
             parseTask = nil
             batchStatusText = nil
+            newDownloadProgress = nil
             stage = .idle
-            queueExpanded = true
         case .analyzing:
             session += 1
             parseTask?.cancel()
@@ -1120,9 +1586,6 @@ final class ViewModel: ObservableObject {
         failedNeedsLogin = nil
         failedNeedsDependency = false
         enqueueNotice = CoreL10n.t(L.Main.enqueuedTitle, info.title)
-        // 入队即铺满队列（新任务落位可见），重新聚焦输入框方便直接粘贴下一条。
-        queueExpanded = true
-        requestUrlFocus += 1
     }
 
     /// Creates a distinct QueueItem for a completed library version. Each
@@ -1135,13 +1598,13 @@ final class ViewModel: ObservableObject {
         plan: ReprocessPlan
     ) async throws -> UUID {
         guard let sourceVersion = item.latestVersion else {
-            throw MoongateError.analyzeFailed("找不到可重新处理的版本。")
+            throw MoongateError.analyzeFailed(CoreL10n.t(L.Download.reprocessVersionMissing))
         }
         let refreshesSourceVideo = plan.steps.contains(.refreshVideo)
         let sourceURL: String
         if refreshesSourceVideo {
             guard let source = item.source, source.supportsRestart else {
-                throw MoongateError.analyzeFailed("此变更需要重新下载原视频。请使用可安全重新开始的原链接新建下载。")
+                throw MoongateError.analyzeFailed(CoreL10n.t(L.Download.reprocessNeedsSourceDownload))
             }
             sourceURL = source.urlString
         } else {
@@ -1164,7 +1627,7 @@ final class ViewModel: ObservableObject {
         }
         let existingFiles = existingArtifacts.map(\.1)
         guard existingFiles.contains(where: { QueueManager.videoExtensions.contains($0.pathExtension.lowercased()) }) else {
-            throw MoongateError.analyzeFailed("找不到原始视频文件，无法创建重新处理任务。")
+            throw MoongateError.analyzeFailed(CoreL10n.t(L.Download.reprocessSourceVideoMissing))
         }
 
         let outputFormat: OutputFormat
@@ -1172,7 +1635,7 @@ final class ViewModel: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !rawOutputFormat.isEmpty {
             guard let parsed = OutputFormat(rawValue: rawOutputFormat) else {
-                throw MoongateError.analyzeFailed("输出格式无效。请从列表中选择保持源格式、H.264、H.265 或 MKV。")
+                throw MoongateError.analyzeFailed(CoreL10n.t(L.Download.reprocessInvalidOutputFormat))
             }
             outputFormat = parsed
         } else {
@@ -1188,7 +1651,7 @@ final class ViewModel: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !rawSubtitleSource.isEmpty {
             guard let parsed = SubtitleSourceKind(rawValue: rawSubtitleSource) else {
-                throw MoongateError.analyzeFailed("字幕来源无效。请从列表中选择已有字幕、本地识别或云端识别。")
+                throw MoongateError.analyzeFailed(CoreL10n.t(L.Download.reprocessInvalidSubtitleSource))
             }
             configuredSubtitleKind = parsed
         } else {
@@ -1207,7 +1670,7 @@ final class ViewModel: ObservableObject {
         let requiresSubtitleInput = mode != .off
             && (needsBurn || needsTranslation || requiresASR || subtitleSourceChanged)
         guard dependenciesReady(for: mode) else {
-            throw MoongateError.analyzeFailed("请先完成所需依赖配置。")
+            throw MoongateError.analyzeFailed(CoreL10n.t(L.Download.reprocessDependenciesNeeded))
         }
 
         var taskSettings = settings
@@ -1241,7 +1704,7 @@ final class ViewModel: ObservableObject {
         guard let sourceVideo = existingArtifacts.first(where: {
             QueueManager.videoExtensions.contains($0.1.pathExtension.lowercased())
         })?.1 else {
-            throw MoongateError.analyzeFailed("找不到原始视频文件，无法创建重新处理任务。")
+            throw MoongateError.analyzeFailed(CoreL10n.t(L.Download.reprocessSourceVideoMissing))
         }
         let versionDirectory = try ReprocessWorkspace.createVersionDirectory(
             beside: sourceVideo.deletingLastPathComponent(),
@@ -1268,7 +1731,7 @@ final class ViewModel: ObservableObject {
         let isolatedFiles = try ReprocessWorkspace.copyArtifacts(artifactsToCopy, to: versionDirectory)
         if !refreshesSourceVideo,
            !isolatedFiles.contains(where: { QueueManager.videoExtensions.contains($0.pathExtension.lowercased()) }) {
-            throw MoongateError.analyzeFailed("无法为重新处理准备独立的视频版本。")
+            throw MoongateError.analyzeFailed(CoreL10n.t(L.Download.reprocessCannotPrepareVersion))
         }
 
         let subtitleFiles = isolatedFiles.filter {
@@ -1285,7 +1748,7 @@ final class ViewModel: ObservableObject {
         let selectedSubtitle: URL?
         if reusesCompletedSubtitle {
             guard let reusableSubtitle = translatedSubtitle ?? existingSourceSubtitle else {
-                throw MoongateError.analyzeFailed("未找到可复用字幕，无法只重新压制。请选择新的字幕来源或重新转录。")
+                throw MoongateError.analyzeFailed(CoreL10n.t(L.Download.reprocessNoReusableSubtitle))
             }
             subtitleKind = .importedFile
             selectedSubtitle = reusableSubtitle
@@ -1293,18 +1756,20 @@ final class ViewModel: ObservableObject {
             subtitleKind = configuredSubtitleKind == .cloudASR ? .cloudASR : .localASR
             selectedSubtitle = nil
         } else if requiresSubtitleInput {
-            guard let configuredSubtitleKind else {
-                throw MoongateError.analyzeFailed("请选择要使用的已有字幕来源，或改为本地/云端识别。")
-            }
-            switch configuredSubtitleKind {
+            // "Automatic" carries no explicit source. Resolve it to something
+            // the pipeline can run: reuse the subtitles this item already has,
+            // otherwise recognize them on this Mac.
+            let resolvedSubtitleKind: SubtitleSourceKind = configuredSubtitleKind
+                ?? (existingSourceSubtitle != nil ? .importedFile : .localASR)
+            switch resolvedSubtitleKind {
             case .localASR, .cloudASR:
                 // The planner normally reaches this through `requiresASR`.
                 // Keep the choice explicit if a migrated record gets here.
-                subtitleKind = configuredSubtitleKind
+                subtitleKind = resolvedSubtitleKind
                 selectedSubtitle = nil
             case .manual, .platformAuto, .hlsManifest, .importedFile:
                 guard let existingSourceSubtitle else {
-                    throw MoongateError.analyzeFailed("当前版本没有可复用的源字幕；请选择本地或云端识别。")
+                    throw MoongateError.analyzeFailed(CoreL10n.t(L.Download.reprocessNoSourceSubtitle))
                 }
                 // 0.9 can select a known existing subtitle but cannot invent
                 // a new remote/manual track without a picker. Normalise it to
@@ -1324,7 +1789,7 @@ final class ViewModel: ObservableObject {
         // recoverable preparation message instead.
         if subtitleKind == .cloudASR, !queue.hasCloudASRGenerator {
             openCloudASRSettings()
-            throw MoongateError.analyzeFailed("云端语音识别尚未配置。请先在设置中完成配置。")
+            throw MoongateError.analyzeFailed(CoreL10n.t(L.Download.reprocessCloudRecognitionNotConfigured))
         }
 
         let subtitleTrack = subtitleKind.map { kind in
@@ -1332,9 +1797,9 @@ final class ViewModel: ObservableObject {
                 languageCode: "auto",
                 label: {
                     switch kind {
-                    case .localASR: "本地识别字幕"
-                    case .cloudASR: "云端识别字幕"
-                    default: "已有字幕"
+                    case .localASR: CoreL10n.t(L.Download.localRecognitionTrack)
+                    case .cloudASR: CoreL10n.t(L.Download.cloudRecognitionTrack)
+                    default: CoreL10n.t(L.Download.existingSubtitleTrack)
                     }
                 }(),
                 sourceKind: kind,
@@ -1375,7 +1840,7 @@ final class ViewModel: ObservableObject {
             durationText: nil,
             thumbnailURL: item.thumbnail.flatMap { URL(string: $0.urlString) },
             uploader: nil,
-            formats: [FormatChoice(id: formatID, label: "资料库重新处理")],
+            formats: [FormatChoice(id: formatID, label: CoreL10n.t(L.Download.reprocessFormatLabel))],
             subtitles: subtitleTrack.map { [$0] } ?? []
         )
         let reuseExistingArtifacts = !refreshesSourceVideo
@@ -1389,8 +1854,7 @@ final class ViewModel: ObservableObject {
             libraryVersionID: plan.outputVersionID,
             reuseExistingArtifacts: reuseExistingArtifacts
         )
-        enqueueNotice = "已创建重新处理任务：\(item.title)"
-        queueExpanded = true
+        enqueueNotice = CoreL10n.t(L.Download.reprocessTaskCreated, item.title)
         return taskID
     }
 
@@ -1783,6 +2247,7 @@ final class ViewModel: ObservableObject {
     func openSettings(paneID: String? = nil) {
         pendingSettingsPaneID = paneID
         showSettings = true
+        settingsWindowRequest &+= 1
     }
 
     func openLocalASRSettings() {
@@ -1930,7 +2395,6 @@ final class ViewModel: ObservableObject {
         urlText = ""
         resetSummary()
         stage = .idle
-        queueExpanded = true
         selectedFormatID = nil
         primarySubtitleTrackID = nil
         importedSubtitleFileURL = nil
@@ -1943,10 +2407,14 @@ final class ViewModel: ObservableObject {
         enqueueNotice = nil
     }
 
+    /// 嵌入字幕需要的视频处理组件是否缺失。只做判断，不弹任何窗口。
+    private func burnerComponentMissing(for mode: ChineseSubtitleMode) -> Bool {
+        guard mode.requiresBurner else { return false }
+        return DependencySetup.missing.contains(where: { $0.id == "ffmpeg" })
+    }
+
     private func dependenciesReady(for mode: ChineseSubtitleMode) -> Bool {
-        guard mode.requiresBurner else { return true }
-        let missing = DependencySetup.missing
-        guard missing.contains(where: { $0.id == "ffmpeg" }) else { return true }
+        guard burnerComponentMissing(for: mode) else { return true }
         settingsNotice = CoreL10n.t(L.Settings.installFfmpegFullNotice)
         showDependencySetup = true
         return false
@@ -2006,6 +2474,20 @@ final class ViewModel: ObservableObject {
             return false
         }
         return true
+    }
+
+    /// 新建下载用：只回答「翻译为什么还不能用」，不打开设置、不拦截下载。nil 表示可用。
+    private func translationNotReadyReason(
+        for mode: ChineseSubtitleMode,
+        settings: AppSettings,
+        context: TranslationContext
+    ) async -> String? {
+        guard mode.requiresTranslation else { return nil }
+        let readiness = await settings.translationRuntimeReadiness(
+            context: context,
+            evaluator: runtimeReadinessEvaluator
+        )
+        return readiness.isReady ? nil : translationReadinessMessage(for: readiness)
     }
 
     func refreshTranslationRuntimeReadiness() {
@@ -2318,7 +2800,7 @@ final class ViewModel: ObservableObject {
         guard let site = pendingLoginSite else { return }
         pendingLoginSite = nil
         loginStartURL = nil
-        loginSite = site
+        loginSite = CookieSites.loginSiteIdentifier(site: site, failedURL: nil)
     }
 
     private func consumePendingDependencySetup() {
@@ -2341,37 +2823,45 @@ final class ViewModel: ObservableObject {
         }
     }
 
-    /// failed 页点「打开网页并保存验证信息」。
+    /// failed 页点「登录」：打开失败页面所属站点的登录窗。
+    /// 站点标识统一用 CookieSites 的规范值（youtu.be → youtube.com），保证写入的 jar 就是下载时读取的那个。
     func openLoginForFailure() {
         guard let site = failedNeedsLogin else { return }
         loginStartURL = failedLoginURL
-        loginSite = site
+        loginSite = CookieSites.loginSiteIdentifier(site: site, failedURL: failedLoginURL)
     }
 
     /// 队列中某个登录类失败项点「登录」：打开对应站点登录窗，登录成功后自动重试该站点全部失败项。
     func openLoginForQueueItem(site: String, loginURL: URL?) {
         pendingQueueLoginSite = site
         loginStartURL = loginURL
-        loginSite = site
+        loginSite = CookieSites.loginSiteIdentifier(site: site, failedURL: loginURL)
     }
 
     /// Ready 页字幕提示点「登录」：打开该站点登录窗，登录成功后清缓存并重新解析以拿到平台字幕。
     func openLoginForPlatformSubtitleHint(_ hint: PlatformSubtitleHint) {
         guard case .ready(let info) = stage else { return }
         pendingReadyReanalyzeURL = info.sourceURL
-        loginStartURL = URL(string: info.sourceURL)
-        loginSite = hint.loginSite
+        let sourceURL = URL(string: info.sourceURL)
+        loginStartURL = sourceURL
+        loginSite = CookieSites.loginSiteIdentifier(site: hint.loginSite, failedURL: sourceURL)
     }
 
-    /// 登录窗导出 cookies 成功后调用：关窗并自动重试上次失败的操作。
+    /// 登录窗导出 cookies 成功后调用：关窗并自动重试所有在等这次登录的操作。
     func loginCompleted() {
+        let completedSite = loginSite
         loginSite = nil
         loginStartURL = nil
         // 队列登录类失败：重试该站点全部失败项（下载阶段的登录失败走这条路）。
-        if let site = pendingQueueLoginSite {
-            pendingQueueLoginSite = nil
+        // 先按队列项自己记录的站点标识重试，再按规范站点标识重试一次（已重试的不再是失败项，不会重复）。
+        // 不论登录窗是从哪里打开的（队列、失败页、设置），在等这个站点登录的队列项都一并重试。
+        var retriedSites: [String] = []
+        for site in [pendingQueueLoginSite, completedSite].compactMap({ $0 }) {
+            if retriedSites.contains(where: { $0.caseInsensitiveCompare(site) == .orderedSame }) { continue }
+            retriedSites.append(site)
             queue.retryFailedNeedingLogin(site: site)
         }
+        pendingQueueLoginSite = nil
         // Ready 页字幕提示登录：清缓存 + 重新解析，拿到登录后才可见的平台字幕。
         if let url = pendingReadyReanalyzeURL {
             pendingReadyReanalyzeURL = nil

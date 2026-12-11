@@ -12,9 +12,9 @@ enum LocalRecognitionCapabilityPresentation: Equatable {
     case enabled
 }
 
-/// A task-scoped explanation of the local subtitle capability. It deliberately
-/// exposes a useful outcome and recovery choices instead of internal component
-/// names or installation diagnostics.
+/// 说明「在这台 Mac 上识别字幕」现在能不能用，以及下一步做什么。
+/// 每个状态只有一个主要动作；其余出路收在「其他方式」里。
+/// 这里只讲结果和可选的出路，不出现内部组件名或安装诊断。
 struct LocalRecognitionCapabilitySheet: View {
     let presentation: LocalRecognitionCapabilityPresentation
     let canDismiss: Bool
@@ -30,27 +30,20 @@ struct LocalRecognitionCapabilitySheet: View {
     @EnvironmentObject private var localizer: Localizer
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            content
-
-            Divider()
-
-            HStack {
-                Spacer()
-                Button(localizer.t(L.Common.close)) {
-                    dismiss()
-                }
-                .keyboardShortcut(.cancelAction)
-                .disabled(!canDismiss)
-            }
+        VStack(alignment: .leading, spacing: Spacing.xl) {
+            header
+            progress
+            footer
         }
-        .padding(24)
-        .frame(width: 420)
+        .padding(Spacing.xxl)
+        .frame(width: 440)
         .interactiveDismissDisabled(!canDismiss)
     }
 
+    // MARK: 标题与说明
+
     @ViewBuilder
-    private var content: some View {
+    private var header: some View {
         switch presentation {
         case .runtimeMissing:
             capabilityHeader(
@@ -58,14 +51,6 @@ struct LocalRecognitionCapabilitySheet: View {
                 detail: localizer.t(L.Settings.localRecognitionRuntimeMissingDetail),
                 image: "captions.bubble"
             )
-
-            Button(localizer.t(L.Settings.localRecognitionRecheck)) {
-                onRecheck()
-            }
-            .buttonStyle(.bordered)
-
-            fallbackActions
-
         case .modelRequired(let sizeBytes):
             capabilityHeader(
                 title: localizer.t(L.Settings.localRecognitionModelRequiredTitle),
@@ -75,48 +60,24 @@ struct LocalRecognitionCapabilitySheet: View {
                 ),
                 image: "arrow.down.circle"
             )
-
-            Button(localizer.t(L.Settings.localRecognitionDownloadEnable)) {
-                onInstall()
-            }
-            .buttonStyle(.borderedProminent)
-
-            fallbackActions
-
-        case .downloading(let progress):
+        case .downloading:
             capabilityHeader(
                 title: localizer.t(L.Settings.localRecognitionDownloadingTitle),
                 detail: localizer.t(L.Settings.localRecognitionDownloadingDetail),
                 image: "arrow.down.circle"
             )
-            ProgressView(value: progress)
-            Button(localizer.t(L.Settings.localRecognitionCancelDownload)) {
-                onCancel()
-            }
-            .buttonStyle(.bordered)
-
         case .cancelling:
             capabilityHeader(
                 title: localizer.t(L.Settings.localRecognitionCancellingTitle),
                 detail: localizer.t(L.Settings.localRecognitionCancellingDetail),
                 image: "xmark.circle"
             )
-            ProgressView()
-
         case .failed:
             capabilityHeader(
                 title: localizer.t(L.Settings.localRecognitionDownloadFailedTitle),
                 detail: localizer.t(L.Settings.localRecognitionDownloadFailedDetail),
                 image: "exclamationmark.triangle"
             )
-
-            Button(localizer.t(L.Common.retry)) {
-                onRetry()
-            }
-            .buttonStyle(.borderedProminent)
-
-            fallbackActions
-
         case .enabled:
             capabilityHeader(
                 title: localizer.t(L.Settings.localRecognitionEnabledTitle),
@@ -126,38 +87,108 @@ struct LocalRecognitionCapabilitySheet: View {
         }
     }
 
-    private var fallbackActions: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    @ViewBuilder
+    private var progress: some View {
+        switch presentation {
+        case .downloading(let fraction):
+            ProgressView(value: fraction)
+        case .cancelling:
+            ProgressView()
+                .controlSize(.small)
+        case .runtimeMissing, .modelRequired, .failed, .enabled:
+            EmptyView()
+        }
+    }
+
+    // MARK: 动作
+
+    private var footer: some View {
+        HStack(spacing: Spacing.lg) {
+            if showsOtherWays {
+                otherWaysMenu
+            }
+            Spacer(minLength: Spacing.lg)
+            if presentation != .enabled {
+                Button(localizer.t(L.Common.close)) {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+                .disabled(!canDismiss)
+            }
+            primaryAction
+        }
+    }
+
+    /// 还不能用的时候，总有不依赖本机识别的出路。
+    private var showsOtherWays: Bool {
+        switch presentation {
+        case .runtimeMissing, .modelRequired, .failed:
+            return true
+        case .downloading, .cancelling, .enabled:
+            return false
+        }
+    }
+
+    private var otherWaysMenu: some View {
+        Menu(localizer.t(L.Settings.localRecognitionOtherWays)) {
             Button(localizer.t(L.Settings.localRecognitionUseAutomatic)) {
                 onUseAutomatic()
                 dismiss()
             }
-            .buttonStyle(.bordered)
-
             Button(localizer.t(L.Settings.localRecognitionUseCloud)) {
                 onUseCloud()
                 dismiss()
             }
-            .buttonStyle(.bordered)
-
             Button(localizer.t(L.Settings.localRecognitionContinueVideoOnly)) {
                 onContinueDownloadOnly()
                 dismiss()
             }
-            .buttonStyle(.bordered)
+        }
+        .fixedSize()
+    }
+
+    @ViewBuilder
+    private var primaryAction: some View {
+        switch presentation {
+        case .runtimeMissing:
+            Button(localizer.t(L.Settings.localRecognitionRecheck)) {
+                onRecheck()
+            }
+            .keyboardShortcut(.defaultAction)
+        case .modelRequired:
+            Button(localizer.t(L.Settings.localRecognitionDownloadEnable)) {
+                onInstall()
+            }
+            .keyboardShortcut(.defaultAction)
+        case .downloading:
+            Button(localizer.t(L.Settings.localRecognitionCancelDownload)) {
+                onCancel()
+            }
+        case .cancelling:
+            EmptyView()
+        case .failed:
+            Button(localizer.t(L.Common.retry)) {
+                onRetry()
+            }
+            .keyboardShortcut(.defaultAction)
+        case .enabled:
+            Button(localizer.t(L.Common.done)) {
+                dismiss()
+            }
+            .keyboardShortcut(.defaultAction)
         }
     }
 
     private func capabilityHeader(title: String, detail: String, image: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: Spacing.lg) {
             Image(systemName: image)
-                .font(.title2)
+                .font(.title)
                 .foregroundStyle(Color.accentColor)
-                .frame(width: 28)
+                .frame(width: 32)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
                 Text(title)
-                    .font(.title3.weight(.semibold))
+                    .font(.headline)
                 Text(detail)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

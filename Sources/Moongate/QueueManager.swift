@@ -237,6 +237,9 @@ final class QueueManager: ObservableObject {
     }
 
     @Published var items: [QueueItem] = []
+    /// 每次「登录成功后重试」被调用时递增。新建下载据此分辨登录窗是保存成功还是被取消，
+    /// 不携带任何站点或 Cookie 信息。
+    private(set) var loginRetrySignal = 0
 
     /// 同时下载数（设置变更时由 ViewModel 同步；调大即时生效）。
     var maxConcurrentDownloads: Int {
@@ -297,6 +300,14 @@ final class QueueManager: ObservableObject {
         self.maxConcurrentBurns = settings.maxConcurrentBurns
         self.effectiveBurnCapacity = settings.effectiveMaxConcurrentBurns
     }
+
+    /// Called right before a finished/failed task runs again. The owner uses
+    /// it to bring the task's frozen settings snapshot up to date with the
+    /// current translation/AI service setup and credentials, so finishing a
+    /// setup that a task needed actually reaches the retried run. Per-task
+    /// choices stay with the task (see
+    /// `QueuedProcessingConfiguration.refreshingServiceSettings`).
+    var retrySettingsRefresher: (@MainActor (AppSettings) -> AppSettings)?
 
     var hasLocalASRGenerator: Bool { localASRGenerator != nil }
     var hasCloudASRGenerator: Bool { cloudASRGenerator != nil }
@@ -1590,6 +1601,7 @@ final class QueueManager: ObservableObject {
     /// 登录成功后调用：重试所有因该站点需要登录而失败的队列项。
     /// site 为 nil 时重试所有登录类失败项（登录窗不总能回传站点）。
     func retryFailedNeedingLogin(site: String?) {
+        loginRetrySignal &+= 1
         let targets = items.filter { item in
             guard case .failed = item.stage, let prompt = item.needsLogin else { return false }
             guard let site else { return true }
@@ -1613,8 +1625,10 @@ final class QueueManager: ObservableObject {
             Self.videoExtensions.contains($0.pathExtension.lowercased())
         }
         let skipDownload = hasVideo && old.chineseMode != .off
+        let refreshedSettings = retrySettingsRefresher?(old.settings) ?? old.settings
         let newControl = TaskControlToken()
         update(id) {
+            $0.settings = refreshedSettings
             $0.control = newControl
             $0.generation += 1
             $0.stage = .queued
@@ -1650,10 +1664,12 @@ final class QueueManager: ObservableObject {
         old.task?.cancel()
         wakeFromAllPools(id)
 
+        let refreshedSettings = retrySettingsRefresher?(old.settings) ?? old.settings
         let newControl = TaskControlToken()
         update(id) {
             $0.request = request
             $0.chineseMode = retryMode
+            $0.settings = refreshedSettings
             $0.progressPlan = Self.progressPlan(for: request, mode: retryMode)
             $0.workPlan = Self.workPlan(for: request, mode: retryMode)
             $0.control = newControl

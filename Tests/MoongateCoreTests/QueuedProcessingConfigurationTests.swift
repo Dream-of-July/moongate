@@ -91,4 +91,179 @@ final class QueuedProcessingConfigurationTests: XCTestCase {
         XCTAssertEqual(draft.sourceURL, "https://example.com/video")
         XCTAssertEqual(draft.configuration, configuration)
     }
+
+    // MARK: Retry refresh of the service setup
+
+    func testRetryRefreshTakesTheTranslationSetupFinishedAfterTheTaskWasFrozen() {
+        var frozen = AppSettings()
+        frozen.aiEngine = .anthropicCompatible
+        frozen.aiBaseURL = TranslationProvider.anthropic.defaultBaseURL
+        frozen.aiModel = ""
+        frozen.aiAuthToken = ""
+        frozen.translationFollowsDefault = true
+        frozen.translationTargetLanguage = "ja"
+        frozen.subtitleStyle = .chineseOnly
+        frozen.localASRModelID = "large-v3"
+        frozen.subtitleRecognitionMode = .alwaysLocal
+        frozen.lastOutputFormat = .mkv
+
+        var current = AppSettings()
+        current.aiEngine = .openAICompatible
+        current.aiBaseURL = "https://gateway.example.com"
+        current.aiModel = "gpt-current"
+        current.aiAuthToken = "current-token"
+        current.translationFollowsDefault = true
+        current.smartTranslationPromptsEnabled = true
+        current.translationTargetLanguage = "zh-Hans"
+        current.subtitleStyle = .bilingual
+        current.localASRModelID = "base"
+        current.subtitleRecognitionMode = .automatic
+
+        let refreshed = QueuedProcessingConfiguration.refreshingServiceSettings(of: frozen, from: current)
+
+        let config = refreshed.effectiveTranslationConfig
+        XCTAssertEqual(config.engine, .openAICompatible)
+        XCTAssertEqual(config.baseURL, "https://gateway.example.com")
+        XCTAssertEqual(config.model, "gpt-current")
+        XCTAssertEqual(config.authToken, "current-token")
+        XCTAssertTrue(refreshed.isTranslationConfigured)
+        XCTAssertTrue(refreshed.smartTranslationPromptsEnabled)
+        // The task's own choices stay with the task.
+        XCTAssertEqual(refreshed.translationTargetLanguage, "ja")
+        XCTAssertEqual(refreshed.subtitleStyle, .chineseOnly)
+        XCTAssertEqual(refreshed.localASRModelID, "large-v3")
+        XCTAssertEqual(refreshed.subtitleRecognitionMode, .alwaysLocal)
+        XCTAssertEqual(refreshed.lastOutputFormat, .mkv)
+    }
+
+    func testRetryRefreshUsesTheSeparateTranslationServiceWhenItNoLongerFollowsTheDefault() {
+        var frozen = AppSettings()
+        frozen.translationFollowsDefault = true
+        frozen.aiModel = ""
+
+        var current = AppSettings()
+        current.translationFollowsDefault = false
+        current.setTranslationProvider(.openai)
+        current.translationModel = "gpt-translate"
+        current.translationAuthToken = "translate-token"
+        current.summaryFollowsDefault = false
+        current.summaryModel = "summary-model"
+        current.summaryAuthToken = "summary-token"
+
+        let refreshed = QueuedProcessingConfiguration.refreshingServiceSettings(of: frozen, from: current)
+
+        XCTAssertFalse(refreshed.translationFollowsDefault)
+        XCTAssertEqual(refreshed.effectiveTranslationConfig, current.effectiveTranslationConfig)
+        XCTAssertEqual(refreshed.effectiveSummaryConfig, current.effectiveSummaryConfig)
+    }
+
+    func testRetryRefreshKeepsATaskModelForTheSameCompleteServiceAndUpdatesCredentials() {
+        var current = AppSettings()
+        current.aiEngine = .anthropicCompatible
+        current.aiBaseURL = "https://api.anthropic.com/"
+        current.aiModel = "default-model"
+        current.aiAuthToken = "rotated-token"
+        current.translationFollowsDefault = true
+        current.cloudASRAuthToken = "rotated-cloud-token"
+
+        var global = current
+        global.aiAuthToken = "old-token"
+        global.aiBaseURL = "https://api.anthropic.com"
+        global.cloudASRAuthToken = "old-cloud-token"
+        let frozen = QueuedProcessingConfiguration(translationModel: "task-model").applying(to: global)
+
+        let refreshed = QueuedProcessingConfiguration.refreshingServiceSettings(of: frozen, from: current)
+
+        let config = refreshed.effectiveTranslationConfig
+        XCTAssertEqual(config.engine, .anthropicCompatible)
+        XCTAssertEqual(config.model, "task-model")
+        XCTAssertEqual(config.authToken, "rotated-token")
+        XCTAssertEqual(refreshed.cloudASRAuthToken, "rotated-cloud-token")
+        // Summary keeps following the current default setup.
+        XCTAssertEqual(refreshed.effectiveSummaryConfig.model, "default-model")
+    }
+
+    func testRetryRefreshKeepsTheCloudRecognitionKeyPairedWithItsEndpoint() {
+        var frozen = AppSettings()
+        frozen.cloudASREnabled = true
+        frozen.cloudASRConsentAccepted = true
+        frozen.cloudASRBaseURL = "https://old-service.example"
+        frozen.cloudASRModel = "old-model"
+        frozen.cloudASRAuthToken = "old-key"
+
+        var current = AppSettings()
+        current.cloudASREnabled = false
+        current.cloudASRConsentAccepted = false
+        current.cloudASRBaseURL = "https://new-service.example"
+        current.cloudASRModel = "new-model"
+        current.cloudASRAuthToken = "new-key"
+
+        let refreshed = QueuedProcessingConfiguration.refreshingServiceSettings(of: frozen, from: current)
+
+        // The new key is only ever paired with the new endpoint.
+        XCTAssertEqual(refreshed.cloudASRBaseURL, "https://new-service.example")
+        XCTAssertEqual(refreshed.cloudASRModel, "new-model")
+        XCTAssertEqual(refreshed.cloudASRAuthToken, "new-key")
+        // Whether this task uses cloud recognition stays the task's choice.
+        XCTAssertTrue(refreshed.cloudASREnabled)
+        XCTAssertTrue(refreshed.cloudASRConsentAccepted)
+    }
+
+    func testRetryRefreshDropsATaskModelThatBelongsToAServiceNoLongerConfigured() {
+        var global = AppSettings()
+        global.aiEngine = .anthropicCompatible
+        global.aiBaseURL = TranslationProvider.anthropic.defaultBaseURL
+        global.aiModel = "claude-model"
+        global.aiAuthToken = "token"
+        global.translationFollowsDefault = true
+        let frozen = QueuedProcessingConfiguration(translationModel: "task-claude-model").applying(to: global)
+
+        var current = global
+        current.aiEngine = .openAICompatible
+        current.aiBaseURL = TranslationProvider.openai.defaultBaseURL
+        current.aiModel = "gpt-model"
+
+        let refreshed = QueuedProcessingConfiguration.refreshingServiceSettings(of: frozen, from: current)
+
+        XCTAssertEqual(refreshed.effectiveTranslationConfig, current.effectiveTranslationConfig)
+    }
+
+    func testRetryRefreshReplacesTheModelOfAnIncompleteFrozenSetup() {
+        var global = AppSettings()
+        global.aiEngine = .anthropicCompatible
+        global.aiBaseURL = TranslationProvider.anthropic.defaultBaseURL
+        global.aiModel = "stale-model"
+        global.aiAuthToken = ""
+        global.translationFollowsDefault = true
+        let frozen = QueuedProcessingConfiguration(translationModel: "stale-model").applying(to: global)
+        XCTAssertFalse(frozen.isTranslationConfigured)
+
+        var current = global
+        current.aiModel = "chosen-during-setup"
+        current.aiAuthToken = "new-token"
+
+        let refreshed = QueuedProcessingConfiguration.refreshingServiceSettings(of: frozen, from: current)
+
+        XCTAssertEqual(refreshed.effectiveTranslationConfig, current.effectiveTranslationConfig)
+        XCTAssertTrue(refreshed.isTranslationConfigured)
+    }
+
+    func testTaskTranslationModelKeepsTheServiceTheDefaultSetupUses() {
+        var settings = AppSettings()
+        settings.aiEngine = .openAICompatible
+        settings.aiBaseURL = "https://gateway.example.com"
+        settings.aiAuthToken = "ai-token"
+        settings.translationFollowsDefault = true
+        settings.translationEngine = .anthropicCompatible
+        settings.translationBaseURL = "https://stale.example.com"
+        settings.translationAuthToken = "stale-token"
+
+        let applied = QueuedProcessingConfiguration(translationModel: "task-model").applying(to: settings)
+
+        let config = applied.effectiveTranslationConfig
+        XCTAssertEqual(config.engine, .openAICompatible)
+        XCTAssertEqual(config.baseURL, "https://gateway.example.com")
+        XCTAssertEqual(config.authToken, "ai-token")
+        XCTAssertEqual(config.model, "task-model")
+    }
 }

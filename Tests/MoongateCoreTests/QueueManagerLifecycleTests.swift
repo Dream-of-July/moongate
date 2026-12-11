@@ -186,6 +186,41 @@ final class QueueManagerLifecycleTests: XCTestCase {
         try await waitForStage(.cancelled, id: id, in: queue)
     }
 
+    func testRetryRefreshesTheFrozenSettingsSnapshotBeforeTheNewAttemptStarts() async throws {
+        let engine = ControlledDownloadEngine(mode: .suspended(makeDownloadResult()))
+        let queue = QueueManager(engine: engine)
+        var frozen = AppSettings()
+        frozen.translationTargetLanguage = "en"
+        let id = queue.enqueue(
+            info: makeVideoInfo(),
+            request: makeRequest(),
+            chineseMode: .off,
+            settings: frozen,
+            startImmediately: false
+        )
+        var refreshedInputs: [AppSettings] = []
+        queue.retrySettingsRefresher = { taskSettings in
+            refreshedInputs.append(taskSettings)
+            var updated = taskSettings
+            updated.aiModel = "configured-after-failure"
+            return updated
+        }
+        let index = try XCTUnwrap(queue.items.firstIndex { $0.id == id })
+        queue.items[index].stage = .failed("translation was not set up")
+
+        queue.retry(id)
+
+        XCTAssertEqual(refreshedInputs, [frozen])
+        let retried = try XCTUnwrap(queue.items.first { $0.id == id })
+        XCTAssertEqual(retried.settings.aiModel, "configured-after-failure")
+        XCTAssertEqual(retried.settings.translationTargetLanguage, "en")
+
+        await engine.waitForSuspendedDownloads(1)
+        queue.cancel(id)
+        await engine.completeNextDownload()
+        try await waitForStage(.cancelled, id: id, in: queue)
+    }
+
     func testRetryWithLocalASRClearsPreviousExecutedModelsBeforeNewAttemptStarts() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("queue-local-asr-retry-\(UUID().uuidString)", isDirectory: true)

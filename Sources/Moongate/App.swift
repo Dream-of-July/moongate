@@ -9,8 +9,6 @@ struct MoongateApp: App {
     @StateObject private var model: ViewModel
     // 0.7 i18n：运行时界面语言切换器。持久化权威是 AppSettings.appLanguage，运行时权威是 localizer。
     @StateObject private var localizer: Localizer
-    /// 0.9 本地测试默认启用资料库工作台；菜单里可随时回退 legacy 下载界面。
-    @AppStorage("libraryWorkspace.enabled") private var useLibraryWorkspace = true
 
     init() {
         // SEC-CRED-001：在任何 AppSettings.load()（ViewModel/Localizer 初始化即会触发）之前注入
@@ -22,7 +20,7 @@ struct MoongateApp: App {
     }
 
     var body: some Scene {
-        // Window（非 WindowGroup）：单窗口；Cmd+N 在此语义为新建下载，不会创建第二个窗口。
+        // Window（非 WindowGroup）：单窗口；⌘N 在这里是「新建下载」，不会创建第二个窗口。
         Window(localizer.t(L.App.title), id: "main") {
             ContentView(model: model)
                 .environmentObject(localizer)
@@ -32,73 +30,68 @@ struct MoongateApp: App {
                     appDelegate.localizer = localizer
                 }
         }
-        .defaultSize(width: 1440, height: 900)
+        .defaultSize(width: 1180, height: 760)
         .windowResizability(.contentMinSize)
         .commands {
+            // App 菜单：检查更新…、设置…（⌘,）
+            CommandGroup(after: .appInfo) {
+                CheckForUpdatesCommandButton(
+                    title: localizer.t(L.App.checkForUpdatesCommand),
+                    updater: model.updater
+                )
+            }
             CommandGroup(replacing: .appSettings) {
-                Button(localizer.t(L.App.settingsMenu)) {
-                    model.showSettings = true
-                }
-                .keyboardShortcut(",", modifiers: .command)
+                SettingsCommandButton(title: localizer.t(L.App.settingsMenu), model: model)
             }
-            // 提速常用操作都提供菜单栏等价入口（HIG toolbars / keyboard shortcuts）。
-            // 放在 .newItem 附近，语义上属于 File 菜单「新建」区域。
+            // 文件：新建下载…（⌘N）、粘贴链接（⇧⌘V）、全部开始
             CommandGroup(after: .newItem) {
-                Button(localizer.t(L.App.newDownloadCommand)) {
-                    NotificationCenter.default.post(name: AppWorkspaceCommand.newDownloadRequested, object: nil)
-                }
-                .keyboardShortcut("n", modifiers: .command)
+                WorkspaceCommandButton(
+                    title: localizer.t(L.App.newDownloadMenu),
+                    command: AppWorkspaceCommand.newDownloadRequested,
+                    key: "n",
+                    modifiers: .command,
+                    opensMainWindow: true,
+                    isEnabled: !rootFlowIsBusy
+                )
 
-                if useLibraryWorkspace {
-                    Button(localizer.t(L.Library.startAll)) {
-                        NotificationCenter.default.post(name: AppWorkspaceCommand.startAllRequested, object: nil)
-                    }
-                    .disabled(!model.queue.items.contains(where: { $0.isDeferredDraft }))
-                }
+                WorkspaceCommandButton(
+                    title: localizer.t(L.App.pasteLinksCommand),
+                    command: AppWorkspaceCommand.pasteLinksRequested,
+                    key: "v",
+                    modifiers: [.command, .shift],
+                    opensMainWindow: true,
+                    isEnabled: !rootFlowIsBusy
+                )
 
-                // Cmd+L focuses the legacy URL field, or opens the equivalent
-                // new-download sheet while the library workspace is active.
-                Button(localizer.t(L.Main.urlInputAccessibility)) {
-                    if useLibraryWorkspace {
-                        NotificationCenter.default.post(name: AppWorkspaceCommand.newDownloadRequested, object: nil)
-                    } else {
-                        model.requestUrlFocus += 1
-                    }
-                }
-                .keyboardShortcut("l", modifiers: .command)
+                Divider()
 
-                if useLibraryWorkspace {
-                    Button(localizer.t(L.Library.searchLibrary)) {
-                        NotificationCenter.default.post(name: AppWorkspaceCommand.searchRequested, object: nil)
-                    }
-                    .keyboardShortcut("f", modifiers: .command)
-                } else {
-                    Button(localizer.t(L.Main.urlInputAccessibility)) {
-                        model.requestUrlFocus += 1
-                    }
-                    .keyboardShortcut("f", modifiers: .command)
-                }
-
-                // Cmd+Shift+V：粘贴变体，直接从剪贴板粘贴并解析。
-                Button(localizer.t(L.App.pasteAndParseCommand)) {
-                    model.pasteAndParse()
-                }
-                .keyboardShortcut("v", modifiers: [.command, .shift])
+                StartAllCommandButton(title: localizer.t(L.Library.startAll), queue: model.queue)
             }
+            // 编辑：查找（⌘F）聚焦资料库搜索
+            CommandGroup(after: .pasteboard) {
+                Divider()
+                WorkspaceCommandButton(
+                    title: localizer.t(L.App.findCommand),
+                    command: AppWorkspaceCommand.searchRequested,
+                    key: "f",
+                    modifiers: .command,
+                    opensMainWindow: false,
+                    isEnabled: !rootFlowIsBusy
+                )
+            }
+            // 显示：系统标准的显示/隐藏边栏（⌃⌘S）与检查器（⌃⌘I），窗口里没有对应部件时自动置灰。
+            SidebarCommands()
             InspectorCommands()
-
-            CommandGroup(after: .toolbar) {
-                Toggle(localizer.t(L.Library.workspaceToggle), isOn: $useLibraryWorkspace)
-            }
         }
 
-        // 独立设置窗口：只保留红灯关闭；设置项实时同步，无需「完成」按钮。
+        // 设置是独立窗口，设置项即时生效，没有「完成」按钮。
+        // 这里沿用 Window 场景而不是 Settings 场景：登录和组件安装要在设置窗口关闭后接着弹出，
+        // 更新界面出现前也要先把它收起，这两件事都依赖 dismissWindow(id:) 与内容的 onDisappear。
         Window(localizer.t(L.App.settingsWindowTitle), id: "settings") {
             SettingsView(model: model)
                 .environmentObject(localizer)
-                .background(SettingsWindowAccessor())
                 .onDisappear {
-                    // 关闭设置窗口：复位 showSettings 并消费挂起动作（登录 / 依赖配置）。
+                    // 关闭设置窗口：复位 showSettings 并消费挂起动作（登录 / 组件安装）。
                     model.showSettings = false
                     model.consumePendingSettingsActions()
                 }
@@ -106,33 +99,87 @@ struct MoongateApp: App {
         .defaultSize(width: 820, height: 640)
         .windowResizability(.contentSize)
     }
+
+    /// 欢迎页、登录或组件安装正占着主窗口时，新建下载和查找都没有意义。
+    private var rootFlowIsBusy: Bool {
+        model.showOnboarding || model.showDependencySetup || model.loginSite != nil
+    }
 }
 
-/// 设置窗口不是文档窗口：只允许红灯关闭，隐藏黄灯/绿灯。
-struct SettingsWindowAccessor: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            Self.configure(window: view.window)
+// MARK: - 菜单命令
+
+/// 发给主窗口的命令（新建下载、粘贴链接、查找）。
+private struct WorkspaceCommandButton: View {
+    let title: String
+    let command: Notification.Name
+    let key: KeyEquivalent
+    let modifiers: EventModifiers
+    /// 主窗口被关掉时先把它带回来。
+    let opensMainWindow: Bool
+    let isEnabled: Bool
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button(title) {
+            if opensMainWindow {
+                AppWorkspaceCommand.pendingNewDownloadRequest = true
+                openWindow(id: "main")
+            }
+            // 主窗口刚被重新打开时，它的内容要到下一轮才开始监听，所以晚一拍再发。
+            let name: Notification.Name = command
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: name, object: nil)
+            }
         }
-        return view
+        .keyboardShortcut(key, modifiers: modifiers)
+        .disabled(!isEnabled)
+    }
+}
+
+/// 「设置…」：直接打开（或带到最前）设置窗口，主窗口关着也能用。
+private struct SettingsCommandButton: View {
+    let title: String
+    let model: ViewModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button(title) {
+            model.showSettings = true
+            openWindow(id: "settings")
+        }
+        .keyboardShortcut(",", modifiers: .command)
+    }
+}
+
+/// 「检查更新…」：交给 Sparkle；它正忙时置灰。
+private struct CheckForUpdatesCommandButton: View {
+    let title: String
+    @ObservedObject var updater: UpdateService
+
+    var body: some View {
+        Button(title) {
+            updater.checkForUpdates()
+        }
+        .disabled(!updater.canCheckForUpdates)
+    }
+}
+
+/// 「全部开始」：有还没开始或已暂停的任务时可用（与资料库的 hasWaitingTasks 同口径）。
+private struct StartAllCommandButton: View {
+    let title: String
+    @ObservedObject var queue: QueueManager
+
+    var body: some View {
+        Button(title) {
+            NotificationCenter.default.post(name: AppWorkspaceCommand.startAllRequested, object: nil)
+        }
+        .disabled(!hasWaitingTasks)
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async {
-            Self.configure(window: nsView.window)
+    private var hasWaitingTasks: Bool {
+        queue.items.contains { item in
+            item.isDeferredDraft || (item.isPaused && item.stage != .cancelling)
         }
-    }
-
-    private static func configure(window: NSWindow?) {
-        guard let window else { return }
-        window.styleMask.remove([.miniaturizable, .resizable])
-        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        window.standardWindowButton(.miniaturizeButton)?.isEnabled = false
-        window.standardWindowButton(.zoomButton)?.isHidden = true
-        window.standardWindowButton(.zoomButton)?.isEnabled = false
-        window.standardWindowButton(.closeButton)?.isHidden = false
-        window.standardWindowButton(.closeButton)?.isEnabled = true
     }
 }
 
@@ -222,22 +269,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             legacyGlobal: AppSettings.cookieFileURL,
             cookieDirectory: AppSettings.cookieDirectory
         )
-
-        // 队列完成通知必须先取得用户授权，否则 UNUserNotificationCenter.add(_:) 会被系统静默丢弃，
-        // 下载完成既无横幅也无提示音——这是 0.8 上线前实测到「完全没有系统通知」的根因。
-        Self.requestCompletionNotificationAuthorization()
     }
 
-    /// 请求「下载完成」通知 + 提示音所需的系统授权。首次启动弹一次系统对话框，之后静默复用结果。
+    /// 请求「下载完成」通知 + 提示音所需的系统授权。由主窗口在第一次出现下载任务时调用，
+    /// 而不是一启动就弹；系统只会询问一次，之后静默复用结果。
+    /// 没有授权时 UNUserNotificationCenter.add(_:) 会被系统静默丢弃。
     /// 仅在打包为 .app（有 bundle id）时请求，避免 `swift run` / 单元测试等无 main bundle 的环境下
     /// `UNUserNotificationCenter.current()` 触发 NSInternalInconsistencyException 崩溃。
     static func requestCompletionNotificationAuthorization() {
         guard Bundle.main.bundleIdentifier != nil else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
             if let error {
-                NSLog("Moongate: 通知授权请求失败：\(error.localizedDescription)")
+                NSLog("Moongate: notification permission request failed: \(error.localizedDescription)")
             } else if !granted {
-                NSLog("Moongate: 用户未授权完成通知；下载完成时仅在 App 前台播放提示音。")
+                NSLog("Moongate: completion notifications are not allowed; only the in-app sound will play.")
             }
         }
     }
