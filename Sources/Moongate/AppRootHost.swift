@@ -16,6 +16,10 @@ enum AppWorkspaceCommand {
     /// ⌘N / ⇧⌘V 发出时主窗口可能还没建好、收不到通知；先记下请求，
     /// 主窗口出现时（ContentView.onAppear）补上。收到通知或补上后清掉。
     @MainActor static var pendingNewDownloadRequest = false
+    /// 点了完成通知：在资料库里选中 `pendingLibraryItemID`。
+    static let showLibraryItemRequested = Notification.Name("com.moongate.workspace.showLibraryItemRequested")
+    /// 通知可能是在 App 没运行时点的；资料库读完后再选中。
+    @MainActor static var pendingLibraryItemID: UUID?
 }
 
 /// 根级「新建下载」sheet：粘贴链接，选好字幕，点「下载」就开始。
