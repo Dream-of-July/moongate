@@ -50,7 +50,7 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
         let translationModel = settings.translationFollowsDefault
             ? settings.aiModel : settings.translationModel
         return Self(
-            quality: settings.defaultDownloadResolution.selector(
+            quality: settings.defaultDownloadResolution.identifier(
                 preferring: settings.defaultDownloadFormat.preferredCodecs
             ),
             outputFormat: settings.defaultDownloadFormat.outputFormat,

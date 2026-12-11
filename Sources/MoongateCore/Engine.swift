@@ -296,13 +296,21 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     private var hlsCacheOrder: [String] = []
 
     final class DownloadProgressTracker: @unchecked Sendable {
-        private let expectedMediaDownloads: Int
+        private var expectedMediaDownloads: Int
         private var completedMediaDownloads = 0
         private var lastRawFraction: Double?
         private var lastDisplayedFraction: Double?
 
         init(expectedMediaDownloads: Int = 1) {
             self.expectedMediaDownloads = max(1, expectedMediaDownloads)
+        }
+
+        /// yt-dlp names the files it chose, e.g. "[info] id: Downloading 1 format(s): 137+140".
+        /// A selector with "+" may still end up with a single file.
+        func noteChosenFormats(fromLine line: String) {
+            guard line.hasPrefix("[info] "),
+                  let range = line.range(of: "Downloading 1 format(s): ", options: .backwards) else { return }
+            expectedMediaDownloads = line[range.upperBound...].split(separator: "+").count
         }
 
         func normalizedEtaText(_ text: String?) -> String? {
@@ -1396,7 +1404,9 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             args += ["-f", "ba/b", "-x", "--audio-format", "m4a"]
         } else {
             // HDR：把 height 选择器加上 dynamic_range 偏好，并用 mkv 封装（mp4 装 VP9.2-HDR 不可靠）。
-            let formatSelector = Self.applyHDRPreference(to: request.formatID, preferHDR: request.preferHDR)
+            let formatSelector = Self.applyHDRPreference(
+                to: DownloadResolution.ytDlpSelector(for: request.formatID), preferHDR: request.preferHDR
+            )
             let mergeContainer = request.preferHDR ? "mkv" : "mp4"
             args += ["-f", formatSelector, "--merge-output-format", mergeContainer]
         }
@@ -1426,7 +1436,9 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         let printedPaths = PathCollector()
         let ownOutputNames = PathCollector()
         let progressTracker = DownloadProgressTracker(
-            expectedMediaDownloads: Self.expectedMediaDownloadCount(for: request.formatID)
+            expectedMediaDownloads: Self.expectedMediaDownloadCount(
+                for: DownloadResolution.ytDlpSelector(for: request.formatID)
+            )
         )
         var status: Int32 = -1
         var stderrTail = ""
@@ -1651,6 +1663,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         state: DownloadProgressTracker,
         progress: @Sendable (DownloadProgress) -> Void
     ) {
+        state.noteChosenFormats(fromLine: line)
         if line.hasPrefix("MGP|") {
             let parts = line.split(separator: "|", omittingEmptySubsequences: false)
                 .map { $0.trimmingCharacters(in: .whitespaces) }

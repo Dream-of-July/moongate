@@ -1414,13 +1414,7 @@ final class QueueManager: ObservableObject {
     /// it is: other players open it.
     private func relabelHEVCIfNeeded(_ files: [URL], control: TaskControlToken) async {
         for file in files where await EmbeddedPlayback.needsHEVCRelabel(file) {
-            _ = try? await Transcoder().transcode(
-                inputFile: file,
-                format: .mp4H265,
-                sourceVCodec: "h265",
-                sourceIsHDR: false,
-                control: control
-            ) { _ in }
+            try? await Transcoder().relabelHEVC(file: file, control: control)
         }
     }
 

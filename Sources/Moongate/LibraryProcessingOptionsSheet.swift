@@ -16,6 +16,9 @@ struct ProcessingOptionsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var localizer: Localizer
     @State private var draft: LibraryProcessingConfiguration
+    @State private var format: DownloadFormatChoice
+    /// nil stands for the exact format the task already has.
+    @State private var resolution: DownloadResolution?
     @State private var moreOptionsExpanded = false
     @State private var isWorking = false
     @State private var errorText: String?
@@ -32,6 +35,8 @@ struct ProcessingOptionsSheet: View {
         self.workspace = workspace
         self.original = configuration
         self._draft = State(initialValue: configuration)
+        self._format = State(initialValue: configuration.formatChoice)
+        self._resolution = State(initialValue: configuration.resolutionChoice)
     }
 
     private var isQueued: Bool {
@@ -145,8 +150,7 @@ struct ProcessingOptionsSheet: View {
     /// A task that already picked an exact format keeps it under its own
     /// entry, so the menu never opens with nothing selected.
     private var hasExactFormat: Bool {
-        guard let quality = original.quality, !quality.isEmpty else { return false }
-        return DownloadResolution(selector: quality) == nil
+        original.resolutionChoice == nil
     }
 
     private var qualityPicker: some View {
@@ -160,25 +164,22 @@ struct ProcessingOptionsSheet: View {
         }
     }
 
-    /// nil stands for the exact format the task already has.
     private var resolutionBinding: Binding<DownloadResolution?> {
-        Binding(
-            get: {
-                guard let quality = draft.quality, !quality.isEmpty else { return .best }
-                return DownloadResolution(selector: quality)
-            },
-            set: { resolution in
-                if let resolution {
-                    draft.setResolution(resolution)
-                } else {
-                    draft.quality = original.quality
-                }
-            }
+        Binding(get: { resolution }, set: { resolution = $0; updateVideoOptions() })
+    }
+
+    private var formatBinding: Binding<DownloadFormatChoice> {
+        Binding(get: { format }, set: { format = $0; updateVideoOptions() })
+    }
+
+    private func updateVideoOptions() {
+        (draft.outputFormat, draft.quality) = original.choosing(
+            format: format, resolution: resolution, isFinished: !isQueued
         )
     }
 
     private var outputFormatPicker: some View {
-        Picker(localizer.t(L.Download.outputFormat), selection: $draft.formatChoice) {
+        Picker(localizer.t(L.Download.outputFormat), selection: formatBinding) {
             ForEach(DownloadFormatChoice.allCases) { format in
                 Text(localizer.t(format.localizationKey)).tag(format)
             }

@@ -22,10 +22,10 @@ enum DownloadFormatChoice: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    init(outputFormat: OutputFormat, selector: String) {
+    init(outputFormat: OutputFormat, quality: String) {
         self.init(
             outputFormat: outputFormat,
-            isAutomatic: !DownloadResolution.preferredCodecs(in: selector).isEmpty
+            isAutomatic: !DownloadResolution.preferredCodecs(in: quality).isEmpty
         )
     }
 
@@ -98,36 +98,45 @@ extension AppSettings {
 }
 
 extension LibraryProcessingConfiguration {
-    /// Changing only the format of a finished video converts the file that is
-    /// there. The selector changes only when "Automatic" comes or goes, which
-    /// means another version has to be downloaded.
     var formatChoice: DownloadFormatChoice {
-        get {
-            DownloadFormatChoice(
-                outputFormat: outputFormat.flatMap(OutputFormat.init(rawValue:)) ?? .original,
-                selector: quality ?? ""
-            )
-        }
-        set {
-            outputFormat = newValue.outputFormat.rawValue
-            let resolution = quality.flatMap(DownloadResolution.init(selector:))
-            switch newValue {
-            case .automatic:
-                quality = (resolution ?? .best).selector(preferring: newValue.preferredCodecs)
-            case .original:
-                if let quality, let resolution,
-                   !DownloadResolution.preferredCodecs(in: quality).isEmpty {
-                    self.quality = resolution.selector()
-                }
-            case .mp4H264, .mp4H265, .mkv:
-                break
-            }
-        }
+        DownloadFormatChoice(
+            outputFormat: outputFormat.flatMap(OutputFormat.init(rawValue:)) ?? .original,
+            quality: quality ?? ""
+        )
     }
 
-    mutating func setResolution(_ resolution: DownloadResolution) {
-        quality = resolution.selector(
-            preferring: DownloadResolution.preferredCodecs(in: quality ?? "")
-        )
+    /// nil when the task asks for one exact format instead of a resolution.
+    var resolutionChoice: DownloadResolution? {
+        guard let quality, !quality.isEmpty else { return .best }
+        return DownloadResolution(identifier: quality)
+    }
+
+    /// The output format and quality for new choices, worked out from this
+    /// unedited configuration. Going back to the first choices therefore gives
+    /// back exactly what was there, whatever was tried in between.
+    ///
+    /// A finished video whose format alone changes is converted from the file
+    /// on disk and keeps its quality: another one means another download.
+    func choosing(
+        format: DownloadFormatChoice,
+        resolution: DownloadResolution?,
+        isFinished: Bool
+    ) -> (outputFormat: String?, quality: String?) {
+        let keepsResolution = resolution == resolutionChoice
+        if keepsResolution, format == formatChoice { return (outputFormat, quality) }
+        let output = format.outputFormat.rawValue
+        if let resolution = keepsResolution ? resolutionChoice : resolution {
+            let convertsFileOnDisk = isFinished && keepsResolution && format.outputFormat != .original
+            return (output, convertsFileOnDisk ? quality : resolution.identifier(preferring: format.preferredCodecs))
+        }
+        guard format == .automatic else { return (output, quality) }
+        return (output, exactFormatLimit.identifier(preferring: format.preferredCodecs))
+    }
+
+    /// The limit that stands for an exact format, so "Automatic" does not turn
+    /// a 1080p video into a 4K download.
+    private var exactFormatLimit: DownloadResolution {
+        guard let height = quality?.firstMatch(of: #/\[height=(\d+)\]/#).flatMap({ Int($0.1) }) else { return .best }
+        return DownloadResolution.allCases.reversed().first { $0.maximumHeight ?? .max >= height } ?? .best
     }
 }

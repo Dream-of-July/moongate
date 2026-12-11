@@ -160,6 +160,41 @@ public struct Transcoder: Sendable {
         }
     }
 
+    /// 把 H.265 的标记从 hev1 改成系统播放器认的 hvc1。画面不重新编码，文件名不变，
+    /// 所有音轨和内嵌字幕都保留；有任何一条流搬不过去就放弃，原文件不动。
+    public func relabelHEVC(file: URL, control: TaskControlToken?) async throws {
+        guard let ffmpeg = FFmpegBurner.locateAnyFFmpeg() else {
+            throw MoongateError.burnFailed("ffmpeg")
+        }
+        let temporary = file.deletingPathExtension()
+            .appendingPathExtension("transcoding.\(UUID().uuidString.prefix(8)).mp4")
+        defer {
+            control?.setActivePID(0)
+            try? FileManager.default.removeItem(at: temporary)
+        }
+        let (status, tail) = try await YtDlpEngine.runStreamingProcess(
+            executable: ffmpeg,
+            arguments: Self.relabelHEVCArguments(inputPath: file.path, outputPath: temporary.path),
+            stallTimeout: 180,
+            isSuspended: { control?.isPaused ?? false },
+            onStart: { pid in
+                if control?.isCancelled == true {
+                    TaskControlToken.signalTree(pid, SIGKILL)
+                } else {
+                    control?.setActivePID(pid)
+                }
+            }
+        ) { _ in }
+        if control?.isCancelled == true { throw MoongateError.cancelled }
+        guard status == 0 else { throw MoongateError.burnFailed(String(tail.suffix(200))) }
+        _ = try FileManager.default.replaceItemAt(file, withItemAt: temporary)
+    }
+
+    static func relabelHEVCArguments(inputPath: String, outputPath: String) -> [String] {
+        ["-nostdin", "-y", "-i", inputPath, "-map", "0", "-c", "copy",
+         "-tag:v:0", "hvc1", "-movflags", "+faststart", outputPath]
+    }
+
     /// 执行转码/remux：把 inputFile 转成目标格式，返回新文件 URL（原文件保留或替换由调用方决定）。
     /// 失败抛 MoongateError.burnFailed（复用错误类型）。可取消。
     public func transcode(

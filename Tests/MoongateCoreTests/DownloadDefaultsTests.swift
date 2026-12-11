@@ -6,60 +6,135 @@ import XCTest
 final class DownloadDefaultsTests: XCTestCase {
     // MARK: Selectors
 
-    func testEverySelectorReadsBackAsTheChoiceThatMadeIt() {
-        var seen = Set<String>()
+    private let codecPreferences: [[VideoCodecFamily]] = [
+        [], [.h264], [.hevc],
+        DownloadFormatChoice.playableCodecs(decodesAV1: true),
+        DownloadFormatChoice.playableCodecs(decodesAV1: false),
+    ]
+
+    func testEveryStoredChoiceReadsBack() {
         for resolution in DownloadResolution.allCases {
-            for codecs in DownloadResolution.codecPreferences {
-                let selector = resolution.selector(preferring: codecs)
-                XCTAssertTrue(seen.insert(selector).inserted, "two choices share a selector")
-                XCTAssertEqual(DownloadResolution(selector: selector), resolution)
-                XCTAssertEqual(DownloadResolution.preferredCodecs(in: selector), codecs)
+            for codecs in codecPreferences {
+                let stored = resolution.identifier(preferring: codecs)
+                XCTAssertEqual(DownloadResolution(identifier: stored), resolution)
+                XCTAssertEqual(DownloadResolution.preferredCodecs(in: stored), codecs)
+                XCTAssertEqual(DownloadResolution.ytDlpSelector(for: stored), resolution.selector(preferring: codecs))
+            }
+        }
+        XCTAssertEqual(DownloadResolution.upTo1080p.identifier(preferring: [.hevc, .h264]), "1080p[hevc,h264]")
+        XCTAssertEqual(DownloadResolution.preferredCodecs(in: "1080p[vvc,h264]"), [.h264])
+    }
+
+    func testChoicesSavedByEarlierVersionsKeepTheirMeaning() {
+        XCTAssertEqual(DownloadResolution(identifier: "best"), .best)
+        XCTAssertEqual(DownloadResolution(identifier: "bv*[height<=1080]+ba/b[height<=1080]"), .upTo1080p)
+        XCTAssertEqual(DownloadResolution(identifier: "bv*[height<=720]+ba/b[height<=720]"), .upTo720p)
+        for exact in [YtDlpEngine.videoTierFormatSelector(height: 1080), "audio", "137+140", ""] {
+            XCTAssertNil(DownloadResolution(identifier: exact))
+            XCTAssertEqual(DownloadResolution.ytDlpSelector(for: exact), exact)
+        }
+    }
+
+    /// Runs the selectors against what sites offer, read the way yt-dlp reads them.
+    func testACodecPreferenceNeverCostsResolution() throws {
+        typealias Size = (width: Int, height: Int)
+        let ladders: [[Size]] = [
+            [(3840, 2160), (2560, 1440), (1920, 1080), (1280, 720), (854, 480), (640, 360), (426, 240)],
+            [(2160, 3840), (1440, 2560), (1080, 1920), (720, 1280), (480, 854), (360, 640), (240, 426)],
+            [(3840, 1608), (2560, 1072), (1920, 804), (1280, 536), (854, 358), (640, 268)],
+            [(2560, 720), (1920, 540), (1280, 360)],
+            [(1920, 1080), (1280, 720), (1024, 576), (960, 540), (640, 360)],
+            [(1080, 1920), (720, 1280), (576, 1024), (540, 960), (360, 640)],
+            [(1440, 1440), (1080, 1080), (720, 720), (480, 480)],
+            [(1440, 1080), (960, 720), (640, 480), (480, 360), (320, 240)],
+            [(4320, 7680), (2160, 3840), (1080, 1920)],
+        ]
+        var selectors: [DownloadResolution: [(codecs: [VideoCodecFamily], branches: [Video.Branch])]] = [:]
+        for resolution in DownloadResolution.allCases {
+            selectors[resolution] = codecPreferences.map {
+                ($0, Video.branches(of: resolution.selector(preferring: $0)))
+            }
+        }
+        for ladder in ladders {
+            for top in ladder.indices {
+                for resolution in DownloadResolution.allCases {
+                    let limit = resolution.maximumHeight ?? .max
+                    let offered = ladder[top...]
+                    let allowed = offered.filter { min($0.width, $0.height) <= limit }
+                    let expected = try XCTUnwrap(allowed.first ?? offered.last)
+                    for (codecs, branches) in selectors[resolution] ?? [] {
+                        // The wanted size comes only as VP9; every other size has everything.
+                        var videos = offered.map { Video(width: $0.width, height: $0.height, codec: "vp9") }
+                        for size in offered where size != expected {
+                            for codec in ["avc1.64", "hev1.1", "av01.0"] {
+                                videos.append(Video(width: size.width, height: size.height, codec: codec))
+                            }
+                        }
+                        let chosen = Video.choose(branches, from: videos)
+                        XCTAssertEqual(chosen?.width, expected.width, "\(resolution) \(codecs) \(offered)")
+                    }
+                }
             }
         }
     }
 
-    func testEveryPreferenceInUseCanBeReadBack() {
-        let used = DownloadFormatChoice.allCases.map(\.preferredCodecs)
-            + [DownloadFormatChoice.playableCodecs(decodesAV1: true),
-               DownloadFormatChoice.playableCodecs(decodesAV1: false)]
-        for codecs in used {
-            XCTAssertTrue(DownloadResolution.codecPreferences.contains(codecs))
+    func testTheFirstPreferredCodecOfferedAtTheBestResolutionIsTaken() {
+        let sizes = [(3840, 2160, ["vp9", "av01.0"]), (1920, 1080, ["vp9", "av01.0", "avc1.64"]),
+                     (1280, 720, ["av01.0", "avc1.64", "hev1.1"])]
+        let videos = sizes.flatMap { size in size.2.map { Video(width: size.0, height: size.1, codec: $0) } }
+        func codec(_ resolution: DownloadResolution, _ codecs: [VideoCodecFamily]) -> String? {
+            Video.choose(resolution.selector(preferring: codecs), from: videos)?.codec
         }
+        XCTAssertEqual(codec(.upTo1080p, [.hevc, .h264]), "avc1.64")
+        XCTAssertEqual(codec(.upTo720p, [.hevc, .h264]), "hev1.1")
+        XCTAssertEqual(codec(.upTo720p, [.h264]), "avc1.64")
+        XCTAssertEqual(codec(.best, [.av1, .hevc, .h264]), "av01.0")
     }
 
-    func testSelectorsFromEarlierVersionsKeepTheirMeaning() {
-        XCTAssertEqual(DownloadResolution(selector: "best"), .best)
-        XCTAssertEqual(DownloadResolution(selector: "bv*[height<=1080]+ba/b[height<=1080]"), .upTo1080p)
-        XCTAssertEqual(DownloadResolution(selector: "bv*[height<=720]+ba/b[height<=720]"), .upTo720p)
-        XCTAssertNil(DownloadResolution(selector: YtDlpEngine.videoTierFormatSelector(height: 1080)))
-        XCTAssertNil(DownloadResolution(selector: "audio"))
-    }
+    private struct Video {
+        let width: Int
+        let height: Int
+        let codec: String
 
-    func testACodecNeverWinsOverAHigherResolution() throws {
-        let branches = DownloadResolution.best.selector(preferring: [.hevc, .h264])
-            .components(separatedBy: "/")
-        let any2160 = try XCTUnwrap(branches.firstIndex(of: "bv*[height<=2160][height>1920]+ba"))
-        let h264At2160 = try XCTUnwrap(branches.firstIndex {
-            $0.hasPrefix("bv*[height<=2160][height>1920]") && $0.contains("avc")
-        })
-        let hevcAt2160 = try XCTUnwrap(branches.firstIndex {
-            $0.hasPrefix("bv*[height<=2160][height>1920]") && $0.contains("hvc1")
-        })
-        let h264At1080 = try XCTUnwrap(branches.firstIndex {
-            $0.hasPrefix("bv*[height<=1080][height>854]") && $0.contains("avc")
-        })
-        XCTAssertLessThan(hevcAt2160, h264At2160)
-        XCTAssertLessThan(h264At2160, any2160)
-        XCTAssertLessThan(any2160, h264At1080)
-    }
+        typealias Branch = (takesSmallest: Bool, filters: [(Video) -> Bool])
 
-    func testALimitedSelectorStaysWithinItsLimitUntilNothingElseIsLeft() {
-        for codecs in DownloadResolution.codecPreferences {
-            let branches = DownloadResolution.upTo1080p.selector(preferring: codecs).components(separatedBy: "/")
-            XCTAssertEqual(branches.suffix(2), ["wv*+ba", "w"])
-            for branch in branches.dropLast(2) {
-                XCTAssertTrue(branch.contains("[width<=1080]") || branch.contains("[height<="), branch)
-                XCTAssertFalse(branch.contains("[height<=1280]"), branch)
+        static func choose(_ selector: String, from videos: [Video]) -> Video? {
+            choose(branches(of: selector), from: videos)
+        }
+
+        static func choose(_ branches: [Branch], from videos: [Video]) -> Video? {
+            let byArea = { (a: Video, b: Video) in a.width * a.height < b.width * b.height }
+            for branch in branches {
+                let matching = videos.filter { video in branch.filters.allSatisfy { $0(video) } }
+                if let video = branch.takesSmallest ? matching.min(by: byArea) : matching.max(by: byArea) {
+                    return video
+                }
+            }
+            return nil
+        }
+
+        static func branches(of selector: String) -> [Branch] {
+            selector.components(separatedBy: "/").compactMap { branch in
+                let picture = branch.components(separatedBy: "+")[0]
+                guard picture.contains("v*") else { return nil }
+                return (picture.hasPrefix("w"), picture.matches(of: #/\[([^\]]+)\]/#).map { filter($0.1) })
+            }
+        }
+
+        private static func filter(_ text: Substring) -> (Video) -> Bool {
+            let families = ["av0?1": "av01", "hev1|": "hev1", "avc|": "avc1"]
+            if text.hasPrefix("vcodec~=") {
+                let prefix = families.first { text.contains($0.key) }?.value ?? "?"
+                return { $0.codec.hasPrefix(prefix) }
+            }
+            guard let match = text.firstMatch(of: #/^(width|height)(<=\??|>)(\d+)$/#), let limit = Int(match.3) else {
+                XCTFail("unknown filter \(text)")
+                return { _ in false }
+            }
+            let isWidth = match.1 == "width", isLower = match.2 == ">"
+            return { video in
+                let value = isWidth ? video.width : video.height
+                return isLower ? value > limit : value <= limit
             }
         }
     }
@@ -117,42 +192,91 @@ final class DownloadDefaultsTests: XCTestCase {
                 draft.resolution = .upTo720p
                 let task = draft.queuedConfiguration()
                 XCTAssertEqual(task.outputFormat, .mp4H264)
-                XCTAssertEqual(task.quality, DownloadResolution.upTo720p.selector(preferring: [.h264]))
+                XCTAssertEqual(task.quality, DownloadResolution.upTo720p.identifier(preferring: [.h264]))
             }
         }
     }
 
-    // MARK: Finished videos
+    // MARK: Existing videos
+
+    private let exact1080 = YtDlpEngine.videoTierFormatSelector(height: 1080)
+
+    private func options(_ format: DownloadFormatChoice, _ resolution: DownloadResolution) -> LibraryProcessingConfiguration {
+        LibraryProcessingConfiguration(
+            outputFormat: format.outputFormat.rawValue,
+            quality: resolution.identifier(preferring: format.preferredCodecs)
+        )
+    }
+
+    func testReturningToTheFirstChoicesChangesNothing() {
+        for original in [
+            LibraryProcessingConfiguration(),
+            LibraryProcessingConfiguration(outputFormat: "original", quality: exact1080),
+            LibraryProcessingConfiguration(outputFormat: "original", quality: "bv*[height<=720]+ba/b[height<=720]"),
+            options(.automatic, .upTo1080p), options(.mp4H264, .best),
+        ] {
+            for isFinished in [true, false] {
+                let same = original.choosing(
+                    format: original.formatChoice, resolution: original.resolutionChoice, isFinished: isFinished
+                )
+                XCTAssertEqual(same.outputFormat, original.outputFormat)
+                XCTAssertEqual(same.quality, original.quality)
+            }
+        }
+    }
 
     func testConvertingAFinishedVideoDoesNotDownloadItAgain() {
-        let quality = DownloadResolution.upTo1080p.selector(
-            preferring: DownloadFormatChoice.playableCodecs
+        for original in [
+            LibraryProcessingConfiguration(outputFormat: "original", quality: exact1080),
+            options(.automatic, .upTo1080p), options(.original, .best), options(.mp4H264, .best),
+        ] {
+            for format in [DownloadFormatChoice.mp4H264, .mp4H265, .mkv] {
+                let new = original.choosing(format: format, resolution: original.resolutionChoice, isFinished: true)
+                XCTAssertEqual(new.quality, original.quality)
+                XCTAssertEqual(new.outputFormat, format.outputFormat.rawValue)
+            }
+        }
+    }
+
+    func testAVideoYetToBeDownloadedAsksForTheChosenFormat() {
+        let waiting = options(.automatic, .upTo1080p)
+        XCTAssertEqual(
+            waiting.choosing(format: .mp4H264, resolution: .upTo1080p, isFinished: false).quality,
+            DownloadResolution.upTo1080p.identifier(preferring: [.h264])
         )
-        var options = LibraryProcessingConfiguration(outputFormat: "original", quality: quality)
-        XCTAssertEqual(options.formatChoice, .automatic)
-        options.formatChoice = .mp4H265
-        XCTAssertEqual(options.formatChoice, .mp4H265)
-        XCTAssertEqual(options.quality, quality)
+        XCTAssertEqual(
+            waiting.choosing(format: .mp4H264, resolution: .upTo720p, isFinished: true).quality,
+            DownloadResolution.upTo720p.identifier(preferring: [.h264]),
+            "another resolution is downloaded again, so it can be asked for in the right format"
+        )
+        XCTAssertEqual(
+            waiting.choosing(format: .original, resolution: .upTo1080p, isFinished: true).quality,
+            DownloadResolution.upTo1080p.identifier()
+        )
     }
 
-    func testAutomaticAndSourceFormatAreDifferentChoicesForAFinishedVideo() {
-        var options = LibraryProcessingConfiguration(outputFormat: "original", quality: "best")
-        XCTAssertEqual(options.formatChoice, .original)
-        options.setResolution(.upTo1440p)
-        options.formatChoice = .automatic
-        XCTAssertEqual(options.formatChoice, .automatic)
-        XCTAssertEqual(options.quality.flatMap(DownloadResolution.init(selector:)), .upTo1440p)
-        options.formatChoice = .original
-        XCTAssertEqual(options.formatChoice, .original)
-        XCTAssertEqual(options.quality, DownloadResolution.upTo1440p.selector())
+    func testAutomaticKeepsTheSizeOfAnExactFormat() {
+        for (height, expected) in [(1080, DownloadResolution.upTo1080p), (804, .upTo1080p), (2160, .upTo2160p), (4320, .best)] {
+            let original = LibraryProcessingConfiguration(
+                outputFormat: "original", quality: YtDlpEngine.videoTierFormatSelector(height: height)
+            )
+            XCTAssertNil(original.resolutionChoice)
+            let new = original.choosing(format: .automatic, resolution: nil, isFinished: true)
+            XCTAssertEqual(new.quality.flatMap(DownloadResolution.init(identifier:)), expected)
+        }
     }
 
-    func testAnExactFormatIsKeptWhenTheOutputDoesNotAskForAutomatic() {
-        let exact = YtDlpEngine.videoTierFormatSelector(height: 2160)
-        var options = LibraryProcessingConfiguration(outputFormat: "original", quality: exact)
-        options.formatChoice = .mkv
-        options.formatChoice = .original
-        XCTAssertEqual(options.quality, exact)
+    // MARK: Progress
+
+    func testProgressCountsTheFilesActuallyChosen() {
+        func percent(after line: String) -> Double? {
+            let tracker = YtDlpEngine.DownloadProgressTracker(expectedMediaDownloads: 2)
+            YtDlpEngine.handleOutputLine(line, state: tracker) { _ in }
+            return tracker.normalizedPercent(80)
+        }
+        XCTAssertEqual(try XCTUnwrap(percent(after: "[info] one: Downloading 1 format(s): mp4")), 80, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(percent(after: "[info] id: Downloading 1 format(s): 137+140")), 40, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(percent(after: "[info] id: Downloading subtitles: en")), 40, accuracy: 0.01)
     }
 
     // MARK: H.265 label
@@ -174,14 +298,42 @@ final class DownloadDefaultsTests: XCTestCase {
         let rejected = await EmbeddedPlayback.needsHEVCRelabel(url)
         XCTAssertTrue(rejected)
 
-        let result = try await Transcoder().transcode(
-            inputFile: url, format: .mp4H265, sourceVCodec: "h265", sourceIsHDR: false, control: nil
-        ) { _ in }
-        XCTAssertEqual(result.path, url.path, "the download keeps its name")
+        try await Transcoder().relabelHEVC(file: url, control: nil)
         let stillRejected = await EmbeddedPlayback.needsHEVCRelabel(url)
         XCTAssertFalse(stillRejected)
         let playback = await EmbeddedPlayback.examine(url)
         XCTAssertEqual(playback, .supported)
+    }
+
+    func testRelabellingKeepsEverySoundtrackAndSubtitle() async throws {
+        let ffmpeg = try XCTUnwrap(FFmpegBurner.locateAnyFFmpeg() ?? { throw XCTSkip("needs ffmpeg") }())
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tracks-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let picture = folder.appendingPathComponent("picture.mp4")
+        try await writeHEVC(to: picture)
+        let subtitle = folder.appendingPathComponent("a.srt")
+        try "1\n00:00:00,000 --> 00:00:00,090\nHi\n".write(to: subtitle, atomically: true, encoding: .utf8)
+        let file = folder.appendingPathComponent("video.mp4")
+        let (status, tail) = try await YtDlpEngine.runStreamingProcess(executable: ffmpeg, arguments: [
+            "-nostdin", "-y", "-i", picture.path,
+            "-f", "lavfi", "-t", "0.1", "-i", "sine=440", "-f", "lavfi", "-t", "0.1", "-i", "sine=880",
+            "-i", subtitle.path, "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s",
+            "-c:v", "copy", "-tag:v", "hev1", "-c:a", "aac", "-c:s", "mov_text", file.path,
+        ]) { _ in }
+        XCTAssertEqual(status, 0, tail)
+        let before = await EmbeddedPlayback.needsHEVCRelabel(file)
+        XCTAssertTrue(before)
+
+        try await Transcoder().relabelHEVC(file: file, control: nil)
+
+        let after = await EmbeddedPlayback.needsHEVCRelabel(file)
+        XCTAssertFalse(after)
+        let tracks = try await AVURLAsset(url: file).load(.tracks).map(\.mediaType)
+        XCTAssertEqual(tracks.filter { $0 == .audio }.count, 2)
+        XCTAssertEqual(tracks.filter { $0 == .subtitle || $0 == .text }.count, 1)
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.contains("transcoding") }
+        XCTAssertEqual(leftovers, [])
     }
 
     private func writeHEVC(to url: URL) async throws {

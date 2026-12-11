@@ -1817,9 +1817,7 @@ final class ViewModel: ObservableObject {
         case .manual, .platformAuto, .hlsManifest, .none: sourcePolicy = .autoBest
         }
 
-        // 重新处理不再解析链接，没有具体档位可选；"best" 在 yt-dlp 里只认音画合一的文件（YouTube 上是 360p）。
-        let formatID = configuration.quality
-            .flatMap { $0.isEmpty || $0 == "best" ? nil : $0 } ?? DownloadResolution.anyVideo
+        let formatID = configuration.quality?.isEmpty == false ? configuration.quality! : "best"
         let request = DownloadRequest(
             url: sourceURL,
             videoID: "library-\(item.id.uuidString)",

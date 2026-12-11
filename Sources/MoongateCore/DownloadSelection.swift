@@ -17,8 +17,9 @@ public enum VideoCodecFamily: String, Sendable, Equatable, CaseIterable {
 
 /// The highest resolution to download.
 ///
-/// `selector` is what a task carries and the library stores, so every selector
-/// made here can be read back with `init(selector:)`.
+/// A task carries and the library stores `identifier`, which says what was
+/// chosen. How yt-dlp is asked for it is worked out only when downloading, so
+/// the rules can improve without touching saved tasks.
 public enum DownloadResolution: String, Codable, Sendable, Equatable, CaseIterable, Identifiable {
     case best
     case upTo2160p = "2160p"
@@ -41,9 +42,10 @@ public enum DownloadResolution: String, Codable, Sendable, Equatable, CaseIterab
     /// The yt-dlp selector for this resolution.
     ///
     /// Codecs are a preference within one resolution, never a reason to take a
-    /// lower one: the selector walks the common resolutions from the top, and
-    /// at each one tries the codecs in order, then any other codec.
-    public func selector(preferring codecs: [VideoCodecFamily] = []) -> String {
+    /// lower one: the selector walks the common sizes from the top, and at each
+    /// one tries the codecs in order, then any other codec. Two sizes between
+    /// the same steps would be treated as one, so the steps are close together.
+    func selector(preferring codecs: [VideoCodecFamily] = []) -> String {
         guard !codecs.isEmpty else { return plainSelector }
         var branches: [String] = []
         func add(_ range: String) {
@@ -52,8 +54,14 @@ public enum DownloadResolution: String, Codable, Sendable, Equatable, CaseIterab
             }
         }
         if let limit = maximumHeight {
-            let next = Self.steps.first { $0 < limit && Self.shortSides.contains($0) } ?? 0
-            add("[width<=\(limit)][width>\(next)][height>\(limit)]")
+            // Portrait videos taller than the limit, by width. Shorter ones are
+            // met below by height.
+            var widest = limit
+            for narrower in Self.steps where narrower < limit {
+                add("[width<=\(widest)][width>\(narrower)][height>\(limit)]")
+                widest = narrower
+            }
+            add("[width<=\(widest)][height>\(limit)]")
         }
         let steps = Self.steps.filter { $0 < maximumHeight ?? .max }
         var upper = maximumHeight
@@ -62,28 +70,51 @@ public enum DownloadResolution: String, Codable, Sendable, Equatable, CaseIterab
             upper = lower
         }
         add("[height<=\(upper ?? 0)]")
-        branches.append(maximumHeight == nil ? Self.anyVideo : plainSelector)
+        branches.append(plainSelector)
         return branches.joined(separator: "/")
     }
 
-    /// Reads a selector made by `selector(preferring:)`, including those saved
-    /// by earlier versions. Other selectors, such as one exact format, are nil.
-    public init?(selector: String) {
-        guard let match = Self.known[selector] else { return nil }
-        self = match.resolution
+    /// The stored form of a choice: "best", "1080p" or "1080p[hevc,h264]".
+    public func identifier(preferring codecs: [VideoCodecFamily] = []) -> String {
+        codecs.isEmpty ? rawValue : "\(rawValue)[\(codecs.map(\.rawValue).joined(separator: ","))]"
     }
 
-    /// The codecs a selector prefers; empty when it states no preference.
-    public static func preferredCodecs(in selector: String) -> [VideoCodecFamily] {
-        known[selector]?.codecs ?? []
+    /// Reads a stored choice, including the two limits earlier versions saved
+    /// as yt-dlp selectors. Anything else, such as one exact format, is nil.
+    public init?(identifier: String) {
+        guard let choice = Self.choice(identifier) else { return nil }
+        self = choice.resolution
     }
 
-    /// yt-dlp's own default. Its "best" means the best file that already holds
-    /// picture and sound, which on YouTube is 360p.
-    public static let anyVideo = "bv*+ba/b"
+    /// The codecs a stored choice prefers; empty when it states no preference.
+    public static func preferredCodecs(in identifier: String) -> [VideoCodecFamily] {
+        choice(identifier)?.codecs ?? []
+    }
+
+    /// What to hand to yt-dlp for a task's format. Exact formats pass through.
+    static func ytDlpSelector(for formatID: String) -> String {
+        guard let choice = choice(formatID) else { return formatID }
+        return choice.resolution.selector(preferring: choice.codecs)
+    }
+
+    private static func choice(_ identifier: String) -> (resolution: Self, codecs: [VideoCodecFamily])? {
+        switch identifier {
+        case "bv*[height<=1080]+ba/b[height<=1080]": return (.upTo1080p, [])
+        case "bv*[height<=720]+ba/b[height<=720]": return (.upTo720p, [])
+        default: break
+        }
+        let parts = identifier.split(separator: "[", maxSplits: 1)
+        guard let name = parts.first, let resolution = Self(rawValue: String(name)) else { return nil }
+        guard parts.count == 2 else { return (resolution, []) }
+        // An unknown codec from a later version is skipped, not fatal.
+        let codecs = parts[1].dropLast().split(separator: ",").compactMap { VideoCodecFamily(rawValue: String($0)) }
+        return (resolution, codecs)
+    }
 
     private var plainSelector: String {
-        guard let limit = maximumHeight else { return "best" }
+        // yt-dlp's own "best" means the best file that already holds picture and
+        // sound, which on YouTube is 360p.
+        guard let limit = maximumHeight else { return "bv*+ba/b" }
         return [
             // A portrait video is named by its width: 1080 × 1920 is 1080p.
             Self.branch("[width<=\(limit)][height>\(limit)]"),
@@ -98,26 +129,9 @@ public enum DownloadResolution: String, Codable, Sendable, Equatable, CaseIterab
         "bv*\(filters)+ba/b\(filters)"
     }
 
-    /// Heights of common landscape and portrait sizes.
-    private static let steps = [2560, 2160, 1920, 1440, 1280, 1080, 854, 720, 480, 360, 240]
-    private static let shortSides: Set<Int> = [1440, 1080, 720, 480]
-
-    /// Every codec preference the app has used. A saved task may come from a
-    /// Mac with other decoders.
-    static let codecPreferences: [[VideoCodecFamily]] = [
-        [], [.av1, .hevc, .h264], [.hevc, .h264], [.hevc], [.h264],
+    /// Widths and heights of common landscape and portrait sizes.
+    private static let steps = [
+        3840, 2560, 2160, 1920, 1600, 1440, 1280, 1200, 1080, 1024, 960, 854,
+        720, 640, 576, 540, 480, 426, 360, 320, 240,
     ]
-
-    private static let known: [String: (resolution: Self, codecs: [VideoCodecFamily])] = {
-        var known: [String: (resolution: Self, codecs: [VideoCodecFamily])] = [anyVideo: (.best, [])]
-        for resolution in allCases {
-            if let limit = resolution.maximumHeight {
-                known[branch("[height<=\(limit)]")] = (resolution, [])
-            }
-            for codecs in codecPreferences {
-                known[resolution.selector(preferring: codecs)] = (resolution, codecs)
-            }
-        }
-        return known
-    }()
 }

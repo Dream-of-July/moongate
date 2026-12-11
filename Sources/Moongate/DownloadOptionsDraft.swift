@@ -78,14 +78,14 @@ struct DownloadOptionsDraft: Equatable, Sendable {
     }
 
     var resolution: DownloadResolution {
-        get { DownloadResolution(selector: quality) ?? .best }
-        set { quality = newValue.selector(preferring: format.preferredCodecs) }
+        get { DownloadResolution(identifier: quality) ?? .best }
+        set { quality = newValue.identifier(preferring: format.preferredCodecs) }
     }
 
     var format: DownloadFormatChoice {
-        get { DownloadFormatChoice(outputFormat: outputFormat, selector: quality) }
+        get { DownloadFormatChoice(outputFormat: outputFormat, quality: quality) }
         set {
-            quality = resolution.selector(preferring: newValue.preferredCodecs)
+            quality = resolution.identifier(preferring: newValue.preferredCodecs)
             outputFormat = newValue.outputFormat
         }
     }
