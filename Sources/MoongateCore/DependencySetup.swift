@@ -36,11 +36,15 @@ public enum DependencySetup {
     }
 
     /// 依赖体检。ffmpeg 与 Burner 同口径：必须带 subtitles/libass 渲染能力；
-    /// JS 运行时 deno/node 任一即可（yt-dlp 解 YouTube n-challenge 需要）。
+    /// JS 运行时只认 deno：yt-dlp 解 YouTube n-challenge 默认只启用它，只装了 node 仍会报「没有可用的运行时」。
     public static func check() -> [Component] {
-        let ytDlpPath = find("yt-dlp")
+        check(locate: find)
+    }
+
+    internal static func check(locate: (String) -> String?) -> [Component] {
+        let ytDlpPath = locate("yt-dlp")
         let subtitleRendererFfmpegPath = FFmpegBurner.locateSubtitleRendererFFmpeg()
-        let jsRuntimePath = find("deno") ?? find("node")
+        let jsRuntimePath = locate("deno")
         return components(
             ytDlpInstalled: ytDlpPath != nil,
             subtitleRendererFfmpegInstalled: subtitleRendererFfmpegPath != nil,

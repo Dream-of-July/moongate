@@ -206,4 +206,13 @@ final class DependencySetupTests: XCTestCase {
             )
         )
     }
+
+    /// yt-dlp enables only deno by default, so a Mac with just node still needs the component.
+    func testNodeAloneDoesNotCountAsTheScriptRuntime() {
+        let nodeOnly = DependencySetup.check { $0 == "node" ? "/usr/local/bin/node" : nil }
+        XCTAssertEqual(nodeOnly.first { $0.id == "deno" }?.isInstalled, false)
+
+        let withDeno = DependencySetup.check { $0 == "deno" ? "/opt/homebrew/bin/deno" : nil }
+        XCTAssertEqual(withDeno.first { $0.id == "deno" }?.isInstalled, true)
+    }
 }
