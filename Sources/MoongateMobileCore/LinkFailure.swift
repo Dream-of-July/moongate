@@ -62,6 +62,9 @@ public enum LinkFailureClassifier {
         "signature extraction failed",
         "n challenge solving failed",
         "challenge solving failed",
+        "only images are available",
+        // Engine.outdatedDownloaderMessage already replaced the raw lines with localized copy.
+        "update the download components", "更新下载组件", "更新下載元件",
         "failed to parse json",
         "failed to extract",
     ]

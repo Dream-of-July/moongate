@@ -698,6 +698,11 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         isNativeExtractorHost(host)
     }
 
+    /// 测试用：暴露解析失败文案分类，验证「下载器过旧」不会被说成临时风控。
+    static func _testFriendlyAnalyzeMessage(_ stderr: String) -> String {
+        friendlyAnalyzeMessage(stderr)
+    }
+
     /// 测试用：暴露下载失败文案分类，验证磁盘满/写权限/网络/403/通用各走对应的可行动中文提示。
     static func _testFriendlyDownloadReason(stderrTail: String) -> String {
         friendlyDownloadReason(stderrTail: stderrTail)
@@ -1645,6 +1650,9 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     /// 需要登录的情况已在上游由 detectLoginRequired 拦截为 loginRequired。
     private static func friendlyDownloadReason(stderrTail: String) -> String {
         let rawLine = summarizeStderr(stderrTail)
+        if isOutdatedDownloaderFailure(stderrTail) {
+            return outdatedDownloaderMessage() + "\n" + rawLine
+        }
         if stderrTail.contains("HTTP Error 403") || stderrTail.contains("403 Forbidden") {
             return CoreL10n.text(
                 en: "Access was denied (403). The source may block hotlinking or restrict your region. Confirm the video plays in a browser, or choose another candidate source.",
@@ -1997,8 +2005,34 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         )
     }
 
+    /// 下载器过旧：解不开站点当前的播放器校验（n challenge / 签名），于是只剩缩略图可用。
+    /// 缺脚本运行时也会让校验失败，但那是「安装组件」而不是「更新组件」，这里排除。
+    private static func isOutdatedDownloaderFailure(_ stderr: String) -> Bool {
+        let lower = stderr.lowercased()
+        let runtimeMissing = lower.contains("no supported javascript runtime")
+            || lower.contains("runtime could not be found")
+        guard !runtimeMissing else { return false }
+        return lower.contains("n challenge solving failed")
+            || lower.contains("nsig extraction failed")
+            || lower.contains("signature extraction failed")
+            || lower.contains("only images are available")
+    }
+
+    /// 文案里的「更新下载组件」同时是 LinkFailureClassifier 认出「组件过旧」的标记，改动时两边一起改。
+    private static func outdatedDownloaderMessage() -> String {
+        CoreL10n.text(
+            en: "The downloader is out of date and can no longer read this site's player. Update the download components, then try again.",
+            zhHans: "下载组件版本过旧，解不开网站现在的播放器校验。请更新下载组件后重试。",
+            zhHant: "下載元件版本過舊，解不開網站目前的播放器驗證。請更新下載元件後再試。"
+        )
+    }
+
     /// 解析阶段错误的中文化（自动重试一次后仍失败才会走到这里）。
     private static func friendlyAnalyzeMessage(_ stderr: String) -> String {
+        // 必须先于下面的「临时风控」分支：下载器过旧时最后一行同样是 "Requested format is not available"。
+        if isOutdatedDownloaderFailure(stderr) {
+            return outdatedDownloaderMessage()
+        }
         if stderr.contains("Requested format is not available") {
             return CoreL10n.text(
                 en: "The site did not return any available quality options, often due to temporary risk control. Try again later; if it keeps happening, log in again in Settings.",
