@@ -183,6 +183,32 @@ final class QueuedProcessingConfigurationTests: XCTestCase {
         XCTAssertEqual(refreshed.effectiveSummaryConfig.model, "default-model")
     }
 
+    func testRetryRefreshKeepsTheCloudRecognitionKeyPairedWithItsEndpoint() {
+        var frozen = AppSettings()
+        frozen.cloudASREnabled = true
+        frozen.cloudASRConsentAccepted = true
+        frozen.cloudASRBaseURL = "https://old-service.example"
+        frozen.cloudASRModel = "old-model"
+        frozen.cloudASRAuthToken = "old-key"
+
+        var current = AppSettings()
+        current.cloudASREnabled = false
+        current.cloudASRConsentAccepted = false
+        current.cloudASRBaseURL = "https://new-service.example"
+        current.cloudASRModel = "new-model"
+        current.cloudASRAuthToken = "new-key"
+
+        let refreshed = QueuedProcessingConfiguration.refreshingServiceSettings(of: frozen, from: current)
+
+        // The new key is only ever paired with the new endpoint.
+        XCTAssertEqual(refreshed.cloudASRBaseURL, "https://new-service.example")
+        XCTAssertEqual(refreshed.cloudASRModel, "new-model")
+        XCTAssertEqual(refreshed.cloudASRAuthToken, "new-key")
+        // Whether this task uses cloud recognition stays the task's choice.
+        XCTAssertTrue(refreshed.cloudASREnabled)
+        XCTAssertTrue(refreshed.cloudASRConsentAccepted)
+    }
+
     func testRetryRefreshDropsATaskModelThatBelongsToAServiceNoLongerConfigured() {
         var global = AppSettings()
         global.aiEngine = .anthropicCompatible

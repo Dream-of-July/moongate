@@ -141,7 +141,12 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
 
         refreshed.smartTranslationPromptsEnabled = current.smartTranslationPromptsEnabled
 
-        // Credentials are never part of a task's own choices.
+        // A credential always travels with the service it belongs to: refresh
+        // the cloud recognition endpoint, model and token together so a new key
+        // is never sent to the endpoint the task was frozen with. Whether the
+        // task uses cloud recognition at all (enabled / consent) stays its own.
+        refreshed.cloudASRBaseURL = current.cloudASRBaseURL
+        refreshed.cloudASRModel = current.cloudASRModel
         refreshed.cloudASRAuthToken = current.cloudASRAuthToken
 
         let previous = task.effectiveTranslationConfig
