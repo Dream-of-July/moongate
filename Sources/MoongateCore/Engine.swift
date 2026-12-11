@@ -699,13 +699,13 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     }
 
     /// 测试用：暴露解析失败文案分类，验证「下载器过旧」不会被说成临时风控。
-    static func _testFriendlyAnalyzeMessage(_ stderr: String) -> String {
-        friendlyAnalyzeMessage(stderr)
+    static func _testFriendlyAnalyzeMessage(_ stderr: String, denoInstalled: Bool = false) -> String {
+        friendlyAnalyzeMessage(stderr, denoInstalled: denoInstalled)
     }
 
     /// 测试用：暴露下载失败文案分类，验证磁盘满/写权限/网络/403/通用各走对应的可行动中文提示。
-    static func _testFriendlyDownloadReason(stderrTail: String) -> String {
-        friendlyDownloadReason(stderrTail: stderrTail)
+    static func _testFriendlyDownloadReason(stderrTail: String, denoInstalled: Bool = false) -> String {
+        friendlyDownloadReason(stderrTail: stderrTail, denoInstalled: denoInstalled)
     }
 
     /// 测试用：暴露取消后的临时文件清理，验证只删本视频的 .part/.ytdl/.part-Frag，不碰产物与他视频。
@@ -1590,10 +1590,22 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             let name = file.lastPathComponent
             guard name.contains(marker) else { continue }
             let ext = file.pathExtension.lowercased()
-            if ext == "part" || ext == "ytdl" || name.contains(".part-Frag") {
+            if ext == "part" || ext == "ytdl" || name.contains(".part-Frag")
+                || isSeparateStreamLeftover(name, marker: marker) {
                 try? FileManager.default.removeItem(at: file)
             }
         }
+    }
+
+    /// yt-dlp 合并前的分轨文件 "<title> [id].f137.mp4" 与合并临时文件 "<title> [id].temp.mp4"。
+    /// 只认 marker 之后紧跟的 ".f<数字…>.<ext>" / ".temp.<ext>"：字幕 "[id].fr.srt"、成品 "[id].mp4" 都不匹配。
+    static func isSeparateStreamLeftover(_ name: String, marker: String) -> Bool {
+        guard let range = name.range(of: marker, options: .backwards) else { return false }
+        let rest = String(name[range.upperBound...])
+        return rest.range(
+            of: #"^\.(?:f\d[A-Za-z0-9_-]*|temp)\.[A-Za-z0-9]+$"#,
+            options: .regularExpression
+        ) != nil
     }
 
     static func handleOutputLine(
@@ -1648,11 +1660,18 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
 
     /// 两段式文案：中文主句 + 换行 + 原始 ERROR 行（截断 200 字符），UI 分层展示。
     /// 需要登录的情况已在上游由 detectLoginRequired 拦截为 loginRequired。
-    private static func friendlyDownloadReason(stderrTail: String) -> String {
+    private static func friendlyDownloadReason(
+        stderrTail: String,
+        denoInstalled: @autoclosure () -> Bool = isScriptRuntimeInstalled()
+    ) -> String {
         let rawLine = summarizeStderr(stderrTail)
+        // DRM 视频先挡掉：装组件、更新组件都救不了，不能被下面两类带偏。
+        if isDRMProtectedFailure(stderrTail) {
+            return drmProtectedMessage() + "\n" + rawLine
+        }
         // 先缺运行时、再过旧：两者最后一行都是 "Requested format is not available"，但修复动作不同。
         if isMissingScriptRuntimeFailure(stderrTail) {
-            return missingScriptRuntimeMessage() + "\n" + rawLine
+            return scriptRuntimeFailureMessage(denoInstalled: denoInstalled()) + "\n" + rawLine
         }
         if isOutdatedDownloaderFailure(stderrTail) {
             return outdatedDownloaderMessage() + "\n" + rawLine
@@ -2019,11 +2038,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         let lower = stderr.lowercased()
         guard lower.contains("no supported javascript runtime")
             || lower.contains("runtime could not be found") else { return false }
-        let lastError = lower
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .last(where: { $0.hasPrefix("error") })
-        if let lastError {
+        if let lastError = lastErrorLine(lower) {
             return lastError.contains("requested format is not available")
         }
         return lower.contains("n challenge solving failed")
@@ -2047,10 +2062,52 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         let runtimeMissing = lower.contains("no supported javascript runtime")
             || lower.contains("runtime could not be found")
         guard !runtimeMissing else { return false }
+        // 警告之后另有原因的失败（磁盘满、断网、权限…）不能被它带成「过旧」：
+        // 有 ERROR 行时，最后一条必须是格式缺失，或本身就是 nsig / 签名提取失败。
+        if let lastError = lastErrorLine(lower),
+           !lastError.contains("requested format is not available"),
+           !lastError.contains("nsig extraction failed"),
+           !lastError.contains("signature extraction failed") {
+            return false
+        }
         return lower.contains("n challenge solving failed")
             || lower.contains("nsig extraction failed")
             || lower.contains("signature extraction failed")
             || lower.contains("only images are available")
+    }
+
+    private static func lastErrorLine(_ lower: String) -> String? {
+        lower.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .last(where: { $0.hasPrefix("error") })
+    }
+
+    /// 缺运行时的失败里 deno 其实已装：多半是 deno 比 yt-dlp 要求的最低版本旧（yt-dlp 同样报"没有可用运行时"）。
+    /// 装不出新东西，要走「更新组件」，所以按过旧处理。
+    private static func scriptRuntimeFailureMessage(denoInstalled: Bool) -> String {
+        denoInstalled ? outdatedDownloaderMessage() : missingScriptRuntimeMessage()
+    }
+
+    private static func isScriptRuntimeInstalled() -> Bool {
+        #if os(Windows)
+        return false
+        #else
+        return DependencySetup.isScriptRuntimeInstalled()
+        #endif
+    }
+
+    /// DRM 视频：yt-dlp 保留 DRM 格式再过滤掉，只剩缩略图，最后同样报 "Requested format is not available"。
+    private static func isDRMProtectedFailure(_ stderr: String) -> Bool {
+        stderr.lowercased().contains("drm protected")
+    }
+
+    /// 文案里的「DRM」同时是 LinkFailureClassifier 认出「不支持」的标记（不给重试），改动时两边一起改。
+    private static func drmProtectedMessage() -> String {
+        CoreL10n.text(
+            en: "This video is DRM protected and cannot be downloaded.",
+            zhHans: "这个视频有 DRM 保护，无法下载。",
+            zhHant: "這個影片有 DRM 保護，無法下載。"
+        )
     }
 
     /// 文案里的「更新下载组件」同时是 LinkFailureClassifier 认出「组件过旧」的标记，改动时两边一起改。
@@ -2063,11 +2120,17 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     }
 
     /// 解析阶段错误的中文化（自动重试一次后仍失败才会走到这里）。
-    private static func friendlyAnalyzeMessage(_ stderr: String) -> String {
-        // 必须先于下面的「临时风控」分支：缺脚本运行时、下载器过旧时最后一行同样是
-        // "Requested format is not available"。顺序：缺运行时 → 过旧 → 其余。
+    private static func friendlyAnalyzeMessage(
+        _ stderr: String,
+        denoInstalled: @autoclosure () -> Bool = isScriptRuntimeInstalled()
+    ) -> String {
+        // 必须先于下面的「临时风控」分支：DRM、缺脚本运行时、下载器过旧时最后一行同样是
+        // "Requested format is not available"。顺序：DRM → 缺运行时 → 过旧 → 其余。
+        if isDRMProtectedFailure(stderr) {
+            return drmProtectedMessage()
+        }
         if isMissingScriptRuntimeFailure(stderr) {
-            return missingScriptRuntimeMessage()
+            return scriptRuntimeFailureMessage(denoInstalled: denoInstalled())
         }
         if isOutdatedDownloaderFailure(stderr) {
             return outdatedDownloaderMessage()

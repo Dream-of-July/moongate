@@ -152,4 +152,90 @@ final class MissingRuntimeFailureTests: XCTestCase {
         let message = YtDlpEngine._testFriendlyAnalyzeMessage(Self.formatError)
         XCTAssertTrue(message.contains("风控"), message)
     }
+
+    // MARK: - DRM, outdated gate, deno present, leftovers
+
+    private static let drmWarning =
+        "WARNING: This video is drm protected and only images are available for download. use --list-formats to see them"
+
+    func testDRMVideoIsNeitherMissingNorOutdatedWithOrWithoutRuntime() {
+        for stderr in [
+            [Self.drmWarning, Self.formatError].joined(separator: "\n"),
+            [Self.runtimeWarning, Self.nChallengeWarning, Self.drmWarning, Self.formatError].joined(separator: "\n"),
+        ] {
+            for language in [ResolvedLanguage.zhHans, .zhHant, .en] {
+                CoreL10n.setLanguage(language)
+                for deno in [false, true] {
+                    let analyze = YtDlpEngine._testFriendlyAnalyzeMessage(stderr, denoInstalled: deno)
+                    let download = YtDlpEngine._testFriendlyDownloadReason(stderrTail: stderr, denoInstalled: deno)
+                    for message in [analyze, download] {
+                        XCTAssertEqual(LinkFailureClassifier.classify(diagnostic: message), .unsupported, message)
+                        XCTAssertTrue(message.contains("DRM"), message)
+                    }
+                }
+            }
+        }
+    }
+
+    func testLaterUnrelatedErrorAfterChallengeWarningIsNotOutdated() {
+        let tails = [
+            "ERROR: unable to write data: [Errno 28] No space left on device",
+            "ERROR: unable to download video data: <urlopen error [Errno 54] Connection reset by peer>",
+            "ERROR: unable to open file for writing: [Errno 13] Permission denied",
+        ]
+        CoreL10n.setLanguage(.zhHans)
+        for tail in tails {
+            let stderr = [Self.nChallengeWarning, tail].joined(separator: "\n")
+            let download = YtDlpEngine._testFriendlyDownloadReason(stderrTail: stderr)
+            XCTAssertNotEqual(LinkFailureClassifier.classify(diagnostic: download), .componentOutdated, download)
+            XCTAssertFalse(download.contains("版本过旧"), download)
+            let analyze = YtDlpEngine._testFriendlyAnalyzeMessage(stderr)
+            XCTAssertNotEqual(LinkFailureClassifier.classify(diagnostic: analyze), .componentOutdated, analyze)
+        }
+        // A signature extraction error as the last line is itself an outdated signal.
+        let sig = "WARNING: [youtube] abc123: n challenge solving failed\nERROR: [youtube] abc123: Signature extraction failed: Some formats may be missing"
+        XCTAssertEqual(
+            LinkFailureClassifier.classify(diagnostic: YtDlpEngine._testFriendlyAnalyzeMessage(sig)),
+            .componentOutdated
+        )
+    }
+
+    func testRuntimeFailureWithDenoInstalledOpensTheUpdatePath() {
+        let stderr = [Self.runtimeWarning, Self.nChallengeWarning, Self.imagesWarning, Self.formatError].joined(separator: "\n")
+        for language in [ResolvedLanguage.zhHans, .zhHant, .en] {
+            CoreL10n.setLanguage(language)
+            let analyze = YtDlpEngine._testFriendlyAnalyzeMessage(stderr, denoInstalled: true)
+            let download = YtDlpEngine._testFriendlyDownloadReason(stderrTail: stderr, denoInstalled: true)
+            XCTAssertEqual(LinkFailureClassifier.classify(diagnostic: analyze), .componentOutdated, analyze)
+            XCTAssertEqual(LinkFailureClassifier.classify(diagnostic: download), .componentOutdated, download)
+            let missing = YtDlpEngine._testFriendlyAnalyzeMessage(stderr, denoInstalled: false)
+            XCTAssertEqual(LinkFailureClassifier.classify(diagnostic: missing), .componentMissing, missing)
+        }
+    }
+
+    func testCancelCleanupRemovesOnlyThisTasksSeparateStreamFiles() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mg-cleanup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let removed = [
+            "Title [abc123].f137.mp4", "Title [abc123].f251-drc.webm", "Title [abc123].temp.mp4",
+            "Title [abc123].f137.mp4.part",
+        ]
+        let kept = [
+            "Title [abc123].mp4", "Title [abc123].fr.srt", "Title [abc123].en.srt",
+            "Title [abc1234].f137.mp4", "Title [other].f137.mp4", "Title [other].temp.mp4",
+            "Title abc123.f137.mp4", "Title [abc123] notes.f137.txt",
+        ]
+        for name in removed + kept {
+            FileManager.default.createFile(atPath: dir.appendingPathComponent(name).path, contents: Data("x".utf8))
+        }
+        YtDlpEngine._testCleanupTemporaryFiles(in: dir, videoID: "abc123")
+        for name in removed {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path), name)
+        }
+        for name in kept {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path), name)
+        }
+    }
 }
