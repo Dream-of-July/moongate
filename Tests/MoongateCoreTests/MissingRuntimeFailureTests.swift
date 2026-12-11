@@ -26,6 +26,7 @@ final class MissingRuntimeFailureTests: XCTestCase {
         let stderr: String
         let analyze: Expected
         let download: Expected
+        var deno = false
     }
 
     private static let samples: [Sample] = [
@@ -51,7 +52,27 @@ final class MissingRuntimeFailureTests: XCTestCase {
                 "WARNING: [youtube] [jsc] Error solving n challenge request using \"deno\" provider: Error running deno process (returncode: 1)",
                 nChallengeWarning, imagesWarning, formatError,
             ].joined(separator: "\n"),
-            analyze: .outdated, download: .outdated
+            analyze: .outdated, download: .outdated, deno: true
+        ),
+        Sample(
+            name: "outdated signals but deno not installed (signed-in session, no runtime warning)",
+            stderr: [nChallengeWarning, imagesWarning, formatError].joined(separator: "\n"),
+            analyze: .missing, download: .missing
+        ),
+        Sample(
+            name: "challenge failed and no formats left, deno installed",
+            stderr: [nChallengeWarning, "ERROR: [youtube] abc123: No video formats found!; please report this issue on https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using yt-dlp -U"].joined(separator: "\n"),
+            analyze: .outdated, download: .outdated, deno: true
+        ),
+        Sample(
+            name: "runtime missing and no formats left",
+            stderr: [runtimeWarning, nChallengeWarning, "ERROR: [youtube] abc123: No video formats found!; please report this issue"].joined(separator: "\n"),
+            analyze: .missing, download: .missing
+        ),
+        Sample(
+            name: "ordinary unsupported link keeps its own kind",
+            stderr: "ERROR: [generic] example: No video formats found!; please report this issue",
+            analyze: .other, download: .other, deno: true
         ),
         Sample(
             name: "both signals: runtime wins",
@@ -131,7 +152,7 @@ final class MissingRuntimeFailureTests: XCTestCase {
         for language in [ResolvedLanguage.zhHans, .zhHant, .en] {
             CoreL10n.setLanguage(language)
             for sample in Self.samples {
-                let message = YtDlpEngine._testFriendlyAnalyzeMessage(sample.stderr)
+                let message = YtDlpEngine._testFriendlyAnalyzeMessage(sample.stderr, denoInstalled: sample.deno)
                 check(message, sample.analyze, context: "analyze \(language) / \(sample.name): \(message)")
             }
         }
@@ -141,7 +162,7 @@ final class MissingRuntimeFailureTests: XCTestCase {
         for language in [ResolvedLanguage.zhHans, .zhHant, .en] {
             CoreL10n.setLanguage(language)
             for sample in Self.samples {
-                let reason = YtDlpEngine._testFriendlyDownloadReason(stderrTail: sample.stderr)
+                let reason = YtDlpEngine._testFriendlyDownloadReason(stderrTail: sample.stderr, denoInstalled: sample.deno)
                 check(reason, sample.download, context: "download \(language) / \(sample.name): \(reason)")
             }
         }
@@ -149,7 +170,7 @@ final class MissingRuntimeFailureTests: XCTestCase {
 
     func testGenuineFormatErrorKeepsTheTemporaryRestrictionMessage() {
         CoreL10n.setLanguage(.zhHans)
-        let message = YtDlpEngine._testFriendlyAnalyzeMessage(Self.formatError)
+        let message = YtDlpEngine._testFriendlyAnalyzeMessage(Self.formatError, denoInstalled: false)
         XCTAssertTrue(message.contains("风控"), message)
     }
 
@@ -229,29 +250,57 @@ final class MissingRuntimeFailureTests: XCTestCase {
         }
     }
 
-    func testCancelCleanupRemovesOnlyThisTasksSeparateStreamFiles() throws {
+    func testCancelCleanupRemovesOnlyStreamsNamedInThisRunsOutput() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("mg-cleanup-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
+        let ownLines = [
+            "[download] Destination: \(dir.path)/Title [abc123].f137.mp4",
+            "[download] Destination: \(dir.path)/Title [abc123].fhls-audio-en.mp4",
+            "[download] Destination: \(dir.path)/Title [abc123].fhttp-dash-audio.m4a",
+            "[Merger] Merging formats into \"\(dir.path)/Title [abc123].mp4\"",
+        ]
+        let own = Set(ownLines.flatMap { YtDlpEngine.ownOutputNames(fromLine: $0) })
+        XCTAssertTrue(own.contains("Title [abc123].temp.mp4"))
         let removed = [
-            "Title [abc123].f137.mp4", "Title [abc123].f251-drc.webm", "Title [abc123].temp.mp4",
-            "Title [abc123].f137.mp4.part",
+            "Title [abc123].f137.mp4", "Title [abc123].fhls-audio-en.mp4", "Title [abc123].fhttp-dash-audio.m4a",
+            "Title [abc123].temp.mp4", "Title [abc123].f999.mp4.part",
         ]
         let kept = [
-            "Title [abc123].mp4", "Title [abc123].fr.srt", "Title [abc123].en.srt",
+            // Not named by this run: a finished stream of another task for the same video.
+            "Title [abc123].f136.mp4", "Title [abc123].fhls-1080.mp4",
+            // Never a stream leftover.
+            "Title [abc123].mp4", "Title [abc123].fr.srt", "Title [abc123].fil.vtt", "Title [abc123].en.srt",
+            // Other videos and names without the id.
             "Title [abc1234].f137.mp4", "Title [other].f137.mp4", "Title [other].temp.mp4",
             "Title abc123.f137.mp4", "Title [abc123] notes.f137.txt",
         ]
         for name in removed + kept {
             FileManager.default.createFile(atPath: dir.appendingPathComponent(name).path, contents: Data("x".utf8))
         }
-        YtDlpEngine._testCleanupTemporaryFiles(in: dir, videoID: "abc123")
+        YtDlpEngine._testCleanupTemporaryFiles(in: dir, videoID: "abc123", ownOutputNames: own)
         for name in removed {
             XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path), name)
         }
         for name in kept {
             XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path), name)
+        }
+    }
+
+    func testSeparateStreamNamingRule() {
+        for name in [
+            "T [x].f137.mp4", "T [x].f251-drc.webm", "T [x].f30080.mp4", "T [x].fhls-1080p.mp4",
+            "T [x].fhls-audio-en.mp4", "T [x].fhls-fastly_skyfire-audio-high-Original.mp4",
+            "T [x].fhttp-dash-audio.m4a", "T [x].fdash-video=1000.mp4", "T [x].fhttps-720.mp4", "T [x].temp.mp4",
+        ] {
+            XCTAssertTrue(DownloadIntermediateNaming.isSeparateStream(fileName: name), name)
+        }
+        for name in [
+            "T [x].fr.srt", "T [x].fil.vtt", "T [x].fr.mp4", "T [x].fil.mp4", "T [x].mp4", "T [x].en.srt",
+            "T.f137.mp4", "T.temp.mp4", "T [x].f137.srt", "T [x] notes.f137.mp4",
+        ] {
+            XCTAssertFalse(DownloadIntermediateNaming.isSeparateStream(fileName: name), name)
         }
     }
 }

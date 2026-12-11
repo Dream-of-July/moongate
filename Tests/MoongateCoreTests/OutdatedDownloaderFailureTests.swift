@@ -69,7 +69,7 @@ final class OutdatedDownloaderFailureTests: XCTestCase {
 
     func testMissingScriptRuntimeIsNotReportedAsOutdated() {
         CoreL10n.setLanguage(.zhHans)
-        let message = YtDlpEngine._testFriendlyAnalyzeMessage(Self.missingRuntimeStderr)
+        let message = YtDlpEngine._testFriendlyAnalyzeMessage(Self.missingRuntimeStderr, denoInstalled: false)
         XCTAssertNotEqual(
             LinkFailureClassifier.classify(diagnostic: message), .componentOutdated,
             "缺脚本运行时要走「安装组件」，不是「更新组件」：\(message)"
