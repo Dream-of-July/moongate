@@ -37,8 +37,8 @@ final class MacOSAppBoundaryTests: XCTestCase {
         XCTAssertTrue(source.contains(".keyboardShortcut(\"f\", modifiers: .command)"))
         XCTAssertTrue(source.contains("Toggle(localizer.t(L.Library.workspaceToggle)"),
                       "新布局必须保留菜单级 legacy fallback")
-        XCTAssertTrue(rootHost.contains("model.enqueueDeferredDrafts(from: urlText, configuration: draft.queuedConfiguration())"),
-                      "⌘N 的新建下载 sheet 必须创建可编辑的待开始任务")
+        XCTAssertTrue(rootHost.contains("await model.startNewDownloads(from: text, configuration: configuration)"),
+                      "⌘N 的新建下载 sheet 确认后直接开始下载")
     }
 
     func testSearchCommandKeepsLegacyFallbackFunctional() throws {
@@ -47,29 +47,106 @@ final class MacOSAppBoundaryTests: XCTestCase {
         XCTAssertTrue(source.contains("} else {\n                    Button(localizer.t(L.Main.urlInputAccessibility))"))
     }
 
-    func testNewDownloadSheetCreatesEditableDeferredDraftsWithoutReadinessGate() throws {
-        let rootHost = try appRootHostSource()
+    func testNewDownloadStartsImmediatelyAndSurfacesEveryBlocker() throws {
         let viewModel = try viewModelSource()
 
-        XCTAssertTrue(rootHost.contains("@State private var draft: DownloadOptionsDraft"))
-        XCTAssertTrue(rootHost.contains("Picker(localizer.t(L.Download.quality)"))
-        XCTAssertTrue(rootHost.contains("Picker(localizer.t(L.Download.subtitleResult)"))
-        XCTAssertTrue(rootHost.contains("Picker(localizer.t(L.Download.outputFormat)"))
-        XCTAssertTrue(rootHost.contains("DisclosureGroup(localizer.t(L.Download.advancedOptions)"))
-        XCTAssertTrue(rootHost.contains("configuration: draft.queuedConfiguration()"))
-        XCTAssertFalse(rootHost.contains("L.SplitLayout.addSheetHint"),
-                       "新下载流程不能复用旧的当前设置提示")
+        XCTAssertFalse(viewModel.contains("func enqueueDeferredDrafts"),
+                       "新建下载不再产生需要二次点击的待开始任务")
+        XCTAssertFalse(viewModel.contains("deferredBatchAddedCount"))
 
-        let body = try XCTUnwrap(functionBody(prefix: "func enqueueDeferredDrafts", in: viewModel))
-        XCTAssertTrue(body.contains("startImmediately: false"))
-        let batch = try XCTUnwrap(functionBody(prefix: "private func processBatch", in: viewModel))
-        XCTAssertTrue(batch.contains("queuedConfiguration?.applying(to: settings)"))
+        let start = try XCTUnwrap(functionBody(prefix: "func startNewDownloads", in: viewModel))
+        XCTAssertTrue(start.contains("hydrateCredentials()"),
+                      "立即开始会冻结设置快照，必须先补齐凭证")
+        XCTAssertTrue(start.contains("burnerComponentMissing(for: mode)"))
+        XCTAssertTrue(start.contains("recovery: .components"),
+                      "缺组件时返回可操作的原因并保留链接，而不是静默返回")
+        XCTAssertFalse(start.contains("dependenciesReady("),
+                       "Sheet 还开着时不能在它背后再弹一张窗")
+        XCTAssertTrue(start.contains("await work.value"),
+                      "Sheet 读取结构化结果，而不是监听提示文案")
+
+        let batch = try XCTUnwrap(functionBody(prefix: "private func resolveAndStart", in: viewModel))
+        XCTAssertTrue(batch.contains("startImmediately: true"))
         XCTAssertTrue(batch.contains("queuedConfiguration?.outputFormat"))
-        XCTAssertTrue(batch.contains("queuedConfiguration?.subtitleSourcePolicy"))
-        XCTAssertFalse(body.contains("dependenciesReady("),
-                       "待开始任务必须在真正启动前允许保存，即使运行环境尚未准备好")
-        XCTAssertFalse(body.contains("blockIfTranslationNotReady("),
-                       "翻译可用性不能阻止待开始任务的创建")
+        XCTAssertTrue(batch.contains("queued.isDeferredDraft"),
+                      "队列拒绝启动时必须把原因交还界面")
+        XCTAssertTrue(batch.contains("Self.blockedStartIssue(for: queued, urlString: urlString)"))
+        XCTAssertTrue(batch.contains("Self.newDownloadIssue(for: error, urlString: urlString, title: knownTitle)"),
+                      "每条链接保留自己的失败原因")
+        XCTAssertFalse(batch.contains("failedHosts"))
+        XCTAssertFalse(batch.contains("blockIfTranslationNotReady("),
+                       "翻译没准备好不能让链接变成解析失败")
+        XCTAssertTrue(batch.contains("await translationNotReadyReason("))
+        XCTAssertTrue(batch.contains("recovery: .translationSettings"))
+
+        let launch = try XCTUnwrap(functionBody(prefix: "private func launchBatch", in: viewModel))
+        XCTAssertTrue(launch.contains("queuedConfiguration?.applying(to: settings)"))
+        XCTAssertTrue(launch.contains("queuedConfiguration?.subtitleSourcePolicy"))
+
+        let issue = try XCTUnwrap(functionBody(prefix: "static func newDownloadIssue(for error: Error", in: viewModel))
+        XCTAssertTrue(issue.contains("case .loginRequired(let site):"))
+        XCTAssertTrue(issue.contains("case .siteCookieRequired(let site, let failedURL, let reason):"))
+        XCTAssertTrue(issue.contains("recovery: .login(site: site"))
+        XCTAssertTrue(issue.contains("case .binaryNotFound(let name):"))
+        XCTAssertTrue(issue.contains("LinkFailureClassifier.sanitizedReason("),
+                      "显示给用户的原因必须先脱敏")
+    }
+
+    func testNewDownloadRecoveryKeepsLinksAndRetriesAfterLogin() throws {
+        let viewModel = try viewModelSource()
+        let queue = try queueManagerSource()
+
+        let begin = try XCTUnwrap(functionBody(prefix: "func beginNewDownloadRecovery", in: viewModel))
+        XCTAssertTrue(begin.contains("newDownloadCarryover = kept"))
+        XCTAssertTrue(begin.contains("self.openLoginForQueueItem(site: site, loginURL: url)"),
+                      "登录走既有的站点登录窗")
+        XCTAssertTrue(begin.contains("self.showDependencySetup = true"),
+                      "组件问题走既有的组件安装窗")
+
+        let ended = try XCTUnwrap(functionBody(prefix: "private func newDownloadRecoveryDidEnd", in: viewModel))
+        XCTAssertTrue(ended.contains("carryover.retriesAutomatically = self.newDownloadRecoverySucceeded(pending)"))
+        XCTAssertTrue(ended.contains("AppWorkspaceCommand.newDownloadRequested"),
+                      "修复流程结束后重新打开新建下载，链接不会丢")
+
+        let stamp = try XCTUnwrap(functionBody(prefix: "private static func loginJarStamp", in: viewModel))
+        XCTAssertTrue(stamp.contains(".modificationDate"))
+        XCTAssertFalse(stamp.contains("contentsOf"), "只比较修改时间，绝不读取 Cookie 内容")
+
+        let retry = try XCTUnwrap(functionBody(prefix: "func retryFailedNeedingLogin", in: queue))
+        XCTAssertTrue(retry.contains("loginRetrySignal &+= 1"))
+    }
+
+    func testCapabilityFixStartsTheWaitingTaskWithoutASecondClick() throws {
+        let viewModel = try viewModelSource()
+
+        for name in [
+            "func applyQueuedRecognitionFallback",
+            "func refreshQueuedLocalRecognitionCapability",
+            "func refreshQueuedCloudRecognitionCapability",
+        ] {
+            let body = try XCTUnwrap(functionBody(prefix: name, in: viewModel))
+            XCTAssertTrue(body.contains("startAfterSetup(id: id, wasWaiting: wasWaiting, updated: updated)"), name)
+        }
+        let start = try XCTUnwrap(functionBody(prefix: "private func startAfterSetup", in: viewModel))
+        XCTAssertTrue(start.contains("if updated, wasWaiting {"),
+                      "只有因能力缺失而没能开始的任务才自动开始；普通待开始任务仍由用户决定")
+        XCTAssertTrue(start.contains("startQueuedTask(id: id)"))
+    }
+
+    func testSwitchingAQueuedTaskBackToBestQualityRestoresTheAnalyzedFormat() throws {
+        let viewModel = try viewModelSource()
+
+        XCTAssertTrue(viewModel.contains("? (item.info.formats.first?.id ?? item.request.formatID)"))
+        XCTAssertFalse(viewModel.contains("formatID: configuration.quality == \"best\" ? item.request.formatID : configuration.quality"),
+                       "切回最佳画质不能沿用上一次的限高档位")
+    }
+
+    func testViewModelFlowCopyIsLocalized() throws {
+        let viewModel = try viewModelSource()
+
+        for literal in ["此记录", "云端识别字幕", "本地识别字幕", "资料库重新处理", "已创建重新处理任务", "找不到可重新处理的版本"] {
+            XCTAssertFalse(viewModel.contains("\"\(literal)"), "\(literal) 应走本地化表")
+        }
     }
 
     func testQueuedTaskStartRefreshesCredentialsWithoutReplacingTaskConfiguration() throws {
@@ -92,11 +169,11 @@ final class MacOSAppBoundaryTests: XCTestCase {
         let viewModel = try viewModelSource()
 
         XCTAssertTrue(rootHost.contains("@State private var isSubmitting"))
-        XCTAssertTrue(rootHost.contains("submissionResult"))
-        XCTAssertTrue(rootHost.contains(".onChange(of: model.enqueueNotice)"))
+        XCTAssertTrue(rootHost.contains("model.newDownloadProgress"))
         XCTAssertTrue(rootHost.contains("localizer.t(L.Download.resolvingLinks)"))
-        XCTAssertTrue(viewModel.contains("func enqueueDeferredDrafts(from text: String, configuration: QueuedProcessingConfiguration) -> Bool"),
-                      "无效链接必须让 Sheet 当场保留并显示结果")
+        XCTAssertTrue(rootHost.contains(".interactiveDismissDisabled(isSubmitting)"))
+        XCTAssertTrue(viewModel.contains("@Published private(set) var newDownloadProgress: NewDownloadProgress?"))
+        XCTAssertTrue(viewModel.contains("newDownloadProgress = NewDownloadProgress(current: index + 1, total: urls.count)"))
     }
 
     func testInterruptedLibraryItemRestartsWithItsStableIdentity() throws {

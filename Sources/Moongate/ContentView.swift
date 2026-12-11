@@ -120,7 +120,8 @@ struct ContentView: View {
     private var loginSheetBinding: Binding<Bool> {
         Binding(
             get: { model.loginSite != nil },
-            set: { if !$0 { model.loginSite = nil } }
+            // 任何关闭途径都走 cancelLogin()，一并清掉等待登录的重试状态。
+            set: { if !$0, model.loginSite != nil { model.cancelLogin() } }
         )
     }
 

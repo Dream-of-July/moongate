@@ -58,7 +58,7 @@ final class LocalizerTests: XCTestCase {
             L.Onboarding.useSystemTranslation,
             L.Download.linkPlaceholder,
             L.Download.multipleLinksHint,
-            L.Download.defaultSummary,
+            L.Download.linkCount,
             L.Download.quality,
             L.Download.subtitleResult,
             L.Download.outputFormat,
@@ -67,10 +67,16 @@ final class LocalizerTests: XCTestCase {
             L.Download.useDefaultTranscriptionModel,
             L.Download.customTranscriptionModel,
             L.Download.transcriptionModelReadinessHint,
-            L.Download.deferredQueueHint,
             L.Download.resolvingLinks,
+            L.Download.resolvingProgress,
             L.Download.noUsableLinks,
-            L.Download.addToDeferredQueue,
+            L.Download.download,
+            L.Download.moreOptions,
+            L.Download.actionLogin,
+            L.Download.actionCheckComponents,
+            L.Download.failureNetwork,
+            L.Download.failureUnsupported,
+            L.Download.failureComponentOutdated,
         ]
 
         for language in ResolvedLanguage.allCases {
@@ -83,9 +89,20 @@ final class LocalizerTests: XCTestCase {
             }
         }
 
+        XCTAssertEqual(LocalizedStrings.format(L.Download.linkCount, language: .zhHans, [3]), "3 个链接")
+        XCTAssertEqual(LocalizedStrings.string(L.Download.subtitleResult, language: .zhHans), "字幕")
         XCTAssertEqual(
-            LocalizedStrings.format(L.Download.defaultSummary, language: .zhHans, ["最佳可用 · MP4 · H.264"]),
-            "默认将使用：最佳可用 · MP4 · H.264"
+            [
+                L.Download.subtitleResultNone,
+                L.Download.subtitleResultOriginal,
+                L.Download.subtitleResultTranslated,
+                L.Download.subtitleResultEmbedded,
+            ].map { LocalizedStrings.string($0, language: .zhHans) },
+            ["无字幕", "原字幕", "翻译字幕", "翻译并嵌入"]
+        )
+        XCTAssertEqual(
+            LocalizedStrings.format(L.Download.subtitleHintEmbedded, language: .zhHans, ["简体中文"]),
+            "把简体中文字幕嵌入画面。"
         )
     }
 
@@ -411,11 +428,13 @@ final class LocalizerTests: XCTestCase {
     }
 
     func testLoginStringsAreLocalized() {
-        XCTAssertEqual(LocalizedStrings.format(L.Login.title, language: .en, ["YouTube"]), "Verify YouTube")
-        XCTAssertEqual(LocalizedStrings.format(L.Login.title, language: .zhHant, ["YouTube"]), "驗證 YouTube")
-        XCTAssertEqual(LocalizedStrings.string(L.Login.saveLogin, language: .en), "Save verification")
-        XCTAssertEqual(LocalizedStrings.string(L.Login.saving, language: .zhHant), "儲存中…")
-        XCTAssertEqual(LocalizedStrings.string(L.Login.cookieReady, language: .zhHans), "已检测到当前站点 Cookie")
+        XCTAssertEqual(LocalizedStrings.format(L.Login.title, language: .en, ["YouTube"]), "Sign In to YouTube")
+        XCTAssertEqual(LocalizedStrings.format(L.Login.title, language: .zhHant, ["YouTube"]), "登入 YouTube")
+        XCTAssertEqual(LocalizedStrings.format(L.Login.verifyTitle, language: .zhHans, ["example.com"]), "验证 example.com")
+        // 状态指示只说「是否已登录」，不再出现「检测到 Cookie」这种实现细节。
+        XCTAssertEqual(LocalizedStrings.string(L.Login.statusSignedIn, language: .zhHans), "已登录，可以继续")
+        XCTAssertEqual(LocalizedStrings.string(L.Login.statusSignedOut, language: .zhHans), "尚未登录")
+        XCTAssertEqual(LocalizedStrings.string(L.Login.statusSignedOut, language: .en), "Not signed in yet")
         XCTAssertEqual(LocalizedStrings.string(L.Login.loadFailed, language: .zhHant), "頁面載入失敗，請檢查網路後重試")
     }
 

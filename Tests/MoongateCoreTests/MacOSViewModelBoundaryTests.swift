@@ -84,48 +84,49 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         XCTAssertFalse(startDownloadBody.contains("preferHDR: preferHDRSnapshot"))
     }
 
-    func testBatchChecksTranslationReadinessAfterAutoSelectingSubtitleSource() throws {
+    func testBatchChecksTranslationReadinessAfterAutoSelectingSubtitleSourceWithoutBlockingTheDownload() throws {
         let source = try viewModelSource()
         let processBatchBody = try XCTUnwrap(functionBody(prefix: "private func processBatch", in: source))
-        let compactBatchBody = compactWhitespace(processBatchBody)
+        let batchBody = try XCTUnwrap(functionBody(prefix: "private func resolveAndStart", in: source))
+        let compactBatchBody = compactWhitespace(batchBody)
 
-        XCTAssertTrue(compactBatchBody.contains("let mode = queuedConfiguration?.subtitleMode ?? chineseMode guard !startImmediately || dependenciesReady(for: mode) else { return }"),
-                      "待开始任务必须能在依赖未准备好时入库，只有实际启动才检查依赖")
-        XCTAssertFalse(compactBatchBody.contains(
-            "let mode = chineseMode guard blockIfTranslationNotReady(for: mode) else { return }"
-        ))
+        XCTAssertTrue(compactWhitespace(processBatchBody).contains(
+            "let mode = queuedConfiguration?.subtitleMode ?? chineseMode guard dependenciesReady(for: mode) else { return }"
+        ), "从资料库重新开始等没有 Sheet 的入口仍在缺依赖时给出修复入口")
 
-        let subtitleSelection = try XCTUnwrap(processBatchBody.range(of: "autoSubtitleLangs = [sub.languageCode]"))
-        let readinessGate = try XCTUnwrap(processBatchBody.range(of: "shouldRequireTranslationReadiness"))
-        let translationContext = try XCTUnwrap(processBatchBody.range(of: "TranslationContext("))
-        let contextAwareBlock = try XCTUnwrap(processBatchBody.range(
-            of: "blockIfTranslationNotReady("
-        ))
-        let requestConstruction = try XCTUnwrap(processBatchBody.range(of: "let request = DownloadRequest"))
+        let subtitleSelection = try XCTUnwrap(batchBody.range(of: "autoSubtitleLangs = [sub.languageCode]"))
+        let readinessGate = try XCTUnwrap(batchBody.range(of: "shouldRequireTranslationReadiness"))
+        let translationContext = try XCTUnwrap(batchBody.range(of: "TranslationContext("))
+        let readinessReason = try XCTUnwrap(batchBody.range(of: "translationNotReadyReason("))
+        let requestConstruction = try XCTUnwrap(batchBody.range(of: "let request = DownloadRequest"))
 
         XCTAssertLessThan(subtitleSelection.upperBound, readinessGate.lowerBound)
         XCTAssertLessThan(readinessGate.upperBound, translationContext.lowerBound)
-        XCTAssertLessThan(translationContext.upperBound, contextAwareBlock.lowerBound)
-        XCTAssertLessThan(contextAwareBlock.upperBound, requestConstruction.lowerBound)
+        XCTAssertLessThan(translationContext.upperBound, readinessReason.lowerBound)
+        XCTAssertLessThan(readinessReason.upperBound, requestConstruction.lowerBound)
         XCTAssertTrue(compactBatchBody.contains("shouldRequireTranslationReadiness( for: mode, info: info,"))
-        XCTAssertTrue(processBatchBody.contains("currentSettings.makeTranslationContext("))
-        XCTAssertTrue(processBatchBody.contains("sourceLanguage: subtitleTracks.first?.languageCode"))
-        XCTAssertTrue(processBatchBody.contains("await blockIfTranslationNotReady("))
-        XCTAssertTrue(processBatchBody.contains("settings: currentSettings"))
+        XCTAssertTrue(batchBody.contains("currentSettings.makeTranslationContext("))
+        XCTAssertTrue(batchBody.contains("sourceLanguage: subtitleTracks.first?.languageCode"))
+        XCTAssertTrue(batchBody.contains("settings: currentSettings"))
+        XCTAssertFalse(batchBody.contains("blockIfTranslationNotReady("),
+                       "翻译未就绪时视频照常开始，原因随结果返回")
+
+        let reason = try XCTUnwrap(functionBody(prefix: "private func translationNotReadyReason", in: source))
+        XCTAssertTrue(reason.contains("translationRuntimeReadiness("))
+        XCTAssertTrue(reason.contains("evaluator: runtimeReadinessEvaluator"))
+        XCTAssertFalse(reason.contains("openSettings("), "只回答原因，不替用户打开设置")
         XCTAssertTrue(source.contains(
             "private func blockIfTranslationNotReady("
         ))
         XCTAssertTrue(source.contains("settings: AppSettings"))
-        XCTAssertTrue(source.contains("translationRuntimeReadiness("))
         XCTAssertTrue(source.contains("context: context"))
-        XCTAssertTrue(source.contains("evaluator: runtimeReadinessEvaluator"))
     }
 
     func testBatchSubtitleSourceUsesSubtitleSourceDecision() throws {
         let source = try viewModelSource()
-        let processBatchBody = try XCTUnwrap(functionBody(prefix: "private func processBatch", in: source))
+        let processBatchBody = try XCTUnwrap(functionBody(prefix: "private func resolveAndStart", in: source))
 
-        XCTAssertTrue(source.contains("self.subtitleSourceDecision("))
+        XCTAssertTrue(processBatchBody.contains("self.subtitleSourceDecision("))
         XCTAssertTrue(source.contains("availableSubtitleChoices(for: info)"))
         XCTAssertTrue(source.contains("sourceDecision.selectedTrack"))
         XCTAssertFalse(processBatchBody.contains("info.subtitles.first(where: { !$0.isAuto }) ?? info.subtitles.first"))

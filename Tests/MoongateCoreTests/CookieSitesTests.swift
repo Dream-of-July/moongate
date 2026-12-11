@@ -246,4 +246,181 @@ final class CookieSitesTests: XCTestCase {
                              "持久 cookie 往返后应保留一个未来的过期时间")
         XCTAssertNil(byName["sess"]?.expiresEpochSeconds, "会话 cookie 往返后仍应是 nil（无过期）")
     }
+
+    // MARK: - 登录窗判定（exportVerdict）：状态指示与保存共用，绝不依赖原始失败 URL 的 host
+
+    private let verdictNow = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func cookie(domain: String, name: String, expires: Date) -> HTTPCookie {
+        HTTPCookie(properties: [
+            .domain: domain,
+            .path: "/",
+            .name: name,
+            .value: "v",
+            .secure: "TRUE",
+            .expires: expires,
+        ])!
+    }
+
+    private func verdict(site: String, failedURL: String?, cookies: [HTTPCookie]) -> CookieExportEvaluation {
+        CookieSites.exportVerdict(
+            site: site,
+            failedURL: failedURL.flatMap { URL(string: $0) },
+            cookies: cookies,
+            now: verdictNow
+        )
+    }
+
+    /// 回归：已登录 YouTube，但失败链接是 youtu.be 短链（或嵌入域名、无 scheme 链接）时必须可以保存。
+    func testSignedInYouTubeIsReadyWhateverTheFailedURLHost() {
+        let signedIn = [
+            cookie(domain: ".youtube.com", name: "LOGIN_INFO"),
+            cookie(domain: ".google.com", name: "SAPISID"),
+            cookie(domain: ".youtube.com", name: "VISITOR_INFO1_LIVE"),
+            cookie(domain: ".bilibili.com", name: "SESSDATA"),
+        ]
+        for failedURL in [
+            "https://youtu.be/abc",
+            "https://www.youtube-nocookie.com/embed/abc",
+            "https://www.youtube.com/watch?v=abc",
+            "youtu.be/abc",
+            nil,
+        ] {
+            let result = verdict(site: "youtube.com", failedURL: failedURL, cookies: signedIn)
+            XCTAssertEqual(result.verdict, .ready, failedURL ?? "nil")
+            XCTAssertEqual(result.jarKey, "youtube")
+            XCTAssertEqual(result.knownSite?.key, "youtube")
+            XCTAssertEqual(result.cookies.count, 3, "只导出 YouTube/Google 域的 cookie")
+            XCTAssertFalse(result.cookies.contains { $0.domain.contains("bilibili") })
+        }
+    }
+
+    /// 站点标识本身是短链 host（旧数据或兜底分支）时，也要归到 YouTube 的 jar。
+    func testShortLinkSiteIdentifierResolvesToKnownSite() {
+        let signedIn = [cookie(domain: ".google.com", name: "SID")]
+        let result = verdict(site: "youtu.be", failedURL: "https://youtu.be/abc", cookies: signedIn)
+        XCTAssertEqual(result.verdict, .ready)
+        XCTAssertEqual(result.jarKey, "youtube")
+
+        XCTAssertEqual(
+            CookieSites.loginSiteIdentifier(site: "youtu.be", failedURL: nil), "youtube.com")
+        XCTAssertEqual(
+            CookieSites.loginSiteIdentifier(site: "b23.tv", failedURL: URL(string: "https://b23.tv/x")), "bilibili.com")
+        XCTAssertEqual(
+            CookieSites.loginSiteIdentifier(site: "www.youtube.com", failedURL: nil), "youtube.com")
+        XCTAssertEqual(
+            CookieSites.loginSiteIdentifier(site: "missav.live", failedURL: URL(string: "https://missav.live/a")),
+            "missav.live")
+    }
+
+    /// 只有匿名访客 cookie 不算登录：指示不能显示「已登录」，也不能写 jar。
+    func testAnonymousYouTubeCookiesAreSignedOut() {
+        let anonymous = [
+            cookie(domain: ".youtube.com", name: "VISITOR_INFO1_LIVE"),
+            cookie(domain: ".youtube.com", name: "PREF"),
+            cookie(domain: ".youtube.com", name: "YSC"),
+            cookie(domain: ".google.com", name: "NID"),
+        ]
+        let result = verdict(site: "youtube.com", failedURL: "https://www.youtube.com/watch?v=abc", cookies: anonymous)
+        XCTAssertEqual(result.verdict, .signedOut)
+        XCTAssertFalse(result.cookies.isEmpty)
+        XCTAssertFalse(CookieSites.containsAuthCookie(CookieSites.youtube, result.cookies))
+    }
+
+    func testExpiredAuthCookieIsSignedOut() {
+        let cookies = [
+            cookie(domain: ".google.com", name: "SID", expires: verdictNow.addingTimeInterval(-3600)),
+            cookie(domain: ".youtube.com", name: "PREF", expires: verdictNow.addingTimeInterval(3600)),
+        ]
+        let result = verdict(site: "youtube.com", failedURL: "https://youtu.be/abc", cookies: cookies)
+        XCTAssertEqual(result.verdict, .signedOut)
+        XCTAssertEqual(result.cookies.map(\.name), ["PREF"], "过期 cookie 不进入导出集合")
+    }
+
+    func testUnexpiredAndSessionAuthCookiesAreReady() {
+        let persistent = [cookie(domain: ".google.com", name: "SID", expires: verdictNow.addingTimeInterval(3600))]
+        XCTAssertEqual(verdict(site: "youtube.com", failedURL: nil, cookies: persistent).verdict, .ready)
+        // 会话 cookie（无过期时间）同样有效。
+        let session = [cookie(domain: ".youtube.com", name: "LOGIN_INFO")]
+        XCTAssertEqual(verdict(site: "youtube.com", failedURL: nil, cookies: session).verdict, .ready)
+    }
+
+    func testNoCookiesIsEmpty() {
+        XCTAssertEqual(verdict(site: "youtube.com", failedURL: "https://youtu.be/abc", cookies: []).verdict, .empty)
+        // 只有别的站点的 cookie，对本站点来说同样是空。
+        let other = [cookie(domain: ".bilibili.com", name: "SESSDATA")]
+        XCTAssertEqual(verdict(site: "youtube.com", failedURL: nil, cookies: other).verdict, .empty)
+        XCTAssertEqual(verdict(site: "example.com", failedURL: "https://example.com/v", cookies: other).verdict, .empty)
+    }
+
+    func testBilibiliSessionIsReadyForShortLinks() {
+        let cookies = [
+            cookie(domain: ".bilibili.com", name: "SESSDATA"),
+            cookie(domain: ".bilibili.com", name: "buvid3"),
+            cookie(domain: ".google.com", name: "SID"),
+        ]
+        let result = verdict(site: "bilibili.com", failedURL: "https://b23.tv/x", cookies: cookies)
+        XCTAssertEqual(result.verdict, .ready)
+        XCTAssertEqual(result.jarKey, "bilibili")
+        XCTAssertEqual(Set(result.cookies.map(\.name)), ["SESSDATA", "buvid3"])
+
+        let anonymous = [cookie(domain: ".bilibili.com", name: "buvid3")]
+        XCTAssertEqual(verdict(site: "bilibili.com", failedURL: "https://b23.tv/x", cookies: anonymous).verdict, .signedOut)
+    }
+
+    /// 未注册站点：无法判断是否登录，只要该 host（站点 host 或失败 URL host）有 cookie 就可保存。
+    func testUnknownHostIsReadyWhenItHasCookiesForThatHost() {
+        let cookies = [
+            cookie(domain: ".missav.live", name: "cf_clearance"),
+            cookie(domain: ".example.com", name: "other"),
+        ]
+        let result = verdict(site: "missav.live", failedURL: "https://cn.missav.live/hublk-074", cookies: cookies)
+        XCTAssertEqual(result.verdict, .ready)
+        XCTAssertNil(result.knownSite)
+        XCTAssertEqual(result.jarKey, "site-missav.live")
+        XCTAssertEqual(result.cookies.map(\.name), ["cf_clearance"])
+
+        // cookie 只落在失败 URL 的 host 上（站点标识是另一个 host）也算。
+        let onFailedHost = [cookie(domain: "cdn.example.org", name: "token")]
+        let viaFailedURL = verdict(site: "example.net", failedURL: "https://cdn.example.org/v/1", cookies: onFailedHost)
+        XCTAssertEqual(viaFailedURL.verdict, .ready)
+        XCTAssertEqual(viaFailedURL.cookies.map(\.name), ["token"])
+    }
+
+    func testHostParsingAcceptsSchemelessURLs() {
+        XCTAssertEqual(CookieSites.host(ofURLString: "https://WWW.YouTube.com/watch?v=1"), "www.youtube.com")
+        XCTAssertEqual(CookieSites.host(ofURLString: "youtu.be/abc"), "youtu.be")
+        XCTAssertEqual(CookieSites.host(of: URL(string: "b23.tv/x")), "b23.tv")
+        XCTAssertNil(CookieSites.host(ofURLString: "   "))
+        XCTAssertNil(CookieSites.host(of: nil))
+    }
+
+    /// 登录窗用它判断「网页会话是否就是已保存的那个」：相同则不自动关闭，不同（新登录/换账号）才自动保存。
+    func testAuthSignatureMatchesSavedJarOnlyForSameSession() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moongate-cookie-signature-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let session = [
+            cookie(domain: ".google.com", name: "SID", value: "account-a"),
+            cookie(domain: ".youtube.com", name: "PREF", value: "rotates"),
+        ]
+        let file = dir.appendingPathComponent("youtube.txt")
+        try NetscapeCookieFile.write(cookies: session, to: file)
+        let saved = CookieSites.authSignature(CookieSites.youtube, records: try NetscapeCookieFile.read(from: file))
+
+        XCTAssertFalse(saved.isEmpty)
+        XCTAssertEqual(CookieSites.authSignature(CookieSites.youtube, cookies: session), saved)
+        // 非认证 cookie 变化不影响指纹。
+        let rotated = [
+            cookie(domain: ".google.com", name: "SID", value: "account-a"),
+            cookie(domain: ".youtube.com", name: "PREF", value: "changed"),
+        ]
+        XCTAssertEqual(CookieSites.authSignature(CookieSites.youtube, cookies: rotated), saved)
+        // 换了账号：指纹不同。
+        let otherAccount = [cookie(domain: ".google.com", name: "SID", value: "account-b")]
+        XCTAssertNotEqual(CookieSites.authSignature(CookieSites.youtube, cookies: otherAccount), saved)
+        XCTAssertTrue(CookieSites.authSignature(CookieSites.youtube, cookies: []).isEmpty)
+    }
 }

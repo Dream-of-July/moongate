@@ -24,6 +24,84 @@ final class LoginDetectionTests: XCTestCase {
         }
     }
 
+    /// 站点从 URL host 推导：短链与嵌入域名归到同一个 youtube.com 站点（与下载时读取的 jar 一致），
+    /// 不再对任何 host 一律硬编码 youtube.com。
+    func testSignInPromptDerivesSiteFromURLHost() {
+        let stderr = "ERROR: [youtube] abc: Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies for the authentication."
+        for url in ["https://youtu.be/abc", "https://www.youtube-nocookie.com/embed/abc", "youtu.be/abc"] {
+            let error = YtDlpEngine._testLoginRequired(stderr: stderr, url: url, hasCookies: false)
+            if case .siteCookieRequired(let site, let failedURL, _) = error {
+                XCTAssertEqual(site, "youtube.com", url)
+                XCTAssertEqual(failedURL, url)
+            } else {
+                XCTFail("应识别为需要登录：\(url)")
+            }
+        }
+
+        let embedded = YtDlpEngine._testLoginRequired(
+            stderr: stderr, url: "https://www.example.com/post/1", hasCookies: false)
+        if case .siteCookieRequired(let site, _, _) = embedded {
+            XCTAssertEqual(site, "example.com", "非 YouTube 页面用页面自己的 host，下载时读的也是这个 host 的 jar")
+        } else {
+            XCTFail("应识别为需要登录")
+        }
+
+        let ageGate = YtDlpEngine._testLoginRequired(
+            stderr: "ERROR: [youtube] abc: Sign in to confirm your age. This video may be inappropriate for some users.",
+            url: "https://www.youtube.com/watch?v=abc", hasCookies: true)
+        XCTAssertTrue(isSiteCookieRequired(ageGate))
+    }
+
+    func testGenericFallbackUsesCanonicalSiteForShortLinks() {
+        let error = YtDlpEngine._testLoginRequired(
+            stderr: "ERROR: [BiliBili] BV1: This video is only available for registered users. Use --cookies-from-browser or --cookies for the authentication.",
+            url: "https://b23.tv/abc",
+            hasCookies: true
+        )
+        if case .siteCookieRequired(let site, _, _) = error {
+            XCTAssertEqual(site, "bilibili.com")
+        } else {
+            XCTFail("应识别为需要登录")
+        }
+    }
+
+    func testRealLoginRequiredMessagesAreStillRecognized() {
+        for stderr in [
+            "ERROR: [vimeo] 1: This video is only available for registered users. Use --cookies-from-browser or --cookies for the authentication.",
+            "ERROR: [patreon] 1: This content is members-only",
+            "ERROR: [x] 1: Login required",
+            "ERROR: [x] 1: You need to log in to view this video",
+            "ERROR: [x] 1: This video requires login",
+            "ERROR: [x] 1: Please sign in to watch this video",
+            "ERROR: [youtube] abc: Private video. Sign in if you've been granted access to this video",
+            "ERROR: [x] 1: Cookies are required to download this video",
+            "ERROR: [x] 1: Authentication required",
+            "ERROR: [x] 1: 需要登录才能观看",
+            "ERROR: [x] 1: 请先登录",
+            "ERROR: [x] 1: 该视频为会员专享内容",
+        ] {
+            let error = YtDlpEngine._testLoginRequired(stderr: stderr, url: "https://example.com/v/1", hasCookies: false)
+            XCTAssertTrue(isSiteCookieRequired(error), stderr)
+        }
+    }
+
+    /// 兜底规则不能把普通错误改判成「需要登录」（旧规则里裸的 premium / sign in / 会员 / 付费 / authenticat 会误伤）。
+    func testOrdinaryErrorsAreNotMisclassifiedAsLoginRequired() {
+        for stderr in [
+            "WARNING: [youtube] Skipping premium formats\nERROR: Requested format is not available",
+            "ERROR: [x] 1: Unable to extract signing key",
+            "ERROR: Unable to download webpage: HTTP Error 407: Proxy Authentication Required",
+            "ERROR: [x] 1: Failed to authenticate request signature; please report this issue",
+            "ERROR: [x] 1: 该视频已被删除（会员数 1000）",
+            "ERROR: [x] 1: 付费墙检测失败：网络超时",
+            "ERROR: unable to download video data: HTTP Error 404: Not Found",
+            "ERROR: ffmpeg not found. Please install or provide the path using --ffmpeg-location",
+        ] {
+            let error = YtDlpEngine._testLoginRequired(stderr: stderr, url: "https://example.com/v/1", hasCookies: false)
+            XCTAssertFalse(isSiteCookieRequired(error), stderr)
+        }
+    }
+
     func testBilibiliMemberOnlyVideoNeedsLogin() {
         let error = YtDlpEngine._testLoginRequired(
             stderr: "ERROR: [BiliBili] BV1: 该视频需要登录大会员账号才能观看",

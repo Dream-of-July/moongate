@@ -14,6 +14,30 @@ public struct CookieSite: Sendable {
     public let allowedCookieDomains: [String]
     /// 判定「真正已登录」的认证 cookie 名（出现其一即视为已登录）。
     public let authCookieNames: [String]
+
+    /// 登录流程里使用的站点标识（如 "youtube.com"）：错误、登录窗与队列重试都用这同一个值。
+    public var loginSite: String { hosts.first ?? key }
+}
+
+/// 登录窗里「现在能不能把网页会话交给下载器」的判定结果。
+public enum CookieExportVerdict: Equatable, Sendable {
+    /// 已登录（已知站点）或已有可用的站点 cookie（未注册站点）：可以保存并重试。
+    case ready
+    /// 站点有 cookie，但只是匿名访客 cookie，没有任何有效的认证 cookie。
+    case signedOut
+    /// 该站点还没有任何 cookie。
+    case empty
+}
+
+/// `CookieSites.exportVerdict` 的完整结果：判定、应写入 jar 的 cookie、以及 jar 的文件 key。
+public struct CookieExportEvaluation {
+    public let verdict: CookieExportVerdict
+    /// 未过期且属于该站点的 cookie；只有 verdict == .ready 时才应写入 jar。
+    public let cookies: [HTTPCookie]
+    /// cookies/<jarKey>.txt；与 yt-dlp 下载时按 URL host 选中的 jar 一致。
+    public let jarKey: String?
+    /// 命中的已注册站点；未注册站点为 nil（此时无法判断「是否真正登录」）。
+    public let knownSite: CookieSite?
 }
 
 /// 受支持站点的 cookie 隔离注册表与匹配工具（纯逻辑，便于测试）。
@@ -66,6 +90,105 @@ public enum CookieSites {
             return site
         }
         return nil
+    }
+
+    /// 从 URL 取 host；兼容用户粘贴的无 scheme 链接（"youtu.be/abc"）。
+    public static func host(of url: URL?) -> String? {
+        guard let url else { return nil }
+        return host(ofURLString: url.absoluteString)
+    }
+
+    /// 从 URL 字符串取 host（小写）；无 scheme 时按 https 补全后再解析。
+    public static func host(ofURLString value: String) -> String? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let host = URL(string: trimmed)?.host, !host.isEmpty {
+            return host.lowercased()
+        }
+        guard !trimmed.contains("://"),
+              let host = URL(string: "https://" + trimmed)?.host,
+              !host.isEmpty else { return nil }
+        return host.lowercased()
+    }
+
+    /// 登录站点标识 + 失败 URL → 已注册站点。先看站点标识（"youtube.com" / "youtu.be"），
+    /// 再看失败 URL 的 host（短链、嵌入域名都归到同一个站点）。
+    public static func knownSite(site: String, failedURL: URL?) -> CookieSite? {
+        if let known = forLoginSite(site) { return known }
+        if let known = forHost(normalizedHost(site)) { return known }
+        if let failedHost = host(of: failedURL), let known = forHost(failedHost) { return known }
+        return nil
+    }
+
+    /// 规范化的登录站点标识：已注册站点统一成 "youtube.com" / "bilibili.com"，其它站点原样返回。
+    /// 登录窗、队列重试与 yt-dlp 选 jar 都以它为准，避免 youtu.be 与 youtube.com 各写各的。
+    public static func loginSiteIdentifier(site: String, failedURL: URL?) -> String {
+        knownSite(site: site, failedURL: failedURL)?.loginSite ?? site
+    }
+
+    /// 登录窗的唯一判定：状态指示与保存都用它，二者永远不会互相矛盾。
+    /// - 已注册站点：在未过期、属于该站点的 cookie 里必须有真正的认证 cookie 才算 ready。
+    /// - 未注册站点：按站点 host 与失败 URL host 取 cookie，非空即 ready（如 Cloudflare 验证）。
+    /// 判定从不要求 cookie 域名与原始失败 URL 的 host 匹配（youtu.be / b23.tv / 无 scheme 链接都可用）。
+    public static func exportVerdict(
+        site: String,
+        failedURL: URL?,
+        cookies: [HTTPCookie],
+        now: Date = Date()
+    ) -> CookieExportEvaluation {
+        let live = cookies.filter { cookie in
+            guard let expires = cookie.expiresDate else { return true }
+            return expires > now
+        }
+        if let known = knownSite(site: site, failedURL: failedURL) {
+            let scoped = filterToSite(live, known)
+            let verdict: CookieExportVerdict
+            if scoped.isEmpty {
+                verdict = .empty
+            } else if containsAuthCookie(known, scoped) {
+                verdict = .ready
+            } else {
+                verdict = .signedOut
+            }
+            return CookieExportEvaluation(verdict: verdict, cookies: scoped, jarKey: known.key, knownSite: known)
+        }
+
+        var hosts: [String] = []
+        let siteHost = normalizedHost(site)
+        if !siteHost.isEmpty { hosts.append(siteHost) }
+        if let failedHost = host(of: failedURL), !hosts.contains(failedHost) { hosts.append(failedHost) }
+        let scoped = live.filter { cookie in
+            hosts.contains { domainMatches(host: $0, cookieDomain: cookie.domain) }
+        }
+        let jarKey = dynamicKey(forHost: site) ?? hosts.first.flatMap { dynamicKey(forHost: $0) }
+        return CookieExportEvaluation(
+            verdict: scoped.isEmpty ? .empty : .ready,
+            cookies: scoped,
+            jarKey: jarKey,
+            knownSite: nil
+        )
+    }
+
+    /// 当前会话的认证 cookie 指纹（仅用于内存内比较「网页会话是否与已保存的 jar 相同」，绝不显示或写日志）。
+    public static func authSignature(_ site: CookieSite, cookies: [HTTPCookie]) -> Set<String> {
+        var signature = Set<String>()
+        for cookie in cookies where site.authCookieNames.contains(cookie.name) && domainAllowed(site, cookie.domain) {
+            signature.insert(signatureEntry(domain: cookie.domain, name: cookie.name, value: cookie.value))
+        }
+        return signature
+    }
+
+    /// 已保存 jar 的认证 cookie 指纹，与 `authSignature(_:cookies:)` 可直接比较。
+    public static func authSignature(_ site: CookieSite, records: [NetscapeCookieFile.Record]) -> Set<String> {
+        var signature = Set<String>()
+        for record in records where site.authCookieNames.contains(record.name) && domainAllowed(site, record.domain) {
+            signature.insert(signatureEntry(domain: record.domain, name: record.name, value: record.value))
+        }
+        return signature
+    }
+
+    private static func signatureEntry(domain: String, name: String, value: String) -> String {
+        [normalizedHost(domain), name, value].joined(separator: "\t")
     }
 
     /// cookie 的 domain 是否属于该站点允许导出的域（处理前导点与子域）。

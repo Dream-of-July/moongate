@@ -140,7 +140,7 @@ final class LocalRecognitionCapabilityBoundaryTests: XCTestCase {
         let newDownloadDefaultPath = try XCTUnwrap(section(
             in: newDownload,
             from: "var body: some View {",
-            to: "DisclosureGroup(localizer.t(L.Download.advancedOptions)"
+            to: "DisclosureGroup(localizer.t(L.Download.moreOptions)"
         ))
         let settingsBody = try XCTUnwrap(section(
             in: settings,
@@ -169,10 +169,10 @@ final class LocalRecognitionCapabilityBoundaryTests: XCTestCase {
         XCTAssertFalse(ordinarySettings.contains(".path"), "存储和设置路径不得展示绝对路径")
         XCTAssertFalse(settingsBody.contains("refreshDependencies()"), "打开普通设置不应触发底层组件体检")
         XCTAssertFalse(capabilitySheet.contains("下载运行时"), "当前没有可验证运行时下载资产时，不得承诺可下载")
-        XCTAssertTrue(newDownloadDefaultPath.contains("Picker(localizer.t(L.Download.quality)"))
         XCTAssertTrue(newDownloadDefaultPath.contains("Picker(localizer.t(L.Download.subtitleResult)"))
-        XCTAssertTrue(newDownloadDefaultPath.contains("Picker(localizer.t(L.Download.outputFormat)"))
-        XCTAssertFalse(newDownloadDefaultPath.contains("TranscriptionModelPicker"))
+        XCTAssertFalse(newDownloadDefaultPath.contains("Picker(localizer.t(L.Download.quality)"),
+                       "画质收在更多选项里")
+        XCTAssertFalse(newDownload.contains("TranscriptionModelPicker"))
         XCTAssertTrue(workspace.contains("NavigationSplitView"))
         XCTAssertTrue(workspace.contains(".inspector(isPresented:"))
     }

@@ -1,45 +1,106 @@
 import XCTest
+import MoongateMobileCore
 
 /// The download-first entry points live in the app target, so these source
 /// boundaries protect their product contract without inventing a second UI
 /// test harness just for SwiftUI sheets.
 final class DownloadFirstFlowBoundaryTests: XCTestCase {
-    func testNewDownloadKeepsItsDefaultPathResultFocused() throws {
+    func testNewDownloadDefaultPathIsLinksPlusOneSubtitleChoice() throws {
         let source = try appRootHostSource()
         let defaultPath = try XCTUnwrap(section(
             in: source,
             from: "var body: some View {",
-            to: "DisclosureGroup(localizer.t(L.Download.advancedOptions)"
+            to: "DisclosureGroup(localizer.t(L.Download.moreOptions)"
         ))
-        let advancedOptions = try XCTUnwrap(section(
+        let moreOptions = try XCTUnwrap(section(
             in: source,
-            from: "DisclosureGroup(localizer.t(L.Download.advancedOptions)",
-            to: "Text(localizer.t(L.Download.deferredQueueHint))"
+            from: "private var moreOptions: some View {",
+            to: "private func optionRow"
         ))
 
         XCTAssertTrue(source.contains("@State private var draft: DownloadOptionsDraft"))
-        XCTAssertTrue(source.contains("Text(localizer.t(L.Download.defaultSummary, configurationSummary))"),
-                      "默认设置只应以一个简短摘要出现一次")
-        XCTAssertTrue(source.contains("Picker(localizer.t(L.Download.quality)"))
-        XCTAssertTrue(source.contains("Picker(localizer.t(L.Download.subtitleResult)"))
-        XCTAssertTrue(source.contains("Picker(localizer.t(L.Download.outputFormat)"))
-        XCTAssertTrue(source.contains("DisclosureGroup(localizer.t(L.Download.advancedOptions)"))
-        XCTAssertTrue(source.contains("if draft.showsTranslationOptions"))
-        XCTAssertTrue(source.contains("if draft.subtitleOutcome == .embeddedTranslation"))
-        XCTAssertTrue(source.contains("if draft.usesCustomRecognition"))
-        XCTAssertTrue(source.contains("configuration: draft.queuedConfiguration()"),
-                      "提交时必须把人话选项映射回既有的待开始配置")
-        XCTAssertFalse(defaultPath.contains("Picker(localizer.t(L.Download.subtitleSource"),
-                       "字幕来源不是默认路径的一部分")
-        XCTAssertFalse(defaultPath.contains("TranscriptionModelPicker"),
-                       "精确模型不能在默认路径出现")
-        XCTAssertTrue(advancedOptions.contains("TranscriptionModelPicker"),
-                      "精确模型选择只能放在二级高级选项中")
+        XCTAssertTrue(defaultPath.contains("Picker(localizer.t(L.Download.subtitleResult), selection: $draft.subtitleOutcome)"),
+                      "默认路径只保留「字幕」这一个结果选择")
+        XCTAssertTrue(defaultPath.contains("DownloadSubtitleOutcome.allCases"))
+        for hidden in ["L.Download.quality)", "L.Download.outputFormat)", "L.Download.targetLanguage)", "L.Download.subtitleStyle)"] {
+            XCTAssertFalse(defaultPath.contains("Picker(localizer.t(\(hidden)"), "\(hidden) 应收在「更多选项」里")
+            XCTAssertTrue(moreOptions.contains("Picker(localizer.t(\(hidden)"))
+        }
+        XCTAssertTrue(moreOptions.contains("if draft.showsTranslationOptions"),
+                      "目标语言只在选择了翻译结果时出现")
+        XCTAssertTrue(moreOptions.contains("if draft.subtitleOutcome == .embeddedTranslation"),
+                      "字幕样式只在嵌入翻译字幕时出现")
+        XCTAssertTrue(source.contains("let configuration = draft.queuedConfiguration()"),
+                      "提交时必须把人话选项映射回既有的任务配置")
+        XCTAssertFalse(source.contains("TranscriptionModelPicker"),
+                       "识别模型不属于新建下载")
+        XCTAssertFalse(source.contains("DownloadRecognitionChoice"),
+                       "识别方式不属于新建下载")
+        XCTAssertFalse(defaultPath.contains("bv*[height") || moreOptions.contains("bv*[height"),
+                       "下载器的选择表达式不能出现在界面路径里")
         XCTAssertFalse(source.contains("本地识别（Whisper）"))
-        XCTAssertFalse(source.contains("L.SplitLayout.addSheetHint"),
-                       "旧的“当前设置”提示会与新的结果摘要重复")
-        XCTAssertFalse(source.contains("当前处理设置"),
-                       "不要与默认摘要重复表达同一件事")
+        XCTAssertFalse(source.contains("L.SplitLayout.addSheetHint"))
+    }
+
+    func testNewDownloadPrimaryActionIsDownloadAndStartsImmediately() throws {
+        let source = try appRootHostSource()
+
+        XCTAssertTrue(source.contains("localizer.t(L.Download.download)"))
+        XCTAssertTrue(source.contains("await model.startNewDownloads(from: text, configuration: configuration)"),
+                      "确认后直接解析并开始，不再进入待开始队列")
+        XCTAssertTrue(source.contains(".keyboardShortcut(.defaultAction)"))
+        XCTAssertTrue(source.contains(".keyboardShortcut(.cancelAction)"))
+        XCTAssertTrue(source.contains(".disabled(isSubmitting || linkCount == 0)"),
+                      "没有有效链接时不能点下载")
+        XCTAssertTrue(source.contains("L.Download.resolvingProgress"))
+        XCTAssertTrue(source.contains("if result.isCompleteSuccess {"))
+        XCTAssertTrue(source.contains("urlText = result.remainingLinks.joined(separator: \"\\n\")"),
+                      "已开始的链接移出输入框，失败的留下以便一键重试")
+        XCTAssertTrue(source.contains("model.clipboardLinksForNewDownload()"),
+                      "输入框为空时用剪贴板里的链接预填")
+        XCTAssertFalse(source.contains("enqueueDeferredDrafts"))
+        XCTAssertFalse(source.contains(".onChange(of: model.enqueueNotice)"),
+                       "完成与否读取结构化结果，不再监听提示文案")
+        for key in [L.Download.download, L.Download.moreOptions, L.Download.resolvingProgress] {
+            for language in ResolvedLanguage.allCases {
+                XCTAssertNotEqual(LocalizedStrings.string(key, language: language), key)
+            }
+        }
+        XCTAssertEqual(LocalizedStrings.string(L.Download.download, language: .zhHans), "下载")
+        XCTAssertEqual(LocalizedStrings.format(L.Download.resolvingProgress, language: .zhHans, [2, 3]), "正在解析 2/3…")
+        for language in ResolvedLanguage.allCases {
+            for key in [L.Download.multipleLinksHint, L.Main.batchAdded] {
+                let copy = LocalizedStrings.string(key, language: language)
+                XCTAssertFalse(copy.contains("待开始") || copy.contains("待開始") || copy.lowercased().contains("queue"),
+                               "新建下载的文案不再提待开始队列：\(copy)")
+            }
+        }
+    }
+
+    func testNewDownloadFailuresOfferAMatchingRecovery() throws {
+        let source = try appRootHostSource()
+        let perform = try XCTUnwrap(section(
+            in: source,
+            from: "private func perform(_ issue: NewDownloadIssue)",
+            to: "private func dismissIfNothingIsLeft"
+        ))
+        let titles = try XCTUnwrap(section(
+            in: source,
+            from: "private func actionTitle(for recovery: NewDownloadIssue.Recovery)",
+            to: "private func perform"
+        ))
+
+        XCTAssertTrue(titles.contains("L.Download.actionLogin"))
+        XCTAssertTrue(titles.contains("L.Download.actionCheckComponents"))
+        XCTAssertTrue(titles.contains("L.Common.retry"))
+        XCTAssertTrue(perform.contains("model.beginNewDownloadRecovery("),
+                      "登录或安装组件前先交出链接与选项，回来后不用重新粘贴")
+        XCTAssertTrue(perform.contains("NewDownloadCarryover(text: urlText, draft: draft, issues: issues)"))
+        XCTAssertTrue(perform.contains("model.openLocalASRSettings(forQueuedTaskID: queueID)"))
+        XCTAssertTrue(perform.contains("model.openCloudASRSettings(forQueuedTaskID: queueID)"))
+        XCTAssertTrue(source.contains("Text(issue.reason)"))
+        XCTAssertTrue(source.contains("if retriesOnAppear {"),
+                      "修复成功后重新出现的 Sheet 自动重试保留的链接")
     }
 
     func testOnboardingIsAOptionalTwoStepEntryToTheFirstDownload() throws {

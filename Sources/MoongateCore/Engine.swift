@@ -503,7 +503,8 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
 
     /// 按 URL host 解析对应站点的 cookie 文件；未注册站点使用动态 host jar。
     private static func cookieFile(for urlString: String) -> URL? {
-        guard let host = URL(string: urlString)?.host else { return nil }
+        // 与登录检测用同一套 host 解析：无 scheme 的链接也能选中对应站点的 jar。
+        guard let host = CookieSites.host(ofURLString: urlString) else { return nil }
         if let site = CookieSites.forHost(host) {
             return AppSettings.siteCookieFileURL(site.key)
         }
@@ -533,21 +534,24 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         func siteCookieRequired(site: String, reason: String) -> MoongateError {
             .siteCookieRequired(site: site, url: urlString, reason: reason)
         }
+        let host = CookieSites.host(ofURLString: urlString) ?? ""
         if stderr.contains("Sign in to confirm") {
             let reason = hasCookies
                 ? CoreL10n.text(
-                    en: "YouTube asked to confirm sign-in. The saved verification may have expired.",
-                    zhHans: "YouTube 要求确认登录状态，已保存的验证信息可能已过期。",
-                    zhHant: "YouTube 要求確認登入狀態，已儲存的驗證資訊可能已過期。"
+                    en: "YouTube asked to confirm sign-in. The saved sign-in may have expired.",
+                    zhHans: "YouTube 要求确认登录状态，之前的登录可能已过期。",
+                    zhHant: "YouTube 要求確認登入狀態，之前的登入可能已過期。"
                 )
                 : CoreL10n.text(
                     en: "YouTube asked to confirm sign-in.",
                     zhHans: "YouTube 要求确认登录状态。",
                     zhHant: "YouTube 要求確認登入狀態。"
                 )
-            return siteCookieRequired(site: "youtube.com", reason: reason)
+            // 站点从 URL host 推导（youtu.be / youtube-nocookie.com 都归到 youtube.com）；
+            // 取不到 host 时这条提示本身就是 YouTube 的，回落到 youtube.com。
+            let site = host.isEmpty ? CookieSites.youtube.loginSite : loginSite(forHost: host)
+            return siteCookieRequired(site: site, reason: reason)
         }
-        let host = (URL(string: urlString)?.host ?? "").lowercased()
         let lowerStderr = stderr.lowercased()
         if !host.isEmpty,
            !isNativeExtractorHost(host),
@@ -558,9 +562,9 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             return siteCookieRequired(
                 site: site,
                 reason: CoreL10n.text(
-                    en: "The site did not return the real webpage to the downloader. Open the page here to complete any browser verification, save the site cookies, then retry.",
-                    zhHans: "站点没有把真实网页返回给下载器。请在这里打开页面完成可能存在的浏览器验证，保存站点验证信息后重试。",
-                    zhHant: "站點沒有把真實網頁返回給下載器。請在這裡打開頁面完成可能存在的瀏覽器驗證，儲存站點驗證資訊後重試。"
+                    en: "The site did not return the real webpage to the downloader. Open the page here, complete any browser verification, then retry.",
+                    zhHans: "站点没有把真实网页返回给下载器。请在这里打开页面，完成可能存在的浏览器验证后重试。",
+                    zhHant: "站點沒有把真實網頁返回給下載器。請在這裡打開頁面，完成可能存在的瀏覽器驗證後重試。"
                 )
             )
         }
@@ -598,9 +602,9 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             return siteCookieRequired(
                 site: "bilibili.com",
                 reason: CoreL10n.text(
-                    en: "Bilibili denied the request (403). Signing in usually resolves this; open the page here and save the site cookies, then retry.",
-                    zhHans: "哔哩哔哩拒绝了请求（403）。通常登录后即可解决：请在这里打开页面并保存站点验证信息后重试。",
-                    zhHant: "嗶哩嗶哩拒絕了請求（403）。通常登入後即可解決：請在這裡打開頁面並儲存站點驗證資訊後重試。"
+                    en: "Bilibili denied the request (403). Signing in usually resolves this.",
+                    zhHans: "哔哩哔哩拒绝了请求（403）。通常登录后即可解决。",
+                    zhHant: "嗶哩嗶哩拒絕了請求（403）。通常登入後即可解決。"
                 )
             )
         }
@@ -609,34 +613,69 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         if isYouTubeHost(host), summarizeStderr(stderr).contains("HTTP Error 403") {
             let reason = hasCookies
                 ? CoreL10n.text(
-                    en: "YouTube rejected the request (403). The saved verification may have expired.",
-                    zhHans: "YouTube 拒绝了请求（403），已保存的验证信息可能已过期。",
-                    zhHant: "YouTube 拒絕了請求（403），已儲存的驗證資訊可能已過期。"
+                    en: "YouTube rejected the request (403). The saved sign-in may have expired.",
+                    zhHans: "YouTube 拒绝了请求（403），之前的登录可能已过期。",
+                    zhHant: "YouTube 拒絕了請求（403），之前的登入可能已過期。"
                 )
                 : CoreL10n.text(
-                    en: "YouTube rejected the request (403) and needs browser verification.",
-                    zhHans: "YouTube 拒绝了请求（403），需要先完成网页验证。",
-                    zhHant: "YouTube 拒絕了請求（403），需要先完成網頁驗證。"
+                    en: "YouTube rejected the request (403). Sign in to continue.",
+                    zhHans: "YouTube 拒绝了请求（403），需要先登录。",
+                    zhHant: "YouTube 拒絕了請求（403），需要先登入。"
                 )
-            return siteCookieRequired(site: "youtube.com", reason: reason)
+            return siteCookieRequired(site: CookieSites.youtube.loginSite, reason: reason)
         }
-        let pattern = "login required|need to log ?in|requires? (?:a )?login|account cookies|cookies.*(?:required|--cookies)|members?[- ]only|premium|sign ?in|authenticat|登录|登陆|大会员|会员|付费|请先登录|需要登录"
-        if stderr.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil {
-            var site = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        if stderr.range(of: loginRequiredPattern, options: [.regularExpression, .caseInsensitive]) != nil {
+            var site = loginSite(forHost: host)
             if site.isEmpty {
                 site = CoreL10n.text(en: "This site", zhHans: "该站点", zhHant: "此站點")
             }
             return siteCookieRequired(
                 site: site,
                 reason: CoreL10n.text(
-                    en: "The downloader reported that this page requires cookies, sign-in, or authentication.",
-                    zhHans: "下载器提示该页面需要 Cookie、登录或身份验证。",
-                    zhHant: "下載器提示該頁面需要 Cookie、登入或身份驗證。"
+                    en: "This page needs you to sign in or pass a verification first.",
+                    zhHans: "该页面需要先登录或完成验证。",
+                    zhHant: "此頁面需要先登入或完成驗證。"
                 )
             )
         }
         return nil
     }
+
+    /// 登录站点标识：已注册站点统一成 "youtube.com" / "bilibili.com"（短链、嵌入域名也一样），
+    /// 其它站点用去掉 www. 的 host。与登录窗写 jar、下载时选 jar 用的是同一套映射。
+    private static func loginSite(forHost host: String) -> String {
+        if let known = CookieSites.forHost(host) { return known.loginSite }
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
+    /// 兜底的「需要登录」识别。只认明确的登录/会员/认证措辞，
+    /// 不再用裸的 premium / sign in / 会员 / 付费 / authenticat，避免把普通错误
+    /// （signing key、premium 码率被跳过、代理认证失败等）误判成需要登录。
+    private static let loginRequiredPattern: String = [
+        #"log ?in (?:is )?required"#,
+        #"sign ?in (?:is )?required"#,
+        #"need(?:s|ed)? to (?:log ?in|sign ?in)"#,
+        #"requires? (?:a |an |you to )?(?:log ?in|sign ?in|authentication|account)"#,
+        #"(?:please|must|have to) (?:log ?in|sign ?in)"#,
+        #"(?:log|sign) ?in to (?:confirm|view|watch|access|continue|see)"#,
+        #"sign ?in if you"#,
+        #"private video"#,
+        #"only available (?:to|for) (?:registered|logged[- ]in|premium|paid|paying|subscrib|member)"#,
+        #"(?:members?|subscribers?|premium|registered users?)[- ]only"#,
+        #"(?<!proxy )authentication (?:is )?required"#,
+        #"not (?:logged|signed) in"#,
+        #"account cookies"#,
+        #"cookies (?:are |is )?(?:required|needed)"#,
+        #"use --cookies"#,
+        #"请(?:先)?登[录陆]"#,
+        #"需要?(?:先)?登[录陆]"#,
+        #"未登[录陆]"#,
+        #"登[录陆]后"#,
+        #"大会员"#,
+        #"会员专[享属]"#,
+        #"仅限?会员"#,
+        #"付费(?:内容|视频|观看)"#,
+    ].joined(separator: "|")
 
     /// 测试用：暴露登录检测与风控检测，验证未登录/验证失败会被识别为 .siteCookieRequired。
     static func _testLoginRequired(stderr: String, url: String) -> MoongateError? {
