@@ -102,7 +102,12 @@ struct BrowseShell: View {
             // The popover hangs from ＋, which only the library's toolbar has.
             browseHolder.path = []
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                if self.addPopover == nil { self.addPopover = popover }
+                // Another request may have opened it meanwhile: join it.
+                if let open = self.addPopover {
+                    open.append(popover.linkText)
+                } else {
+                    self.addPopover = popover
+                }
             }
             return
         }
@@ -157,7 +162,13 @@ struct BrowseShell: View {
                 browse: browse,
                 remove: { removeSelected(browse) },
                 paste: pasteLinks,
-                menu: { AnyView(menu(for: $0, browse)) }
+                menu: { AnyView(menu(for: $0, browse)) },
+                pending: addCards,
+                openPending: { id in
+                    guard let entry = adds.entry(id) else { return false }
+                    openPendingAdd(entry)
+                    return true
+                }
             )
         }
     }

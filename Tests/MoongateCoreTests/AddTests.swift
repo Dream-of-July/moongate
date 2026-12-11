@@ -179,6 +179,17 @@ final class AddTests: XCTestCase {
         XCTAssertEqual(configuration.subtitleMode, .off)
     }
 
+    func testAPopoverOpenedMeanwhileTakesTheLinksOfALaterOne() {
+        let settings = configuredSettings()
+        let open = AddPopoverModel(links: ["https://example.com/a"], settings: settings, defaults: defaults)
+        let later = AddPopoverModel(
+            links: ["https://example.com/b", "https://example.com/a"], settings: settings, defaults: defaults
+        )
+        open.append(later.linkText)
+        XCTAssertEqual(open.links, ["https://example.com/a", "https://example.com/b"])
+        XCTAssertNil(open.choice)
+    }
+
     func testLinksAreReadOneAtATimeAndOnlyFailuresStay() async {
         var submitted: [String] = []
         let adds = AddQueue(

@@ -29,7 +29,8 @@ struct AddRequests: ViewModifier {
             }
             .onReceive(NotificationCenter.default.publisher(for: AppWorkspaceCommand.pasteLinksRequested)) { _ in
                 AppWorkspaceCommand.pendingNewDownloadRequest = false
-                present(nil)
+                // Passed explicitly so an open popover takes them too.
+                present(model.clipboardLinksForNewDownload())
             }
     }
 

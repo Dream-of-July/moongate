@@ -275,19 +275,6 @@ final class AddQueue {
         startReading()
     }
 
-    /// Retries every failed link whose fix was the given one, for example
-    /// after signing in.
-    func retryAll(where matches: (NewDownloadIssue.Recovery) -> Bool) {
-        var changed = false
-        for index in entries.indices {
-            guard case .failed(let issue) = entries[index].state, matches(issue.recovery) else { continue }
-            entries[index].state = .waiting
-            entries[index].interruptions = 0
-            changed = true
-        }
-        if changed { startReading() }
-    }
-
     func remove(_ id: UUID) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         let wasReading = entries[index].state == .resolving
