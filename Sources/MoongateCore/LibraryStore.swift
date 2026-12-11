@@ -401,10 +401,11 @@ public actor LibraryStore {
 
     /// A single stream or an unfinished merge that yt-dlp left behind, such as
     /// `Title [id].f137.mp4` or `Title [id].temp.mp4`. Only names that Moongate
-    /// itself gives a download match, so nobody's own file is skipped.
+    /// itself gives a download match, so nobody's own file is skipped. The same
+    /// goes for `Title.transcoding.1A2B3C4D.mp4`, a conversion cut off by a quit.
     private static func isDownloadIntermediate(_ url: URL) -> Bool {
         url.deletingPathExtension().lastPathComponent.range(
-            of: #"\[[^\[\]]+\]\.(temp|f([0-9][\w-]*|[A-Za-z]+-[\w.=-]*[0-9][\w.=-]*))$"#,
+            of: #"\[[^\[\]]+\]\.(temp|f([0-9][\w-]*|[A-Za-z]+-[\w.=-]*[0-9][\w.=-]*))$|\.transcoding\.[0-9A-F]{8}$"#,
             options: .regularExpression
         ) != nil
     }

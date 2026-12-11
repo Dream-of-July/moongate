@@ -10,9 +10,9 @@ final class MainWindowPresenter {
     static let shared = MainWindowPresenter()
 
     /// Posted after the window was asked to come back.
-    static let didShow = Notification.Name("com.moongate.mainWindow.didShow")
+    nonisolated static let didShow = Notification.Name("com.moongate.mainWindow.didShow")
     /// Posted once the window is really off screen; playback pauses on it.
-    static let didHide = Notification.Name("com.moongate.mainWindow.didHide")
+    nonisolated static let didHide = Notification.Name("com.moongate.mainWindow.didHide")
 
     private enum FullScreenTransition {
         case none

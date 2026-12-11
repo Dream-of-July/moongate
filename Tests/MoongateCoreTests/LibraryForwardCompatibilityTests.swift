@@ -740,7 +740,7 @@ final class LibraryForwardCompatibilityTests: XCTestCase {
         let downloads = directory.appendingPathComponent("Downloads", isDirectory: true)
         try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
         let intermediates = [
-            "Talk [abc-1_2].f137.mp4", "Talk [abc-1_2].f251-drc.webm", "Talk [abc-1_2].f30080.mp4",
+            "Talk [abc-1_2].transcoding.1A2B3C4D.mp4", "Talk [abc-1_2].f137.mp4", "Talk [abc-1_2].f251-drc.webm", "Talk [abc-1_2].f30080.mp4",
             "Talk [abc-1_2].fhls-1080p.mp4", "Talk [abc-1_2].temp.mp4"
         ]
         let videos = [
