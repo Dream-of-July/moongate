@@ -785,6 +785,7 @@ public enum L {
         public static let findOnDiskMenu = "L.Library.FindOnDiskMenu"
         public static let findOnDiskNothingNew = "L.Library.FindOnDiskNothingNew"
         public static let findOnDiskWait = "L.Library.FindOnDiskWait"
+        public static let findOnDiskPaused = "L.Library.FindOnDiskPaused"
         public static let restoreFromBackupMenu = "L.Library.RestoreFromBackupMenu"
         public static let backupTitle = "L.Library.BackupTitle"
         public static let backupDetail = "L.Library.BackupDetail"
@@ -802,6 +803,7 @@ public enum L {
         public static let notSaving = "L.Library.NotSaving"
         public static let damagedSetAside = "L.Library.DamagedSetAside"
         public static let unreadableItems = "L.Library.UnreadableItems"
+        public static let allUnreadable = "L.Library.AllUnreadable"
     }
 
     public enum Core {

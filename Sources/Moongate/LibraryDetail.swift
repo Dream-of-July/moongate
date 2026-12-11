@@ -37,7 +37,16 @@ struct LibraryDetailColumn: View {
         } else if let problem = workspace.accessProblem {
             LibraryAccessProblemView(
                 problem: problem,
+                updater: workspace.updater,
+                checkForUpdates: { workspace.checkForUpdates() },
                 retry: { workspace.retryOpeningLibrary() },
+                showInFinder: { workspace.showLibraryFileInFinder() }
+            )
+        } else if workspace.isLoaded, workspace.isLibraryEmpty, workspace.unreadableItemCount > 0 {
+            LibraryUnreadableItemsView(
+                count: workspace.unreadableItemCount,
+                updater: workspace.updater,
+                checkForUpdates: { workspace.checkForUpdates() },
                 showInFinder: { workspace.showLibraryFileInFinder() }
             )
         } else if workspace.isLoaded, workspace.isLibraryEmpty {

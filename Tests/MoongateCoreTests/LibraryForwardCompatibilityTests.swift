@@ -98,6 +98,7 @@ final class LibraryForwardCompatibilityTests: XCTestCase {
             ("load", { _ = try await store.load() }),
             ("save", { try await store.save(LibraryEnvelope(items: [new])) }),
             ("upsert", { try await store.upsert(new) }),
+            ("insertIfAbsent", { try await store.insertIfAbsent(new) }),
             ("remove", { try await store.remove(itemID: new.id) }),
             ("mutate", { try await store.mutate { $0.items = [] } }),
             ("updateProcessing", {
@@ -231,7 +232,7 @@ final class LibraryForwardCompatibilityTests: XCTestCase {
 
         // Another write in between must not forget the removed record.
         try await store.upsert(LibraryItem(id: try XCTUnwrap(UUID(uuidString: itemB)), title: "Other"))
-        try await store.upsert(removed)
+        try await store.insertIfAbsent(removed)
 
         let restored = try XCTUnwrap(items(in: read()).first { $0["id"] as? String == itemA })
         XCTAssertEqual(try differingPaths(items(in: original)[0], restored), [])
@@ -692,10 +693,177 @@ final class LibraryForwardCompatibilityTests: XCTestCase {
         let previous = CoreL10n.language
         defer { CoreL10n.setLanguage(previous) }
         CoreL10n.setLanguage(.zhHans)
-        XCTAssertEqual(LibraryWorkspaceModel.restoreResult(restored: 16, unreadable: 0), "已加入 16 个视频")
-        XCTAssertEqual(LibraryWorkspaceModel.restoreResult(restored: 14, unreadable: 2), "已加入 14 个视频，另有 2 个无法读取。")
+        XCTAssertEqual(LibraryWorkspaceModel.restoreResult(restored: 16, unreadable: 0), "已恢复 16 个视频")
+        XCTAssertEqual(LibraryWorkspaceModel.restoreResult(restored: 14, unreadable: 2), "已恢复 14 个视频，另有 2 个无法读取。")
         XCTAssertEqual(LibraryWorkspaceModel.restoreResult(restored: 0, unreadable: 0), "备份里的视频都已在资料库中")
         XCTAssertEqual(LibraryWorkspaceModel.restoreResult(restored: 0, unreadable: 2), "没有新的视频可加入，另有 2 个无法读取。")
+    }
+
+    func testRestoreLeavesUnreadableRecordsAlone() async throws {
+        var unreadable = item(id: itemA, versions: [version(artifacts: [artifact(path: "a.mp4")])])
+        unreadable["createdAt"] = "not a date"
+        try write(library(items: [unreadable]))
+        let good = item(id: itemA, versions: [version(artifacts: [artifact(path: "a.mp4")])])
+        try write(library(items: [good]), name: "library.old.json")
+        let store = LibraryStore(directory: directory)
+
+        let count = try await store.importBackup(at: directory.appendingPathComponent("library.old.json"))
+
+        XCTAssertEqual(count, 0, "The unreadable screen must not promise that a restore brings these back.")
+        XCTAssertEqual(try differingPaths(items(in: read()), [unreadable]), [])
+    }
+
+    func testRemovedVideoIsRecognisedAmongRestoredOnes() throws {
+        func video(_ id: String, _ paths: [String]) throws -> MoongateCore.LibraryItem {
+            let artifacts = try paths.map { try LibraryArtifact(role: .video, relativePath: $0) }
+            return MoongateCore.LibraryItem(
+                id: try XCTUnwrap(UUID(uuidString: id)),
+                title: "Video",
+                versions: [LibraryVersion(
+                    number: 1,
+                    processing: ProcessingSummary(state: .completed, stage: .complete, progress: 1),
+                    artifacts: artifacts
+                )]
+            )
+        }
+        let removed = try video(itemA, ["a.mp4"])
+        XCTAssertTrue(LibraryWorkspaceModel.isBack(removed, in: [try video(itemA, ["other.mp4"])]))
+        XCTAssertTrue(LibraryWorkspaceModel.isBack(removed, in: [try video(itemB, ["a.mp4", "a.srt"])]))
+        XCTAssertFalse(LibraryWorkspaceModel.isBack(removed, in: [try video(itemB, ["b.mp4"])]))
+        XCTAssertFalse(LibraryWorkspaceModel.isBack(try video(itemA, []), in: [try video(itemB, ["b.mp4"])]))
+        XCTAssertFalse(LibraryWorkspaceModel.isBack(removed, in: []))
+    }
+
+    // MARK: Finding videos on disk
+
+    func testDiskScanSkipsDownloadIntermediatesOnly() async throws {
+        let downloads = directory.appendingPathComponent("Downloads", isDirectory: true)
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let intermediates = [
+            "Talk [abc-1_2].f137.mp4", "Talk [abc-1_2].f251-drc.webm", "Talk [abc-1_2].f30080.mp4",
+            "Talk [abc-1_2].fhls-1080p.mp4", "Talk [abc-1_2].temp.mp4"
+        ]
+        let videos = [
+            "Aperture.f16.mp4", "Talk [abc-1_2].final.mp4", "Talk [abc-1_2].mp4",
+            "Talk [abc-1_2].zh.mp4", "Weather.temp.mp4"
+        ]
+        for name in intermediates + videos {
+            try Data("movie".utf8).write(to: downloads.appendingPathComponent(name))
+        }
+
+        let found = try await LibraryStore(directory: directory).discoverLegacyDownloads(at: downloads)
+
+        XCTAssertEqual(Set(found.map(\.relativePath)), Set(videos))
+    }
+
+    @MainActor
+    func testFindOnDiskNamesThePausedDownloadWhenWaitingWouldNotHelp() {
+        let previous = CoreL10n.language
+        defer { CoreL10n.setLanguage(previous) }
+        CoreL10n.setLanguage(.zhHans)
+        let wait = "请等正在进行的任务完成后再找。"
+        let paused = "有暂停的下载，请先继续或取消它。"
+
+        XCTAssertNil(LibraryWorkspaceModel.findOnDiskBlocker([]))
+        XCTAssertNil(LibraryWorkspaceModel.findOnDiskBlocker([(.queued, true), (.done, false), (.cancelled, false)]))
+        XCTAssertEqual(LibraryWorkspaceModel.findOnDiskBlocker([(.downloading, true)]), paused)
+        XCTAssertEqual(LibraryWorkspaceModel.findOnDiskBlocker([(.downloading, false)]), wait)
+        XCTAssertEqual(LibraryWorkspaceModel.findOnDiskBlocker([(.downloading, true), (.burning, false)]), wait)
+        XCTAssertEqual(LibraryWorkspaceModel.findOnDiskBlocker([(.cancelling, true)]), wait)
+    }
+
+    // MARK: Edits next to a running task
+
+    func testEditsKeepWhatATaskSavedInTheMeantime() async throws {
+        let id = try XCTUnwrap(UUID(uuidString: itemA))
+        try write(library(items: [item(id: itemA, versions: [version(state: "downloading")])]))
+        let store = LibraryStore(directory: directory)
+        let before = try await store.load()
+
+        // The task finishes after the window last read the library.
+        let video = try LibraryArtifact(role: .video, relativePath: "a.mp4")
+        try await store.mutate { library in
+            library.items[0].versions[0].processing.state = .completed
+            library.items[0].versions[0].artifacts = [video]
+        }
+        try await store.setPinned(true, itemID: id)
+        try await store.setNote("Watch", itemID: id)
+        try await store.addTag("Talks", itemID: id)
+        try await store.addTag("talks", itemID: id)
+
+        let after = try await store.load()
+        XCTAssertEqual(after.items[0].versions[0].processing.state, .completed)
+        XCTAssertEqual(after.items[0].versions[0].artifacts, [video])
+        XCTAssertTrue(after.items[0].isPinned)
+        XCTAssertEqual(after.items[0].note, "Watch")
+        XCTAssertEqual(after.items[0].tags, ["Talks"])
+        XCTAssertEqual(after.tags.map(\.name), ["Talks"])
+        XCTAssertEqual(after.items[0].updatedAt, before.items[0].updatedAt, "Describing a video is not activity.")
+
+        try await store.setNote(nil, itemID: id)
+        try await store.removeTag("Talks", itemID: id)
+        let cleared = try await store.load()
+        XCTAssertNil(cleared.items[0].note)
+        XCTAssertEqual(cleared.items[0].tags, [])
+        XCTAssertEqual(cleared.tags, [])
+        XCTAssertEqual(cleared.items[0].versions[0].artifacts, [video])
+    }
+
+    func testEditingARemovedItemDoesNotBringItBack() async throws {
+        let store = LibraryStore(directory: directory)
+        try await store.setPinned(true, itemID: UUID())
+        try await store.addTag("Talks", itemID: UUID())
+        let library = try await store.load()
+        XCTAssertEqual(library.items, [])
+        XCTAssertEqual(library.tags, [])
+    }
+
+    func testRelinkChangesOnlyTheArtifactThePersonSaw() async throws {
+        let missing = try LibraryArtifact(role: .video, relativePath: "old.mp4")
+        let subtitle = try LibraryArtifact(role: .sourceSubtitle, relativePath: "old.srt")
+        let found = try LibraryArtifact(role: .video, relativePath: "new.mp4")
+        let version = LibraryVersion(
+            number: 1,
+            processing: ProcessingSummary(
+                state: .failed,
+                stage: .complete,
+                progress: 1,
+                attention: ProcessingAttention(kind: .fileMissing, primaryAction: .locateFile, stage: .complete)
+            ),
+            artifacts: [missing, subtitle]
+        )
+        let item = MoongateCore.LibraryItem(title: "Video", versions: [version])
+        let store = LibraryStore(directory: directory)
+        try await store.upsert(item)
+        try await store.setPinned(true, itemID: item.id)
+
+        try await store.relinkArtifact(missing, to: found, itemID: item.id, versionID: version.id)
+        var stored = try await store.load().items[0]
+        XCTAssertEqual(stored.versions[0].artifacts, [found, subtitle])
+        XCTAssertEqual(stored.versions[0].processing.state, .completed)
+        XCTAssertNil(stored.versions[0].processing.attention)
+        XCTAssertTrue(stored.isPinned)
+
+        let other = try LibraryArtifact(role: .video, relativePath: "other.mp4")
+        try await store.relinkArtifact(missing, to: other, itemID: item.id, versionID: version.id)
+        stored = try await store.load().items[0]
+        XCTAssertEqual(stored.versions[0].artifacts, [found, subtitle], "The missing artifact is already gone.")
+    }
+
+    func testUndoNeverReplacesARecordThatCameBack() async throws {
+        let store = LibraryStore(directory: directory)
+        let item = MoongateCore.LibraryItem(title: "Video")
+        try await store.upsert(item)
+        let possiblyRemoved = try await store.remove(itemID: item.id)
+        let removed = try XCTUnwrap(possiblyRemoved)
+
+        try await store.insertIfAbsent(removed)
+        try await store.setNote("Later", itemID: item.id)
+        try await store.insertIfAbsent(removed)
+
+        let items = try await store.load().items
+        XCTAssertEqual(items.map(\.id), [item.id])
+        XCTAssertEqual(items.first?.note, "Later")
     }
 
     // MARK: Privacy

@@ -93,7 +93,10 @@ struct LibraryWorkspaceView: View {
             )
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 LibraryNotices(
-                    isNotSaving: workspace.accessProblem != nil && !workspace.isLibraryEmpty,
+                    notSavingProblem: workspace.isLibraryEmpty ? nil : workspace.accessProblem,
+                    updater: workspace.updater,
+                    checkForUpdates: { workspace.checkForUpdates() },
+                    retry: { workspace.retryOpeningLibrary() },
                     hasDamagedFile: workspace.damagedFileURL != nil,
                     unreadableItemCount: workspace.unreadableItemCount,
                     restoreFromBackup: { workspace.presentBackups() },

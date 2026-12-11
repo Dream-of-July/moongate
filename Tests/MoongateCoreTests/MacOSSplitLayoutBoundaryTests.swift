@@ -220,7 +220,8 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         XCTAssertTrue(remove.contains("guard canRemoveFromLibrary(itemID: targetItemID) else { return }"),
                       "进行中的任务不能被移出资料库：移出可撤销，停止下载不可撤销")
         XCTAssertFalse(remove.contains("cancelTask("), "移出资料库不能顺手停止下载")
-        XCTAssertTrue(undo.contains("store.upsert(removedItemForUndo)"))
+        XCTAssertTrue(undo.contains("store.insertIfAbsent(removedItemForUndo)"),
+                      "撤销只补回缺少的记录，不覆盖已经回来的那一条")
         XCTAssertTrue(undo.contains("suppressedQueueLibraryItemIDs.remove(removedItemForUndo.id)"))
         XCTAssertTrue(synchronize.contains("!suppressedQueueLibraryItemIDs.contains($0.libraryItemID)"))
         XCTAssertTrue(toast.contains("Task.sleep("), "提示会自己消失")
@@ -382,6 +383,65 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         XCTAssertTrue(bootstrap.contains("accessProblem = Self.accessProblem(for: error)"))
         XCTAssertTrue(synchronize.contains("guard accessProblem == nil else {"),
                       "打不开时，下载只显示在本次会话里，不写盘")
+    }
+
+    func testProblemScreensOfferTheStepThatHelps() throws {
+        let views = try source("LibraryRestoreViews.swift")
+        let model = try source("LibraryWorkspaceModel.swift")
+        let detail = try XCTUnwrap(body(of: "content", in: try source("LibraryDetail.swift")))
+        let list = try source("LibraryList.swift")
+        let action = try XCTUnwrap(slice(views, from: "private struct LibraryAccessProblemAction", to: "private struct LibraryCheckForUpdatesButton"))
+        let update = try XCTUnwrap(body(of: "checkForUpdates", in: model))
+
+        XCTAssertTrue(action.contains("case .newerVersion:\n            LibraryCheckForUpdatesButton("))
+        XCTAssertTrue(action.contains("case .unreadable:\n            Button(localizer.t(L.Common.retry), action: retry)"))
+        XCTAssertEqual(views.components(separatedBy: "LibraryAccessProblemAction(\n").count - 1, 2,
+                       "详情和列表下方的提示都给出同一个操作")
+        XCTAssertTrue(update.contains("guard !updater.blockInstallDueToOpenTasks(count: appModel.queue.openTaskCount) else {"),
+                      "和菜单里的检查更新走同一条路")
+
+        let unreadable = try XCTUnwrap(detail.range(of: "LibraryUnreadableItemsView("))
+        let firstRun = try XCTUnwrap(detail.range(of: "emptyLibrary"))
+        XCTAssertLessThan(unreadable.lowerBound, firstRun.lowerBound, "有视频读不出来时不能显示成第一次使用")
+        let listUnreadable = try XCTUnwrap(list.range(of: "workspace.unreadableItemCount > 0"))
+        let listEmpty = try XCTUnwrap(list.range(of: "} else if workspace.isLibraryEmpty {"))
+        XCTAssertLessThan(listUnreadable.lowerBound, listEmpty.lowerBound)
+    }
+
+    func testEditsWaitForALibraryThatOpensAndNeverWriteBackAWholeItem() throws {
+        let model = try source("LibraryWorkspaceModel.swift")
+        for name in ["setPinned", "updateNote", "addTag", "removeTag", "relinkMissingArtifact", "removeFromLibrary"] {
+            XCTAssertTrue(try XCTUnwrap(body(of: name, in: model)).contains("libraryAcceptsChanges()"), name)
+        }
+        XCTAssertFalse(model.contains("store.upsert("), "内存里的整条记录可能比磁盘上的旧")
+        let remove = try XCTUnwrap(body(of: "removeFromLibrary", in: model))
+        XCTAssertTrue(remove.contains("if accessProblem != nil, unsavedItemIDs.contains(targetItemID) {"),
+                      "没有存进资料库的下载可以直接移出列表")
+        XCTAssertTrue(try XCTUnwrap(body(of: "libraryOperationFailed", in: model)).contains("L.Library.cannotOpen"))
+    }
+
+    func testMenuCommandStaysPendingWhileASheetIsUp() throws {
+        let model = try source("LibraryWorkspaceModel.swift")
+        let run = try XCTUnwrap(body(of: "runPendingLibraryCommand", in: model))
+        let guarded = try XCTUnwrap(run.range(of: "!isPresentingSheet"))
+        let cleared = try XCTUnwrap(run.range(of: "AppWorkspaceCommand.pendingLibraryCommand = nil"))
+        XCTAssertLessThan(guarded.lowerBound, cleared.lowerBound, "弹窗还在时不能把请求丢掉")
+        XCTAssertTrue(model.contains("publisher(for: NSWindow.didEndSheetNotification)"), "弹窗收起后接着执行")
+    }
+
+    func testEveryToastIsAnnouncedOnce() throws {
+        let model = try source("LibraryWorkspaceModel.swift")
+        let toast = try XCTUnwrap(body(of: "showToast", in: model))
+        XCTAssertEqual(toast.components(separatedBy: "Self.announce(trimmed)").count - 1, 1)
+        XCTAssertEqual(model.components(separatedBy: "AccessibilityNotification.Announcement(").count - 1, 1)
+    }
+
+    func testRestoreLetsRestoredVideosBeSavedAgainAndDropsAStaleUndo() throws {
+        let restore = try XCTUnwrap(body(of: "restore", in: try source("LibraryWorkspaceModel.swift")))
+        XCTAssertTrue(restore.contains("suppressedQueueLibraryItemIDs.subtract(restored.map(\\.id))"))
+        XCTAssertTrue(restore.contains("queueSynchronizationGate.invalidateAfterFailure()"))
+        XCTAssertTrue(restore.contains("receiveQueue(appModel.queue.items)"))
+        XCTAssertTrue(restore.contains("Self.isBack(removedItemForUndo, in: restored)"))
     }
 
     func testRestoreFromBackupNeedsAnExplicitConfirmation() throws {

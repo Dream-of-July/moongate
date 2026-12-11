@@ -5,6 +5,8 @@ import SwiftUI
 /// opened, so it never looks as if there were no videos.
 struct LibraryAccessProblemView: View {
     let problem: LibraryWorkspaceModel.AccessProblem
+    let updater: UpdateService
+    let checkForUpdates: () -> Void
     let retry: () -> Void
     let showInFinder: () -> Void
     @EnvironmentObject private var localizer: Localizer
@@ -15,11 +17,13 @@ struct LibraryAccessProblemView: View {
         } description: {
             Text(detail)
         } actions: {
-            // Updating helps with a newer library; trying again does not.
-            if problem == .unreadable {
-                Button(localizer.t(L.Common.retry), action: retry)
-                    .buttonStyle(.borderedProminent)
-            }
+            LibraryAccessProblemAction(
+                problem: problem,
+                updater: updater,
+                checkForUpdates: checkForUpdates,
+                retry: retry
+            )
+            .buttonStyle(.borderedProminent)
             Button(localizer.t(L.Library.revealInFinder), action: showInFinder)
         }
     }
@@ -32,9 +36,66 @@ struct LibraryAccessProblemView: View {
     }
 }
 
+/// The one step that helps: updating with a newer library, trying again with
+/// one that could not be read.
+private struct LibraryAccessProblemAction: View {
+    let problem: LibraryWorkspaceModel.AccessProblem
+    let updater: UpdateService
+    let checkForUpdates: () -> Void
+    let retry: () -> Void
+    @EnvironmentObject private var localizer: Localizer
+
+    var body: some View {
+        switch problem {
+        case .newerVersion:
+            LibraryCheckForUpdatesButton(updater: updater, action: checkForUpdates)
+        case .unreadable:
+            Button(localizer.t(L.Common.retry), action: retry)
+        }
+    }
+}
+
+private struct LibraryCheckForUpdatesButton: View {
+    @ObservedObject var updater: UpdateService
+    let action: () -> Void
+    @EnvironmentObject private var localizer: Localizer
+
+    var body: some View {
+        Button(localizer.t(L.App.checkForUpdatesCommand), action: action)
+            .disabled(!updater.canCheckForUpdates)
+    }
+}
+
+/// Shown instead of the first-run view when the library holds videos but this
+/// version can read none of them. It does not offer a restore: the records are
+/// still in the library, so a backup of the same videos would add nothing.
+struct LibraryUnreadableItemsView: View {
+    let count: Int
+    let updater: UpdateService
+    let checkForUpdates: () -> Void
+    let showInFinder: () -> Void
+    @EnvironmentObject private var localizer: Localizer
+
+    var body: some View {
+        ContentUnavailableView {
+            Label(localizer.t(L.Library.allUnreadable), systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(localizer.t(L.Library.unreadableItems, count))
+        } actions: {
+            LibraryCheckForUpdatesButton(updater: updater, action: checkForUpdates)
+                .buttonStyle(.borderedProminent)
+            Button(localizer.t(L.Library.revealInFinder), action: showInFinder)
+        }
+    }
+}
+
 /// Lasting facts about the library file, below the list of videos.
 struct LibraryNotices: View {
-    let isNotSaving: Bool
+    /// Set while downloads are listed that are not being saved.
+    let notSavingProblem: LibraryWorkspaceModel.AccessProblem?
+    let updater: UpdateService
+    let checkForUpdates: () -> Void
+    let retry: () -> Void
     let hasDamagedFile: Bool
     let unreadableItemCount: Int
     let restoreFromBackup: () -> Void
@@ -42,10 +103,19 @@ struct LibraryNotices: View {
     @EnvironmentObject private var localizer: Localizer
 
     var body: some View {
-        if isNotSaving || hasDamagedFile || unreadableItemCount > 0 {
+        if notSavingProblem != nil || hasDamagedFile || unreadableItemCount > 0 {
             VStack(alignment: .leading, spacing: Spacing.lg) {
-                if isNotSaving {
-                    warning(localizer.t(L.Library.notSaving))
+                if let notSavingProblem {
+                    VStack(alignment: .leading, spacing: Spacing.md) {
+                        warning(localizer.t(L.Library.notSaving))
+                        LibraryAccessProblemAction(
+                            problem: notSavingProblem,
+                            updater: updater,
+                            checkForUpdates: checkForUpdates,
+                            retry: retry
+                        )
+                        .controlSize(.small)
+                    }
                 }
                 if hasDamagedFile {
                     damagedFile

@@ -316,6 +316,9 @@ final class LibraryWorkspaceModel: ObservableObject {
     private var queueSyncGeneration = 0
     private var artifactSnapshotCache: [UUID: CachedQueueArtifacts] = [:]
     private var removedItemForUndo: MoongateCore.LibraryItem?
+    /// Downloads of this session that are only in `envelope`, because the
+    /// library file could not be used when they were added.
+    private var unsavedItemIDs = Set<UUID>()
     private var reportedDamagedFileURL: URL?
     private var toastDismissTask: Task<Void, Never>?
     /// An index-only removal must not be resurrected by a still-resident
@@ -365,6 +368,11 @@ final class LibraryWorkspaceModel: ObservableObject {
                 .sink { [weak self] _ in self?.runPendingLibraryCommand() }
                 .store(in: &notificationSubscriptions)
         }
+        // A command chosen while a sheet was up runs once the sheet is gone.
+        NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.runPendingLibraryCommand() }
+            .store(in: &notificationSubscriptions)
 
         Task { [weak self] in
             await self?.bootstrap()
@@ -735,6 +743,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         guard !trimmed.isEmpty else { return }
         let next = Toast(message: trimmed, style: style, action: action)
         toast = next
+        Self.announce(trimmed)
         toastDismissTask?.cancel()
         toastDismissTask = nil
         guard action == nil else { return }
@@ -745,6 +754,14 @@ final class LibraryWorkspaceModel: ObservableObject {
                 self.toast = self.pendingUndoToast()
             }
         }
+    }
+
+    /// The notice never takes the keyboard focus, so VoiceOver has to be told.
+    /// High priority keeps a closing menu or sheet from cutting it off.
+    private static func announce(_ message: String) {
+        var announcement = AttributedString(message)
+        announcement.accessibilitySpeechAnnouncementPriority = .high
+        AccessibilityNotification.Announcement(announcement).post()
     }
 
     /// The Undo notice for the last removal, while that undo is still possible.
@@ -821,13 +838,15 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     private func relinkMissingArtifact(for itemID: UUID, selectedURL: URL) {
+        guard libraryAcceptsChanges() else { return }
         guard FileManager.default.fileExists(atPath: selectedURL.path),
-              var item = libraryItem(id: itemID),
+              let item = libraryItem(id: itemID),
               let location = missingArtifactLocation(for: itemID) else {
             showToast(CoreL10n.t(L.Library.selectedFileUnavailable), style: .warning)
             return
         }
 
+        let versionID = item.versions[location.versionIndex].id
         let original = item.versions[location.versionIndex].artifacts[location.artifactIndex]
         let attributes = try? FileManager.default.attributesOfItem(atPath: selectedURL.path)
         let size = (attributes?[.size] as? NSNumber)?.int64Value
@@ -841,37 +860,9 @@ final class LibraryWorkspaceModel: ObservableObject {
                 size: size,
                 modifiedAt: modifiedAt
             )
-            item.versions[location.versionIndex].artifacts[location.artifactIndex] = replacement
-
-            // Re-linking a completed output is a resolved recovery. If the
-            // pipeline had not completed, make the remaining work explicit
-            // instead of silently declaring it finished.
-            var processing = item.versions[location.versionIndex].processing
-            if processing.attention?.kind == ProcessingAttentionKind.fileMissing {
-                if processing.stage == .complete || processing.progress >= 1 {
-                    processing.state = .completed
-                    processing.stage = .complete
-                    processing.progress = 1
-                    processing.attention = nil
-                } else {
-                    processing.state = .failed
-                    processing.attention = ProcessingAttention(
-                        kind: .processingFailed,
-                        primaryAction: .retry,
-                        stage: processing.stage
-                    )
-                }
-                processing.updatedAt = Date()
-                item.versions[location.versionIndex].processing = processing
+            saveEdit {
+                try await $0.relinkArtifact(original, to: replacement, itemID: itemID, versionID: versionID)
             }
-            item.updatedAt = Date()
-
-            if let itemIndex = envelope.items.firstIndex(where: { $0.id == itemID }) {
-                envelope.items[itemIndex] = item
-                rebuildProjectionCache()
-                clearSelectionIfHiddenByProjection()
-            }
-            persistItem(item)
         } catch {
             showToast(CoreL10n.t(L.Library.selectedFileOutsideManagedFolder), style: .warning)
         }
@@ -1130,68 +1121,44 @@ final class LibraryWorkspaceModel: ObservableObject {
     // leave `updatedAt` alone so editing them never reorders the list.
 
     func setPinned(_ pinned: Bool, itemID: UUID? = nil) {
-        guard var item = libraryItem(id: itemID ?? selectedItemID),
-              item.isPinned != pinned else { return }
-        item.isPinned = pinned
-        persistItem(item)
+        guard let item = libraryItem(id: itemID ?? selectedItemID),
+              item.isPinned != pinned,
+              libraryAcceptsChanges() else { return }
+        saveEdit { try await $0.setPinned(pinned, itemID: item.id) }
     }
 
     /// Saves a note only when its text really changed, so opening an item
     /// never rewrites it.
     func updateNote(_ note: String, itemID: UUID) {
-        guard var item = libraryItem(id: itemID) else { return }
+        guard let item = libraryItem(id: itemID) else { return }
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
         let next: String? = trimmed.isEmpty ? nil : trimmed
         guard next != item.note else { return }
-        item.note = next
-        persistItem(item)
+        guard libraryAcceptsChanges() else { return }
+        saveEdit { try await $0.setNote(next, itemID: itemID) }
     }
 
     func addTag(_ rawTag: String, itemID: UUID) {
-        guard var item = libraryItem(id: itemID) else { return }
+        guard let item = libraryItem(id: itemID) else { return }
         let tag = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !tag.isEmpty,
               !item.tags.contains(where: { $0.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame }) else {
             return
         }
 
-        item.tags.append(tag)
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await store.upsert(item)
-                try await store.mutate { library in
-                    if !library.tags.contains(where: { $0.name.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame }) {
-                        library.tags.append(LibraryTag(name: tag))
-                    }
-                }
-                try await reloadLibrary()
-            } catch {
-                libraryOperationFailed(error)
-            }
-        }
+        guard libraryAcceptsChanges() else { return }
+        saveEdit { try await $0.addTag(tag, itemID: itemID) }
     }
 
     /// Removes a tag from one item. A tag that no item uses any more also
     /// leaves the sidebar.
     func removeTag(_ tag: String, itemID: UUID) {
-        guard var item = libraryItem(id: itemID),
-              item.tags.contains(tag) else { return }
-        item.tags.removeAll { $0 == tag }
+        guard libraryItem(id: itemID)?.tags.contains(tag) == true,
+              libraryAcceptsChanges() else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await store.upsert(item)
-                try await store.mutate { library in
-                    let stillUsed = library.items.contains { stored in
-                        stored.tags.contains { $0.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame }
-                    }
-                    if !stillUsed {
-                        library.tags.removeAll {
-                            $0.name.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame
-                        }
-                    }
-                }
+                try await store.removeTag(tag, itemID: itemID)
                 try await reloadLibrary()
                 let stillListed = envelope.tags.contains {
                     $0.name.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame
@@ -1212,6 +1179,11 @@ final class LibraryWorkspaceModel: ObservableObject {
         // A task that is still working keeps its record: removal is undoable,
         // stopping a download is not. The user cancels first, then removes.
         guard canRemoveFromLibrary(itemID: targetItemID) else { return }
+        if accessProblem != nil, unsavedItemIDs.contains(targetItemID) {
+            removeUnsavedItem(targetItemID)
+            return
+        }
+        guard libraryAcceptsChanges() else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -1235,22 +1207,50 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     func undoRemoveFromLibrary() {
         guard let removedItemForUndo else { return }
+        if accessProblem != nil, unsavedItemIDs.contains(removedItemForUndo.id) {
+            undoRemoveUnsavedItem(removedItemForUndo)
+            return
+        }
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await store.upsert(removedItemForUndo)
+                try await store.insertIfAbsent(removedItemForUndo)
                 suppressedQueueLibraryItemIDs.remove(removedItemForUndo.id)
                 try await reloadLibrary()
                 selectedItemID = removedItemForUndo.id
-                self.removedItemForUndo = nil
-                undoRemovalAvailable = false
-                if toast?.action == .undoRemoval {
-                    dismissToast()
-                }
+                discardUndo()
             } catch {
                 libraryOperationFailed(error)
             }
         }
+    }
+
+    private func discardUndo() {
+        removedItemForUndo = nil
+        undoRemovalAvailable = false
+        if toast?.action == .undoRemoval {
+            dismissToast()
+        }
+    }
+
+    /// A download that was never written to the library only has to leave the
+    /// list of this session.
+    private func removeUnsavedItem(_ itemID: UUID) {
+        guard let item = libraryItem(id: itemID) else { return }
+        suppressedQueueLibraryItemIDs.insert(itemID)
+        envelope.items.removeAll { $0.id == itemID }
+        removedItemForUndo = item
+        undoRemovalAvailable = true
+        showToast(CoreL10n.t(L.Library.removed), action: .undoRemoval)
+    }
+
+    private func undoRemoveUnsavedItem(_ item: MoongateCore.LibraryItem) {
+        suppressedQueueLibraryItemIDs.remove(item.id)
+        if libraryItem(id: item.id) == nil {
+            envelope.items.append(item)
+        }
+        selectedItemID = item.id
+        discardUndo()
     }
 
     func importRecoveredVideos() {
@@ -1418,6 +1418,7 @@ final class LibraryWorkspaceModel: ObservableObject {
             // Only a failed read means the library cannot be opened.
             try await reloadLibrary()
             accessProblem = nil
+            unsavedItemIDs = []
             // Downloads that were only shown from memory are not saved yet.
             queueSynchronizationGate.invalidateAfterFailure()
             restoreDamagedFileNotice()
@@ -1445,6 +1446,18 @@ final class LibraryWorkspaceModel: ObservableObject {
         Task { [weak self] in
             await self?.bootstrap()
         }
+    }
+
+    var updater: UpdateService { appModel.updater }
+
+    /// The same steps as Check for Updates in the app menu: with open tasks it
+    /// shows the reason in Settings instead.
+    func checkForUpdates() {
+        guard !updater.blockInstallDueToOpenTasks(count: appModel.queue.openTaskCount) else {
+            appModel.openSettings(paneID: SettingsPane.general.rawValue)
+            return
+        }
+        updater.checkForUpdates()
     }
 
     func showLibraryFileInFinder() {
@@ -1490,7 +1503,8 @@ final class LibraryWorkspaceModel: ObservableObject {
         if case LibraryStoreError.unsupportedSchemaVersion = error {
             accessProblem = .newerVersion
         }
-        showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
+        // Trying again cannot help while the library cannot be opened.
+        showToast(CoreL10n.t(accessProblem == nil ? L.Library.updateFailed : L.Library.cannotOpen), style: .warning)
     }
 
     private func discoverRecoveryIfNeeded() async {
@@ -1517,11 +1531,12 @@ final class LibraryWorkspaceModel: ObservableObject {
     // MARK: - File menu
 
     /// The File menu can ask before the library has been read, also by opening
-    /// the main window first. The request waits until then.
+    /// the main window first, or while a sheet is up. The request waits until
+    /// the library is there and the sheet is gone.
     private func runPendingLibraryCommand() {
-        guard isLoaded, let command = AppWorkspaceCommand.pendingLibraryCommand else { return }
+        guard isLoaded, !isPresentingSheet,
+              let command = AppWorkspaceCommand.pendingLibraryCommand else { return }
         AppWorkspaceCommand.pendingLibraryCommand = nil
-        guard processingSheet == nil, !showRecoverySheet, !showBackupSheet else { return }
         switch command {
         case AppWorkspaceCommand.findVideosOnDiskRequested:
             findVideosOnDisk()
@@ -1532,11 +1547,16 @@ final class LibraryWorkspaceModel: ObservableObject {
         }
     }
 
+    private var isPresentingSheet: Bool {
+        processingSheet != nil || showRecoverySheet || showBackupSheet
+            || appModel.showOnboarding || appModel.showDependencySetup || appModel.loginSite != nil
+            || MainWindowPresenter.shared.window?.attachedSheet != nil
+    }
+
     func findVideosOnDisk() {
         guard libraryAcceptsChanges() else { return }
-        // A running download writes partial videos into the same folder.
-        guard !appModel.queue.items.contains(where: { Self.writesFiles($0.stage) }) else {
-            showToast(CoreL10n.t(L.Library.findOnDiskWait), style: .warning)
+        if let reason = Self.findOnDiskBlocker(appModel.queue.items.map { ($0.stage, $0.isPaused) }) {
+            showToast(reason, style: .warning)
             return
         }
         Task { [weak self] in
@@ -1553,6 +1573,15 @@ final class LibraryWorkspaceModel: ObservableObject {
                 libraryOperationFailed(error)
             }
         }
+    }
+
+    /// An unfinished download has partial videos in the same folder. A paused
+    /// one never finishes by itself, so waiting for it would not help.
+    static func findOnDiskBlocker(_ tasks: [(stage: QueueManager.ItemStage, isPaused: Bool)]) -> String? {
+        let writing = tasks.filter { writesFiles($0.stage) }
+        guard !writing.isEmpty else { return nil }
+        let allPaused = writing.allSatisfy { $0.isPaused && $0.stage != .cancelling }
+        return CoreL10n.t(allPaused ? L.Library.findOnDiskPaused : L.Library.findOnDiskWait)
     }
 
     private static func writesFiles(_ stage: QueueManager.ItemStage) -> Bool {
@@ -1580,8 +1609,18 @@ final class LibraryWorkspaceModel: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
+                let previousIDs = Set(envelope.items.map(\.id))
                 let count = try await store.importBackup(at: backup.url)
                 try await reloadLibrary()
+                // A video that is back can be saved to again, and undoing its
+                // removal has nothing left to do.
+                let restored = envelope.items.filter { !previousIDs.contains($0.id) }
+                if let removedItemForUndo, Self.isBack(removedItemForUndo, in: restored) {
+                    discardUndo()
+                }
+                suppressedQueueLibraryItemIDs.subtract(restored.map(\.id))
+                queueSynchronizationGate.invalidateAfterFailure()
+                receiveQueue(appModel.queue.items)
                 showToast(
                     Self.restoreResult(restored: count, unreadable: backup.unreadableItemCount),
                     style: backup.unreadableItemCount > 0 ? .warning : .info
@@ -1590,6 +1629,18 @@ final class LibraryWorkspaceModel: ObservableObject {
                 showToast(CoreL10n.t(L.Library.backupFailed), style: .warning)
             }
         }
+    }
+
+    /// Whether restored records include a removed one, under its own id or as
+    /// another record of the same files.
+    nonisolated static func isBack(
+        _ removed: MoongateCore.LibraryItem,
+        in restored: [MoongateCore.LibraryItem]
+    ) -> Bool {
+        if restored.contains(where: { $0.id == removed.id }) { return true }
+        let paths = Set(removed.versions.flatMap(\.artifacts).map(\.relativePath))
+        return !paths.isEmpty
+            && paths.isSubset(of: restored.flatMap(\.versions).flatMap(\.artifacts).map(\.relativePath))
     }
 
     static func restoreResult(restored: Int, unreadable: Int) -> String {
@@ -1609,11 +1660,13 @@ final class LibraryWorkspaceModel: ObservableObject {
         return true
     }
 
-    private func persistItem(_ item: MoongateCore.LibraryItem) {
+    /// Saves one change to the library as it is stored now. Never write back a
+    /// whole item from `envelope`: a task may have saved a newer one.
+    private func saveEdit(_ edit: @escaping @Sendable (LibraryStore) async throws -> Void) {
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await store.upsert(item)
+                try await edit(store)
                 try await reloadLibrary()
             } catch {
                 libraryOperationFailed(error)
@@ -1840,6 +1893,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     private func showWithoutSaving(_ snapshots: [QueueLibrarySnapshot]) {
         var shown = envelope
         Self.apply(snapshots, to: &shown)
+        unsavedItemIDs.formUnion(Set(shown.items.map(\.id)).subtracting(envelope.items.map(\.id)))
         if shown != envelope {
             envelope = shown
         }
