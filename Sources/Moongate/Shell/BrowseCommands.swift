@@ -229,15 +229,28 @@ private struct WorkspaceObserver<Content: View>: View {
 }
 
 /// Menu shortcuts reach the menu before a text field sees them. Where a
-/// shortcut also edits text, the field being edited gets it instead.
+/// shortcut also edits text, the field being edited gets it instead. A menu
+/// item chosen with the mouse always runs its command.
 @MainActor
-private enum TextEditing {
+enum TextEditing {
     static func perform(_ selector: Selector) -> Bool {
-        guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isEditable else {
+        guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+              givesKeysToText(editorIsEditable: editor.isEditable, eventType: NSApp.currentEvent?.type) else {
             return false
         }
         editor.doCommand(by: selector)
         return true
+    }
+
+    /// Only a pointer click is certainly not the shortcut being typed.
+    nonisolated static func givesKeysToText(editorIsEditable: Bool, eventType: NSEvent.EventType?) -> Bool {
+        guard editorIsEditable else { return false }
+        switch eventType {
+        case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp:
+            return false
+        default:
+            return true
+        }
     }
 }
 

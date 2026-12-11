@@ -738,6 +738,9 @@ final class LibraryWorkspaceModel: ObservableObject {
                 play(itemID: itemID, explainsInPlace: explainsInPlace)
             }
         case .unavailable:
+            // The full page offers the default app itself; a file found
+            // unplayable only after a check must not open another app on top.
+            guard !explainsInPlace else { return }
             NSWorkspace.shared.open(url)
         }
     }

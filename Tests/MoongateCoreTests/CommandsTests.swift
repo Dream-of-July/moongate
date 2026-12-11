@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Foundation
 import XCTest
@@ -196,6 +197,21 @@ final class CommandsTests: XCTestCase {
         XCTAssertNil(restored.browseLayout)
         XCTAssertEqual(restored.browseOrder, .added)
         XCTAssertEqual(restored.sidebarDestination(knownTags: []), .pinned)
+    }
+
+    // MARK: Shortcuts that also edit text
+
+    func testATypedShortcutEditsTheTextBeingEdited() {
+        XCTAssertTrue(TextEditing.givesKeysToText(editorIsEditable: true, eventType: .keyDown))
+        XCTAssertFalse(TextEditing.givesKeysToText(editorIsEditable: false, eventType: .keyDown))
+    }
+
+    func testAMenuItemChosenWithTheMouseRunsItsCommand() {
+        // Clicking Remove from Library while a note is being edited must not
+        // delete part of the note instead.
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp, .rightMouseUp] {
+            XCTAssertFalse(TextEditing.givesKeysToText(editorIsEditable: true, eventType: type))
+        }
     }
 
     // MARK: Playability
