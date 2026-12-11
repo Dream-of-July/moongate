@@ -297,6 +297,8 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
 
     final class DownloadProgressTracker: @unchecked Sendable {
         private var expectedMediaDownloads: Int
+        /// yt-dlp reports subtitle files with the same percentage lines as media.
+        private(set) var isTransferringSubtitle = false
         private var completedMediaDownloads = 0
         private var lastRawFraction: Double?
         private var lastDisplayedFraction: Double?
@@ -312,6 +314,17 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                   let range = line.range(of: "Downloading 1 format(s): ", options: .backwards) else { return }
             expectedMediaDownloads = line[range.upperBound...].split(separator: "+").count
         }
+
+        func noteDestination(fromLine line: String) {
+            let prefix = "[download] Destination: "
+            guard line.hasPrefix(prefix) else { return }
+            let fileExtension = URL(fileURLWithPath: String(line.dropFirst(prefix.count))).pathExtension.lowercased()
+            isTransferringSubtitle = Self.subtitleExtensions.contains(fileExtension)
+        }
+
+        private static let subtitleExtensions: Set<String> = [
+            "srt", "vtt", "ass", "ssa", "ttml", "srv1", "srv2", "srv3", "json3", "lrc",
+        ]
 
         func normalizedEtaText(_ text: String?) -> String? {
             expectedMediaDownloads > 1 ? nil : text
@@ -1664,7 +1677,9 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         progress: @Sendable (DownloadProgress) -> Void
     ) {
         state.noteChosenFormats(fromLine: line)
+        state.noteDestination(fromLine: line)
         if line.hasPrefix("MGP|") {
+            guard !state.isTransferringSubtitle else { return }
             let parts = line.split(separator: "|", omittingEmptySubsequences: false)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
             var percent: Double?

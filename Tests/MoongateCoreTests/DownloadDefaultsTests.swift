@@ -29,9 +29,19 @@ final class DownloadDefaultsTests: XCTestCase {
         XCTAssertEqual(DownloadResolution(identifier: "best"), .best)
         XCTAssertEqual(DownloadResolution(identifier: "bv*[height<=1080]+ba/b[height<=1080]"), .upTo1080p)
         XCTAssertEqual(DownloadResolution(identifier: "bv*[height<=720]+ba/b[height<=720]"), .upTo720p)
-        for exact in [YtDlpEngine.videoTierFormatSelector(height: 1080), "audio", "137+140", ""] {
+        for exact in [YtDlpEngine.videoTierFormatSelector(height: 1080), "audio", "137+140", "",
+                      "best[height<=720]", "best[ext=mp4]/best", "1080p["] {
             XCTAssertNil(DownloadResolution(identifier: exact))
             XCTAssertEqual(DownloadResolution.ytDlpSelector(for: exact), exact)
+        }
+    }
+
+    func testSelectorsStayWellWithinWhatTheDownloaderCanRead() {
+        for resolution in DownloadResolution.allCases {
+            for codecs in codecPreferences {
+                let branches = resolution.selector(preferring: codecs).components(separatedBy: "/")
+                XCTAssertLessThan(branches.count, 290)
+            }
         }
     }
 
@@ -278,6 +288,21 @@ final class DownloadDefaultsTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(percent(after: "[info] id: Downloading 1 format(s): 137+140")), 40, accuracy: 0.01)
         XCTAssertEqual(try XCTUnwrap(percent(after: "[info] id: Downloading subtitles: en")), 40, accuracy: 0.01)
     }
+
+    func testASubtitleDoesNotCountAsDownloadProgress() {
+        let tracker = YtDlpEngine.DownloadProgressTracker(expectedMediaDownloads: 2)
+        let reported = Reported()
+        for line in [
+            "[info] x: Downloading 1 format(s): mux",
+            "[download] Destination: /tmp/a [x].en.srt", "MGP|100.0%|1MiB/s|0",
+            "[download] Destination: /tmp/a [x].mp4", "MGP| 10.0%|1MiB/s|9", "MGP| 50.0%|1MiB/s|5",
+        ] {
+            YtDlpEngine.handleOutputLine(line, state: tracker) { reported.values.append($0.percent ?? -1) }
+        }
+        XCTAssertEqual(reported.values, [10, 50])
+    }
+
+    private final class Reported: @unchecked Sendable { var values: [Double] = [] }
 
     // MARK: H.265 label
 

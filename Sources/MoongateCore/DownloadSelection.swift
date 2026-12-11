@@ -103,9 +103,14 @@ public enum DownloadResolution: String, Codable, Sendable, Equatable, CaseIterab
         case "bv*[height<=720]+ba/b[height<=720]": return (.upTo720p, [])
         default: break
         }
-        let parts = identifier.split(separator: "[", maxSplits: 1)
+        let parts = identifier.split(separator: "[", maxSplits: 1, omittingEmptySubsequences: false)
         guard let name = parts.first, let resolution = Self(rawValue: String(name)) else { return nil }
         guard parts.count == 2 else { return (resolution, []) }
+        // "best[height<=720]" is a yt-dlp selector, not a stored choice.
+        guard identifier.hasSuffix("]"),
+              parts[1].dropLast().allSatisfy({ $0 == "," || ($0.isASCII && ($0.isLetter || $0.isNumber)) }) else {
+            return nil
+        }
         // An unknown codec from a later version is skipped, not fatal.
         let codecs = parts[1].dropLast().split(separator: ",").compactMap { VideoCodecFamily(rawValue: String($0)) }
         return (resolution, codecs)
@@ -129,9 +134,10 @@ public enum DownloadResolution: String, Codable, Sendable, Equatable, CaseIterab
         "bv*\(filters)+ba/b\(filters)"
     }
 
-    /// Widths and heights of common landscape and portrait sizes.
+    /// Widths and heights of common landscape and portrait sizes. yt-dlp reads
+    /// alternatives recursively and gives up at about 330, so add with care.
     private static let steps = [
-        3840, 2560, 2160, 1920, 1600, 1440, 1280, 1200, 1080, 1024, 960, 854,
-        720, 640, 576, 540, 480, 426, 360, 320, 240,
+        3840, 2560, 2160, 1920, 1440, 1280, 1080, 1024, 960, 854,
+        720, 640, 576, 540, 480, 360, 320, 240,
     ]
 }

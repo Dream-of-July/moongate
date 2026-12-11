@@ -922,6 +922,11 @@ final class QueueManager: ObservableObject {
                     finishPipelineFailure(id: id, generation: generation, error: error)
                     return
                 }
+            } else {
+                // A retry may carry on from a download that was cancelled
+                // before its H.265 label was changed.
+                await relabelHEVCIfNeeded(downloadFiles, control: control)
+                guard ensureRunActive(context) else { return }
             }
         } else {
             do {
