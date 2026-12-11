@@ -27,13 +27,14 @@ private final class DataBuffer: @unchecked Sendable {
 }
 
 /// yt-dlp 合并前分轨文件与合并临时文件的命名规则，取消清理和「在磁盘上找视频」共用。
+/// 同一视频的其它版本在 "[id]" 后带编号，如 "<title> [id] 2.f137.mp4"。
 /// yt-dlp 把每路流命名为 "<title> [id].f<format_id>.<ext>"，合并中间文件为 "<title> [id].temp.<ext>"。
 /// format_id 可以是数字开头（137、251-drc）、协议前缀（hls-1080、hls-audio-en、http-dash-audio、dash-video=1000，
 /// 可以不含数字），或 "<字母>-…数字…"。字幕 "[id].fr.srt"、成品 "[id].mp4"、不带 "[id]" 的名字一律不匹配。
 enum DownloadIntermediateNaming {
     private static let subtitleExtensions: Set<String> = ["srt", "vtt", "ass", "ssa", "lrc", "ttml"]
     private static let pattern =
-        #"\[[^\[\]]+\]\.(?:temp|f(?:[0-9][\w-]*|(?:hls|dash|http|https|m3u8|rtmp|ism|mss)(?:-[\w.=-]*)?|[A-Za-z]+-[\w.=-]*[0-9][\w.=-]*))$"#
+        #"\[[^\[\]]+\](?: [0-9]+)?\.(?:temp|f(?:[0-9][\w-]*|(?:hls|dash|http|https|m3u8|rtmp|ism|mss)(?:-[\w.=-]*)?|[A-Za-z]+-[\w.=-]*[0-9][\w.=-]*))$"#
 
     static func isSeparateStream(fileName: String) -> Bool {
         let url = URL(fileURLWithPath: fileName)

@@ -91,6 +91,7 @@ struct ContentView: View {
             }
             .sheet(item: $presentedSheet, onDismiss: { reconcileSheets() }) { sheet in
                 sheetContent(for: sheet)
+                    .sheetFollowsContentHeight()
             }
     }
 

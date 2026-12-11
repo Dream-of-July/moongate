@@ -38,18 +38,6 @@ final class MacOSQueueBoundaryTests: XCTestCase {
                       "队列版本身份必须由调用方透传，而不是在执行期临时生成")
     }
 
-    func testReprocessTranscodingPreservesItsInitialArtifact() throws {
-        let source = try queueManagerSource()
-        let helper = try XCTUnwrap(functionBody(named: "transcodeExistingVideoIfNeeded", in: source))
-
-        XCTAssertTrue(source.contains("initialFiles: [URL]"),
-                      "转码 helper 必须知道哪些文件来自重新处理的初始快照")
-        XCTAssertTrue(helper.contains("isInitialArtifact"),
-                      "重新处理的输入文件必须显式被标记为要保留")
-        XCTAssertTrue(helper.contains("if transcoded != videoFile && !isInitialArtifact"),
-                      "重新处理不能在转码完成后删除旧版本的输入产物")
-    }
-
     func testQueueRunContextUsesOneImmutableProcessingSnapshot() throws {
         let source = try queueManagerSource()
         let beginRun = try XCTUnwrap(functionBody(named: "beginRun", in: source))

@@ -41,6 +41,13 @@ struct ExistingDownload {
                 guard wanted > 0, found > 0 else { return true }
                 return abs(found - wanted) / wanted < 0.05
             }
+            // Some sites state only the height, which for a portrait video may
+            // mean its short side.
+            if let height, height > 0, let otherWidth, let otherHeight {
+                return [otherHeight, min(otherWidth, otherHeight)].contains {
+                    abs(Double($0 - height)) / Double(height) < 0.05
+                }
+            }
             return true
         }
     }

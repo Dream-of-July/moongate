@@ -293,12 +293,13 @@ final class MissingRuntimeFailureTests: XCTestCase {
             "T [x].f137.mp4", "T [x].f251-drc.webm", "T [x].f30080.mp4", "T [x].fhls-1080p.mp4",
             "T [x].fhls-audio-en.mp4", "T [x].fhls-fastly_skyfire-audio-high-Original.mp4",
             "T [x].fhttp-dash-audio.m4a", "T [x].fdash-video=1000.mp4", "T [x].fhttps-720.mp4", "T [x].temp.mp4",
+            "T [x] 2.f137.mp4", "T [x] 12.temp.mp4",
         ] {
             XCTAssertTrue(DownloadIntermediateNaming.isSeparateStream(fileName: name), name)
         }
         for name in [
             "T [x].fr.srt", "T [x].fil.vtt", "T [x].fr.mp4", "T [x].fil.mp4", "T [x].mp4", "T [x].en.srt",
-            "T.f137.mp4", "T.temp.mp4", "T [x].f137.srt", "T [x] notes.f137.mp4",
+            "T.f137.mp4", "T.temp.mp4", "T [x].f137.srt", "T [x] notes.f137.mp4", "T [x] 2.mp4",
         ] {
             XCTAssertFalse(DownloadIntermediateNaming.isSeparateStream(fileName: name), name)
         }

@@ -61,6 +61,16 @@ final class ExistingDownloadTests: XCTestCase {
         XCTAssertNil(number)
     }
 
+    func testHeightAloneTellsSizesApart() async {
+        let choice = ExistingDownload.Choice(path: "/v/a [x].mp4", codec: nil, width: nil, height: 1080)
+        let smaller = await suffix(choice, onDisk: ["a [x].mp4": ("h264", 640, 360)])
+        XCTAssertEqual(smaller, 2)
+        let landscape = await suffix(choice, onDisk: ["a [x].mp4": ("h264", 1920, 1080)])
+        XCTAssertNil(landscape)
+        let portrait = await suffix(choice, onDisk: ["a [x].mp4": ("h264", 1080, 1920)])
+        XCTAssertNil(portrait)
+    }
+
     func testNumberGoesBeforeTheExtension() {
         XCTAssertEqual(YtDlpEngine.numberedTemplate("a [%(id)s].%(ext)s", 2), "a [%(id)s] 2.%(ext)s")
     }

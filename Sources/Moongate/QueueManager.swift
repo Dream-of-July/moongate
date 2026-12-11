@@ -231,6 +231,12 @@ final class QueueManager: ObservableObject {
         var statusText: String?
         /// 已落盘的产物（下载文件、译文、烧录视频）
         var resultFiles: [URL]
+        /// The video this task downloaded itself. A conversion may remove it
+        /// afterwards; files the task merely started from stay.
+        var downloadedVideo: URL?
+        /// A conversion started and has not finished. A retry then converts
+        /// the file that is already here instead of downloading it again.
+        var isConversionPending = false
         /// 仅在对应引擎真正被调用后写入。配置模型与实际调用模型
         /// 分开保存，避免资料库把待开始草稿误标为已执行的模型。
         var executedModels: LibraryActualModels = .init()
@@ -962,7 +968,13 @@ final class QueueManager: ObservableObject {
                     downloadFiles.append(subtitle)
                 }
                 completeProgressPhase(id, generation: generation, phase: .download)
-                update(id, generation: generation) { $0.resultFiles = downloadFiles; $0.clearProgress() }
+                update(id, generation: generation) {
+                    $0.resultFiles = downloadFiles
+                    $0.downloadedVideo = downloadFiles.first {
+                        Self.videoExtensions.contains($0.pathExtension.lowercased())
+                    }
+                    $0.clearProgress()
+                }
                 if !Transcoder.needsProcessing(request.outputFormat) {
                     await relabelHEVCIfNeeded(downloadFiles, control: control)
                     guard ensureRunActive(context) else { return }
@@ -1371,6 +1383,7 @@ final class QueueManager: ObservableObject {
             $0.statusText = nil
             $0.isPostDownloadProcessing = true
             $0.postDownloadProcessingKind = .transcoding
+            $0.isConversionPending = true
             self.applyProgress(&$0, id: id, generation: generation, phase: .transcode, phaseProgress: nil)
         }
         // Transcoder probes the actual artifact; the HDR preference is only a
@@ -1395,10 +1408,9 @@ final class QueueManager: ObservableObject {
             throw MoongateError.cancelled
         }
 
-        let isInitialArtifact = initialFiles.contains {
-            $0.standardizedFileURL == videoFile.standardizedFileURL
-        }
-        if transcoded != videoFile && !isInitialArtifact {
+        if transcoded != videoFile, Self.mayRemoveConversionSource(
+            videoFile, initialFiles: initialFiles, downloadedVideo: item(id)?.downloadedVideo
+        ) {
             try? FileManager.default.removeItem(at: videoFile)
         }
         var resultFiles = files.map { $0 == videoFile ? transcoded : $0 }
@@ -1406,12 +1418,21 @@ final class QueueManager: ObservableObject {
         completeProgressPhase(id, generation: generation, phase: .transcode)
         update(id, generation: generation) {
             $0.resultFiles = resultFiles
+            $0.isConversionPending = false
             $0.clearProgress()
             $0.statusText = nil
             $0.isPostDownloadProcessing = false
             $0.postDownloadProcessingKind = nil
         }
         return resultFiles
+    }
+
+    /// Only a file this task downloaded itself may go after a conversion. One
+    /// it was started with can belong to an earlier version of the video.
+    static func mayRemoveConversionSource(_ video: URL, initialFiles: [URL], downloadedVideo: URL?) -> Bool {
+        let video = video.standardizedFileURL
+        return downloadedVideo?.standardizedFileURL == video
+            || !initialFiles.contains { $0.standardizedFileURL == video }
     }
 
     /// Makes an H.265 download open in the system player. Nothing is
@@ -1750,7 +1771,11 @@ final class QueueManager: ObservableObject {
         let hasVideo = old.resultFiles.contains {
             Self.videoExtensions.contains($0.pathExtension.lowercased())
         }
-        let skipDownload = hasVideo && old.chineseMode != .off
+        let canResumeConversion = old.isConversionPending && old.resultFiles.contains {
+            Self.videoExtensions.contains($0.pathExtension.lowercased())
+                && FileManager.default.fileExists(atPath: $0.path)
+        }
+        let skipDownload = canResumeConversion || (hasVideo && old.chineseMode != .off)
         let refreshedSettings = retrySettingsRefresher?(old.settings) ?? old.settings
         let newControl = TaskControlToken()
         update(id) {
@@ -1766,7 +1791,11 @@ final class QueueManager: ObservableObject {
             $0.needsLogin = nil
             $0.executedModels = .init()
             $0.statusText = skipDownload ? nil : CoreL10n.t(L.Queue.retryDownloadAndProcess)
-            if !skipDownload { $0.resultFiles = [] }
+            if !skipDownload {
+                $0.resultFiles = []
+                $0.downloadedVideo = nil
+            }
+            $0.isConversionPending = false
             $0.skipDownloadWhenStarted = skipDownload
             $0.task = nil
         }
