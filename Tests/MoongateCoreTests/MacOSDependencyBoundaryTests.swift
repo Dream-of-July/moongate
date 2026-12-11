@@ -39,13 +39,35 @@ final class MacOSDependencyBoundaryTests: XCTestCase {
             hintExpression: "localizer.t(L.Dependency.installHint)"
         )
 
-        // 安装只会由这一个按钮触发：打开窗口、刷新、关闭都不会安装任何东西。
+        let updateButton = try XCTUnwrap(functionBody(prefix: "private var updateButton", in: sheet))
+        XCTAssertTrue(updateButton.contains("installer.update()"))
+        XCTAssertTrue(updateButton.contains(".disabled(installer.isRunning)"))
+        assertButtonCopy(
+            updateButton,
+            helpExpression: "localizer.t(L.Dependency.updateHelp)",
+            hintExpression: "localizer.t(L.Dependency.updateHint)"
+        )
+        let secondaryUpdate = try XCTUnwrap(functionBody(prefix: "private var secondaryUpdateButton", in: sheet))
+        XCTAssertTrue(secondaryUpdate.contains("installer.update()"))
+        XCTAssertFalse(secondaryUpdate.contains(".borderedProminent"), "平时的更新入口不抢主按钮")
+        assertButtonCopy(
+            secondaryUpdate,
+            helpExpression: "localizer.t(L.Dependency.updateHelp)",
+            hintExpression: "localizer.t(L.Dependency.updateHint)"
+        )
+
+        // 安装、更新只会由对应按钮触发：打开窗口、刷新、关闭都不会安装或更新任何东西。
         XCTAssertEqual(sheet.components(separatedBy: "installer.install()").count - 1, 1)
-        XCTAssertEqual(sheet.components(separatedBy: ".buttonStyle(.borderedProminent)").count - 1, 3,
-                       "完成 / 安装 / 去官网三选一，任何时候只显示一个主按钮")
+        XCTAssertEqual(sheet.components(separatedBy: "installer.update()").count - 1, 2)
+        XCTAssertEqual(sheet.components(separatedBy: ".buttonStyle(.borderedProminent)").count - 1, 4,
+                       "完成 / 安装 / 去官网 / 更新四选一，任何时候只显示一个主按钮")
         let primary = try XCTUnwrap(functionBody(prefix: "private var primaryButton", in: sheet))
-        XCTAssertTrue(primary.contains("} else if installer.allInstalled {"))
-        XCTAssertTrue(primary.contains("} else if installer.brewAvailable {"))
+        XCTAssertTrue(primary.contains("} else if !installer.allInstalled {"), "缺组件时先装齐")
+        XCTAssertTrue(primary.contains("if installer.brewAvailable {"))
+        XCTAssertTrue(primary.contains("} else if offersPrimaryUpdate {"))
+        let offersUpdate = try XCTUnwrap(functionBody(prefix: "private var offersPrimaryUpdate", in: sheet))
+        XCTAssertTrue(offersUpdate.contains("isUpdateRecovery"), "只有因组件过旧打开时，更新才是主按钮")
+        XCTAssertTrue(offersUpdate.contains("case .updated, .alreadyCurrent:"))
 
         XCTAssertFalse(sheet.contains("installer.installOptional(component)"))
         XCTAssertFalse(sheet.contains("model.openLocalASRSettings()"))
@@ -58,7 +80,11 @@ final class MacOSDependencyBoundaryTests: XCTestCase {
         let source = try dependencySetupSource()
 
         let closeButton = try XCTUnwrap(functionBody(prefix: "private var closeButton", in: source))
-        XCTAssertTrue(closeButton.contains("Text(installer.isRunning ? localizer.t(L.Dependency.cancelInstallAndClose) : localizer.t(L.Common.close))"))
+        XCTAssertTrue(closeButton.contains("Text(closeButtonTitle)"))
+        let titleBody = try XCTUnwrap(functionBody(prefix: "private var closeButtonTitle", in: source))
+        XCTAssertTrue(titleBody.contains("localizer.t(L.Common.close)"))
+        XCTAssertTrue(titleBody.contains("localizer.t(L.Dependency.cancelInstallAndClose)"))
+        XCTAssertTrue(titleBody.contains("localizer.t(L.Dependency.cancelUpdateAndClose)"))
         XCTAssertTrue(closeButton.contains("installer.cancel()"))
         XCTAssertTrue(closeButton.contains("model.closeDependencySetup()"))
         XCTAssertTrue(closeButton.contains(".help(closeButtonHelpText)"))
@@ -66,6 +92,7 @@ final class MacOSDependencyBoundaryTests: XCTestCase {
         XCTAssertTrue(closeButton.contains(".keyboardShortcut(installer.isRunning ? nil : KeyboardShortcut.cancelAction)"),
                       "安装进行中时 Esc 不能顺手把安装终止掉")
         XCTAssertFalse(closeButton.contains("installer.install()"))
+        XCTAssertFalse(closeButton.contains("installer.update()"))
         XCTAssertFalse(closeButton.contains("NSWorkspace.shared.open"))
         XCTAssertFalse(closeButton.localizedCaseInsensitiveContains("token"))
         XCTAssertFalse(closeButton.localizedCaseInsensitiveContains("cookie"))
@@ -74,6 +101,7 @@ final class MacOSDependencyBoundaryTests: XCTestCase {
         XCTAssertTrue(helpBody.contains("installer.isRunning"))
         XCTAssertTrue(helpBody.contains("localizer.t(L.Dependency.closeRunningHelp)"))
         XCTAssertTrue(helpBody.contains("localizer.t(L.Dependency.closeIdleHelp)"))
+        XCTAssertTrue(helpBody.contains("localizer.t(L.Dependency.closeUpdatingHelp)"))
         XCTAssertFalse(helpBody.contains("installer.install()"))
     }
 
@@ -88,6 +116,43 @@ final class MacOSDependencyBoundaryTests: XCTestCase {
         XCTAssertFalse(source.contains("L.Dependency.uninstallAlertTitle"))
         XCTAssertTrue(source.contains("func install()"))
         XCTAssertTrue(source.contains("subcommand: \"install\""))
+    }
+
+    func testDependencyUpdateRunsOnlyFromAClickAndOnlyCountsRealUpgrades() throws {
+        let source = try dependencySetupSource()
+
+        let update = try XCTUnwrap(functionBody(prefix: "func update()", in: source))
+        XCTAssertTrue(update.contains("guard updatePlan.canUpdate else { return }"))
+        XCTAssertTrue(update.contains("runBrew(subcommand: \"upgrade\", formulas: updatePlan.formulas)"))
+        XCTAssertFalse(source.contains("/usr/bin/curl"), "绝不 curl | bash")
+        XCTAssertFalse(source.contains("\"curl\""), "绝不 curl | bash")
+
+        let refresh = try XCTUnwrap(functionBody(prefix: "func refresh() async", in: source))
+        XCTAssertFalse(refresh.contains("runBrew"), "体检只看本机，不运行 Homebrew")
+        XCTAssertTrue(refresh.contains("DependencySetup.updatePlan("))
+
+        let after = try XCTUnwrap(functionBody(prefix: "private func refreshAfterBrew", in: source))
+        XCTAssertTrue(after.contains("DependencySetup.updateOutcome("), "版本真的变了才算更新成功")
+        XCTAssertTrue(after.contains("error = .updateIncomplete(code)"))
+
+        let sheet = try XCTUnwrap(sourceSlice(
+            from: "struct DependencySetupSheet: View {",
+            to: "private func dependencyErrorText",
+            in: source
+        ))
+        XCTAssertTrue(sheet.contains("model.dependencySetupPurpose == .update"))
+        XCTAssertTrue(sheet.contains("if outcome == .updated {"))
+        XCTAssertTrue(sheet.contains("model.recordDependencyUpdateSucceeded()"))
+        XCTAssertEqual(sheet.components(separatedBy: "model.recordDependencyUpdateSucceeded()").count - 1, 1)
+        XCTAssertFalse(sheet.contains(".task { installer.update"), "打开窗口不会自动更新")
+
+        let header = try XCTUnwrap(functionBody(prefix: "private var header", in: sheet))
+        XCTAssertTrue(header.contains("L.Dependency.updateTitle"))
+        XCTAssertTrue(header.contains("L.Dependency.updateDescription"))
+
+        let manual = try XCTUnwrap(functionBody(prefix: "private func manualUpdateInstruction", in: sheet))
+        XCTAssertTrue(manual.contains("L.Dependency.manualUpdateYtDlp"))
+        XCTAssertTrue(manual.contains("L.Dependency.manualUpdateDeno"))
     }
 
     func testDependencySetupSheetExposesAccessibleStatusSemantics() throws {
@@ -119,8 +184,11 @@ final class MacOSDependencyBoundaryTests: XCTestCase {
         XCTAssertTrue(logBody.contains(".accessibilityLabel(localizer.t(L.Dependency.logAccessibility))"))
 
         let progressBody = try XCTUnwrap(functionBody(prefix: "private var installProgress", in: source))
-        XCTAssertTrue(progressBody.contains("Text(localizer.t(L.Dependency.installing))"))
-        XCTAssertTrue(progressBody.contains(".accessibilityLabel(localizer.t(L.Dependency.installingMissingAccessibility))"))
+        XCTAssertTrue(progressBody.contains("localizer.t(L.Dependency.installing)"))
+        XCTAssertTrue(progressBody.contains("localizer.t(L.Dependency.updating)"))
+        XCTAssertTrue(progressBody.contains(".accessibilityLabel("))
+        XCTAssertTrue(progressBody.contains("localizer.t(L.Dependency.installingMissingAccessibility)"))
+        XCTAssertTrue(progressBody.contains("localizer.t(L.Dependency.updatingAccessibility)"))
 
         let checkingBody = try XCTUnwrap(functionBody(prefix: "private var checkingRow", in: source))
         XCTAssertTrue(checkingBody.contains(".accessibilityLabel(localizer.t(L.Dependency.checkingAccessibility))"))

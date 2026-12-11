@@ -61,6 +61,14 @@ enum LocalRecognitionCapabilitySetupRequest: Equatable {
     }
 }
 
+/// Why the download-component sheet is open. `.update` means a link failed
+/// because the installed downloader is out of date, so the sheet leads with
+/// "Update Components" instead of only checking what is installed.
+enum DependencySetupPurpose: Equatable, Sendable {
+    case setup
+    case update
+}
+
 /// A recovery choice made from the local-recognition capability sheet for a
 /// deferred task. These are outcomes a person can understand; model/runtime
 /// details remain in the capability implementation.
@@ -206,11 +214,23 @@ final class ViewModel: ObservableObject {
     /// 一键安装依赖的弹层
     @Published var showDependencySetup = false {
         didSet {
-            if oldValue, !showDependencySetup {
+            guard oldValue != showDependencySetup else { return }
+            if showDependencySetup {
+                // 每次打开都重新决定这次是「安装」还是「更新」，并清掉上一次的更新结果。
+                dependencySetupPurpose = requestedDependencySetupPurpose ?? .setup
+                requestedDependencySetupPurpose = nil
+                dependencyUpdateSucceededInSheet = false
+            } else {
                 newDownloadRecoveryDidEnd(wasLogin: false)
             }
         }
     }
+    /// 组件窗这次为什么打开；窗口据此决定标题和主按钮。只在打开时改变。
+    @Published private(set) var dependencySetupPurpose: DependencySetupPurpose = .setup
+    /// 下一次打开组件窗时使用的目的；nil 表示普通的安装/检查。
+    private var requestedDependencySetupPurpose: DependencySetupPurpose?
+    /// 这次打开的组件窗里是否真的更新成功（换上了新版本）。只由用户点击更新后的结果写入。
+    private var dependencyUpdateSucceededInSheet = false
     /// 设置窗里的提示（保存失败 / 请先配置翻译服务）
     @Published var settingsNotice: String?
     /// 入队成功后的一行轻提示（如「已加入队列」）
@@ -553,7 +573,8 @@ final class ViewModel: ObservableObject {
                 recovery: recovery,
                 isLogin: false,
                 jarStamp: nil,
-                loginRetrySignal: queue.loginRetrySignal
+                loginRetrySignal: queue.loginRetrySignal,
+                needsComponentUpdate: Self.componentSetupPurpose(for: carryover.issues) == .update
             )
         case .retry, .translationSettings, .localRecognition, .cloudRecognition, .none:
             return
@@ -571,11 +592,39 @@ final class ViewModel: ObservableObject {
             case .login(let site, let url):
                 self.openLoginForQueueItem(site: site, loginURL: url)
             case .components:
+                self.prepareDependencySetup(purpose: current.needsComponentUpdate ? .update : .setup)
                 self.showDependencySetup = true
             case .retry, .translationSettings, .localRecognition, .cloudRecognition, .none:
                 break
             }
         }
+    }
+
+    /// 留着的链接里有「组件过旧」的，组件窗就以更新为主；否则只是检查和安装。
+    static func componentSetupPurpose(for issues: [NewDownloadIssue]) -> DependencySetupPurpose {
+        let needsUpdate = issues.contains { issue in
+            issue.recovery == .components && issue.kind == .componentOutdated
+        }
+        return needsUpdate ? .update : .setup
+    }
+
+    /// 下一次打开组件窗时以什么为主。窗口已经开着时直接切换。
+    func prepareDependencySetup(purpose: DependencySetupPurpose) {
+        if showDependencySetup {
+            dependencySetupPurpose = purpose
+        } else {
+            requestedDependencySetupPurpose = purpose
+        }
+    }
+
+    /// 组件窗关闭后，更新成功会不会自动重试「新建下载」里留着的链接（只有从那里因组件过旧打开时才会）。
+    var componentUpdateRetriesKeptLinks: Bool {
+        pendingNewDownloadRecovery?.needsComponentUpdate == true
+    }
+
+    /// 组件窗里的更新真的换上了新版本。关闭窗口时据此决定是否自动重试留着的链接。
+    func recordDependencyUpdateSucceeded() {
+        dependencyUpdateSucceededInSheet = true
     }
 
     /// Sheet 重新出现并取回保留内容后调用，避免同一份内容被恢复两次。
@@ -590,6 +639,8 @@ final class ViewModel: ObservableObject {
         /// 登录前该站点验证信息文件的修改时间；登录后变了就说明保存成功。只比较时间，不读内容。
         let jarStamp: Date?
         let loginRetrySignal: Int
+        /// 链接因组件过旧失败：只有组件窗里真的更新成功才算修好。
+        var needsComponentUpdate = false
     }
 
     private static let sheetHandoffDelayNanoseconds: UInt64 = 450_000_000
@@ -610,7 +661,12 @@ final class ViewModel: ObservableObject {
 
     private func newDownloadRecoverySucceeded(_ pending: PendingNewDownloadRecovery) -> Bool {
         guard pending.isLogin else {
-            return DependencySetup.missing.isEmpty
+            // 缺组件：装齐即算修好。组件过旧：组件在不代表修好，必须这次真的更新成功。
+            return DependencySetup.componentRecoverySucceeded(
+                needsUpdate: pending.needsComponentUpdate,
+                updateSucceeded: dependencyUpdateSucceededInSheet,
+                requiredComponentsPresent: DependencySetup.missing.isEmpty
+            )
         }
         // loginCompleted() 会让队列重试登录类失败项；取消登录则不会。
         if queue.loginRetrySignal != pending.loginRetrySignal { return true }

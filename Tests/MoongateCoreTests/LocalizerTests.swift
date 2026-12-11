@@ -324,6 +324,24 @@ final class LocalizerTests: XCTestCase {
         )
     }
 
+    func testDependencyUpdateStringsAreLocalized() {
+        XCTAssertEqual(LocalizedStrings.string(L.Dependency.updateComponents, language: .en), "Update Components")
+        XCTAssertEqual(LocalizedStrings.string(L.Dependency.updateComponents, language: .zhHans), "更新组件")
+        XCTAssertEqual(LocalizedStrings.string(L.Dependency.updateComponents, language: .zhHant), "更新元件")
+        XCTAssertEqual(
+            LocalizedStrings.string(L.Dependency.updateDescription, language: .zhHans),
+            "视频网站最近有改动，需要更新下载组件才能继续解析这个链接。"
+        )
+        XCTAssertEqual(
+            LocalizedStrings.format(L.Dependency.updateIncomplete, language: .en, [1]),
+            "The update did not finish (exit code 1). Check the details."
+        )
+        XCTAssertEqual(
+            LocalizedStrings.format(L.Dependency.manualUpdateOther, language: .zhHant, ["node"]),
+            "node：請用當初安裝它的方式更新。"
+        )
+    }
+
     func testUpdateStringsAreLocalized() {
         XCTAssertEqual(LocalizedStrings.string(L.Update.sectionTitle, language: .en), "Updates")
         XCTAssertEqual(LocalizedStrings.string(L.Update.sectionTitle, language: .zhHans), "更新")

@@ -131,6 +131,8 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
 
         XCTAssertTrue(login.contains("appModel.openLoginForQueueItem("), "登录要打开登录窗口，而不是设置页")
         XCTAssertTrue(perform.contains("appModel.showDependencySetup = true"))
+        XCTAssertTrue(perform.contains("appModel.prepareDependencySetup(purpose: outdated ? .update : .setup)"),
+                      "下载器过旧的任务打开组件窗时以更新为主")
         XCTAssertTrue(perform.contains("restartInterruptedTask(for: itemID)"))
         XCTAssertTrue(perform.contains("locateMissingArtifact(for: itemID)"))
         XCTAssertTrue(perform.contains("appModel.openLocalASRSettings()"))

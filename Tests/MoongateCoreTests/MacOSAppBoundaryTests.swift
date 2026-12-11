@@ -159,6 +159,11 @@ final class MacOSAppBoundaryTests: XCTestCase {
 
         let ended = try XCTUnwrap(functionBody(prefix: "private func newDownloadRecoveryDidEnd", in: viewModel))
         XCTAssertTrue(ended.contains("carryover.retriesAutomatically = self.newDownloadRecoverySucceeded(pending)"))
+        let succeeded = try XCTUnwrap(functionBody(prefix: "private func newDownloadRecoverySucceeded", in: viewModel))
+        XCTAssertTrue(succeeded.contains("DependencySetup.componentRecoverySucceeded("),
+                      "组件过旧时，只有这次真的更新成功才自动重试")
+        XCTAssertTrue(succeeded.contains("needsUpdate: pending.needsComponentUpdate"))
+        XCTAssertTrue(succeeded.contains("updateSucceeded: dependencyUpdateSucceededInSheet"))
         XCTAssertTrue(ended.contains("AppWorkspaceCommand.newDownloadRequested"),
                       "修复流程结束后重新打开新建下载，链接不会丢")
 

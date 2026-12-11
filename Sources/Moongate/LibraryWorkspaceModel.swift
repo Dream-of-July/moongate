@@ -562,6 +562,9 @@ final class LibraryWorkspaceModel: ObservableObject {
         case .login:
             openLogin(for: itemID)
         case .updateComponents:
+            // 下载器过旧时组件窗以「更新组件」为主；缺组件时照常检查和安装。
+            let outdated = liveQueueDetails[itemID]?.failureKind == .componentOutdated
+            appModel.prepareDependencySetup(purpose: outdated ? .update : .setup)
             appModel.showDependencySetup = true
         case .retry:
             recoverQueueTask(for: itemID)

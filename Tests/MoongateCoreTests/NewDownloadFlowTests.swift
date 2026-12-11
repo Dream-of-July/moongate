@@ -120,4 +120,35 @@ final class NewDownloadFlowTests: XCTestCase {
         XCTAssertFalse(issue.reason.contains("SECRET2"))
         XCTAssertFalse(issue.reason.contains("\n"))
     }
+    func testOutdatedComponentFailureOpensTheComponentSheetForUpdating() {
+        let outdated = NewDownloadIssue(
+            url: link, host: "youtube.com", reason: "r",
+            kind: .componentOutdated, recovery: .components, keepsLink: true
+        )
+        let missing = NewDownloadIssue(
+            url: link, host: "youtube.com", reason: "r",
+            kind: .componentMissing, recovery: .components, keepsLink: true
+        )
+        let network = NewDownloadIssue(
+            url: link, host: "youtube.com", reason: "r",
+            kind: .network, recovery: .retry, keepsLink: true
+        )
+
+        XCTAssertEqual(ViewModel.componentSetupPurpose(for: [outdated]), .update)
+        XCTAssertEqual(ViewModel.componentSetupPurpose(for: [missing, outdated]), .update)
+        XCTAssertEqual(ViewModel.componentSetupPurpose(for: [missing]), .setup)
+        XCTAssertEqual(ViewModel.componentSetupPurpose(for: [network]), .setup)
+        XCTAssertEqual(ViewModel.componentSetupPurpose(for: []), .setup)
+    }
+
+    func testOutdatedDownloaderDiagnosticRoutesToComponentRecovery() {
+        let issue = ViewModel.newDownloadIssue(
+            for: MoongateError.analyzeFailed("ERROR: [youtube] abc: nsig extraction failed: You may need to update yt-dlp"),
+            urlString: link,
+            title: nil
+        )
+        XCTAssertEqual(issue.kind, .componentOutdated)
+        XCTAssertEqual(issue.recovery, .components)
+        XCTAssertEqual(ViewModel.componentSetupPurpose(for: [issue]), .update)
+    }
 }
