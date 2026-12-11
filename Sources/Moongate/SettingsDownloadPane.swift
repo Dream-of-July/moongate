@@ -20,6 +20,21 @@ extension SettingsView {
 
     private var downloadDefaultsSection: some View {
         Section {
+            Picker(selection: $draft.defaultDownloadFormat) {
+                ForEach(DownloadFormatChoice.allCases) { format in
+                    Text(localizer.t(format.localizationKey)).tag(format)
+                }
+            } label: {
+                Text(localizer.t(L.Download.outputFormat))
+                if let note = defaultFormatNote {
+                    Text(note)
+                }
+            }
+            Picker(localizer.t(L.Download.quality), selection: $draft.defaultDownloadResolution) {
+                ForEach(DownloadResolution.allCases) { resolution in
+                    Text(localizer.t(resolution.localizationKey)).tag(resolution)
+                }
+            }
             Picker(localizer.t(L.Settings.defaultSubtitles), selection: defaultSubtitleOutcomeBinding) {
                 ForEach(DownloadSubtitleOutcome.allCases) { outcome in
                     Text(localizer.t(outcome.localizationKey)).tag(outcome)
@@ -27,12 +42,6 @@ extension SettingsView {
             }
             if defaultOutcomeNeedsTranslation {
                 targetLanguagePicker
-            }
-            Picker(localizer.t(L.Download.outputFormat), selection: defaultOutputFormatBinding) {
-                Text(localizer.t(L.Download.outputOriginal)).tag(OutputFormat.original)
-                Text(localizer.t(L.Download.outputMP4H264)).tag(OutputFormat.mp4H264)
-                Text(localizer.t(L.Download.outputMP4H265)).tag(OutputFormat.mp4H265)
-                Text(localizer.t(L.Download.outputMKV)).tag(OutputFormat.mkv)
             }
             LabeledContent(localizer.t(L.Settings.saveLocation)) {
                 HStack(spacing: Spacing.md) {
@@ -75,11 +84,12 @@ extension SettingsView {
         )
     }
 
-    private var defaultOutputFormatBinding: Binding<OutputFormat> {
-        Binding(
-            get: { draft.lastOutputFormat ?? .original },
-            set: { draft.lastOutputFormat = $0 }
-        )
+    private var defaultFormatNote: String? {
+        switch draft.defaultDownloadFormat {
+        case .automatic: localizer.t(L.Settings.formatNoteAutomatic)
+        case .mp4H264, .mp4H265: localizer.t(L.Settings.formatNoteConverts)
+        case .original, .mkv: nil
+        }
     }
 
     static func subtitleOutcome(forStoredMode rawValue: String?) -> DownloadSubtitleOutcome {

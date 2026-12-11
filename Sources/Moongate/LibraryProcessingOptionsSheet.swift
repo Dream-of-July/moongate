@@ -142,60 +142,47 @@ struct ProcessingOptionsSheet: View {
         }
     }
 
-    private struct QualityOption: Identifiable {
-        let selector: String
-        let key: String
-        var id: String { selector }
-    }
-
-    private static let qualityOptions: [QualityOption] = [
-        QualityOption(selector: "best", key: L.Download.qualityBestAvailable),
-        QualityOption(selector: "bv*[height<=1080]+ba/b[height<=1080]", key: L.Download.quality1080p),
-        QualityOption(selector: "bv*[height<=720]+ba/b[height<=720]", key: L.Download.quality720p),
-    ]
-
     /// A task that already picked an exact format keeps it under its own
     /// entry, so the menu never opens with nothing selected.
-    private var currentQualityOutsideList: String? {
-        guard let current = original.quality, !current.isEmpty,
-              !Self.qualityOptions.contains(where: { $0.selector == current }) else {
-            return nil
-        }
-        return current
+    private var hasExactFormat: Bool {
+        guard let quality = original.quality, !quality.isEmpty else { return false }
+        return DownloadResolution(selector: quality) == nil
     }
 
     private var qualityPicker: some View {
-        Picker(localizer.t(L.Download.quality), selection: qualityBinding) {
-            if let current = currentQualityOutsideList {
-                Text(localizer.t(L.Library.keepCurrentQuality)).tag(current)
+        Picker(localizer.t(L.Download.quality), selection: resolutionBinding) {
+            if hasExactFormat {
+                Text(localizer.t(L.Library.keepCurrentQuality)).tag(DownloadResolution?.none)
             }
-            ForEach(Self.qualityOptions) { option in
-                Text(localizer.t(option.key)).tag(option.selector)
+            ForEach(DownloadResolution.allCases) { resolution in
+                Text(localizer.t(resolution.localizationKey)).tag(Optional(resolution))
             }
         }
     }
 
-    private var qualityBinding: Binding<String> {
+    /// nil stands for the exact format the task already has.
+    private var resolutionBinding: Binding<DownloadResolution?> {
         Binding(
-            get: { draft.quality ?? "best" },
-            set: { draft.quality = $0 }
+            get: {
+                guard let quality = draft.quality, !quality.isEmpty else { return .best }
+                return DownloadResolution(selector: quality)
+            },
+            set: { resolution in
+                if let resolution {
+                    draft.setResolution(resolution)
+                } else {
+                    draft.quality = original.quality
+                }
+            }
         )
     }
 
     private var outputFormatPicker: some View {
-        Picker(localizer.t(L.Download.outputFormat), selection: outputFormatBinding) {
-            Text(localizer.t(L.Download.outputOriginal)).tag(OutputFormat.original.rawValue)
-            Text(localizer.t(L.Download.outputMP4H264)).tag(OutputFormat.mp4H264.rawValue)
-            Text(localizer.t(L.Download.outputMP4H265)).tag(OutputFormat.mp4H265.rawValue)
-            Text(localizer.t(L.Download.outputMKV)).tag(OutputFormat.mkv.rawValue)
+        Picker(localizer.t(L.Download.outputFormat), selection: $draft.formatChoice) {
+            ForEach(DownloadFormatChoice.allCases) { format in
+                Text(localizer.t(format.localizationKey)).tag(format)
+            }
         }
-    }
-
-    private var outputFormatBinding: Binding<String> {
-        Binding(
-            get: { draft.outputFormat ?? OutputFormat.original.rawValue },
-            set: { draft.outputFormat = $0 }
-        )
     }
 
     private static let listedTargetLanguages: [String] = ["zh-Hans", "zh-Hant", "en"]

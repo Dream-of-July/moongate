@@ -78,6 +78,12 @@ public struct AppSettings: Codable, Sendable, Equatable {
     /// 上次是否优先下载 HDR。
     public var lastPreferHDR: Bool
 
+    // MARK: 默认下载（新建下载的起始选择）
+    /// 默认清晰度。
+    public var defaultDownloadResolution: DownloadResolution
+    /// 输出格式为「保持源格式」时，同一清晰度下是否优先下载这台电脑能直接播放的编码。
+    public var downloadPrefersPlayableFormat: Bool
+
     // MARK: 界面与翻译语言（0.7）
     /// 界面语言。"auto"=跟随系统 UI 语言 / "zh-Hans" / "zh-Hant" / "en"。与翻译目标语言相互独立。
     public var appLanguage: String
@@ -176,6 +182,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
         lastPrimarySubtitleTrackID: String? = nil,
         lastOutputFormat: OutputFormat? = nil,
         lastPreferHDR: Bool = false,
+        defaultDownloadResolution: DownloadResolution = .best,
+        downloadPrefersPlayableFormat: Bool = true,
         appLanguage: String = "auto",
         translationTargetLanguage: String = "zh-Hans",
         preferredSourceLanguage: String = "auto",
@@ -234,6 +242,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.lastPrimarySubtitleTrackID = lastPrimarySubtitleTrackID.map(Self.normalizedSingleLineField)
         self.lastOutputFormat = lastOutputFormat
         self.lastPreferHDR = lastPreferHDR
+        self.defaultDownloadResolution = defaultDownloadResolution
+        self.downloadPrefersPlayableFormat = downloadPrefersPlayableFormat
         self.appLanguage = appLanguage
         self.translationTargetLanguage = translationTargetLanguage
         self.preferredSourceLanguage = Self.normalizedPreferredSourceLanguage(preferredSourceLanguage)
@@ -298,6 +308,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         case summaryFollowsDefault, summaryEngine, summaryBaseURL, summaryModel, summaryAuthToken
         case encodeBackend, burnAlwaysH264
         case lastSubtitleMode, lastSubtitleLangs, lastPrimarySubtitleTrackID, lastOutputFormat, lastPreferHDR
+        case defaultDownloadResolution, downloadPrefersPlayableFormat
         case appLanguage, translationTargetLanguage, preferredSourceLanguage, subtitleRecognitionMode, localRecognitionQuality
         case onboardingCompleted, smartTranslationPromptsEnabled
         case localASREnabled, localASRRuntimePath, localASRModelPath, localASRModelID
@@ -378,6 +389,11 @@ public struct AppSettings: Codable, Sendable, Equatable {
             .map(Self.normalizedSingleLineField)
         lastOutputFormat = try c.decodeIfPresent(OutputFormat.self, forKey: .lastOutputFormat)
         lastPreferHDR = try c.decodeIfPresent(Bool.self, forKey: .lastPreferHDR) ?? false
+
+        // 默认下载：旧版本无键时为最佳清晰度 + 自动格式；不认识的清晰度按最佳处理，不影响其余设置。
+        defaultDownloadResolution = try c.decodeIfPresent(String.self, forKey: .defaultDownloadResolution)
+            .flatMap(DownloadResolution.init(rawValue:)) ?? .best
+        downloadPrefersPlayableFormat = try c.decodeIfPresent(Bool.self, forKey: .downloadPrefersPlayableFormat) ?? true
 
         // 界面与翻译语言（0.7）：旧 settings.json 无键时取安全默认。
         // 翻译目标默认 zh-Hans，保证老用户升级后翻译行为完全不变。
@@ -467,6 +483,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
         try c.encodeIfPresent(lastPrimarySubtitleTrackID.map(Self.normalizedSingleLineField), forKey: .lastPrimarySubtitleTrackID)
         try c.encodeIfPresent(lastOutputFormat, forKey: .lastOutputFormat)
         try c.encode(lastPreferHDR, forKey: .lastPreferHDR)
+        try c.encode(defaultDownloadResolution, forKey: .defaultDownloadResolution)
+        try c.encode(downloadPrefersPlayableFormat, forKey: .downloadPrefersPlayableFormat)
         try c.encode(appLanguage, forKey: .appLanguage)
         try c.encode(translationTargetLanguage, forKey: .translationTargetLanguage)
         try c.encode(Self.normalizedPreferredSourceLanguage(preferredSourceLanguage), forKey: .preferredSourceLanguage)

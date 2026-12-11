@@ -77,6 +77,19 @@ struct DownloadOptionsDraft: Equatable, Sendable {
         Self(configuration: .defaults(from: settings))
     }
 
+    var resolution: DownloadResolution {
+        get { DownloadResolution(selector: quality) ?? .best }
+        set { quality = newValue.selector(preferring: format.preferredCodecs) }
+    }
+
+    var format: DownloadFormatChoice {
+        get { DownloadFormatChoice(outputFormat: outputFormat, selector: quality) }
+        set {
+            quality = resolution.selector(preferring: newValue.preferredCodecs)
+            outputFormat = newValue.outputFormat
+        }
+    }
+
     var showsTranslationOptions: Bool {
         subtitleOutcome == .translatedFile || subtitleOutcome == .embeddedTranslation
     }

@@ -50,8 +50,10 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
         let translationModel = settings.translationFollowsDefault
             ? settings.aiModel : settings.translationModel
         return Self(
-            quality: "best",
-            outputFormat: settings.lastOutputFormat ?? .original,
+            quality: settings.defaultDownloadResolution.selector(
+                preferring: settings.defaultDownloadFormat.preferredCodecs
+            ),
+            outputFormat: settings.defaultDownloadFormat.outputFormat,
             subtitleMode: subtitleMode,
             subtitleSourcePolicy: sourcePolicy,
             targetLanguage: settings.translationTargetLanguage,

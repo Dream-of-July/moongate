@@ -1293,14 +1293,14 @@ final class ViewModel: ObservableObject {
                     )
                 }
                 knownTitle = info.title
-                let formatID: String
-                if let quality = queuedConfiguration?.quality,
-                   quality != "best" {
-                    formatID = quality
-                } else if let preferred = info.formats.first?.id {
-                    formatID = preferred
-                } else {
+                guard let preferred = info.formats.first?.id else {
                     throw MoongateError.analyzeFailed(CoreL10n.t(L.Main.noAvailableFormat))
+                }
+                let formatID: String
+                if let quality = queuedConfiguration?.quality, quality != "best" {
+                    formatID = quality
+                } else {
+                    formatID = preferred
                 }
                 if queue.hasOpenDuplicate(
                     videoID: info.videoID, sourceURL: info.sourceURL, formatID: formatID
@@ -1817,7 +1817,9 @@ final class ViewModel: ObservableObject {
         case .manual, .platformAuto, .hlsManifest, .none: sourcePolicy = .autoBest
         }
 
-        let formatID = configuration.quality?.isEmpty == false ? configuration.quality! : "best"
+        // 重新处理不再解析链接，没有具体档位可选；"best" 在 yt-dlp 里只认音画合一的文件（YouTube 上是 360p）。
+        let formatID = configuration.quality
+            .flatMap { $0.isEmpty || $0 == "best" ? nil : $0 } ?? DownloadResolution.anyVideo
         let request = DownloadRequest(
             url: sourceURL,
             videoID: "library-\(item.id.uuidString)",

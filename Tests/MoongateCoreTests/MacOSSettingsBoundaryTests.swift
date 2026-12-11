@@ -115,7 +115,11 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
 
         XCTAssertTrue(source.contains("DownloadSubtitleOutcome"))
         XCTAssertTrue(source.contains("draft.lastSubtitleMode"))
-        XCTAssertTrue(source.contains("draft.lastOutputFormat"))
+        // 格式和清晰度与「新建下载」共用同一组选项；存取由 DownloadDefaultsTests 验证。
+        XCTAssertTrue(source.contains("$draft.defaultDownloadFormat"))
+        XCTAssertTrue(source.contains("$draft.defaultDownloadResolution"))
+        XCTAssertTrue(source.contains("ForEach(DownloadFormatChoice.allCases)"))
+        XCTAssertTrue(source.contains("ForEach(DownloadResolution.allCases)"))
         XCTAssertTrue(source.contains("$draft.translationTargetLanguage"))
         XCTAssertTrue(source.contains("L.Settings.defaultSubtitles"))
         XCTAssertTrue(source.contains("L.Settings.saveLocation"))

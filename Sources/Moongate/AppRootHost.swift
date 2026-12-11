@@ -141,19 +141,18 @@ struct RootNewDownloadSheet: View {
     private var moreOptions: some View {
         VStack(alignment: .leading, spacing: Spacing.md) {
             optionRow(localizer.t(L.Download.quality)) {
-                Picker(localizer.t(L.Download.quality), selection: qualityBinding) {
-                    ForEach(NewDownloadQuality.allCases) { quality in
-                        Text(localizer.t(quality.localizationKey)).tag(quality)
+                Picker(localizer.t(L.Download.quality), selection: $draft.resolution) {
+                    ForEach(DownloadResolution.allCases) { resolution in
+                        Text(localizer.t(resolution.localizationKey)).tag(resolution)
                     }
                 }
             }
 
             optionRow(localizer.t(L.Download.outputFormat)) {
-                Picker(localizer.t(L.Download.outputFormat), selection: outputFormatBinding) {
-                    Text(localizer.t(L.Download.outputOriginal)).tag(OutputFormat.original.rawValue)
-                    Text(localizer.t(L.Download.outputMP4H264)).tag(OutputFormat.mp4H264.rawValue)
-                    Text(localizer.t(L.Download.outputMP4H265)).tag(OutputFormat.mp4H265.rawValue)
-                    Text(localizer.t(L.Download.outputMKV)).tag(OutputFormat.mkv.rawValue)
+                Picker(localizer.t(L.Download.outputFormat), selection: $draft.format) {
+                    ForEach(DownloadFormatChoice.allCases) { format in
+                        Text(localizer.t(format.localizationKey)).tag(format)
+                    }
                 }
             }
 
@@ -217,20 +216,6 @@ struct RootNewDownloadSheet: View {
         case .embeddedTranslation:
             return localizer.t(L.Download.subtitleHintEmbedded, targetLanguageName)
         }
-    }
-
-    private var qualityBinding: Binding<NewDownloadQuality> {
-        Binding(
-            get: { NewDownloadQuality(selector: draft.quality) },
-            set: { draft.quality = $0.selector }
-        )
-    }
-
-    private var outputFormatBinding: Binding<String> {
-        Binding(
-            get: { draft.outputFormat.rawValue },
-            set: { draft.outputFormat = OutputFormat(rawValue: $0) ?? .original }
-        )
     }
 
     private var subtitleStyleBinding: Binding<String> {
@@ -412,35 +397,6 @@ struct RootNewDownloadSheet: View {
     private func cancel() {
         if isSubmitting { model.cancelParse() }
         dismiss()
-    }
-}
-
-/// 新建下载里的画质选择：给人看的是档位名，传给下载器的选择表达式留在这里。
-private enum NewDownloadQuality: String, CaseIterable, Identifiable {
-    case best
-    case upTo1080p
-    case upTo720p
-
-    var id: String { rawValue }
-
-    var selector: String {
-        switch self {
-        case .best: return "best"
-        case .upTo1080p: return "bv*[height<=1080]+ba/b[height<=1080]"
-        case .upTo720p: return "bv*[height<=720]+ba/b[height<=720]"
-        }
-    }
-
-    var localizationKey: String {
-        switch self {
-        case .best: return L.Download.qualityBestAvailable
-        case .upTo1080p: return L.Download.quality1080p
-        case .upTo720p: return L.Download.quality720p
-        }
-    }
-
-    init(selector: String) {
-        self = Self.allCases.first(where: { $0.selector == selector }) ?? .best
     }
 }
 

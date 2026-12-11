@@ -958,6 +958,10 @@ final class QueueManager: ObservableObject {
                 }
                 completeProgressPhase(id, generation: generation, phase: .download)
                 update(id, generation: generation) { $0.resultFiles = downloadFiles; $0.clearProgress() }
+                if !Transcoder.needsProcessing(request.outputFormat) {
+                    await relabelHEVCIfNeeded(downloadFiles, control: control)
+                    guard ensureRunActive(context) else { return }
+                }
                 // Downloads and isolated reprocesses share this path, so a
                 // non-original output is converted exactly once in either case.
                 let requestedHDRFallback = request.preferHDR
@@ -1403,6 +1407,21 @@ final class QueueManager: ObservableObject {
             $0.postDownloadProcessingKind = nil
         }
         return resultFiles
+    }
+
+    /// Makes an H.265 download open in the system player. Nothing is
+    /// re-encoded and the file keeps its name. On failure the download stays as
+    /// it is: other players open it.
+    private func relabelHEVCIfNeeded(_ files: [URL], control: TaskControlToken) async {
+        for file in files where await EmbeddedPlayback.needsHEVCRelabel(file) {
+            _ = try? await Transcoder().transcode(
+                inputFile: file,
+                format: .mp4H265,
+                sourceVCodec: "h265",
+                sourceIsHDR: false,
+                control: control
+            ) { _ in }
+        }
     }
 
     private func finishPipelineFailure(id: UUID, generation: Int, error: Error) {

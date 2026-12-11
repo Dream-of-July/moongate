@@ -31,6 +31,17 @@ enum EmbeddedPlayback: Equatable, Sendable {
         return .supported
     }
 
+    /// H.265 can be labelled two ways, and the system player opens only "hvc1".
+    /// A "hev1" file holds the same picture and only needs its label changed.
+    static func needsHEVCRelabel(_ url: URL) async -> Bool {
+        guard url.pathExtension.lowercased() == "mp4",
+              let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
+              let formats = try? await track.load(.formatDescriptions) else {
+            return false
+        }
+        return formats.contains { $0.mediaSubType.rawValue == 0x6865_7631 } // hev1
+    }
+
     static func codecName(_ code: FourCharCode) -> String? {
         switch code {
         case 0x6176_3031: return "AV1" // av01
