@@ -359,7 +359,38 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         XCTAssertTrue(schedule.contains("queueSyncGeneration &+= 1"))
         XCTAssertTrue(synchronize.contains("isCurrentQueueSync(generation)"),
                       "被更新快照取代的同步不能回写旧状态")
-        XCTAssertTrue(synchronize.contains("if stored != original"))
+        XCTAssertTrue(synchronize.contains("store.mutate"),
+                      "读、改、写要一步完成；没有变化时不写盘由 testMutateWithoutAChangeDoesNotWrite 保证")
+        XCTAssertFalse(synchronize.contains("store.save("), "整库覆盖会丢掉期间保存的其他改动")
+    }
+
+    // MARK: 资料库打不开、找回与恢复
+
+    func testLibraryThatCannotBeOpenedIsNeverShownAsEmpty() throws {
+        let list = try source("LibraryList.swift")
+        let detail = try XCTUnwrap(body(of: "content", in: try source("LibraryDetail.swift")))
+        let model = try source("LibraryWorkspaceModel.swift")
+        let bootstrap = try XCTUnwrap(body(of: "bootstrap", in: model))
+        let synchronize = try XCTUnwrap(body(of: "synchronizeQueue", in: model))
+
+        let listProblem = try XCTUnwrap(list.range(of: "workspace.accessProblem != nil"))
+        let listEmpty = try XCTUnwrap(list.range(of: "} else if workspace.isLibraryEmpty {"))
+        XCTAssertLessThan(listProblem.lowerBound, listEmpty.lowerBound)
+        let detailProblem = try XCTUnwrap(detail.range(of: "LibraryAccessProblemView("))
+        let detailEmpty = try XCTUnwrap(detail.range(of: "emptyLibrary"))
+        XCTAssertLessThan(detailProblem.lowerBound, detailEmpty.lowerBound)
+        XCTAssertTrue(bootstrap.contains("accessProblem = Self.accessProblem(for: error)"))
+        XCTAssertTrue(synchronize.contains("guard accessProblem == nil else {"),
+                      "打不开时，下载只显示在本次会话里，不写盘")
+    }
+
+    func testRestoreFromBackupNeedsAnExplicitConfirmation() throws {
+        let model = try source("LibraryWorkspaceModel.swift")
+        let present = try XCTUnwrap(body(of: "presentBackups", in: model))
+        XCTAssertFalse(present.contains("importBackup"), "打开列表不能顺手导入")
+        XCTAssertEqual(model.components(separatedBy: "store.importBackup(").count - 1, 1)
+        XCTAssertTrue(try source("App.swift").contains("AppWorkspaceCommand.restoreFromBackupRequested"))
+        XCTAssertTrue(try source("App.swift").contains("AppWorkspaceCommand.findVideosOnDiskRequested"))
     }
 
     func testWorkspaceNeverSelectsAnItemOnItsOwn() throws {

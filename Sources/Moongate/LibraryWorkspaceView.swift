@@ -51,6 +51,13 @@ struct LibraryWorkspaceView: View {
             .sheet(isPresented: $workspace.showRecoverySheet) {
                 LibraryRecoverySheet(workspace: workspace)
             }
+            .sheet(isPresented: $workspace.showBackupSheet) {
+                LibraryBackupSheet(
+                    backups: workspace.backups,
+                    restore: { workspace.restore(from: $0) },
+                    cancel: { workspace.showBackupSheet = false }
+                )
+            }
             .sheet(item: $workspace.processingSheet) { sheet in
                 processingSheet(sheet)
             }
@@ -84,6 +91,15 @@ struct LibraryWorkspaceView: View {
                 pasteLinks: pasteLinks,
                 requestTrash: requestTrash
             )
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                LibraryNotices(
+                    isNotSaving: workspace.accessProblem != nil && !workspace.isLibraryEmpty,
+                    hasDamagedFile: workspace.damagedFileURL != nil,
+                    unreadableItemCount: workspace.unreadableItemCount,
+                    restoreFromBackup: { workspace.presentBackups() },
+                    dismissDamagedFile: { workspace.dismissDamagedFileNotice() }
+                )
+            }
             .navigationSplitViewColumnWidth(min: 260, ideal: 320, max: 440)
         } detail: {
             // 详情列也要有下限：边栏 160 + 列表 260 + 详情 320 + 检查器 240 = 窗口最小宽度 980。
@@ -217,7 +233,8 @@ struct LibraryWorkspaceView: View {
 }
 
 /// Offered once when videos from an earlier version are found in the
-/// download folder. It only adds records; files stay where they are.
+/// download folder, and again whenever the File menu asks for it. It only adds
+/// records; files stay where they are.
 struct LibraryRecoverySheet: View {
     @ObservedObject var workspace: LibraryWorkspaceModel
     @EnvironmentObject private var localizer: Localizer

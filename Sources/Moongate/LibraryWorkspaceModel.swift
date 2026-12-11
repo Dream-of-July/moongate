@@ -22,6 +22,16 @@ struct QueueDurableSynchronizationGate<Signature: Equatable> {
     }
 }
 
+/// File menu commands the library carries out itself.
+extension AppWorkspaceCommand {
+    static let findVideosOnDiskRequested = Notification.Name("com.moongate.workspace.findVideosOnDiskRequested")
+    static let restoreFromBackupRequested = Notification.Name("com.moongate.workspace.restoreFromBackupRequested")
+    static let libraryCommands: [Notification.Name] = [findVideosOnDiskRequested, restoreFromBackupRequested]
+    /// Set before the notification is posted, so a request survives a main
+    /// window or a library that is still opening.
+    @MainActor static var pendingLibraryCommand: Notification.Name?
+}
+
 /// UI-facing coordinator for the durable library. It intentionally persists a
 /// narrow `LibraryItem` projection instead of serialising QueueItem/AppSettings
 /// snapshots, which can contain credentials and runtime-only controls.
@@ -132,6 +142,13 @@ final class LibraryWorkspaceModel: ObservableObject {
             self.style = style
             self.action = action
         }
+    }
+
+    /// Why the saved library cannot be used. While this is set nothing is
+    /// written; downloads of this session are shown from memory only.
+    enum AccessProblem: Equatable {
+        case newerVersion
+        case unreadable
     }
 
     /// What is known about the selected item's files on disk. It is computed
@@ -273,6 +290,14 @@ final class LibraryWorkspaceModel: ObservableObject {
     @Published private(set) var playbackRequest: PlaybackRequest?
     @Published var showRecoverySheet = false
     @Published private(set) var recoveryCandidates: [LibraryRecoveredCandidate] = []
+    @Published var showBackupSheet = false
+    @Published private(set) var backups: [LibraryBackup] = []
+    @Published private(set) var accessProblem: AccessProblem?
+    /// The damaged library file that was set aside, until the notice about it
+    /// is dismissed. It also comes back after a relaunch.
+    @Published private(set) var damagedFileURL: URL?
+    /// Videos kept in the library file that this version cannot read.
+    @Published private(set) var unreadableItemCount = 0
     @Published private(set) var liveQueueDetails: [UUID: LiveQueueDetails] = [:]
     @Published private(set) var projectedItems: [LibraryProjectedItem] = []
     @Published private(set) var sidebarCounts: [LibraryFilter: Int] = [:]
@@ -291,6 +316,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     private var queueSyncGeneration = 0
     private var artifactSnapshotCache: [UUID: CachedQueueArtifacts] = [:]
     private var removedItemForUndo: MoongateCore.LibraryItem?
+    private var reportedDamagedFileURL: URL?
     private var toastDismissTask: Task<Void, Never>?
     /// An index-only removal must not be resurrected by a still-resident
     /// QueueItem on its next progress update. This is session-scoped because
@@ -334,6 +360,11 @@ final class LibraryWorkspaceModel: ObservableObject {
         NotificationCenter.default.publisher(for: AppWorkspaceCommand.startAllRequested)
             .sink { [weak self] _ in self?.startAllWaitingTasks() }
             .store(in: &notificationSubscriptions)
+        for command in AppWorkspaceCommand.libraryCommands {
+            NotificationCenter.default.publisher(for: command)
+                .sink { [weak self] _ in self?.runPendingLibraryCommand() }
+                .store(in: &notificationSubscriptions)
+        }
 
         Task { [weak self] in
             await self?.bootstrap()
@@ -1118,14 +1149,14 @@ final class LibraryWorkspaceModel: ObservableObject {
             guard let self else { return }
             do {
                 try await store.upsert(item)
-                var updated = try await store.load()
-                if !updated.tags.contains(where: { $0.name.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame }) {
-                    updated.tags.append(LibraryTag(name: tag))
-                    try await store.save(updated)
+                try await store.mutate { library in
+                    if !library.tags.contains(where: { $0.name.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame }) {
+                        library.tags.append(LibraryTag(name: tag))
+                    }
                 }
-                envelope = try await store.load()
+                try await reloadLibrary()
             } catch {
-                showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
+                libraryOperationFailed(error)
             }
         }
     }
@@ -1140,22 +1171,25 @@ final class LibraryWorkspaceModel: ObservableObject {
             guard let self else { return }
             do {
                 try await store.upsert(item)
-                var updated = try await store.load()
-                let stillUsed = updated.items.contains { stored in
-                    stored.tags.contains { $0.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame }
-                }
-                if !stillUsed {
-                    updated.tags.removeAll {
-                        $0.name.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame
+                try await store.mutate { library in
+                    let stillUsed = library.items.contains { stored in
+                        stored.tags.contains { $0.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame }
                     }
-                    try await store.save(updated)
+                    if !stillUsed {
+                        library.tags.removeAll {
+                            $0.name.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame
+                        }
+                    }
                 }
-                envelope = try await store.load()
-                if !stillUsed, sidebarDestination == .tag(tag) {
+                try await reloadLibrary()
+                let stillListed = envelope.tags.contains {
+                    $0.name.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame
+                }
+                if !stillListed, sidebarDestination == .tag(tag) {
                     sidebarDestination = .all
                 }
             } catch {
-                showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
+                libraryOperationFailed(error)
             }
         }
     }
@@ -1175,7 +1209,7 @@ final class LibraryWorkspaceModel: ObservableObject {
                 if removedItemForUndo != nil {
                     suppressedQueueLibraryItemIDs.insert(targetItemID)
                 }
-                envelope = try await store.load()
+                try await reloadLibrary()
                 if selectedItemID == targetItemID {
                     self.selectedItemID = nil
                 }
@@ -1183,7 +1217,7 @@ final class LibraryWorkspaceModel: ObservableObject {
                     showToast(CoreL10n.t(L.Library.removed), action: .undoRemoval)
                 }
             } catch {
-                showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
+                libraryOperationFailed(error)
             }
         }
     }
@@ -1195,7 +1229,7 @@ final class LibraryWorkspaceModel: ObservableObject {
             do {
                 try await store.upsert(removedItemForUndo)
                 suppressedQueueLibraryItemIDs.remove(removedItemForUndo.id)
-                envelope = try await store.load()
+                try await reloadLibrary()
                 selectedItemID = removedItemForUndo.id
                 self.removedItemForUndo = nil
                 undoRemovalAvailable = false
@@ -1203,7 +1237,7 @@ final class LibraryWorkspaceModel: ObservableObject {
                     dismissToast()
                 }
             } catch {
-                showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
+                libraryOperationFailed(error)
             }
         }
     }
@@ -1214,12 +1248,12 @@ final class LibraryWorkspaceModel: ObservableObject {
             guard let self else { return }
             do {
                 _ = try await store.importRecovered(candidates)
-                envelope = try await store.load()
+                try await reloadLibrary()
                 recoveryCandidates = []
                 showRecoverySheet = false
                 UserDefaults.standard.set(true, forKey: Self.recoveryScanDefaultsKey)
             } catch {
-                showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
+                libraryOperationFailed(error)
             }
         }
     }
@@ -1280,7 +1314,7 @@ final class LibraryWorkspaceModel: ObservableObject {
                 guard let self else { return }
                 do {
                     _ = try await store.remove(itemID: item.id)
-                    envelope = try await store.load()
+                    try await reloadLibrary()
                     if selectedItemID == item.id {
                         selectedItemID = nil
                     }
@@ -1364,27 +1398,94 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     private func bootstrap() async {
         do {
-            _ = try await store.markActiveItemsInterrupted()
-            envelope = try await store.load()
+            var interruptionError: Error?
+            do {
+                _ = try await store.markActiveItemsInterrupted()
+            } catch {
+                interruptionError = error
+            }
+            // Only a failed read means the library cannot be opened.
+            try await reloadLibrary()
+            accessProblem = nil
+            // Downloads that were only shown from memory are not saved yet.
+            queueSynchronizationGate.invalidateAfterFailure()
+            restoreDamagedFileNotice()
             restoreExplicitSelectionIfAvailable()
             await discoverRecoveryIfNeeded()
-            bootstrapFinished = true
-            isLoaded = true
-            receiveQueue(appModel.queue.items)
+            if let interruptionError {
+                libraryOperationFailed(interruptionError)
+            }
         } catch {
-            isLoaded = true
-            showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
+            if accessProblem != nil {
+                // Another try that failed needs an answer of its own.
+                showToast(CoreL10n.t(L.Library.cannotOpen), style: .warning)
+            }
+            accessProblem = Self.accessProblem(for: error)
         }
+        bootstrapFinished = true
+        isLoaded = true
+        receiveQueue(appModel.queue.items)
+        runPendingLibraryCommand()
+    }
+
+    /// Reads the library again after it could not be opened.
+    func retryOpeningLibrary() {
+        guard accessProblem != nil else { return }
+        Task { [weak self] in
+            await self?.bootstrap()
+        }
+    }
+
+    func showLibraryFileInFinder() {
+        NSWorkspace.shared.activateFileViewerSelecting([store.fileURL])
+    }
+
+    private static func accessProblem(for error: Error) -> AccessProblem {
+        if case LibraryStoreError.unsupportedSchemaVersion = error { return .newerVersion }
+        return .unreadable
+    }
+
+    private func reloadLibrary() async throws {
+        envelope = try await store.load()
+        await refreshLibraryNotices()
+    }
+
+    private func refreshLibraryNotices() async {
+        unreadableItemCount = await store.unreadableItemCount
+        if let url = await store.damagedFileURL, url != reportedDamagedFileURL {
+            reportedDamagedFileURL = url
+            damagedFileURL = url
+            UserDefaults.standard.set(url.lastPathComponent, forKey: Self.damagedFileDefaultsKey)
+        }
+    }
+
+    private func restoreDamagedFileNotice() {
+        guard damagedFileURL == nil,
+              let name = UserDefaults.standard.string(forKey: Self.damagedFileDefaultsKey) else { return }
+        let url = store.fileURL.deletingLastPathComponent().appendingPathComponent(name)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            UserDefaults.standard.removeObject(forKey: Self.damagedFileDefaultsKey)
+            return
+        }
+        damagedFileURL = url
+    }
+
+    func dismissDamagedFileNotice() {
+        damagedFileURL = nil
+        UserDefaults.standard.removeObject(forKey: Self.damagedFileDefaultsKey)
+    }
+
+    private func libraryOperationFailed(_ error: Error) {
+        if case LibraryStoreError.unsupportedSchemaVersion = error {
+            accessProblem = .newerVersion
+        }
+        showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
     }
 
     private func discoverRecoveryIfNeeded() async {
         guard !UserDefaults.standard.bool(forKey: Self.recoveryScanDefaultsKey) else { return }
         do {
-            let candidates = try await store.discoverLegacyDownloads(at: ViewModel.appDownloadsDirectory)
-            let knownPaths = Set(
-                envelope.items.flatMap { $0.versions.flatMap(\.artifacts).map(\.relativePath) }
-            )
-            recoveryCandidates = candidates.filter { !knownPaths.contains($0.relativePath) }
+            recoveryCandidates = try await videosMissingFromLibrary()
             showRecoverySheet = !recoveryCandidates.isEmpty
             if recoveryCandidates.isEmpty {
                 UserDefaults.standard.set(true, forKey: Self.recoveryScanDefaultsKey)
@@ -1396,14 +1497,105 @@ final class LibraryWorkspaceModel: ObservableObject {
         }
     }
 
+    private func videosMissingFromLibrary() async throws -> [LibraryRecoveredCandidate] {
+        let candidates = try await store.discoverLegacyDownloads(at: ViewModel.appDownloadsDirectory)
+        let knownPaths = try await store.knownArtifactPaths()
+        return candidates.filter { !knownPaths.contains($0.relativePath) }
+    }
+
+    // MARK: - File menu
+
+    /// The File menu can ask before the library has been read, also by opening
+    /// the main window first. The request waits until then.
+    private func runPendingLibraryCommand() {
+        guard isLoaded, let command = AppWorkspaceCommand.pendingLibraryCommand else { return }
+        AppWorkspaceCommand.pendingLibraryCommand = nil
+        guard processingSheet == nil, !showRecoverySheet, !showBackupSheet else { return }
+        switch command {
+        case AppWorkspaceCommand.findVideosOnDiskRequested:
+            findVideosOnDisk()
+        case AppWorkspaceCommand.restoreFromBackupRequested:
+            presentBackups()
+        default:
+            break
+        }
+    }
+
+    func findVideosOnDisk() {
+        guard libraryAcceptsChanges() else { return }
+        // A running download writes partial videos into the same folder.
+        guard !appModel.queue.items.contains(where: { Self.writesFiles($0.stage) }) else {
+            showToast(CoreL10n.t(L.Library.findOnDiskWait), style: .warning)
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let candidates = try await videosMissingFromLibrary()
+                guard !candidates.isEmpty else {
+                    showToast(CoreL10n.t(L.Library.findOnDiskNothingNew))
+                    return
+                }
+                recoveryCandidates = candidates
+                showRecoverySheet = true
+            } catch {
+                libraryOperationFailed(error)
+            }
+        }
+    }
+
+    private static func writesFiles(_ stage: QueueManager.ItemStage) -> Bool {
+        switch stage {
+        case .downloading, .translating, .burning, .cancelling: return true
+        case .queued, .done, .failed, .cancelled: return false
+        }
+    }
+
+    func presentBackups() {
+        guard libraryAcceptsChanges() else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                backups = try await store.backups()
+                showBackupSheet = true
+            } catch {
+                showToast(CoreL10n.t(L.Library.backupFailed), style: .warning)
+            }
+        }
+    }
+
+    func restore(from backup: LibraryBackup) {
+        showBackupSheet = false
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let count = try await store.importBackup(at: backup.url)
+                try await reloadLibrary()
+                showToast(count == 0
+                    ? CoreL10n.t(L.Library.backupNothingNew)
+                    : CoreL10n.t(L.Library.backupRestored, count))
+            } catch {
+                showToast(CoreL10n.t(L.Library.backupFailed), style: .warning)
+            }
+        }
+    }
+
+    private func libraryAcceptsChanges() -> Bool {
+        guard accessProblem == nil else {
+            showToast(CoreL10n.t(L.Library.cannotOpen), style: .warning)
+            return false
+        }
+        return true
+    }
+
     private func persistItem(_ item: MoongateCore.LibraryItem) {
         Task { [weak self] in
             guard let self else { return }
             do {
                 try await store.upsert(item)
-                envelope = try await store.load()
+                try await reloadLibrary()
             } catch {
-                showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
+                libraryOperationFailed(error)
             }
         }
     }
@@ -1470,6 +1662,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     private static let recoveryScanDefaultsKey = "v0.9.libraryRecoveryScanV1"
+    private static let damagedFileDefaultsKey = "v0.9.libraryDamagedFileNotice"
     private static let selectedItemDefaultsKey = "v0.9.libraryWorkspace.selectedItemID"
 
     private func receiveQueue(_ items: [QueueManager.QueueItem]) {
@@ -1593,96 +1786,118 @@ final class LibraryWorkspaceModel: ObservableObject {
             !suppressedQueueLibraryItemIDs.contains($0.libraryItemID)
         }
         guard !visibleSnapshots.isEmpty else { return }
+        guard accessProblem == nil else {
+            showWithoutSaving(visibleSnapshots)
+            return
+        }
         do {
-            var stored = try await store.load()
-            guard isCurrentQueueSync(generation) else { return }
-            let original = stored
-
-            for snapshot in visibleSnapshots {
-                if let itemIndex = stored.items.firstIndex(where: { $0.id == snapshot.libraryItemID }) {
-                    var item = stored.items[itemIndex]
-                    item.title = snapshot.title
-                    item.source = item.source ?? snapshot.source
-                    item.thumbnail = snapshot.thumbnail ?? item.thumbnail
-
-                    if let versionIndex = item.versions.firstIndex(where: { $0.id == snapshot.libraryVersionID }) {
-                        let previous = item.versions[versionIndex]
-                        let stateChanged = previous.processing.state != snapshot.processing.state
-                            || previous.processing.stage != snapshot.processing.stage
-                        let attentionChanged = previous.processing.attention?.kind != snapshot.processing.attention?.kind
-                            || previous.processing.attention?.title != snapshot.processing.attention?.title
-                            || previous.processing.attention?.summary != snapshot.processing.attention?.summary
-                            || previous.processing.attention?.primaryAction != snapshot.processing.attention?.primaryAction
-                            || previous.processing.attention?.stage != snapshot.processing.attention?.stage
-                        let configurationChanged = previous.processing.actualModels != snapshot.processing.actualModels
-                            || previous.processing.configuration != snapshot.processing.configuration
-                            || attentionChanged
-                        let artifactsChanged = !snapshot.artifacts.isEmpty && previous.artifacts != snapshot.artifacts
-
-                        // Queue progress is a high-frequency in-memory overlay.
-                        // Persist only structural phase/config/artifact changes so
-                        // four concurrent tasks do not rewrite library.json on
-                        // every tick while their list rows stay live.
-                        if stateChanged || configurationChanged || artifactsChanged {
-                            item.versions[versionIndex].processing = snapshot.processing
-                        }
-                        if artifactsChanged {
-                            item.versions[versionIndex].artifacts = snapshot.artifacts
-                        }
-                        // Keep active rows stable while their progress ticks.
-                        // Move a record only when it enters/leaves a terminal
-                        // state, matching the product rule “no list jumping”.
-                        if stateChanged, previous.processing.state.isActive != snapshot.processing.state.isActive {
-                            item.updatedAt = snapshot.updatedAt
-                        }
-                    } else {
-                        let nextVersion = (item.versions.map(\.number).max() ?? 0) + 1
-                        item.versions.append(
-                            LibraryVersion(
-                                id: snapshot.libraryVersionID,
-                                number: nextVersion,
-                                processing: snapshot.processing,
-                                artifacts: snapshot.artifacts,
-                                createdAt: snapshot.createdAt
-                            )
-                        )
-                        item.updatedAt = snapshot.updatedAt
-                    }
-                    stored.items[itemIndex] = item
-                } else {
-                    let version = LibraryVersion(
-                        id: snapshot.libraryVersionID,
-                        number: 1,
-                        processing: snapshot.processing,
-                        artifacts: snapshot.artifacts,
-                        createdAt: snapshot.createdAt
-                    )
-                    stored.items.append(
-                        MoongateCore.LibraryItem(
-                            id: snapshot.libraryItemID,
-                            title: snapshot.title,
-                            source: snapshot.source,
-                            thumbnail: snapshot.thumbnail,
-                            versions: [version],
-                            createdAt: snapshot.createdAt,
-                            updatedAt: snapshot.updatedAt
-                        )
-                    )
-                }
+            let stored = try await store.mutate { library in
+                // A newer snapshot cancels this task; its state wins.
+                guard !Task.isCancelled else { return }
+                Self.apply(visibleSnapshots, to: &library)
             }
-
-            if stored != original {
-                guard isCurrentQueueSync(generation) else { return }
-                try await store.save(stored)
-                guard isCurrentQueueSync(generation) else { return }
+            guard isCurrentQueueSync(generation) else { return }
+            if stored != envelope {
                 envelope = stored
             }
+            await refreshLibraryNotices()
         } catch {
             if isCurrentQueueSync(generation) {
-                showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
+                libraryOperationFailed(error)
                 // A failed write must not make the same durable state look
                 // settled. The next queue update may retry it safely.
                 queueSynchronizationGate.invalidateAfterFailure()
+                if accessProblem != nil {
+                    showWithoutSaving(visibleSnapshots)
+                }
+            }
+        }
+    }
+
+    /// The library file cannot be used, so a download is shown in the list for
+    /// this session only. The window says that it is not being saved.
+    private func showWithoutSaving(_ snapshots: [QueueLibrarySnapshot]) {
+        var shown = envelope
+        Self.apply(snapshots, to: &shown)
+        if shown != envelope {
+            envelope = shown
+        }
+    }
+
+    nonisolated private static func apply(
+        _ snapshots: [QueueLibrarySnapshot],
+        to stored: inout LibraryEnvelope
+    ) {
+        for snapshot in snapshots {
+            if let itemIndex = stored.items.firstIndex(where: { $0.id == snapshot.libraryItemID }) {
+                var item = stored.items[itemIndex]
+                item.title = snapshot.title
+                item.source = item.source ?? snapshot.source
+                item.thumbnail = snapshot.thumbnail ?? item.thumbnail
+
+                if let versionIndex = item.versions.firstIndex(where: { $0.id == snapshot.libraryVersionID }) {
+                    let previous = item.versions[versionIndex]
+                    let stateChanged = previous.processing.state != snapshot.processing.state
+                        || previous.processing.stage != snapshot.processing.stage
+                    let attentionChanged = previous.processing.attention?.kind != snapshot.processing.attention?.kind
+                        || previous.processing.attention?.title != snapshot.processing.attention?.title
+                        || previous.processing.attention?.summary != snapshot.processing.attention?.summary
+                        || previous.processing.attention?.primaryAction != snapshot.processing.attention?.primaryAction
+                        || previous.processing.attention?.stage != snapshot.processing.attention?.stage
+                    let configurationChanged = previous.processing.actualModels != snapshot.processing.actualModels
+                        || previous.processing.configuration != snapshot.processing.configuration
+                        || attentionChanged
+                    let artifactsChanged = !snapshot.artifacts.isEmpty && previous.artifacts != snapshot.artifacts
+
+                    // Queue progress is a high-frequency in-memory overlay.
+                    // Persist only structural phase/config/artifact changes so
+                    // four concurrent tasks do not rewrite library.json on
+                    // every tick while their list rows stay live.
+                    if stateChanged || configurationChanged || artifactsChanged {
+                        item.versions[versionIndex].processing = snapshot.processing
+                    }
+                    if artifactsChanged {
+                        item.versions[versionIndex].artifacts = snapshot.artifacts
+                    }
+                    // Keep active rows stable while their progress ticks.
+                    // Move a record only when it enters/leaves a terminal
+                    // state, matching the product rule “no list jumping”.
+                    if stateChanged, previous.processing.state.isActive != snapshot.processing.state.isActive {
+                        item.updatedAt = snapshot.updatedAt
+                    }
+                } else {
+                    let nextVersion = (item.versions.map(\.number).max() ?? 0) + 1
+                    item.versions.append(
+                        LibraryVersion(
+                            id: snapshot.libraryVersionID,
+                            number: nextVersion,
+                            processing: snapshot.processing,
+                            artifacts: snapshot.artifacts,
+                            createdAt: snapshot.createdAt
+                        )
+                    )
+                    item.updatedAt = snapshot.updatedAt
+                }
+                stored.items[itemIndex] = item
+            } else {
+                let version = LibraryVersion(
+                    id: snapshot.libraryVersionID,
+                    number: 1,
+                    processing: snapshot.processing,
+                    artifacts: snapshot.artifacts,
+                    createdAt: snapshot.createdAt
+                )
+                stored.items.append(
+                    MoongateCore.LibraryItem(
+                        id: snapshot.libraryItemID,
+                        title: snapshot.title,
+                        source: snapshot.source,
+                        thumbnail: snapshot.thumbnail,
+                        versions: [version],
+                        createdAt: snapshot.createdAt,
+                        updatedAt: snapshot.updatedAt
+                    )
+                )
             }
         }
     }
