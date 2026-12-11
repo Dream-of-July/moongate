@@ -828,6 +828,14 @@ public enum L {
         public static let damagedSetAside = "L.Library.DamagedSetAside"
         public static let unreadableItems = "L.Library.UnreadableItems"
         public static let allUnreadable = "L.Library.AllUnreadable"
+
+        // MARK: commands
+        public static let menuVideo = "L.Library.MenuVideo"
+        public static let viewAsGrid = "L.Library.ViewAsGrid"
+        public static let viewAsList = "L.Library.ViewAsList"
+        public static let showActivity = "L.Library.ShowActivity"
+        public static let goBack = "L.Library.GoBack"
+        public static let openItem = "L.Library.OpenItem"
     }
 
     public enum Core {

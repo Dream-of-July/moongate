@@ -17,6 +17,7 @@ struct BrowseShell: View {
     @StateObject private var browseHolder: BrowseModel
     @State private var trashItemID: UUID?
     @State private var isDropTargeted = false
+    @State private var showsActivity = false
     @EnvironmentObject private var localizer: Localizer
 
     init(model: ViewModel, workspace: LibraryWorkspaceModel, localizer: Localizer) {
@@ -66,6 +67,12 @@ struct BrowseShell: View {
             workspace.refreshSelectedFiles()
         }
         .modifier(BrowseDialogs(workspace: workspace, trashItemID: $trashItemID))
+        .modifier(BrowseSceneRestoration(browse: browse, workspace: workspace))
+        .focusedSceneValue(\.browseCommandTarget, BrowseCommandTarget(
+            browse: browse, workspace: workspace,
+            requestTrash: { trashItemID = $0 },
+            showActivity: { showsActivity = true }
+        ))
     }
 
     // MARK: Library
@@ -144,7 +151,7 @@ struct BrowseShell: View {
         }
         ToolbarSpacer(.fixed)
         ToolbarItem {
-            ActivityButton(browse: browse, workspace: workspace)
+            ActivityButton(browse: browse, workspace: workspace, isPresented: $showsActivity)
         }
         ToolbarItem {
             Button(localizer.t(L.Library.newDownload), systemImage: "plus") { workspace.requestNewDownload() }

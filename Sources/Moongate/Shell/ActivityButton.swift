@@ -6,7 +6,8 @@ import SwiftUI
 struct ActivityButton: View {
     let browse: BrowseModel
     @ObservedObject var workspace: LibraryWorkspaceModel
-    @State private var isPresented = false
+    /// The window owns it, so the View menu can open it too.
+    @Binding var isPresented: Bool
     @EnvironmentObject private var localizer: Localizer
 
     var body: some View {

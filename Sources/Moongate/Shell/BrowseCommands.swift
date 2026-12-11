@@ -1,0 +1,323 @@
+import AppKit
+import MoongateCore
+import SwiftUI
+
+/// What the menu bar needs from the front main window. The window publishes
+/// it as a scene value, so commands always act on the window in front and
+/// are disabled while another window, such as Settings, is key.
+struct BrowseCommandTarget {
+    let browse: BrowseModel
+    let workspace: LibraryWorkspaceModel
+    /// The Trash asks first; the window owns that dialog.
+    let requestTrash: (UUID) -> Void
+    let showActivity: () -> Void
+}
+
+private struct BrowseCommandTargetKey: FocusedValueKey {
+    typealias Value = BrowseCommandTarget
+}
+
+extension FocusedValues {
+    var browseCommandTarget: BrowseCommandTarget? {
+        get { self[BrowseCommandTargetKey.self] }
+        set { self[BrowseCommandTargetKey.self] = newValue }
+    }
+}
+
+@MainActor
+extension BrowseCommandTarget {
+    var availability: BrowseCommandAvailability {
+        let workspace = workspace
+        let browse = browse
+        return BrowseCommandAvailability.evaluate(
+            selection: browse.selection,
+            openItemID: browse.openItemID,
+            order: browse.commandOrder,
+            facts: BrowseCommandAvailability.Facts(
+                exists: { workspace.item(for: $0) != nil },
+                isPinned: { workspace.item(for: $0)?.isPinned == true },
+                hasFile: { browse.fileURL(for: $0) != nil },
+                canRemove: { workspace.canRemoveFromLibrary(itemID: $0) },
+                // Files a running task still writes to cannot go to the Trash.
+                canTrash: { workspace.processing(for: $0)?.state.isActive != true },
+                hasSourceLink: { workspace.copyableSourceLink(itemID: $0) != nil }
+            )
+        )
+    }
+}
+
+/// The new main window's View additions and its Video menu. Only used when
+/// the new window is; the old window keeps its own commands.
+struct BrowseCommands: Commands {
+    let localizer: Localizer
+    @FocusedValue(\.browseCommandTarget) private var target
+
+    var body: some Commands {
+        CommandGroup(before: .toolbar) {
+            BrowseViewMenuItems(target: target, localizer: localizer)
+        }
+        CommandMenu(localizer.t(L.Library.menuVideo)) {
+            BrowseVideoMenuItems(target: target, localizer: localizer)
+        }
+    }
+}
+
+// MARK: - View menu
+
+private struct BrowseViewMenuItems: View {
+    let target: BrowseCommandTarget?
+    @ObservedObject var localizer: Localizer
+
+    var body: some View {
+        if let target {
+            WorkspaceObserver(workspace: target.workspace) { items(target) }
+        } else {
+            items(nil)
+        }
+    }
+
+    @ViewBuilder
+    private func items(_ target: BrowseCommandTarget?) -> some View {
+        let browse = target?.browse
+        let availability = target?.availability ?? BrowseCommandAvailability()
+
+        layoutToggle(L.Library.viewAsGrid, .grid, key: "1", browse: browse)
+        layoutToggle(L.Library.viewAsList, .list, key: "2", browse: browse)
+        Menu(localizer.t(L.Library.sortBy)) {
+            orderToggle(L.Library.sortRecent, .recent, key: "1", browse: browse)
+            orderToggle(L.Library.sortAdded, .added, key: "2", browse: browse)
+            orderToggle(L.Library.sortTitle, .title, key: "3", browse: browse)
+        }
+        .disabled(browse == nil)
+
+        Divider()
+
+        let showsInspector = target?.workspace.showInspector == true
+        Button(localizer.t(showsInspector ? L.Library.hideInspector : L.Library.showInspector)) {
+            target?.workspace.toggleInspector()
+        }
+        .keyboardShortcut("i", modifiers: [.command, .option])
+        .disabled(target == nil)
+
+        Button(localizer.t(L.Library.showActivity)) { target?.showActivity() }
+            .keyboardShortcut("l", modifiers: [.command, .option])
+            .disabled(!availability.canShowActivity)
+
+        Divider()
+
+        Button(localizer.t(L.Library.goBack)) { browse?.goBack() }
+            .keyboardShortcut("[", modifiers: .command)
+            .disabled(!availability.canGoBack)
+
+        Divider()
+    }
+
+    private func layoutToggle(
+        _ key: String, _ layout: BrowseLayout, key shortcut: KeyEquivalent, browse: BrowseModel?
+    ) -> some View {
+        Toggle(localizer.t(key), isOn: Binding(
+            get: { browse?.layout == layout },
+            set: { if $0 { browse?.layout = layout } }
+        ))
+        .keyboardShortcut(shortcut, modifiers: .command)
+        .disabled(browse == nil)
+    }
+
+    /// Finder's sort shortcuts.
+    private func orderToggle(
+        _ key: String, _ order: BrowseOrder, key shortcut: KeyEquivalent, browse: BrowseModel?
+    ) -> some View {
+        Toggle(localizer.t(key), isOn: Binding(
+            get: { browse?.order == order },
+            set: { if $0 { browse?.order = order } }
+        ))
+        .keyboardShortcut(shortcut, modifiers: [.command, .option, .control])
+    }
+}
+
+// MARK: - Video menu
+
+private struct BrowseVideoMenuItems: View {
+    let target: BrowseCommandTarget?
+    @ObservedObject var localizer: Localizer
+
+    var body: some View {
+        if let target {
+            WorkspaceObserver(workspace: target.workspace) { items(target) }
+        } else {
+            items(nil)
+        }
+    }
+
+    @ViewBuilder
+    private func items(_ target: BrowseCommandTarget?) -> some View {
+        let availability = target?.availability ?? BrowseCommandAvailability()
+        let single = availability.single
+
+        Button(localizer.t(L.Library.openItem)) {
+            // In a text field the same keys move to the end of the text.
+            guard !TextEditing.perform(#selector(NSResponder.moveToEndOfDocument(_:))) else { return }
+            if let single { target?.browse.open(single) }
+        }
+        .keyboardShortcut(.downArrow, modifiers: .command)
+        .disabled(!availability.canOpen)
+
+        Divider()
+
+        Button(localizer.t(L.Library.revealInFinder)) {
+            guard let target else { return }
+            reveal(availability.targets, in: target)
+        }
+        .keyboardShortcut("r", modifiers: [.command, .shift])
+        .disabled(!availability.canReveal)
+
+        Button(localizer.t(L.Library.copySourceLink)) {
+            if let single { target?.workspace.copySourceLink(itemID: single) }
+        }
+        .disabled(!availability.canCopySourceLink)
+
+        // The same file the toolbar's Share button offers.
+        if let url = target?.workspace.selectedFiles.revealURL, single != nil {
+            ShareLink(item: url) { Text(localizer.t(L.Library.share)) }
+        }
+
+        Divider()
+
+        Button(localizer.t(availability.pinChange == .unpin ? L.Library.unpin : L.Library.pin)) {
+            guard let target, let change = availability.pinChange else { return }
+            target.browse.setPinned(change == .pin, on: Set(availability.targets))
+        }
+        .disabled(availability.pinChange == nil)
+
+        Divider()
+
+        Button(localizer.t(L.Library.removeFromLibrary)) {
+            // In a text field ⌘⌫ deletes to the start of the line.
+            guard !TextEditing.perform(#selector(NSResponder.deleteToBeginningOfLine(_:))) else { return }
+            if let single { target?.workspace.removeFromLibrary(itemID: single) }
+        }
+        .keyboardShortcut(.delete, modifiers: .command)
+        .disabled(!availability.canRemove)
+
+        Button(localizer.t(L.Library.moveToTrashEllipsis)) {
+            if let single { target?.requestTrash(single) }
+        }
+        .disabled(!availability.canTrash)
+    }
+
+    private func reveal(_ ids: [UUID], in target: BrowseCommandTarget) {
+        if ids.count == 1, let id = ids.first {
+            // Explains itself when the file has gone.
+            target.workspace.revealInFinder(itemID: id)
+            return
+        }
+        let urls = ids.compactMap { target.browse.fileURL(for: $0) }
+        guard !urls.isEmpty else { return NSSound.beep() }
+        NSWorkspace.shared.activateFileViewerSelecting(urls)
+    }
+}
+
+// MARK: - Helpers
+
+/// Menu items read the workspace as well as the window's model, so they are
+/// redrawn when either changes.
+private struct WorkspaceObserver<Content: View>: View {
+    @ObservedObject var workspace: LibraryWorkspaceModel
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { content() }
+}
+
+/// Menu shortcuts reach the menu before a text field sees them. Where a
+/// shortcut also edits text, the field being edited gets it instead.
+@MainActor
+private enum TextEditing {
+    static func perform(_ selector: Selector) -> Bool {
+        guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isEditable else {
+            return false
+        }
+        editor.doCommand(by: selector)
+        return true
+    }
+}
+
+// MARK: - Window restoration
+
+/// Brings back the sidebar choice, layout, order, inspector and open video
+/// of this window after a relaunch, and keeps them up to date.
+struct BrowseSceneRestoration: ViewModifier {
+    let browse: BrowseModel
+    @ObservedObject var workspace: LibraryWorkspaceModel
+    @SceneStorage("browse.scene") private var stored = ""
+    @State private var pending: BrowseSceneState?
+    @State private var isRestored = false
+    /// Changing the sidebar closes the full page, so a video is opened again
+    /// only after that change has been handled.
+    @State private var waitsForDestination = false
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear(perform: begin)
+            .onChange(of: workspace.isLoaded) { finishIfLoaded() }
+            .onChange(of: workspace.sidebarDestination) {
+                guard waitsForDestination else { return }
+                waitsForDestination = false
+                // After the window's own handler has closed the page.
+                DispatchQueue.main.async { openPendingItem() }
+            }
+            .onChange(of: current) { _, state in
+                if isRestored { stored = state.encoded() }
+            }
+    }
+
+    private var current: BrowseSceneState {
+        BrowseSceneState(
+            destination: workspace.sidebarDestination,
+            layout: browse.layout,
+            order: browse.order,
+            showsInspector: workspace.showInspector,
+            openItemID: browse.openItemID
+        )
+    }
+
+    private func begin() {
+        guard !isRestored, pending == nil else { return }
+        guard let saved = BrowseSceneState.decode(stored) else {
+            isRestored = true
+            return
+        }
+        pending = saved
+        if let layout = saved.browseLayout { browse.layout = layout }
+        if let order = saved.browseOrder { browse.order = order }
+        workspace.showInspector = saved.showsInspector
+        // Tags are known once the library is read, so a tag is checked then.
+        setDestination(workspace.isLoaded
+            ? saved.sidebarDestination(knownTags: workspace.availableTags.map(\.name))
+            : LibraryWorkspaceModel.SidebarDestination(saved.destination))
+        finishIfLoaded()
+    }
+
+    private func finishIfLoaded() {
+        guard workspace.isLoaded, let pending else { return }
+        // A tag that is gone falls back to the whole library.
+        let destination = pending.sidebarDestination(knownTags: workspace.availableTags.map(\.name))
+        if destination != workspace.sidebarDestination { setDestination(destination) }
+        openPendingItem()
+    }
+
+    private func setDestination(_ destination: LibraryWorkspaceModel.SidebarDestination) {
+        guard destination != workspace.sidebarDestination else { return }
+        waitsForDestination = true
+        workspace.sidebarDestination = destination
+    }
+
+    private func openPendingItem() {
+        guard workspace.isLoaded, !waitsForDestination, let saved = pending else { return }
+        pending = nil
+        if let id = saved.openItem(exists: { workspace.item(for: $0) != nil }) {
+            browse.open(id, startsPlayback: false)
+        }
+        isRestored = true
+        stored = current.encoded()
+    }
+}

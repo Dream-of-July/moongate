@@ -250,13 +250,15 @@ final class BrowseModel: ObservableObject {
     }
 
     /// Opens the full page, and starts the video when it can be shown there.
-    func open(_ id: UUID) {
+    /// A page brought back after a relaunch opens without playing.
+    func open(_ id: UUID, startsPlayback: Bool = true) {
         let files = workspace.fileStatus(for: id)
         playerItemID = id
         path = [PlayerRoute()]
         // Going back finds it selected, wherever it was opened from.
         selection = [id]
         shareSelection()
+        guard startsPlayback else { return }
         switch files.embeddedPlayback {
         case .supported, .checking:
             if files.videoExists { workspace.play(itemID: id, explainsInPlace: true) }

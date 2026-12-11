@@ -787,6 +787,14 @@ extension LocalizationTables {
         L.Library.unreadableItems: "Videos that can’t be read: %d. Their records are kept.",
         L.Library.allUnreadable: "Your Videos Can’t Be Read",
 
+        // MARK: commands
+        L.Library.menuVideo: "Video",
+        L.Library.viewAsGrid: "as Grid",
+        L.Library.viewAsList: "as List",
+        L.Library.showActivity: "Show Activity",
+        L.Library.goBack: "Back",
+        L.Library.openItem: "Open",
+
         L.Core.errorBinaryNotFound: "Cannot find %1$@. Confirm it was installed with Homebrew (brew install %2$@).",
         L.Core.errorSniffFailed: "No downloadable video was found on this page. %@",
         L.Core.errorAnalyzeFailed: "Failed to parse video info: %@",

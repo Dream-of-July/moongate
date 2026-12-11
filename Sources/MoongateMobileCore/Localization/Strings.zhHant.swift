@@ -788,6 +788,14 @@ extension LocalizationTables {
         L.Library.unreadableItems: "%d 支影片無法讀取，記錄已保留。",
         L.Library.allUnreadable: "資料庫裡的影片無法讀取",
 
+        // MARK: commands
+        L.Library.menuVideo: "影片",
+        L.Library.viewAsGrid: "以網格顯示",
+        L.Library.viewAsList: "以列表顯示",
+        L.Library.showActivity: "顯示活動",
+        L.Library.goBack: "返回",
+        L.Library.openItem: "打開",
+
         L.Core.errorBinaryNotFound: "找不到 %1$@。請確認已透過 Homebrew 安裝（brew install %2$@）。",
         L.Core.errorSniffFailed: "沒有在這個頁面裡找到可下載的影片。%@",
         L.Core.errorAnalyzeFailed: "解析影片資訊失敗：%@",
