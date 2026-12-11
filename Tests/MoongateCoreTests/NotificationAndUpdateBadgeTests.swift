@@ -5,35 +5,75 @@ import XCTest
 
 @MainActor
 final class CompletionNotifierTests: XCTestCase {
-    private func requests(resultIsOnScreen: Bool, notificationsEnabled: Bool = true) -> [UNNotificationRequest] {
+    private struct Outcome {
         var posted: [UNNotificationRequest] = []
+        var sounds = 0
+    }
+
+    private let itemID = UUID()
+
+    /// Completes a queue and returns what the user was sent.
+    private func outcome(
+        resultIsOnScreen: Bool,
+        notificationsEnabled: Bool = true,
+        soundEnabled: Bool = true,
+        isAccepted: Bool = true
+    ) async -> Outcome {
+        var outcome = Outcome()
         var settings = AppSettings()
         settings.completionNotificationsEnabled = notificationsEnabled
-        settings.completionSoundEnabled = false
+        settings.completionSoundEnabled = soundEnabled
         let notifier = SystemQueueCompletionNotifier(
             settingsProvider: { settings },
             resultIsOnScreen: { resultIsOnScreen },
-            post: { posted.append($0) }
+            post: {
+                outcome.posted.append($0)
+                return isAccepted
+            },
+            playSound: { outcome.sounds += 1 }
         )
         notifier.queueDidComplete(QueueCompletionNotification(
             completedCount: 1, partialFailureCount: 0, failedCount: 0, cancelledCount: 0,
             titles: ["Video"], libraryItemIDs: [itemID]
         ))
-        return posted
+        // Posting runs in its own main-actor task, which never really suspends here.
+        for _ in 0..<10 { await Task.yield() }
+        return outcome
     }
 
-    private let itemID = UUID()
+    func testPostsWheneverTheResultIsNotOnScreen() async throws {
+        var result = await outcome(resultIsOnScreen: true)
+        XCTAssertTrue(result.posted.isEmpty)
+        XCTAssertEqual(result.sounds, 1)
+        result = await outcome(resultIsOnScreen: false, notificationsEnabled: false)
+        XCTAssertTrue(result.posted.isEmpty)
+        XCTAssertEqual(result.sounds, 1)
 
-    func testPostsWheneverTheResultIsNotOnScreen() throws {
-        XCTAssertTrue(requests(resultIsOnScreen: true).isEmpty)
-        XCTAssertTrue(requests(resultIsOnScreen: false, notificationsEnabled: false).isEmpty)
-
-        let request = try XCTUnwrap(requests(resultIsOnScreen: false).first)
+        result = await outcome(resultIsOnScreen: false)
+        XCTAssertEqual(result.posted.count, 1)
+        let request = try XCTUnwrap(result.posted.first)
         XCTAssertEqual(request.content.body, "Video")
+        XCTAssertNotNil(request.content.sound)
+        XCTAssertEqual(result.sounds, 0, "The notification brings its own sound")
         XCTAssertEqual(
             CompletionNotificationPayload(userInfo: request.content.userInfo)?.libraryItemID,
             itemID
         )
+    }
+
+    func testARefusedNotificationFallsBackToTheSound() async {
+        var result = await outcome(resultIsOnScreen: false, isAccepted: false)
+        XCTAssertEqual(result.posted.count, 1)
+        XCTAssertEqual(result.sounds, 1)
+        result = await outcome(resultIsOnScreen: false, soundEnabled: false, isAccepted: false)
+        XCTAssertEqual(result.sounds, 0, "The sound setting still applies")
+    }
+
+    func testOnlyGrantedPermissionCountsAsDeliverable() {
+        XCTAssertTrue(SystemQueueCompletionNotifier.allowsPosting(.authorized))
+        XCTAssertTrue(SystemQueueCompletionNotifier.allowsPosting(.provisional))
+        XCTAssertFalse(SystemQueueCompletionNotifier.allowsPosting(.denied))
+        XCTAssertFalse(SystemQueueCompletionNotifier.allowsPosting(.notDetermined))
     }
 }
 
