@@ -878,7 +878,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// a missing file) still needs a plain Retry once the fix is done.
     func offersSecondaryRetry(for itemID: UUID) -> Bool {
         guard let queueItem = queueItem(for: itemID),
-              queueItem.stage == .failed,
+              case .failed = queueItem.stage,
               queueItem.needsLogin == nil else {
             return false
         }
