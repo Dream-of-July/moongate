@@ -120,7 +120,7 @@ if [[ -d "$ICON_DOC" ]] && xcrun --find actool >/dev/null 2>&1; then
     rm -rf "$ICON_OUT" && mkdir -p "$ICON_OUT"
     if xcrun actool "$ICON_DOC" --compile "$ICON_OUT" \
         --output-format human-readable-text --notices --warnings \
-        --platform macosx --minimum-deployment-target 14.0 \
+        --platform macosx --minimum-deployment-target 26.0 \
         --app-icon "$ICON_SOURCE_NAME" \
         --output-partial-info-plist "$ICON_OUT/partial.plist" >/dev/null 2>&1; then
         ICON_READY=1
@@ -157,7 +157,7 @@ cat > "$TMP_APP/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key>            <string>APPL</string>
     <key>CFBundleShortVersionString</key>     <string>$APP_VERSION</string>
     <key>CFBundleVersion</key>                <string>$APP_BUILD_NUMBER</string>
-    <key>LSMinimumSystemVersion</key>         <string>14.0</string>
+    <key>LSMinimumSystemVersion</key>         <string>26.0</string>
     <key>LSApplicationCategoryType</key>      <string>public.app-category.utilities</string>
     <key>NSHighResolutionCapable</key>        <true/>
     <key>NSPrincipalClass</key>               <string>NSApplication</string>

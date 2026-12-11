@@ -45,7 +45,7 @@ packageTargets.append(
 
 let package = Package(
     name: "Moongate",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS("26.0")],
     products: packageProducts,
     dependencies: [
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),

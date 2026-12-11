@@ -63,7 +63,7 @@ cat > "$APPCAST_OUT" <<XML
             <link>$RELEASE_LINK</link>
             <sparkle:version>$BUILD_NUMBER</sparkle:version>
             <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.0.0</sparkle:minimumSystemVersion>
+            <sparkle:minimumSystemVersion>26.0.0</sparkle:minimumSystemVersion>
             <pubDate>$PUB_DATE</pubDate>
             <enclosure url="$ZIP_URL"
                 $SIGNATURE_ATTRS

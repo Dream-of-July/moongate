@@ -211,7 +211,7 @@ public class ReleaseSurfaceTests
         Assert.Contains("permissions:", workflow);
         Assert.Contains("contents: read", workflow);
 
-        Assert.Contains("runs-on: macos-15", workflow);
+        Assert.Contains("runs-on: macos-26", workflow);
         Assert.Contains("run: swift test", workflow);
         Assert.Contains("run: swift build", workflow);
 
