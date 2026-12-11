@@ -29,22 +29,26 @@ final class SystemQueueCompletionNotifier: QueueCompletionNotifying {
     private let resultIsOnScreen: @MainActor () -> Bool
     private let post: @MainActor (UNNotificationRequest) async -> Bool
     private let playSound: @MainActor () -> Void
+    private let canPost: @MainActor () async -> Bool
     private let coverFile: @MainActor (URL) async -> URL?
 
     /// - Parameters:
     ///   - post: 发出通知，返回系统是否收下。
+    ///   - canPost: 用户是否允许通知；不允许时不必去取封面。
     ///   - coverFile: 把封面存成通知能用的临时图片；取不到时返回 nil。
     init(
         settingsProvider: @escaping () -> AppSettings,
         resultIsOnScreen: @escaping @MainActor () -> Bool = { SystemQueueCompletionNotifier.resultIsOnScreen() },
         post: @escaping @MainActor (UNNotificationRequest) async -> Bool = SystemQueueCompletionNotifier.postToSystem,
         playSound: @escaping @MainActor () -> Void = { NSSound.beep() },
+        canPost: @escaping @MainActor () async -> Bool = SystemQueueCompletionNotifier.systemAllowsPosting,
         coverFile: @escaping @MainActor (URL) async -> URL? = { await NotificationCover.file(for: $0) }
     ) {
         self.settingsProvider = settingsProvider
         self.resultIsOnScreen = resultIsOnScreen
         self.post = post
         self.playSound = playSound
+        self.canPost = canPost
         self.coverFile = coverFile
     }
 
@@ -55,12 +59,15 @@ final class SystemQueueCompletionNotifier: QueueCompletionNotifying {
     }
 
     /// 没有 bundle id 的环境（`swift run`、单元测试）里取通知中心会直接崩溃。
+    private static func systemAllowsPosting() async -> Bool {
+        guard Bundle.main.bundleIdentifier != nil else { return false }
+        return allowsPosting(await UNUserNotificationCenter.current().notificationSettings().authorizationStatus)
+    }
+
     private static func postToSystem(_ request: UNNotificationRequest) async -> Bool {
         guard Bundle.main.bundleIdentifier != nil else { return false }
-        let center = UNUserNotificationCenter.current()
-        guard allowsPosting(await center.notificationSettings().authorizationStatus) else { return false }
         do {
-            try await center.add(request)
+            try await UNUserNotificationCenter.current().add(request)
             return true
         } catch {
             NSLog("Moongate: completion notification could not be posted: \(error.localizedDescription)")
@@ -88,9 +95,19 @@ final class SystemQueueCompletionNotifier: QueueCompletionNotifying {
                 content.userInfo = CompletionNotificationPayload(libraryItemID: itemID).userInfo
             }
             // 提示音随通知一起响；通知发不出去（比如用户没允许）时，才由 App 自己响一声。
-            Task { [post, playSound, coverFile] in
+            Task { [post, playSound, canPost, coverFile, resultIsOnScreen] in
+                guard await canPost() else {
+                    if settings.completionSoundEnabled { playSound() }
+                    return
+                }
                 var cover: URL?
                 if let coverURL = notification.coverURL { cover = await coverFile(coverURL) }
+                // 等封面时用户可能已经回到窗口：系统这时不会弹也不会响，由 App 自己响。
+                if resultIsOnScreen() {
+                    if let cover { try? FileManager.default.removeItem(at: cover) }
+                    if settings.completionSoundEnabled { playSound() }
+                    return
+                }
                 if let cover, let attachment = try? UNNotificationAttachment(identifier: "cover", url: cover) {
                     content.attachments = [attachment]
                 }

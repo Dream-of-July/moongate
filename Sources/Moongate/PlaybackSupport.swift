@@ -13,19 +13,22 @@ enum EmbeddedPlayback: Equatable, Sendable {
     /// The picture cannot be decoded here. The codec is nil when unknown.
     case undecodable(codec: String?)
 
+    /// Only a picture that certainly cannot be decoded is kept from the player.
+    /// A file that cannot be read may be readable a moment later (a network
+    /// volume, a cloud file), so it still goes there and fails there.
     static func examine(_ url: URL) async -> EmbeddedPlayback {
-        let asset = AVURLAsset(url: url)
-        do {
-            for track in try await asset.loadTracks(withMediaType: .video) {
-                let (isDecodable, formats) = try await track.load(.isDecodable, .formatDescriptions)
-                if !isDecodable {
-                    return .undecodable(codec: formats.first.flatMap { codecName($0.mediaSubType.rawValue) })
-                }
-            }
-            return try await asset.load(.isPlayable) ? .supported : .undecodable(codec: nil)
-        } catch {
-            return .undecodable(codec: nil)
+        guard let tracks = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video) else {
+            return .supported
         }
+        for track in tracks {
+            guard let (isDecodable, formats) = try? await track.load(.isDecodable, .formatDescriptions) else {
+                continue
+            }
+            if !isDecodable {
+                return .undecodable(codec: formats.first.flatMap { codecName($0.mediaSubType.rawValue) })
+            }
+        }
+        return .supported
     }
 
     static func codecName(_ code: FourCharCode) -> String? {

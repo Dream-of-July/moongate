@@ -30,7 +30,8 @@ final class CompletionNotifierTests: XCTestCase {
                 outcome.posted.append($0)
                 return isAccepted
             },
-            playSound: { outcome.sounds += 1 }
+            playSound: { outcome.sounds += 1 },
+            canPost: { true }
         )
         notifier.queueDidComplete(QueueCompletionNotification(
             completedCount: 1, partialFailureCount: 0, failedCount: 0, cancelledCount: 0,

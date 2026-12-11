@@ -35,11 +35,11 @@ final class PlaybackSupportTests: XCTestCase {
         XCTAssertEqual(result, .undecodable(codec: "VP8"))
     }
 
-    func testADamagedFileIsNotHandedToThePlayer() async throws {
+    func testAFileThatCannotBeReadIsNotBlamedOnItsCodec() async throws {
         let url = folder.appendingPathComponent("damaged.mp4")
         try Data("not a video".utf8).write(to: url)
         let result = await EmbeddedPlayback.examine(url)
-        XCTAssertEqual(result, .undecodable(codec: nil))
+        XCTAssertEqual(result, .supported)
     }
 
     func testAReplacedFileIsExaminedAgain() throws {
@@ -104,6 +104,7 @@ final class NotificationCoverTests: XCTestCase {
             resultIsOnScreen: { false },
             post: { request = $0; done.fulfill(); return true },
             playSound: {},
+            canPost: { true },
             coverFile: { [cover] in
                 XCTAssertEqual($0, cover)
                 return coverFile
@@ -126,6 +127,40 @@ final class NotificationCoverTests: XCTestCase {
         let request = try await posted(coverFile: file)
         XCTAssertEqual(request.content.attachments.count, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// What happens when nothing can be shown: the sound, at once and only once.
+    private func soundsWithoutPosting(allowed: Bool, returnsDuringCover: Bool) async -> (sounds: Int, coverLoads: Int) {
+        var isOnScreen = false
+        var sounds = 0
+        var coverLoads = 0
+        let done = expectation(description: "sound")
+        let notifier = SystemQueueCompletionNotifier(
+            settingsProvider: { AppSettings() },
+            resultIsOnScreen: { isOnScreen },
+            post: { _ in XCTFail("Nothing should be posted"); return true },
+            playSound: { sounds += 1; done.fulfill() },
+            canPost: { allowed },
+            coverFile: { _ in coverLoads += 1; isOnScreen = returnsDuringCover; return nil }
+        )
+        notifier.queueDidComplete(QueueCompletionNotification(
+            completedCount: 1, partialFailureCount: 0, failedCount: 0, cancelledCount: 0,
+            titles: ["Video"], libraryItemIDs: [UUID()], coverURL: cover
+        ))
+        await fulfillment(of: [done], timeout: 5)
+        return (sounds, coverLoads)
+    }
+
+    func testDeniedPermissionPlaysTheSoundWithoutLoadingACover() async {
+        let result = await soundsWithoutPosting(allowed: false, returnsDuringCover: false)
+        XCTAssertEqual(result.sounds, 1)
+        XCTAssertEqual(result.coverLoads, 0)
+    }
+
+    func testReturningToTheWindowWhileTheCoverLoadsKeepsTheSound() async {
+        let result = await soundsWithoutPosting(allowed: true, returnsDuringCover: true)
+        XCTAssertEqual(result.sounds, 1)
+        XCTAssertEqual(result.coverLoads, 1)
     }
 
     func testAMissingCoverStillNotifies() async throws {

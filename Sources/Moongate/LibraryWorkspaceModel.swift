@@ -720,13 +720,20 @@ final class LibraryWorkspaceModel: ObservableObject {
         case .supported:
             selectedItemID = itemID
             playbackRequest = PlaybackRequest(itemID: itemID)
-        case .undecodable:
+        case .undecodable(let codec):
             selectedItemID = itemID
+            showToast(
+                codec.map { CoreL10n.t(L.Library.pictureUndecodableCodec, $0) } ?? CoreL10n.t(L.Library.pictureUndecodable),
+                style: .warning
+            )
         case .checking:
+            selectedItemID = itemID
             Task {
                 await examinePlayback(of: url)
-                // A file that keeps changing is not worth chasing.
-                if fileStatus(for: itemID).embeddedPlayback != .checking { play(itemID: itemID) }
+                // The person may have moved on; a file that keeps changing is
+                // not worth chasing either.
+                guard selectedItemID == itemID, selectedFiles.embeddedPlayback != .checking else { return }
+                play(itemID: itemID)
             }
         case .unavailable:
             NSWorkspace.shared.open(url)

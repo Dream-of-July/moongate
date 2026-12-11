@@ -470,7 +470,7 @@ struct LibraryStageView: View {
         Label {
             Text(line.text)
                 .monospacedDigit()
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
         } icon: {
             Image(systemName: line.symbol)
                 .accessibilityHidden(true)
@@ -478,7 +478,7 @@ struct LibraryStageView: View {
         .font(.callout.weight(.medium))
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(.regularMaterial, in: Capsule())
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
     }
 }
 
