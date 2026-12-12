@@ -1632,6 +1632,22 @@ final class LibraryWorkspaceModel: ObservableObject {
         }
     }
 
+    /// The videos a Trash confirmation should ask about. One video keeps the
+    /// single-video path, whose messages explain a missing file. For several,
+    /// only videos that still have files are asked about; when none has any,
+    /// nothing is asked and the batch summary says why.
+    func trashRequest(_ ids: [UUID]) -> [UUID] {
+        let request = Self.trashRequest(ids, hasFiles: { !trashableFileURLs(for: $0).isEmpty })
+        if request.reportsWithoutAsking { moveArtifactsToTrash(itemIDs: ids) }
+        return request.ask
+    }
+
+    static func trashRequest(_ ids: [UUID], hasFiles: (UUID) -> Bool) -> (ask: [UUID], reportsWithoutAsking: Bool) {
+        guard ids.count > 1 else { return (ids, false) }
+        let withFiles = ids.filter(hasFiles)
+        return (withFiles, withFiles.isEmpty)
+    }
+
     /// The files Move to Trash takes from a video: those of every version
     /// that are inside the downloads folder and still there.
     func trashableFileURLs(for itemID: UUID) -> [URL] {

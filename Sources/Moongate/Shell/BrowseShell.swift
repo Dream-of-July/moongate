@@ -79,7 +79,7 @@ struct BrowseShell: View {
         .modifier(BrowseSceneRestoration(browse: browse, workspace: workspace))
         .focusedSceneValue(\.browseCommandTarget, BrowseCommandTarget(
             browse: browse, workspace: workspace,
-            requestTrash: { trashItemIDs = $0 },
+            requestTrash: { trashItemIDs = workspace.trashRequest($0) },
             showActivity: { showsActivity = true }
         ))
     }
@@ -276,7 +276,7 @@ struct BrowseShell: View {
                 .disabled(!workspace.hasWaitingTasks)
         } else {
             BrowseItemMenu(actions: browse.itemActions(for: ids)) { entry in
-                browse.run(entry, confirmTrash: { trashItemIDs = $0 })
+                browse.run(entry, confirmTrash: { trashItemIDs = workspace.trashRequest($0) })
             }
         }
     }

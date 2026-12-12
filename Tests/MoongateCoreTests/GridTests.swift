@@ -278,6 +278,20 @@ final class GridTests: XCTestCase {
         XCTAssertEqual(plan.withoutFile, [fileless])
     }
 
+    func testTrashAsksOnlyAboutVideosThatStillHaveFiles() {
+        let a = UUID(), b = UUID(), gone = UUID()
+        let hasFiles: (UUID) -> Bool = { $0 != gone }
+        let several = LibraryWorkspaceModel.trashRequest([a, gone, b], hasFiles: hasFiles)
+        XCTAssertEqual(several.ask, [a, b], "The dialog counts only videos with files")
+        XCTAssertFalse(several.reportsWithoutAsking)
+        let none = LibraryWorkspaceModel.trashRequest([gone, gone], hasFiles: hasFiles)
+        XCTAssertEqual(none.ask, [])
+        XCTAssertTrue(none.reportsWithoutAsking, "Nothing to move: say why instead of asking")
+        let one = LibraryWorkspaceModel.trashRequest([gone], hasFiles: hasFiles)
+        XCTAssertEqual(one.ask, [gone], "One video keeps the path that explains a missing file")
+        XCTAssertFalse(one.reportsWithoutAsking)
+    }
+
     func testSeveralVideosGoToTheTrashAndTheirRecordsLeaveInOneWrite() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("MoongateGridTests-\(UUID().uuidString)", isDirectory: true)
