@@ -15,6 +15,7 @@ struct CoverCell: View {
     static func height(forWidth width: CGFloat) -> CGFloat { (width * 9 / 16).rounded() + 66 }
     private static let cornerRadius: CGFloat = 12
     @EnvironmentObject private var localizer: Localizer
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.md) {
@@ -67,7 +68,8 @@ struct CoverCell: View {
                 .tint(activity.isPaused ? Color.secondary : Color.accentColor)
                 .padding(.horizontal, Spacing.lg)
                 .padding(.vertical, Spacing.sm)
-                .background(.black.opacity(0.45))
+                // Increase Contrast: a darker strip so the bar stands out on any cover.
+                .background(.black.opacity(contrast == .increased ? 0.75 : 0.45))
                 .environment(\.colorScheme, .dark)
         }
     }
