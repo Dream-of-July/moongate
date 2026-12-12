@@ -1625,31 +1625,6 @@ final class TranslationSettingsTests: XCTestCase {
         XCTAssertEqual(s.effectiveMaxConcurrentBurns, 4, "上限 4")
     }
 
-    func testSummarizeVideoRejectsTextIncapableEngineWithoutNetwork() async {
-        // Apple Translation 不能生成文本：summarizeVideo 必须在发任何请求前抛错。
-        let config = LLMEndpointConfig(
-            engine: .appleTranslationLowLatency,
-            baseURL: "https://unused.example.com",
-            model: "",
-            authToken: ""
-        )
-        do {
-            _ = try await summarizeVideo(
-                title: "测试视频",
-                uploader: "频道",
-                durationText: "3:00",
-                source: "一些字幕文本",
-                config: config,
-                settings: AppSettings()
-            )
-            XCTFail("Apple Translation 引擎不应能做总结")
-        } catch let MoongateError.translateFailed(message) {
-            XCTAssertTrue(message.contains("只能翻译") || message.contains("生成"))
-        } catch {
-            XCTFail("应抛 translateFailed，实际：\(error)")
-        }
-    }
-
     func testCleanCuesMergesRollingCaptionOverlap() {
         // 样式 A：时间戳大幅重叠的滚动碎句应被去重叠并按句合并成更少的条目。
         let raw = """

@@ -132,35 +132,13 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         XCTAssertFalse(processBatchBody.contains("info.subtitles.first(where: { !$0.isAuto }) ?? info.subtitles.first"))
     }
 
-    func testSummaryAvailabilityUsesSummaryRuntimeReadiness() throws {
-        let source = try viewModelSource()
-        let refreshBody = try XCTUnwrap(functionBody(prefix: "func refreshSummaryRuntimeReadiness", in: source))
-        let unavailableBody = try XCTUnwrap(functionBody(prefix: "var summaryUnavailableReason", in: source))
-
-        XCTAssertTrue(source.contains("@Published private(set) var runtimeSummaryReadiness"))
-        XCTAssertTrue(source.contains("private var runtimeSummaryReadinessContext"))
-        XCTAssertTrue(source.contains("private var summaryReadinessTask"))
-        XCTAssertTrue(refreshBody.contains("settings.applyingTranslationConfig(settings.effectiveSummaryConfig)"))
-        XCTAssertTrue(refreshBody.contains("summaryReadinessContext()"))
-        XCTAssertTrue(refreshBody.contains("translationRuntimeReadiness("))
-        XCTAssertTrue(refreshBody.contains("runtimeSummaryReadiness = readiness"))
-
-        XCTAssertTrue(unavailableBody.contains("let config = settings.effectiveSummaryConfig"))
-        XCTAssertTrue(unavailableBody.contains("let summarySettings = settings.applyingTranslationConfig(config)"))
-        XCTAssertTrue(unavailableBody.contains("runtimeSummaryReadinessContext == context"))
-        XCTAssertTrue(unavailableBody.contains("runtimeSummaryReadiness ?? summarySettings.translationReadiness(context: context)"))
-        XCTAssertFalse(unavailableBody.contains("settings.translationReadiness(context: context)"))
-    }
-
-    func testSummaryRuntimeReadinessRefreshesOnAppearAndSettingsChange() throws {
+    func testTranslationRuntimeReadinessRefreshesOnAppearAndSettingsChange() throws {
         let source = try viewModelSource()
         let onAppearBody = try XCTUnwrap(functionBody(prefix: "func onAppear", in: source))
         let settingsBody = try XCTUnwrap(publishedSettingsBody(in: source))
 
         XCTAssertTrue(onAppearBody.contains("refreshTranslationRuntimeReadiness()"))
-        XCTAssertTrue(onAppearBody.contains("refreshSummaryRuntimeReadiness()"))
         XCTAssertTrue(settingsBody.contains("refreshTranslationRuntimeReadiness()"))
-        XCTAssertTrue(settingsBody.contains("refreshSummaryRuntimeReadiness()"))
     }
 
     func testDefaultQueueReceivesLocalASRGeneratorThroughSettingsFactory() throws {

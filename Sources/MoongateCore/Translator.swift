@@ -1921,10 +1921,6 @@ private enum TranslatorL10n {
         CoreL10n.text(en: "Could not connect to the translation service. Check the service URL and network.", zhHans: "无法连接到翻译服务，请检查服务地址和网络。", zhHant: "無法連線到翻譯服務，請檢查服務地址與網路。")
     }
 
-    static var emptySummary: String {
-        CoreL10n.text(en: "AI did not return usable summary content. Try again later or switch models.", zhHans: "AI 没有返回可用的总结内容，请稍后重试或更换模型。", zhHant: "AI 沒有返回可用的摘要內容，請稍後重試或更換模型。")
-    }
-
     static var modelListInvalid: String {
         CoreL10n.text(en: "Failed to fetch model list: invalid response.", zhHans: "拉取模型列表失败：无效响应。", zhHant: "拉取模型列表失敗：無效回應。")
     }
@@ -2379,67 +2375,6 @@ public func testTranslationConnection(settings: AppSettings) async throws -> Str
         maxTokens: 1024
     )
     return reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
-}
-
-// MARK: - AI 视频内容总结
-
-/// 把一段视频元信息（标题/作者/时长）与可选的字幕或简介文本，用配置好的 AI 引擎
-/// 总结成简体中文要点，帮助用户在下载前判断是否是想要的视频。
-/// - source: 字幕正文（优先）或视频简介；为空时只凭标题等元信息总结（会更弱）。
-/// 引擎不能生成文本（Apple Translation 各档）时抛 MoongateError.translateFailed。
-public func summarizeVideo(
-    title: String,
-    uploader: String?,
-    durationText: String?,
-    source: String?,
-    config: LLMEndpointConfig,
-    settings: AppSettings
-) async throws -> String {
-    guard config.engine.canGenerateText else {
-        throw MoongateError.translateFailed(CoreL10n.text(
-            en: "The current summary engine (\(config.engine.displayName)) can only translate and cannot generate summaries. Choose a text-generation engine for summaries in AI settings.",
-            zhHans: "当前总结引擎（\(config.engine.displayName)）只能翻译、不能生成内容总结。请在 AI 设置里为总结单独选择支持文本生成的引擎（云端 API 或本地 Apple Intelligence）。",
-            zhHant: "目前摘要引擎（\(config.engine.displayName)）只能翻譯、無法產生內容摘要。請在 AI 設定裡為摘要單獨選擇支援文字生成的引擎（雲端 API 或本機 Apple Intelligence）。"
-        ))
-    }
-
-    let system = """
-        你是中文视频内容助手。根据用户给出的视频信息，用简体中文输出 3-5 句话的内容概述，\
-        帮助用户在下载前判断这是不是自己想要的视频。只依据给出的信息，不要编造未提及的细节；\
-        信息不足时如实说明。不要寒暄，不要使用 Markdown 列表，直接给概述。
-        """
-
-    var lines: [String] = []
-    lines.append("标题：\(title)")
-    if let uploader, !uploader.trimmingCharacters(in: .whitespaces).isEmpty {
-        lines.append("作者/频道：\(uploader)")
-    }
-    if let durationText, !durationText.trimmingCharacters(in: .whitespaces).isEmpty {
-        lines.append("时长：\(durationText)")
-    }
-    let trimmedSource = source?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    if !trimmedSource.isEmpty {
-        // 控制 prompt 体量：超长字幕/简介截断，保留开头足够判断内容主题。
-        let capped = trimmedSource.count > 6000 ? String(trimmedSource.prefix(6000)) + TranslatorL10n.truncatedMarker : trimmedSource
-        lines.append("以下是该视频的字幕或简介内容：\n\(capped)")
-    } else {
-        lines.append("（没有可用的字幕或简介，只能依据标题等元信息概述。）")
-    }
-    let userContent = lines.joined(separator: "\n")
-
-    // 总结要走「总结配置」，用 applyingTranslationConfig 把它固化进 settings 后复用统一调用路径。
-    let summarySettings = settings.applyingTranslationConfig(config)
-    let reply = try await sendConfiguredMessage(
-        settings: summarySettings,
-        system: system,
-        userContent: userContent,
-        maxTokens: 1500
-    )
-    let text = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty else {
-        throw MoongateError.translateFailed(TranslatorL10n.emptySummary)
-    }
-    return text
 }
 
 /// 拉取服务端可用模型列表（GET {baseURL}/v1/models）。

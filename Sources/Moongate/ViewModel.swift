@@ -147,7 +147,6 @@ final class ViewModel: ObservableObject {
                 queue.syncCloudASRGenerator(from: settings)
             }
             refreshTranslationRuntimeReadiness()
-            refreshSummaryRuntimeReadiness()
         }
     }
     @Published var showSettings = false
@@ -207,18 +206,6 @@ final class ViewModel: ObservableObject {
     var addRecoveryProbes = AddRecoveryProbes.live
     @Published private(set) var runtimeTranslationReadiness: TranslationReadiness?
     private var runtimeTranslationReadinessContext: TranslationContext?
-    @Published private(set) var runtimeSummaryReadiness: TranslationReadiness?
-    private var runtimeSummaryReadinessContext: TranslationContext?
-
-    /// AI 内容总结状态。按需触发；切换/重置视频时回到 idle。
-    enum SummaryState: Equatable {
-        case idle
-        case running
-        case done(String)
-        case failed(String)
-    }
-    @Published private(set) var summaryState: SummaryState = .idle
-    private var summaryTask: Task<Void, Never>?
 
     /// 并发下载队列，贯穿整个 App 生命周期。
     let queue: QueueManager
@@ -243,7 +230,6 @@ final class ViewModel: ObservableObject {
     private let engine: any DownloadEngine
     private let runtimeReadinessEvaluator: any TranslationRuntimeReadinessEvaluating
     private var runtimeReadinessTask: Task<Void, Never>?
-    private var summaryReadinessTask: Task<Void, Never>?
     private var parseTask: Task<Void, Never>?
     private var candidates: [VideoCandidate] = []
     private var chosenCandidate: VideoCandidate?
@@ -342,7 +328,6 @@ final class ViewModel: ObservableObject {
         startComponentMaintenance()
         checkForUpdatesIfNeeded()
         refreshTranslationRuntimeReadiness()
-        refreshSummaryRuntimeReadiness()
     }
 
     func checkForUpdatesIfNeeded() {
@@ -1479,7 +1464,6 @@ final class ViewModel: ObservableObject {
                 guard token == self.session else { return }
                 self.selectedFormatID = info.formats.first?.id
                 self.restoreDownloadOptions(for: info)
-                self.resetSummary()
                 self.stage = .ready(info)
             } catch {
                 guard token == self.session else { return }
@@ -2371,7 +2355,6 @@ final class ViewModel: ObservableObject {
         retryAction = nil
         failedNeedsLogin = nil
         failedNeedsDependency = false
-        resetSummary()
         stage = .choosing(candidates)
     }
 
@@ -2389,7 +2372,6 @@ final class ViewModel: ObservableObject {
         parseTask?.cancel()
         parseTask = nil
         urlText = ""
-        resetSummary()
         stage = .idle
         selectedFormatID = nil
         primarySubtitleTrackID = nil
@@ -2503,23 +2485,6 @@ final class ViewModel: ObservableObject {
         }
     }
 
-    func refreshSummaryRuntimeReadiness() {
-        summaryReadinessTask?.cancel()
-        let settings = settings.applyingTranslationConfig(settings.effectiveSummaryConfig)
-        let context = summaryReadinessContext()
-        runtimeSummaryReadinessContext = context
-        runtimeSummaryReadiness = settings.translationReadiness(context: context)
-        summaryReadinessTask = Task { [runtimeReadinessEvaluator] in
-            let readiness = await settings.translationRuntimeReadiness(
-                context: context,
-                evaluator: runtimeReadinessEvaluator
-            )
-            guard !Task.isCancelled else { return }
-            guard self.runtimeSummaryReadinessContext == context else { return }
-            self.runtimeSummaryReadiness = readiness
-        }
-    }
-
     private func currentTranslationContext() -> TranslationContext {
         let sourceLanguage: String?
         if case .ready(let info) = stage {
@@ -2528,87 +2493,6 @@ final class ViewModel: ObservableObject {
             sourceLanguage = nil
         }
         return settings.makeTranslationContext(sourceLanguage: sourceLanguage)
-    }
-
-    private func summaryReadinessContext() -> TranslationContext {
-        settings.makeTranslationContext(sourceLanguage: nil)
-    }
-
-    // MARK: - AI 内容总结
-
-    /// 总结当前不可用的原因；nil 表示可用。供 Ready 页禁用按钮并给提示。
-    var summaryUnavailableReason: String? {
-        let config = settings.effectiveSummaryConfig
-        if !config.engine.canGenerateText {
-            return CoreL10n.t(L.Summary.unavailableEngine)
-        }
-        let summarySettings = settings.applyingTranslationConfig(config)
-        if !summarySettings.isTranslationConfigured {
-            return CoreL10n.t(L.Summary.notConfigured)
-        }
-        let context = summaryReadinessContext()
-        let readiness = runtimeSummaryReadinessContext == context
-            ? (runtimeSummaryReadiness ?? summarySettings.translationReadiness(context: context))
-            : summarySettings.translationReadiness(context: context)
-        if !readiness.isReady {
-            return translationReadinessMessage(for: readiness)
-        }
-        return nil
-    }
-
-    var isSummaryAvailable: Bool { summaryUnavailableReason == nil }
-
-    func resetSummary() {
-        summaryTask?.cancel()
-        summaryTask = nil
-        summaryState = .idle
-    }
-
-    /// 对当前 Ready 的视频做 AI 总结：优先现拉字幕文本，拿不到回退视频简介。
-    func summarizeCurrentVideo() {
-        guard case .ready(let info) = stage else { return }
-        hydrateCredentials()
-        if let reason = summaryUnavailableReason {
-            summaryState = .failed(reason)
-            return
-        }
-        summaryTask?.cancel()
-        summaryState = .running
-        let settings = settings
-        let config = settings.effectiveSummaryConfig
-        let preferredLangs = info.subtitles.map(\.languageCode)
-        summaryTask = Task { [engine] in
-            do {
-                // 优先字幕文本；最佳努力，失败/无字幕回退简介。
-                let subtitleText = try? await engine.fetchSubtitleText(
-                    url: info.sourceURL,
-                    preferredLanguages: preferredLangs,
-                    control: nil
-                )
-                if Task.isCancelled { return }
-                let source = (subtitleText?.isEmpty == false) ? subtitleText : info.description
-                let summary = try await summarizeVideo(
-                    title: info.title,
-                    uploader: info.uploader,
-                    durationText: info.durationText,
-                    source: source,
-                    config: config,
-                    settings: settings
-                )
-                if Task.isCancelled { return }
-                self.summaryState = .done(summary)
-            } catch is CancellationError {
-                return
-            } catch let MoongateError.translateFailed(message) {
-                if Task.isCancelled { return }
-                self.summaryState = .failed(message)
-            } catch MoongateError.cancelled {
-                return
-            } catch {
-                if Task.isCancelled { return }
-                self.summaryState = .failed(error.localizedDescription)
-            }
-        }
     }
 
     /// Adopts a runtime that is already installed locally. This is intentionally
@@ -2853,7 +2737,6 @@ final class ViewModel: ObservableObject {
                 guard token == self.session else { return }
                 self.selectedFormatID = info.formats.first?.id
                 self.restoreDownloadOptions(for: info)
-                self.resetSummary()
                 self.stage = .ready(info)
             } catch {
                 guard token == self.session else { return }
