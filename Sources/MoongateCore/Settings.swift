@@ -346,14 +346,14 @@ public struct AppSettings: Codable, Sendable, Equatable {
         let inferredProvider = rawProvider.flatMap { TranslationProvider(rawValue: $0) }
             ?? Self.inferProvider(baseURL: translationBaseURL, model: translationModel)
         let rawEngine = try c.decodeIfPresent(String.self, forKey: .translationEngine)
-        translationEngine = rawEngine.flatMap { TranslationEngine(rawValue: $0) }
+        translationEngine = rawEngine.flatMap { TranslationEngine(storedValue: $0) }
             ?? TranslationEngine.compatible(with: inferredProvider)
         translationProvider = translationEngine.legacyProvider ?? inferredProvider
         translationAuthToken = try c.decodeIfPresent(String.self, forKey: .translationAuthToken) ?? ""
 
         // AI 默认配置：旧 settings.json 没有 ai* 字段时用翻译配置播种，保证「跟随默认」行为不变。
         let rawAIEngine = try c.decodeIfPresent(String.self, forKey: .aiEngine)
-        aiEngine = rawAIEngine.flatMap { TranslationEngine(rawValue: $0) } ?? translationEngine
+        aiEngine = rawAIEngine.flatMap { TranslationEngine(storedValue: $0) } ?? translationEngine
         aiBaseURL = Self.normalizedSingleLineField(
             try c.decodeIfPresent(String.self, forKey: .aiBaseURL) ?? translationBaseURL
         )
@@ -364,9 +364,20 @@ public struct AppSettings: Codable, Sendable, Equatable {
         translationFollowsDefault = try c.decodeIfPresent(Bool.self, forKey: .translationFollowsDefault) ?? true
 
         // 总结配置：缺省跟随默认；单独覆盖槽缺省用默认 AI 配置播种。
-        summaryFollowsDefault = try c.decodeIfPresent(Bool.self, forKey: .summaryFollowsDefault) ?? true
+        // 已移除的引擎里有一个（本机 Apple Intelligence）能生成文字，换成系统翻译后就不能了。
+        // 总结槽位存着已移除的值时，改回跟随默认 AI 配置：默认那套若是可用的 API 服务，
+        // 总结和翻译规划照常工作，而不是落到一个写不了字的引擎上。
+        let storedSummaryFollowsDefault = try c.decodeIfPresent(Bool.self, forKey: .summaryFollowsDefault) ?? true
         let rawSummaryEngine = try c.decodeIfPresent(String.self, forKey: .summaryEngine)
-        summaryEngine = rawSummaryEngine.flatMap { TranslationEngine(rawValue: $0) } ?? aiEngine
+        let summaryEngineWasRetired = rawSummaryEngine.map(TranslationEngine.isRetiredStoredValue) ?? false
+        let aiEngineWasRetired = (rawAIEngine ?? rawEngine).map(TranslationEngine.isRetiredStoredValue) ?? false
+        summaryFollowsDefault = storedSummaryFollowsDefault || summaryEngineWasRetired
+        summaryEngine = summaryEngineWasRetired
+            ? aiEngine
+            : rawSummaryEngine.flatMap { TranslationEngine(storedValue: $0) } ?? aiEngine
+        let effectiveSummaryEngine = summaryFollowsDefault ? aiEngine : summaryEngine
+        let summaryLostTextGeneration = !effectiveSummaryEngine.canGenerateText
+            && (summaryFollowsDefault ? (aiEngineWasRetired || summaryEngineWasRetired) : false)
         summaryBaseURL = Self.normalizedSingleLineField(
             try c.decodeIfPresent(String.self, forKey: .summaryBaseURL) ?? aiBaseURL
         )
@@ -423,7 +434,11 @@ public struct AppSettings: Codable, Sendable, Equatable {
         let rawLocalRecognitionQuality = try c.decodeIfPresent(String.self, forKey: .localRecognitionQuality)
         localRecognitionQuality = rawLocalRecognitionQuality.flatMap(LocalRecognitionQuality.init(rawValue:)) ?? .standard
         onboardingCompleted = try c.decodeIfPresent(Bool.self, forKey: .onboardingCompleted) ?? false
-        smartTranslationPromptsEnabled = try c.decodeIfPresent(Bool.self, forKey: .smartTranslationPromptsEnabled) ?? false
+        // 翻译规划靠总结模型写字；模型随已移除的引擎一起没了时，退回普通翻译，
+        // 不让每次翻译都因为「规划需要总结模型」而失败。
+        smartTranslationPromptsEnabled = summaryLostTextGeneration
+            ? false
+            : try c.decodeIfPresent(Bool.self, forKey: .smartTranslationPromptsEnabled) ?? false
         localASREnabled = try c.decodeIfPresent(Bool.self, forKey: .localASREnabled) ?? false
         localASRRuntimePath = Self.normalizedSingleLineField(
             try c.decodeIfPresent(String.self, forKey: .localASRRuntimePath) ?? ""
@@ -893,7 +908,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
             return isTranslationConfigured
                 ? .ready
                 : TranslationReadiness(issues: [CoreL10n.issue(.needsConfiguration)])
-        case .appleTranslationLowLatency, .appleTranslationHighFidelity:
+        case .appleTranslationLowLatency:
             var issues = [CoreL10n.issue(.needsRuntimeVerification)]
             if context.targetLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 issues.append(CoreL10n.issue(.unsupportedLanguagePair))
@@ -901,22 +916,6 @@ public struct AppSettings: Codable, Sendable, Equatable {
                 issues.append(CoreL10n.issue(.needsLanguageDownload))
             }
             return TranslationReadiness(issues: issues)
-        case .appleFoundationOnDevice:
-            return TranslationReadiness(issues: [
-                CoreL10n.issue(.appleIntelligenceUnavailable),
-                CoreL10n.issue(.modelUnavailable)
-            ])
-        case .appleFoundationPCC:
-            return TranslationReadiness(issues: [
-                CoreL10n.issue(.pccUnavailable)
-            ])
-        case .appleFoundationCloudPro:
-            return TranslationReadiness(issues: [
-                TranslationReadinessIssue(
-                    kind: .pccUnavailable,
-                    message: CoreL10n.t(L.Core.readinessCloudProUnavailable)
-                )
-            ])
         }
     }
 

@@ -40,11 +40,7 @@ enum SettingsTranslationProvider: String, CaseIterable, Identifiable {
             self = .anthropic
         case .openAICompatible:
             self = .openAI
-        case .appleTranslationLowLatency,
-             .appleTranslationHighFidelity,
-             .appleFoundationOnDevice,
-             .appleFoundationPCC,
-             .appleFoundationCloudPro:
+        case .appleTranslationLowLatency:
             return nil
         }
     }

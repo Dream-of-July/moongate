@@ -46,12 +46,6 @@ struct DefaultAppleTranslationExecutor: AppleTranslationExecuting {
             throw MoongateError.translateFailed(CoreL10n.t(L.Core.appleTranslationUnsupportedOS))
         }
 
-        if request.engine == .appleTranslationHighFidelity {
-            guard #available(macOS 26.4, iOS 26.4, *) else {
-                throw MoongateError.translateFailed(CoreL10n.t(L.Core.appleTranslationHighFidelityUnsupportedOS))
-            }
-        }
-
         let source = Locale.Language(identifier: sourceIdentifier)
         let target = Locale.Language(identifier: targetIdentifier)
         let availability = LanguageAvailability()
@@ -109,15 +103,6 @@ private func executeInstalledTranslation(
 
     let session: TranslationSession
     switch request.engine {
-    case .appleTranslationHighFidelity:
-        guard #available(macOS 26.4, iOS 26.4, *) else {
-            throw MoongateError.translateFailed(CoreL10n.t(L.Core.appleTranslationHighFidelityUnsupportedOS))
-        }
-        session = TranslationSession(
-            installedSource: source,
-            target: target,
-            preferredStrategy: .highFidelity
-        )
     case .appleTranslationLowLatency:
         if #available(macOS 26.4, iOS 26.4, *) {
             session = TranslationSession(
@@ -129,10 +114,7 @@ private func executeInstalledTranslation(
             session = TranslationSession(installedSource: source, target: target)
         }
     case .anthropicCompatible,
-         .openAICompatible,
-         .appleFoundationOnDevice,
-         .appleFoundationPCC,
-         .appleFoundationCloudPro:
+         .openAICompatible:
         throw MoongateError.translateFailed(CoreL10n.t(L.Core.appleTranslationUnsupportedAdapter))
     }
 

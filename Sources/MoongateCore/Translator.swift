@@ -1,8 +1,5 @@
 import Foundation
 import MoongateMobileCore
-#if canImport(FoundationModels)
-import FoundationModels
-#endif
 
 private let srtTimeLineRegex: NSRegularExpression? = try? NSRegularExpression(
     pattern: #"(\d{1,2}:\d{2}:\d{2}[,\.]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,\.]\d{1,3})"#
@@ -1818,70 +1815,11 @@ func sendConfiguredMessage(
             input: userContent,
             maxOutputTokens: maxTokens
         )
-    case .appleTranslationLowLatency,
-         .appleTranslationHighFidelity,
-         .appleFoundationPCC,
-        .appleFoundationCloudPro:
+    case .appleTranslationLowLatency:
         let readiness = settings.translationReadiness(context: context)
         let message = readiness.issues.map(\.message).joined(separator: " ")
         throw MoongateError.translateFailed(message.isEmpty ? TranslatorL10n.engineNotReady : message)
-    case .appleFoundationOnDevice:
-        return try await sendFoundationModelsMessage(
-            system: system,
-            userContent: userContent,
-            maxTokens: maxTokens
-        )
     }
-}
-
-private func sendFoundationModelsMessage(
-    system: String?,
-    userContent: String,
-    maxTokens: Int
-) async throws -> ModelReply {
-    #if canImport(FoundationModels)
-    guard #available(macOS 26.0, iOS 26.0, *) else {
-        throw MoongateError.translateFailed(TranslatorL10n.unsupportedLocalAppleIntelligenceOS)
-    }
-    let model = SystemLanguageModel.default
-    switch model.availability {
-    case .available:
-        break
-    case .unavailable(.deviceNotEligible):
-        throw MoongateError.translateFailed(TranslatorL10n.deviceNotEligibleForAppleIntelligence)
-    case .unavailable(.appleIntelligenceNotEnabled):
-        throw MoongateError.translateFailed(TranslatorL10n.enableAppleIntelligence)
-    case .unavailable(.modelNotReady):
-        throw MoongateError.translateFailed(TranslatorL10n.appleIntelligenceModelNotReady)
-    @unknown default:
-        throw MoongateError.translateFailed(TranslatorL10n.appleIntelligenceUnavailable)
-    }
-
-    guard model.supportsLocale(Locale(identifier: "zh-Hans")) else {
-        throw MoongateError.translateFailed(TranslatorL10n.unsupportedSimplifiedChineseOutput)
-    }
-
-    do {
-        let session = LanguageModelSession(model: model, instructions: system)
-        let response = try await session.respond(
-            to: userContent,
-            options: GenerationOptions(temperature: 0.2, maximumResponseTokens: maxTokens)
-        )
-        let text = response.content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else {
-            throw MoongateError.translateFailed(TranslatorL10n.appleIntelligenceEmptyReply)
-        }
-        return ModelReply(text: text, reachedOutputLimit: false)
-    } catch let error as MoongateError {
-        throw error
-    } catch let error as LanguageModelSession.GenerationError {
-        throw MoongateError.translateFailed(error.localizedDescription)
-    } catch {
-        throw MoongateError.translateFailed(error.localizedDescription)
-    }
-    #else
-    throw MoongateError.translateFailed(TranslatorL10n.foundationModelsMissing)
-    #endif
 }
 
 private func normalizedToken(_ raw: String) -> String {
@@ -1896,38 +1834,6 @@ private func normalizedToken(_ raw: String) -> String {
 private enum TranslatorL10n {
     static var engineNotReady: String {
         CoreL10n.text(en: "The current translation engine is not ready.", zhHans: "当前翻译引擎不可运行。", zhHant: "目前翻譯引擎不可執行。")
-    }
-
-    static var unsupportedLocalAppleIntelligenceOS: String {
-        CoreL10n.text(en: "The current system version does not support local Apple Intelligence.", zhHans: "当前系统版本不支持本地 Apple Intelligence。", zhHant: "目前系統版本不支援本機 Apple Intelligence。")
-    }
-
-    static var deviceNotEligibleForAppleIntelligence: String {
-        CoreL10n.text(en: "This device does not support Apple Intelligence.", zhHans: "当前设备不支持 Apple Intelligence。", zhHant: "目前裝置不支援 Apple Intelligence。")
-    }
-
-    static var enableAppleIntelligence: String {
-        CoreL10n.text(en: "Enable Apple Intelligence in System Settings first.", zhHans: "需要先在系统设置中启用 Apple Intelligence。", zhHant: "需要先在系統設定中啟用 Apple Intelligence。")
-    }
-
-    static var appleIntelligenceModelNotReady: String {
-        CoreL10n.text(en: "The local Apple Intelligence model is not ready yet. Finish downloading it in System Settings.", zhHans: "Apple Intelligence 本地模型尚未就绪，请在系统设置中完成下载。", zhHant: "Apple Intelligence 本機模型尚未就緒，請在系統設定中完成下載。")
-    }
-
-    static var appleIntelligenceUnavailable: String {
-        CoreL10n.text(en: "Apple Intelligence is currently unavailable.", zhHans: "Apple Intelligence 当前不可用。", zhHant: "Apple Intelligence 目前不可用。")
-    }
-
-    static var unsupportedSimplifiedChineseOutput: String {
-        CoreL10n.text(en: "Apple Intelligence currently does not support Simplified Chinese output.", zhHans: "Apple Intelligence 当前不支持简体中文输出。", zhHant: "Apple Intelligence 目前不支援簡體中文輸出。")
-    }
-
-    static var appleIntelligenceEmptyReply: String {
-        CoreL10n.text(en: "Apple Intelligence did not return usable translated text.", zhHans: "Apple Intelligence 没有返回可用译文。", zhHant: "Apple Intelligence 沒有返回可用譯文。")
-    }
-
-    static var foundationModelsMissing: String {
-        CoreL10n.text(en: "This build does not include FoundationModels.framework.", zhHans: "当前构建不包含 FoundationModels.framework。", zhHant: "目前建置不包含 FoundationModels.framework。")
     }
 
     static var invalidServiceURL: String {
@@ -2056,13 +1962,70 @@ private func requestFailureMessage(statusCode: Int, data: Data, settings: AppSet
     )
 }
 
+/// 模型请求在 429/5xx 时的退避间隔：最多重试 2 次（2s、8s）。
+let modelRequestBackoffNanoseconds: [UInt64] = [2_000_000_000, 8_000_000_000]
+
+/// 重试之间的等待；测试注入一个不真睡的版本。
+typealias ModelRequestSleep = @Sendable (UInt64) async throws -> Void
+
+let defaultModelRequestSleep: ModelRequestSleep = { nanoseconds in
+    try await Task.sleep(nanoseconds: nanoseconds)
+}
+
+/// 发一次模型请求，三家协议共用的传输 + 重试 + 错误映射：
+/// - 200：把响应体交给 `parse`，由各协议自己解出 `ModelReply`；
+/// - 429/5xx：按 `modelRequestBackoffNanoseconds` 退避重试，用完后按下一条报错；
+/// - 其它状态码：立刻映射成带网关提示的 `MoongateError.translateFailed`；
+/// - 取消 → `.cancelled`，网络错误 → 连接失败文案。
+func performModelRequest(
+    _ request: URLRequest,
+    settings: AppSettings,
+    sleep: ModelRequestSleep = defaultModelRequestSleep,
+    parse: (Data) throws -> ModelReply
+) async throws -> ModelReply {
+    var attempt = 0
+    while true {
+        if Task.isCancelled { throw MoongateError.cancelled }
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw MoongateError.translateFailed(TranslatorL10n.unrecognizedResponse)
+            }
+            if http.statusCode == 200 {
+                return try parse(data)
+            }
+            let retryable = http.statusCode == 429 || (500...599).contains(http.statusCode)
+            if retryable, attempt < modelRequestBackoffNanoseconds.count {
+                try await sleep(modelRequestBackoffNanoseconds[attempt])
+                attempt += 1
+                continue
+            }
+            throw MoongateError.translateFailed(requestFailureMessage(
+                statusCode: http.statusCode,
+                data: data,
+                settings: settings
+            ))
+        } catch let error as MoongateError {
+            throw error
+        } catch is CancellationError {
+            throw MoongateError.cancelled
+        } catch let error as URLError {
+            if error.code == .cancelled { throw MoongateError.cancelled }
+            throw MoongateError.translateFailed(TranslatorL10n.connectionFailed)
+        } catch {
+            throw MoongateError.translateFailed(error.localizedDescription)
+        }
+    }
+}
+
 /// 调一次 Anthropic Messages API，返回回复里所有 type=="text" 块拼接后的文本。
-/// 429/5xx 指数退避重试最多 2 次（2s、8s）；其余错误映射为 MoongateError。
+/// 重试与错误映射见 `performModelRequest`。
 func sendAnthropicMessage(
     settings: AppSettings,
     system: String?,
     userContent: String,
-    maxTokens: Int
+    maxTokens: Int,
+    sleep: ModelRequestSleep = defaultModelRequestSleep
 ) async throws -> ModelReply {
     let model = settings.translationModel.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !model.isEmpty else {
@@ -2108,56 +2071,25 @@ func sendAnthropicMessage(
         throw MoongateError.translateFailed("\(CoreL10n.text(en: "Could not build request body", zhHans: "无法构造请求体", zhHant: "無法構造請求本文"))：\(error.localizedDescription)")
     }
 
-    let backoffNanoseconds: [UInt64] = [2_000_000_000, 8_000_000_000]
-    var attempt = 0
-    while true {
-        if Task.isCancelled { throw MoongateError.cancelled }
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw MoongateError.translateFailed(TranslatorL10n.unrecognizedResponse)
-            }
-            if http.statusCode == 200 {
-                struct Block: Decodable {
-                    let type: String
-                    let text: String?
-                }
-                struct Reply: Decodable {
-                    let content: [Block]
-                    let stop_reason: String?
-                }
-                guard let reply = try? JSONDecoder().decode(Reply.self, from: data),
-                      reply.content.contains(where: { $0.type == "text" }) else {
-                    throw MoongateError.translateFailed(CoreL10n.text(
-                        en: "The service response does not match the Anthropic Messages protocol. Check the service URL.",
-                        zhHans: "服务响应不符合 Anthropic Messages 协议，请检查服务地址。",
-                        zhHant: "服務回應不符合 Anthropic Messages 協定，請檢查服務地址。"
-                    ))
-                }
-                let text = reply.content.filter { $0.type == "text" }.compactMap(\.text).joined()
-                return ModelReply(text: text, reachedOutputLimit: reply.stop_reason == "max_tokens")
-            }
-            let retryable = http.statusCode == 429 || (500...599).contains(http.statusCode)
-            if retryable, attempt < backoffNanoseconds.count {
-                try await Task.sleep(nanoseconds: backoffNanoseconds[attempt])
-                attempt += 1
-                continue
-            }
-            throw MoongateError.translateFailed(requestFailureMessage(
-                statusCode: http.statusCode,
-                data: data,
-                settings: settings
-            ))
-        } catch let error as MoongateError {
-            throw error
-        } catch is CancellationError {
-            throw MoongateError.cancelled
-        } catch let error as URLError {
-            if error.code == .cancelled { throw MoongateError.cancelled }
-            throw MoongateError.translateFailed(TranslatorL10n.connectionFailed)
-        } catch {
-            throw MoongateError.translateFailed(error.localizedDescription)
+    return try await performModelRequest(request, settings: settings, sleep: sleep) { data in
+        struct Block: Decodable {
+            let type: String
+            let text: String?
         }
+        struct Reply: Decodable {
+            let content: [Block]
+            let stop_reason: String?
+        }
+        guard let reply = try? JSONDecoder().decode(Reply.self, from: data),
+              reply.content.contains(where: { $0.type == "text" }) else {
+            throw MoongateError.translateFailed(CoreL10n.text(
+                en: "The service response does not match the Anthropic Messages protocol. Check the service URL.",
+                zhHans: "服务响应不符合 Anthropic Messages 协议，请检查服务地址。",
+                zhHant: "服務回應不符合 Anthropic Messages 協定，請檢查服務地址。"
+            ))
+        }
+        let text = reply.content.filter { $0.type == "text" }.compactMap(\.text).joined()
+        return ModelReply(text: text, reachedOutputLimit: reply.stop_reason == "max_tokens")
     }
 }
 
@@ -2166,12 +2098,13 @@ func sendAnthropicMessage(
 /// （DeepSeek / OpenRouter / Ollama / vLLM / LM Studio 等）都实现它；
 /// 而 /v1/responses 是 OpenAI 的私有新端点，多数兼容服务并不提供，
 /// 之前测试连接走 responses 会在这些服务上报错。
-/// 429/5xx 指数退避重试最多 2 次（2s、8s）；其余错误映射为 MoongateError。
+/// 重试与错误映射见 `performModelRequest`。
 func sendOpenAIChatCompletion(
     settings: AppSettings,
     instructions: String?,
     input: String,
-    maxOutputTokens: Int
+    maxOutputTokens: Int,
+    sleep: ModelRequestSleep = defaultModelRequestSleep
 ) async throws -> ModelReply {
     let model = settings.translationModel.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !model.isEmpty else {
@@ -2214,184 +2147,30 @@ func sendOpenAIChatCompletion(
         throw MoongateError.translateFailed("\(CoreL10n.text(en: "Could not build request body", zhHans: "无法构造请求体", zhHant: "無法構造請求本文"))：\(error.localizedDescription)")
     }
 
-    let backoffNanoseconds: [UInt64] = [2_000_000_000, 8_000_000_000]
-    var attempt = 0
-    while true {
-        if Task.isCancelled { throw MoongateError.cancelled }
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw MoongateError.translateFailed(TranslatorL10n.unrecognizedResponse)
-            }
-            if http.statusCode == 200 {
-                struct Choice: Decodable {
-                    struct Msg: Decodable { let content: String? }
-                    let message: Msg?
-                    let finish_reason: String?
-                }
-                struct Reply: Decodable { let choices: [Choice] }
-                guard let reply = try? JSONDecoder().decode(Reply.self, from: data),
-                      let first = reply.choices.first else {
-                    throw MoongateError.translateFailed(CoreL10n.text(
-                        en: "The service response does not match the OpenAI Chat Completions protocol. Check the service URL.",
-                        zhHans: "服务响应不符合 OpenAI Chat Completions 协议，请检查服务地址。",
-                        zhHant: "服務回應不符合 OpenAI Chat Completions 協定，請檢查服務地址。"
-                    ))
-                }
-                let text = (first.message?.content ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else {
-                    throw MoongateError.translateFailed(CoreL10n.text(
-                        en: "The OpenAI response did not contain text. Check the model or service URL.",
-                        zhHans: "OpenAI 响应里没有文本内容，请检查模型或服务地址。",
-                        zhHant: "OpenAI 回應裡沒有文字內容，請檢查模型或服務地址。"
-                    ))
-                }
-                return ModelReply(text: text, reachedOutputLimit: first.finish_reason == "length")
-            }
-            let retryable = http.statusCode == 429 || (500...599).contains(http.statusCode)
-            if retryable, attempt < backoffNanoseconds.count {
-                try await Task.sleep(nanoseconds: backoffNanoseconds[attempt])
-                attempt += 1
-                continue
-            }
-            throw MoongateError.translateFailed(requestFailureMessage(
-                statusCode: http.statusCode,
-                data: data,
-                settings: settings
-            ))
-        } catch let error as MoongateError {
-            throw error
-        } catch is CancellationError {
-            throw MoongateError.cancelled
-        } catch let error as URLError {
-            if error.code == .cancelled { throw MoongateError.cancelled }
-            throw MoongateError.translateFailed(TranslatorL10n.connectionFailed)
-        } catch {
-            throw MoongateError.translateFailed(error.localizedDescription)
+    return try await performModelRequest(request, settings: settings, sleep: sleep) { data in
+        struct Choice: Decodable {
+            struct Msg: Decodable { let content: String? }
+            let message: Msg?
+            let finish_reason: String?
         }
-    }
-}
-
-/// 调一次 OpenAI Responses API，返回 output_text 块拼接后的文本。
-/// 429/5xx 指数退避重试最多 2 次（2s、8s）；其余错误映射为 MoongateError。
-func sendOpenAIResponse(
-    settings: AppSettings,
-    instructions: String?,
-    input: String,
-    maxOutputTokens: Int
-) async throws -> ModelReply {
-    let model = settings.translationModel.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !model.isEmpty else {
-        throw MoongateError.translateFailed(TranslatorL10n.missingModel)
-    }
-    let token = normalizedToken(settings.translationAuthToken)
-    guard !token.isEmpty else {
-        throw MoongateError.translateFailed(TranslatorL10n.missingCredential)
-    }
-
-    let url = try endpointURL(baseURL: settings.translationBaseURL, endpointPath: "/v1/responses")
-
-    var request = URLRequest(url: url)
-    request.httpMethod = "POST"
-    request.timeoutInterval = 120
-    request.setValue("application/json", forHTTPHeaderField: "content-type")
-    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-
-    struct Payload: Encodable {
-        let model: String
-        let instructions: String?
-        let input: String
-        let max_output_tokens: Int
-        let store: Bool
-    }
-    do {
-        request.httpBody = try JSONEncoder().encode(Payload(
-            model: model,
-            instructions: instructions,
-            input: input,
-            max_output_tokens: maxOutputTokens,
-            store: false
-        ))
-    } catch {
-        throw MoongateError.translateFailed("\(CoreL10n.text(en: "Could not build request body", zhHans: "无法构造请求体", zhHant: "無法構造請求本文"))：\(error.localizedDescription)")
-    }
-
-    let backoffNanoseconds: [UInt64] = [2_000_000_000, 8_000_000_000]
-    var attempt = 0
-    while true {
-        if Task.isCancelled { throw MoongateError.cancelled }
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw MoongateError.translateFailed(TranslatorL10n.unrecognizedResponse)
-            }
-            if http.statusCode == 200 {
-                struct Content: Decodable {
-                    let type: String
-                    let text: String?
-                }
-                struct OutputItem: Decodable {
-                    let type: String
-                    let content: [Content]?
-                }
-                struct IncompleteDetails: Decodable {
-                    let reason: String?
-                }
-                struct Reply: Decodable {
-                    let output: [OutputItem]
-                    let status: String?
-                    let incomplete_details: IncompleteDetails?
-                }
-                guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else {
-                    throw MoongateError.translateFailed(CoreL10n.text(
-                        en: "The service response does not match the OpenAI Responses protocol. Check the service URL.",
-                        zhHans: "服务响应不符合 OpenAI Responses 协议，请检查服务地址。",
-                        zhHant: "服務回應不符合 OpenAI Responses 協定，請檢查服務地址。"
-                    ))
-                }
-                let messageItems: [OutputItem] = reply.output.filter { $0.type == "message" }
-                var textParts: [String] = []
-                for item in messageItems {
-                    let blocks = item.content ?? []
-                    for block in blocks where block.type == "output_text" || block.type == "text" {
-                        if let t = block.text { textParts.append(t) }
-                    }
-                }
-                let text = textParts.joined()
-                guard !text.isEmpty else {
-                    throw MoongateError.translateFailed(CoreL10n.text(
-                        en: "The OpenAI response did not contain text. Check the model or service URL.",
-                        zhHans: "OpenAI 响应里没有文本内容，请检查模型或服务地址。",
-                        zhHant: "OpenAI 回應裡沒有文字內容，請檢查模型或服務地址。"
-                    ))
-                }
-                return ModelReply(
-                    text: text,
-                    reachedOutputLimit: reply.status == "incomplete"
-                        && reply.incomplete_details?.reason == "max_output_tokens"
-                )
-            }
-            let retryable = http.statusCode == 429 || (500...599).contains(http.statusCode)
-            if retryable, attempt < backoffNanoseconds.count {
-                try await Task.sleep(nanoseconds: backoffNanoseconds[attempt])
-                attempt += 1
-                continue
-            }
-            throw MoongateError.translateFailed(requestFailureMessage(
-                statusCode: http.statusCode,
-                data: data,
-                settings: settings
+        struct Reply: Decodable { let choices: [Choice] }
+        guard let reply = try? JSONDecoder().decode(Reply.self, from: data),
+              let first = reply.choices.first else {
+            throw MoongateError.translateFailed(CoreL10n.text(
+                en: "The service response does not match the OpenAI Chat Completions protocol. Check the service URL.",
+                zhHans: "服务响应不符合 OpenAI Chat Completions 协议，请检查服务地址。",
+                zhHant: "服務回應不符合 OpenAI Chat Completions 協定，請檢查服務地址。"
             ))
-        } catch let error as MoongateError {
-            throw error
-        } catch is CancellationError {
-            throw MoongateError.cancelled
-        } catch let error as URLError {
-            if error.code == .cancelled { throw MoongateError.cancelled }
-            throw MoongateError.translateFailed(TranslatorL10n.connectionFailed)
-        } catch {
-            throw MoongateError.translateFailed(error.localizedDescription)
         }
+        let text = (first.message?.content ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            throw MoongateError.translateFailed(CoreL10n.text(
+                en: "The OpenAI response did not contain text. Check the model or service URL.",
+                zhHans: "OpenAI 响应里没有文本内容，请检查模型或服务地址。",
+                zhHant: "OpenAI 回應裡沒有文字內容，請檢查模型或服務地址。"
+            ))
+        }
+        return ModelReply(text: text, reachedOutputLimit: first.finish_reason == "length")
     }
 }
 
@@ -3415,13 +3194,13 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
     ) async throws -> [Int: String] {
         if Task.isCancelled { throw MoongateError.cancelled }
         switch settings.translationEngine {
-        case .appleTranslationLowLatency, .appleTranslationHighFidelity:
+        case .appleTranslationLowLatency:
             return try await translateAppleTranslationChunk(
                 chunk,
                 startNumber: startNumber,
                 context: context
             )
-        case .anthropicCompatible, .openAICompatible, .appleFoundationOnDevice, .appleFoundationPCC, .appleFoundationCloudPro:
+        case .anthropicCompatible, .openAICompatible:
             break
         }
 
@@ -3538,7 +3317,7 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
         return repaired
     }
 
-    private func makeTranslationPromptAdvice(
+    func makeTranslationPromptAdvice(
         cues: [SubtitleCue],
         context: TranslationContext
     ) async throws -> TranslationPromptAdvice? {

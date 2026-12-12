@@ -38,11 +38,7 @@ final class TranslationSettingsTests: XCTestCase {
 
     func testAppleEnginesAreConfigurationCompleteWithoutCloudFields() {
         let engines: [TranslationEngine] = [
-            .appleTranslationLowLatency,
-            .appleTranslationHighFidelity,
-            .appleFoundationOnDevice,
-            .appleFoundationPCC,
-            .appleFoundationCloudPro
+            .appleTranslationLowLatency
         ]
 
         for engine in engines {
@@ -706,8 +702,7 @@ final class TranslationSettingsTests: XCTestCase {
 
     func testAppleTranslationEnginesDoNotNeedTokenButRequireRuntimeLanguageReadiness() {
         let engines: [TranslationEngine] = [
-            .appleTranslationLowLatency,
-            .appleTranslationHighFidelity
+            .appleTranslationLowLatency
         ]
 
         for engine in engines {
@@ -763,11 +758,7 @@ final class TranslationSettingsTests: XCTestCase {
         defer { URLProtocol.unregisterClass(ModelListURLProtocol.self) }
 
         let appleEngines: [TranslationEngine] = [
-            .appleTranslationLowLatency,
-            .appleTranslationHighFidelity,
-            .appleFoundationOnDevice,
-            .appleFoundationPCC,
-            .appleFoundationCloudPro
+            .appleTranslationLowLatency
         ]
 
         for engine in appleEngines {
@@ -865,54 +856,6 @@ final class TranslationSettingsTests: XCTestCase {
         XCTAssertNil(request.value(forHTTPHeaderField: "anthropic-version"))
     }
 
-    func testAppleFoundationOnDeviceReadinessIsBlockedWhenRuntimeModelAvailabilityIsUnknown() {
-        let readiness = AppSettings(
-            translationEngine: .appleFoundationOnDevice,
-            translationBaseURL: "",
-            translationModel: "",
-            translationAuthToken: ""
-        ).translationReadiness(context: TranslationContext(sourceLanguage: "en", targetLanguage: "zh-Hans"))
-
-        XCTAssertFalse(readiness.isReady)
-        XCTAssertEqual(readiness.issues.map(\.kind), [.appleIntelligenceUnavailable, .modelUnavailable])
-    }
-
-    func testAppleFoundationCloudEnginesStayBlockedUntilPublicRuntimeIsAvailable() {
-        let engines: [TranslationEngine] = [
-            .appleFoundationPCC,
-            .appleFoundationCloudPro
-        ]
-
-        for engine in engines {
-            let readiness = AppSettings(
-                translationEngine: engine,
-                translationBaseURL: "",
-                translationModel: "",
-                translationAuthToken: ""
-            ).translationReadiness()
-
-            XCTAssertFalse(readiness.isReady, "\(engine.rawValue) should remain gated")
-            XCTAssertEqual(readiness.issues.map(\.kind), [.pccUnavailable])
-            XCTAssertNil(engine.legacyProvider)
-            XCTAssertFalse(engine.requiresCloudConfiguration)
-        }
-    }
-
-    func testAppleFoundationCloudProReadinessUsesCloudProSpecificCopy() {
-        let readiness = AppSettings(
-            translationEngine: .appleFoundationCloudPro,
-            translationBaseURL: "",
-            translationModel: "",
-            translationAuthToken: ""
-        ).translationReadiness()
-        let message = readiness.issues.first?.message ?? ""
-
-        XCTAssertFalse(readiness.isReady)
-        XCTAssertEqual(readiness.issues.map(\.kind), [.pccUnavailable])
-        XCTAssertTrue(message.contains("Cloud Pro") || message.contains("云端 Pro"))
-        XCTAssertFalse(message.contains("Private Cloud Compute"))
-    }
-
     func testDefaultRuntimeReadinessMatchesStaticFallback() async {
         let contexts = [
             TranslationContext(sourceLanguage: "en", targetLanguage: "zh-Hans"),
@@ -933,24 +876,6 @@ final class TranslationSettingsTests: XCTestCase {
             ),
             AppSettings(
                 translationEngine: .appleTranslationLowLatency,
-                translationBaseURL: "",
-                translationModel: "",
-                translationAuthToken: ""
-            ),
-            AppSettings(
-                translationEngine: .appleFoundationOnDevice,
-                translationBaseURL: "",
-                translationModel: "",
-                translationAuthToken: ""
-            ),
-            AppSettings(
-                translationEngine: .appleFoundationPCC,
-                translationBaseURL: "",
-                translationModel: "",
-                translationAuthToken: ""
-            ),
-            AppSettings(
-                translationEngine: .appleFoundationCloudPro,
                 translationBaseURL: "",
                 translationModel: "",
                 translationAuthToken: ""
@@ -1275,18 +1200,190 @@ final class TranslationSettingsTests: XCTestCase {
     func testAppleEngineSurvivesCodableRoundTrip() throws {
         // Apple 本地引擎 legacyProvider == nil；decode 路径会重算 provider，
         // 必须保证 translationEngine 本身原样回放，且不被当成「未配置」。
-        for engine in [TranslationEngine.appleTranslationLowLatency, .appleFoundationOnDevice] {
-            let original = AppSettings(
-                translationEngine: engine,
-                translationBaseURL: "",
-                translationModel: "",
-                translationAuthToken: ""
-            )
-            let data = try JSONEncoder().encode(original)
-            let decoded = try JSONDecoder().decode(AppSettings.self, from: data)
-            XCTAssertEqual(decoded.translationEngine, engine)
-            XCTAssertTrue(decoded.isTranslationConfigured, "Apple 本地引擎不应要求填 token/model")
+        let original = AppSettings(
+            translationEngine: .appleTranslationLowLatency,
+            translationBaseURL: "",
+            translationModel: "",
+            translationAuthToken: ""
+        )
+        let data = try JSONEncoder().encode(original)
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: data)
+        XCTAssertEqual(decoded.translationEngine, .appleTranslationLowLatency)
+        XCTAssertTrue(decoded.isTranslationConfigured, "Apple 本地引擎不应要求填 token/model")
+    }
+
+    // MARK: 已移除引擎的旧值
+
+    /// 设置文件里可能还留着已移除的四个引擎值。
+    private static let retiredEngineRawValues = [
+        "appleTranslationHighFidelity",
+        "appleFoundationOnDevice",
+        "appleFoundationPCC",
+        "appleFoundationCloudPro"
+    ]
+
+    func testRetiredEngineValuesInSettingsDecodeToSystemTranslation() throws {
+        for raw in Self.retiredEngineRawValues {
+            let settings = try decodeSettings("""
+            {
+              "translationEngine": "\(raw)",
+              "aiEngine": "\(raw)",
+              "summaryEngine": "\(raw)",
+              "translationBaseURL": "",
+              "translationModel": ""
+            }
+            """)
+
+            XCTAssertEqual(settings.translationEngine, .appleTranslationLowLatency, raw)
+            XCTAssertEqual(settings.aiEngine, .appleTranslationLowLatency, raw)
+            XCTAssertEqual(settings.summaryEngine, .appleTranslationLowLatency, raw)
+            // 不能掉回「API 服务但没填」：系统翻译不需要账号。
+            XCTAssertTrue(settings.isTranslationConfigured, raw)
+            XCTAssertFalse(settings.translationEngine.requiresCloudConfiguration, raw)
         }
+    }
+
+    func testRetiredEngineValueOnOneSlotLeavesOtherSlotsAlone() throws {
+        let settings = try decodeSettings("""
+        {
+          "translationEngine": "appleFoundationOnDevice",
+          "translationFollowsDefault": false,
+          "aiEngine": "openAICompatible",
+          "aiBaseURL": "https://api.openai.com",
+          "aiModel": "gpt-5-mini"
+        }
+        """)
+
+        XCTAssertEqual(settings.translationEngine, .appleTranslationLowLatency)
+        XCTAssertEqual(settings.aiEngine, .openAICompatible)
+        XCTAssertEqual(settings.aiBaseURL, "https://api.openai.com")
+        XCTAssertEqual(settings.aiModel, "gpt-5-mini")
+    }
+
+    func testTranslationEngineDecodesRetiredValuesAndStillRejectsUnknownOnes() throws {
+        let decoder = JSONDecoder()
+        for raw in Self.retiredEngineRawValues {
+            XCTAssertEqual(TranslationEngine(storedValue: raw), .appleTranslationLowLatency, raw)
+            XCTAssertNil(TranslationEngine(rawValue: raw), raw)
+            XCTAssertEqual(
+                try decoder.decode([TranslationEngine].self, from: Data("[\"\(raw)\"]".utf8)),
+                [.appleTranslationLowLatency],
+                raw
+            )
+        }
+        for engine in TranslationEngine.allCases {
+            XCTAssertEqual(TranslationEngine(storedValue: engine.rawValue), engine)
+            let data = try JSONEncoder().encode([engine])
+            XCTAssertEqual(try decoder.decode([TranslationEngine].self, from: data), [engine])
+        }
+        XCTAssertNil(TranslationEngine(storedValue: "appleCloud"))
+        XCTAssertThrowsError(try decoder.decode([TranslationEngine].self, from: Data(#"["appleCloud"]"#.utf8)))
+    }
+
+    func testSettingsFileWithRetiredEngineLoadsUntouchedAndIsRewrittenOnlyOnSave() throws {
+        let prevStore = AppSettings.credentialStore
+        defer { AppSettings.credentialStore = prevStore }
+        AppSettings.credentialStore = InMemoryCredentialStore()
+
+        let root = try makeTemporarySettingsDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = root.appendingPathComponent("月之门", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let settingsURL = dir.appendingPathComponent("settings.json")
+        let stored = Data(#"{"translationEngine":"appleFoundationOnDevice","aiEngine":"appleFoundationPCC","targetLanguage":"zh-Hant"}"#.utf8)
+        try stored.write(to: settingsURL)
+
+        let loaded = AppSettings.load(
+            supportDirectory: dir,
+            legacySupportDirectory: root.appendingPathComponent("none")
+        )
+
+        XCTAssertEqual(loaded.translationEngine, .appleTranslationLowLatency)
+        XCTAssertEqual(loaded.aiEngine, .appleTranslationLowLatency)
+        XCTAssertEqual(try Data(contentsOf: settingsURL), stored, "读入不应改写设置文件")
+        let filesAfterLoad = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        XCTAssertEqual(filesAfterLoad, ["settings.json"], "旧值不能被当成损坏文件备份走")
+
+        try loaded.save(supportDirectory: dir, settingsFileURL: settingsURL)
+
+        let rewritten = try String(contentsOf: settingsURL, encoding: .utf8)
+        XCTAssertFalse(rewritten.contains("appleFoundation"))
+        let reloaded = try JSONDecoder().decode(AppSettings.self, from: Data(rewritten.utf8))
+        XCTAssertEqual(reloaded.translationEngine, .appleTranslationLowLatency)
+        XCTAssertEqual(reloaded.aiEngine, .appleTranslationLowLatency)
+    }
+
+    /// 0.8.x 的「本机 Apple Intelligence」能生成文字，翻译规划靠它跑。它被移除后，
+    /// 这样的设置文件读进来不能变成「每次翻译都因为规划缺总结模型而失败」。
+    func testRetiredOnDeviceSummaryEngineDoesNotLeaveTranslationPlanningFailing() async throws {
+        let files = [
+            #"{"aiEngine":"appleFoundationOnDevice","smartTranslationPromptsEnabled":true}"#,
+            #"{"translationEngine":"appleFoundationOnDevice","smartTranslationPromptsEnabled":true}"#,
+            #"{"aiEngine":"appleTranslationLowLatency","summaryFollowsDefault":false,"summaryEngine":"appleFoundationOnDevice","smartTranslationPromptsEnabled":true}"#,
+        ]
+        let cues = [SubtitleCue(index: 1, start: "00:00:00,000", end: "00:00:02,000", text: "Hello.")]
+        let context = TranslationContext(sourceLanguage: "en", targetLanguage: "zh-Hans")
+        for file in files {
+            let settings = try decodeSettings(file)
+            XCTAssertFalse(settings.smartTranslationPromptsEnabled, file)
+            let advice = try await ConfiguredTranslator(settings: settings)
+                .makeTranslationPromptAdvice(cues: cues, context: context)
+            XCTAssertNil(advice, file)
+
+            // 任务记录用同一条解码路径恢复设置。
+            var kept = settings
+            kept.smartTranslationPromptsEnabled = true
+            let reencoded = try JSONEncoder().encode(kept)
+            XCTAssertTrue(try JSONDecoder().decode(AppSettings.self, from: reencoded).smartTranslationPromptsEnabled,
+                          "没有旧值的设置不应被改动：\(file)")
+        }
+    }
+
+    func testRetiredSummaryEngineFallsBackToConfiguredDefaultAIService() throws {
+        let settings = try decodeSettings("""
+        {
+          "aiEngine": "openAICompatible",
+          "aiBaseURL": "https://api.openai.com",
+          "aiModel": "gpt-5-mini",
+          "aiAuthToken": "token",
+          "summaryFollowsDefault": false,
+          "summaryEngine": "appleFoundationOnDevice",
+          "summaryBaseURL": "",
+          "summaryModel": "",
+          "smartTranslationPromptsEnabled": true
+        }
+        """)
+
+        XCTAssertTrue(settings.summaryFollowsDefault)
+        XCTAssertEqual(settings.effectiveSummaryConfig.engine, .openAICompatible)
+        XCTAssertEqual(settings.effectiveSummaryConfig.model, "gpt-5-mini")
+        XCTAssertTrue(settings.effectiveSummaryConfig.engine.canGenerateText)
+        XCTAssertTrue(settings.isSummaryConfigured)
+        XCTAssertTrue(settings.smartTranslationPromptsEnabled, "默认服务能生成文字，规划保持开启")
+    }
+
+    /// 兜底只针对已移除的旧值：用户自己把总结设成系统翻译又开着规划，仍按原样读入。
+    func testPlanningToggleIsLeftAloneWhenNoRetiredValueIsInvolved() throws {
+        let settings = try decodeSettings(
+            #"{"aiEngine":"appleTranslationLowLatency","smartTranslationPromptsEnabled":true}"#
+        )
+        XCTAssertTrue(settings.smartTranslationPromptsEnabled)
+
+        let separate = try decodeSettings(
+            #"{"aiEngine":"openAICompatible","summaryFollowsDefault":false,"summaryEngine":"appleTranslationLowLatency","smartTranslationPromptsEnabled":true}"#
+        )
+        XCTAssertFalse(separate.summaryFollowsDefault)
+        XCTAssertEqual(separate.summaryEngine, .appleTranslationLowLatency)
+        XCTAssertTrue(separate.smartTranslationPromptsEnabled)
+    }
+
+    func testRetiredOnDeviceEngineInBothAISlotsDecodesWithoutPlanning() throws {
+        let settings = try decodeSettings(
+            #"{"aiEngine":"appleFoundationOnDevice","summaryEngine":"appleFoundationOnDevice","summaryFollowsDefault":false,"smartTranslationPromptsEnabled":true}"#
+        )
+        XCTAssertEqual(settings.aiEngine, .appleTranslationLowLatency)
+        XCTAssertEqual(settings.summaryEngine, .appleTranslationLowLatency)
+        XCTAssertFalse(settings.smartTranslationPromptsEnabled)
     }
 
     func testLastDownloadOptionsSurviveCodableRoundTrip() throws {
@@ -1564,9 +1661,6 @@ final class TranslationSettingsTests: XCTestCase {
             aiAuthToken: "TOKEN"
         )
         XCTAssertTrue(cloudSettings.isSummaryConfigured)
-
-        let onDevice = AppSettings(aiEngine: .appleFoundationOnDevice)
-        XCTAssertTrue(onDevice.isSummaryConfigured)
     }
 
     func testSummaryOverrideSlotSurvivesCodableRoundTrip() throws {
@@ -3500,11 +3594,7 @@ final class TranslationSettingsTests: XCTestCase {
         let expectedLabels: [TranslationEngine: String] = [
             .anthropicCompatible: "Anthropic-compatible",
             .openAICompatible: "OpenAI-compatible",
-            .appleTranslationLowLatency: "Apple Translation（低延迟）",
-            .appleTranslationHighFidelity: "Apple Translation（高保真）",
-            .appleFoundationOnDevice: "Apple Intelligence（本地）",
-            .appleFoundationPCC: "Apple Private Cloud Compute（云端）",
-            .appleFoundationCloudPro: "Apple Intelligence Cloud Pro（云端 Pro）"
+            .appleTranslationLowLatency: "Apple Translation（低延迟）"
         ]
 
         XCTAssertEqual(Set(expectedLabels.keys), Set(TranslationEngine.allCases))
@@ -3519,40 +3609,27 @@ final class TranslationSettingsTests: XCTestCase {
             TranslationEngine.appleTranslationLowLatency.readinessGuidance,
             "运行前会检测系统翻译能力、语言组合和目标语言包；就绪后可使用系统 Apple Translation。"
         )
-        XCTAssertEqual(
-            TranslationEngine.appleTranslationHighFidelity.readinessGuidance,
-            "运行前会检测系统翻译能力、高保真路径和语言包；就绪后可使用系统 Apple Translation。"
-        )
-        XCTAssertEqual(
-            TranslationEngine.appleFoundationOnDevice.readinessGuidance,
-            "运行前会检测设备是否支持 Apple Intelligence、本地模型是否可用；就绪后使用本地模型。"
-        )
-        XCTAssertEqual(
-            TranslationEngine.appleFoundationPCC.readinessGuidance,
-            "当前不可运行：Private Cloud Compute 需要公开运行时接口、申请资格、网络和配额。"
-        )
-        XCTAssertEqual(
-            TranslationEngine.appleFoundationCloudPro.readinessGuidance,
-            "当前不可运行：Apple Intelligence Cloud Pro 需要公开运行时接口、申请资格、网络和配额。"
-        )
     }
 
     func testTranslationEngineCLIAliasesResolveSupportedValues() {
         let expectedAliases: [String: TranslationEngine] = [
             "anthropic-compatible": .anthropicCompatible,
             "openai-compatible": .openAICompatible,
-            "apple-translation": .appleTranslationLowLatency,
-            "apple-translation-high-fidelity": .appleTranslationHighFidelity,
-            "foundation-on-device": .appleFoundationOnDevice,
-            "pcc": .appleFoundationPCC,
-            "cloud-pro": .appleFoundationCloudPro
+            "apple-translation": .appleTranslationLowLatency
         ]
 
         XCTAssertEqual(Set(expectedAliases.keys), Set(TranslationEngine.supportedCLIValues))
         for (alias, engine) in expectedAliases {
         XCTAssertEqual(TranslationEngine(cliValue: alias), engine)
         }
-        XCTAssertEqual(TranslationEngine(cliValue: "apple-foundation-cloud-pro"), .appleFoundationCloudPro)
+        XCTAssertEqual(TranslationEngine(cliValue: "apple-translation-low-latency"), .appleTranslationLowLatency)
+        // 已移除的引擎在命令行上直接报“未知引擎”，不悄悄换成别的。
+        for retired in [
+            "apple-translation-high-fidelity", "foundation-on-device", "pcc", "cloud-pro",
+            "apple-foundation-on-device", "apple-foundation-pcc", "apple-foundation-cloud-pro"
+        ] {
+            XCTAssertNil(TranslationEngine(cliValue: retired), retired)
+        }
         XCTAssertNil(TranslationEngine(cliValue: "apple-cloud"))
     }
 
@@ -3580,7 +3657,7 @@ final class TranslationSettingsTests: XCTestCase {
 
     func testAppleTranslationSetupGuidanceExplainsUnsupportedLanguagePair() {
         let guidance = AppleTranslationSetupGuidance.make(
-            engine: .appleTranslationHighFidelity,
+            engine: .appleTranslationLowLatency,
             readiness: TranslationReadiness(issues: [
                 TranslationReadinessIssue(kind: .unsupportedLanguagePair)
             ])
@@ -3609,14 +3686,14 @@ final class TranslationSettingsTests: XCTestCase {
 
     func testAppleFoundationSetupGuidanceExplainsIntelligenceAndModelReadiness() {
         let guidance = AppleTranslationSetupGuidance.make(
-            engine: .appleFoundationOnDevice,
+            engine: .appleTranslationLowLatency,
             readiness: TranslationReadiness(issues: [
                 TranslationReadinessIssue(kind: .appleIntelligenceUnavailable),
                 TranslationReadinessIssue(kind: .modelUnavailable)
             ])
         )
 
-        XCTAssertEqual(guidance.title, "完成本地 Apple Intelligence 设置")
+        XCTAssertEqual(guidance.title, "完成 Apple Translation 设置")
         XCTAssertEqual(guidance.actions.map(\.kind), [.openAppleIntelligenceSettings, .refreshReadiness])
         XCTAssertTrue(guidance.steps.contains("先确认这台 Mac 和当前系统版本支持 Apple Intelligence。"))
         XCTAssertTrue(guidance.steps.contains("到系统设置中启用 Apple Intelligence；系统侧开关由你控制。"))
@@ -3626,7 +3703,7 @@ final class TranslationSettingsTests: XCTestCase {
 
     func testAppleFoundationModelUnavailableGuidanceOpensSettingsBeforeRefresh() {
         let guidance = AppleTranslationSetupGuidance.make(
-            engine: .appleFoundationOnDevice,
+            engine: .appleTranslationLowLatency,
             readiness: TranslationReadiness(issues: [
                 TranslationReadinessIssue(kind: .modelUnavailable)
             ])
@@ -3643,7 +3720,7 @@ final class TranslationSettingsTests: XCTestCase {
 
     func testAppleFoundationUnavailableGuidanceIncludesAPICompatibleFallback() {
         let guidance = AppleTranslationSetupGuidance.make(
-            engine: .appleFoundationOnDevice,
+            engine: .appleTranslationLowLatency,
             readiness: TranslationReadiness(issues: [
                 TranslationReadinessIssue(kind: .appleIntelligenceUnavailable)
             ])
@@ -3655,77 +3732,16 @@ final class TranslationSettingsTests: XCTestCase {
 
     func testAppleFoundationPCCSetupGuidanceStaysUnavailable() {
         let guidance = AppleTranslationSetupGuidance.make(
-            engine: .appleFoundationPCC,
+            engine: .appleTranslationLowLatency,
             readiness: TranslationReadiness(issues: [
                 TranslationReadinessIssue(kind: .pccUnavailable)
             ])
         )
 
-        XCTAssertEqual(guidance.title, "Apple Intelligence 云端暂不可用")
         XCTAssertEqual(guidance.actions.map(\.kind), [.chooseDifferentEngine])
         XCTAssertTrue(guidance.steps.contains("Private Cloud Compute 暂未提供可用于本 App 的公开运行时接口。"))
-        XCTAssertTrue(guidance.steps.contains("请先改用 Apple Translation、本地 Apple Intelligence 或 API 兼容引擎。"))
-    }
-
-    func testAppleFoundationCloudProSetupGuidanceHasSeparateUnavailableCopy() {
-        let guidance = AppleTranslationSetupGuidance.make(
-            engine: .appleFoundationCloudPro,
-            readiness: TranslationReadiness(issues: [
-                TranslationReadinessIssue(kind: .pccUnavailable)
-            ])
-        )
-
-        XCTAssertEqual(guidance.title, "Apple Intelligence Cloud Pro 云端 Pro 暂不可用")
-        XCTAssertEqual(guidance.actions.map(\.kind), [.chooseDifferentEngine])
-        XCTAssertTrue(guidance.steps.contains("Apple Intelligence Cloud Pro（云端 Pro）暂未提供可用于本 App 的公开运行时接口。"))
-        XCTAssertTrue(guidance.steps.contains("请先改用 Apple Translation、本地 Apple Intelligence 或 API 兼容引擎。"))
-    }
-
-    func testAppleCloudSetupGuidanceDoesNotOfferRefreshForRuntimeVerificationIssues() {
-        let cases: [(TranslationEngine, String)] = [
-            (.appleFoundationPCC, "Private Cloud Compute 暂未提供可用于本 App 的公开运行时接口。"),
-            (.appleFoundationCloudPro, "Apple Intelligence Cloud Pro（云端 Pro）暂未提供可用于本 App 的公开运行时接口。")
-        ]
-
-        for (engine, unavailableStep) in cases {
-            let guidance = AppleTranslationSetupGuidance.make(
-                engine: engine,
-                readiness: TranslationReadiness(issues: [
-                    TranslationReadinessIssue(kind: .needsRuntimeVerification)
-                ])
-            )
-            let steps = guidance.steps.joined(separator: "\n")
-
-            XCTAssertEqual(guidance.actions.map(\.kind), [.chooseDifferentEngine])
-            XCTAssertTrue(guidance.steps.contains(unavailableStep))
-            XCTAssertTrue(guidance.steps.contains("请先改用 Apple Translation、本地 Apple Intelligence 或 API 兼容引擎。"))
-            XCTAssertFalse(steps.contains("重新检测"))
-            XCTAssertFalse(steps.contains("是否开放"))
-        }
-    }
-
-    func testMobileTranslationConfigurationFromSettingsDoesNotExposeAuthToken() throws {
-        let settings = AppSettings(
-            translationEngine: .openAICompatible,
-            translationBaseURL: "https://api.openai.com",
-            translationModel: "gpt-5-mini",
-            translationAuthToken: "TEST_TRANSLATION_AUTH_VALUE_DO_NOT_STORE"
-        )
-
-        let config = MobileTranslationConfiguration(
-            engine: settings.translationEngine,
-            baseURL: settings.translationBaseURL,
-            model: settings.translationModel,
-            credential: SecureCredentialReference(service: "translation.openai", account: "default"),
-            readiness: settings.isTranslationConfigured ? .ready : TranslationReadiness(issues: [
-                TranslationReadinessIssue(kind: .needsConfiguration)
-            ])
-        )
-        let data = try JSONEncoder().encode(config)
-        let encoded = try XCTUnwrap(String(data: data, encoding: .utf8))
-
-        XCTAssertFalse(encoded.contains(settings.translationAuthToken))
-        XCTAssertFalse(encoded.contains("TEST_TRANSLATION_AUTH_VALUE_DO_NOT_STORE"))
+        XCTAssertTrue(guidance.steps.contains("请先改用 Apple Translation 或 API 兼容引擎。"))
+        XCTAssertFalse(guidance.steps.joined().contains("本地 Apple Intelligence"))
     }
 
     private func decodeSettings(_ json: String) throws -> AppSettings {

@@ -1,7 +1,4 @@
 import Foundation
-#if canImport(FoundationModels)
-import FoundationModels
-#endif
 #if canImport(Translation)
 import Translation
 #endif
@@ -14,24 +11,8 @@ struct AppleRuntimeReadinessEvaluator: TranslationRuntimeReadinessEvaluating {
         switch request.engine {
         case .anthropicCompatible, .openAICompatible:
             return request.fallbackReadiness
-        case .appleTranslationLowLatency, .appleTranslationHighFidelity:
+        case .appleTranslationLowLatency:
             return await appleTranslationReadiness(for: request)
-        case .appleFoundationOnDevice:
-            return foundationModelsReadiness(for: request)
-        case .appleFoundationPCC:
-            return TranslationReadiness(issues: [
-                TranslationReadinessIssue(
-                    kind: .pccUnavailable,
-                    message: CoreL10n.t(L.Core.readinessPCCUnavailable)
-                )
-            ])
-        case .appleFoundationCloudPro:
-            return TranslationReadiness(issues: [
-                TranslationReadinessIssue(
-                    kind: .pccUnavailable,
-                    message: CoreL10n.t(L.Core.readinessCloudProUnavailable)
-                )
-            ])
         }
     }
 
@@ -46,16 +27,6 @@ struct AppleRuntimeReadinessEvaluator: TranslationRuntimeReadinessEvaluating {
                     message: CoreL10n.t(L.Core.appleTranslationUnsupportedOS)
                 )
             ])
-        }
-        if request.engine == .appleTranslationHighFidelity {
-            guard #available(macOS 26.4, iOS 26.4, *) else {
-                return TranslationReadiness(issues: [
-                    TranslationReadinessIssue(
-                        kind: .needsRuntimeVerification,
-                        message: CoreL10n.t(L.Core.appleTranslationHighFidelityUnsupportedOS)
-                    )
-                ])
-            }
         }
         guard let source = request.context.sourceLanguage.flatMap(language(from:)) else {
             return TranslationReadiness(issues: [
@@ -95,62 +66,6 @@ struct AppleRuntimeReadinessEvaluator: TranslationRuntimeReadinessEvaluating {
             TranslationReadinessIssue(
                 kind: .needsRuntimeVerification,
                 message: CoreL10n.t(L.Core.appleTranslationFrameworkMissing)
-            )
-        ])
-        #endif
-    }
-
-    private func foundationModelsReadiness(
-        for request: TranslationRuntimeReadinessRequest
-    ) -> TranslationReadiness {
-        #if canImport(FoundationModels)
-        guard #available(macOS 26.0, iOS 26.0, *) else {
-            return TranslationReadiness(issues: [
-                TranslationReadinessIssue(
-                    kind: .appleIntelligenceUnavailable,
-                    message: CoreL10n.t(L.Core.readinessAppleIntelligenceUnavailable)
-                )
-            ])
-        }
-        let model = SystemLanguageModel.default
-        switch model.availability {
-        case .available:
-            let locale = Locale(identifier: request.context.targetLanguage)
-            guard model.supportsLocale(locale) else {
-                return TranslationReadiness(issues: [
-                    TranslationReadinessIssue(kind: .unsupportedLanguagePair)
-                ])
-            }
-            return .ready
-        case .unavailable(.deviceNotEligible):
-            return TranslationReadiness(issues: [
-                TranslationReadinessIssue(
-                    kind: .appleIntelligenceUnavailable,
-                    message: CoreL10n.t(L.Core.readinessAppleIntelligenceUnavailable)
-                )
-            ])
-        case .unavailable(.appleIntelligenceNotEnabled):
-            return TranslationReadiness(issues: [
-                TranslationReadinessIssue(
-                    kind: .appleIntelligenceUnavailable,
-                    message: CoreL10n.t(L.Core.readinessAppleIntelligenceUnavailable)
-                )
-            ])
-        case .unavailable(.modelNotReady):
-            return TranslationReadiness(issues: [
-                TranslationReadinessIssue(
-                    kind: .modelUnavailable,
-                    message: CoreL10n.t(L.Core.readinessModelUnavailable)
-                )
-            ])
-        @unknown default:
-            return request.fallbackReadiness
-        }
-        #else
-        return TranslationReadiness(issues: [
-            TranslationReadinessIssue(
-                kind: .appleIntelligenceUnavailable,
-                message: CoreL10n.t(L.Core.readinessAppleIntelligenceUnavailable)
             )
         ])
         #endif
