@@ -49,9 +49,7 @@ public enum GlossInjector {
         let term = gloss.term.trimmingCharacters(in: .whitespacesAndNewlines)
         let explanation = gloss.gloss.trimmingCharacters(in: .whitespacesAndNewlines)
         guard gloss.isInjectable, !term.isEmpty, !explanation.isEmpty else { return .deferred(.notInjectable) }
-        guard let found = translation.range(of: term) ?? translation.range(of: term, options: .caseInsensitive) else {
-            return .deferred(.termNotFound)
-        }
+        guard let found = occurrence(of: term, in: translation) else { return .deferred(.termNotFound) }
         if let next = translation[found.upperBound...].first(where: { !$0.isWhitespace }), next == "（" || next == "(" {
             return .deferred(.alreadyAnnotated)
         }
@@ -90,6 +88,38 @@ public enum GlossInjector {
             return .injected(SubtitleLayout.splitLines(candidate).joined(separator: "\n"))
         }
         return .deferred(.doesNotFit)
+    }
+
+    /// Where `text` says `term` as a word of its own: the first occurrence
+    /// written the same way, else the first in another case.
+    ///
+    /// A term that starts or ends with a letter or digit of a script written
+    /// with spaces is not found inside a longer word: "AI" is neither in "said"
+    /// nor in "OpenAI", while "AI模型" and "AI's" do say it.
+    static func occurrence(of term: String, in text: String) -> Range<String.Index>? {
+        guard let first = term.first, let last = term.last else { return nil }
+        let guardsStart = isWordCharacter(first)
+        let guardsEnd = isWordCharacter(last)
+        for options: String.CompareOptions in [[], .caseInsensitive] {
+            var from = text.startIndex
+            while from < text.endIndex, let found = text.range(of: term, options: options, range: from..<text.endIndex) {
+                let insideBefore = guardsStart && found.lowerBound > text.startIndex
+                    && isWordCharacter(text[text.index(before: found.lowerBound)])
+                let insideAfter = guardsEnd && found.upperBound < text.endIndex && isWordCharacter(text[found.upperBound])
+                if !insideBefore, !insideAfter, !found.isEmpty { return found }
+                from = text.index(after: found.lowerBound)
+            }
+        }
+        return nil
+    }
+
+    /// A letter or digit of a script whose words are set apart by spaces.
+    private static func isWordCharacter(_ character: Character) -> Bool {
+        guard character.isLetter || character.isNumber, let scalar = character.unicodeScalars.first else { return false }
+        switch ScreenTextFilter.script(of: scalar) {
+        case .han, .kana, .hangul, .thai: return false
+        default: return true
+        }
     }
 
     /// Every gloss of one cue that fits, each added to what the ones before it
@@ -202,7 +232,7 @@ public enum GlossInjector {
             for index in anchor..<cues.count {
                 let cue = cues[index]
                 guard cue.start <= anchorStart + constants.glossDeferralWindow else { break }
-                guard cue.translation.range(of: gloss.term.trimmingCharacters(in: .whitespacesAndNewlines), options: .caseInsensitive) != nil
+                guard occurrence(of: gloss.term.trimmingCharacters(in: .whitespacesAndNewlines), in: cue.translation) != nil
                 else { continue }
                 guard plan.assignments[cue.key] == nil,
                       usedStarts.allSatisfy({ abs($0 - cue.start) >= constants.minimumGlossSpacing }) else {

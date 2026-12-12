@@ -294,6 +294,10 @@ public enum ScreenTextFilter {
         switch telling {
         case .han:
             // Chinese: Han without kana or hangul (Japanese and Korean use Han too).
+            // On a Japanese video Han alone is most likely Japanese (立入禁止,
+            // 営業中), which a Chinese reader often cannot read: left to the
+            // selection step.
+            if let sourceScripts, sourceScripts.contains(.kana) { return false }
             return counts[.kana] == nil && counts[.hangul] == nil && share([.han]) >= constants.targetScriptShare
         case .kana:
             // Japanese: kana settles it. Han alone could be Chinese, which a

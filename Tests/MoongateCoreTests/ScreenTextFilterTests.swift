@@ -103,6 +103,21 @@ final class ScreenTextFilterTests: XCTestCase {
         XCTAssertNil(reason(track("欢迎光临"), context(target: "tlh")), "no rule for the language")
     }
 
+    func testHanAloneOnAJapaneseVideoIsNotTakenForChinese() {
+        for target in ["zh-Hans", "zh-Hant"] {
+            let japanese = context(target: target, source: "ja")
+            for text in ["立入禁止", "営業中", "非常口", "東京駅"] {
+                XCTAssertNil(reason(track(text), japanese), "\(text) → \(target)")
+                XCTAssertFalse(ScreenTextFilter.isInTargetLanguage(text, target: target, source: "ja"), text)
+            }
+            XCTAssertNil(reason(track("東京へようこそ"), japanese))
+        }
+        // Other videos keep the rule: Han alone is Chinese.
+        XCTAssertEqual(reason(track("欢迎光临"), context(target: "zh-Hans", source: "en")), .alreadyTargetLanguage)
+        XCTAssertEqual(reason(track("欢迎光临"), context(target: "zh-Hans", source: "ko")), .alreadyTargetLanguage)
+        XCTAssertEqual(reason(track("欢迎光临"), context(target: "zh-Hans", source: nil)), .alreadyTargetLanguage)
+    }
+
     func testJapaneseAndKoreanTargets() {
         XCTAssertEqual(reason(track("東京へようこそ"), context(target: "ja", source: "en")), .alreadyTargetLanguage)
         XCTAssertEqual(reason(track("東京駅"), context(target: "ja", source: "en")), .alreadyTargetLanguage)

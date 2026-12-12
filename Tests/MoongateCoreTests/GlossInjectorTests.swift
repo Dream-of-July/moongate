@@ -53,6 +53,48 @@ final class GlossInjectorTests: XCTestCase {
         )
     }
 
+    func testATermIsNotFoundInsideALongerWord() {
+        let ai = gloss("AI", "artificial intelligence")
+        XCTAssertEqual(inject(ai, "He said it was fine"), .deferred(.termNotFound))
+        XCTAssertEqual(inject(ai, "He said AI was fine"), .injected("He said AI (artificial intelligence) was fine"))
+        XCTAssertEqual(inject(ai, "He said ai was fine"), .injected("He said ai (artificial intelligence) was fine"))
+        XCTAssertEqual(inject(ai, "It's AI's turn, AI."), .injected("It's AI (artificial intelligence)'s turn, AI."))
+        XCTAssertEqual(
+            inject(gloss("Go", "a board game"), "Google plays Go well"),
+            .injected("Google plays Go (a board game) well")
+        )
+        XCTAssertEqual(inject(gloss("Go", "a board game"), "Google plays well"), .deferred(.termNotFound))
+        XCTAssertEqual(inject(gloss("5G", "mobile network"), "The 15G plan"), .deferred(.termNotFound))
+
+        // Next to Chinese characters the term stands alone.
+        XCTAssertEqual(
+            inject(gloss("AI", "人工智能"), "OpenAI发布了新的AI模型"),
+            .injected("OpenAI发布了新的AI（人工智能）模型")
+        )
+        XCTAssertEqual(inject(gloss("AI", "人工智能"), "OpenAI发布了新模型"), .deferred(.termNotFound))
+        // Chinese terms have no word edges to respect.
+        XCTAssertEqual(inject(gloss("微软", "美国软件公司"), "我在微软亚洲研究院"), .injected("我在微软（美国软件公司）亚洲研究院"))
+        // An exact match elsewhere wins over another case earlier on.
+        XCTAssertEqual(
+            inject(gloss("Go", "a board game"), "Let's go and play Go"),
+            .injected("Let's go and play Go (a board game)")
+        )
+    }
+
+    func testAMovedGlossSkipsCuesThatOnlyContainTheLetters() {
+        var all = cues([2: "AI is here", 4: "He said it again", 6: "Then AI came back"])
+        all[2].end = all[2].start + 1
+        let ai = gloss("AI", "artificial intelligence", id: "ai", cue: 2, start: 10)
+        let plan = GlossInjector.plan(cues: all, glosses: [ai], layout: layout)
+        XCTAssertEqual(plan.assignments, [at(6): .init(glossID: "ai", text: "Then AI (artificial intelligence) came back")])
+        XCTAssertEqual(plan.unplaced, [:])
+
+        all[6].translation = "Then it left"
+        let nowhere = GlossInjector.plan(cues: all, glosses: [ai], layout: layout)
+        XCTAssertEqual(nowhere.assignments, [:])
+        XCTAssertEqual(nowhere.unplaced, ["ai": .tooBrief])
+    }
+
     func testUnverifiedOrRemovedGlossesAreNeverInjected() {
         let text = "山姆·奥特曼今天宣布了新计划"
         XCTAssertEqual(inject(gloss(verified: false), text), .deferred(.notInjectable))
