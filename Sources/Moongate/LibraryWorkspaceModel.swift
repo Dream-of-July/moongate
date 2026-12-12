@@ -375,6 +375,8 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// The folder each queue task's files are recorded under, by queue id,
     /// when it is not the default one.
     private var queueRootPaths: [UUID: String] = [:]
+    /// Each queue task's recording folder, so a progress tick does not look it up again.
+    private var recordingRoots = QueueRecordingRoots()
     /// Queue files by artifact id with their folder, kept until the library lists them.
     private var queueArtifactRootPaths: [UUID: String] = [:]
     private var relinkedArtifacts = RelinkedArtifacts()
@@ -2075,14 +2077,17 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     private func videosMissingFromLibrary() async throws -> [LibraryRecoveredCandidate] {
-        // The default folder and, when another one is chosen, that one too.
-        var candidates = try await store.discoverLegacyDownloads(at: ViewModel.appDownloadsDirectory)
-        let chosen = appModel.downloadsDirectory
-        if let rootPath = DownloadsFolder.storedPath(for: chosen) {
-            candidates += try await store.discoverLegacyDownloads(at: chosen, rootPath: rootPath)
+        // The default folder and, when another one is chosen that does not
+        // overlap it, that one too. Files are compared by where they really
+        // are, so a video already in the library is never offered again.
+        let defaultFolder = ViewModel.appDownloadsDirectory
+        var candidates: [LibraryRecoveredCandidate] = []
+        for folder in DownloadsFolder.libraryFolders(current: appModel.downloadsDirectory, defaultURL: defaultFolder) {
+            let rootPath = DownloadsFolder.storedPath(for: folder, defaultURL: defaultFolder)
+            candidates += try await store.discoverLegacyDownloads(at: folder, rootPath: rootPath)
         }
         let known = try await store.knownArtifactLocations()
-        return candidates.filter { !known.contains($0.id) }
+        return DownloadsFolder.videosMissingFromLibrary(candidates, knownLocations: known, defaultURL: defaultFolder)
     }
 
     // MARK: - File menu
@@ -2323,6 +2328,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         let activeQueueIDs = Set(items.map(\.id))
         artifactSnapshotCache = artifactSnapshotCache.filter { activeQueueIDs.contains($0.key) }
         queueRootPaths = queueRootPaths.filter { activeQueueIDs.contains($0.key) }
+        recordingRoots.keep(only: activeQueueIDs)
         let snapshots = items.map { QueueLibrarySnapshot($0, artifacts: artifactsForQueueItem($0)) }
             .map { snapshot in
                 var snapshot = snapshot
@@ -2370,12 +2376,26 @@ final class LibraryWorkspaceModel: ObservableObject {
         let destination = item.request.destinationDirectory
         let existing = envelope.items.first { $0.id == item.libraryItemID }?
             .versions.first { $0.id == item.libraryVersionID }
-        var candidates: [URL] = []
-        if let existing { candidates.append(existing.root(default: ViewModel.appDownloadsDirectory)) }
-        candidates.append(ViewModel.appDownloadsDirectory)
-        candidates.append(appModel.downloadsDirectory)
-        candidates += Set(artifactRootPaths.values).sorted().map { URL(fileURLWithPath: $0, isDirectory: true) }
-        return candidates.first { DownloadsFolder.isLocated(destination, inside: $0) } ?? destination
+        let existingRoot = existing?.root(default: ViewModel.appDownloadsDirectory)
+        let chosen = appModel.downloadsDirectory
+        let key = QueueRecordingRoots.Key(
+            destination: destination.standardizedFileURL.path,
+            versionRoot: existingRoot?.standardizedFileURL.path,
+            chosenFolder: chosen.standardizedFileURL.path
+        )
+        return recordingRoots.root(for: item.id, key: key) {
+            // These three depend only on the key, so their answer can be kept.
+            var stable: [URL] = []
+            if let existingRoot { stable.append(existingRoot) }
+            stable.append(ViewModel.appDownloadsDirectory)
+            stable.append(chosen)
+            if let root = stable.first(where: { DownloadsFolder.isLocated(destination, inside: $0) }) {
+                return (root, true)
+            }
+            // Another known folder, or the task's own: looked up again next time.
+            let known = Set(artifactRootPaths.values).sorted().map { URL(fileURLWithPath: $0, isDirectory: true) }
+            return (known.first { DownloadsFolder.isLocated(destination, inside: $0) } ?? destination, false)
+        }
     }
 
     private func artifactsForQueueItem(_ item: QueueManager.QueueItem) -> [LibraryArtifact] {
@@ -2813,5 +2833,30 @@ private struct QueueLibrarySnapshot: Sendable {
                 modifiedAt: values?.contentModificationDate
             )
         }
+    }
+}
+
+/// Where each queue task's files are recorded, kept per queue id. The answer
+/// is reused while the task's folder, its library version's folder and the
+/// chosen downloads folder stay the same; one that came from the list of
+/// other known folders is not kept, since that list grows as tasks finish.
+struct QueueRecordingRoots {
+    struct Key: Equatable {
+        var destination: String
+        var versionRoot: String?
+        var chosenFolder: String
+    }
+
+    private var entries: [UUID: (key: Key, root: URL)] = [:]
+
+    mutating func root(for queueID: UUID, key: Key, resolve: () -> (root: URL, cacheable: Bool)) -> URL {
+        if let entry = entries[queueID], entry.key == key { return entry.root }
+        let resolved = resolve()
+        entries[queueID] = resolved.cacheable ? (key, resolved.root) : nil
+        return resolved.root
+    }
+
+    mutating func keep(only queueIDs: Set<UUID>) {
+        entries = entries.filter { queueIDs.contains($0.key) }
     }
 }

@@ -271,6 +271,7 @@ public enum L {
         public static let downloadsFolderNotAFolder = "L.Settings.DownloadsFolderNotAFolder"
         public static let downloadsFolderNotWritable = "L.Settings.DownloadsFolderNotWritable"
         public static let downloadsFolderReserved = "L.Settings.DownloadsFolderReserved"
+        public static let downloadsFolderOverlapsDefault = "L.Settings.DownloadsFolderOverlapsDefault"
     }
 
     public enum Summary {
@@ -390,6 +391,7 @@ public enum L {
         public static let failureUnknown = "L.Download.FailureUnknown"
         public static let failureBusy = "L.Download.FailureBusy"
         public static let noticeTranslationNotReady = "L.Download.NoticeTranslationNotReady"
+        public static let noticeSaveLocationUnavailable = "L.Download.NoticeSaveLocationUnavailable"
         public static let noticeRecognitionNotReady = "L.Download.NoticeRecognitionNotReady"
         public static let noticeWaitingForSetup = "L.Download.NoticeWaitingForSetup"
         public static let localRecognitionTrack = "L.Download.LocalRecognitionTrack"

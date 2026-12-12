@@ -30,7 +30,7 @@ The macOS app gets a new interface and task handling. Recognition, segmentation,
 ### Download components
 
 - yt-dlp and deno are now downloaded and updated by the app, no Homebrew needed; it checks at most once a day and, on a "component too old" failure, updates and retries once.
-- ffmpeg still needs to be installed with Homebrew.
+- ffmpeg still needs to be installed with Homebrew: `brew install ffmpeg-full` (plain ffmpeg downloads, but burning subtitles in needs ffmpeg-full).
 
 ### Tasks aren't lost
 

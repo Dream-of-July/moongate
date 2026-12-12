@@ -30,7 +30,7 @@ macOS 版重做了介面和任務管理，辨識、斷句、翻譯和字幕時�
 ### 下載元件
 
 - yt-dlp 和 deno 改由 App 自己下載和更新，不再需要 Homebrew；每天最多檢查一次新版，遇到「元件過舊」會自動更新後重試一次。
-- ffmpeg 仍然需要用 Homebrew 安裝。
+- ffmpeg 仍然需要用 Homebrew 安裝：`brew install ffmpeg-full`（一般 ffmpeg 能下載，把字幕壓進畫面要 ffmpeg-full）。
 
 ### 不再丟任務
 

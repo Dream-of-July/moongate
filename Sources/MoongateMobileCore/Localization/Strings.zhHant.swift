@@ -249,6 +249,7 @@ extension LocalizationTables {
         L.Settings.downloadsFolderNotAFolder: "請選擇一個檔案夾。",
         L.Settings.downloadsFolderNotWritable: "月之門沒辦法寫入這個檔案夾，請換一個位置。",
         L.Settings.downloadsFolderReserved: "這個位置不能放下載的影片，請換一個檔案夾。",
+        L.Settings.downloadsFolderOverlapsDefault: "請選一個不在「下載/Moongate」裡面、也不包含它的檔案夾。",
 
 
 
@@ -359,6 +360,7 @@ extension LocalizationTables {
         L.Download.failureUnknown: "沒能讀取這個連結，請稍後重試。",
         L.Download.failureBusy: "正在處理其他連結，請稍後再試。",
         L.Download.noticeTranslationNotReady: "翻譯還沒準備好，影片會先下載。%@",
+        L.Download.noticeSaveLocationUnavailable: "「%@」現在用不了，這次存到了「下載/Moongate」。可以在設定 › 儲存與元件裡重新選。",
         L.Download.noticeRecognitionNotReady: "已加入，但字幕辨識還沒準備好。",
         L.Download.noticeWaitingForSetup: "已加入，但還不能開始：%@",
         L.Download.localRecognitionTrack: "本機辨識字幕",

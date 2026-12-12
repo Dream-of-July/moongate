@@ -195,7 +195,8 @@ extension LibraryWorkspaceModel {
     func importVideos(_ videos: [URL], configuration: QueuedProcessingConfiguration?) {
         guard !videos.isEmpty, libraryAcceptsChanges() else { return }
         // Imports go where new downloads go; the item remembers that folder.
-        let root = appModel.downloadsDirectory
+        let saveLocation = appModel.downloadsFolderForNewWork()
+        let root = saveLocation.folder
         let rootPath = DownloadsFolder.storedPath(for: root)
         let settings = appModel.settings
         Task { [weak self] in
@@ -212,6 +213,8 @@ extension LibraryWorkspaceModel {
             try? await self.reloadLibrary()
             if let first = outcome.failed.first {
                 self.showToast(CoreL10n.t(L.Import.failed, first.name, first.reason), style: .warning)
+            } else if let notice = saveLocation.notice, !outcome.imported.isEmpty {
+                self.showToast(notice, style: .warning)
             } else if outcome.imported.count == 1, let id = outcome.imported.first {
                 self.showToast(CoreL10n.t(L.Import.imported, self.libraryItem(id: id)?.title ?? ""))
             } else if outcome.imported.count > 1 {

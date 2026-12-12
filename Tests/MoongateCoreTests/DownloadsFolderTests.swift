@@ -111,10 +111,145 @@ final class DownloadsFolderTests: XCTestCase {
         XCTAssertTrue(DownloadsFolder.reservedLocations.contains(AppSettings.supportDirectory))
     }
 
+    func testAFolderInsideTheDefaultOneOrHoldingItIsRefused() throws {
+        let downloads = directory.appendingPathComponent("Downloads", isDirectory: true)
+        let fallback = downloads.appendingPathComponent("Moongate", isDirectory: true)
+        try FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
+
+        // Inside the default folder: refused before anything is made.
+        let inside = fallback.appendingPathComponent("Mine", isDirectory: true)
+        XCTAssertEqual(DownloadsFolder.validate(inside, reserved: [], defaultURL: fallback), .failure(.overlapsDefault))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: inside.path), "A refused choice leaves no folder behind")
+        // Holding it: ~/Downloads, and the home folder above it.
+        XCTAssertEqual(DownloadsFolder.validate(downloads, reserved: [], defaultURL: fallback), .failure(.overlapsDefault))
+        XCTAssertEqual(DownloadsFolder.validate(directory, reserved: [], defaultURL: fallback), .failure(.overlapsDefault))
+        // A link that leads inside it is refused too.
+        try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: true)
+        let link = directory.appendingPathComponent("Shortcut")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: inside)
+        XCTAssertEqual(DownloadsFolder.validate(link, reserved: [], defaultURL: fallback), .failure(.overlapsDefault))
+
+        // The default folder itself, and a sibling whose name only starts the same, are fine.
+        XCTAssertEqual(try DownloadsFolder.validate(fallback, reserved: [], defaultURL: fallback).get().path, fallback.path)
+        let sibling = downloads.appendingPathComponent("Moongate Videos", isDirectory: true)
+        XCTAssertNoThrow(try DownloadsFolder.validate(sibling, reserved: [], defaultURL: fallback).get())
+
+        // Before the default folder exists, its parent is still refused.
+        let unmade = directory.appendingPathComponent("Fresh/Downloads/Moongate", isDirectory: true)
+        XCTAssertEqual(
+            DownloadsFolder.validate(directory.appendingPathComponent("Fresh", isDirectory: true), reserved: [], defaultURL: unmade),
+            .failure(.overlapsDefault)
+        )
+    }
+
+    func testAStoredFolderIsCheckedAgainBeforeNewWork() throws {
+        let fallback = directory.appendingPathComponent("Default", isDirectory: true)
+        try FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
+        func choice(_ path: String?, reserved: [URL] = []) -> (folder: URL, unavailable: URL?) {
+            var settings = AppSettings()
+            settings.downloadsFolderPath = path
+            return DownloadsFolder.folderForNewWork(settings: settings, reserved: reserved, defaultURL: fallback)
+        }
+
+        // Nothing chosen: the default folder, nothing to say.
+        XCTAssertEqual(choice(nil).folder, fallback)
+        XCTAssertNil(choice(nil).unavailable)
+
+        // A usable chosen folder is used.
+        let chosen = directory.appendingPathComponent("Chosen", isDirectory: true)
+        try FileManager.default.createDirectory(at: chosen, withIntermediateDirectories: true)
+        XCTAssertEqual(choice(chosen.path).folder, chosen)
+        XCTAssertNil(choice(chosen.path).unavailable)
+
+        // An unplugged drive: falls back, names the folder, and makes nothing.
+        let unplugged = directory.appendingPathComponent("Volumes/Ext/Moongate", isDirectory: true)
+        let gone = choice(unplugged.path)
+        XCTAssertEqual(gone.folder, fallback)
+        XCTAssertEqual(gone.unavailable, unplugged)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: unplugged.path), "The check before new work never makes folders")
+
+        // A file where the folder was, a read-only folder, a hand-edited reserved or nested path.
+        let file = directory.appendingPathComponent("NotAFolder")
+        try Data().write(to: file)
+        XCTAssertEqual(choice(file.path).folder, fallback)
+        let readOnly = directory.appendingPathComponent("ReadOnly", isDirectory: true)
+        try FileManager.default.createDirectory(at: readOnly, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readOnly.path)
+        XCTAssertEqual(choice(readOnly.path).unavailable, readOnly)
+        XCTAssertEqual(choice(chosen.path, reserved: [chosen]).unavailable, chosen)
+        let nested = fallback.appendingPathComponent("Mine", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        XCTAssertEqual(choice(nested.path).folder, fallback)
+        XCTAssertEqual(choice(directory.path).folder, fallback, "A stored folder holding the default one is not used")
+    }
+
+    func testTheSaveLocationNoticeNamesTheFolderInEveryLanguage() {
+        for language in [AppLanguage.en, .zhHans, .zhHant] {
+            let text = Localizer(language: language).t(L.Download.noticeSaveLocationUnavailable, "~/Ext")
+            XCTAssertTrue(text.contains("~/Ext"), text)
+            XCTAssertFalse(text.contains("\n"), text)
+        }
+    }
+
+    func testNestedFoldersAreMeasuredAndScannedOnce() throws {
+        let downloads = directory.appendingPathComponent("Downloads", isDirectory: true)
+        let fallback = downloads.appendingPathComponent("Moongate", isDirectory: true)
+        let inside = fallback.appendingPathComponent("Mine", isDirectory: true)
+        let other = directory.appendingPathComponent("Other", isDirectory: true)
+        for folder in [inside, other] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        XCTAssertEqual(DownloadsFolder.libraryFolders(current: fallback, defaultURL: fallback), [fallback])
+        XCTAssertEqual(DownloadsFolder.libraryFolders(current: inside, defaultURL: fallback), [fallback])
+        XCTAssertEqual(DownloadsFolder.libraryFolders(current: downloads, defaultURL: fallback), [fallback],
+                       "A chosen ~/Downloads is never walked as a whole")
+        XCTAssertEqual(DownloadsFolder.libraryFolders(current: other, defaultURL: fallback), [fallback, other])
+    }
+
+    func testRecoveryNeverOffersAVideoTheLibraryHasUnderAnotherFolder() async throws {
+        let downloads = directory.appendingPathComponent("Downloads", isDirectory: true)
+        let fallback = downloads.appendingPathComponent("Moongate", isDirectory: true)
+        let mine = fallback.appendingPathComponent("Mine", isDirectory: true)
+        for url in [fallback.appendingPathComponent("a.mp4"), mine.appendingPathComponent("x.mp4"),
+                    mine.appendingPathComponent("y.mp4"), downloads.appendingPathComponent("holiday.mp4")] {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data([1]).write(to: url)
+        }
+        let store = LibraryStore(directory: directory.appendingPathComponent("Support", isDirectory: true))
+        // In the library: a.mp4 in the default folder, x.mp4 recorded under the nested folder.
+        let inDefault = try await store.discoverLegacyDownloads(at: fallback).filter { $0.relativePath == "a.mp4" }
+        let inMine = try await store.discoverLegacyDownloads(at: mine, rootPath: mine.path).filter { $0.relativePath == "x.mp4" }
+        _ = try await store.importRecovered(inDefault + inMine)
+        let known = try await store.knownArtifactLocations()
+
+        // Chosen folder inside the default one: both scans see Mine/x.mp4 and Mine/y.mp4.
+        let nestedScan = try await store.discoverLegacyDownloads(at: fallback)
+            + store.discoverLegacyDownloads(at: mine, rootPath: mine.path)
+        let nestedOffer = DownloadsFolder.videosMissingFromLibrary(nestedScan, knownLocations: known, defaultURL: fallback)
+        XCTAssertEqual(nestedOffer.map(\.relativePath), ["y.mp4"], "x.mp4 is in the library; y.mp4 is offered once")
+        XCTAssertEqual(nestedOffer.first?.rootPath, mine.path, "Recorded under the innermost folder")
+
+        // Chosen folder holding the default one: Moongate/a.mp4 is the library's a.mp4.
+        let holdingScan = try await store.discoverLegacyDownloads(at: fallback)
+            + store.discoverLegacyDownloads(at: downloads, rootPath: downloads.path)
+        let holdingOffer = DownloadsFolder.videosMissingFromLibrary(holdingScan, knownLocations: known, defaultURL: fallback)
+        let names = holdingOffer.map { ($0.relativePath as NSString).lastPathComponent }
+        XCTAssertFalse(names.contains("a.mp4"))
+        XCTAssertFalse(names.contains("x.mp4"))
+        XCTAssertEqual(names.filter { $0 == "y.mp4" }.count, 1)
+        XCTAssertTrue(names.contains("holiday.mp4"), "Unrelated videos there are still new")
+
+        // Importing what is offered adds no second item for a file the library has.
+        let before = try await store.load().items.count
+        _ = try await store.importRecovered(nestedOffer)
+        let after = try await store.load().items.count
+        XCTAssertEqual(after, before + 1)
+    }
+
     func testEveryProblemHasItsOwnOneLineMessage() {
-        let keys = [DownloadsFolder.Problem.cannotCreate, .notAFolder, .notWritable, .reserved]
+        let keys = [DownloadsFolder.Problem.cannotCreate, .notAFolder, .notWritable, .reserved, .overlapsDefault]
             .map(SettingsView.messageKey(for:))
-        XCTAssertEqual(Set(keys).count, 4)
+        XCTAssertEqual(Set(keys).count, 5)
         let localizer = Localizer(language: .zhHans)
         for key in keys {
             let text = localizer.t(key)
@@ -252,6 +387,41 @@ final class DownloadsFolderTests: XCTestCase {
         // The folder survives a save and reload.
         let reloaded = try await LibraryStore(directory: directory.appendingPathComponent("Support", isDirectory: true)).load()
         XCTAssertEqual(Set(reloaded.items.compactMap { $0.latestVersion?.rootPath }), [chosen.path])
+    }
+
+    // MARK: Queue recording folder
+
+    func testATasksRecordingFolderIsLookedUpOncePerChange() {
+        var roots = QueueRecordingRoots()
+        let id = UUID()
+        var lookups = 0
+        let key = QueueRecordingRoots.Key(destination: "/d/Trip", versionRoot: nil, chosenFolder: "/d")
+        let resolve: () -> (root: URL, cacheable: Bool) = {
+            lookups += 1
+            return (URL(fileURLWithPath: "/d"), true)
+        }
+        for _ in 0..<5 { XCTAssertEqual(roots.root(for: id, key: key, resolve: resolve).path, "/d") }
+        XCTAssertEqual(lookups, 1, "Progress ticks reuse the answer")
+
+        var moved = key
+        moved.chosenFolder = "/e"
+        _ = roots.root(for: id, key: moved, resolve: resolve)
+        XCTAssertEqual(lookups, 2, "A changed folder looks again")
+
+        // An answer from the growing list of other folders is looked up every time.
+        let other = UUID()
+        let uncached: () -> (root: URL, cacheable: Bool) = {
+            lookups += 1
+            return (URL(fileURLWithPath: "/x"), false)
+        }
+        _ = roots.root(for: other, key: key, resolve: uncached)
+        _ = roots.root(for: other, key: key, resolve: uncached)
+        XCTAssertEqual(lookups, 4)
+
+        // Finished tasks are forgotten.
+        roots.keep(only: [])
+        _ = roots.root(for: id, key: moved, resolve: resolve)
+        XCTAssertEqual(lookups, 5)
     }
 
     private func completed() -> ProcessingSummary {

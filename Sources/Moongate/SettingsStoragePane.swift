@@ -91,6 +91,7 @@ extension SettingsView {
         case .notAFolder: return L.Settings.downloadsFolderNotAFolder
         case .notWritable: return L.Settings.downloadsFolderNotWritable
         case .reserved: return L.Settings.downloadsFolderReserved
+        case .overlapsDefault: return L.Settings.downloadsFolderOverlapsDefault
         }
     }
 
@@ -249,11 +250,10 @@ extension SettingsView {
     }
 
     private var supportDataURL: URL { AppSettings.supportDirectory }
-    /// The chosen folder and, when it differs, the default one: videos downloaded before the change stay there.
+    /// The default folder and, when a different one is chosen, that one too: videos downloaded
+    /// before the change stay where they were. Folders that hold each other are counted once.
     private var downloadFolderURLs: [URL] {
-        let current = draftDownloadsFolder
-        let fallback = ViewModel.appDownloadsDirectory
-        return current.standardizedFileURL == fallback.standardizedFileURL ? [current] : [current, fallback]
+        DownloadsFolder.libraryFolders(current: draftDownloadsFolder, defaultURL: ViewModel.appDownloadsDirectory)
     }
 
     private var recognitionCacheURL: URL {
@@ -286,8 +286,17 @@ extension SettingsView {
             sizes["downloads"] = downloadDirs.reduce(0) { $0 + Self.directorySize($1) }
             return sizes
         }.value
-        storageSizes = result
         storageCalculating = false
+        // The folder changed while this pass ran (its own request was dropped above):
+        // keep the other sizes, but measure the downloads again instead of showing the old folder's.
+        if downloadFolderURLs != downloadDirs {
+            var fresh = result
+            fresh["downloads"] = nil
+            storageSizes = fresh
+            await calculateStorageSizes()
+        } else {
+            storageSizes = result
+        }
     }
 
     private static nonisolated func directorySize(_ url: URL) -> Int64 {

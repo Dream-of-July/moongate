@@ -289,6 +289,17 @@ final class ViewModel: ObservableObject {
     /// 新下载和导入现在放在哪里：设置里选过的文件夹，没选过就是默认位置。
     var downloadsDirectory: URL { DownloadsFolder.current(for: settings) }
 
+    /// 真要开始一批新下载或导入时用的文件夹：再查一次选过的文件夹（不新建），
+    /// 拔掉的硬盘、删掉的文件夹或手改设置指到不该放的地方时回到默认位置，
+    /// 并给出一句说明（nil 表示照常用选的文件夹）。
+    func downloadsFolderForNewWork() -> (folder: URL, notice: String?) {
+        let choice = DownloadsFolder.folderForNewWork(settings: settings)
+        let notice = choice.unavailable.map {
+            CoreL10n.t(L.Download.noticeSaveLocationUnavailable, DownloadsFolder.displayPath($0))
+        }
+        return (choice.folder, notice)
+    }
+
     /// 下载目的地：放在当前的下载位置下；多文件任务再按视频标题建子文件夹。
     static func destinationDirectory(forTitle title: String, multiFile: Bool, root: URL) -> URL {
         guard multiFile else { return root }
@@ -1123,6 +1134,7 @@ final class ViewModel: ObservableObject {
     ) async -> NewDownloadResult? {
         var result = NewDownloadResult()
         var translationSetupReason: String?
+        let saveLocation = downloadsFolderForNewWork()
         for (index, urlString) in urls.enumerated() {
             guard token == session else { return nil }
             batchStatusText = CoreL10n.t(L.Main.batchParsing, index + 1, urls.count)
@@ -1224,7 +1236,7 @@ final class ViewModel: ObservableObject {
                     sourceLanguageIntent: readySourceLanguageIntent,
                     subtitleSourcePolicy: sourcePolicy,
                     destinationDirectory: Self.destinationDirectory(
-                        forTitle: info.title, multiFile: multiFile, root: downloadsDirectory
+                        forTitle: info.title, multiFile: multiFile, root: saveLocation.folder
                     ),
                     preferredTitle: (candidate.kind == .pageMain || candidate.kind == .directFile)
                         ? info.title : nil,
@@ -1274,6 +1286,11 @@ final class ViewModel: ObservableObject {
                     recovery: .translationSettings,
                     keepsLink: false
                 )
+            )
+        }
+        if let notice = saveLocation.notice, addedCount > 0 {
+            result.issues.append(
+                NewDownloadIssue(url: "", host: "", reason: notice, recovery: .none, keepsLink: false)
             )
         }
         enqueueNotice = Self.batchSummary(for: result)

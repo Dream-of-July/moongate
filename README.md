@@ -15,14 +15,14 @@ Paste a video link, pick how you want subtitles, and the download starts. Finish
 ## Requirements
 
 - macOS 26 or later (all macOS features below assume it).
-- Downloading needs ffmpeg from Homebrew: `brew install ffmpeg`.
+- ffmpeg from Homebrew: `brew install ffmpeg-full`. Plain `ffmpeg` is enough to download, but burning subtitles into the picture needs `ffmpeg-full`, and component setup looks for it.
 
 ## How it works (macOS)
 
 1. **Add** — press ⌘V anywhere in the window, drag a link in, or click ＋ in the toolbar (⌘N). The popover offers three choices, none preselected:
-   - **Video only**
-   - **Subtitle file** — the video is untouched; subtitles can be toggled during playback and switched between original, translation, and bilingual
-   - **Burn into picture** — saves an extra copy with subtitles in the picture, for any player
+   - **Video Only**
+   - **Subtitle File** — the video is untouched; subtitles can be toggled during playback and switched between original, translation, and bilingual
+   - **Burn In Subtitles** — saves an extra copy with subtitles in the picture, for any player
 
    Press 1, 2, or 3 to start. Below them you choose the translation language (including "Don't translate") and quality; both remember your last choice.
 2. **Watch progress** — the item appears in the grid right away with progress on its cover. Everything in flight is collected under Activity in the toolbar, and the Dock icon shows overall progress.
@@ -32,11 +32,11 @@ Paste a video link, pick how you want subtitles, and the download starts. Finish
 ## Features
 
 - **Library** — cover grid or list; multi-select, sorting, Quick Look with Space, drag to Finder. Search also matches subtitle text.
-- **Local videos** — drag a video file into the window or use File › Import Video… (⇧⌘I) to recognise, translate, or burn subtitles for it.
+- **Local videos** — drag a video file into the window or use File › Import Videos… (⇧⌘I) to recognise, translate, or burn subtitles for it.
 - **Subtitle sources** — platform subtitles first; otherwise on-device recognition, or cloud recognition if you turn it on and agree to the upload.
 - **Subtitle translation** — Apple Translation, or Anthropic / OpenAI-compatible services.
 - **HDR / Dolby Vision** — detects HDR sources; HDR→H.265 keeps 10-bit HDR, HDR→H.264 tonemaps to SDR and says so.
-- **Managed download components** — the app downloads, verifies, and checks daily for updates to yt-dlp and deno, and on a "component too old" failure updates and retries once. ffmpeg still comes from Homebrew.
+- **Managed download components** — the app downloads, verifies, and checks daily for updates to yt-dlp and deno, and on a "component too old" failure updates and retries once. ffmpeg still comes from Homebrew (`ffmpeg-full`).
 - **Work isn't lost** — closing the main window keeps tasks running, and the Mac stays awake while downloading. After a force quit, crash, or power loss, the next launch picks the tasks back up. A normal quit (⌘Q) stops and cleans up running tasks. Steps that would cost money again (cloud recognition, LLM translation) ask first.
 - **Failures come with a fix** — each failure is one sentence with one button that addresses it (sign in, update components, retry…), and it survives a restart.
 - **Sign in when needed** — when a site needs a login, sign in inside the app, save cookies, and retry.
@@ -81,7 +81,7 @@ API services take an address, a model name, and a credential; credentials are st
 
 The published command name is `moongate-cli`; the SwiftPM target sources live in `Sources/moongate-cli/`.
 
-`run` follows the same pipeline as the app (download → recognise or pick subtitles → translate → burn). Settings, the task record, download components, and output all live in the `--state-dir` directory; it does not touch the app's own data:
+`run` follows the same pipeline as the app (download → recognise or pick subtitles → translate → burn). Settings, the task record, download components, and output all live in the `--state-dir` directory; it does not write to the app's own data folder (with `--allow-paid`, API keys are read from the Keychain):
 
 ```sh
 swift run --scratch-path ~/Library/Caches/vdl-build moongate-cli run <link-or-local-video> \
@@ -110,7 +110,7 @@ macOS and Windows are the released native apps. iOS and Android remain in-develo
 
 ## Known limitations
 
-- A Mac without Homebrew needs ffmpeg installed before it can download.
+- A Mac without Homebrew needs ffmpeg installed before it can download, and `ffmpeg-full` to burn subtitles in.
 - macOS asks once for permission the first time the app writes to `~/Downloads`; allow it.
 - Download only public videos you're entitled to access; Moongate doesn't bypass DRM or paywalls.
 - No Apple Developer Program signing or notarization: a local `./build.sh` install is signed with this Mac's Apple Development certificate (ad-hoc if there is none), while ZIP / DMG packages for others are ad-hoc signed and may need a manual confirmation on first launch.

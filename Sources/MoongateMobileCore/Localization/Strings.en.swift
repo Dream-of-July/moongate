@@ -248,6 +248,7 @@ extension LocalizationTables {
         L.Settings.downloadsFolderNotAFolder: "Choose a folder.",
         L.Settings.downloadsFolderNotWritable: "Moongate can’t write to this folder. Choose another location.",
         L.Settings.downloadsFolderReserved: "Downloads can’t go in this location. Choose another folder.",
+        L.Settings.downloadsFolderOverlapsDefault: "Choose a folder that is neither inside ~/Downloads/Moongate nor holds it.",
 
 
 
@@ -358,6 +359,7 @@ extension LocalizationTables {
         L.Download.failureUnknown: "This link could not be read. Try again later.",
         L.Download.failureBusy: "Other links are still being checked. Try again in a moment.",
         L.Download.noticeTranslationNotReady: "Translation is not set up yet, so the video downloads first. %@",
+        L.Download.noticeSaveLocationUnavailable: "“%@” can’t be used right now, so this went to Downloads/Moongate. Choose another folder in Settings › Storage & Components.",
         L.Download.noticeRecognitionNotReady: "Added, but subtitle recognition is not ready yet.",
         L.Download.noticeWaitingForSetup: "Added, but it cannot start yet: %@",
         L.Download.localRecognitionTrack: "Subtitles recognized on this Mac",

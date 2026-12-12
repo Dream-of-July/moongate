@@ -15,7 +15,7 @@
 ## 系統需求
 
 - macOS 26 或更新版本（下文的 macOS 功能都以此為準）。
-- 下載影片要用 ffmpeg，需要先用 Homebrew 安裝：`brew install ffmpeg`。
+- 需要用 Homebrew 裝 ffmpeg：`brew install ffmpeg-full`。一般的 `ffmpeg` 能下載，但把字幕壓進畫面要 `ffmpeg-full`，下載元件檢查認的也是它。
 
 ## 怎麼用（macOS）
 
@@ -36,7 +36,7 @@
 - **字幕來源** — 優先用平台字幕；沒有時在本機辨識，也可以開啟雲端辨識（要你手動開啟並同意上傳）。
 - **字幕翻譯** — Apple 翻譯，或 Anthropic / OpenAI 相容的服務。
 - **HDR / 杜比視界** — 辨識 HDR 片源；HDR→H.265 保留 10-bit HDR，HDR→H.264 會轉成 SDR 並提示。
-- **下載元件自己管** — yt-dlp 和 deno 由 App 下載、校驗、每天檢查一次更新，遇到「元件過舊」會自動更新後重試。ffmpeg 仍來自 Homebrew。
+- **下載元件自己管** — yt-dlp 和 deno 由 App 下載、校驗、每天檢查一次更新，遇到「元件過舊」會自動更新後重試。ffmpeg 仍來自 Homebrew（`ffmpeg-full`）。
 - **不丟工作** — 關掉主視窗任務照常進行；下載時阻止電腦睡眠。App 被強制結束、當機或斷電後，下次打開會接著做。正常結束（⌘Q）會停止並清理正在進行的任務。要重新花錢的步驟（雲端辨識、大模型翻譯）會先問你。
 - **出錯給出路** — 每個失敗只說一句話，配一個能解決問題的按鈕（去登入、更新元件、重試等），重新啟動後仍在。
 - **按需登入** — 網站需要登入時，在 App 裡打開網站登入，儲存 cookies 後重試。
@@ -81,7 +81,7 @@ API 服務填位址、模型名和憑證；憑證存在鑰匙圈裡。
 
 發布命令名是 `moongate-cli`；SwiftPM target 原始碼位於 `Sources/moongate-cli/`。
 
-`run` 走和 App 相同的流程（下載 → 辨識或選字幕 → 翻譯 → 壓字幕），設定、任務紀錄、下載元件和產出都放在 `--state-dir` 指定的目錄裡，不碰 App 自己的資料：
+`run` 走和 App 相同的流程（下載 → 辨識或選字幕 → 翻譯 → 壓字幕），設定、任務紀錄、下載元件和產出都放在 `--state-dir` 指定的目錄裡，不往 App 自己的資料夾裡寫東西（加 `--allow-paid` 時會從鑰匙圈讀 API 金鑰）：
 
 ```sh
 swift run --scratch-path ~/Library/Caches/vdl-build moongate-cli run <連結或本機影片> \
@@ -110,7 +110,7 @@ macOS 與 Windows 是發行中的原生 App。iOS 與 Android 仍是開發中的
 
 ## 已知限制
 
-- 沒裝 Homebrew 的 Mac 要先裝 ffmpeg 才能下載。
+- 沒裝 Homebrew 的 Mac 要先裝 ffmpeg 才能下載，要把字幕壓進畫面還得裝 `ffmpeg-full`。
 - macOS 首次寫入 `~/Downloads` 會彈一次系統授權，允許即可。
 - 僅下載你有權存取的公開影片；不繞過任何 DRM 或付費牆。
 - 沒有 Apple Developer Program 簽章和公證：本機 `./build.sh` 安裝時用這台 Mac 上的 Apple Development 憑證簽章（沒有憑證就用臨時簽章），打包給別人的 ZIP / DMG 是臨時簽章，首次啟動可能需要手動確認。

@@ -220,14 +220,17 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         XCTAssertTrue(source.contains("old.localASRPreciseModeEnabled != new.localASRPreciseModeEnabled"))
     }
 
-    /// The behaviour (default folder, chosen folder, title subfolders) is pinned by
-    /// DownloadsFolderTests; this only checks that new downloads ask for the current folder.
+    /// The behaviour (default folder, chosen folder, the check before new work and its
+    /// fallback, title subfolders) is pinned by DownloadsFolderTests; this only checks that
+    /// new downloads ask for the folder checked before new work.
     func testNewDownloadsGoToTheCurrentDownloadsFolder() throws {
         let source = try viewModelSource()
 
         XCTAssertTrue(source.contains("static var appDownloadsDirectory: URL { DownloadsFolder.defaultURL }"))
         XCTAssertTrue(source.contains("var downloadsDirectory: URL { DownloadsFolder.current(for: settings) }"))
-        XCTAssertTrue(source.contains("forTitle: info.title, multiFile: multiFile, root: downloadsDirectory"))
+        XCTAssertTrue(source.contains("let choice = DownloadsFolder.folderForNewWork(settings: settings)"))
+        XCTAssertTrue(source.contains("let saveLocation = downloadsFolderForNewWork()"))
+        XCTAssertTrue(source.contains("forTitle: info.title, multiFile: multiFile, root: saveLocation.folder"))
     }
 
     private func viewModelSource() throws -> String {
