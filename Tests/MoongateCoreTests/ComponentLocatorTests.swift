@@ -15,10 +15,44 @@ final class ComponentLocatorTests: XCTestCase {
 
     // MARK: Order
 
-    func testManagedCopyWinsOverEnvOverrideHomebrewAndPath() {
-        let found = locator(
+    func testEnvOverrideWinsOverManagedCopyHomebrewAndPath() {
+        // Lead's decision, same as the Windows BinaryLocator: an explicit override always wins.
+        let loc = locator(
             ["MOONGATE_YTDLP_PATH": "/custom/yt-dlp", "PATH": "/somewhere/bin"],
             executables: ["\(managed)/yt-dlp", "/custom/yt-dlp", "/opt/homebrew/bin/yt-dlp", "/somewhere/bin/yt-dlp"]
+        )
+        XCTAssertEqual(loc.locate(.ytDlp), .init(path: "/custom/yt-dlp", source: .environmentOverride))
+        XCTAssertEqual(Array(loc.candidates(for: .ytDlp).prefix(2)), [
+            .init(path: "/custom/yt-dlp", source: .environmentOverride),
+            .init(path: "\(managed)/yt-dlp", source: .appManaged),
+        ])
+    }
+
+    func testEnvOverrideComesBeforeManagedCopyForEveryTool() {
+        let env = [
+            "MOONGATE_YTDLP_PATH": "/o/yt-dlp", "MOONGATE_DENO_PATH": "/o/deno",
+            "MOONGATE_FFMPEG_PATH": "/o/ffmpeg", "MOONGATE_FFPROBE_PATH": "/o/ffprobe",
+            "MOONGATE_BURN_FFMPEG_PATH": "/o/burn-ffmpeg",
+        ]
+        let loc = locator(env, executables: [])
+        for tool in [ComponentLocator.Tool.ytDlp, .deno, .ffmpeg, .ffprobe, .ffmpegPreferringFull, .subtitleRendererFFmpeg] {
+            let sources = loc.candidates(for: tool).prefix(2).map(\.source)
+            XCTAssertEqual(sources, [.environmentOverride, .appManaged], tool.name)
+        }
+    }
+
+    func testManagedCopyWinsOverHomebrewAndPathWithoutOverride() {
+        let found = locator(
+            ["PATH": "/somewhere/bin"],
+            executables: ["\(managed)/yt-dlp", "/opt/homebrew/bin/yt-dlp", "/somewhere/bin/yt-dlp"]
+        ).locate(.ytDlp)
+        XCTAssertEqual(found, .init(path: "\(managed)/yt-dlp", source: .appManaged))
+    }
+
+    func testNonExecutableEnvOverrideFallsThroughToManagedCopy() {
+        let found = locator(
+            ["MOONGATE_YTDLP_PATH": "/custom/missing"],
+            executables: ["\(managed)/yt-dlp", "/opt/homebrew/bin/yt-dlp"]
         ).locate(.ytDlp)
         XCTAssertEqual(found, .init(path: "\(managed)/yt-dlp", source: .appManaged))
     }
@@ -199,7 +233,56 @@ final class ComponentLocatorTests: XCTestCase {
         XCTAssertEqual(env["OTHER"], "kept")
     }
 
+    func testSubprocessPathPutsOverriddenDenoDirectoryFirst() {
+        let loc = locator(
+            ["PATH": "/usr/bin:/bin", "MOONGATE_DENO_PATH": "/tools/deno-2/deno"],
+            executables: ["/tools/deno-2/deno", "\(managed)/deno", "\(managed)/yt-dlp"]
+        )
+        XCTAssertEqual(loc.subprocessPath(), "/tools/deno-2:\(managed):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+    }
+
+    func testSubprocessPathPutsHomebrewDenoDirectoryFirst() {
+        // deno only in /usr/local/bin: it must beat anything named deno in the other dirs.
+        let loc = locator(["PATH": "/usr/bin:/bin"], executables: ["/usr/local/bin/deno"])
+        XCTAssertEqual(loc.subprocessPath(), "/usr/local/bin:\(managed):/opt/homebrew/bin:/usr/bin:/bin")
+    }
+
+    func testSubprocessPathPutsPathDenoDirectoryFirst() {
+        let loc = locator(
+            ["PATH": "/usr/bin:/Users/x/.deno/bin", "MOONGATE_IGNORE_HOMEBREW": "1"],
+            executables: ["/Users/x/.deno/bin/deno"]
+        )
+        XCTAssertEqual(loc.subprocessPath(), "/Users/x/.deno/bin:\(managed):/usr/bin")
+    }
+
+    func testSubprocessPathWithManagedDenoKeepsManagedBinFirst() {
+        let loc = locator(["PATH": "/usr/bin:/bin"], executables: ["\(managed)/deno", "/opt/homebrew/bin/deno"])
+        XCTAssertEqual(loc.subprocessPath(), "\(managed):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+    }
+
+    func testSubprocessPathIgnoringHomebrewNeverAddsHomebrewDeno() {
+        let loc = locator(
+            ["PATH": "/opt/homebrew/bin:/usr/bin", "MOONGATE_IGNORE_HOMEBREW": "1"],
+            executables: ["/opt/homebrew/bin/deno"]
+        )
+        XCTAssertEqual(loc.subprocessPath(), "\(managed):/usr/bin")
+    }
+
     // MARK: Setup check agrees with the engine
+
+    func testDenoOverrideReachesYtDlpThroughEngineEnvironment() {
+        let loc = locator(
+            ["PATH": "/usr/bin", "MOONGATE_DENO_PATH": "/tools/deno"],
+            executables: ["/tools/deno", "\(managed)/deno"]
+        )
+        let env = YtDlpEngine.subprocessEnvironment(locator: loc)
+        let firstDir = env["PATH"]?.split(separator: ":").first.map(String.init)
+        XCTAssertEqual(firstDir, "/tools")
+        // The setup check reports the same deno that yt-dlp will find first on PATH.
+        XCTAssertEqual(DependencySetup.find("deno", locator: loc), "/tools/deno")
+        XCTAssertEqual(firstDir.map { $0 + "/deno" }, DependencySetup.find("deno", locator: loc))
+    }
+
 
     func testSetupCheckUsesTheSameLocator() {
         let loc = locator(

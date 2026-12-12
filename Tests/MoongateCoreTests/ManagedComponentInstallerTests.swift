@@ -563,6 +563,275 @@ final class ManagedComponentInstallerTests: XCTestCase {
         XCTAssertEqual(assetDownloads, 1, "the second caller joins the running install")
         XCTAssertEqual(installedData("yt-dlp"), Data("fake yt-dlp 2026.12.06".utf8))
     }
+
+    // MARK: Env override is never installed over
+
+    private let overrideEnv = ["MOONGATE_YTDLP_PATH": "/tools/yt-dlp", "MOONGATE_IGNORE_HOMEBREW": "1", "PATH": "/nonexistent"]
+    private let overrideExecutables: @Sendable (String) -> Bool = {
+        $0 == "/tools/yt-dlp" || FileManager.default.isExecutableFile(atPath: $0)
+    }
+
+    func testForceUpdateSkipsComponentWhoseOverrideIsInUse() async throws {
+        let old = try await installOldYtDlp()
+        serveYtDlp()
+        let requestsBefore = transport.requestedURLs.count
+        let manager = manager(runner: runner(), executables: overrideExecutables, env: overrideEnv, now: { [fixedDate] in fixedDate })
+        let outcome = try await manager.forceUpdate(.ytDlp)
+        XCTAssertEqual(outcome, .overriddenByEnvironment(path: "/tools/yt-dlp"))
+        XCTAssertEqual(transport.requestedURLs.count, requestsBefore, "no network while the override is in use")
+        XCTAssertEqual(installedData("yt-dlp"), old)
+        let status = await manager.status(of: .ytDlp)
+        XCTAssertEqual(status.availability, .external(path: "/tools/yt-dlp", source: .environmentOverride))
+    }
+
+    func testUpdateIfDueAndUpdateNowSkipOverriddenComponent() async throws {
+        let old = try await installOldYtDlp()
+        serveYtDlp()
+        let requestsBefore = transport.requestedURLs.count
+        let manager = manager(
+            runner: runner(), executables: overrideExecutables, env: overrideEnv,
+            now: { [fixedDate] in fixedDate.addingTimeInterval(30 * 24 * 3600) }
+        )
+        let due = await manager.updateIfDue()
+        XCTAssertEqual(due[.ytDlp], .overriddenByEnvironment(path: "/tools/yt-dlp"))
+        let urgent = await manager.updateNow(after: .outdatedDownloader)
+        XCTAssertEqual(urgent[.ytDlp], .overriddenByEnvironment(path: "/tools/yt-dlp"))
+        XCTAssertFalse(transport.requestedURLs.dropFirst(requestsBefore).contains {
+            $0.absoluteString.contains("yt-dlp/yt-dlp")
+        }, "yt-dlp is never checked or downloaded while overridden")
+        XCTAssertEqual(installedData("yt-dlp"), old)
+        XCTAssertNil(store.loadManifest().lastChecked(.ytDlp))
+    }
+
+    // MARK: Store: commit order and consistency
+
+    private func stagedFile(_ id: ManagedComponentID, _ contents: String) throws -> URL {
+        let dir = try store.makeStagingDirectory(for: id)
+        let file = dir.appendingPathComponent(ManagedComponentSpec.spec(for: id).executableName)
+        try Data(contents.utf8).write(to: file)
+        return file
+    }
+
+    private func record(_ id: ManagedComponentID, _ version: String, _ contents: String) -> ManagedComponentRecord {
+        ManagedComponentRecord(
+            component: id,
+            version: version,
+            sha256: Self.sha256(Data(contents.utf8)),
+            assetSHA256: Self.sha256(Data(contents.utf8)),
+            sourceURL: URL(string: "https://github.com/x/y/releases/download/\(version)/a")!,
+            installedAt: fixedDate
+        )
+    }
+
+    func testConcurrentCommitsForDifferentComponentsKeepBothRecords() throws {
+        let store = self.store!
+        let other = ManagedComponentStore(rootDirectory: store.rootDirectory)
+        let checkedAt = fixedDate
+        for round in 0..<15 {
+            let yt = try stagedFile(.ytDlp, "yt \(round)")
+            let deno = try stagedFile(.deno, "deno \(round)")
+            let ytRecord = record(.ytDlp, "2026.12.\(round)", "yt \(round)")
+            let denoRecord = record(.deno, "2.\(round).0", "deno \(round)")
+            let errors = ErrorLog()
+            DispatchQueue.concurrentPerform(iterations: 4) { index in
+                do {
+                    switch index {
+                    case 0: try store.commit(stagedExecutable: yt, spec: .ytDlp, record: ytRecord)
+                    case 1: try other.commit(stagedExecutable: deno, spec: .deno(cpu: .arm64), record: denoRecord)
+                    case 2: try store.recordUpdateCheck(.deno, at: checkedAt)
+                    default: try other.recordUpdateCheck(.ytDlp, at: checkedAt)
+                    }
+                } catch {
+                    errors.append(error)
+                }
+            }
+            XCTAssertTrue(errors.entries.isEmpty, "\(errors.entries)")
+            let manifest = store.loadManifest()
+            XCTAssertEqual(manifest.currentRecord(.ytDlp), ytRecord, "round \(round)")
+            XCTAssertEqual(manifest.currentRecord(.deno), denoRecord, "round \(round)")
+            XCTAssertEqual(manifest.lastChecked(.ytDlp), checkedAt)
+            XCTAssertEqual(manifest.lastChecked(.deno), checkedAt)
+        }
+    }
+
+    func testCommitWaitsForTheCrossProcessFileLock() throws {
+        let store = self.store!
+        try store.recordUpdateCheck(.deno, at: fixedDate) // creates <root>/.lock
+        let staged = try stagedFile(.ytDlp, "new")
+        let newRecord = record(.ytDlp, "1", "new")
+        // Another process holding the lock = another open file description with flock(LOCK_EX).
+        let fd = open(store.lockURL.path, O_RDWR)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        XCTAssertEqual(flock(fd, LOCK_EX), 0)
+        let done = expectation(description: "commit finished")
+        let errors = ErrorLog()
+        DispatchQueue.global().async {
+            do {
+                try store.commit(stagedExecutable: staged, spec: .ytDlp, record: newRecord)
+            } catch {
+                errors.append(error)
+            }
+            done.fulfill()
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertNil(installedData("yt-dlp"), "commit must wait while another holder has the lock")
+        flock(fd, LOCK_UN)
+        close(fd)
+        wait(for: [done], timeout: 5)
+        XCTAssertTrue(errors.entries.isEmpty, "\(errors.entries)")
+        XCTAssertEqual(installedData("yt-dlp"), Data("new".utf8))
+    }
+
+    private func makeRootReadOnly() throws {
+        let path = store.rootDirectory.path
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: path)
+        addTeardownBlock {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+        }
+    }
+
+    func testFailedManifestWriteRestoresTheOldBinary() async throws {
+        let old = try await installOldYtDlp()
+        let manifestBefore = try Data(contentsOf: store.manifestURL)
+        let staged = try stagedFile(.ytDlp, "new yt-dlp")
+        try makeRootReadOnly() // manifest.json can no longer be replaced; bin/ still can
+        XCTAssertThrowsError(try store.commit(stagedExecutable: staged, spec: .ytDlp, record: record(.ytDlp, "2026.12.06", "new yt-dlp"))) {
+            guard case ManagedComponentStoreError.commitFailed(let reason) = $0 else { return XCTFail("\($0)") }
+            XCTAssertTrue(reason.contains("manifest"), reason)
+        }
+        XCTAssertEqual(installedData("yt-dlp"), old, "old binary restored from the kept link")
+        XCTAssertEqual(try Data(contentsOf: store.manifestURL), manifestBefore)
+        XCTAssertFalse(ManagedComponentStore.itemExists(store.previousExecutableURL(for: .ytDlp)))
+        let hidden = try FileManager.default.contentsOfDirectory(atPath: store.previousDirectory.path)
+        XCTAssertTrue(hidden.isEmpty, "\(hidden)")
+    }
+
+    func testFailedManifestWriteOnFirstInstallRemovesTheNewBinary() throws {
+        try store.recordUpdateCheck(.deno, at: fixedDate)
+        let staged = try stagedFile(.ytDlp, "first")
+        try makeRootReadOnly()
+        XCTAssertThrowsError(try store.commit(stagedExecutable: staged, spec: .ytDlp, record: record(.ytDlp, "1", "first")))
+        XCTAssertNil(installedData("yt-dlp"))
+        XCTAssertNil(store.loadManifest().currentRecord(.ytDlp))
+    }
+
+    func testManagedFileWithForeignChecksumIsReinstalled() async throws {
+        _ = try await installOldYtDlp()
+        try Data("replaced by someone".utf8).write(to: store.binDirectory.appendingPathComponent("yt-dlp"))
+        serveYtDlp(tag: "2026.11.30", payload: Data("old yt-dlp".utf8))
+        let manager = manager(runner: runner(versionOutput: "2026.11.30\n"), now: { [fixedDate] in fixedDate })
+        let status = await manager.status(of: .ytDlp)
+        XCTAssertEqual(status.availability, .managed(version: nil, path: store.binDirectory.appendingPathComponent("yt-dlp").path))
+
+        let outcome = try await manager.forceUpdate(.ytDlp)
+        XCTAssertEqual(outcome, .installed(version: "2026.11.30"), "same version, but the file did not match the manifest")
+        XCTAssertEqual(installedData("yt-dlp"), Data("old yt-dlp".utf8))
+        let after = await manager.status(of: .ytDlp)
+        XCTAssertEqual(after.availability, .managed(version: "2026.11.30", path: store.binDirectory.appendingPathComponent("yt-dlp").path))
+    }
+
+    // MARK: Store: crash leftovers
+
+    func testStagingCleansLeftoversOfACrashedRun() async throws {
+        let current = try await installOldYtDlp()
+        let fm = FileManager.default
+        try fm.createDirectory(at: store.previousDirectory, withIntermediateDirectories: true)
+        let staleStaging = store.stagingRootDirectory.appendingPathComponent("yt-dlp-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: staleStaging.appendingPathComponent("download"), withIntermediateDirectories: true)
+        try Data("half".utf8).write(to: staleStaging.appendingPathComponent("download/yt-dlp_macos"))
+        let otherComponent = store.stagingRootDirectory.appendingPathComponent("deno-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: otherComponent, withIntermediateDirectories: true)
+        let leftovers = [
+            store.previousDirectory.appendingPathComponent(".yt-dlp.incoming-\(UUID().uuidString)"),
+            store.previousDirectory.appendingPathComponent(".yt-dlp.rollback-\(UUID().uuidString)"),
+            store.binDirectory.appendingPathComponent(".yt-dlp.rollback-\(UUID().uuidString)"),
+            store.binDirectory.appendingPathComponent(".yt-dlp.incoming-\(UUID().uuidString)"),
+        ]
+        for url in leftovers { try Data("stale".utf8).write(to: url) }
+
+        let fresh = try store.makeStagingDirectory(for: .ytDlp)
+        defer { store.removeStagingDirectory(fresh) }
+
+        XCTAssertFalse(fm.fileExists(atPath: staleStaging.path))
+        for url in leftovers { XCTAssertFalse(fm.fileExists(atPath: url.path), url.lastPathComponent) }
+        XCTAssertTrue(fm.fileExists(atPath: otherComponent.path), "another component's staging is left alone")
+        XCTAssertTrue(fm.fileExists(atPath: fresh.path))
+        XCTAssertEqual(installedData("yt-dlp"), current, "the current binary is untouched")
+    }
+
+    func testStagingCleanupKeepsALiveInstallsDirectory() throws {
+        let live = try store.makeStagingDirectory(for: .ytDlp)
+        defer { store.removeStagingDirectory(live) }
+        // A second store (as in another process) prepares the same component meanwhile.
+        let other = ManagedComponentStore(rootDirectory: store.rootDirectory)
+        let second = try other.makeStagingDirectory(for: .ytDlp)
+        defer { other.removeStagingDirectory(second) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: live.path), "owned by a running install")
+    }
+
+    // MARK: Store: manifest forward compatibility
+
+    func testUnknownComponentKeyDoesNotMakeTheManifestUnreadable() throws {
+        try FileManager.default.createDirectory(at: store.rootDirectory, withIntermediateDirectories: true)
+        let json = """
+        {
+          "schemaVersion": 1,
+          "futureSetting": {"a": [1, 2.5, "x", null, true]},
+          "current": {
+            "yt-dlp": {"component": "yt-dlp", "version": "2026.12.06", "sha256": "aa", "assetSHA256": "bb",
+                       "sourceURL": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_macos",
+                       "installedAt": "2027-01-15T08:00:00Z"},
+            "ffmpeg": {"component": "ffmpeg", "version": "8.1", "sha256": "cc", "extra": {"nested": 1}}
+          },
+          "previous": {"ffmpeg": {"component": "ffmpeg", "version": "8.0"}},
+          "lastCheckedAt": {"ffmpeg": "2027-01-15T08:00:00.123Z", "yt-dlp": "2027-01-15T08:00:00Z"}
+        }
+        """
+        try Data(json.utf8).write(to: store.manifestURL)
+        XCTAssertEqual(store.manifestState(), .readable)
+        let manifest = store.loadManifest()
+        XCTAssertEqual(manifest.currentRecord(.ytDlp)?.version, "2026.12.06")
+        XCTAssertNotNil(manifest.unknownCurrent["ffmpeg"])
+        XCTAssertNotNil(manifest.lastChecked(.ytDlp))
+
+        try store.recordUpdateCheck(.deno, at: fixedDate)
+
+        let original = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? NSDictionary)
+        let written = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: store.manifestURL)) as? NSDictionary)
+        func entry(_ dict: NSDictionary, _ section: String, _ key: String) -> NSDictionary? {
+            (dict[section] as? NSDictionary)?[key] as? NSDictionary
+        }
+        XCTAssertNotNil(entry(written, "current", "ffmpeg"))
+        XCTAssertEqual(entry(written, "current", "ffmpeg"), entry(original, "current", "ffmpeg"))
+        XCTAssertEqual(entry(written, "current", "yt-dlp"), entry(original, "current", "yt-dlp"))
+        XCTAssertEqual(entry(written, "previous", "ffmpeg"), entry(original, "previous", "ffmpeg"))
+        XCTAssertEqual((written["lastCheckedAt"] as? NSDictionary)?["ffmpeg"] as? String, "2027-01-15T08:00:00.123Z")
+        XCTAssertEqual(written["futureSetting"] as? NSDictionary, original["futureSetting"] as? NSDictionary)
+        XCTAssertEqual(store.loadManifest().lastChecked(.deno), fixedDate)
+        XCTAssertTrue(store.setAsideManifestURLs().isEmpty)
+    }
+
+    func testUnparseableManifestIsMovedAsideNeverOverwritten() async throws {
+        try FileManager.default.createDirectory(at: store.rootDirectory, withIntermediateDirectories: true)
+        let garbage = Data("{not json".utf8)
+        try garbage.write(to: store.manifestURL)
+        let manager = manager(runner: runner(), now: { [fixedDate] in fixedDate })
+        let before = await manager.status(of: .ytDlp)
+        XCTAssertTrue(before.manifestUnreadable)
+        XCTAssertNil(before.setAsideManifestPath)
+
+        try store.recordUpdateCheck(.ytDlp, at: fixedDate)
+
+        let aside = store.setAsideManifestURLs()
+        XCTAssertEqual(aside.count, 1)
+        XCTAssertTrue(aside.first?.lastPathComponent.hasPrefix("manifest.json.unreadable-") == true)
+        XCTAssertEqual(aside.first.flatMap { try? Data(contentsOf: $0) }, garbage, "the unreadable file is kept byte for byte")
+        XCTAssertEqual(store.manifestState(), .readable)
+        XCTAssertEqual(store.loadManifest().lastChecked(.ytDlp), fixedDate)
+        let after = await manager.status(of: .ytDlp)
+        XCTAssertFalse(after.manifestUnreadable)
+        XCTAssertEqual(after.setAsideManifestPath, aside.first?.path)
+    }
 }
 
 private final class ProgressLog: @unchecked Sendable {
@@ -572,6 +841,13 @@ private final class ProgressLog: @unchecked Sendable {
     var append: @Sendable (ComponentInstallProgress) -> Void {
         { [self] progress in lock.withLock { items.append(progress) } }
     }
+}
+
+private final class ErrorLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [Error] = []
+    var entries: [Error] { lock.withLock { items } }
+    func append(_ error: Error) { lock.withLock { items.append(error) } }
 }
 
 private final class Clock: @unchecked Sendable {

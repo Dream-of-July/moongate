@@ -97,7 +97,8 @@ public enum ManagedComponentError: Error, Equatable, Sendable, LocalizedError {
 /// Pipeline: latest-release JSON -> asset + checksum file into staging -> SHA-256 against the
 /// checksum file -> unpack (zip via `ditto`, after listing entries) -> chmod +x, strip quarantine
 /// -> `--version` trial run (must report the release version) -> atomic publish into bin/ with the
-/// old copy kept in previous/. Any failure deletes staging and leaves bin/ untouched.
+/// old copy kept in previous/. Any failure deletes staging and leaves bin/ untouched. Creating the
+/// staging directory first clears leftovers of crashed runs (see `ManagedComponentStore`).
 ///
 /// Trust model: the allowlist pins publisher, repository and file names, and redirects may only
 /// go to GitHub's asset hosts. The checksum comes from the same release as the asset, so it
@@ -221,7 +222,7 @@ public struct ManagedComponentInstaller: Sendable {
 
         let fm = FileManager.default
         let staging = try store.makeStagingDirectory(for: spec.id)
-        defer { try? fm.removeItem(at: staging) }
+        defer { store.removeStagingDirectory(staging) }
         try Task.checkCancellation()
         report(.downloading, 0.02)
 

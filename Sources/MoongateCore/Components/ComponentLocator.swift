@@ -2,7 +2,11 @@ import Foundation
 
 /// One search order for every external executable the app runs (yt-dlp, deno, ffmpeg, ffprobe):
 ///
-///     app-managed (<support>/components/bin) -> env var override -> Homebrew -> /usr/bin -> PATH
+///     env var override -> app-managed (<support>/components/bin) -> Homebrew -> /usr/bin -> PATH
+///
+/// An explicit env var override always wins (same rule as the Windows `BinaryLocator`): whoever
+/// sets `MOONGATE_YTDLP_PATH` & co. means that binary, even when a managed copy exists.
+/// `ComponentManager` never installs or updates a component while its override is in use.
 ///
 /// Homebrew means `HOMEBREW_PREFIX`, `/opt/homebrew` and `/usr/local`; for ffmpeg/ffprobe the
 /// keg-only `opt/ffmpeg-full/bin` directories are included too. `MOONGATE_IGNORE_HOMEBREW=1` skips
@@ -169,7 +173,7 @@ public struct ComponentLocator: Sendable {
         return prefixes.contains { normalized == $0 || normalized.hasPrefix($0 + "/") }
     }
 
-    /// Directories searched after the override, in order (Homebrew, system, PATH).
+    /// Directories searched after the override and the managed copy, in order (Homebrew, system, PATH).
     public func searchDirectories(for tool: Tool) -> [String] {
         var dirs: [String] = []
         let prefixes = homebrewPrefixes
@@ -188,12 +192,12 @@ public struct ComponentLocator: Sendable {
         func add(_ path: String, _ source: Source) {
             if seen.insert(path).inserted { result.append(Location(path: path, source: source)) }
         }
-        if let managed = managedBinDirectory {
-            add(Self.trimmingTrailingSlashes(managed) + "/" + tool.name, .appManaged)
-        }
         if let variable = tool.environmentVariable,
            let custom = environment[variable], !custom.isEmpty {
             add(custom, .environmentOverride)
+        }
+        if let managed = managedBinDirectory {
+            add(Self.trimmingTrailingSlashes(managed) + "/" + tool.name, .appManaged)
         }
         let homebrewDirs = Set(homebrewPrefixes.flatMap { prefix in
             [prefix + "/bin"] + tool.homebrewOptKegs.map { "\(prefix)/opt/\($0)/bin" }
@@ -220,8 +224,10 @@ public struct ComponentLocator: Sendable {
 
     // MARK: Subprocess PATH
 
-    /// PATH for yt-dlp and friends: the managed bin first (so yt-dlp finds the managed deno),
-    /// then Homebrew's standard bins unless ignored, then the inherited PATH.
+    /// PATH for yt-dlp and friends. yt-dlp finds deno through PATH only, so the directory of the
+    /// deno this locator picks (override, managed, Homebrew or PATH) goes first; that way the
+    /// setup check and the engine agree on which deno runs. Then the managed bin, then Homebrew's
+    /// standard bins unless ignored, then the inherited PATH.
     public func subprocessPath() -> String {
         let inherited = (environment["PATH"].flatMap { $0.isEmpty ? nil : $0 } ?? "/usr/bin:/bin")
             .components(separatedBy: ":")
@@ -236,6 +242,13 @@ public struct ComponentLocator: Sendable {
         if let managed = managedBinDirectory.map(Self.trimmingTrailingSlashes) {
             parts.removeAll { $0 == managed }
             parts.insert(managed, at: 0)
+        }
+        if let deno = locate(.deno) {
+            let denoDirectory = Self.trimmingTrailingSlashes(deno.directory)
+            if !denoDirectory.isEmpty {
+                parts.removeAll { $0 == denoDirectory }
+                parts.insert(denoDirectory, at: 0)
+            }
         }
         if parts.isEmpty { parts = ["/usr/bin", "/bin"] }
         return parts.joined(separator: ":")

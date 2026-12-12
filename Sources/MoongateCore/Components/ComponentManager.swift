@@ -2,7 +2,8 @@ import Foundation
 
 /// Where a managed component currently comes from.
 public enum ComponentAvailability: Equatable, Sendable {
-    /// App-managed copy in `<components>/bin` (version nil if the manifest has no record).
+    /// App-managed copy in `<components>/bin`. Version is nil when the manifest has no record
+    /// for it or the file's SHA-256 does not match that record (it is then reinstalled).
     case managed(version: String?, path: String)
     /// Env var override, Homebrew, /usr/bin or PATH.
     case external(path: String, source: ComponentLocator.Source)
@@ -15,17 +16,25 @@ public struct ManagedComponentStatus: Equatable, Sendable {
     /// Kept copy available for rollback.
     public let previousVersion: String?
     public let lastCheckedAt: Date?
+    /// manifest.json exists but cannot be parsed; the next write moves it aside.
+    public let manifestUnreadable: Bool
+    /// Most recent unreadable manifest that was moved aside (`manifest.json.unreadable-<timestamp>`).
+    public let setAsideManifestPath: String?
 
     public init(
         component: ManagedComponentID,
         availability: ComponentAvailability,
         previousVersion: String?,
-        lastCheckedAt: Date?
+        lastCheckedAt: Date?,
+        manifestUnreadable: Bool = false,
+        setAsideManifestPath: String? = nil
     ) {
         self.component = component
         self.availability = availability
         self.previousVersion = previousVersion
         self.lastCheckedAt = lastCheckedAt
+        self.manifestUnreadable = manifestUnreadable
+        self.setAsideManifestPath = setAsideManifestPath
     }
 
     public var isAvailable: Bool { availability != .missing }
@@ -38,6 +47,9 @@ public enum ComponentUpdateOutcome: Equatable, Sendable {
     case alreadyCurrent(version: String)
     /// No check was due (or the component is not managed and nothing asked for it).
     case notDue
+    /// The component's env var override (e.g. `MOONGATE_YTDLP_PATH`) is in use: nothing was
+    /// installed or updated.
+    case overriddenByEnvironment(path: String)
     case failed(String)
 }
 
@@ -46,11 +58,14 @@ public enum ComponentUpdateOutcome: Equatable, Sendable {
 /// serialised: a second caller joins the running operation instead of starting another.
 ///
 /// Rules:
+/// - An env var override in use (it wins over the managed copy) is never installed over or
+///   updated: every operation skips the component and reports `.overriddenByEnvironment`.
 /// - `ensureReady`: a managed copy (or an explicit env var override) is used as is; otherwise the
 ///   latest release is installed. If that fails, an existing Homebrew/PATH copy is the fallback.
 /// - `updateIfDue`: only managed components, at most once per 24 h each.
 /// - `updateNow(after:)`: after an "outdated" / "missing runtime" failure, bypasses the 24 h gate.
 /// - `forceUpdate`: bypasses the gate; installs a managed copy if none exists.
+/// - A managed file whose SHA-256 does not match the manifest counts as an unknown version.
 public actor ComponentManager {
     public typealias ProgressHandler = @Sendable (ComponentInstallProgress) -> Void
 
@@ -60,6 +75,14 @@ public actor ComponentManager {
     private let now: @Sendable () -> Date
     private let cpu: ComponentCPU
     private var running: [ManagedComponentID: Task<ComponentUpdateOutcome, Error>] = [:]
+    /// SHA-256 of managed files, keyed by path and invalidated by inode/size/mtime changes.
+    private var digestCache: [String: (fingerprint: FileFingerprint, digest: String)] = [:]
+
+    private struct FileFingerprint: Equatable {
+        let inode: UInt64
+        let size: UInt64
+        let modified: Date?
+    }
 
     public init(
         installer: ManagedComponentInstaller,
@@ -97,7 +120,7 @@ public actor ComponentManager {
         let availability: ComponentAvailability
         if let location = locator.locate(spec(for: id).tool) {
             if location.source == .appManaged {
-                availability = .managed(version: manifest.currentRecord(id)?.version, path: location.path)
+                availability = .managed(version: verifiedManagedVersion(id, manifest: manifest), path: location.path)
             } else {
                 availability = .external(path: location.path, source: location.source)
             }
@@ -109,7 +132,9 @@ public actor ComponentManager {
             component: id,
             availability: availability,
             previousVersion: previousExists ? manifest.previousRecord(id)?.version : nil,
-            lastCheckedAt: manifest.lastChecked(id)
+            lastCheckedAt: manifest.lastChecked(id),
+            manifestUnreadable: store.manifestState() == .unreadable,
+            setAsideManifestPath: store.setAsideManifestURLs().last?.path
         )
     }
 
@@ -136,7 +161,7 @@ public actor ComponentManager {
                 continue
             }
             do {
-                try await exclusive(id) { manager in
+                _ = try await exclusive(id) { manager in
                     try await manager.checkAndInstall(id, progress: progress)
                 }
             } catch {
@@ -164,6 +189,10 @@ public actor ComponentManager {
     ) async -> [ManagedComponentID: ComponentUpdateOutcome] {
         var outcomes: [ManagedComponentID: ComponentUpdateOutcome] = [:]
         for id in ManagedComponentID.allCases {
+            if let override = environmentOverride(id) {
+                outcomes[id] = .overriddenByEnvironment(path: override.path)
+                continue
+            }
             let manifest = store.loadManifest()
             let isManaged = ManagedComponentStore.itemExists(store.installedExecutableURL(for: spec(for: id)))
             let decision = ComponentUpdatePolicy.decision(
@@ -191,6 +220,10 @@ public actor ComponentManager {
     ) async -> [ManagedComponentID: ComponentUpdateOutcome] {
         var outcomes: [ManagedComponentID: ComponentUpdateOutcome] = [:]
         for id in ComponentUpdatePolicy.componentsToUpdateNow(for: kind) {
+            if let override = environmentOverride(id) {
+                outcomes[id] = .overriddenByEnvironment(path: override.path)
+                continue
+            }
             outcomes[id] = await outcomeCatchingErrors(id) { manager in
                 try await manager.checkAndInstall(id, progress: progress)
             }
@@ -204,7 +237,10 @@ public actor ComponentManager {
         _ id: ManagedComponentID,
         progress: @escaping ProgressHandler = { _ in }
     ) async throws -> ComponentUpdateOutcome {
-        try await exclusive(id) { manager in
+        if let override = environmentOverride(id) {
+            return .overriddenByEnvironment(path: override.path)
+        }
+        return try await exclusive(id) { manager in
             try await manager.checkAndInstall(id, progress: progress)
         }
     }
@@ -218,6 +254,40 @@ public actor ComponentManager {
 
     // MARK: Internals
 
+    /// The located executable when it comes from the component's env var override.
+    private func environmentOverride(_ id: ManagedComponentID) -> ComponentLocator.Location? {
+        guard let location = locatorProvider().locate(spec(for: id).tool),
+              location.source == .environmentOverride else { return nil }
+        return location
+    }
+
+    /// The manifest's version for the managed file, or nil when the file is missing, has no
+    /// record, or its SHA-256 does not match the record (unknown binary: reinstall it).
+    private func verifiedManagedVersion(_ id: ManagedComponentID, manifest: ManagedComponentsManifest) -> String? {
+        let url = store.installedExecutableURL(for: spec(for: id))
+        guard let record = manifest.currentRecord(id),
+              let digest = managedFileDigest(url) else { return nil }
+        return digest == record.sha256 ? record.version : nil
+    }
+
+    private func managedFileDigest(_ url: URL) -> String? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+            digestCache[url.path] = nil
+            return nil
+        }
+        let fingerprint = FileFingerprint(
+            inode: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0,
+            size: (attributes[.size] as? NSNumber)?.uint64Value ?? 0,
+            modified: attributes[.modificationDate] as? Date
+        )
+        if let cached = digestCache[url.path], cached.fingerprint == fingerprint {
+            return cached.digest
+        }
+        guard let digest = try? ASRModelStore.sha256(of: url) else { return nil }
+        digestCache[url.path] = (fingerprint, digest)
+        return digest
+    }
+
     private func checkAndInstall(
         _ id: ManagedComponentID,
         progress: @escaping ProgressHandler
@@ -227,9 +297,7 @@ public actor ComponentManager {
         let release = try await installer.resolveLatestRelease(spec)
         try? store.recordUpdateCheck(id, at: now())
 
-        let manifest = store.loadManifest()
-        let hasManagedFile = ManagedComponentStore.itemExists(store.installedExecutableURL(for: spec))
-        let installed = hasManagedFile ? manifest.currentRecord(id)?.version : nil
+        let installed = verifiedManagedVersion(id, manifest: store.loadManifest())
         guard ComponentUpdatePolicy.needsUpdate(
             installedVersion: installed,
             latestVersion: release.version,
