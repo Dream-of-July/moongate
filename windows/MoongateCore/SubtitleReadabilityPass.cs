@@ -9,7 +9,7 @@ namespace Moongate.Core;
 ///
 /// Runs once, after the translated lines are final and before the SRT is written. It gives a
 /// cue enough time to be read (by extending into the silence after it, then by borrowing spare
-/// time from the next cue), folds punctuation-only cues into a neighbour, and merges a cue that
+/// time from the next cue), folds punctuation-only cues into a nearby neighbour, and merges a cue that
 /// is still far too short into an adjacent one. It never drops text, never moves a cue's start
 /// earlier and never creates an overlap.
 ///
@@ -137,7 +137,7 @@ public static class SubtitleReadabilityPass
         bool keepsLineStructure,
         Constants constants)
     {
-        var items = FoldPunctuationOnlyCues(cues);
+        var items = cues.Select((cue, index) => new Item { Cue = cue, Origins = [index] }).ToList();
         var minimumGap = Milliseconds(constants.MinimumGapSeconds);
         var maximumExtension = Milliseconds(constants.MaximumExtensionSeconds);
         var borrowMaximumGap = Milliseconds(constants.BorrowMaximumGapSeconds);
@@ -147,6 +147,74 @@ public static class SubtitleReadabilityPass
         var mergeMaximumSpan = Milliseconds(constants.MergeMaximumSpanSeconds);
 
         int Required(Item item) => RequiredMilliseconds(item.Cue, targetLanguage, constants);
+
+        // Step 1: a punctuation-only cue joins the spoken cue right before it, or else the one
+        // right after it. "Right" means within the merge gap: a pause or reaction cue ("...",
+        // "?!") far from any line stays its own cue, so no line is stretched across a silence to
+        // reach it.
+        bool FoldPunctuationOnlyCues()
+        {
+            var changed = false;
+            var index = 0;
+            while (index < items.Count)
+            {
+                var item = items[index];
+                if (!IsPunctuationOnly(item.Cue))
+                {
+                    index++;
+                    continue;
+                }
+                if (index > 0 && !IsPunctuationOnly(items[index - 1].Cue))
+                {
+                    var previous = items[index - 1];
+                    // Cover the folded cue's time, without running into the cue after it.
+                    var end = Math.Max(previous.Cue.EndMilliseconds, item.Cue.EndMilliseconds);
+                    if (index + 1 < items.Count && end > items[index + 1].Cue.StartMilliseconds)
+                    {
+                        end = Math.Max(previous.Cue.EndMilliseconds, items[index + 1].Cue.StartMilliseconds);
+                    }
+                    var spanLimit = previous.Cue.StartMilliseconds + mergeMaximumSpan;
+                    // Past the span limit only a stray fragment (a split-off quote) is still
+                    // folded, and the line is not stretched beyond the limit; a long pause cue
+                    // keeps its own time.
+                    if (item.Cue.StartMilliseconds - previous.Cue.EndMilliseconds <= mergeMaximumGap
+                        && (end <= spanLimit || item.Duration < mergeBelowDuration))
+                    {
+                        previous.Cue = previous.Cue with
+                        {
+                            EndMilliseconds = Math.Max(previous.Cue.EndMilliseconds, Math.Min(end, spanLimit)),
+                            Source = previous.Cue.Source + item.Cue.Source,
+                            Translation = previous.Cue.Translation is { } existing
+                                ? existing + (item.Cue.Translation ?? item.Cue.Source)
+                                : null,
+                        };
+                        previous.Origins.AddRange(item.Origins);
+                        items.RemoveAt(index);
+                        changed = true;
+                        continue;
+                    }
+                }
+                if (index + 1 < items.Count && !IsPunctuationOnly(items[index + 1].Cue)
+                    && items[index + 1].Cue.StartMilliseconds - item.Cue.EndMilliseconds <= mergeMaximumGap)
+                {
+                    // The next cue keeps its start; only the text moves.
+                    var next = items[index + 1];
+                    next.Cue = next.Cue with
+                    {
+                        Source = item.Cue.Source + next.Cue.Source,
+                        Translation = next.Cue.Translation is { } translation
+                            ? (item.Cue.Translation ?? item.Cue.Source) + translation
+                            : null,
+                    };
+                    next.Origins.InsertRange(0, item.Origins);
+                    items.RemoveAt(index);
+                    changed = true;
+                    continue;
+                }
+                index++;
+            }
+            return changed;
+        }
 
         // Step 2: extend a short cue into the silence after it.
         bool ExtendIntoGaps()
@@ -204,6 +272,8 @@ public static class SubtitleReadabilityPass
             // A cue that fell back to its source is not mixed with a translated one: the merged
             // translation line would repeat the source text.
             if ((left.Cue.Translation is null) != (right.Cue.Translation is null)) return null;
+            // Punctuation-only cues are step 1's business (joined without a space, or left alone).
+            if (IsPunctuationOnly(left.Cue) || IsPunctuationOnly(right.Cue)) return null;
             if (right.Cue.StartMilliseconds - left.Cue.EndMilliseconds > mergeMaximumGap) return null;
             if (right.Cue.EndMilliseconds - left.Cue.StartMilliseconds > mergeMaximumSpan) return null;
             string? translation = null;
@@ -274,78 +344,20 @@ public static class SubtitleReadabilityPass
             return changed;
         }
 
-        // The first round is steps 2, 3, 4 in order. Later rounds only pick up what a merge made
-        // possible (step 5: a merged cue is extended again), until nothing moves. Ends and starts
+        // The first round is steps 1, 2, 3, 4 in order. Later rounds only pick up what an earlier
+        // step made possible (step 5: a merged cue is extended again; a punctuation-only cue an
+        // extended line now reaches is folded), until nothing moves. Ends and starts
         // only move later and the cue count only falls, so this settles quickly; the bound is a
         // safety net.
         for (var round = 0; round < 32; round++)
         {
-            var changed = ExtendIntoGaps();
+            var changed = FoldPunctuationOnlyCues();
+            if (ExtendIntoGaps()) changed = true;
             if (BorrowFromNext()) changed = true;
             if (!keepsLineStructure && MergeUnreadableCues()) changed = true;
             if (!changed) break;
         }
         return items.Select(item => new TrackedCue(item.Cue, item.Origins)).ToList();
-    }
-
-    /// <summary>
-    /// Step 1: a punctuation-only cue joins the previous cue, or the next one when it is the first.
-    /// </summary>
-    private static List<Item> FoldPunctuationOnlyCues(IReadOnlyList<Cue> cues)
-    {
-        var items = new List<Item>();
-        if (!cues.Any(cue => !IsPunctuationOnly(cue)))
-        {
-            // Nothing to fold into; keep every cue as it is.
-            for (var index = 0; index < cues.Count; index++)
-            {
-                items.Add(new Item { Cue = cues[index], Origins = [index] });
-            }
-            return items;
-        }
-        var leading = new List<(int Index, Cue Cue)>();
-        for (var index = 0; index < cues.Count; index++)
-        {
-            var cue = cues[index];
-            if (!IsPunctuationOnly(cue))
-            {
-                var item = new Item { Cue = cue, Origins = [index] };
-                if (leading.Count > 0)
-                {
-                    var sourcePrefix = string.Concat(leading.Select(entry => entry.Cue.Source));
-                    var translationPrefix = string.Concat(leading.Select(entry => entry.Cue.Translation ?? entry.Cue.Source));
-                    item.Cue = item.Cue with
-                    {
-                        Source = sourcePrefix + item.Cue.Source,
-                        Translation = item.Cue.Translation is { } translation ? translationPrefix + translation : null,
-                    };
-                    item.Origins = [.. leading.Select(entry => entry.Index), index];
-                    leading.Clear();
-                }
-                items.Add(item);
-                continue;
-            }
-            if (items.Count == 0)
-            {
-                leading.Add((index, cue));
-                continue;
-            }
-            var last = items[^1];
-            // Cover the folded cue's time, without running into the cue after it.
-            var end = Math.Max(last.Cue.EndMilliseconds, cue.EndMilliseconds);
-            if (index + 1 < cues.Count && end > cues[index + 1].StartMilliseconds)
-            {
-                end = Math.Max(last.Cue.EndMilliseconds, cues[index + 1].StartMilliseconds);
-            }
-            last.Cue = last.Cue with
-            {
-                Source = last.Cue.Source + cue.Source,
-                Translation = last.Cue.Translation is { } existing ? existing + (cue.Translation ?? cue.Source) : null,
-                EndMilliseconds = end,
-            };
-            last.Origins.Add(index);
-        }
-        return items;
     }
 
     // MARK: - Helpers

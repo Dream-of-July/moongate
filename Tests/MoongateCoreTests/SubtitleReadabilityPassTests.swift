@@ -173,7 +173,12 @@ final class SubtitleReadabilityPassTests: XCTestCase {
                     XCTAssertLessThanOrEqual(output[index - 1].endMilliseconds, output[index].startMilliseconds, "overlap, \(context)")
                 }
                 if lyrics {
-                    XCTAssertEqual(output.count, input.filter { !Pass.isPunctuationOnly($0) }.count, "lyrics are never merged, \(context)")
+                    // A punctuation-only cue is folded or left alone; spoken lines keep their count.
+                    XCTAssertEqual(
+                        output.filter { !Pass.isPunctuationOnly($0) }.count,
+                        input.filter { !Pass.isPunctuationOnly($0) }.count,
+                        "lyrics are never merged, \(context)"
+                    )
                 }
             }
         }

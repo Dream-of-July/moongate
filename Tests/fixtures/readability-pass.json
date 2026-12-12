@@ -777,6 +777,316 @@
           "translation": "今天我们来做一个小机器人"
         }
       ]
+    },
+    {
+      "name": "far_punctuation_only_cue_stays_its_own_cue",
+      "note": "A pause cue 25 s after the previous line and 1 s before the next is further than mergeMaximumGapSeconds from both, so it is left alone; the first line is not stretched across the silence.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 0,
+          "endMs": 2000,
+          "source": "Where on earth have you been?",
+          "translation": "你到底去哪儿了？"
+        },
+        {
+          "startMs": 27000,
+          "endMs": 30000,
+          "source": "...",
+          "translation": "……"
+        },
+        {
+          "startMs": 31000,
+          "endMs": 33000,
+          "source": "I don't want to say.",
+          "translation": "我不想说。"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 0,
+          "endMs": 2000,
+          "source": "Where on earth have you been?",
+          "translation": "你到底去哪儿了？"
+        },
+        {
+          "startMs": 27000,
+          "endMs": 30000,
+          "source": "...",
+          "translation": "……"
+        },
+        {
+          "startMs": 31000,
+          "endMs": 33000,
+          "source": "I don't want to say.",
+          "translation": "我不想说。"
+        }
+      ]
+    },
+    {
+      "name": "far_punctuation_only_cue_stays_for_lyrics_too",
+      "note": "Same distance rule when line structure is kept.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": true,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 0,
+          "endMs": 2000,
+          "source": "Where on earth have you been?",
+          "translation": "你到底去哪儿了？"
+        },
+        {
+          "startMs": 27000,
+          "endMs": 30000,
+          "source": "...",
+          "translation": "……"
+        },
+        {
+          "startMs": 31000,
+          "endMs": 33000,
+          "source": "I don't want to say.",
+          "translation": "我不想说。"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 0,
+          "endMs": 2000,
+          "source": "Where on earth have you been?",
+          "translation": "你到底去哪儿了？"
+        },
+        {
+          "startMs": 27000,
+          "endMs": 30000,
+          "source": "...",
+          "translation": "……"
+        },
+        {
+          "startMs": 31000,
+          "endMs": 33000,
+          "source": "I don't want to say.",
+          "translation": "我不想说。"
+        }
+      ]
+    },
+    {
+      "name": "far_leading_punctuation_only_cue_is_not_prepended",
+      "note": "A leading symbol cue that ends 16 s before the first line stays its own cue.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 0,
+          "endMs": 20000,
+          "source": "♪",
+          "translation": "♪"
+        },
+        {
+          "startMs": 36000,
+          "endMs": 38000,
+          "source": "Welcome back.",
+          "translation": "欢迎回来。"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 0,
+          "endMs": 20000,
+          "source": "♪",
+          "translation": "♪"
+        },
+        {
+          "startMs": 36000,
+          "endMs": 38000,
+          "source": "Welcome back.",
+          "translation": "欢迎回来。"
+        }
+      ]
+    },
+    {
+      "name": "far_source_fallback_pause_cue_is_not_folded",
+      "note": "Source-fallback cues (no translation): the pause 18 s later keeps its own time.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 0,
+          "endMs": 2000,
+          "source": "Thanks for watching.",
+          "translation": null
+        },
+        {
+          "startMs": 30000,
+          "endMs": 36000,
+          "source": "...",
+          "translation": null
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 0,
+          "endMs": 2000,
+          "source": "Thanks for watching.",
+          "translation": null
+        },
+        {
+          "startMs": 30000,
+          "endMs": 36000,
+          "source": "...",
+          "translation": null
+        }
+      ]
+    },
+    {
+      "name": "punctuation_only_cue_near_next_only_folds_into_next",
+      "note": "Too far from the previous cue (3 s) but 0.1 s before the next: the opening quote is prepended to the next cue, whose start stays.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 0,
+          "endMs": 2000,
+          "source": "All right, let's begin.",
+          "translation": "好的，我们开始吧。"
+        },
+        {
+          "startMs": 5000,
+          "endMs": 5200,
+          "source": "“",
+          "translation": "“"
+        },
+        {
+          "startMs": 5300,
+          "endMs": 7300,
+          "source": "Hello there.",
+          "translation": "你好。"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 0,
+          "endMs": 2000,
+          "source": "All right, let's begin.",
+          "translation": "好的，我们开始吧。"
+        },
+        {
+          "startMs": 5300,
+          "endMs": 7300,
+          "source": "“Hello there.",
+          "translation": "“你好。"
+        }
+      ]
+    },
+    {
+      "name": "long_pause_cue_after_long_line_keeps_its_time",
+      "note": "Back to back, but covering the 3 s pause would pass mergeMaximumSpanSeconds and the pause is not a stray fragment (>= mergeBelowDurationSeconds), so both cues stay.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 0,
+          "endMs": 6000,
+          "source": "He stopped talking and looked out of the window for a long time.",
+          "translation": "他不再说话，久久地望着窗外，一动不动。"
+        },
+        {
+          "startMs": 6000,
+          "endMs": 9000,
+          "source": "...",
+          "translation": "……"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 0,
+          "endMs": 6000,
+          "source": "He stopped talking and looked out of the window for a long time.",
+          "translation": "他不再说话，久久地望着窗外，一动不动。"
+        },
+        {
+          "startMs": 6000,
+          "endMs": 9000,
+          "source": "...",
+          "translation": "……"
+        }
+      ]
+    },
+    {
+      "name": "stray_quote_after_long_line_folds_within_span_limit",
+      "note": "A 0.3 s closing quote right after a 6.9 s line is still folded, but the line's end stops at the 7.0 s span limit.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 0,
+          "endMs": 6900,
+          "source": "He stopped talking and looked out of the window for a long time.",
+          "translation": "他不再说话，久久地望着窗外，一动不动。"
+        },
+        {
+          "startMs": 6900,
+          "endMs": 7200,
+          "source": "”",
+          "translation": "”"
+        },
+        {
+          "startMs": 7500,
+          "endMs": 9500,
+          "source": "Then he left.",
+          "translation": "然后他走了。"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 0,
+          "endMs": 7000,
+          "source": "He stopped talking and looked out of the window for a long time.”",
+          "translation": "他不再说话，久久地望着窗外，一动不动。”"
+        },
+        {
+          "startMs": 7500,
+          "endMs": 9500,
+          "source": "Then he left.",
+          "translation": "然后他走了。"
+        }
+      ]
+    },
+    {
+      "name": "extended_line_that_reaches_a_pause_cue_absorbs_it",
+      "note": "The one-character line is first extended to the 0.9 s it needs; the pause cue is then 0.1 s away and is folded in a later round, so a second run finds nothing left to do.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 0,
+          "endMs": 300,
+          "source": "Good.",
+          "translation": "好"
+        },
+        {
+          "startMs": 1000,
+          "endMs": 1500,
+          "source": "...",
+          "translation": "……"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 0,
+          "endMs": 1900,
+          "source": "Good....",
+          "translation": "好……"
+        }
+      ]
     }
   ]
 }

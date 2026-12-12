@@ -5,7 +5,7 @@ import Foundation
 /// Runs once, after the translated lines are final and before the SRT and the
 /// subtitle document are written. It gives a cue enough time to be read (by
 /// extending into the silence after it, then by borrowing spare time from the
-/// next cue), folds punctuation-only cues into a neighbour, and merges a cue
+/// next cue), folds punctuation-only cues into a nearby neighbour, and merges a cue
 /// that is still far too short into an adjacent one. It never drops text, never
 /// moves a cue's start earlier and never creates an overlap.
 ///
@@ -151,7 +151,7 @@ public enum SubtitleReadabilityPass {
         keepsLineStructure: Bool,
         constants: Constants
     ) -> [TrackedCue] {
-        var items = foldPunctuationOnlyCues(cues)
+        var items = cues.enumerated().map { Item(cue: $1, origins: [$0]) }
         let minimumGap = milliseconds(constants.minimumGapSeconds)
         let maximumExtension = milliseconds(constants.maximumExtensionSeconds)
         let borrowMaximumGap = milliseconds(constants.borrowMaximumGapSeconds)
@@ -162,6 +162,60 @@ public enum SubtitleReadabilityPass {
 
         func required(_ item: Item) -> Int {
             requiredMilliseconds(for: item.cue, targetLanguage: targetLanguage, constants: constants)
+        }
+
+        // Step 1: a punctuation-only cue joins the spoken cue right before it,
+        // or else the one right after it. "Right" means within the merge gap: a
+        // pause or reaction cue ("...", "?!") far from any line stays its own
+        // cue, so no line is stretched across a silence to reach it.
+        func foldPunctuationOnlyCues() -> Bool {
+            var changed = false
+            var index = 0
+            while index < items.count {
+                let item = items[index]
+                guard isPunctuationOnly(item.cue) else {
+                    index += 1
+                    continue
+                }
+                if index > 0, !isPunctuationOnly(items[index - 1].cue) {
+                    let previous = items[index - 1]
+                    // Cover the folded cue's time, without running into the cue after it.
+                    var end = max(previous.cue.endMilliseconds, item.cue.endMilliseconds)
+                    if index + 1 < items.count, end > items[index + 1].cue.startMilliseconds {
+                        end = max(previous.cue.endMilliseconds, items[index + 1].cue.startMilliseconds)
+                    }
+                    let spanLimit = previous.cue.startMilliseconds + mergeMaximumSpan
+                    // Past the span limit only a stray fragment (a split-off quote)
+                    // is still folded, and the line is not stretched beyond the limit;
+                    // a long pause cue keeps its own time.
+                    if item.cue.startMilliseconds - previous.cue.endMilliseconds <= mergeMaximumGap,
+                       end <= spanLimit || item.duration < mergeBelowDuration {
+                        items[index - 1].cue.endMilliseconds = max(previous.cue.endMilliseconds, min(end, spanLimit))
+                        items[index - 1].cue.source += item.cue.source
+                        if let translation = previous.cue.translation {
+                            items[index - 1].cue.translation = translation + (item.cue.translation ?? item.cue.source)
+                        }
+                        items[index - 1].origins += item.origins
+                        items.remove(at: index)
+                        changed = true
+                        continue
+                    }
+                }
+                if index + 1 < items.count, !isPunctuationOnly(items[index + 1].cue),
+                   items[index + 1].cue.startMilliseconds - item.cue.endMilliseconds <= mergeMaximumGap {
+                    // The next cue keeps its start; only the text moves.
+                    items[index + 1].cue.source = item.cue.source + items[index + 1].cue.source
+                    if let translation = items[index + 1].cue.translation {
+                        items[index + 1].cue.translation = (item.cue.translation ?? item.cue.source) + translation
+                    }
+                    items[index + 1].origins = item.origins + items[index + 1].origins
+                    items.remove(at: index)
+                    changed = true
+                    continue
+                }
+                index += 1
+            }
+            return changed
         }
 
         // Step 2: extend a short cue into the silence after it.
@@ -217,6 +271,8 @@ public enum SubtitleReadabilityPass {
             // A cue that fell back to its source is not mixed with a translated
             // one: the merged translation line would repeat the source text.
             guard (left.cue.translation == nil) == (right.cue.translation == nil) else { return nil }
+            // Punctuation-only cues are step 1's business (joined without a space, or left alone).
+            guard !isPunctuationOnly(left.cue), !isPunctuationOnly(right.cue) else { return nil }
             guard right.cue.startMilliseconds - left.cue.endMilliseconds <= mergeMaximumGap else { return nil }
             guard right.cue.endMilliseconds - left.cue.startMilliseconds <= mergeMaximumSpan else { return nil }
             var translation: String?
@@ -274,64 +330,21 @@ public enum SubtitleReadabilityPass {
             return changed
         }
 
-        // The first round is steps 2, 3, 4 in order. Later rounds only pick up
-        // what a merge made possible (step 5: a merged cue is extended again),
+        // The first round is steps 1, 2, 3, 4 in order. Later rounds only pick up
+        // what an earlier step made possible (step 5: a merged cue is extended
+        // again; a punctuation-only cue an extended line now reaches is folded),
         // until nothing moves. Ends and starts only move later and the cue count
         // only falls, so this settles quickly; the bound is a safety net.
         var round = 0
         while round < 32 {
             round += 1
-            var changed = extendIntoGaps()
+            var changed = foldPunctuationOnlyCues()
+            if extendIntoGaps() { changed = true }
             if borrowFromNext() { changed = true }
             if !keepsLineStructure, mergeUnreadableCues() { changed = true }
             if !changed { break }
         }
         return items.map { TrackedCue(cue: $0.cue, origins: $0.origins) }
-    }
-
-    /// Step 1: a punctuation-only cue joins the previous cue, or the next one
-    /// when it is the first.
-    private static func foldPunctuationOnlyCues(_ cues: [Cue]) -> [Item] {
-        guard cues.contains(where: { !isPunctuationOnly($0) }) else {
-            // Nothing to fold into; keep every cue as it is.
-            return cues.enumerated().map { Item(cue: $1, origins: [$0]) }
-        }
-        var items: [Item] = []
-        var leading: [(index: Int, cue: Cue)] = []
-        for (index, cue) in cues.enumerated() {
-            guard isPunctuationOnly(cue) else {
-                var item = Item(cue: cue, origins: [index])
-                if !leading.isEmpty {
-                    let sourcePrefix = leading.map(\.cue.source).joined()
-                    let translationPrefix = leading.map { $0.cue.translation ?? $0.cue.source }.joined()
-                    item.cue.source = sourcePrefix + item.cue.source
-                    if let translation = item.cue.translation {
-                        item.cue.translation = translationPrefix + translation
-                    }
-                    item.origins = leading.map(\.index) + item.origins
-                    leading = []
-                }
-                items.append(item)
-                continue
-            }
-            guard !items.isEmpty else {
-                leading.append((index, cue))
-                continue
-            }
-            let last = items.count - 1
-            items[last].cue.source += cue.source
-            if let translation = items[last].cue.translation {
-                items[last].cue.translation = translation + (cue.translation ?? cue.source)
-            }
-            items[last].origins.append(index)
-            // Cover the folded cue's time, without running into the cue after it.
-            var end = max(items[last].cue.endMilliseconds, cue.endMilliseconds)
-            if index + 1 < cues.count, end > cues[index + 1].startMilliseconds {
-                end = max(items[last].cue.endMilliseconds, cues[index + 1].startMilliseconds)
-            }
-            items[last].cue.endMilliseconds = end
-        }
-        return items
     }
 
     // MARK: - Helpers

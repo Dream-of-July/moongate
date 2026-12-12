@@ -163,7 +163,10 @@ public class SubtitleReadabilityPassTests
                 }
                 if (lyrics)
                 {
-                    Assert.Equal(input.Count(c => !SubtitleReadabilityPass.IsPunctuationOnly(c)), output.Count);
+                    // A punctuation-only cue is folded or left alone; spoken lines keep their count.
+                    Assert.Equal(
+                        input.Count(c => !SubtitleReadabilityPass.IsPunctuationOnly(c)),
+                        output.Count(c => !SubtitleReadabilityPass.IsPunctuationOnly(c)));
                 }
             }
         }

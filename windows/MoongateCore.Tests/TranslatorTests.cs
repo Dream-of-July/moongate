@@ -643,7 +643,7 @@ public class ConfiguredTranslatorTests : IDisposable
     {
         var srt = WriteSrt("punctuation.en.srt",
         [
-            new SubtitleCue(1, "00:00:01,000", "00:00:02,000", "."),
+            new SubtitleCue(1, "00:00:02,000", "00:00:02,800", "."),
             new SubtitleCue(2, "00:00:03,000", "00:00:04,000", "Ignition."),
         ]);
         var handler = new FakeHttpHandler
@@ -657,7 +657,8 @@ public class ConfiguredTranslatorTests : IDisposable
         var cues = SrtTools.ParseSrt(File.ReadAllText(output));
         // The translation still succeeds. The punctuation-only cue is no longer shown on its own:
         // the readability pass folds it into its neighbour (here the next cue, since it is the
-        // first), keeping the text and the neighbour's start.
+        // first and ends 0.2 s before it), keeping the text and the neighbour's start. A
+        // punctuation-only cue far from any line would stay its own cue.
         Assert.Equal([".点火"], cues.Select(c => c.Text));
         Assert.Equal(["00:00:03,000"], cues.Select(c => c.Start));
         Assert.Equal([1], cues.Select(c => c.Index));
