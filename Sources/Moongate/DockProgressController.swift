@@ -6,21 +6,32 @@ import MoongateCore
 #endif
 
 /// What the Dock tile shows for the queue: nothing when idle, otherwise the app icon with a thin
-/// bar for the mean progress of the active tasks and a badge with how many there are.
+/// bar for the progress of the current batch and a badge with how many tasks are still active.
 struct DockProgress: Equatable {
     /// One queue task, reduced to what the Dock needs.
     struct Task: Equatable {
+        var id: UUID
         var stage: QueueManager.ItemStage
         /// false for a draft that sits in the queue but was never started.
         var isStarted: Bool
         /// The task's own 0...1 progress; nil before the first report.
         var overallProgress: Double?
+
+        /// A started task that has not ended; one being cancelled does not count (its progress
+        /// is already cleared and it is about to end). Paused tasks keep their stage and count.
+        var isActive: Bool {
+            switch stage {
+            case .queued: return isStarted
+            case .downloading, .translating, .burning: return true
+            case .cancelling, .done, .failed, .cancelled: return false
+            }
+        }
     }
 
     /// Tasks still being worked on (paused ones included).
     let activeCount: Int
-    /// Mean progress of the active tasks, rounded to whole percents so a redraw happens only
-    /// when the bar would visibly move. nil when nothing is active.
+    /// Progress of the current batch, rounded to whole percents so a redraw happens only when
+    /// the bar would visibly move. nil when nothing is active.
     let fraction: Double?
 
     static let idle = DockProgress(activeCount: 0, fraction: nil)
@@ -28,29 +39,44 @@ struct DockProgress: Equatable {
     var isIdle: Bool { activeCount == 0 }
     var badgeLabel: String? { isIdle ? nil : String(activeCount) }
 
-    /// A started task that has not ended counts; one being cancelled does not (its progress is
-    /// already cleared and it is about to end). A task without a report counts as 0.
+    /// One snapshot on its own, as a fresh batch: the mean of the active tasks.
     static func make(from tasks: [Task]) -> DockProgress {
-        let active = tasks.filter { task in
-            switch task.stage {
-            case .queued: return task.isStarted
-            case .downloading, .translating, .burning: return true
-            case .cancelling, .done, .failed, .cancelled: return false
-            }
+        var batch = DockProgressBatch()
+        return batch.update(tasks)
+    }
+}
+
+/// The tasks that have been active since the Dock was last idle. A member that ended (done,
+/// failed, cancelled, being cancelled or gone from the queue) counts as finished, so a task
+/// completing never pulls the bar back. The batch empties once nothing is active.
+struct DockProgressBatch: Equatable {
+    private(set) var members: [UUID] = []
+
+    mutating func update(_ tasks: [Task]) -> DockProgress {
+        let active = tasks.filter(\.isActive)
+        guard !active.isEmpty else {
+            members = []
+            return .idle
         }
-        guard !active.isEmpty else { return .idle }
-        let total = active.reduce(0.0) { sum, task in
+        for task in active where !members.contains(task.id) {
+            members.append(task.id)
+        }
+        let activeByID = Dictionary(active.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let total = members.reduce(0.0) { sum, id in
+            guard let task = activeByID[id] else { return sum + 1 }
             guard let progress = task.overallProgress, progress.isFinite else { return sum }
             return sum + min(max(progress, 0), 1)
         }
-        let mean = total / Double(active.count)
+        let mean = total / Double(members.count)
         return DockProgress(activeCount: active.count, fraction: (mean * 100).rounded() / 100)
     }
+
+    typealias Task = DockProgress.Task
 }
 
 extension QueueManager.QueueItem {
     var dockProgressTask: DockProgress.Task {
-        DockProgress.Task(stage: stage, isStarted: !isDeferredDraft, overallProgress: overallProgress)
+        DockProgress.Task(id: id, stage: stage, isStarted: !isDeferredDraft, overallProgress: overallProgress)
     }
 }
 
@@ -67,7 +93,12 @@ final class DockProgressController {
 
     init(tasks: AnyPublisher<[DockProgress.Task], Never>, render: @escaping Render) {
         subscription = tasks
-            .map(DockProgress.make(from:))
+            .scan((DockProgressBatch(), DockProgress.idle)) { previous, tasks in
+                var batch = previous.0
+                let state = batch.update(tasks)
+                return (batch, state)
+            }
+            .map(\.1)
             .removeDuplicates()
             .throttle(for: Self.minimumInterval, scheduler: DispatchQueue.main, latest: true)
             .sink { [weak self] state in
