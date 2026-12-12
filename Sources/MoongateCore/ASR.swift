@@ -5254,34 +5254,17 @@ public enum LocalASRGeneratorFactory {
         )
     }
 
+    /// Audio extraction ffmpeg via `ComponentLocator` (MOONGATE_FFMPEG_PATH, then Homebrew
+    /// ffmpeg-full before plain ffmpeg, then /usr/bin and PATH).
     public static func defaultFFmpegURL(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL? {
-        var candidates: [String] = []
-        if let custom = environment["MOONGATE_FFMPEG_PATH"], !custom.isEmpty {
-            candidates.append(custom)
-        }
-        if let prefix = environment["HOMEBREW_PREFIX"], !prefix.isEmpty {
-            candidates.append(prefix + "/opt/ffmpeg-full/bin/ffmpeg")
-            candidates.append(prefix + "/bin/ffmpeg")
-        }
-        candidates.append(contentsOf: [
-            "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg",
-            "/usr/local/opt/ffmpeg-full/bin/ffmpeg",
-            "/opt/homebrew/bin/ffmpeg",
-            "/usr/local/bin/ffmpeg",
-            "/usr/bin/ffmpeg"
-        ])
-        if let path = environment["PATH"], !path.isEmpty {
-            candidates.append(contentsOf: path.split(separator: ":").map { String($0) + "/ffmpeg" })
-        }
-
-        var seen = Set<String>()
-        for path in candidates where seen.insert(path).inserted {
-            let url = URL(fileURLWithPath: path)
-            if isExecutable(url) { return url }
-        }
-        return nil
+        let locator = ComponentLocator(
+            environment: environment,
+            managedBinDirectory: ComponentLocator.defaultManagedBinDirectory.path,
+            isExecutable: { FileManager.default.isExecutableFile(atPath: $0) }
+        )
+        return locator.locate(.ffmpegPreferringFull).map { URL(fileURLWithPath: $0.path) }
     }
 
     private static func isExecutable(_ url: URL) -> Bool {
