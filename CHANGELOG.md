@@ -6,7 +6,7 @@ This project follows semantic versioning (major.minor.patch).
 
 ## 0.9.0
 
-The macOS app gets a new interface and task handling. Recognition, segmentation, translation, and subtitle timing algorithms are unchanged. On Windows this round only fixes one misreported error.
+The macOS app gets a new interface and task handling. Recognition, segmentation, and translation are unchanged; the finished subtitles get one new readability step (see Playback and subtitles), on Windows too. Otherwise Windows only gets one fix for a misreported error.
 
 ### Requires macOS 26
 
@@ -26,6 +26,7 @@ The macOS app gets a new interface and task handling. Recognition, segmentation,
 - Library search also matches subtitle text.
 - Any video can later export a subtitle file (SRT, VTT, TXT) or produce a copy with subtitles burned in.
 - Import videos from your Mac (drag them in, or File › Import Videos…) to recognise, translate, or burn subtitles.
+- Subtitles are easier to read: a line that flashed by too quickly now stays up longer (using the pause after it, or a little of the next line's time), stray one-word or punctuation-only lines join their neighbour, and a closing quote is no longer left on a line of its own.
 
 ### Download components
 
@@ -37,6 +38,10 @@ The macOS app gets a new interface and task handling. Recognition, segmentation,
 - Closing the main window doesn't stop tasks; click the Dock icon or a completion notification to come back.
 - The Mac doesn't fall asleep while downloading.
 - After a force quit, crash, or power loss, the next launch picks tasks back up, continuing partial downloads. Steps that would cost money again (cloud recognition, LLM translation) ask first. A normal quit (⌘Q) still stops and cleans up running tasks.
+- Links that were still being read when you quit come back the next time you open the app.
+- Retrying a partly finished video after a restart only redoes the missing subtitle steps; it does not download the video again.
+- Local recognition that hangs is stopped after five minutes with no output. Recognition model downloads resume where they left off, and closing Settings no longer cancels them.
+- A live recording ends on its own once the broadcast has stopped.
 
 ### When something fails
 
