@@ -6,6 +6,14 @@ import XCTest
 final class NewDownloadFlowTests: XCTestCase {
     private let link = "https://www.youtube.com/watch?v=abc123"
 
+    /// The error the engine throws for this yt-dlp output: classified where it ran.
+    private func classified(_ stderr: String, stage: FailureStage = .analyze) throws -> ClassifiedError {
+        try XCTUnwrap(YtDlpEngine.classifiedFailure(
+            stderr: stderr, url: link, stage: stage, hasCookies: false, denoInstalled: { true },
+            log: DiagnosticLog(knownSecrets: { [] }), recent: RecentFailures()
+        ))
+    }
+
     func testResultKeepsOnlyLinksThatDidNotStart() {
         var result = NewDownloadResult()
         result.startedCount = 1
@@ -62,7 +70,7 @@ final class NewDownloadFlowTests: XCTestCase {
         XCTAssertEqual(verified.reason, "YouTube asked to confirm sign-in.")
     }
 
-    func testMissingAndOutdatedComponentsOfferComponentSetup() {
+    func testMissingAndOutdatedComponentsOfferComponentSetup() throws {
         let missing = ViewModel.newDownloadIssue(
             for: MoongateError.binaryNotFound("yt-dlp"),
             urlString: link,
@@ -73,7 +81,7 @@ final class NewDownloadFlowTests: XCTestCase {
         XCTAssertTrue(missing.reason.contains("yt-dlp"))
 
         let outdated = ViewModel.newDownloadIssue(
-            for: MoongateError.analyzeFailed(
+            for: try classified(
                 "ERROR: [youtube] abc123: Unable to extract player response; please report this issue, Confirm you are on the latest version using yt-dlp -U"
             ),
             urlString: link,
@@ -84,9 +92,9 @@ final class NewDownloadFlowTests: XCTestCase {
         XCTAssertNotNil(outdated.detail, "原始报错只作为补充说明保留")
     }
 
-    func testNetworkFailuresOfferRetryAndUnsupportedLinksOfferNothing() {
+    func testNetworkFailuresOfferRetryAndUnsupportedLinksOfferNothing() throws {
         let network = ViewModel.newDownloadIssue(
-            for: MoongateError.analyzeFailed("ERROR: Unable to download webpage: <urlopen error timed out>"),
+            for: try classified("ERROR: Unable to download webpage: <urlopen error timed out>"),
             urlString: link,
             title: nil
         )
@@ -121,40 +129,45 @@ final class NewDownloadFlowTests: XCTestCase {
         XCTAssertFalse(issue.reason.contains("\n"))
     }
     /// yt-dlp and deno are the app's to repair; only ffmpeg still opens the component sheet.
+    /// The card's classified failure says which component; the text is never read.
     func testComponentFailuresRouteToTheAppsOwnRepairOrToTheSheetForFfmpeg() {
-        func issue(_ kind: LinkFailureKind, reason: String = "r", detail: String? = nil) -> NewDownloadIssue {
+        func issue(_ kind: FailureKind, component: FailureComponent? = nil, reason: String = "r") -> NewDownloadIssue {
             NewDownloadIssue(
-                url: link, host: "youtube.com", reason: reason, detail: detail,
-                kind: kind, recovery: kind == .network ? .retry : .components, keepsLink: true
+                url: link, host: "youtube.com", reason: reason,
+                kind: kind.linkFailureKind, recovery: kind == .network ? .retry : .components, keepsLink: true,
+                failure: MoongateCore.Failure(kind: kind, stage: .analyze, component: component)
             )
         }
         let noFfmpegProblem: () -> Bool = { false }
         XCTAssertEqual(DownloadComponentRepair.repair(for: issue(.componentOutdated), ffmpegMissing: noFfmpegProblem),
                        .update(.outdatedDownloader))
         XCTAssertEqual(
-            DownloadComponentRepair.repair(
-                for: issue(.componentMissing, detail: "缺少脚本运行时（deno），解不开网站的播放器校验。"),
-                ffmpegMissing: noFfmpegProblem
-            ),
+            DownloadComponentRepair.repair(for: issue(.componentMissing, component: .deno), ffmpegMissing: noFfmpegProblem),
             .update(.missingScriptRuntime)
         )
         XCTAssertEqual(
-            DownloadComponentRepair.repair(for: issue(.componentMissing, reason: "缺少下载组件 yt-dlp。"), ffmpegMissing: noFfmpegProblem),
+            DownloadComponentRepair.repair(for: issue(.componentMissing, component: .ytDlp), ffmpegMissing: noFfmpegProblem),
             .install
         )
         XCTAssertEqual(
-            DownloadComponentRepair.repair(for: issue(.componentMissing, reason: "缺少下载组件 ffmpeg。"), ffmpegMissing: noFfmpegProblem),
+            DownloadComponentRepair.repair(for: issue(.componentMissing, component: .ffmpeg), ffmpegMissing: noFfmpegProblem),
             .homebrewSheet
         )
-        // The burn-in card names no tool: whether ffmpeg is there decides.
+        // A failure that names no component: whether ffmpeg is there decides.
         XCTAssertEqual(DownloadComponentRepair.repair(for: issue(.componentMissing), ffmpegMissing: { true }), .homebrewSheet)
         XCTAssertEqual(DownloadComponentRepair.repair(for: issue(.componentMissing), ffmpegMissing: { false }), .install)
         XCTAssertNil(DownloadComponentRepair.repair(for: issue(.network), ffmpegMissing: noFfmpegProblem))
+        // A sentence that names a component but carries no classification is not re-read.
+        let untyped = NewDownloadIssue(
+            url: link, host: "youtube.com", reason: "缺少下载组件 yt-dlp。",
+            kind: .componentMissing, recovery: .components, keepsLink: true
+        )
+        XCTAssertNil(DownloadComponentRepair.repair(for: untyped, ffmpegMissing: noFfmpegProblem))
     }
 
-    func testOutdatedDownloaderDiagnosticRoutesToComponentRecovery() {
+    func testOutdatedDownloaderDiagnosticRoutesToComponentRecovery() throws {
         let issue = ViewModel.newDownloadIssue(
-            for: MoongateError.analyzeFailed("ERROR: [youtube] abc: nsig extraction failed: You may need to update yt-dlp"),
+            for: try classified("ERROR: [youtube] abc: nsig extraction failed: You may need to update yt-dlp"),
             urlString: link,
             title: nil
         )
@@ -163,23 +176,32 @@ final class NewDownloadFlowTests: XCTestCase {
         XCTAssertEqual(DownloadComponentRepair.repair(for: issue, ffmpegMissing: { false }), .update(.outdatedDownloader))
     }
 
-    /// A failed download: typed "binary not found" first, then the classified reason.
-    func testDownloadFailuresRouteByTypeThenByText() {
-        XCTAssertEqual(
-            DownloadComponentRepair.repair(for: MoongateError.binaryNotFound("yt-dlp"), reason: "", ffmpegMissing: { false }),
-            .install
+    /// A failed download routes by the failure the engine classified: a missing binary
+    /// (thrown classified by `ytDlpPath` / `ffmpegDirectory`), then the yt-dlp output.
+    func testDownloadFailuresRouteByTheirClassifiedFailure() throws {
+        for (name, component, expected) in [
+            ("yt-dlp", FailureComponent.ytDlp, DownloadComponentRepair.install),
+            ("ffmpeg", .ffmpeg, .homebrewSheet),
+        ] {
+            let missing = ClassifiedError(
+                failure: MoongateCore.Failure(kind: .componentMissing, component: component),
+                legacy: .binaryNotFound(name)
+            )
+            XCTAssertEqual(DownloadComponentRepair.repair(for: missing, ffmpegMissing: { false }), expected, name)
+        }
+        let outdated = try classified(
+            "ERROR: [youtube] abc: nsig extraction failed: You may need to update yt-dlp", stage: .download
         )
         XCTAssertEqual(
-            DownloadComponentRepair.repair(for: MoongateError.binaryNotFound("ffmpeg"), reason: "", ffmpegMissing: { false }),
-            .homebrewSheet
-        )
-        let outdated = "下载组件版本过旧，解不开网站现在的播放器校验。请更新下载组件后重试。"
-        XCTAssertEqual(
-            DownloadComponentRepair.repair(for: MoongateError.downloadFailed(outdated), reason: outdated, ffmpegMissing: { false }),
+            DownloadComponentRepair.repair(for: outdated, ffmpegMissing: { false }),
             .update(.outdatedDownloader)
         )
+        let forbidden = try classified("ERROR: unable to download video data: HTTP Error 403: Forbidden", stage: .download)
+        XCTAssertNil(DownloadComponentRepair.repair(for: forbidden, ffmpegMissing: { false }))
+        // An error the engine did not classify has no component repair, whatever its text says.
         XCTAssertNil(DownloadComponentRepair.repair(
-            for: MoongateError.downloadFailed("HTTP Error 403"), reason: "HTTP Error 403", ffmpegMissing: { false }
+            for: MoongateError.downloadFailed("下载组件版本过旧，解不开网站现在的播放器校验。请更新下载组件后重试。"),
+            ffmpegMissing: { false }
         ))
     }
 }

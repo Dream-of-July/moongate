@@ -766,8 +766,9 @@ final class ViewModel: ObservableObject {
         }
     }
 
-    /// `failure` is the engine's classification of the raw output. When there is one its
-    /// kind is used; only without it is the sentence classified by text.
+    /// `failure` is the engine's classification of the raw output; its kind decides the
+    /// sentence and the recovery. Without one (the app's own sniff sentences, a failed
+    /// launch) the sentence is shown as it is, never re-classified by its text.
     private static func newDownloadIssue(
         diagnostic: String,
         failure: MoongateCore.Failure?,
@@ -775,8 +776,7 @@ final class ViewModel: ObservableObject {
         urlString: String,
         title: String?
     ) -> NewDownloadIssue {
-        let classified = failure?.kind.linkFailureKind
-            ?? LinkFailureClassifier.classify(diagnostic: diagnostic)
+        let classified = failure?.kind.linkFailureKind ?? .other
         let kind = classified == .other ? fallbackKind : classified
         let sanitized = LinkFailureClassifier.sanitizedReason(diagnostic)
         let detail: String? = sanitized.isEmpty ? nil : sanitized

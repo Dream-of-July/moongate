@@ -143,7 +143,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         /// only and never contains query strings, credentials or full paths.
         let failureReason: String?
         let failureKind: LinkFailureKind?
-        /// The classified cause, when the code that failed knew it. Read before `failureKind`.
+        /// The classified cause, when the code that failed knew it. `failureKind` comes from it.
         var classifiedFailure: MoongateCore.Failure? = nil
         /// Queue diagnostics remain private to the queue implementation. The
         /// workspace only needs this typed recovery state to show a stable,
@@ -613,11 +613,11 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     /// The kind a live task's failure shows: sign-in when the queue asks for it, else the
-    /// classified failure, and only without one the text of the reason.
-    static func liveFailureKind(raw: String, needsLogin: Bool, failure: MoongateCore.Failure?) -> LinkFailureKind {
+    /// classified failure. A failure without one (a stall, a subtitle step after the
+    /// download) is `.other`; its reason text is shown, never re-classified.
+    static func liveFailureKind(needsLogin: Bool, failure: MoongateCore.Failure?) -> LinkFailureKind {
         if needsLogin { return .loginRequired }
-        if let failure { return failure.kind.linkFailureKind }
-        return LinkFailureClassifier.classify(diagnostic: raw)
+        return failure?.kind.linkFailureKind ?? .other
     }
 
     private func failedTaskAction(for itemID: UUID, queueItem: QueueManager.QueueItem) -> ItemAction {
@@ -2564,7 +2564,6 @@ private struct QueueLibrarySnapshot: Sendable {
         let reason = LinkFailureClassifier.sanitizedReason(raw)
         guard !reason.isEmpty else { return nil }
         let kind = LibraryWorkspaceModel.liveFailureKind(
-            raw: raw,
             needsLogin: item.needsLogin != nil,
             failure: item.stage.isFailed ? item.failure : nil
         )

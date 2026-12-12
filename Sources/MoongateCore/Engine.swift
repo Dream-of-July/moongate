@@ -745,6 +745,19 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         return await buildVideoInfo(sourceURL: trimmed, json: json)
     }
 
+    /// The read (`-J`) ran past its timeout. Today's sentence, classified here where the
+    /// timeout is known, so no screen has to read the sentence to know it is the network.
+    static func readTimedOutError() -> ClassifiedError {
+        ClassifiedError(
+            failure: Failure(kind: .network),
+            legacy: .analyzeFailed(CoreL10n.text(
+                en: "Parsing timed out. Check the network and retry.",
+                zhHans: "解析超时，请检查网络后重试",
+                zhHant: "解析逾時，請檢查網路後重試"
+            ))
+        )
+    }
+
     private enum YtDlpJSONResult {
         case success([String: Any])
         case failure(stderr: String)
@@ -774,13 +787,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                     eofGrace: 10
                 )
             )
-            if output.timedOut {
-                throw MoongateError.analyzeFailed(CoreL10n.text(
-                    en: "Parsing timed out. Check the network and retry.",
-                    zhHans: "解析超时，请检查网络后重试",
-                    zhHant: "解析逾時，請檢查網路後重試"
-                ))
-            }
+            if output.timedOut { throw Self.readTimedOutError() }
             if output.status == 0,
                let object = try? JSONSerialization.jsonObject(with: output.stdout),
                var dict = object as? [String: Any] {

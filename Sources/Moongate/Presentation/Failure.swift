@@ -26,7 +26,7 @@ struct Failure: Equatable {
     /// nil for an item that is fine, still working, or was cancelled.
     ///
     /// `failure` is the classified cause, when the code that failed knew it; it is read
-    /// before `linkFailure`, which is the text classification used without one.
+    /// before `linkFailure`, the kind the caller already derived (sign-in, or the add card's).
     static func kind(
         state: LibraryItemState?,
         attention: ProcessingAttentionKind?,
