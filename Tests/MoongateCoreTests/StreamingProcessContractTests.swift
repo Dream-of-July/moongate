@@ -9,6 +9,8 @@ import XCTest
 final class StreamingProcessContractTests: XCTestCase {
     struct Call {
         var executable = "/bin/sh"
+        /// The name the launch-failure sentence uses.
+        var program = "yt-dlp"
         var arguments: [String]
         var currentDirectory: URL?
         var stallTimeout: TimeInterval?
@@ -42,6 +44,7 @@ final class StreamingProcessContractTests: XCTestCase {
                 environment: YtDlpEngine.subprocessEnvironment(),
                 currentDirectory: call.currentDirectory
             ),
+            program: call.program,
             options: ProcessRunOptions(
                 lineStreams: [.stdout],
                 stderrTailBytes: 16 * 1024,
@@ -139,14 +142,30 @@ final class StreamingProcessContractTests: XCTestCase {
         XCTAssertEqual(pids.all.map(String.init), lines.all)
     }
 
-    func testLaunchFailureThrowsDownloadFailed() async {
+    func testTheYtDlpLaunchSentenceIsUnchanged() async {
         do {
             _ = try await runStreaming(Call(executable: "/nonexistent/moongate-tool", arguments: [])) { _ in }
             XCTFail("a missing executable must throw")
         } catch MoongateError.downloadFailed(let message) {
-            XCTAssertTrue(message.hasPrefix(CoreL10n.text(en: "Could not start yt-dlp", zhHans: "无法启动 yt-dlp", zhHant: "無法啟動 yt-dlp")), message)
+            let prefix = CoreL10n.text(en: "Could not start yt-dlp：", zhHans: "无法启动 yt-dlp：", zhHant: "無法啟動 yt-dlp：")
+            XCTAssertTrue(message.hasPrefix(prefix), message)
         } catch {
             XCTFail("unexpected \(error)")
+        }
+    }
+
+    func testLaunchFailureNamesTheProgramThatFailed() async {
+        for program in ["ffmpeg", "ffprobe"] {
+            do {
+                _ = try await runStreaming(Call(executable: "/nonexistent/moongate-tool", program: program, arguments: [])) { _ in }
+                XCTFail("a missing executable must throw")
+            } catch MoongateError.downloadFailed(let message) {
+                let prefix = "\(CoreL10n.text(en: "Could not start", zhHans: "无法启动", zhHant: "無法啟動")) \(program)："
+                XCTAssertTrue(message.hasPrefix(prefix), message)
+                XCTAssertFalse(message.contains("yt-dlp"), message)
+            } catch {
+                XCTFail("unexpected \(error)")
+            }
         }
     }
 

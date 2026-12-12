@@ -194,6 +194,7 @@ public struct Transcoder: Sendable {
                 arguments: Self.relabelHEVCArguments(inputPath: file.path, outputPath: temporary.path),
                 environment: YtDlpEngine.subprocessEnvironment()
             ),
+            program: "ffmpeg",
             options: ProcessRunOptions(
                 lineStreams: [.stdout],
                 stderrTailBytes: 16 * 1024,
@@ -311,6 +312,7 @@ public struct Transcoder: Sendable {
                     arguments: args,
                     environment: YtDlpEngine.subprocessEnvironment()
                 ),
+                program: "ffmpeg",
                 options: ProcessRunOptions(
                     lineStreams: [.stdout],
                     stderrTailBytes: 16 * 1024,

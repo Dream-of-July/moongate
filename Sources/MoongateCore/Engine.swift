@@ -1313,6 +1313,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                     arguments: arguments + ["--simulate", "--print", ExistingDownload.Choice.template, request.url],
                     environment: Self.subprocessEnvironment()
                 ),
+                program: "yt-dlp",
                 options: ProcessRunOptions(
                     lineStreams: [.stdout],
                     stderrTailBytes: 16 * 1024,
@@ -1440,6 +1441,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                         arguments: args,
                         environment: Self.subprocessEnvironment()
                     ),
+                    program: "yt-dlp",
                     options: ProcessRunOptions(
                         lineStreams: [.stdout],
                         stderrTailBytes: 16 * 1024,
@@ -1604,6 +1606,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                 arguments: ["-y", "-i", m3u8, output.path],
                 environment: Self.subprocessEnvironment()
             ),
+            program: "ffmpeg",
             options: ProcessRunOptions(
                 lineStreams: [.stdout],
                 stderrTailBytes: 16 * 1024,
@@ -1868,10 +1871,11 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     /// Runs `spec` on `ProcessRunner` with the limits the call site states, delivers stdout
     /// lines, and maps the end the way the old streaming runner always did: a cancel throws
     /// `MoongateError.cancelled` (it wins over a stall), a stall throws `ProcessStalledError`,
-    /// a launch failure throws `.downloadFailed`. `onStart` is skipped when the task was
-    /// cancelled before the launch.
+    /// a launch failure throws `.downloadFailed("Could not start <program>：…")`. `onStart` is
+    /// skipped when the task was cancelled before the launch.
     static func runStreaming(
         _ spec: ProcessSpec,
+        program: String,
         options: ProcessRunOptions,
         runner: any ProcessRunning = ProcessRunner(),
         onLine: @escaping @Sendable (String) -> Void
@@ -1893,7 +1897,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                 cancelled.set()
             }
         } catch let error as ProcessLaunchError {
-            throw MoongateError.downloadFailed("\(CoreL10n.text(en: "Could not start yt-dlp", zhHans: "无法启动 yt-dlp", zhHant: "無法啟動 yt-dlp"))：\(error.underlying)")
+            throw MoongateError.downloadFailed("\(CoreL10n.text(en: "Could not start", zhHans: "无法启动", zhHant: "無法啟動")) \(program)：\(error.underlying)")
         }
         if cancelled.isSet || outcome.endReason == .cancelled { throw MoongateError.cancelled }
         if outcome.endReason == .stalled { throw ProcessStalledError() }

@@ -347,6 +347,7 @@ final class DownloadDefaultsTests: XCTestCase {
                 "-i", subtitle.path, "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s",
                 "-c:v", "copy", "-tag:v", "hev1", "-c:a", "aac", "-c:s", "mov_text", file.path,
             ], environment: YtDlpEngine.subprocessEnvironment()),
+            program: "ffmpeg",
             options: ProcessRunOptions(stopPolicy: .interruptThenKill(grace: 3, scope: .directChildren))
         ) { _ in }
         XCTAssertEqual(status, 0, tail)

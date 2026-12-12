@@ -282,6 +282,7 @@ public struct FFmpegBurner: SubtitleBurner {
                         environment: YtDlpEngine.subprocessEnvironment(),
                         currentDirectory: tempDir
                     ),
+                    program: "ffmpeg",
                     options: ProcessRunOptions(
                         lineStreams: [.stdout],
                         stderrTailBytes: 16 * 1024,
@@ -429,6 +430,7 @@ public struct FFmpegBurner: SubtitleBurner {
                 arguments: ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", video.path],
                 environment: YtDlpEngine.subprocessEnvironment()
             ),
+            program: "ffprobe",
             // No stall watchdog and no timeout, as before.
             options: ProcessRunOptions(
                 lineStreams: [.stdout],
