@@ -129,7 +129,7 @@ final class MacOSAppBoundaryTests: XCTestCase {
 
         let batch = try XCTUnwrap(functionBody(prefix: "private func resolveAndStart", in: viewModel))
         XCTAssertTrue(batch.contains("startImmediately: true"))
-        XCTAssertTrue(batch.contains("queuedConfiguration?.outputFormat"))
+        XCTAssertTrue(batch.contains("queuedConfiguration.outputFormat"))
         XCTAssertTrue(batch.contains("queued.isDeferredDraft"),
                       "队列拒绝启动时必须把原因交还界面")
         XCTAssertTrue(batch.contains("Self.blockedStartIssue(for: queued, urlString: urlString)"))
@@ -142,8 +142,8 @@ final class MacOSAppBoundaryTests: XCTestCase {
         XCTAssertTrue(batch.contains("recovery: .translationSettings"))
 
         let launch = try XCTUnwrap(functionBody(prefix: "private func launchBatch", in: viewModel))
-        XCTAssertTrue(launch.contains("queuedConfiguration?.applying(to: settings)"))
-        XCTAssertTrue(launch.contains("queuedConfiguration?.subtitleSourcePolicy"))
+        XCTAssertTrue(launch.contains("queuedConfiguration.applying(to: settings)"))
+        XCTAssertTrue(launch.contains("queuedConfiguration.subtitleSourcePolicy"))
 
         let issue = try XCTUnwrap(functionBody(prefix: "static func newDownloadIssue(for error: Error", in: viewModel))
         XCTAssertTrue(issue.contains("case .loginRequired(let site):"))

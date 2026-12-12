@@ -27,7 +27,7 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         let compactBatchBody = compactWhitespace(batchBody)
 
         XCTAssertTrue(compactWhitespace(processBatchBody).contains(
-            "let mode = queuedConfiguration?.subtitleMode ?? chineseMode guard dependenciesReady(for: mode) else { return }"
+            "let mode = queuedConfiguration.subtitleMode guard dependenciesReady(for: mode) else { return }"
         ), "从资料库重新开始等没有 Sheet 的入口仍在缺依赖时给出修复入口")
 
         let subtitleSelection = try XCTUnwrap(batchBody.range(of: "autoSubtitleLangs = [sub.languageCode]"))
@@ -51,9 +51,8 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         XCTAssertTrue(reason.contains("translationRuntimeReadiness("))
         XCTAssertTrue(reason.contains("evaluator: runtimeReadinessEvaluator"))
         XCTAssertFalse(reason.contains("openSettings("), "只回答原因，不替用户打开设置")
-        XCTAssertTrue(source.contains(
-            "private func blockIfTranslationNotReady("
-        ))
+        XCTAssertFalse(source.contains("blockIfTranslationNotReady("),
+                       "没有入口会因为翻译未就绪拦下下载")
         XCTAssertTrue(source.contains("settings: AppSettings"))
         XCTAssertTrue(source.contains("context: context"))
     }
@@ -159,7 +158,6 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
     func testSubtitleChoicesAlwaysIncludeLocalASRTracks() throws {
         let source = try viewModelSource()
         let availableBody = try XCTUnwrap(functionBody(prefix: "func availableSubtitleChoices", in: source))
-        let translationSourceBody = try XCTUnwrap(functionBody(prefix: "func translationSourceSubtitle", in: source))
         let settingsBody = try XCTUnwrap(publishedSettingsBody(in: source))
 
         XCTAssertFalse(availableBody.contains("guard queue.hasLocalASRGenerator else { return choices }"))
@@ -172,19 +170,9 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         XCTAssertTrue(source.contains("func openLocalASRSettings()"))
         XCTAssertTrue(source.contains("pendingSettingsPaneID"))
         XCTAssertTrue(settingsBody.contains("queue.syncLocalASRGenerator(from: settings)"))
-        XCTAssertTrue(settingsBody.contains("applySubtitleRecognitionMode(settings.subtitleRecognitionMode)"))
-        let modeBody = try XCTUnwrap(functionBody(prefix: "private func applySubtitleRecognitionMode", in: source))
-        XCTAssertTrue(modeBody.contains("case .automatic:"))
-        XCTAssertTrue(modeBody.contains("subtitleSourcePolicy = .autoBest"))
-        XCTAssertTrue(modeBody.contains("case .alwaysLocal:"))
-        XCTAssertTrue(modeBody.contains("subtitleSourcePolicy = .forceLocalASR"))
-        XCTAssertTrue(modeBody.contains("case .platformOnly:"))
-        XCTAssertTrue(modeBody.contains("subtitleSourcePolicy = .forcePlatform"))
-        XCTAssertTrue(source.contains("@Published var primarySubtitleTrackID: String?"))
-        XCTAssertTrue(source.contains("selectedSubtitleIDs = primarySubtitleTrackID.map { [$0] } ?? []"))
-        XCTAssertTrue(translationSourceBody.contains("primarySubtitleTrack(in: info)"))
-        let primaryTrackBody = try XCTUnwrap(functionBody(prefix: "func primarySubtitleTrack", in: source))
-        XCTAssertTrue(primaryTrackBody.contains("availableSubtitleChoices(for: info)"))
+        // The recognition-mode → source-policy mapping now lives only in
+        // QueuedProcessingConfiguration.defaults (behaviour-tested there).
+        XCTAssertFalse(source.contains("applySubtitleRecognitionMode"))
     }
 
     func testSubtitleChoicesIncludeAutoLocalASRWhenNoPlatformSubtitles() throws {

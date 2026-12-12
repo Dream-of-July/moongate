@@ -37,56 +37,14 @@ enum QueuedRecognitionFallback: Equatable {
 @MainActor
 final class ViewModel: ObservableObject {
 
-    /// 解析与选档的前半段；下载之后的流水线全部交给 QueueManager。
+    /// 解析阶段：只剩「空闲 / 正在解析链接」。下载之后的流水线全部交给 QueueManager。
     enum Stage {
         case idle
         case resolving
-        case choosing([VideoCandidate])
-        case analyzing
-        case ready(VideoInfo)
-        case failed(String)
     }
 
-    @Published var urlText: String = ""
     @Published var stage: Stage = .idle
-    @Published var selectedFormatID: String?
-    /// 用户是否选择下载 HDR（仅当所选档有 HDR 源时生效）。
-    @Published var preferHDR: Bool = false {
-        didSet { persistCurrentDownloadOptions() }
-    }
-    /// 下载后输出格式（转码/remux）；.original 不转码。
-    @Published var selectedOutputFormat: OutputFormat = .original {
-        didSet { persistCurrentDownloadOptions() }
-    }
-    @Published var primarySubtitleTrackID: String? {
-        didSet {
-            selectedSubtitleIDs = primarySubtitleTrackID.map { [$0] } ?? []
-            if primarySubtitleTrackID == nil, chineseMode != .off {
-                chineseMode = .off
-            }
-            refreshTranslationRuntimeReadiness()
-            persistCurrentDownloadOptions()
-        }
-    }
-    @Published var selectedSubtitleIDs: Set<String> = [] {
-        didSet {
-            // 字幕处理依赖至少勾选一条字幕；全部取消勾选时强制回「不需要」
-            if selectedSubtitleIDs.isEmpty, chineseMode != .off {
-                chineseMode = .off
-            }
-            refreshTranslationRuntimeReadiness()
-            persistCurrentDownloadOptions()
-        }
-    }
-    @Published var chineseMode: ChineseSubtitleMode = .off {
-        didSet { persistCurrentDownloadOptions() }
-    }
-    /// Ready 页默认只让用户选字幕结果；来源策略保留为高级控制，当前作为旧字段的兼容层。
-    @Published var subtitleSourcePolicy: SubtitleSourcePolicy = .autoBest
-    @Published var importedSubtitleFileURL: URL?
-    /// Ready 页语言区是否展开（默认折叠：只显示推荐语言，展开后才显示其他语言与来源细节）。
-    @Published var languageSectionExpanded: Bool = false
-    /// Ready 页单视频原声语言偏好。默认跟随全局设置；只影响当前选档页。
+    /// 原声语言偏好。启动时取自全局设置，传给每个新任务。
     @Published var readySourceLanguagePreference: String = "auto"
     var readySourceLanguageIntent: SourceLanguageIntent {
         get { Self.sourceLanguageIntent(from: readySourceLanguagePreference) }
@@ -123,9 +81,6 @@ final class ViewModel: ObservableObject {
             // The log masks the tokens the app holds right now (memory only).
             DiagnosticSecrets.shared.update(settings.credentialValues)
             queue.syncConcurrency(from: settings)
-            if oldValue.subtitleRecognitionMode != settings.subtitleRecognitionMode {
-                applySubtitleRecognitionMode(settings.subtitleRecognitionMode)
-            }
             if Self.localASRGeneratorSettingsChanged(oldValue, settings) {
                 queue.syncLocalASRGenerator(from: settings)
                 queue.syncCloudASRGenerator(from: settings)
@@ -160,12 +115,6 @@ final class ViewModel: ObservableObject {
     }
     /// Cookie 捕获窗的起始 URL；nil 时使用该站点默认入口。
     @Published var loginStartURL: URL?
-    /// 失败原因是需要登录/验证时记录站点，failed 页据此把主按钮换成站点验证入口。
-    @Published var failedNeedsLogin: String?
-    /// 失败页触发 Cookie 捕获时优先打开的原始失败 URL。
-    @Published var failedLoginURL: URL?
-    /// 失败原因是缺依赖（yt-dlp/ffmpeg 找不到）时，failed 页给「一键安装依赖」入口
-    @Published var failedNeedsDependency = false
     /// 一键安装依赖的弹层
     @Published var showDependencySetup = false {
         didSet {
@@ -218,9 +167,6 @@ final class ViewModel: ObservableObject {
     private let runtimeReadinessEvaluator: any TranslationRuntimeReadinessEvaluating
     private var runtimeReadinessTask: Task<Void, Never>?
     private var parseTask: Task<Void, Never>?
-    private var candidates: [VideoCandidate] = []
-    private var chosenCandidate: VideoCandidate?
-    private var retryAction: (@MainActor () -> Void)?
     /// 设置窗里点了「登录 ××」：先收起设置 sheet，再由其 onDismiss 弹出登录窗
     private var pendingLoginSite: String?
     /// 队列中登录类失败项触发的登录：登录成功后据此重试该站点全部失败项。nil 表示非队列触发。
@@ -243,7 +189,6 @@ final class ViewModel: ObservableObject {
         let initialSettings = AppSettings.load(readCredentials: false)
         self.settings = initialSettings
         DiagnosticSecrets.shared.update(initialSettings.credentialValues)
-        self.primarySubtitleTrackID = nil
         self.readySourceLanguagePreference = initialSettings.preferredSourceLanguage
         self.engine = engine
         let initialLocalASRGenerator = LocalASRGeneratorFactory.make(settings: initialSettings)
@@ -299,8 +244,8 @@ final class ViewModel: ObservableObject {
 
     var isParsing: Bool {
         switch stage {
-        case .resolving, .analyzing: return true
-        default: return false
+        case .resolving: return true
+        case .idle: return false
         }
     }
 
@@ -1100,11 +1045,11 @@ final class ViewModel: ObservableObject {
     /// 字幕处理开启时自动挑一条字幕作翻译源（真实字幕优先）。
     private func processBatch(
         _ urls: [String],
-        queuedConfiguration: QueuedProcessingConfiguration? = nil,
+        queuedConfiguration: QueuedProcessingConfiguration,
         libraryItemID: UUID? = nil,
         libraryVersionID: UUID? = nil
     ) {
-        let mode = queuedConfiguration?.subtitleMode ?? chineseMode
+        let mode = queuedConfiguration.subtitleMode
         guard dependenciesReady(for: mode) else { return }
         _ = launchBatch(
             urls,
@@ -1120,21 +1065,16 @@ final class ViewModel: ObservableObject {
     private func launchBatch(
         _ urls: [String],
         mode: ChineseSubtitleMode,
-        queuedConfiguration: QueuedProcessingConfiguration?,
+        queuedConfiguration: QueuedProcessingConfiguration,
         libraryItemID: UUID?,
         libraryVersionID: UUID?
     ) -> Task<NewDownloadResult?, Never> {
         session += 1
         let token = session
-        retryAction = nil
-        failedNeedsLogin = nil
-        failedNeedsDependency = false
         enqueueNotice = nil
-        candidates = []
-        chosenCandidate = nil
         stage = .resolving
-        let currentSettings = queuedConfiguration?.applying(to: settings) ?? settings
-        let sourcePolicy = queuedConfiguration?.subtitleSourcePolicy ?? subtitleSourcePolicy
+        let currentSettings = queuedConfiguration.applying(to: settings)
+        let sourcePolicy = queuedConfiguration.subtitleSourcePolicy
         parseTask?.cancel()
         let work = Task<NewDownloadResult?, Never> {
             await self.resolveAndStart(
@@ -1163,7 +1103,7 @@ final class ViewModel: ObservableObject {
         _ urls: [String],
         token: Int,
         mode: ChineseSubtitleMode,
-        queuedConfiguration: QueuedProcessingConfiguration?,
+        queuedConfiguration: QueuedProcessingConfiguration,
         currentSettings: AppSettings,
         sourcePolicy: SubtitleSourcePolicy,
         libraryItemID: UUID?,
@@ -1200,12 +1140,8 @@ final class ViewModel: ObservableObject {
                 guard let preferred = info.formats.first?.id else {
                     throw MoongateError.analyzeFailed(CoreL10n.t(L.Main.noAvailableFormat))
                 }
-                let formatID: String
-                if let quality = queuedConfiguration?.quality, quality != "best" {
-                    formatID = quality
-                } else {
-                    formatID = preferred
-                }
+                let quality = queuedConfiguration.quality
+                let formatID = quality != "best" ? quality : preferred
                 if queue.hasOpenDuplicate(
                     videoID: info.videoID, sourceURL: info.sourceURL, formatID: formatID
                 ) {
@@ -1234,7 +1170,7 @@ final class ViewModel: ObservableObject {
                     : nil
                 // "Subtitle file, no translation" runs with mode off but still
                 // needs a subtitle source; the pipeline keeps it as the result.
-                let picksSubtitleSource = queuedConfiguration?.picksSubtitleSource ?? (mode != .off)
+                let picksSubtitleSource = queuedConfiguration.picksSubtitleSource
                 if picksSubtitleSource,
                    let sub = configuredCloudASRTrack ?? sourceDecision.selectedTrack {
                     subtitleTracks = [sub]
@@ -1280,7 +1216,7 @@ final class ViewModel: ObservableObject {
                     ),
                     preferredTitle: (candidate.kind == .pageMain || candidate.kind == .directFile)
                         ? info.title : nil,
-                    outputFormat: queuedConfiguration?.outputFormat ?? .original
+                    outputFormat: queuedConfiguration.outputFormat
                 )
                 let queueID = queue.enqueue(
                     info: info,
@@ -1315,11 +1251,6 @@ final class ViewModel: ObservableObject {
         guard token == session else { return nil }
         batchStatusText = nil
         newDownloadProgress = nil
-        urlText = ""
-        selectedFormatID = nil
-        primarySubtitleTrackID = nil
-        importedSubtitleFileURL = nil
-        chineseMode = .off
         stage = .idle
         let addedCount = result.startedCount + result.issues.filter { !$0.keepsLink }.count
         if let translationSetupReason, addedCount > 0 {
@@ -1356,12 +1287,7 @@ final class ViewModel: ObservableObject {
             batchStatusText = nil
             newDownloadProgress = nil
             stage = .idle
-        case .analyzing:
-            session += 1
-            parseTask?.cancel()
-            parseTask = nil
-            stage = candidates.count > 1 ? .choosing(candidates) : .idle
-        default:
+        case .idle:
             break
         }
     }
@@ -1638,31 +1564,6 @@ final class ViewModel: ObservableObject {
         return taskID
     }
 
-    /// 把当前选档页的选择即时记住（持久化为「上次下载选项」），供下次选档页恢复。
-    /// 仅在 ready（用户正在选档）时记：恢复发生在 analyzing 阶段、入队后的清空发生在 idle 阶段，
-    /// 都不会触发记忆，避免「恢复值/清空值」污染记忆。无变化时不落盘，避免每次切换都写磁盘。
-    private func persistCurrentDownloadOptions() {
-        guard case .ready(let info) = stage else { return }
-        let selectedSubtitleLangs = availableSubtitleChoices(for: info)
-            .filter { selectedSubtitleIDs.contains($0.id) }
-            .map(\.languageCode)
-        if settings.lastSubtitleMode == chineseMode.rawValue,
-           settings.lastOutputFormat == selectedOutputFormat,
-           settings.lastPreferHDR == preferHDR,
-           settings.lastPrimarySubtitleTrackID == primarySubtitleTrackID,
-           Set(settings.lastSubtitleLangs) == Set(selectedSubtitleLangs) {
-            return
-        }
-        var updated = settings
-        updated.lastSubtitleMode = chineseMode.rawValue
-        updated.lastSubtitleLangs = selectedSubtitleLangs
-        updated.lastPrimarySubtitleTrackID = primarySubtitleTrackID
-        updated.lastOutputFormat = selectedOutputFormat
-        updated.lastPreferHDR = preferHDR
-        settings = updated
-        _ = saveSettings()
-    }
-
     /// 字幕 id 归一成语言代码：小写、取首个 `-` 前的部分。
     /// 这样上次选「ja」能匹配下个视频的「ja」/「ja-JP」/「ja-orig」/自动生成的日语字幕。
     private func normalizedLang(_ id: String) -> String {
@@ -1681,7 +1582,6 @@ final class ViewModel: ObservableObject {
                 to: &choices,
                 seenIDs: &seenIDs
             )
-            appendImportedSubtitleChoice(for: info, to: &choices, seenIDs: &seenIDs)
             return choices
         }
 
@@ -1705,19 +1605,7 @@ final class ViewModel: ObservableObject {
                 seenIDs: &seenIDs
             )
         }
-        appendImportedSubtitleChoice(for: info, to: &choices, seenIDs: &seenIDs)
         return choices
-    }
-
-    private func appendImportedSubtitleChoice(
-        for info: VideoInfo,
-        to choices: inout [SubtitleChoice],
-        seenIDs: inout Set<String>
-    ) {
-        guard let imported = importedSubtitleChoice(for: info) else { return }
-        if seenIDs.insert(imported.id).inserted {
-            choices.append(imported)
-        }
     }
 
     private func appendLocalASRChoice(
@@ -1740,26 +1628,6 @@ final class ViewModel: ObservableObject {
         }
     }
 
-    private func importedSubtitleChoice(for info: VideoInfo) -> SubtitleChoice? {
-        guard let url = importedSubtitleFileURL else { return nil }
-        let languageCode = importedSubtitleLanguageCode(for: info)
-        return SubtitleChoice(
-            languageCode: languageCode,
-            label: CoreL10n.t(L.Ready.importedSubtitleFileLabel, url.lastPathComponent),
-            sourceKind: .importedFile,
-            provider: "local-file",
-            variant: url.lastPathComponent,
-            qualityHint: url.lastPathComponent,
-            metadata: ["path": url.path]
-        )
-    }
-
-    private func importedSubtitleLanguageCode(for info: VideoInfo) -> String {
-        let preferred = effectiveSourceLanguagePreference(for: info)
-        if preferred != "auto" { return preferred }
-        return SubtitleLanguageRecommender.inferredLocalASRLanguageCode(title: info.title) ?? "auto"
-    }
-
     func effectiveSourceLanguagePreference(for info: VideoInfo) -> String {
         let preferred = readySourceLanguagePreference.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auto"
             ? "auto"
@@ -1777,7 +1645,7 @@ final class ViewModel: ObservableObject {
     func subtitleSourceDecision(
         for info: VideoInfo,
         targetLanguage: String? = nil,
-        sourcePolicy: SubtitleSourcePolicy? = nil,
+        sourcePolicy: SubtitleSourcePolicy,
         preferredSourceLanguageCode: String? = nil
     ) -> SubtitleSourceDecisionReport {
         SubtitleSourceDecision.decide(
@@ -1785,7 +1653,7 @@ final class ViewModel: ObservableObject {
             detectedLanguageCode: info.detectedLanguageCode,
             targetLanguageCode: targetLanguage ?? settings.translationTargetLanguage,
             preferredSourceLanguageCode: preferredSourceLanguageCode ?? readySourceLanguagePreference,
-            sourcePolicy: sourcePolicy ?? subtitleSourcePolicy,
+            sourcePolicy: sourcePolicy,
             choices: availableSubtitleChoices(for: info),
             localASRAvailable: localASRReadyForDownload,
             cloudASRAvailable: queue.hasCloudASRGenerator
@@ -1796,20 +1664,7 @@ final class ViewModel: ObservableObject {
         queue.hasLocalASRGenerator
     }
 
-    // MARK: - Language-first ready page
-
-    private func applySubtitleRecognitionMode(_ mode: SubtitleRecognitionMode) {
-        switch mode {
-        case .automatic:
-            if subtitleSourcePolicy == .forceLocalASR || subtitleSourcePolicy == .forcePlatform {
-                subtitleSourcePolicy = .autoBest
-            }
-        case .alwaysLocal:
-            subtitleSourcePolicy = .forceLocalASR
-        case .platformOnly:
-            subtitleSourcePolicy = .forcePlatform
-        }
-    }
+    // MARK: - 原声语言
 
     static let sourceLanguagePreferenceOptions: [SourceLanguagePreferenceOption] = [
         SourceLanguagePreferenceOption(code: "auto"),
@@ -1865,27 +1720,6 @@ final class ViewModel: ObservableObject {
         cloudRecognitionConfigurationRequestQueueID = queueID
         cloudRecognitionConfigurationRequested = true
         openSettings(paneID: "servicesAccounts")
-    }
-
-    func primarySubtitleTrack(in info: VideoInfo) -> SubtitleChoice? {
-        guard let primarySubtitleTrackID else { return nil }
-        return availableSubtitleChoices(for: info).first { $0.id == primarySubtitleTrackID }
-    }
-
-    /// ready 页提示用：勾选多条字幕时实际作为翻译源的那条（真实字幕优先、按解析顺序取第一条）。
-    func translationSourceSubtitle(in info: VideoInfo) -> SubtitleChoice? {
-        primarySubtitleTrack(in: info)
-    }
-
-    /// 实际翻译源字幕是否已与翻译目标语言同一脚本（同则跳过翻译、直接使用/烧录）。
-    /// 例：目标=简中且源=zh-Hans → 跳过；目标=繁中且源=zh-Hans → 不跳过（仍要简转繁翻译）。
-    func translationSourceMatchesTarget(in info: VideoInfo) -> Bool {
-        guard let source = translationSourceSubtitle(in: info) else { return false }
-        return TranslationLanguage.matches(source: source.languageCode, target: settings.translationTargetLanguage)
-    }
-
-    func shouldRequireTranslationReadiness(for mode: ChineseSubtitleMode, info: VideoInfo) -> Bool {
-        mode.requiresTranslation && !translationSourceMatchesTarget(in: info)
     }
 
     private func shouldRequireTranslationReadiness(
@@ -1953,35 +1787,6 @@ final class ViewModel: ObservableObject {
         return message.isEmpty ? CoreL10n.t(L.Settings.readinessUnavailable) : message
     }
 
-    private func blockIfTranslationNotReady(for mode: ChineseSubtitleMode) -> Bool {
-        guard mode.requiresTranslation else { return true }
-        let readiness = translationReadinessForCurrentSettings()
-        guard readiness.isReady else {
-            settingsNotice = translationReadinessMessageForCurrentSettings()
-            openSettings(paneID: "aiServices")
-            return false
-        }
-        return true
-    }
-
-    private func blockIfTranslationNotReady(
-        for mode: ChineseSubtitleMode,
-        settings: AppSettings,
-        context: TranslationContext
-    ) async -> Bool {
-        guard mode.requiresTranslation else { return true }
-        let readiness = await settings.translationRuntimeReadiness(
-            context: context,
-            evaluator: runtimeReadinessEvaluator
-        )
-        guard readiness.isReady else {
-            settingsNotice = translationReadinessMessage(for: readiness)
-            openSettings(paneID: "aiServices")
-            return false
-        }
-        return true
-    }
-
     /// 新建下载用：只回答「翻译为什么还不能用」，不打开设置、不拦截下载。nil 表示可用。
     private func translationNotReadyReason(
         for mode: ChineseSubtitleMode,
@@ -2014,13 +1819,7 @@ final class ViewModel: ObservableObject {
     }
 
     private func currentTranslationContext() -> TranslationContext {
-        let sourceLanguage: String?
-        if case .ready(let info) = stage {
-            sourceLanguage = translationSourceSubtitle(in: info)?.languageCode
-        } else {
-            sourceLanguage = nil
-        }
-        return settings.makeTranslationContext(sourceLanguage: sourceLanguage)
+        settings.makeTranslationContext(sourceLanguage: nil)
     }
 
     /// Adopts a runtime that is already installed locally. This is intentionally
@@ -2195,7 +1994,6 @@ final class ViewModel: ObservableObject {
     func completeDependencySetup() {
         showDependencySetup = false
         settingsNotice = nil
-        failedNeedsDependency = false
     }
 
     /// 队列中某个登录类失败项点「登录」：打开对应站点登录窗，登录成功后自动重试该站点全部失败项。

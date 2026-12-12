@@ -3,6 +3,20 @@ import XCTest
 @testable import MoongateCore
 
 final class QueuedProcessingConfigurationTests: XCTestCase {
+    /// The subtitle-recognition setting picks every new task's source policy.
+    func testDefaultsMapSubtitleRecognitionModeToSourcePolicy() {
+        let expected: [(SubtitleRecognitionMode, SubtitleSourcePolicy)] = [
+            (.automatic, .autoBest),
+            (.alwaysLocal, .forceLocalASR),
+            (.platformOnly, .forcePlatform),
+        ]
+        for (mode, policy) in expected {
+            var settings = AppSettings()
+            settings.subtitleRecognitionMode = mode
+            XCTAssertEqual(QueuedProcessingConfiguration.defaults(from: settings).subtitleSourcePolicy, policy, "\(mode)")
+        }
+    }
+
     func testExplicitDraftOverridesApplyOnlyToItsTaskSettings() {
         var defaults = AppSettings()
         defaults.translationModel = "default-translation"
