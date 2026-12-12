@@ -1021,7 +1021,8 @@ public struct FFmpegBurner: SubtitleBurner {
     }
 
     /// ASS 文本里 {} 是样式覆盖块定界符，替换为全角避免被解析
-    private static func escapeASSText(_ line: String) -> String {
+    /// （画面译文的定位行 `ScreenTextASS` 复用同一份转义）
+    static func escapeASSText(_ line: String) -> String {
         line.trimmingCharacters(in: .whitespaces)
             .replacingOccurrences(of: "{", with: "｛")
             .replacingOccurrences(of: "}", with: "｝")

@@ -1969,9 +1969,11 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         // The subtitle-document sidecar (`… [id].<target>.subtitles.json`) is
         // written by translation, never by yt-dlp. Left over from an earlier
         // run it would otherwise sort ahead of the video in the media group.
+        // The same holds for the on-screen text sidecar (`….screen.json`).
         let matched = contents.filter {
             $0.lastPathComponent.contains(marker) && !tempExts.contains($0.pathExtension.lowercased())
                 && !SubtitleDocument.isSidecarFileName($0.lastPathComponent)
+                && !ScreenTextDocument.isSidecarFileName($0.lastPathComponent)
         }
         let videos = matched.filter { !subtitleExtensions.contains($0.pathExtension.lowercased()) }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }

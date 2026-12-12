@@ -124,6 +124,9 @@ public enum LibraryArtifactRole: String, Codable, Sendable, Equatable, CaseItera
     /// rule of older records only look at `.video` and `.renderedVideo`.
     /// Builds before M3b read it as `.other` and keep the stored raw value.
     case export
+    /// On-screen text and term glosses (`*.screen.json`). Builds that do not
+    /// know it read it as `.other` and keep the stored raw value.
+    case screenText
     case other
 }
 
@@ -140,6 +143,8 @@ extension LibraryArtifactRole {
                 ? .translatedSubtitle : .sourceSubtitle
         case "json" where SubtitleDocument.isSidecarFileName(standardized.lastPathComponent):
             return .subtitleDocument
+        case "json" where ScreenTextDocument.isSidecarFileName(standardized.lastPathComponent):
+            return .screenText
         default:
             return .other
         }

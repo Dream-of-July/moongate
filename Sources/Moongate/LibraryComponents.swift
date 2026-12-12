@@ -280,6 +280,7 @@ enum LibraryDisplay {
         case .translatedSubtitle: return localizer.t(L.Library.artifactTranslatedSubtitle)
         case .renderedVideo: return localizer.t(L.Library.artifactRenderedVideo)
         case .subtitleDocument: return localizer.t(L.Subtitles.documentArtifact)
+        case .screenText: return localizer.t(L.ScreenText.artifact)
         case .export: return localizer.t(L.Export.artifact)
         case .thumbnail, .other: return localizer.t(L.Library.artifactOther)
         }
@@ -290,6 +291,7 @@ enum LibraryDisplay {
         case .video, .renderedVideo, .export: return "film"
         case .sourceSubtitle, .translatedSubtitle: return "captions.bubble"
         case .subtitleDocument: return "text.quote"
+        case .screenText: return "text.viewfinder"
         case .thumbnail: return "photo"
         case .other: return "doc"
         }

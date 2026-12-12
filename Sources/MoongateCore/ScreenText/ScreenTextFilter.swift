@@ -1,0 +1,316 @@
+import Foundation
+
+/// A tracked text and what the rules say about it. Nothing is ever dropped: a
+/// text that is not worth translating stays, hidden, with the reason.
+public struct ScreenTextCandidate: Sendable, Equatable {
+    public var track: ScreenTextTrack
+    /// nil when no rule speaks against the text.
+    public var hiddenReason: ScreenTextDocument.Reason?
+    public var vertical: Bool
+
+    public init(track: ScreenTextTrack, hiddenReason: ScreenTextDocument.Reason? = nil, vertical: Bool = false) {
+        self.track = track
+        self.hiddenReason = hiddenReason
+        self.vertical = vertical
+    }
+
+    public var isHidden: Bool { hiddenReason != nil }
+}
+
+/// The free rules that run before anything is sent to a translation service:
+/// they mark what is clearly not worth translating.
+public enum ScreenTextFilter {
+    /// A line of speech, as (start, end, text) in the video's own language.
+    public struct SpeechCue: Sendable, Equatable {
+        public var start: Double
+        public var end: Double
+        public var text: String
+
+        public init(start: Double, end: Double, text: String) {
+            self.start = start
+            self.end = end
+            self.text = text
+        }
+    }
+
+    public struct Context: Sendable, Equatable {
+        /// Seconds; 0 when unknown (no text is then taken for a watermark).
+        public var videoDuration: Double
+        /// Picture width over height.
+        public var aspect: Double
+        /// Language codes such as "zh-Hans", "ja", "en".
+        public var targetLanguage: String?
+        public var sourceLanguage: String?
+        public var speech: [SpeechCue]
+
+        public init(
+            videoDuration: Double,
+            aspect: Double = 16.0 / 9.0,
+            targetLanguage: String? = nil,
+            sourceLanguage: String? = nil,
+            speech: [SpeechCue] = []
+        ) {
+            self.videoDuration = videoDuration
+            self.aspect = aspect
+            self.targetLanguage = targetLanguage
+            self.sourceLanguage = sourceLanguage
+            self.speech = speech
+        }
+    }
+
+    /// One candidate per track, in the same order. The first rule that applies
+    /// gives the reason; the more telling reasons come first.
+    public static func candidates(
+        from tracks: [ScreenTextTrack],
+        context: Context,
+        constants: ScreenTextConstants = .standard
+    ) -> [ScreenTextCandidate] {
+        let inSubtitleBand = subtitleBandMembers(tracks, constants: constants)
+        let watermarks = watermarkMembers(tracks, context: context, constants: constants)
+        let speech = context.speech.map { (cue: $0, text: ScreenTextMetrics.normalized($0.text)) }
+
+        return tracks.enumerated().map { index, track in
+            let vertical = ScreenTextMetrics.isVertical(
+                box: track.box, text: track.text, aspect: context.aspect, constants: constants
+            )
+            let glyphHeight = ScreenTextMetrics.glyphHeight(
+                box: track.box, text: track.text, aspect: context.aspect, constants: constants
+            )
+            let reason: ScreenTextDocument.Reason?
+            if watermarks.contains(index) {
+                reason = .watermark
+            } else if inSubtitleBand.contains(index)
+                || repeatsSpeech(track, speech: speech, constants: constants) {
+                reason = .duplicateOfSpeech
+            } else if isInTargetLanguage(
+                track.text, target: context.targetLanguage, source: context.sourceLanguage, constants: constants
+            ) {
+                reason = .alreadyTargetLanguage
+            } else if isNotWords(track.text, constants: constants) {
+                reason = .notWords
+            } else if track.duration < constants.minimumDuration {
+                reason = .tooShort
+            } else if glyphHeight < constants.minimumGlyphHeight {
+                reason = .tooSmall
+            } else if track.drift.centre > constants.movingCentreDrift
+                || track.drift.heightChange > constants.movingHeightChange {
+                reason = .moving
+            } else {
+                reason = nil
+            }
+            return ScreenTextCandidate(track: track, hiddenReason: reason, vertical: vertical)
+        }
+    }
+
+    // MARK: Speech
+
+    static func repeatsSpeech(
+        _ track: ScreenTextTrack,
+        speech: [(cue: SpeechCue, text: [Character])],
+        constants: ScreenTextConstants
+    ) -> Bool {
+        let text = ScreenTextMetrics.normalized(track.text)
+        guard !text.isEmpty else { return false }
+        return speech.contains { entry in
+            entry.cue.start <= track.end + constants.speechWindow
+                && entry.cue.end >= track.start - constants.speechWindow
+                && ScreenTextMetrics.similarity(text, entry.text) >= constants.speechSimilarity
+        }
+    }
+
+    /// Tracks of a band of burned-in subtitles: many different texts that
+    /// follow each other at the same height.
+    static func subtitleBandMembers(_ tracks: [ScreenTextTrack], constants: ScreenTextConstants) -> Set<Int> {
+        let byHeight = tracks.indices.sorted {
+            tracks[$0].box.midY != tracks[$1].box.midY ? tracks[$0].box.midY < tracks[$1].box.midY : $0 < $1
+        }
+        var bands: [[Int]] = []
+        var bandCentre = 0.0
+        for index in byHeight {
+            let centre = tracks[index].box.midY
+            if var band = bands.last, abs(centre - bandCentre) <= constants.subtitleBandTolerance {
+                band.append(index)
+                bandCentre += (centre - bandCentre) / Double(band.count)
+                bands[bands.count - 1] = band
+            } else {
+                bands.append([index])
+                bandCentre = centre
+            }
+        }
+
+        var members = Set<Int>()
+        for band in bands where band.count >= constants.subtitleBandTextCount {
+            let inOrder = band.sorted {
+                tracks[$0].start != tracks[$1].start ? tracks[$0].start < tracks[$1].start : $0 < $1
+            }
+            var texts = Set<[Character]>()
+            var previousEnd = -Double.infinity
+            for index in inOrder {
+                let track = tracks[index]
+                guard track.start >= previousEnd - constants.subtitleBandOverlapSlack else { continue }
+                previousEnd = track.end
+                texts.insert(ScreenTextMetrics.normalized(track.text))
+            }
+            if texts.count >= constants.subtitleBandTextCount { members.formUnion(band) }
+        }
+        return members
+    }
+
+    // MARK: Watermarks
+
+    /// Small texts near an edge that are there for a large part of the video.
+    /// A watermark that scene cuts broke into several tracks is added up.
+    static func watermarkMembers(
+        _ tracks: [ScreenTextTrack],
+        context: Context,
+        constants: ScreenTextConstants
+    ) -> Set<Int> {
+        guard context.videoDuration.isFinite, context.videoDuration > 0 else { return [] }
+        let possible = tracks.indices.filter { index in
+            let track = tracks[index]
+            let box = track.box
+            let edgeDistance = min(box.midX, box.midY, 1 - box.midX, 1 - box.midY)
+            let glyphHeight = ScreenTextMetrics.glyphHeight(
+                box: box, text: track.text, aspect: context.aspect, constants: constants
+            )
+            return edgeDistance <= constants.watermarkEdgeDistance
+                && glyphHeight < constants.watermarkMaximumGlyphHeight
+        }
+        let texts = possible.map { ScreenTextMetrics.normalized(tracks[$0].text) }
+        var members = Set<Int>()
+        for (position, index) in possible.enumerated() {
+            var presence = 0.0
+            for (otherPosition, other) in possible.enumerated() {
+                guard other == index
+                    || (tracks[index].box.intersectionOverUnion(tracks[other].box) >= constants.linkBoxIoU
+                        && ScreenTextMetrics.similarity(texts[position], texts[otherPosition])
+                            >= constants.linkTextSimilarity) else { continue }
+                presence += tracks[other].duration
+            }
+            if presence >= constants.watermarkPresence * context.videoDuration { members.insert(index) }
+        }
+        return members
+    }
+
+    // MARK: Content
+
+    /// Mostly digits, punctuation and symbols, or nothing but links, account
+    /// names and hashtags.
+    static func isNotWords(_ text: String, constants: ScreenTextConstants = .standard) -> Bool {
+        let tokens = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !tokens.isEmpty else { return true }
+        if tokens.allSatisfy(isLinkOrHandle) { return true }
+        let characters = text.filter { !$0.isWhitespace }
+        let nonWords = characters.filter { !$0.isLetter }.count
+        return Double(nonWords) / Double(characters.count) >= constants.nonWordShare
+    }
+
+    static func isLinkOrHandle(_ token: String) -> Bool {
+        let lower = token.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("www.") { return true }
+        if (token.hasPrefix("@") || token.hasPrefix("#") || token.hasPrefix("＠") || token.hasPrefix("＃")),
+           token.count > 1 {
+            return true
+        }
+        // A bare domain, with or without a path: "example.com/page".
+        let host = lower.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2, let last = labels.last, (2...10).contains(last.count),
+              last.allSatisfy({ $0.isASCII && $0.isLetter }) else { return false }
+        return labels.allSatisfy { label in
+            !label.isEmpty && label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+        }
+    }
+
+    // MARK: Script
+
+    enum Script: Hashable {
+        case han, kana, hangul, latin, cyrillic, arabic, hebrew, greek, thai, devanagari
+    }
+
+    static func script(of scalar: Unicode.Scalar) -> Script? {
+        switch scalar.value {
+        case 0x4E00...0x9FFF, 0x3400...0x4DBF, 0xF900...0xFAFF, 0x20000...0x2FA1F: return .han
+        case 0x3040...0x30FF, 0x31F0...0x31FF, 0xFF66...0xFF9F: return .kana
+        case 0xAC00...0xD7AF, 0x1100...0x11FF, 0x3130...0x318F: return .hangul
+        case 0x0041...0x005A, 0x0061...0x007A, 0x00C0...0x024F, 0xFF21...0xFF3A, 0xFF41...0xFF5A: return .latin
+        case 0x0400...0x052F: return .cyrillic
+        case 0x0600...0x06FF, 0x0750...0x077F: return .arabic
+        case 0x0590...0x05FF: return .hebrew
+        case 0x0370...0x03FF: return .greek
+        case 0x0E00...0x0E7F: return .thai
+        case 0x0900...0x097F: return .devanagari
+        default: return nil
+        }
+    }
+
+    /// The scripts a language is written in, the telling one first; nil for a
+    /// language this build has no rule for.
+    static func scripts(ofLanguage code: String?) -> [Script]? {
+        guard let code = code?.lowercased(), let language = code.split(whereSeparator: { $0 == "-" || $0 == "_" }).first
+        else { return nil }
+        switch language {
+        case "zh", "yue", "cmn": return [.han]
+        case "ja": return [.kana, .han]
+        case "ko": return [.hangul]
+        case "ru", "uk", "bg", "sr", "be", "kk", "mk": return [.cyrillic]
+        case "ar", "fa", "ur": return [.arabic]
+        case "he": return [.hebrew]
+        case "el": return [.greek]
+        case "th": return [.thai]
+        case "hi", "mr", "ne": return [.devanagari]
+        case "en", "fr", "de", "es", "pt", "it", "nl", "sv", "da", "nb", "no", "fi", "pl", "cs", "tr", "vi", "id",
+             "ms", "ro", "hu", "ca", "hr", "sk", "sl", "lt", "lv", "et", "tl", "sw":
+            return [.latin]
+        default: return nil
+        }
+    }
+
+    /// Whether a viewer who reads the target language can already read `text`.
+    ///
+    /// Only the script is looked at, so the rule stays silent where a script
+    /// does not tell languages apart: a Latin-script target is only assumed
+    /// when the video's own language is written in another script.
+    static func isInTargetLanguage(
+        _ text: String,
+        target: String?,
+        source: String?,
+        constants: ScreenTextConstants = .standard
+    ) -> Bool {
+        guard let targetScripts = scripts(ofLanguage: target), let telling = targetScripts.first else { return false }
+        var counts: [Script: Int] = [:]
+        var letters = 0
+        for scalar in text.unicodeScalars {
+            guard let script = script(of: scalar) else { continue }
+            counts[script, default: 0] += 1
+            letters += 1
+        }
+        guard letters > 0 else { return false }
+        let share = { (scripts: [Script]) -> Double in
+            Double(scripts.reduce(0) { $0 + (counts[$1] ?? 0) }) / Double(letters)
+        }
+        let sourceScripts = scripts(ofLanguage: source)
+
+        switch telling {
+        case .han:
+            // Chinese: Han without kana or hangul (Japanese and Korean use Han too).
+            // On a Japanese video Han alone is most likely Japanese (立入禁止,
+            // 営業中), which a Chinese reader often cannot read: left to the
+            // selection step.
+            if let sourceScripts, sourceScripts.contains(.kana) { return false }
+            return counts[.kana] == nil && counts[.hangul] == nil && share([.han]) >= constants.targetScriptShare
+        case .kana:
+            // Japanese: kana settles it. Han alone could be Chinese, which a
+            // Japanese reader does not read, unless the video is not Chinese.
+            if counts[.kana] != nil { return share([.kana, .han]) >= constants.targetScriptShare }
+            return sourceScripts != nil && sourceScripts != [.han] && counts[.hangul] == nil
+                && share([.han]) >= constants.targetScriptShare
+        case .hangul, .hebrew, .greek, .thai, .devanagari:
+            return share([telling]) >= constants.targetScriptShare
+        case .latin, .cyrillic, .arabic:
+            // Shared by many languages: French on screen is not English.
+            guard let sourceScripts, !sourceScripts.contains(telling) else { return false }
+            return share([telling]) >= constants.targetScriptShare
+        }
+    }
+}
