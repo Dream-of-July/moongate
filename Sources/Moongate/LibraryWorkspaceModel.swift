@@ -2127,19 +2127,21 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     private func rebuildProjectionCache() {
         durableMembershipSignatures = LibraryProjection.membershipSignatures(in: envelope)
-        // Subtitles are read only once someone searches, and off the main thread;
-        // items whose text arrives later appear when it does.
+        // Subtitles are read only once someone searches, and both reading and
+        // matching run off the main thread: only the matching ids come back,
+        // and items whose hit arrives later appear when it does.
         let isSearching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if isSearching {
             let root = ViewModel.appDownloadsDirectory
             subtitleSearch.prepare(envelope.items.compactMap { SubtitleSource(item: $0, root: root) })
         }
+        subtitleSearch.search(searchText)
         projectedItems = LibraryProjection.items(
             in: envelope,
             filter: sidebarDestination.libraryFilter,
             searchQuery: searchText,
             liveProcessing: liveProcessing,
-            subtitleText: isSearching ? subtitleSearch.texts : [:]
+            subtitleMatches: isSearching ? subtitleSearch.matches(for: searchText) : []
         )
         sidebarCounts = LibraryProjection.sidebarCounts(
             in: envelope,

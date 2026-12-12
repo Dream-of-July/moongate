@@ -84,7 +84,7 @@ public enum LibraryProjection {
         filter: LibraryFilter = .all,
         searchQuery: String = "",
         liveProcessing: [UUID: ProcessingSummary] = [:],
-        subtitleText: [UUID: String] = [:]
+        subtitleMatches: Set<UUID> = []
     ) -> [LibraryProjectedItem] {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let projections = envelope.items.map { item in
@@ -96,7 +96,7 @@ public enum LibraryProjection {
 
         return projections
             .filter { matches($0, filter: filter) }
-            .filter { matches($0, searchQuery: query, subtitleText: subtitleText[$0.item.id]) }
+            .filter { matches($0, searchQuery: query) || (!query.isEmpty && subtitleMatches.contains($0.item.id)) }
             .sorted(by: sort)
     }
 
@@ -119,17 +119,34 @@ public enum LibraryProjection {
         }
     }
 
-    /// Title, note and tags as before; `subtitleText` (the item's subtitle,
-    /// when the caller has read it) is searched the same way.
-    private static func matches(
-        _ projection: LibraryProjectedItem, searchQuery: String, subtitleText: String?
-    ) -> Bool {
+    private static func matches(_ projection: LibraryProjectedItem, searchQuery: String) -> Bool {
         guard !searchQuery.isEmpty else { return true }
         let searchable = [projection.item.title, projection.item.note ?? ""] + projection.item.tags
-            + (subtitleText.map { [$0] } ?? [])
         return searchable.contains {
             $0.range(of: searchQuery, options: [.caseInsensitive, .diacriticInsensitive]) != nil
         }
+    }
+
+    // MARK: Subtitle search
+
+    /// Text folded once for subtitle search: case and diacritics removed,
+    /// so each query is a plain literal scan instead of a folding compare.
+    public static func foldedForSearch(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
+
+    /// The items whose folded subtitle text contains the query. Meant to run
+    /// off the main thread; it stops early (returning what it has) once the
+    /// surrounding task is cancelled, because a newer query replaces it.
+    public static func subtitleMatches(query: String, in foldedTexts: [UUID: String]) -> Set<UUID> {
+        let needle = foldedForSearch(query.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !needle.isEmpty else { return [] }
+        var found = Set<UUID>()
+        for (id, text) in foldedTexts {
+            if Task.isCancelled { break }
+            if text.range(of: needle, options: .literal) != nil { found.insert(id) }
+        }
+        return found
     }
 
     private static func sort(_ lhs: LibraryProjectedItem, _ rhs: LibraryProjectedItem) -> Bool {

@@ -29,6 +29,11 @@ final class PlaybackSession {
     /// The picture's size once AVFoundation knows it.
     private(set) var videoSize: CGSize?
 
+    /// The subtitle switch only acts on a picture that is on screen and a
+    /// subtitle that was read. Without a picture (missing, undecodable or
+    /// still being checked) the switch and its menu commands are disabled.
+    var canSwitchMode: Bool { player != nil && subtitleState == .loaded }
+
     var currentCue: SubtitleDocument.Cue? {
         guard let document, let currentCueIndex, document.cues.indices.contains(currentCueIndex) else { return nil }
         return document.cues[currentCueIndex]
@@ -109,7 +114,9 @@ final class PlaybackSession {
     /// The page is gone. Coming back reads the subtitle again if this read
     /// was cut short, and the next picture view follows playback again.
     func close() {
-        if loadTask != nil, subtitleState == .loading { subtitleKey = nil }
+        // Any unfinished read, including a reload while an older document is
+        // still shown, is forgotten so the next appearance starts it again.
+        if loadTask != nil { subtitleKey = nil }
         loadTask?.cancel()
         loadTask = nil
         detachView()

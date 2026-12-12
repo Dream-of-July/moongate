@@ -161,6 +161,44 @@ final class PlayerSubtitleTests: XCTestCase {
         XCTAssertEqual(session.document, document)
     }
 
+    func testLeavingThePageDuringAReloadReadsTheNewSubtitleOnReturn() async {
+        let session = PlaybackSession(defaults: defaults)
+        let first = originalOnly
+        let second = bilingual
+        session.loadSubtitle(key: "v1") { first }
+        await waitUntil { session.document == first }
+
+        // A new version arrives while the old document is shown; the page
+        // leaves before the read finishes.
+        session.loadSubtitle(key: "v2") {
+            Thread.sleep(forTimeInterval: 0.2)
+            return nil
+        }
+        XCTAssertEqual(session.subtitleState, .loaded, "the old document stays on screen meanwhile")
+        session.close()
+        session.loadSubtitle(key: "v2") { second }
+        await waitUntil { session.document == second }
+        XCTAssertEqual(session.document, second, "the interrupted reload is started again")
+    }
+
+    func testSubtitleSwitchNeedsAPictureOnScreen() {
+        let session = PlaybackSession(defaults: defaults)
+        session.setDocument(bilingual)
+        XCTAssertFalse(session.canSwitchMode, "the subtitle reads fine, but no picture is on screen")
+        session.setVideo(URL(fileURLWithPath: "/nonexistent-clean.mp4"), hasBurnedSubtitles: false)
+        XCTAssertTrue(session.canSwitchMode)
+        session.setVideo(nil, hasBurnedSubtitles: false)
+        XCTAssertFalse(session.canSwitchMode, "the picture went away (moved, undecodable)")
+
+        let empty = PlaybackSession(defaults: defaults)
+        empty.setVideo(URL(fileURLWithPath: "/nonexistent-clean.mp4"), hasBurnedSubtitles: false)
+        XCTAssertFalse(empty.canSwitchMode, "still reading the subtitle")
+        empty.setDocument(nil)
+        XCTAssertFalse(empty.canSwitchMode, "no subtitle")
+        session.close()
+        empty.close()
+    }
+
     // MARK: Cue lookup
 
     func testSeekingFindsTheCueOnScreen() {
@@ -339,6 +377,37 @@ final class PlayerSubtitleTests: XCTestCase {
         XCTAssertNil(follow.scrollTarget(current: 2, visible: Transcript.filter(rows, query: "hello")))
     }
 
+    func testTranscriptInteraction() {
+        XCTAssertEqual(TranscriptInteraction.escape(query: "hello"), .clearQuery)
+        XCTAssertEqual(TranscriptInteraction.escape(query: ""), .leaveField,
+                       "Esc in an empty field lets go, so the next Esc goes back")
+
+        XCTAssertTrue(TranscriptInteraction.clickPlays(modifiers: []),
+                      "a plain click plays, even on the row already selected")
+        XCTAssertTrue(TranscriptInteraction.clickPlays(modifiers: [.option, .capsLock]))
+        XCTAssertFalse(TranscriptInteraction.clickPlays(modifiers: [.command]), "⌘-click only extends the selection")
+        XCTAssertFalse(TranscriptInteraction.clickPlays(modifiers: [.shift]))
+
+        XCTAssertNil(TranscriptInteraction.scrollAnimation(reduceMotion: true), "Reduce Motion: no gliding")
+        XCTAssertNotNil(TranscriptInteraction.scrollAnimation(reduceMotion: false))
+    }
+
+    func testPlayerStringsUseTheAppsOwnTerms() {
+        let keys = [L.Subtitles.burnedVideoHelp, L.Subtitles.noSubtitleHelp, L.Subtitles.copyCue, L.Subtitles.copyAllCues]
+        for language in ResolvedLanguage.allCases {
+            for key in keys {
+                let text = LocalizedStrings.string(key, language: language)
+                for avoided in ["软字幕", "軟字幕", "拷贝", "拷貝", "這個影片", "soft subtitle"] {
+                    XCTAssertFalse(text.contains(avoided), "\(language) \(key): \(text)")
+                }
+            }
+        }
+        XCTAssertEqual(LocalizedStrings.string(L.Subtitles.copyCue, language: .zhHans), "复制")
+        XCTAssertEqual(LocalizedStrings.string(L.Subtitles.copyCue, language: .zhHant), "複製")
+        XCTAssertTrue(LocalizedStrings.string(L.Subtitles.burnedVideoHelp, language: .zhHans).contains("压进画面"))
+        XCTAssertTrue(LocalizedStrings.string(L.Subtitles.burnedVideoHelp, language: .zhHant).contains("壓進畫面"))
+    }
+
     // MARK: Library search
 
     func testLibrarySearchMatchesSubtitleText() {
@@ -346,28 +415,38 @@ final class PlayerSubtitleTests: XCTestCase {
         let other = LibraryItem(title: "Other")
         let envelope = LibraryEnvelope(items: [talk, other])
         XCTAssertTrue(LibraryProjection.items(in: envelope, searchQuery: "再见").isEmpty)
-        let found = LibraryProjection.items(
-            in: envelope, searchQuery: "再见", subtitleText: [talk.id: bilingual.searchableText]
-        )
+        let folded = [talk.id: LibraryProjection.foldedForSearch(bilingual.searchableText)]
+        let matches = LibraryProjection.subtitleMatches(query: "再见", in: folded)
+        XCTAssertEqual(matches, [talk.id])
+        let found = LibraryProjection.items(in: envelope, searchQuery: "再见", subtitleMatches: matches)
         XCTAssertEqual(found.map(\.item.id), [talk.id])
         XCTAssertEqual(
-            LibraryProjection.items(in: envelope, searchQuery: "other", subtitleText: [talk.id: bilingual.searchableText])
-                .map(\.item.id),
-            [other.id],
-            "titles are still searched"
+            Set(LibraryProjection.items(in: envelope, searchQuery: "other", subtitleMatches: [talk.id]).map(\.item.id)),
+            [other.id, talk.id],
+            "titles are still searched; subtitle hits are added to them"
         )
+        XCTAssertEqual(LibraryProjection.items(in: envelope, searchQuery: "  ", subtitleMatches: [talk.id]).count, 2,
+                       "no search shows everything")
         XCTAssertEqual(bilingual.searchableText, "你好\nHello\nNASA is here\n再见\nBye now")
+    }
+
+    func testSubtitleMatchingIgnoresCaseAndAccentsLikeTitleSearch() {
+        let id = UUID()
+        let folded = [id: LibraryProjection.foldedForSearch("Un Café à Paris\nNASA")]
+        XCTAssertEqual(LibraryProjection.subtitleMatches(query: "cafe a", in: folded), [id])
+        XCTAssertEqual(LibraryProjection.subtitleMatches(query: "  nasa ", in: folded), [id], "the query is trimmed")
+        XCTAssertEqual(LibraryProjection.subtitleMatches(query: "CAFÉ", in: folded), [id])
+        XCTAssertTrue(LibraryProjection.subtitleMatches(query: "tokyo", in: folded).isEmpty)
+        XCTAssertTrue(LibraryProjection.subtitleMatches(query: " ", in: folded).isEmpty)
     }
 
     func testSubtitleSearchIndexReadsEachVersionOnce() async throws {
         let reads = Counter()
-        let index = SubtitleSearchIndex(read: { source in
+        let index = SubtitleSearchIndex(debounce: .zero, read: { source in
             reads.increment()
-            return "text of \(source.version.number)"
+            return "Text of \(source.version.number)"
         })
         let root = URL(fileURLWithPath: "/lib")
-        var changes = 0
-        index.onChange = { changes += 1 }
         let srt = try LibraryArtifact(role: .translatedSubtitle, relativePath: "a/Talk.en.zh-Hans.srt")
         var item = LibraryItem(title: "Talk", versions: [version(1, [srt])])
         let noSubtitle = LibraryItem(title: "Plain", versions: [version(1, [])])
@@ -375,8 +454,7 @@ final class PlayerSubtitleTests: XCTestCase {
 
         index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
         await index.settle()
-        XCTAssertEqual(index.texts[item.id], "text of 1")
-        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(index.texts[item.id], "text of 1", "text is kept folded for search")
 
         index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
         await index.settle()
@@ -390,6 +468,80 @@ final class PlayerSubtitleTests: XCTestCase {
 
         index.prepare([])
         XCTAssertNil(index.texts[item.id], "a removed item is forgotten")
+    }
+
+    func testSubtitleSearchIndexMatchesOffTheMainThreadAndDropsStaleQueries() async throws {
+        let root = URL(fileURLWithPath: "/lib")
+        let srt = try LibraryArtifact(role: .translatedSubtitle, relativePath: "a/Talk.en.zh-Hans.srt")
+        let hello = LibraryItem(title: "A", versions: [version(1, [srt])])
+        let bye = LibraryItem(title: "B", versions: [version(1, [srt])])
+        let texts = [hello.id: "Hello there", bye.id: "Goodbye"]
+        let index = SubtitleSearchIndex(debounce: .zero, read: { texts[$0.itemID] })
+        var changes = 0
+        index.onChange = { changes += 1 }
+
+        index.search("hello")
+        index.prepare([hello, bye].compactMap { SubtitleSource(item: $0, root: root) })
+        XCTAssertEqual(index.matches(for: "hello"), [], "nothing is matched before the text is read")
+        await index.settle()
+        XCTAssertEqual(index.matches(for: "hello"), [hello.id], "text that arrives later is matched")
+        XCTAssertEqual(changes, 1)
+
+        index.search("hello")
+        await index.settle()
+        XCTAssertEqual(changes, 1, "asking again for the same query does not match again")
+
+        index.search("hell")
+        XCTAssertEqual(index.matches(for: "hell"), [hello.id],
+                       "while a shorter query is matched, the longer query's hits still match it")
+        index.search("o")
+        XCTAssertEqual(index.matches(for: "o"), [hello.id], "still a subset of the real answer")
+        index.search("bye")
+        XCTAssertEqual(index.matches(for: "bye"), [], "an unrelated query never shows the old hits")
+        await index.settle()
+        XCTAssertEqual(index.matches(for: "bye"), [bye.id])
+        XCTAssertEqual(index.matches(for: "hello"), [], "only the latest query keeps its answer")
+
+        index.search("")
+        await index.settle()
+        XCTAssertEqual(index.matches(for: ""), [], "an empty query matches nothing by subtitle")
+
+        index.search("goodbye")
+        index.prepare([hello].compactMap { SubtitleSource(item: $0, root: root) })
+        await index.settle()
+        XCTAssertEqual(index.matches(for: "goodbye"), [], "a removed item is no longer a hit")
+    }
+
+    func testSubtitleSearchKeepsTheMainThreadFreeOnALargeLibrary() async throws {
+        // 200 items with about 300 KB of subtitle text each (60 MB in all):
+        // the old projection scanned all of it on the main thread per keystroke.
+        let root = URL(fileURLWithPath: "/lib")
+        let srt = try LibraryArtifact(role: .translatedSubtitle, relativePath: "a/Talk.en.zh-Hans.srt")
+        let items = (0 ..< 200).map { LibraryItem(title: "Item \($0)", versions: [version(1, [srt])]) }
+        let target = items[137].id
+        let filler = String(repeating: "Lorem ipsum dolor sit amet 你好世界 ", count: 8_000)
+        let index = SubtitleSearchIndex(debounce: .zero, read: { source in
+            source.itemID == target ? filler + "needle in the haystack" : filler
+        })
+        index.prepare(items.compactMap { SubtitleSource(item: $0, root: root) })
+        await index.settle()
+
+        let envelope = LibraryEnvelope(items: items)
+        let clock = ContinuousClock()
+        let mainThreadCost = clock.measure {
+            for query in ["n", "ne", "nee", "need", "needl", "needle"] {
+                index.search(query)
+                _ = LibraryProjection.items(in: envelope, searchQuery: query, subtitleMatches: index.matches(for: query))
+            }
+        }
+        XCTAssertLessThan(mainThreadCost, .milliseconds(500), "typing only schedules work; no text is scanned here")
+        await index.settle()
+        XCTAssertEqual(index.matches(for: "needle"), [target])
+        XCTAssertEqual(
+            LibraryProjection.items(in: envelope, searchQuery: "needle", subtitleMatches: index.matches(for: "needle"))
+                .map(\.item.id),
+            [target]
+        )
     }
 
     func testSubtitleSourceReadsTheFilesBesideTheVideo() throws {

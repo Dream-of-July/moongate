@@ -41,6 +41,8 @@ struct TranscriptList: View {
     @State private var query = ""
     @State private var follow = TranscriptFollow()
     @State private var selection: Set<Int> = []
+    @FocusState private var searchFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var localizer: Localizer
 
     private var rows: [TranscriptRow] { Transcript.rows(session.document, mode: session.mode) }
@@ -68,6 +70,12 @@ struct TranscriptList: View {
                     TranscriptRowView(row: row, isCurrent: row.id == current, nowPlaying: localizer.t(L.Subtitles.nowPlaying))
                         .tag(row.id)
                         .id(row.id)
+                        .contentShape(Rectangle())
+                        // Selection alone misses a click on the row that is
+                        // already selected; replaying a line is that click.
+                        .simultaneousGesture(TapGesture().onEnded {
+                            if TranscriptInteraction.clickPlays(modifiers: NSEvent.modifierFlags) { play(row.id) }
+                        })
                         .listRowBackground(
                             row.id == current
                                 ? RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -97,7 +105,7 @@ struct TranscriptList: View {
             }
             .onChange(of: current) { _, index in
                 guard let target = follow.scrollTarget(current: index, visible: visible) else { return }
-                withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(target, anchor: .center) }
+                scroll(proxy, to: target)
             }
             .onScrollPhaseChange { _, phase in
                 if phase == .interacting { follow.userScrolled() }
@@ -114,7 +122,7 @@ struct TranscriptList: View {
                 if follow.showsReturnButton(current: current, visible: visible), let index = current {
                     Button(localizer.t(L.Subtitles.backToCurrent), systemImage: "arrow.down.to.line") {
                         follow.resume()
-                        withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(index, anchor: .center) }
+                        scroll(proxy, to: index)
                     }
                     .buttonStyle(.glass)
                     .padding(.bottom, Spacing.lg)
@@ -131,7 +139,13 @@ struct TranscriptList: View {
                 .accessibilityHidden(true)
             TextField(localizer.t(L.Subtitles.searchTranscript), text: $query)
                 .textFieldStyle(.plain)
-                .onExitCommand { query = "" }
+                .focused($searchFocused)
+                .onExitCommand {
+                    switch TranscriptInteraction.escape(query: query) {
+                    case .clearQuery: query = ""
+                    case .leaveField: searchFocused = false
+                    }
+                }
             if !query.isEmpty {
                 Button(localizer.t(L.Subtitles.clearSearch), systemImage: "xmark.circle.fill") { query = "" }
                     .buttonStyle(.plain)
@@ -145,6 +159,14 @@ struct TranscriptList: View {
         .background(.quaternary.opacity(0.6), in: Capsule())
         .padding(.horizontal, Spacing.lg)
         .padding(.bottom, Spacing.sm)
+    }
+
+    private func scroll(_ proxy: ScrollViewProxy, to index: Int) {
+        if let animation = TranscriptInteraction.scrollAnimation(reduceMotion: reduceMotion) {
+            withAnimation(animation) { proxy.scrollTo(index, anchor: .center) }
+        } else {
+            proxy.scrollTo(index, anchor: .center)
+        }
     }
 
     private func play(_ index: Int) {

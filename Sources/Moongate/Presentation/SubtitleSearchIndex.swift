@@ -50,26 +50,52 @@ enum LibraryFileLocation {
 
 /// The subtitle text of every item, for library search. Read lazily (only
 /// once someone searches), off the main thread, and once per item version.
+/// Matching runs off the main thread too: the main actor only ever receives
+/// a set of matching item ids, so typing never scans subtitle text there.
 @MainActor
 final class SubtitleSearchIndex {
+    /// Folded subtitle text per item (see `LibraryProjection.foldedForSearch`).
     private(set) var texts: [UUID: String] = [:]
     /// The key of what is read or being read, per item.
     private var keys: [UUID: String] = [:]
     private var running: [UUID: Task<Void, Never>] = [:]
     private let read: @Sendable (SubtitleSource) -> String?
-    /// Called on the main actor after new text arrived.
+    private let debounce: Duration
+
+    /// Bumped whenever `texts` changes, so a finished match knows it is stale.
+    private var generation = 0
+    /// The query (trimmed) the caller wants matched; empty when not searching.
+    private var wantedQuery = ""
+    /// What the running or last match was started for.
+    private var scheduled: (query: String, generation: Int)?
+    private var matchTask: Task<Void, Never>?
+    /// The last finished match, and the query it answers.
+    private var matched: (query: String, ids: Set<UUID>) = ("", [])
+
+    /// Called on the main actor after new text arrived or a match finished
+    /// with a different result.
     var onChange: (() -> Void)?
 
-    init(read: @escaping @Sendable (SubtitleSource) -> String? = { $0.load()?.searchableText }) {
+    init(
+        debounce: Duration = .milliseconds(150),
+        read: @escaping @Sendable (SubtitleSource) -> String? = { $0.load()?.searchableText }
+    ) {
+        self.debounce = debounce
         self.read = read
     }
 
     /// Starts reading what is new or changed and forgets items that are gone.
     func prepare(_ sources: [SubtitleSource]) {
         let wanted = Set(sources.map(\.itemID))
+        var removed = false
         for id in keys.keys where !wanted.contains(id) {
             keys[id] = nil
-            texts[id] = nil
+            if texts.removeValue(forKey: id) != nil { removed = true }
+        }
+        if removed {
+            generation += 1
+            matched.ids.formIntersection(wanted)
+            scheduleMatch()
         }
         let pending = sources.filter { keys[$0.itemID] != $0.key }
         guard !pending.isEmpty else { return }
@@ -78,7 +104,9 @@ final class SubtitleSearchIndex {
         let batch = UUID()
         let task = Task { [weak self] in
             let results = await Task.detached(priority: .utility) {
-                pending.map { (id: $0.itemID, key: $0.key, text: read($0)) }
+                pending.map { source in
+                    (id: source.itemID, key: source.key, text: read(source).map(LibraryProjection.foldedForSearch))
+                }
             }.value
             self?.store(results, batch: batch)
         }
@@ -95,13 +123,83 @@ final class SubtitleSearchIndex {
                 changed = true
             }
         }
-        if changed { onChange?() }
+        guard changed else { return }
+        generation += 1
+        scheduleMatch()
     }
 
-    /// Waits for every read started so far (tests).
+    /// Asks for the items whose subtitle contains `query`. Cheap to call on
+    /// every projection rebuild: nothing restarts unless the query or the
+    /// text changed. An empty query stops matching.
+    func search(_ query: String) {
+        wantedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        scheduleMatch()
+    }
+
+    /// The matching ids to show for `query` right now. A result for an older,
+    /// longer query is reused while the new one is computed: everything that
+    /// contains the longer text also contains the shorter one, so nothing is
+    /// shown that does not match. Anything else waits for its own result.
+    func matches(for query: String) -> Set<UUID> {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty, !matched.query.isEmpty else { return [] }
+        if matched.query == query { return matched.ids }
+        let folded = LibraryProjection.foldedForSearch(query)
+        return LibraryProjection.foldedForSearch(matched.query).contains(folded) ? matched.ids : []
+    }
+
+    private func scheduleMatch() {
+        let query = wantedQuery
+        guard !query.isEmpty else {
+            matchTask?.cancel()
+            matchTask = nil
+            scheduled = nil
+            return
+        }
+        if let scheduled, scheduled.query == query, scheduled.generation == generation { return }
+        matchTask?.cancel()
+        let generation = generation
+        scheduled = (query, generation)
+        let texts = texts
+        let debounce = debounce
+        matchTask = Task { [weak self] in
+            if debounce > .zero {
+                try? await Task.sleep(for: debounce)
+            }
+            guard !Task.isCancelled else { return }
+            let work = Task.detached(priority: .userInitiated) {
+                LibraryProjection.subtitleMatches(query: query, in: texts)
+            }
+            let ids = await withTaskCancellationHandler {
+                await work.value
+            } onCancel: {
+                work.cancel()
+            }
+            guard !Task.isCancelled else { return }
+            self?.finishMatch(query: query, generation: generation, ids: ids)
+        }
+    }
+
+    private func finishMatch(query: String, generation: Int, ids: Set<UUID>) {
+        // Only the answer to what is wanted now, over the text held now, is kept.
+        guard query == wantedQuery, generation == self.generation else { return }
+        // Tell the caller only when what it shows for this query changes.
+        let shown = matches(for: query)
+        matched = (query, ids)
+        if shown != ids { onChange?() }
+    }
+
+    /// Waits for every read and match started so far (tests).
     func settle() async {
-        while let task = running.values.first {
-            await task.value
+        while true {
+            if let task = running.values.first {
+                await task.value
+            } else if let task = matchTask {
+                await task.value
+                if matchTask == task { matchTask = nil }
+            } else {
+                return
+            }
         }
     }
 }

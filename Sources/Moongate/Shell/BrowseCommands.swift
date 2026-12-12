@@ -165,7 +165,8 @@ private struct BrowseViewMenuItems: View {
 // MARK: - Subtitles
 
 /// The player's subtitle switch in the View menu, with its shortcuts. Disabled
-/// unless a video's page is open and has that subtitle.
+/// unless a video's page is open, its picture is on screen, and it has that
+/// subtitle.
 private struct SubtitleMenuItems: View {
     let target: BrowseCommandTarget?
     let focusedSession: PlaybackSession?
@@ -188,7 +189,7 @@ private struct SubtitleMenuItems: View {
                     set: { if $0 { session?.select(mode) } }
                 ))
                 .keyboardShortcut(key, modifiers: [.command, .control])
-                .disabled(session?.subtitleState != .loaded || session?.availability.allows(mode) != true)
+                .disabled(session?.canSwitchMode != true || session?.availability.allows(mode) != true)
             }
         }
         .disabled(session == nil)

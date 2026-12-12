@@ -902,7 +902,7 @@ extension LocalizationTables {
         L.Subtitles.modeBilingual: "Bilingual",
         L.Subtitles.modeOff: "Off",
         L.Subtitles.modePickerHelp: "Choose the subtitles shown on the video",
-        L.Subtitles.burnedVideoHelp: "This video already has subtitles in the picture, so soft subtitles start off",
+        L.Subtitles.burnedVideoHelp: "Subtitles are already burned into this video, so they start off here",
         L.Subtitles.noSubtitleHelp: "This video has no subtitles",
         L.Subtitles.inspectorPicker: "Inspector Content",
         L.Subtitles.transcriptTab: "Transcript",

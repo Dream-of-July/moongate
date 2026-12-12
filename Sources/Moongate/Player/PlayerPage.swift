@@ -182,7 +182,7 @@ struct SubtitleModePicker: View {
             }
         }
         .pickerStyle(.segmented)
-        .disabled(session.subtitleState != .loaded)
+        .disabled(!session.canSwitchMode)
         .help(help)
         .accessibilityLabel(localizer.t(L.Subtitles.modePicker))
         .accessibilityHint(help)

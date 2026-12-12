@@ -903,8 +903,8 @@ extension LocalizationTables {
         L.Subtitles.modeBilingual: "雙語",
         L.Subtitles.modeOff: "關閉",
         L.Subtitles.modePickerHelp: "選擇畫面上顯示的字幕",
-        L.Subtitles.burnedVideoHelp: "這個影片的畫面裡已經有字幕，所以軟字幕預設關閉",
-        L.Subtitles.noSubtitleHelp: "這個影片沒有字幕",
+        L.Subtitles.burnedVideoHelp: "這支影片的字幕已壓進畫面，所以這裡預設不再疊加字幕",
+        L.Subtitles.noSubtitleHelp: "這支影片沒有字幕",
         L.Subtitles.inspectorPicker: "檢查器內容",
         L.Subtitles.transcriptTab: "字幕稿",
         L.Subtitles.infoTab: "資訊",
@@ -912,8 +912,8 @@ extension LocalizationTables {
         L.Subtitles.clearSearch: "清除搜尋",
         L.Subtitles.loadingTranscript: "正在讀取字幕",
         L.Subtitles.backToCurrent: "回到目前",
-        L.Subtitles.copyCue: "拷貝",
-        L.Subtitles.copyAllCues: "拷貝列表中的全部字幕",
+        L.Subtitles.copyCue: "複製",
+        L.Subtitles.copyAllCues: "複製列表中的全部字幕",
         L.Subtitles.nowPlaying: "正在播放",
 
     ]
