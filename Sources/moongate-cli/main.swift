@@ -15,6 +15,7 @@ func printErr(_ message: String) {
 
 let usageText = """
 用法：
+  moongate-cli components status|ensure|update|force <yt-dlp|deno>|rollback <yt-dlp|deno> [--root <目录>]
   moongate-cli resolve <url>
   moongate-cli analyze <url>
   moongate-cli download <url> --video-id <id> --format <formatID> \
@@ -275,6 +276,52 @@ final class ProgressPrinter: @unchecked Sendable {
             print("下载完成")
         }
         lastPhase = p.phase
+    }
+}
+
+// MARK: - 组件
+
+func runComponents(_ args: [String]) async throws {
+    var rest = args
+    var root: URL?
+    if let flag = rest.firstIndex(of: "--root"), flag + 1 < rest.count {
+        root = URL(fileURLWithPath: rest[flag + 1], isDirectory: true)
+        rest.removeSubrange(flag...(flag + 1))
+    }
+    let manager = ComponentManager.standard(rootDirectory: root)
+    let progress: ComponentManager.ProgressHandler = { update in
+        printErr("  \(update.component.rawValue) \(update.phase) \(Int(update.fraction * 100))%")
+    }
+    func component(_ index: Int) throws -> ManagedComponentID {
+        guard rest.count > index, let id = ManagedComponentID(rawValue: rest[index]) else {
+            printErr("要写 yt-dlp 或 deno。\n" + usageText)
+            exit(1)
+        }
+        return id
+    }
+    switch rest.first ?? "status" {
+    case "status":
+        break
+    case "ensure":
+        let ready = try await manager.ensureReady(progress: progress)
+        for (id, location) in ready.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+            print("\(id.rawValue)：\(location.path)（\(location.source)）")
+        }
+    case "update":
+        for (id, outcome) in await manager.updateIfDue(progress: progress) {
+            print("\(id.rawValue)：\(outcome)")
+        }
+    case "force":
+        print(try await manager.forceUpdate(try component(1), progress: progress))
+    case "rollback":
+        let record = try await manager.rollback(try component(1))
+        print("已回到 \(record.version)")
+    default:
+        printErr(usageText)
+        exit(1)
+    }
+    for status in await manager.statuses() {
+        print("\(status.component.rawValue)：\(status.availability)，上一版 \(status.previousVersion ?? "无")")
     }
 }
 
@@ -539,6 +586,9 @@ do {
         }
         let reply = try await testTranslationConnection(settings: settings)
         print("服务回复：\(reply)")
+
+    case "components":
+        try await runComponents(Array(cliArguments.dropFirst()))
 
     default:
         printErr("未知命令：\(command)\n" + usageText)

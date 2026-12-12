@@ -98,14 +98,24 @@ public actor ComponentManager {
     }
 
     /// Real machine: `<support>/components`, URLSession, Foundation processes.
-    public static func standard() -> ComponentManager {
-        let store = ManagedComponentStore(rootDirectory: ComponentLocator.defaultComponentsDirectory)
+    /// `rootDirectory` replaces `<support>/components` (the CLI uses it to try
+    /// a real install without touching the app's copy).
+    public static func standard(rootDirectory: URL? = nil) -> ComponentManager {
+        let root = rootDirectory ?? ComponentLocator.defaultComponentsDirectory
+        let store = ManagedComponentStore(rootDirectory: root)
         let installer = ManagedComponentInstaller(
             store: store,
             transport: URLSessionComponentTransport(),
             runner: FoundationComponentProcessRunner()
         )
-        return ComponentManager(installer: installer, locator: { .standard })
+        let bin = root.appendingPathComponent("bin", isDirectory: true).path
+        return ComponentManager(installer: installer, locator: {
+            ComponentLocator(
+                environment: ProcessInfo.processInfo.environment,
+                managedBinDirectory: bin,
+                isExecutable: { FileManager.default.isExecutableFile(atPath: $0) }
+            )
+        })
     }
 
     public func spec(for id: ManagedComponentID) -> ManagedComponentSpec {
