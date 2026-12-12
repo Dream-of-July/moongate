@@ -214,6 +214,145 @@ final class SubtitleDocumentTests: XCTestCase {
         XCTAssertEqual(hinted.targetLanguage, "en")
     }
 
+    func testKeptTwoLineOriginalIsNotSplitIntoTranslationAndOriginal() throws {
+        let kept = "Ignition sequence\nstart."
+        let bilingual = "1\n00:00:01,000 --> 00:00:02,000\n欢迎回到频道\nWelcome back.\n\n2\n00:00:02,000 --> 00:00:03,000\n\(kept)\n"
+        let fromBilingual = try XCTUnwrap(SubtitleDocument.fromTranslatedSubtitle(bilingual, fileName: "Talk.en.zh-Hans.srt"))
+        XCTAssertEqual(fromBilingual.cues[0].translation, "欢迎回到频道")
+        XCTAssertNil(fromBilingual.cues[1].translation, "a Chinese target never has a Latin translation line over a Latin original")
+        XCTAssertEqual(fromBilingual.cues[1].original, kept)
+        XCTAssertEqual(fromBilingual.style, .bilingual)
+
+        let chineseOnly = "1\n00:00:01,000 --> 00:00:02,000\n欢迎回到频道\n\n2\n00:00:02,000 --> 00:00:03,000\n\(kept)\n"
+        for hint in [nil, SubtitleDocument.Style.translationOnly] {
+            let document = try XCTUnwrap(SubtitleDocument.fromTranslatedSubtitle(chineseOnly, fileName: "Talk.en.zh-Hans.srt", styleHint: hint))
+            XCTAssertNil(document.cues[1].translation)
+            XCTAssertEqual(document.cues[1].original, kept)
+            XCTAssertEqual(document.style, .translationOnly, "a kept original does not make a Chinese-only file bilingual")
+            XCTAssertEqual(SubtitleExport.lines(of: document.cues[1], content: .translation), ["Ignition sequence", "start."])
+        }
+    }
+
+    func testNonChineseTargetUsesSourceCuesAndStyleForKeptMultiLineOriginals() throws {
+        let kept = "Zündsequenz\nstartet."
+        let raw = "1\n00:00:01,000 --> 00:00:02,000\nHello there\nHallo zusammen\n\n2\n00:00:02,000 --> 00:00:03,000\n\(kept)\n"
+        let unknown = try XCTUnwrap(SubtitleDocument.fromTranslatedSubtitle(raw, fileName: "Clip.de.en.srt"))
+        XCTAssertEqual(unknown.cues[1].translation, "Zündsequenz", "without evidence the first line reads as the translation")
+
+        let source = [
+            SubtitleDocument.Cue(start: 1, end: 2, original: "Hallo zusammen"),
+            SubtitleDocument.Cue(start: 2, end: 3, original: kept),
+        ]
+        let matched = try XCTUnwrap(SubtitleDocument.fromTranslatedSubtitle(raw, fileName: "Clip.de.en.srt", sourceCues: source))
+        XCTAssertEqual(matched.cues[0].translation, "Hello there")
+        XCTAssertEqual(matched.cues[0].original, "Hallo zusammen")
+        XCTAssertNil(matched.cues[1].translation, "the cue is the source cue at the same start")
+        XCTAssertEqual(matched.cues[1].original, kept)
+
+        let translationOnly = "1\n00:00:01,000 --> 00:00:02,000\nHello there\n\n2\n00:00:02,000 --> 00:00:03,000\n\(kept)\n"
+        let hinted = try XCTUnwrap(SubtitleDocument.fromTranslatedSubtitle(translationOnly, fileName: "Clip.de.en.srt", styleHint: .translationOnly))
+        XCTAssertEqual(hinted.cues[0].translation, "Hello there")
+        XCTAssertNil(hinted.cues[1].translation, "a translation-only file holds one-line translations")
+        XCTAssertEqual(hinted.cues[1].original, kept)
+        XCTAssertEqual(hinted.style, .translationOnly)
+    }
+
+    func testSRTFallbackMatchesTheSidecarWhenATwoLineCueKeptItsOriginal() async throws {
+        let dir = tempDir.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let source = dir.appendingPathComponent("Talk [abc123].en.srt")
+        // "Ignition sequence start." sanitises to nothing, so the translator keeps both lines.
+        let sourceSRT = GoldenTranslationFixture.sourceSRT.replacingOccurrences(
+            of: "Ignition sequence start.", with: "Ignition sequence\r\nstart."
+        )
+        try sourceSRT.write(to: source, atomically: true, encoding: .utf8)
+        let translator = ConfiguredTranslator(
+            settings: GoldenTranslationFixture.settings(),
+            appleTranslationExecutor: DefaultAppleTranslationExecutor(),
+            modelSender: GoldenTranslationFixture.sender
+        )
+        for style in [SubtitleStyle.bilingual, .chineseOnly] {
+            let srt = try await translator.translate(
+                srtFile: source,
+                style: style,
+                context: TranslationContext(sourceLanguage: "en", targetLanguage: "zh-Hans"),
+                control: nil,
+                progress: { _ in }
+            )
+            let sidecar = try XCTUnwrap(SubtitleDocument.decode(Data(contentsOf: SubtitleDocument.sidecarURL(forTranslatedSubtitle: srt))))
+            let keptInSidecar = try XCTUnwrap(sidecar.cues.last)
+            XCTAssertNil(keptInSidecar.translation)
+            XCTAssertEqual(keptInSidecar.original, "Ignition sequence\nstart.")
+
+            let raw = try String(contentsOf: srt, encoding: .utf8)
+            let fromSRT = try XCTUnwrap(SubtitleDocument.fromTranslatedSubtitle(raw, fileName: srt.lastPathComponent))
+            XCTAssertEqual(fromSRT.cues.last, keptInSidecar, "\(style)")
+            if style == .bilingual {
+                XCTAssertEqual(fromSRT, sidecar, "a bilingual SRT carries everything the sidecar does")
+            } else {
+                XCTAssertEqual(fromSRT.style, .translationOnly)
+            }
+        }
+    }
+
+    func testLoadForVersionReadsTheConfiguredTargetAfterARetranslation() throws {
+        // v2 was re-translated to Traditional Chinese; the reprocess copied v1's
+        // Simplified pair first.
+        let hansSRT = try LibraryArtifact(role: .translatedSubtitle, relativePath: "v2/Talk.en.zh-Hans.srt")
+        let hansDoc = try LibraryArtifact(role: .subtitleDocument, relativePath: "v2/Talk.en.zh-Hans.subtitles.json")
+        let hantSRT = try LibraryArtifact(role: .translatedSubtitle, relativePath: "v2/Talk.en.zh-Hant.srt")
+        let hantDoc = try LibraryArtifact(role: .subtitleDocument, relativePath: "v2/Talk.en.zh-Hant.subtitles.json")
+        func version(target: String?) -> LibraryVersion {
+            LibraryVersion(
+                number: 2,
+                processing: ProcessingSummary(
+                    state: .completed, stage: .complete, progress: 1,
+                    configuration: .init(targetLanguage: target, subtitleStyle: "bilingual")
+                ),
+                artifacts: [hansSRT, hansDoc, hantSRT, hantDoc]
+            )
+        }
+        let hans = SubtitleDocument(targetLanguage: "zh-Hans", style: .bilingual, cues: [.init(start: 1, end: 2, original: "Hi", translation: "你好")])
+        let hant = SubtitleDocument(targetLanguage: "zh-Hant", style: .bilingual, cues: [.init(start: 1, end: 2, original: "Hi", translation: "妳好")])
+        var files: [String: String] = [
+            "/lib/v2/Talk.en.zh-Hans.srt": "1\n00:00:01,000 --> 00:00:02,000\n你好\nHi\n",
+            "/lib/v2/Talk.en.zh-Hant.srt": "1\n00:00:01,000 --> 00:00:02,000\n妳好\nHi\n",
+            "/lib/v2/Talk.en.zh-Hans.subtitles.json": String(decoding: try hans.encodedData(), as: UTF8.self),
+            "/lib/v2/Talk.en.zh-Hant.subtitles.json": String(decoding: try hant.encodedData(), as: UTF8.self),
+        ]
+        let old = Date(timeIntervalSince1970: 1_000)
+        let new = Date(timeIntervalSince1970: 2_000)
+        func load(_ version: LibraryVersion) -> LoadedSubtitleDocument? {
+            SubtitleDocument.load(
+                for: version,
+                resolve: { URL(fileURLWithPath: "/lib/" + $0.relativePath) },
+                read: { files[$0.path] },
+                modificationDate: { $0.lastPathComponent.contains("zh-Hant") ? new : old }
+            )
+        }
+
+        let fromSidecar = try XCTUnwrap(load(version(target: "zh-TW")))
+        XCTAssertEqual(fromSidecar.origin, .sidecar)
+        XCTAssertEqual(fromSidecar.document.targetLanguage, "zh-Hant")
+
+        files["/lib/v2/Talk.en.zh-Hans.subtitles.json"] = nil
+        files["/lib/v2/Talk.en.zh-Hant.subtitles.json"] = nil
+        let fromSRT = try XCTUnwrap(load(version(target: "zh-Hant")))
+        XCTAssertEqual(fromSRT.origin, .translatedSubtitle)
+        XCTAssertEqual(fromSRT.document.cues.first?.translation, "妳好")
+
+        // A record without a stored target reads the newest translation.
+        XCTAssertEqual(load(version(target: nil))?.document.cues.first?.translation, "妳好")
+        // The configured target wins over a newer file of another target.
+        let preferHans = SubtitleDocument.orderedByTarget(
+            [hantSRT, hansSRT].map { URL(fileURLWithPath: "/lib/" + $0.relativePath) },
+            preferredTarget: "zh-Hans",
+            fileName: { $0 },
+            modificationDate: { $0.lastPathComponent.contains("zh-Hant") ? new : old }
+        )
+        XCTAssertEqual(preferHans.map(\.lastPathComponent), ["Talk.en.zh-Hans.srt", "Talk.en.zh-Hant.srt"])
+    }
+
     func testSourceSubtitleReadsAsOriginalOnlyIncludingVTT() throws {
         let vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nHello &amp; welcome\n\n00:03.000 --> 00:04.000\nSecond\n"
         let document = try XCTUnwrap(SubtitleDocument.fromSourceSubtitle(vtt, fileName: "Clip.en.vtt"))
@@ -315,6 +454,32 @@ final class SubtitleDocumentTests: XCTestCase {
             QueueManager.subtitleDocumentSidecar(forTranslatedSubtitle: srt)?.lastPathComponent,
             "Clip.en.zh-Hans.subtitles.json"
         )
+    }
+
+    func testSourceRefreshKeepsTheCopiedSidecarWithItsSubtitles() {
+        let keep = { QueueManager.isRetainedAcrossSourceRefresh(URL(fileURLWithPath: $0)) }
+        XCTAssertTrue(keep("/v2/Talk [abc].en.srt"))
+        XCTAssertTrue(keep("/v2/Talk [abc].en.zh-Hans.srt"))
+        XCTAssertTrue(keep("/v2/Talk [abc].en.vtt"))
+        XCTAssertTrue(keep("/v2/Talk [abc].zh-Hans.ass"))
+        XCTAssertTrue(keep("/v2/Talk [abc].en.zh-Hans.subtitles.json"))
+        XCTAssertFalse(keep("/v2/Talk [abc].info.json"))
+        XCTAssertFalse(keep("/v2/Talk [abc].mp4"))
+        XCTAssertFalse(keep("/v2/Talk [abc].jpg"))
+    }
+
+    func testDownloadFolderScanIgnoresALeftoverSidecar() throws {
+        let names = [
+            "Talk [abc123].en.zh-Hans.subtitles.json",
+            "Talk [abc123].mp4",
+            "Talk [abc123].en.srt",
+            "Talk [abc123].mp4.part",
+            "Other [zzz].mp4",
+        ]
+        for name in names { try Data().write(to: tempDir.appendingPathComponent(name)) }
+        let files = YtDlpEngine.collectOutputFiles(in: tempDir, videoID: "abc123")
+        XCTAssertEqual(files.map(\.lastPathComponent), ["Talk [abc123].mp4", "Talk [abc123].en.srt"],
+                       "the video must come first; a sidecar is never a download output")
     }
 
     func testRoleRoundTripsAndUnknownRolesKeepTheirRawValue() throws {

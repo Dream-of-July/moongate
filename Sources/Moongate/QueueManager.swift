@@ -401,6 +401,15 @@ final class QueueManager: ObservableObject {
         return fileManager.fileExists(atPath: sidecar.path) ? sidecar : nil
     }
 
+    /// Isolated files a source-quality refresh keeps beside the freshly
+    /// downloaded video: subtitles, plus the subtitle-document sidecar the
+    /// refresh copied with its translated SRT (otherwise it would sit in vN's
+    /// folder unrecorded and be left behind when the item is trashed).
+    nonisolated static func isRetainedAcrossSourceRefresh(_ file: URL) -> Bool {
+        ["srt", "vtt", "ass"].contains(file.pathExtension.lowercased())
+            || SubtitleDocument.isSidecarFileName(file.lastPathComponent)
+    }
+
     init(
         engine: any DownloadEngine = makeDefaultEngine(),
         localASRGenerator: (any LocalASRSubtitleGenerator)? = nil,
@@ -983,9 +992,7 @@ final class QueueManager: ObservableObject {
                 // v1 subtitle artifacts. Keep those alongside the freshly
                 // downloaded video; otherwise mode == .off would complete
                 // and silently drop them from the vN library projection.
-                let retainedSubtitleFiles = context.initialFiles.filter { file in
-                    ["srt", "vtt", "ass"].contains(file.pathExtension.lowercased())
-                }
+                let retainedSubtitleFiles = context.initialFiles.filter(Self.isRetainedAcrossSourceRefresh)
                 for subtitle in retainedSubtitleFiles where !downloadFiles.contains(subtitle) {
                     downloadFiles.append(subtitle)
                 }
