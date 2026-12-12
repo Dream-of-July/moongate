@@ -390,6 +390,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         abortAllTasks(model)
         return .terminateNow
     }
+
+    /// A normal quit cancels its tasks and cleans up, as it always has, so there is nothing
+    /// to resume next time. Only a force quit, a crash or a power loss leaves job records.
+    func applicationWillTerminate(_ notification: Notification) {
+        model?.queue.runner.jobRecorder?.discardForGracefulQuit()
+    }
 }
 
 extension AppDelegate: UNUserNotificationCenterDelegate {

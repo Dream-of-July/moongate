@@ -116,6 +116,20 @@ public final class PipelineRunner {
         /// In memory only, and read only while the stage is `.failed`. The fix action and
         /// the library's failure kind come from it alone, never from the failure text.
         public var failure: MoongateCore.Failure? = nil
+        /// The cloud-recognition subtitle this run already paid for, once that stage finished.
+        /// Read only by the job record, so a resumed task does not pay for it twice.
+        public var cloudRecognitionSubtitle: URL? = nil
+        /// The translated subtitle this run already paid for, once translation finished.
+        public var translatedSubtitle: URL? = nil
+        /// A task resumed after a force quit that stopped before a paid stage: it waits
+        /// for the person to say Continue (the stage is `.failed` with a one-line reason).
+        public var awaitingPaidConfirmation: JobRecord.PaidStage? = nil
+        /// Paid stages this task has started, noted on disk before each one starts (see
+        /// `notePaidStageStarting`). A resumed task asks before these again, and only these.
+        public var paidStagesStarted: Set<JobRecord.PaidStage> = []
+        /// Set only on a task resumed from its job record after a force quit. nil: a
+        /// normal run, which never asks before a paid stage.
+        public var resumePlan: PipelineResumePlan? = nil
         /// 本项流水线的控制令牌；retry 时换新的（旧的已 cancel）。
         public var control: TaskControlToken
         /// 流水线代际：每次 enqueue/retry 递增；@MainActor 写回前校验，作废陈旧回调。
@@ -180,6 +194,8 @@ public final class PipelineRunner {
         let control: TaskControlToken
         let snapshot: ProcessingSnapshot
         let asr: ASRRunResources
+        /// nil for every run except one resumed after a force quit.
+        let resume: PipelineResumePlan?
 
         var request: DownloadRequest { snapshot.request }
         var mode: ChineseSubtitleMode { snapshot.mode }
@@ -198,9 +214,19 @@ public final class PipelineRunner {
         let cloudModelLabel: String?
     }
 
-    public var items: [QueueItem] = [] { didSet { onChange?(items) } }
+    public var items: [QueueItem] = [] {
+        didSet {
+            onChange?(items)
+            jobRecorder?.observe(items)
+        }
+    }
     /// Called once after every change of `items`, before anything else reacts to it.
     public var onChange: (([QueueItem]) -> Void)?
+    /// Keeps `jobs.json` in step with the started, unfinished items (debounced). nil: no
+    /// job records (tests, the CLI).
+    public var jobRecorder: PipelineJobRecorder? {
+        didSet { jobRecorder?.observe(items) }
+    }
     /// 每次「登录成功后重试」被调用时递增。新建下载据此分辨登录窗是保存成功还是被取消，
     /// 不携带任何站点或 Cookie 信息。
     public private(set) var loginRetrySignal = 0
@@ -250,7 +276,7 @@ public final class PipelineRunner {
     /// 视频文件后缀（用于在产物里识别可烧录的视频）
     /// 可播放/可本地重识别判定共用的视频扩展名集合。非 private 以便同 target 的三栏预览
     /// （SplitLayoutView.playableVideo）复用同一份来源，避免两处副本漂移（播放叠层与重识别资格判定不一致）。
-    public static let videoExtensions: Set<String> = [
+    public nonisolated static let videoExtensions: Set<String> = [
         "mp4", "mov", "mkv", "webm", "m4v", "avi", "flv", "ts",
     ]
 
@@ -842,7 +868,8 @@ public final class PipelineRunner {
             generation: target.generation,
             control: target.control,
             snapshot: snapshot,
-            asr: asr
+            asr: asr,
+            resume: target.resumePlan
         )
         notifiedTerminalIDs.remove(id)
         let task = Task { [weak self] in
@@ -912,6 +939,11 @@ public final class PipelineRunner {
         let mode = context.mode
         let request = context.request
         let generation = context.generation
+
+        if let resume = context.resume {
+            await prepareResumedRun(resume, context: context)
+            guard ensureRunActive(context) else { return }
+        }
 
         // 1. 下载
         var downloadFiles: [URL]
@@ -1042,6 +1074,11 @@ public final class PipelineRunner {
             guard ensureRunActive(context) else { return }
         } catch {
             guard runMatches(context) else { return }
+            if let required = error as? PaidStageConfirmationRequired {
+                settleAwaitingConfirmation(id, generation: generation, stage: required.stage,
+                                           files: item(id)?.resultFiles ?? downloadFiles)
+                return
+            }
             settlePartial(
                 id,
                 generation: generation,
@@ -1111,6 +1148,12 @@ public final class PipelineRunner {
             }
         } catch {
             guard runMatches(context) else { return }
+            if let required = error as? PaidStageConfirmationRequired {
+                // The files the run had before this step: Continue replays the same decision.
+                settleAwaitingConfirmation(id, generation: generation, stage: required.stage,
+                                           files: item(id)?.resultFiles ?? downloadFiles)
+                return
+            }
             // 用户取消要如实中止；其余错误（回退 whisper 生成失败）不阻塞，沿用原平台字幕继续翻译。
             if isCancellation(error) || !ensureRunActive(context) {
                 return
@@ -1266,7 +1309,31 @@ public final class PipelineRunner {
         }
 
         // 2. 翻译
+        // A resumed task reuses a translation it already paid for, and asks before paying
+        // again. A normal run always gets `.run`.
+        var reusedTranslation: URL?
+        switch paidStageDecision(.translation, id: id, generation: generation) {
+        case .reuse(let translated):
+            reusedTranslation = translated
+        case .needsConfirmation:
+            settleAwaitingConfirmation(id, generation: generation, stage: .translation,
+                                       files: item(id)?.resultFiles ?? downloadFiles)
+            return
+        case .run:
+            break
+        }
         let zhSrt: URL
+        if let reusedTranslation {
+            zhSrt = reusedTranslation
+            update(id, generation: generation) {
+                $0.clearProgress()
+                if !$0.resultFiles.contains(zhSrt) { $0.resultFiles.append(zhSrt) }
+                if let sidecar = Self.subtitleDocumentSidecar(forTranslatedSubtitle: zhSrt),
+                   !$0.resultFiles.contains(sidecar) {
+                    $0.resultFiles.append(sidecar)
+                }
+            }
+        } else {
         do {
             try await acquireSlot(
                 translatePool,
@@ -1288,6 +1355,8 @@ public final class PipelineRunner {
                     .isEmpty ? nil : configuredModel
                 self.applyProgress(&$0, id: id, generation: generation, phase: .translate, phaseProgress: nil)
             }
+            await notePaidStageStarting(.translation, id: id, generation: generation)
+            guard ensureRunActive(context) else { return }
             let translator = makeTranslator(settings)
             zhSrt = try await translator.translate(
                 srtFile: sourceSubtitle,
@@ -1306,6 +1375,7 @@ public final class PipelineRunner {
             completeProgressPhase(id, generation: generation, phase: .translate)
             update(id, generation: generation) {
                 $0.clearProgress()
+                $0.translatedSubtitle = zhSrt
                 if !$0.resultFiles.contains(zhSrt) { $0.resultFiles.append(zhSrt) }
                 if let sidecar = Self.subtitleDocumentSidecar(forTranslatedSubtitle: zhSrt),
                    !$0.resultFiles.contains(sidecar) {
@@ -1316,6 +1386,7 @@ public final class PipelineRunner {
             guard runMatches(context) else { return }
             settlePartial(id, generation: generation, files: downloadFiles, error: error, phase: CoreL10n.t(L.Queue.phaseTranslation))
             return
+        }
         }
 
         // 3. 烧录（仅 burnIn）
@@ -1861,6 +1932,9 @@ public final class PipelineRunner {
 
     @discardableResult
     public func resume(_ id: UUID) -> Bool {
+        if item(id)?.awaitingPaidConfirmation != nil {
+            return continueAfterConfirmation(id)
+        }
         guard let target = item(id), target.stage != .cancelling, target.isPaused else { return false }
         guard let parked = resumePool.removeValue(forKey: id),
               parked.generation == target.generation else {
@@ -1954,6 +2028,11 @@ public final class PipelineRunner {
 
     public func retry(_ id: UUID) {
         guard let old = item(id), !Self.isOpen(old.stage) else { return }
+        // Asking again for a task that waits before a paid stage is the person's Continue.
+        if old.awaitingPaidConfirmation != nil {
+            continueAfterConfirmation(id)
+            return
+        }
         // 旧 control 若仍登记着进程，确保释放；清掉旧代际的槽位记账。
         resumePool.removeValue(forKey: id)
         clearProgressTracking(id)
@@ -1990,6 +2069,10 @@ public final class PipelineRunner {
             $0.needsLogin = nil
             $0.failure = nil
             $0.executedModels = .init()
+            $0.cloudRecognitionSubtitle = nil
+            $0.translatedSubtitle = nil
+            $0.paidStagesStarted = []
+            $0.resumePlan = nil
             $0.statusText = skipDownload ? nil : CoreL10n.t(L.Queue.retryDownloadAndProcess)
             if !skipDownload {
                 $0.resultFiles = []
@@ -2040,6 +2123,11 @@ public final class PipelineRunner {
             $0.needsLogin = nil
             $0.timingWarning = false
             $0.executedModels = .init()
+            $0.cloudRecognitionSubtitle = nil
+            $0.translatedSubtitle = nil
+            $0.paidStagesStarted = []
+            $0.resumePlan = nil
+            $0.awaitingPaidConfirmation = nil
             $0.statusText = nil
             $0.skipDownloadWhenStarted = true
             $0.task = nil
@@ -2092,6 +2180,303 @@ public final class PipelineRunner {
         let finishedIDs = items.filter { !Self.isOpen($0.stage) }.map(\.id)
         notifiedTerminalIDs.subtract(Set(finishedIDs))
         items.removeAll { !Self.isOpen($0.stage) }
+    }
+
+    // MARK: - 强退后续跑（M4b S5）
+
+    /// Whether a resumed run may start a stage that calls a paid service.
+    private enum PaidStageDecision {
+        /// A normal run, a confirmed resume, or a stage that costs nothing.
+        case run
+        /// The interrupted run already paid for this result and it is still on disk.
+        case reuse(URL)
+        /// A resumed run, not confirmed, about to pay again: ask first.
+        case needsConfirmation
+    }
+
+    /// Asks whether the writer an earlier app process left behind still runs. Tests inject it.
+    public var writerIsRunning: (ProcessIdentity) -> Bool = { $0.isRunning }
+    /// Sends a signal to that writer and its child processes. Tests inject it.
+    public var signalOrphanedWriter: @Sendable (ProcessIdentity, Int32) -> Void = { writer, signal in
+        PipelineRunner.signalOrphanedWriterTree(writer, signal)
+    }
+    /// How often a resumed run looks again whether that writer has stopped.
+    public var orphanedWriterPollNanoseconds: UInt64 = 500_000_000
+    /// How long that writer gets to stop on its own (yt-dlp keeps its `.part` on an
+    /// interrupt) before it is killed, like a cancel does.
+    public var orphanedWriterKillAfterNanoseconds: UInt64 = 3_000_000_000
+
+    private func paidStageDecision(_ stage: JobRecord.PaidStage, id: UUID, generation: Int) -> PaidStageDecision {
+        guard let current = item(id), current.generation == generation,
+              let plan = current.resumePlan else { return .run }
+        let paidFor = stage == .cloudRecognition ? current.cloudRecognitionSubtitle : current.translatedSubtitle
+        if let paidFor, FileManager.default.fileExists(atPath: paidFor.path) { return .reuse(paidFor) }
+        if plan.paidStagesConfirmed { return .run }
+        // Never started before the force quit: the person's consent from the start holds.
+        guard plan.paidStagesStartedBefore.contains(stage) else { return .run }
+        if stage == .translation, !Self.translationCostsMoney(current.settings) { return .run }
+        return .needsConfirmation
+    }
+
+    /// Notes that a paid stage starts now and waits until `jobs.json` says so, before the
+    /// service is called. A force quit after this point is seen at the next launch as a
+    /// paid stage that may already have cost money, so the resumed task asks first.
+    private func notePaidStageStarting(_ stage: JobRecord.PaidStage, id: UUID, generation: Int) async {
+        guard item(id)?.generation == generation else { return }
+        if item(id)?.paidStagesStarted.contains(stage) != true {
+            update(id, generation: generation) { $0.paidStagesStarted.insert(stage) }
+        }
+        await jobRecorder?.flush()
+    }
+
+    /// Apple Translation (and an on-device planner) cost nothing; an LLM service does.
+    public nonisolated static func translationCostsMoney(_ settings: AppSettings) -> Bool {
+        if settings.effectiveTranslationConfig.engine.requiresCloudConfiguration { return true }
+        return settings.smartTranslationPromptsEnabled
+            && settings.effectiveSummaryConfig.engine.requiresCloudConfiguration
+    }
+
+    /// Before a resumed run starts any writer: stop the writer an earlier app process left
+    /// behind (it may still write the same `.part`, or sit paused for good: a paused task's
+    /// processes are stopped and nobody would ever continue them), then remove the
+    /// half-written conversion files next to the video. Local recognition, translation and
+    /// burning never leave a half-written file in the folder (they write elsewhere and move
+    /// or write atomically), so there is nothing of theirs to remove.
+    ///
+    /// The orphan is the very process the lock named (same pid, start time and executable),
+    /// so no other process is signalled. Nothing it was doing is worth waiting for: this
+    /// app no longer reads its output.
+    private func prepareResumedRun(_ plan: PipelineResumePlan, context: RunContext) async {
+        if let writer = plan.orphanedWriter, writerIsRunning(writer) {
+            let waiting = CoreL10n.text(
+                en: "Waiting for this task's earlier process to stop…",
+                zhHans: "正在等这个任务上次留下的进程结束…",
+                zhHant: "正在等這個任務上次留下的程序結束…"
+            )
+            update(context.id, generation: context.generation) { $0.statusText = waiting }
+            await stopOrphanedWriter(writer, context: context)
+            update(context.id, generation: context.generation) {
+                if $0.statusText == waiting { $0.statusText = nil }
+            }
+        }
+        guard ensureRunActive(context) else { return }
+        for video in context.initialFiles where Self.videoExtensions.contains(video.pathExtension.lowercased()) {
+            Self.removeHalfWrittenConversions(of: video)
+        }
+    }
+
+    /// Continue (a paused orphan cannot react otherwise), interrupt, and end the process
+    /// tree if it is still there after `orphanedWriterKillAfterNanoseconds`. Returns once it
+    /// is gone or the run was cancelled.
+    private func stopOrphanedWriter(_ writer: ProcessIdentity, context: RunContext) async {
+        let signal = signalOrphanedWriter
+        await Task.detached {
+            signal(writer, SIGCONT)
+            signal(writer, SIGINT)
+        }.value
+        let start = DispatchTime.now().uptimeNanoseconds
+        var forced = false
+        while writerIsRunning(writer), ensureRunActive(context) {
+            if !forced, DispatchTime.now().uptimeNanoseconds - start >= orphanedWriterKillAfterNanoseconds {
+                forced = true
+                // Still the same process: `writerIsRunning` compares pid, start time and path.
+                await Task.detached { signal(writer, SIGKILL) }.value
+            }
+            try? await Task.sleep(nanoseconds: orphanedWriterPollNanoseconds)
+        }
+    }
+
+    /// SIGCONT and SIGKILL go to the whole tree (yt-dlp's ffmpeg was stopped with it);
+    /// SIGINT goes to the writer alone so it can clean up after its children itself.
+    nonisolated static func signalOrphanedWriterTree(_ writer: ProcessIdentity, _ signal: Int32) {
+        guard writer.pid > 0, writer.isRunning else { return }
+        #if os(Windows)
+        TaskControlToken.signalTree(writer.pid, signal)
+        #else
+        if signal == SIGINT {
+            kill(writer.pid, signal)
+        } else {
+            TaskControlToken.signalTree(writer.pid, signal)
+        }
+        #endif
+    }
+
+    /// The temporary outputs of `Transcoder` (`<name>.transcoding.<id>.<ext>`) beside `video`.
+    nonisolated static func removeHalfWrittenConversions(of video: URL, fileManager: FileManager = .default) {
+        let folder = video.deletingLastPathComponent()
+        let prefix = video.deletingPathExtension().lastPathComponent + ".transcoding."
+        guard let names = try? fileManager.contentsOfDirectory(atPath: folder.path) else { return }
+        for name in names where name.hasPrefix(prefix) {
+            try? fileManager.removeItem(at: folder.appendingPathComponent(name))
+        }
+    }
+
+    /// A resumed task stops right before a paid stage. It shows one line and Continue
+    /// (`resume(_:)`), and keeps its job record so it asks again after another restart.
+    private func settleAwaitingConfirmation(
+        _ id: UUID,
+        generation: Int,
+        stage: JobRecord.PaidStage,
+        files: [URL]
+    ) {
+        guard let current = item(id), current.generation == generation else { return }
+        guard !current.control.isCancelled, current.stage != .cancelling else { return }
+        let reason = Self.awaitingConfirmationReason(for: stage)
+        update(id, generation: generation) {
+            $0.stage = .failed(reason)
+            $0.failure = MoongateCore.Failure(kind: .other, stage: stage == .translation ? .translate : .transcribe)
+            $0.awaitingPaidConfirmation = stage
+            $0.isPaused = false
+            $0.clearProgress()
+            $0.statusText = reason
+            $0.needsLogin = nil
+            $0.isPostDownloadProcessing = false
+            $0.postDownloadProcessingKind = nil
+            if !files.isEmpty { $0.resultFiles = files }
+            $0.task = nil
+        }
+        clearProgressTracking(id)
+    }
+
+    public nonisolated static func awaitingConfirmationReason(for stage: JobRecord.PaidStage) -> String {
+        switch stage {
+        case .translation:
+            return CoreL10n.text(
+                en: "Moongate closed before the translation finished. Continue translates again with your translation service, which may cost money.",
+                zhHans: "月之门上次意外关闭时翻译还没完成。点「继续」会重新调用翻译服务，可能产生费用。",
+                zhHant: "月之門上次意外關閉時翻譯還沒完成。點「繼續」會重新呼叫翻譯服務，可能產生費用。"
+            )
+        case .cloudRecognition:
+            return CoreL10n.text(
+                en: "Moongate closed before cloud recognition finished. Continue uploads the audio and recognizes it again, which may cost money.",
+                zhHans: "月之门上次意外关闭时云端识别还没完成。点「继续」会重新上传音频识别，可能产生费用。",
+                zhHant: "月之門上次意外關閉時雲端識別還沒完成。點「繼續」會重新上傳音訊識別，可能產生費用。"
+            )
+        }
+    }
+
+    /// The person said Continue: the resumed task runs on and may pay again. Files it
+    /// already has are reused, and results it already paid for are not paid for twice.
+    @discardableResult
+    public func continueAfterConfirmation(_ id: UUID) -> Bool {
+        guard let old = item(id), old.awaitingPaidConfirmation != nil, case .failed = old.stage else { return false }
+        let refreshedSettings = retrySettingsRefresher?(old.settings) ?? old.settings
+        let hasVideo = old.resultFiles.contains {
+            Self.videoExtensions.contains($0.pathExtension.lowercased())
+                && FileManager.default.fileExists(atPath: $0.path)
+        }
+        let newControl = TaskControlToken()
+        update(id) {
+            $0.settings = refreshedSettings
+            $0.control = newControl
+            $0.generation += 1
+            $0.stage = .queued
+            $0.isPaused = false
+            $0.clearProgress(resetOverall: true)
+            $0.isPostDownloadProcessing = false
+            $0.postDownloadProcessingKind = nil
+            $0.needsLogin = nil
+            $0.failure = nil
+            $0.statusText = nil
+            $0.awaitingPaidConfirmation = nil
+            $0.resumePlan = PipelineResumePlan(
+                paidStagesConfirmed: true,
+                orphanedWriter: nil,
+                paidStagesStartedBefore: $0.resumePlan?.paidStagesStartedBefore ?? $0.paidStagesStarted
+            )
+            $0.skipDownloadWhenStarted = hasVideo
+            $0.task = nil
+        }
+        return beginRun(id: id)
+    }
+
+    /// Puts a task from `jobs.json` back into the queue after a force quit, a crash or a
+    /// power loss, under its own queue, item and version ids.
+    ///
+    /// - Without its video on disk the task downloads again into the same folder with the
+    ///   same request, so yt-dlp picks the same output name and continues its `.part`
+    ///   (it skips a file that is already complete). A link the record could not keep
+    ///   whole is not replayed: false.
+    /// - With its video, nothing is downloaded: an unfinished conversion converts again
+    ///   from the kept source, local recognition and burning run again, and Apple
+    ///   Translation runs on its own.
+    /// - Cloud recognition and an LLM translation reuse a result the task already paid
+    ///   for; otherwise the task stops before them and waits for Continue.
+    ///
+    /// Returns false when the record cannot be resumed (the caller marks the item
+    /// interrupted, as before job records existed).
+    @discardableResult
+    public func resume(record: JobRecord, writerLock: JobWriterLock? = nil) -> Bool {
+        guard item(record.id) == nil else { return false }
+        if let writerLock, writerLock.ownerIsAnotherRunningApp { return false }
+        guard let runSettings = record.runSettings else { return false }
+        let fileManager = FileManager.default
+        func existing(_ path: String?) -> URL? {
+            guard let path, fileManager.fileExists(atPath: path) else { return nil }
+            return URL(fileURLWithPath: path)
+        }
+        let files = record.artifacts.compactMap { existing($0.path) }
+        let hasVideo = files.contains { Self.videoExtensions.contains($0.pathExtension.lowercased()) }
+        if !hasVideo {
+            // Only the download can bring the video back, and only from the whole link.
+            guard record.kind == .download, record.sourceURLIsReplayable, !record.request.url.isEmpty else {
+                return false
+            }
+        }
+        let settings = retrySettingsRefresher?(runSettings) ?? runSettings
+        let request = record.request.downloadRequest
+        let mode = record.subtitleMode
+        let info = record.info.videoInfo
+        var resumed = QueueItem(
+            id: record.id,
+            libraryItemID: record.libraryItemID,
+            libraryVersionID: record.libraryVersionID,
+            title: record.title,
+            thumbnailURL: info.thumbnailURL,
+            info: info,
+            request: request,
+            chineseMode: mode,
+            settings: settings,
+            stage: .queued,
+            progress: nil,
+            overallProgress: nil,
+            speedText: nil,
+            remainingSeconds: nil,
+            progressPhase: nil,
+            progressPlan: Self.progressPlan(for: request, mode: mode),
+            workPlan: Self.workPlan(for: request, mode: mode),
+            statusText: nil,
+            resultFiles: hasVideo ? files : [],
+            isPaused: false,
+            control: TaskControlToken(),
+            skipDownloadWhenStarted: hasVideo
+        )
+        resumed.downloadedVideo = hasVideo ? existing(record.downloadedVideo) : nil
+        resumed.isConversionPending = hasVideo && record.isConversionPending
+        resumed.cloudRecognitionSubtitle = existing(record.cloudRecognitionSubtitle)
+        resumed.translatedSubtitle = existing(record.translatedSubtitle)
+        resumed.executedModels = record.executedModels
+        // Kept on the item, so a task killed again before its paid stage still asks.
+        let startedBefore = Set(record.paidStagesStarted)
+        resumed.paidStagesStarted = startedBefore
+        resumed.resumePlan = PipelineResumePlan(
+            paidStagesConfirmed: false,
+            orphanedWriter: writerLock?.hasOrphanedWriter == true ? writerLock?.writer : nil,
+            paidStagesStartedBefore: startedBefore
+        )
+        if let video = resumed.downloadedVideo {
+            downloadedBy[video.standardizedFileURL, default: []].insert(record.id)
+        }
+        items.append(resumed)
+        if record.stage == .awaitingConfirmation, let stage = record.awaitingConfirmation {
+            // It already stopped before a paid stage: ask again, run nothing.
+            settleAwaitingConfirmation(record.id, generation: resumed.generation, stage: stage, files: resumed.resultFiles)
+            return true
+        }
+        if beginRun(id: record.id), record.isPaused {
+            _ = pause(record.id)
+        }
+        return true
     }
 
     // MARK: - 工具
@@ -2397,18 +2782,33 @@ public final class PipelineRunner {
             localAssessment: generatedLocalAssessment,
             localASRConfidenceIsLowQuality: generated.confidence?.isLowQuality == true,
             cloudASRAvailable: asr.cloud != nil) {
-            if let cloudSRT = try? await generateCloudASRSourceSubtitle(
-                videoFile: videoFile,
-                languageCode: language.isEmpty ? "auto" : language,
-                promptMetadata: Self.localASRPromptMetadata(info: info),
-                control: control,
-                asr: asr
-            ) {
-                finalSourceSRT = cloudSRT.url
+            // A resumed task reuses the cloud result it paid for, and asks before paying again.
+            let escalatedURL: URL?
+            switch paidStageDecision(.cloudRecognition, id: id, generation: generation) {
+            case .reuse(let recognized):
+                escalatedURL = recognized
+            case .needsConfirmation:
+                throw PaidStageConfirmationRequired(stage: .cloudRecognition)
+            case .run:
+                await notePaidStageStarting(.cloudRecognition, id: id, generation: generation)
+                guard isRunActive(id: id, generation: generation, control: control) else {
+                    throw MoongateError.cancelled
+                }
+                escalatedURL = (try? await generateCloudASRSourceSubtitle(
+                    videoFile: videoFile,
+                    languageCode: language.isEmpty ? "auto" : language,
+                    promptMetadata: Self.localASRPromptMetadata(info: info),
+                    control: control,
+                    asr: asr
+                ))?.url
+            }
+            if let cloudURL = escalatedURL {
+                finalSourceSRT = cloudURL
                 finalConfidence = nil
                 usedCloudEscalation = true
-                if !downloadFiles.contains(cloudSRT.url) { downloadFiles.append(cloudSRT.url) }
+                if !downloadFiles.contains(cloudURL) { downloadFiles.append(cloudURL) }
                 update(id, generation: generation) {
+                    $0.cloudRecognitionSubtitle = cloudURL
                     if let local = asr.localModelLabel, let cloud = asr.cloudModelLabel {
                         $0.executedModels.transcription = "\(local) → \(cloud)"
                     } else {
@@ -2634,6 +3034,17 @@ public final class PipelineRunner {
         guard let videoFile = files.first(where: { Self.videoExtensions.contains($0.pathExtension.lowercased()) }) else {
             return files
         }
+        switch paidStageDecision(.cloudRecognition, id: id, generation: generation) {
+        case .reuse(let recognized):
+            var nextFiles = files
+            if !nextFiles.contains(recognized) { nextFiles.append(recognized) }
+            update(id, generation: generation) { $0.resultFiles = nextFiles }
+            return nextFiles
+        case .needsConfirmation:
+            throw PaidStageConfirmationRequired(stage: .cloudRecognition)
+        case .run:
+            break
+        }
         guard asr.cloud != nil else {
             throw MoongateError.downloadFailed(CoreL10n.t(L.Ready.cloudASRSetupRequired))
         }
@@ -2650,6 +3061,10 @@ public final class PipelineRunner {
         }
         let promptMetadata = item(id).map { Self.localASRPromptMetadata(info: $0.info) }
             ?? ASRPromptMetadata(title: request.preferredTitle)
+        await notePaidStageStarting(.cloudRecognition, id: id, generation: generation)
+        guard isRunActive(id: id, generation: generation, control: control) else {
+            throw MoongateError.cancelled
+        }
         let generated = try await generateCloudASRSourceSubtitle(
             videoFile: videoFile,
             languageCode: languageCode,
@@ -2666,6 +3081,7 @@ public final class PipelineRunner {
         if !nextFiles.contains(generated.url) { nextFiles.append(generated.url) }
         update(id, generation: generation) {
             $0.resultFiles = nextFiles
+            $0.cloudRecognitionSubtitle = generated.url
             $0.executedModels.transcription = asr.cloudModelLabel
             $0.clearProgress()
             $0.isPostDownloadProcessing = false
@@ -2871,3 +3287,28 @@ public final class PipelineRunner {
 
 /// One task of the pipeline (the app calls it `QueueManager.QueueItem`).
 public typealias PipelineItem = PipelineRunner.PipelineItem
+
+/// How a task resumed after a force quit treats what it may already have done.
+public struct PipelineResumePlan: Equatable, Sendable {
+    /// The person said Continue: paid stages may run again.
+    public var paidStagesConfirmed: Bool
+    /// A writer an earlier app process left behind; the run stops it before it starts its own.
+    public var orphanedWriter: ProcessIdentity?
+    /// Paid stages the task had started before the force quit. Only these ask first.
+    public var paidStagesStartedBefore: Set<JobRecord.PaidStage>
+
+    public init(
+        paidStagesConfirmed: Bool,
+        orphanedWriter: ProcessIdentity?,
+        paidStagesStartedBefore: Set<JobRecord.PaidStage> = []
+    ) {
+        self.paidStagesConfirmed = paidStagesConfirmed
+        self.orphanedWriter = orphanedWriter
+        self.paidStagesStartedBefore = paidStagesStartedBefore
+    }
+}
+
+/// Thrown inside a resumed, unconfirmed run right before a paid stage.
+struct PaidStageConfirmationRequired: Error {
+    let stage: JobRecord.PaidStage
+}

@@ -358,6 +358,8 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     let appModel: ViewModel
     let store: LibraryStore
+    /// `jobs.json`, next to `library.json`: the started, unfinished tasks.
+    let jobStore: JobStore
     private var examinedPlayback: [PlaybackFileIdentity: EmbeddedPlayback] = [:]
     private var playbackExaminations: [PlaybackFileIdentity: Task<Void, Never>] = [:]
     private var queueSubscription: AnyCancellable?
@@ -407,9 +409,13 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// Subtitle text for search, read per item version.
     private let subtitleSearch = SubtitleSearchIndex()
 
-    init(model: ViewModel, store: LibraryStore = LibraryStore()) {
+    init(model: ViewModel, store: LibraryStore = LibraryStore(), jobStore: JobStore? = nil) {
         self.appModel = model
         self.store = store
+        let jobStore = jobStore ?? JobStore(directory: store.fileURL.deletingLastPathComponent())
+        self.jobStore = jobStore
+        // Writes start once bootstrap has read (and resumed) the last run's records.
+        model.queue.runner.jobRecorder = PipelineJobRecorder(store: jobStore, startsRecording: false)
         subtitleSearch.onChange = { [weak self] in
             guard let self, !self.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             self.rebuildProjectionCache()
@@ -621,6 +627,10 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     private func failedTaskAction(for itemID: UUID, queueItem: QueueManager.QueueItem) -> ItemAction {
+        // Resumed after a force quit and stopped before a paid stage: Continue says yes.
+        if queueItem.awaitingPaidConfirmation != nil {
+            return .resume
+        }
         if queueItem.needsLogin != nil {
             return .login
         }
@@ -1881,16 +1891,51 @@ final class LibraryWorkspaceModel: ObservableObject {
         appModel.restartInterruptedLibraryItem(item)
     }
 
+    /// Versions put back into the queue from `jobs.json` at launch. A later bootstrap
+    /// (after the library could not be opened) leaves them running too.
+    private var resumedVersionIDs: Set<UUID> = []
+    private var lastRunJobsHandled = false
+
+    /// Tasks a force quit, a crash or a power loss stopped carry on (see
+    /// `PipelineRunner.resume(record:writerLock:)`). Handled once per launch, before
+    /// anything may overwrite the records; recording starts right after. While the library
+    /// cannot be opened the records stay as they are and the next bootstrap tries again.
+    private func resumeLastRunJobs() async -> Set<UUID> {
+        guard !lastRunJobsHandled else { return resumedVersionIDs }
+        let store = store
+        let outcome = await LastRunJobs.resume(
+            jobStore: jobStore,
+            loadLibrary: { try await store.load() },
+            runner: appModel.queue.runner
+        )
+        switch outcome {
+        case .resumed(let versionIDs):
+            lastRunJobsHandled = true
+            resumedVersionIDs = versionIDs
+        case .ownedByAnotherCopy:
+            lastRunJobsHandled = true
+        case .libraryUnavailable:
+            break
+        }
+        return resumedVersionIDs
+    }
+
     private func bootstrap() async {
         do {
             var interruptionError: Error?
+            let resumed = await resumeLastRunJobs()
             do {
-                _ = try await store.markActiveItemsInterrupted()
+                _ = try await store.markActiveItemsInterrupted(excludingVersionIDs: resumed)
             } catch {
                 interruptionError = error
             }
             // Only a failed read means the library cannot be opened.
             try await reloadLibrary()
+            if !lastRunJobsHandled {
+                // The library opened only now: the records are handled (and recording
+                // starts) from what it says now.
+                _ = await resumeLastRunJobs()
+            }
             accessProblem = nil
             unsavedItemIDs = []
             // Downloads that were only shown from memory are not saved yet.

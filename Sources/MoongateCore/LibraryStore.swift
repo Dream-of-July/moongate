@@ -304,12 +304,21 @@ public actor LibraryStore {
     /// A task cannot be safely continued after process termination because its
     /// downloader/ASR state is in memory. Mark it honestly as interrupted and
     /// let the user explicitly restart it.
+    ///
+    /// `resumedVersionIDs`: versions a job record put back into the queue after a force
+    /// quit (M4b S5); they are left as they are.
     @discardableResult
-    public func markActiveItemsInterrupted(now: Date = Date()) throws -> Int {
+    public func markActiveItemsInterrupted(
+        now: Date = Date(),
+        excludingVersionIDs resumedVersionIDs: Set<UUID> = []
+    ) throws -> Int {
         var envelope = try load()
         var changedCount = 0
 
         for itemIndex in envelope.items.indices {
+            if let latest = envelope.items[itemIndex].latestVersion, resumedVersionIDs.contains(latest.id) {
+                continue
+            }
             if interruptIfRunning(&envelope.items[itemIndex], now: now) {
                 changedCount += 1
             }
