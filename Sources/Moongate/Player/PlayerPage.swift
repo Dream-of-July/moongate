@@ -166,7 +166,9 @@ struct PlayerPage<Info: View>: View {
                 Button(localizer.t(L.Library.revealInFinder)) { workspace.revealInFinder(itemID: itemID) }
             } else if let action = workspace.primaryAction(for: itemID) {
                 Button(
-                    LibraryDisplay.actionTitle(action, localizer: localizer),
+                    LibraryDisplay.actionTitle(
+                        action, componentsOutdated: workspace.componentsAreOutdated(for: itemID), localizer: localizer
+                    ),
                     systemImage: LibraryDisplay.actionSymbol(action)
                 ) { browse.perform(action, on: itemID) }
             }

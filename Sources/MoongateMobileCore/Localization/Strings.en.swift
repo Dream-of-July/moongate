@@ -347,6 +347,7 @@ extension LocalizationTables {
         L.Download.linkCount: "Links: %d",
         L.Download.actionLogin: "Sign In…",
         L.Download.actionCheckComponents: "Check Download Components…",
+        L.Download.actionUpdateComponents: "Update Download Components",
         L.Download.actionTranslationSettings: "Set Up Translation…",
         L.Download.actionOpenSettings: "Open Settings…",
         L.Download.failureLoginRequired: "Sign in to %@ to download this video.",

@@ -270,7 +270,9 @@ private struct BrowseVideoMenuItems: View {
         // cover it: start, pause, resume, sign in, update components…
         if let primary = actions.primary, case .primary(let action) = primary.command,
            action != .play, action != .revealInFinder {
-            Button(primary.command.title(localizer: localizer)) { target?.run(primary) }
+            Button(
+                primary.title(localizer: localizer) { target?.workspace.componentsAreOutdated(for: $0) ?? false }
+            ) { target?.run(primary) }
         }
         taskItem(.retry, in: actions, target: target)
         taskItem(.cancel, in: actions, target: target)

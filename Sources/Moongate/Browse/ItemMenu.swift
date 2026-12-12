@@ -6,6 +6,8 @@ import SwiftUI
 /// places and disables the rest.
 struct BrowseItemMenu: View {
     let actions: BrowseItemActions
+    /// Whether a video's task failed on an outdated download component.
+    var componentsOutdated: (UUID) -> Bool = { _ in false }
     let run: (BrowseItemEntry) -> Void
     @EnvironmentObject private var localizer: Localizer
 
@@ -18,7 +20,10 @@ struct BrowseItemMenu: View {
                 BrowseExportMenu(entries: group, run: run)
             } else {
                 ForEach(Array(group.enumerated()), id: \.offset) { _, entry in
-                    Button(entry.command.title(localizer: localizer), role: entry.command == .moveToTrash ? .destructive : nil) {
+                    Button(
+                        entry.title(localizer: localizer, componentsOutdated: componentsOutdated),
+                        role: entry.command == .moveToTrash ? .destructive : nil
+                    ) {
                         run(entry)
                     }
                     .disabled(!entry.isEnabled)

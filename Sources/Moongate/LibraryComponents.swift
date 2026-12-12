@@ -307,14 +307,19 @@ enum LibraryDisplay {
 
     // MARK: Actions
 
-    static func actionTitle(_ action: LibraryWorkspaceModel.ItemAction, localizer: Localizer) -> String {
+    /// `componentsOutdated`: the task failed on an outdated download component, so the fix
+    /// says it updates; a missing component keeps the wording that checks.
+    static func actionTitle(
+        _ action: LibraryWorkspaceModel.ItemAction, componentsOutdated: Bool = false, localizer: Localizer
+    ) -> String {
         switch action {
         case .start: return localizer.t(L.Library.start)
         case .fixRecognition(let recovery): return recovery.actionTitle
         case .pause: return localizer.t(L.Library.pause)
         case .resume: return localizer.t(L.Library.continueTask)
         case .login: return localizer.t(L.Download.actionLogin)
-        case .updateComponents: return localizer.t(L.Download.actionCheckComponents)
+        case .updateComponents:
+            return localizer.t(componentsOutdated ? L.Download.actionUpdateComponents : L.Download.actionCheckComponents)
         case .retry: return localizer.t(L.Common.retry)
         case .restart: return localizer.t(L.Library.restart)
         case .downloadAgain: return localizer.t(L.Library.retryDownload)
@@ -351,6 +356,26 @@ enum LibraryDisplay {
         case .pinned: return localizer.t(L.Library.pinned)
         case .tag(let tag): return tag
         }
+    }
+}
+
+extension LibraryWorkspaceModel {
+    /// The video's task failed because a download component is outdated, not missing. The
+    /// same classified failure that makes `updateComponents` its action.
+    func componentsAreOutdated(for itemID: UUID) -> Bool {
+        liveQueueDetails[itemID]?.failureKind == .componentOutdated
+    }
+}
+
+extension BrowseItemEntry {
+    /// The entry's menu title. Only the card's own action depends on the video: updating
+    /// components says so when they are outdated.
+    @MainActor
+    func title(localizer: Localizer, componentsOutdated: (UUID) -> Bool) -> String {
+        guard case .primary(let action) = command, let id = targets.first else {
+            return command.title(localizer: localizer)
+        }
+        return LibraryDisplay.actionTitle(action, componentsOutdated: componentsOutdated(id), localizer: localizer)
     }
 }
 

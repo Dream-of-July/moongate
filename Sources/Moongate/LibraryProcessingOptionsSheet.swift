@@ -186,16 +186,11 @@ struct ProcessingOptionsSheet: View {
         }
     }
 
-    private static let listedTargetLanguages: [String] = ["zh-Hans", "zh-Hant", "en"]
-
     private var targetLanguagePicker: some View {
         let current = draft.targetLanguage ?? workspace.defaultTargetLanguage
         return Picker(localizer.t(L.Download.targetLanguage), selection: targetLanguageBinding) {
-            Text(localizer.t(L.Download.languageChineseSimplified)).tag("zh-Hans")
-            Text(localizer.t(L.Download.languageChineseTraditional)).tag("zh-Hant")
-            Text(localizer.t(L.Download.languageEnglish)).tag("en")
-            if !Self.listedTargetLanguages.contains(current) {
-                Text(current).tag(current)
+            ForEach(TranslationTargetLanguages.choices(including: current), id: \.self) { code in
+                Text(TranslationTargetLanguages.name(for: code, localizer: localizer)).tag(code)
             }
         }
     }

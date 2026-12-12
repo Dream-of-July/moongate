@@ -137,7 +137,11 @@ private struct ActivityRow: View {
                 }
                 if card.failure != nil, let action {
                     HStack(spacing: Spacing.md) {
-                        Button(LibraryDisplay.actionTitle(action, localizer: localizer)) { run(action) }
+                        Button(
+                            LibraryDisplay.actionTitle(
+                                action, componentsOutdated: card.failure?.kind == .componentOutdated, localizer: localizer
+                            )
+                        ) { run(action) }
                         // After a fix such as updating components, the task
                         // still has to run again.
                         if action != .retry, workspace.offersSecondaryRetry(for: card.id) {
