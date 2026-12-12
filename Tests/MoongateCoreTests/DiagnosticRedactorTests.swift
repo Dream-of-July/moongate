@@ -124,6 +124,72 @@ final class DiagnosticRedactorTests: XCTestCase {
         XCTAssertEqual(redactor.redactLine("login with my-proxy-pw failed ab"), "login with [redacted] failed ab")
     }
 
+    // Values below are made up (documentation IP range, invented ids); the shapes follow
+    // urllib3's "Max retries exceeded with url:" message, which prints a relative URL.
+
+    func testRelativeSignedURLInANetworkErrorLosesItsQuery() {
+        let googlevideo = "ERROR: unable to download video data: HTTPSConnectionPool(host='rr3---sn-abc.googlevideo.com', port=443): "
+            + "Max retries exceeded with url: /videoplayback?expire=1765500000&ei=abc&ip=203.0.113.45&id=o-AB12&itag=137"
+            + "&sig=AJfQdSswRQIh&lsig=APaTxxMw&n=Xy12 (Caused by ConnectTimeoutError(<urllib3.connection.HTTPSConnection>, 'Connection timed out'))"
+        let redacted = redactor.redactLine(googlevideo) ?? ""
+        XCTAssertEqual(
+            redacted,
+            "ERROR: unable to download video data: HTTPSConnectionPool(host='rr3---sn-abc.googlevideo.com', port=443): "
+                + "Max retries exceeded with url: /[signed] (Caused by ConnectTimeoutError(<urllib3.connection.HTTPSConnection>, 'Connection timed out'))"
+        )
+        for leaked in ["203.0.113.45", "1765500000", "AJfQdSswRQIh", "APaTxxMw", "videoplayback"] {
+            XCTAssertFalse(redacted.contains(leaked), leaked)
+        }
+
+        let bilivideo = "ERROR: HTTPSConnectionPool(host='upos-sz-mirrorcos.bilivideo.com', port=443): Max retries exceeded with url: "
+            + "/upgcxcode/12/34/5678/5678-1-30080.m4s?e=ig8euxZM2rNcNbdlhoNvNC8BqJIzNbfqXBvEqxTEto8BTrNvN0GvT90W5JZMkX_YN0MvXg8gNEV4NC8xNEV4N03eN0B5tZlqNxTEto8BTrNvNeZVuJ10Kj_g2UB02J0mN0B5tZlqNCNEto8BTrNvNC7MTX502C8f2jmMQJ6mqF2fka1mqx6gqj0eN0B599M=&deadline=1765503600&oi=3405803821&trid=0123abcd&mid=12345678&upsig=0f1e2d3c4b5a69788796a5b4c3d2e1f0 (Caused by ProtocolError('Connection aborted.'))"
+        let biliRedacted = redactor.redactLine(bilivideo) ?? ""
+        for leaked in ["3405803821", "12345678", "1765503600", "0123abcd", "0f1e2d3c4b5a69788796a5b4c3d2e1f0", "30080.m4s"] {
+            XCTAssertFalse(biliRedacted.contains(leaked), leaked)
+        }
+        XCTAssertTrue(biliRedacted.contains("Max retries exceeded with url: /[signed] (Caused by ProtocolError"), biliRedacted)
+    }
+
+    func testRelativeURLOnAnOrdinaryHostKeepsItsPathOnly() {
+        XCTAssertEqual(
+            redactor.redactLine("HTTPSConnectionPool(host='media.example.net', port=443): Max retries exceeded with url: /clips/intro.mp4?ip=203.0.113.9&mid=42 (Caused by X)"),
+            "HTTPSConnectionPool(host='media.example.net', port=443): Max retries exceeded with url: /clips/intro.mp4 (Caused by X)"
+        )
+        // The remainder of an absolute URL is never taken for a relative one.
+        XCTAssertEqual(
+            redactor.redactLine("GET https://media.example.net/clips/intro.mp4?token=abc failed"),
+            "GET https://media.example.net/clips/intro.mp4 failed"
+        )
+        XCTAssertEqual(redactor.redactLine("Is it /clips/intro.mp4?"), "Is it /clips/intro.mp4?")
+    }
+
+    func testQuotedValuesAreMaskedAndTheQuotesKept() {
+        XCTAssertEqual(
+            redactor.redactLine(#"{'password': 'hunter22', "token": "abc123"}"#),
+            #"{'password': '[redacted]', "token": "[redacted]"}"#
+        )
+        XCTAssertEqual(
+            redactor.redactLine(#"{"access_token": "ya29.shortTok", "password": "two words"}"#),
+            #"{"access_token": "[redacted]", "password": "[redacted]"}"#
+        )
+    }
+
+    func testCompoundAndSiteSpecificKeysAreMasked() {
+        XCTAssertEqual(redactor.redactLine("client_secret=s3cr3tvalue"), "client_secret=[redacted]")
+        XCTAssertEqual(redactor.redactLine("x-api-key: abcd1234efgh"), "x-api-key: [redacted]")
+        XCTAssertEqual(
+            redactor.redactLine("--extractor-args youtube:po_token=web+MnQx"),
+            "--extractor-args youtube:po_token=[redacted]"
+        )
+        XCTAssertEqual(redactor.redactLine("csrf=1a2b3c access_key=9f8e7d"), "csrf=[redacted] access_key=[redacted]")
+        XCTAssertEqual(
+            redactor.redactLine("lsig=APaT expire=1765500000 ip=203.0.113.45 mid=12345678 oi=3405803821"),
+            "lsig=[redacted] expire=[redacted] ip=[redacted] mid=[redacted] oi=[redacted]"
+        )
+        // Ordinary words that merely contain those letters stay.
+        XCTAssertEqual(redactor.redactLine("skipped 3 items, midway: ok"), "skipped 3 items, midway: ok")
+    }
+
     func testMultiLineStderrTailKeepsOrdinaryLines() {
         let tail = """
         [youtube] Extracting URL: https://www.youtube.com/watch?v=dQw4w9WgXcQ

@@ -16,9 +16,12 @@ import Foundation
 ///    headers keep their name; everything after it becomes `[redacted]`.
 /// 4. URLs: `user:pass@` becomes `[cred]@`, the query and fragment are
 ///    removed, and signed media hosts (googlevideo, bilivideo) keep only
-///    `scheme://host/[signed]`.
+///    `scheme://host/[signed]`. Relative URLs (`/videoplayback?…`) lose their
+///    query and fragment too, and become `/[signed]` on a line that names a
+///    signed host.
 /// 5. `Bearer <token>` and `sk-…` API keys become `[token]`.
-/// 6. Credential-looking `key=value` / `key: value` pairs keep the key only.
+/// 6. Credential-looking `key=value` / `key: value` pairs keep the key only,
+///    quoted values and compound keys (`client_secret`, `x-api-key`) included.
 /// 7. `--password` / `--username` style command-line values are masked.
 /// 8. The home directory becomes `~`; absolute local paths keep only the last
 ///    component.
@@ -60,9 +63,10 @@ public struct DiagnosticRedactor: Sendable {
         if Self.isNetscapeCookieLine(line) { return nil }
         line = Self.redactHeaders(in: line)
         line = Self.redactURLs(in: line)
+        line = Self.redactRelativeURLs(in: line)
         line = Self.apply(Self.bearer, to: line, template: "Bearer \(Self.tokenMarker)")
         line = Self.apply(Self.openAIKey, to: line, template: Self.tokenMarker)
-        line = Self.apply(Self.credentialPair, to: line, template: "$1$2\(Self.redactedMarker)")
+        line = Self.apply(Self.credentialPair, to: line, template: "$1$2$3\(Self.redactedMarker)$3")
         line = Self.apply(Self.credentialFlag, to: line, template: "$1$2\(Self.redactedMarker)$3")
         line = redactPaths(in: line)
         line = Self.redactOpaqueFragments(in: line)
@@ -133,11 +137,36 @@ public struct DiagnosticRedactor: Sendable {
         return result
     }
 
+    /// A path without a scheme that carries a query or fragment, as urllib3 prints it:
+    /// `Max retries exceeded with url: /videoplayback?expire=…&ip=…&sig=…`.
+    /// `//` is excluded so the rest of an absolute URL is never taken for one.
+    private static let relativeURL = regex(
+        #"(^|[\s(=:'"])(/(?!/)[^\s?#'"<>]*)[?#][^\s'"<>)\]]+"#,
+        caseInsensitive: false
+    )
+    /// Any relative path, used only on lines that name a signed media host.
+    private static let relativePath = regex(#"(^|[\s(=:'"])/(?!/)[^\s'"<>)\]]+"#, caseInsensitive: false)
+
+    /// Absolute URLs are handled by `redactURLs`. A relative URL loses its query and
+    /// fragment; on a line that names a signed host (`host='rr3---sn-x.googlevideo.com'`)
+    /// it becomes `/[signed]`, because those paths carry the signature too.
+    static func redactRelativeURLs(in line: String) -> String {
+        let lower = line.lowercased()
+        if signedHostSuffixes.contains(where: { lower.contains($0) }) {
+            return apply(relativePath, to: line, template: "$1/[signed]")
+        }
+        return apply(relativeURL, to: line, template: "$1$2")
+    }
+
     private static let bearer = regex(#"\bBearer\s+[^\s'",;]+"#, caseInsensitive: true)
     private static let openAIKey = regex(#"\bsk-[A-Za-z0-9_-]{16,}"#, caseInsensitive: false)
 
+    /// Keys ending in a secret word (`client_secret`, `x-api-key`, `po_token`, `lsig`,
+    /// `csrf_token`) and a few exact keys that identify the user or sign a media URL
+    /// (`ip`, bilibili's `oi` and `mid`, `expire`, `deadline`, `trid`). A value may be
+    /// quoted, as in a Python repr or JSON (`'password': 'hunter22'`); the quotes stay.
     private static let credentialPair = regex(
-        #"(?<![A-Za-z0-9_-])(access_token|refresh_token|api[_-]?key|bili_jct|sessdata|signature|password|passwd|secret|token|policy|expires|key|sig|sid|x-amz-[a-z-]+)(['"]?\s*[=:]\s*)(?!\[redacted\])[^\s,;&'"]+"#,
+        #"(?<![A-Za-z0-9_-])((?:[A-Za-z0-9_-]*(?:token|api[_-]?key|access_key|key|secret|password|passwd|signature|sig|csrf|bili_jct|sessdata))|policy|expires?|deadline|trid|sid|ip|oi|mid|x-amz-[a-z-]+)(['"]?\s*[=:]\s*)(?:(['"])(?!\[redacted\])[^'"]*\3|(?!\[redacted\])[^\s,;&'"]+)"#,
         caseInsensitive: true
     )
 
