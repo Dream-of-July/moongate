@@ -4,7 +4,7 @@
 
 This project follows semantic versioning (major.minor.patch).
 
-## Unreleased
+## 0.9.0
 
 The macOS app gets a new interface and task handling. Recognition, segmentation, translation, and subtitle timing algorithms are unchanged. On Windows this round only fixes one misreported error.
 

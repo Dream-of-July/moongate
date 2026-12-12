@@ -5,7 +5,7 @@
 通向视频、字幕与本地收藏的入口。
 
 ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-1f1f1f?style=flat-square)
-![version](https://img.shields.io/badge/version-0.8.2-1f1f1f?style=flat-square)
+![version](https://img.shields.io/badge/version-0.9.0-1f1f1f?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-1f1f1f?style=flat-square)
 
 粘贴视频链接，选一种字幕形态就开始下载；下好的视频放在封面网格里，点开整页播放，字幕浮在画面上。macOS 与 Windows 原生 App。
@@ -57,7 +57,7 @@
 
 App 自身仅通过 SwiftPM 引入 Sparkle 2，用于 macOS 自更新。
 
-发布 / 更新包和本地安装构建分开：`./make-sparkle-zip.sh` 生成 Sparkle 使用的 `Moongate-macOS-v0.8.2.zip`，上传到对应 GitHub Release 后，再用 `./make-appcast.sh` 写入签名后的 `docs/appcast.xml`。`./make-dmg.sh` 仍保留为手动拖拽安装包。
+发布 / 更新包和本地安装构建分开：`./make-sparkle-zip.sh` 生成 Sparkle 使用的 `Moongate-macOS-v0.9.0.zip`，上传到对应 GitHub Release 后，再用 `./make-appcast.sh` 写入签名后的 `docs/appcast.xml`。`./make-dmg.sh` 仍保留为手动拖拽安装包。
 
 ### Windows
 
@@ -65,7 +65,7 @@ App 自身仅通过 SwiftPM 引入 Sparkle 2，用于 macOS 自更新。
 ./build-windows.sh
 ```
 
-产出 `Moongate-Windows-Setup-v0.8.2.exe`（附 `.sha256`）。双击安装、无需管理员权限，首次启动自动下载 yt-dlp / ffmpeg / deno。详见 [docs/WINDOWS.zh-Hans.md](docs/WINDOWS.zh-Hans.md)。
+产出 `Moongate-Windows-Setup-v0.9.0.exe`（附 `.sha256`）。双击安装、无需管理员权限，首次启动自动下载 yt-dlp / ffmpeg / deno。详见 [docs/WINDOWS.zh-Hans.md](docs/WINDOWS.zh-Hans.md)。
 
 ## 翻译服务
 
