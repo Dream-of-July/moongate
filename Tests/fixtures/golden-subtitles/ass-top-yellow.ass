@@ -1,0 +1,22 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 512
+PlayResY: 288
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: ZH,PingFang SC,13,&H0A00FFFF,&H00FFFFFF,&H00000000,&H7F000000,0,0,0,0,100,100,0,0,1,1,0,8,13,13,20,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:03.20,ZH,,0,0,0,,你好，世界\N{\fs10\alpha&H33&}Hello, world
+Dialogue: 0,0:00:03.50,0:00:07.25,ZH,,0,0,0,,这是一个非常非常长的中文译文句子，用来测试在不同画\N面比例下的自动换行是否保持不变，以及标点处的切分。\N{\fs10\alpha&H33&}This is a very long English original sentence that should\Nwrap across multiple lines when the frame is narrow enough.
+Dialogue: 0,0:00:08.00,0:00:09.00,ZH,,0,0,0,,只有译文
+Dialogue: 0,0:00:09.10,0:00:10.90,ZH,,0,0,0,,{\fs10}Original only line without any translation at all
+Dialogue: 0,0:00:11.00,0:00:12.00,ZH,,0,0,0,,我们去吧\N{\fs10\alpha&H33&}行こうよ、みんなで一緒に
+Dialogue: 0,0:00:12.50,0:00:13.50,ZH,,0,0,0,,括号｛测试｝＼反斜杠\N{\fs10\alpha&H33&}Braces ｛x｝ and ＼ slash
+Dialogue: 0,0:00:14.00,0:00:15.00,ZH,,0,0,0,,{\fs10}안녕하세요 여러분 오늘은
+Dialogue: 0,1:02:03.40,1:02:05.06,ZH,,0,0,0,,时间格式\N{\fs10\alpha&H33&}Time format
+Dialogue: 0,0:00:23.00,0:00:25.00,ZH,,0,0,0,,{\fs10}Fragmented source line that continues here
