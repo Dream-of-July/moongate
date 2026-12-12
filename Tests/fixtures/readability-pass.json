@@ -1,0 +1,782 @@
+{
+  "_comment": "Cross-platform contract for the output-stage subtitle readability pass. Swift (Sources/MoongateCore/Subtitles/SubtitleReadabilityPass.swift, SubtitleReadabilityPassTests) and C# (windows/MoongateCore/SubtitleReadabilityPass.cs, SubtitleReadabilityPassTests) both load THIS file: each asserts its own constants equal `constants`, and that every case's `input` produces exactly `expected`. Times are whole milliseconds. `translation: null` means the translation fell back to the source text. `stableOnReapply: false` marks the cases where a per-run cap (maximumExtensionSeconds / maximumBorrowSeconds) is the binding limit, so running the pass a second time moves the cue further; every other case must satisfy apply(apply(x)) == apply(x). The reading-speed and minimum-duration values match tools/subtitle_timing_eval/subtitle_timing_eval/readability.py (CJK_THRESHOLDS / LATIN_THRESHOLDS).",
+  "constants": {
+    "cjkCharactersPerSecond": 11.0,
+    "cjkMinimumDurationSeconds": 0.9,
+    "otherCharactersPerSecond": 21.0,
+    "otherMinimumDurationSeconds": 0.8,
+    "maximumRequiredSeconds": 6.0,
+    "minimumGapSeconds": 0.08,
+    "maximumExtensionSeconds": 1.5,
+    "borrowMaximumGapSeconds": 0.1,
+    "maximumBorrowSeconds": 0.4,
+    "mergeBelowDurationSeconds": 0.7,
+    "mergeBelowRequiredRatio": 0.6,
+    "mergeMaximumGapSeconds": 0.35,
+    "mergeMaximumCJKVisibleCount": 28,
+    "mergeMaximumOtherVisibleCount": 84,
+    "mergeMaximumSpanSeconds": 7.0
+  },
+  "cases": [
+    {
+      "name": "punctuation_only_folds_into_previous",
+      "note": "A lone closing quote joins the cue before it; that cue now also covers the quote's time.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 1000,
+          "endMs": 3000,
+          "source": "He said it was over.",
+          "translation": "他说结束了。"
+        },
+        {
+          "startMs": 3000,
+          "endMs": 3180,
+          "source": "”",
+          "translation": "”"
+        },
+        {
+          "startMs": 3400,
+          "endMs": 5400,
+          "source": "Then he left.",
+          "translation": "然后他走了。"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 3180,
+          "source": "He said it was over.”",
+          "translation": "他说结束了。”"
+        },
+        {
+          "startMs": 3400,
+          "endMs": 5400,
+          "source": "Then he left.",
+          "translation": "然后他走了。"
+        }
+      ]
+    },
+    {
+      "name": "punctuation_only_first_cue_folds_into_next",
+      "note": "No previous cue: the punctuation is prepended to the next cue, whose start stays.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 500,
+          "endMs": 700,
+          "source": "“",
+          "translation": "“"
+        },
+        {
+          "startMs": 1000,
+          "endMs": 3000,
+          "source": "Hello there.",
+          "translation": "你好。"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 3000,
+          "source": "“Hello there.",
+          "translation": "“你好。"
+        }
+      ]
+    },
+    {
+      "name": "extension_capped_by_next_start",
+      "note": "11 CJK characters need 1.000 s; the next cue starts at 1.800 s, so the end stops 0.08 s before it. The next cue has no spare time to lend.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 1000,
+          "endMs": 1500,
+          "source": "Today we build a tiny robot together.",
+          "translation": "今天我们一起做小机器人"
+        },
+        {
+          "startMs": 1800,
+          "endMs": 2700,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 1720,
+          "source": "Today we build a tiny robot together.",
+          "translation": "今天我们一起做小机器人"
+        },
+        {
+          "startMs": 1800,
+          "endMs": 2700,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        }
+      ]
+    },
+    {
+      "name": "extension_capped_by_max_extension",
+      "note": "33 CJK characters need 3.000 s but one run adds at most 1.5 s. A second run would add more, so this case is not stable on reapply.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": false,
+      "input": [
+        {
+          "startMs": 1000,
+          "endMs": 1500,
+          "source": "A very long sentence.",
+          "translation": "今天我们一起做小机器人今天我们一起做小机器人今天我们一起做小机器人"
+        },
+        {
+          "startMs": 10000,
+          "endMs": 12000,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 3000,
+          "source": "A very long sentence.",
+          "translation": "今天我们一起做小机器人今天我们一起做小机器人今天我们一起做小机器人"
+        },
+        {
+          "startMs": 10000,
+          "endMs": 12000,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        }
+      ]
+    },
+    {
+      "name": "borrow_limited_by_slack",
+      "note": "The first cue lacks 0.3 s; the next one can spare only 0.2 s. The 0.05 s gap between them is kept.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 1000,
+          "endMs": 1700,
+          "source": "Eleven.",
+          "translation": "今天我们一起做小机器人"
+        },
+        {
+          "startMs": 1750,
+          "endMs": 2850,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 1900,
+          "source": "Eleven.",
+          "translation": "今天我们一起做小机器人"
+        },
+        {
+          "startMs": 1950,
+          "endMs": 2850,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        }
+      ]
+    },
+    {
+      "name": "borrow_limited_by_max_borrow",
+      "note": "The first cue lacks 1.2 s and the next one could spare 3.3 s, but one run moves a boundary by at most 0.4 s. Not stable on reapply.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": false,
+      "input": [
+        {
+          "startMs": 1000,
+          "endMs": 1800,
+          "source": "Twenty-two.",
+          "translation": "今天我们一起做小机器人今天我们一起做小机器人"
+        },
+        {
+          "startMs": 1800,
+          "endMs": 6000,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 2200,
+          "source": "Twenty-two.",
+          "translation": "今天我们一起做小机器人今天我们一起做小机器人"
+        },
+        {
+          "startMs": 2200,
+          "endMs": 6000,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        }
+      ]
+    },
+    {
+      "name": "merge_with_previous_when_lower_cps",
+      "note": "The one-character cue is extended to 3.420 s, is still under 0.7 s, and both neighbours qualify. Merged with the previous cue it reads at 5 chars / 2.42 s, with the next at 10 chars / 1.3 s.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 1000,
+          "endMs": 3000,
+          "source": "Four.",
+          "translation": "四个字啊"
+        },
+        {
+          "startMs": 3100,
+          "endMs": 3400,
+          "source": "Good.",
+          "translation": "好"
+        },
+        {
+          "startMs": 3500,
+          "endMs": 4400,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 3420,
+          "source": "Four. Good.",
+          "translation": "四个字啊 好"
+        },
+        {
+          "startMs": 3500,
+          "endMs": 4400,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        }
+      ]
+    },
+    {
+      "name": "merge_with_next_when_lower_cps",
+      "note": "Merged with the dense previous cue: 23 chars / 2.3 s; with the next: 10 chars / 1.2 s. The next cue wins.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 1000,
+          "endMs": 3000,
+          "source": "Twenty-two.",
+          "translation": "今天我们一起做小机器人今天我们一起做小机器人"
+        },
+        {
+          "startMs": 3000,
+          "endMs": 3300,
+          "source": "Good.",
+          "translation": "好"
+        },
+        {
+          "startMs": 3300,
+          "endMs": 4200,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 3000,
+          "source": "Twenty-two.",
+          "translation": "今天我们一起做小机器人今天我们一起做小机器人"
+        },
+        {
+          "startMs": 3000,
+          "endMs": 4200,
+          "source": "Good. Nine.",
+          "translation": "好 这是九个字的字幕啊"
+        }
+      ]
+    },
+    {
+      "name": "merge_refused_by_char_limit",
+      "note": "Either merge would hold 29 CJK characters (limit 28), so the short cue is left as it is.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 1000,
+          "endMs": 5000,
+          "source": "Twenty.",
+          "translation": "这是九个字的字幕啊今天我们一起做小机器人"
+        },
+        {
+          "startMs": 5000,
+          "endMs": 5300,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        },
+        {
+          "startMs": 5300,
+          "endMs": 7118,
+          "source": "Twenty again.",
+          "translation": "这是九个字的字幕啊今天我们一起做小机器人"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 5000,
+          "source": "Twenty.",
+          "translation": "这是九个字的字幕啊今天我们一起做小机器人"
+        },
+        {
+          "startMs": 5000,
+          "endMs": 5300,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        },
+        {
+          "startMs": 5300,
+          "endMs": 7118,
+          "source": "Twenty again.",
+          "translation": "这是九个字的字幕啊今天我们一起做小机器人"
+        }
+      ]
+    },
+    {
+      "name": "merge_refused_by_span_limit",
+      "note": "With the previous cue the merged cue would last 7.1 s (limit 7.0); with the next it would hold 29 characters.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 1000,
+          "endMs": 7800,
+          "source": "Two.",
+          "translation": "两个"
+        },
+        {
+          "startMs": 7800,
+          "endMs": 8100,
+          "source": "Good.",
+          "translation": "好"
+        },
+        {
+          "startMs": 8100,
+          "endMs": 10645,
+          "source": "Twenty-eight.",
+          "translation": "这是九个字的字幕啊这是九个字的字幕啊十个字的字幕在这里呀"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 7800,
+          "source": "Two.",
+          "translation": "两个"
+        },
+        {
+          "startMs": 7800,
+          "endMs": 8100,
+          "source": "Good.",
+          "translation": "好"
+        },
+        {
+          "startMs": 8100,
+          "endMs": 10645,
+          "source": "Twenty-eight.",
+          "translation": "这是九个字的字幕啊这是九个字的字幕啊十个字的字幕在这里呀"
+        }
+      ]
+    },
+    {
+      "name": "merge_refused_by_gap",
+      "note": "English target. The last cue needs 3.143 s, gets the full 1.5 s extension and is still under 60% of that; the previous cue ends 0.4 s earlier (limit 0.35 s).",
+      "targetLanguage": "en",
+      "keepsLineStructure": false,
+      "stableOnReapply": false,
+      "input": [
+        {
+          "startMs": 1000,
+          "endMs": 4600,
+          "source": "Hola.",
+          "translation": "Hi there"
+        },
+        {
+          "startMs": 5000,
+          "endMs": 5100,
+          "source": "Una frase larga.",
+          "translation": "Nobody in the room expected the committee to postpone its decision again today"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 4600,
+          "source": "Hola.",
+          "translation": "Hi there"
+        },
+        {
+          "startMs": 5000,
+          "endMs": 6600,
+          "source": "Una frase larga.",
+          "translation": "Nobody in the room expected the committee to postpone its decision again today"
+        }
+      ]
+    },
+    {
+      "name": "latin_target_merges_within_gap",
+      "note": "Same as above with a 0.3 s gap: 73 Latin characters (limit 84) in 5.6 s, so the cues merge.",
+      "targetLanguage": "en",
+      "keepsLineStructure": false,
+      "stableOnReapply": false,
+      "input": [
+        {
+          "startMs": 1000,
+          "endMs": 4700,
+          "source": "Hola.",
+          "translation": "Hi there"
+        },
+        {
+          "startMs": 5000,
+          "endMs": 5100,
+          "source": "Una frase larga.",
+          "translation": "Nobody in the room expected the committee to postpone its decision again today"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 6600,
+          "source": "Hola. Una frase larga.",
+          "translation": "Hi there Nobody in the room expected the committee to postpone its decision again today"
+        }
+      ]
+    },
+    {
+      "name": "lyrics_skip_merge",
+      "note": "Lyrics keep their lines: the short cue is still extended into its gap, but never merged.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": true,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 1000,
+          "endMs": 3000,
+          "source": "Four.",
+          "translation": "四个字啊"
+        },
+        {
+          "startMs": 3100,
+          "endMs": 3400,
+          "source": "Good.",
+          "translation": "好"
+        },
+        {
+          "startMs": 3500,
+          "endMs": 4400,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 3000,
+          "source": "Four.",
+          "translation": "四个字啊"
+        },
+        {
+          "startMs": 3100,
+          "endMs": 3420,
+          "source": "Good.",
+          "translation": "好"
+        },
+        {
+          "startMs": 3500,
+          "endMs": 4400,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        }
+      ]
+    },
+    {
+      "name": "last_cue_extends_without_a_next_cue",
+      "note": "Five CJK characters need the 0.9 s minimum.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 1000,
+          "endMs": 1300,
+          "source": "Five.",
+          "translation": "五个字的呀"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 1900,
+          "source": "Five.",
+          "translation": "五个字的呀"
+        }
+      ]
+    },
+    {
+      "name": "fallback_to_source_reads_the_source_text",
+      "note": "The translation fell back to the source (null), so the English source is measured at the Latin rate even though the target is Chinese: 21 letters need 1.000 s.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 13500,
+          "endMs": 15000,
+          "source": "See you next time.",
+          "translation": "下次见"
+        },
+        {
+          "startMs": 15200,
+          "endMs": 16000,
+          "source": "Ignition sequence start.",
+          "translation": null
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 13500,
+          "endMs": 15000,
+          "source": "See you next time.",
+          "translation": "下次见"
+        },
+        {
+          "startMs": 15200,
+          "endMs": 16200,
+          "source": "Ignition sequence start.",
+          "translation": null
+        }
+      ]
+    },
+    {
+      "name": "latin_target_uses_latin_rate",
+      "note": "19 letters at 21 per second need 0.905 s.",
+      "targetLanguage": "en",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 1000,
+          "endMs": 1500,
+          "source": "Buenos dias a todos.",
+          "translation": "Good morning everyone"
+        },
+        {
+          "startMs": 3000,
+          "endMs": 5000,
+          "source": "Vamos.",
+          "translation": "Let us go"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 1905,
+          "source": "Buenos dias a todos.",
+          "translation": "Good morning everyone"
+        },
+        {
+          "startMs": 3000,
+          "endMs": 5000,
+          "source": "Vamos.",
+          "translation": "Let us go"
+        }
+      ]
+    },
+    {
+      "name": "fallback_cue_is_not_merged_with_a_translated_cue",
+      "note": "Mixing a source-only cue into a translated one would repeat the source on the translation line.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 1000,
+          "endMs": 1900,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        },
+        {
+          "startMs": 1900,
+          "endMs": 2200,
+          "source": "OK.",
+          "translation": null
+        },
+        {
+          "startMs": 2200,
+          "endMs": 3100,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 1900,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        },
+        {
+          "startMs": 1900,
+          "endMs": 2200,
+          "source": "OK.",
+          "translation": null
+        },
+        {
+          "startMs": 2200,
+          "endMs": 3100,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        }
+      ]
+    },
+    {
+      "name": "merged_source_stays_on_one_line",
+      "note": "Line breaks inside either source become a space, so a merged bilingual cue has one source line.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 1000,
+          "endMs": 3000,
+          "source": "It runs on a battery,\nand it walks.",
+          "translation": "四个字啊"
+        },
+        {
+          "startMs": 3000,
+          "endMs": 3300,
+          "source": "Good.",
+          "translation": "好"
+        },
+        {
+          "startMs": 3300,
+          "endMs": 5118,
+          "source": "Twenty.",
+          "translation": "这是九个字的字幕啊今天我们一起做小机器人"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 3300,
+          "source": "It runs on a battery, and it walks. Good.",
+          "translation": "四个字啊 好"
+        },
+        {
+          "startMs": 3300,
+          "endMs": 5118,
+          "source": "Twenty.",
+          "translation": "这是九个字的字幕啊今天我们一起做小机器人"
+        }
+      ]
+    },
+    {
+      "name": "merged_cue_merges_again_while_limits_hold",
+      "note": "Three 0.3 s cues: the first two merge and are still under 0.7 s, so the third joins too.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 1000,
+          "endMs": 1300,
+          "source": "One.",
+          "translation": "一"
+        },
+        {
+          "startMs": 1300,
+          "endMs": 1600,
+          "source": "Two.",
+          "translation": "二"
+        },
+        {
+          "startMs": 1600,
+          "endMs": 1900,
+          "source": "Three.",
+          "translation": "三"
+        },
+        {
+          "startMs": 1900,
+          "endMs": 2800,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 1900,
+          "source": "One. Two. Three.",
+          "translation": "一 二 三"
+        },
+        {
+          "startMs": 1900,
+          "endMs": 2800,
+          "source": "Nine.",
+          "translation": "这是九个字的字幕啊"
+        }
+      ]
+    },
+    {
+      "name": "readable_cues_are_untouched",
+      "note": "Nothing to do: every cue already has the time it needs.",
+      "targetLanguage": "zh-Hans",
+      "keepsLineStructure": false,
+      "stableOnReapply": true,
+      "input": [
+        {
+          "startMs": 1000,
+          "endMs": 3500,
+          "source": "Welcome back to the channel.",
+          "translation": "欢迎回到频道"
+        },
+        {
+          "startMs": 4000,
+          "endMs": 6200,
+          "source": "Today we are building a tiny robot.",
+          "translation": "今天我们来做一个小机器人"
+        }
+      ],
+      "expected": [
+        {
+          "startMs": 1000,
+          "endMs": 3500,
+          "source": "Welcome back to the channel.",
+          "translation": "欢迎回到频道"
+        },
+        {
+          "startMs": 4000,
+          "endMs": 6200,
+          "source": "Today we are building a tiny robot.",
+          "translation": "今天我们来做一个小机器人"
+        }
+      ]
+    }
+  ]
+}

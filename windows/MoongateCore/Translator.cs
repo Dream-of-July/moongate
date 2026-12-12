@@ -1432,27 +1432,66 @@ public static partial class SrtTools
 
     private static List<string> SplitSentencePieces(string text)
     {
+        // A piece must carry at least one letter or digit. Closers that directly follow a
+        // sentence ender (`.”`, `?)`, `!」`) stay with the sentence they close, and a run
+        // that is punctuation only ("...", "?!") is attached to its neighbour instead of
+        // becoming a cue of its own.
+        static bool HasSpokenContent(string piece) =>
+            piece.Any(c => char.IsLetterOrDigit(c) || char.IsSurrogate(c));
+
         var pieces = new List<string>();
         var current = new StringBuilder();
+        var afterEnder = false;
         for (var i = 0; i < text.Length; i++)
         {
             var ch = text[i];
             current.Append(ch);
-            if (!SentenceEnders.Contains(ch)) continue;
-            if (ch == '.'
-                && i > 0
-                && i + 1 < text.Length
-                && char.IsDigit(text[i - 1])
-                && char.IsDigit(text[i + 1]))
+            if (SentenceEnders.Contains(ch))
+            {
+                if (ch == '.'
+                    && i > 0
+                    && i + 1 < text.Length
+                    && char.IsDigit(text[i - 1])
+                    && char.IsDigit(text[i + 1]))
+                {
+                    continue;
+                }
+                afterEnder = true;
+            }
+            else if (!(afterEnder && TrailingAllowed.Contains(ch)))
             {
                 continue;
             }
+            if (i + 1 < text.Length && TrailingAllowed.Contains(text[i + 1]))
+            {
+                // The closer is appended by the next iteration; cut after the last one.
+                continue;
+            }
+            afterEnder = false;
             var piece = NormalizeWhitespace(current.ToString());
-            if (piece.Length > 0) pieces.Add(piece);
-            current.Clear();
+            if (piece.Length == 0)
+            {
+                current.Clear();
+                continue;
+            }
+            if (HasSpokenContent(piece))
+            {
+                pieces.Add(piece);
+                current.Clear();
+            }
+            else if (pieces.Count > 0)
+            {
+                pieces[^1] += piece;
+                current.Clear();
+            }
+            // Otherwise (leading punctuation, nothing before it) keep accumulating.
         }
         var tail = NormalizeWhitespace(current.ToString());
-        if (tail.Length > 0) pieces.Add(tail);
+        if (tail.Length > 0)
+        {
+            if (HasSpokenContent(tail) || pieces.Count == 0) pieces.Add(tail);
+            else pieces[^1] += tail;
+        }
         return pieces;
     }
 
@@ -3191,6 +3230,21 @@ public sealed class ConfiguredTranslator : ISubtitleTranslator
                 sourceLanguageCode,
                 _settings.TranslationTargetLanguage);
         }
+
+        // Readability pass: now that the translated length is known, give short cues time to be
+        // read and fold stray fragments. It runs once here, before the texts are assembled. Song
+        // lyrics keep their line structure (no merging): either the planner chose the lyrics
+        // preset, or a local-ASR source was timed with a lyric profile (same detector as the ASR
+        // planner). Mirror of the Swift translate().
+        var keepsLineStructure = advice?.Preset == TranslationPromptPreset.SongLyrics
+            || (isLocalAsrSource && LooksLikeLocalAsrLyrics(Path.GetFileName(srtFile), cues));
+        var readable = SubtitleReadabilityPass.Apply(
+            cues,
+            translatedLines,
+            _settings.TranslationTargetLanguage,
+            keepsLineStructure);
+        cues = readable.Cues;
+        translatedLines = readable.TranslatedLines;
 
         var output = cues.Select(c => new SubtitleCue(c.Index, c.Start, c.End, c.Text)).ToList();
         for (var cueIndex = 0; cueIndex < cues.Count; cueIndex++)

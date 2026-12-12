@@ -655,7 +655,45 @@ public class ConfiguredTranslatorTests : IDisposable
         var output = await translator.TranslateAsync(srt, SubtitleStyle.ChineseOnly, null, _ => { });
 
         var cues = SrtTools.ParseSrt(File.ReadAllText(output));
-        Assert.Equal([".", "点火"], cues.Select(c => c.Text));
+        // The translation still succeeds. The punctuation-only cue is no longer shown on its own:
+        // the readability pass folds it into its neighbour (here the next cue, since it is the
+        // first), keeping the text and the neighbour's start.
+        Assert.Equal([".点火"], cues.Select(c => c.Text));
+        Assert.Equal(["00:00:03,000"], cues.Select(c => c.Start));
+        Assert.Equal([1], cues.Select(c => c.Index));
+    }
+
+    [Fact]
+    public async Task Translate_AppliesReadabilityPassBeforeWritingSrt()
+    {
+        var srt = WriteSrt("readable.en.srt",
+        [
+            new SubtitleCue(1, "00:00:01,000", "00:00:03,000", "He said it was over."),
+            new SubtitleCue(2, "00:00:03,000", "00:00:03,180", "”"),
+            new SubtitleCue(3, "00:00:03,400", "00:00:03,900", "Today we build a tiny robot together."),
+            new SubtitleCue(4, "00:00:05,000", "00:00:05,300", "Good."),
+            new SubtitleCue(5, "00:00:05,350", "00:00:06,250", "Then it walked away."),
+        ]);
+        var handler = new FakeHttpHandler
+        {
+            Responder = _ => FakeHttpHandler.Json(200, AnthropicReply(
+                "1|他说结束了\n2|”\n3|今天我们一起做小机器人\n4|好\n5|这是九个字的字幕啊")),
+        };
+        var translator = new ConfiguredTranslator(Settings, handler);
+
+        var output = await translator.TranslateAsync(srt, SubtitleStyle.Bilingual, null, _ => { });
+
+        // Same input and expectations as the Swift testTranslateAppliesThePassBeforeWritingSRTAndSidecar.
+        var cues = SrtTools.ParseSrt(File.ReadAllText(output));
+        Assert.Equal([1, 2, 3], cues.Select(c => c.Index));
+        Assert.Equal("他说结束了”\nHe said it was over.”", cues[0].Text);
+        Assert.Equal("00:00:03,300", cues[0].End);
+        Assert.Equal("今天我们一起做小机器人\nToday we build a tiny robot together.", cues[1].Text);
+        Assert.Equal("00:00:03,400", cues[1].Start);
+        Assert.Equal("00:00:04,400", cues[1].End);
+        Assert.Equal("好 这是九个字的字幕啊\nGood. Then it walked away.", cues[2].Text);
+        Assert.Equal("00:00:05,000", cues[2].Start);
+        Assert.Equal("00:00:06,500", cues[2].End);
     }
 
     [Fact]

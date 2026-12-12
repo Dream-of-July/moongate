@@ -6,6 +6,16 @@ import XCTest
 /// produced by `FFmpegBurner.makeASS`. The fixtures in `Tests/fixtures/golden-subtitles`
 /// were captured from the code BEFORE the M3 subtitle-document / layout refactor
 /// (commit 19e7b08) and must never be regenerated to make a test pass.
+///
+/// Deliberate regeneration, 2026-12-12: the owner asked for subtitles that stay on
+/// screen long enough to read, so `translate` now ends with `SubtitleReadabilityPass`.
+/// The three `translate-*.srt` fixtures were regenerated once from the new output after
+/// checking every difference against the pass rules. Only three end times moved, the
+/// same in all three files; no text, start time or cue count changed:
+///   cue 5 "NASA"                       end 13,000 -> 13,150 (0.75 s -> the 0.9 s minimum, into its 0.5 s gap)
+///   cue 6 "See you next time, friends." end 15,000 -> 15,120 (needs 2.0 s; stops 0.08 s before cue 7)
+///   cue 7 "Ignition sequence start."    end 16,000 -> 16,200 (source-only, 21 letters need 1.0 s; last cue)
+/// The `ass-*.ass` fixtures were not touched.
 final class GoldenSubtitleOutputTests: XCTestCase {
     private var tempDir: URL!
 
