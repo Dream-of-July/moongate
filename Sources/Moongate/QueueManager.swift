@@ -185,11 +185,12 @@ final class QueueManager: ObservableObject {
     }
 
     /// 从错误中提取登录提示：仅登录类错误（siteCookieRequired / loginRequired）返回非 nil。
+    /// 引擎在子进程边界抛出的是 `ClassifiedError`，它带着原来的 MoongateError，先解包。
     static func loginPrompt(from error: Error) -> QueueLoginPrompt? {
-        switch error {
-        case MoongateError.siteCookieRequired(let site, let url, _):
+        switch error.legacyMoongateError {
+        case .siteCookieRequired(let site, let url, _)?:
             return QueueLoginPrompt(site: site, loginURL: URL(string: url))
-        case MoongateError.loginRequired(let site):
+        case .loginRequired(let site)?:
             return QueueLoginPrompt(site: site, loginURL: nil)
         default:
             return nil
@@ -2906,8 +2907,8 @@ final class QueueManager: ObservableObject {
     }
 
     private static func shortReason(of error: Error) -> String {
-        switch error {
-        case MoongateError.translateFailed(let r), MoongateError.burnFailed(let r), MoongateError.downloadFailed(let r):
+        switch error.legacyMoongateError {
+        case .translateFailed(let r)?, .burnFailed(let r)?, .downloadFailed(let r)?:
             return r
         default:
             return error.localizedDescription

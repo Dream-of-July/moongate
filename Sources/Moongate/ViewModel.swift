@@ -156,6 +156,8 @@ final class ViewModel: ObservableObject {
     @Published var settings = AppSettings() {
         didSet {
             CoreL10n.sync(from: settings)
+            // The log masks the tokens the app holds right now (memory only).
+            DiagnosticSecrets.shared.update(settings.credentialValues)
             queue.syncConcurrency(from: settings)
             if oldValue.subtitleRecognitionMode != settings.subtitleRecognitionMode {
                 applySubtitleRecognitionMode(settings.subtitleRecognitionMode)
@@ -292,6 +294,7 @@ final class ViewModel: ObservableObject {
     ) {
         let initialSettings = AppSettings.load(readCredentials: false)
         self.settings = initialSettings
+        DiagnosticSecrets.shared.update(initialSettings.credentialValues)
         self.primarySubtitleTrackID = nil
         self.readySourceLanguagePreference = initialSettings.preferredSourceLanguage
         self.engine = engine
@@ -685,7 +688,8 @@ final class ViewModel: ObservableObject {
 
     /// 把解析阶段的错误变成一条人能看懂、能处理的原因。绝不带出 Cookie、Token 或本机完整路径。
     static func newDownloadIssue(for error: Error, urlString: String, title: String?) -> NewDownloadIssue {
-        guard let moongateError = error as? MoongateError else {
+        // The engine throws a ClassifiedError at the tool boundary; it carries today's MoongateError.
+        guard let moongateError = error.legacyMoongateError else {
             let detail = LinkFailureClassifier.sanitizedReason(error.localizedDescription)
             return keptLinkIssue(
                 url: urlString,
@@ -2871,10 +2875,11 @@ final class ViewModel: ObservableObject {
 
     private func fail(_ error: Error, retry: @escaping @MainActor () -> Void) {
         retryAction = retry
-        if case MoongateError.loginRequired(let site) = error {
+        let moongateError = error.legacyMoongateError
+        if case .loginRequired(let site)? = moongateError {
             failedNeedsLogin = site
             failedLoginURL = nil
-        } else if case MoongateError.siteCookieRequired(let site, let url, _) = error {
+        } else if case .siteCookieRequired(let site, let url, _)? = moongateError {
             failedNeedsLogin = site
             failedLoginURL = URL(string: url)
         } else {
@@ -2882,7 +2887,7 @@ final class ViewModel: ObservableObject {
             failedLoginURL = nil
             failedNeedsDependency = false
         }
-        if case MoongateError.binaryNotFound = error {
+        if case .binaryNotFound? = moongateError {
             failedNeedsDependency = true
         } else {
             failedNeedsDependency = false

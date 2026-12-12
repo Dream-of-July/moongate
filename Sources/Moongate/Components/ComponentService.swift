@@ -114,7 +114,7 @@ enum DownloadComponentRepair: Equatable, Sendable {
 
     /// The repair for a failed download: typed "binary not found" first, then the text.
     static func repair(for error: Error, reason: String, ffmpegMissing: () -> Bool) -> DownloadComponentRepair? {
-        if case MoongateError.binaryNotFound(let name) = error {
+        if case .binaryNotFound(let name)? = error.legacyMoongateError {
             return name == "yt-dlp" ? .install : .homebrewSheet
         }
         return repair(

@@ -1823,10 +1823,12 @@ final class LibraryWorkspaceModel: ObservableObject {
                 plan: plan
             )
             return .success
-        } catch MoongateError.analyzeFailed(let reason) {
-            // These reasons are already short, localized and free of paths.
-            return .failure(reason)
         } catch {
+            // An analyze failure's reason is already short, localized and free of paths.
+            // The engine may wrap it in a ClassifiedError; look through it.
+            if case .analyzeFailed(let reason)? = error.legacyMoongateError {
+                return .failure(reason)
+            }
             return .failure(CoreL10n.t(L.Library.cannotCreateReprocess))
         }
     }

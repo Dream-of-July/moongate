@@ -48,6 +48,13 @@ public struct DiagnosticRedactor: Sendable {
             .sorted { $0.count > $1.count }
     }
 
+    /// The same rules with more exact values to mask, for example the
+    /// credentials the app holds at the moment a line is logged.
+    public func addingKnownSecrets(_ more: [String]) -> DiagnosticRedactor {
+        guard !more.isEmpty else { return self }
+        return DiagnosticRedactor(homeDirectory: homeDirectory, knownSecrets: knownSecrets + more)
+    }
+
     /// Redacts every line. Dropped lines leave no empty line behind.
     public func redact(_ text: String) -> String {
         var output: [String] = []

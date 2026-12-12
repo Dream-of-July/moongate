@@ -694,6 +694,13 @@ public struct AppSettings: Codable, Sendable, Equatable {
         }
     }
 
+    /// The credential values these settings hold (the four API tokens), for exact
+    /// masking in logs and diagnostics. Compared only; never written anywhere.
+    public var credentialValues: [String] {
+        [translationAuthToken, aiAuthToken, summaryAuthToken, cloudASRAuthToken]
+            .filter { !$0.isEmpty }
+    }
+
     /// 返回 Token 字段清空的副本（落盘 / 持久化用）。
     func withClearedTokens() -> AppSettings {
         var copy = self
