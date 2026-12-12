@@ -81,10 +81,8 @@ struct SettingsView: View {
     // MARK: 语音识别
     @State var localASRModelCatalogVersion = 0
     @State var showLocalRecognitionCapability = false
-    @State var localRecognitionInstallTask: Task<Void, Never>?
-    @State var localRecognitionInstallProgress: Double?
-    @State var localRecognitionInstallFailure = false
-    @State var localRecognitionInstallCancelling = false
+    /// 识别文件的下载归应用所有，不随设置窗口结束；这里只是观察它。
+    @ObservedObject var localRecognitionDownload = LocalRecognitionModelDownload.shared
     @State var localRecognitionCapabilityRequest: LocalRecognitionCapabilitySetupRequest?
     /// 启用成功后切到哪种方式：从「启用…」进来且原本是「自动」时保持自动，其余情况是「始终在本机」。
     @State var localRecognitionTargetMode: SubtitleRecognitionMode = .alwaysLocal
@@ -186,8 +184,12 @@ struct SettingsView: View {
                 applyPendingSettingsPane()
                 refreshLoginStatus()
                 refreshDraftRuntimeReadiness()
+                reattachLocalRecognitionDownload()
                 consumePendingLocalRecognitionCapabilityRequest()
                 consumePendingCloudRecognitionConfigurationRequest()
+            }
+            .onChange(of: localRecognitionDownload.phase) { oldPhase, _ in
+                localRecognitionDownloadPhaseChanged(from: oldPhase)
             }
             .onChange(of: model.pendingSettingsPaneID) { applyPendingSettingsPane() }
             .onChange(of: model.localRecognitionCapabilitySetupRequest) {
@@ -197,16 +199,14 @@ struct SettingsView: View {
                 consumePendingCloudRecognitionConfigurationRequest()
             }
             .onChange(of: showLocalRecognitionCapability) { _, isPresented in
-                if !isPresented, localRecognitionInstallTask == nil {
+                if !isPresented, !localRecognitionDownload.isRunning {
                     localRecognitionCapabilityRequest = nil
                 }
             }
             .onDisappear {
                 draftRuntimeReadinessTask?.cancel()
-                // 识别文件的下载进度只在设置里可见；窗口关掉就停止，不让它在后台悄悄继续。
-                if localRecognitionInstallTask != nil {
-                    cancelLocalRecognitionInstall()
-                }
+                // 识别文件的下载不随窗口结束：关掉设置后继续下完，只有「取消下载」会停。
+                localRecognitionDownload.detach()
                 // 关闭窗口是一个明确的提交动作，也会把被凭证修改暂停的普通保存安全落盘。
                 if commitDraftImmediately(), let queueID = pendingCloudRecognitionTaskID {
                     _ = model.refreshQueuedCloudRecognitionCapability(id: queueID)
@@ -216,7 +216,8 @@ struct SettingsView: View {
             .sheet(isPresented: $showLocalRecognitionCapability) {
                 LocalRecognitionCapabilitySheet(
                     presentation: localRecognitionCapabilityPresentation,
-                    canDismiss: localRecognitionInstallTask == nil && !localRecognitionInstallCancelling,
+                    // 下载中可以关掉面板，进度留在设置里；只有正在取消时要等它收尾。
+                    canDismiss: localRecognitionDownload.phase != .cancelling,
                     onRecheck: recheckExistingLocalRecognition,
                     onInstall: installRecommendedLocalRecognitionModel,
                     onCancel: cancelLocalRecognitionInstall,

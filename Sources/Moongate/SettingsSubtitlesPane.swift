@@ -69,7 +69,18 @@ extension SettingsView {
                 Text(localizer.t(L.Settings.subtitleRecognitionPlatformOnly)).tag(SubtitleRecognitionMode.platformOnly)
             }
             LabeledContent {
-                if !localRecognitionIsAvailable {
+                if case .downloading(let fraction) = localRecognitionDownload.phase {
+                    HStack(spacing: Spacing.md) {
+                        ProgressView(value: fraction)
+                            .frame(width: 120)
+                        Button(localizer.t(L.Settings.localRecognitionCancelDownload)) {
+                            cancelLocalRecognitionInstall()
+                        }
+                    }
+                } else if localRecognitionDownload.phase == .cancelling {
+                    ProgressView()
+                        .controlSize(.small)
+                } else if !localRecognitionIsAvailable {
                     Button(localizer.t(L.Settings.localRecognitionEnable)) {
                         // 「自动」下启用只是让本机识别可用，不把方式改成「始终在本机」。
                         let keepsAutomatic: Bool = draft.subtitleRecognitionMode == .automatic
@@ -78,16 +89,28 @@ extension SettingsView {
                 }
             } label: {
                 SettingsStatusLabel(
-                    text: localizer.t(localRecognitionIsAvailable
-                        ? L.Settings.localRecognitionStatusOn
-                        : L.Settings.localRecognitionStatusOff),
-                    tone: localRecognitionIsAvailable ? .positive : .neutral
+                    text: localizer.t(localRecognitionStatusKey),
+                    tone: localRecognitionIsAvailable && !localRecognitionDownload.isRunning ? .positive : .neutral
                 )
             }
         } header: {
             Text(localizer.t(L.Settings.localASRSection))
         } footer: {
             Text(localizer.t(L.Settings.recognitionFooter))
+        }
+    }
+
+    /// 下载期间状态行说的是下载，其余时候说能不能用。
+    private var localRecognitionStatusKey: String {
+        switch localRecognitionDownload.phase {
+        case .downloading:
+            return L.Settings.localRecognitionDownloadingTitle
+        case .cancelling:
+            return L.Settings.localRecognitionCancellingTitle
+        case .idle, .failed, .finished:
+            return localRecognitionIsAvailable
+                ? L.Settings.localRecognitionStatusOn
+                : L.Settings.localRecognitionStatusOff
         }
     }
 
@@ -207,14 +230,15 @@ extension SettingsView {
     }
 
     var localRecognitionCapabilityPresentation: LocalRecognitionCapabilityPresentation {
-        if localRecognitionInstallCancelling {
+        switch localRecognitionDownload.phase {
+        case .cancelling:
             return .cancelling
-        }
-        if localRecognitionInstallTask != nil {
-            return .downloading(progress: localRecognitionInstallProgress)
-        }
-        if localRecognitionInstallFailure {
+        case .downloading(let progress):
+            return .downloading(progress: progress)
+        case .failed:
             return .failed
+        case .idle, .finished:
+            break
         }
         guard availableLocalASRRuntimePath != nil else {
             return LocalRecognitionCapabilityPresentation.runtimeMissing
@@ -253,7 +277,9 @@ extension SettingsView {
     ) {
         localRecognitionCapabilityRequest = request
         localRecognitionTargetMode = targetMode
-        localRecognitionInstallFailure = false
+        // 下载还在进行时，结果改记到这次请求名下；上次失败的提示不再保留。
+        localRecognitionDownload.retarget(.init(capabilityRequest: request, targetMode: targetMode))
+        clearLocalRecognitionInstallFailure()
         if availableLocalASRRuntimePath == nil {
             _ = model.adoptExistingLocalASRRuntime()
             // 只接收刚找到的组件位置，不丢掉草稿里还没保存的其他修改。
@@ -264,7 +290,7 @@ extension SettingsView {
     }
 
     func recheckExistingLocalRecognition() {
-        localRecognitionInstallFailure = false
+        clearLocalRecognitionInstallFailure()
         _ = model.adoptExistingLocalASRRuntime()
         draft.localASRRuntimePath = model.settings.localASRRuntimePath
         enableLocalRecognitionIfReady()
@@ -286,64 +312,102 @@ extension SettingsView {
     }
 
     func installRecommendedLocalRecognitionModel() {
-        guard localRecognitionInstallTask == nil,
+        guard !localRecognitionDownload.isRunning,
               let entry = recommendedModelForDevice() else {
             return
         }
-        localRecognitionInstallFailure = false
-        localRecognitionInstallCancelling = false
-        localRecognitionInstallProgress = 0
-        localRecognitionInstallTask = Task {
-            do {
-                let store = ASRModelStore(directoryURL: localASRModelStoreURL)
+        clearLocalRecognitionInstallFailure()
+        let storeURL = localASRModelStoreURL
+        let model = model
+        localRecognitionDownload.start(
+            modelID: entry.id,
+            request: .init(
+                capabilityRequest: localRecognitionCapabilityRequest,
+                targetMode: localRecognitionTargetMode
+            ),
+            install: { modelID, progress in
+                let store = ASRModelStore(directoryURL: storeURL)
                 let installer = ASRModelInstaller(manifest: .recommendedWhisperCpp, store: store)
-                let status = try await installer.installModel(id: entry.id) { progress in
-                    guard let fraction = progress.fraction else { return }
-                    Task { @MainActor in
-                        localRecognitionInstallProgress = fraction
-                    }
-                }
-                guard !Task.isCancelled else {
-                    finishLocalRecognitionInstall(cancelled: true)
-                    return
-                }
-                draft.localASRModelID = entry.id
-                draft.localASRModelPath = status.installedURL.path
-                draft.localASREnabled = true
-                localASRModelCatalogVersion += 1
-                storageSizes["asrModels"] = nil
-                finishLocalRecognitionInstall(cancelled: false)
-                enableLocalRecognitionIfReady()
-            } catch is CancellationError {
-                finishLocalRecognitionInstall(cancelled: true)
-            } catch {
-                let cancelled = Task.isCancelled
-                finishLocalRecognitionInstall(cancelled: cancelled)
-                if !cancelled {
-                    localRecognitionInstallFailure = true
-                }
+                return try await installer.installModel(id: modelID, progress: progress)
+            },
+            finishUnattended: { outcome, request in
+                Self.applyFinishedLocalRecognitionDownload(outcome, request: request, to: model)
             }
-        }
+        )
     }
 
     func cancelLocalRecognitionInstall() {
-        guard let task = localRecognitionInstallTask else { return }
-        localRecognitionInstallCancelling = true
-        task.cancel()
+        localRecognitionDownload.cancel()
     }
 
     func retryLocalRecognitionInstall() {
-        localRecognitionInstallFailure = false
         installRecommendedLocalRecognitionModel()
     }
 
-    func finishLocalRecognitionInstall(cancelled: Bool) {
-        localRecognitionInstallTask = nil
-        localRecognitionInstallProgress = nil
-        localRecognitionInstallCancelling = false
-        if cancelled {
+    private func clearLocalRecognitionInstallFailure() {
+        if localRecognitionDownload.phase == .failed {
+            localRecognitionDownload.acknowledge()
+        }
+    }
+
+    /// 设置窗口打开时接回下载：还在进行的、或关着窗口时失败的，当初为谁而下，现在（重试）仍然为谁。
+    func reattachLocalRecognitionDownload() {
+        localRecognitionDownload.attach()
+        if let request = localRecognitionDownload.request {
+            localRecognitionCapabilityRequest = request.capabilityRequest
+            localRecognitionTargetMode = request.targetMode
+        }
+        applyFinishedLocalRecognitionDownloadIfNeeded()
+    }
+
+    func localRecognitionDownloadPhaseChanged(from oldPhase: LocalRecognitionModelDownload.Phase) {
+        if oldPhase == .cancelling, localRecognitionDownload.phase == .idle {
             model.settingsNotice = nil
         }
+        applyFinishedLocalRecognitionDownloadIfNeeded()
+    }
+
+    /// 下载在设置开着时完成：写进草稿并启用，和以前一样。
+    private func applyFinishedLocalRecognitionDownloadIfNeeded() {
+        guard case .finished(let outcome) = localRecognitionDownload.phase else { return }
+        if let request = localRecognitionDownload.request {
+            localRecognitionCapabilityRequest = request.capabilityRequest
+            localRecognitionTargetMode = request.targetMode
+        }
+        localRecognitionDownload.acknowledge()
+        draft.localASRModelID = outcome.modelID
+        draft.localASRModelPath = outcome.installedPath
+        draft.localASREnabled = true
+        localASRModelCatalogVersion += 1
+        storageSizes["asrModels"] = nil
+        enableLocalRecognitionIfReady()
+        if !showLocalRecognitionCapability {
+            localRecognitionCapabilityRequest = nil
+        }
+    }
+
+    /// 下载在设置关着时完成：没有草稿可写，直接把同样的结果存进设置。
+    @MainActor
+    static func applyFinishedLocalRecognitionDownload(
+        _ outcome: LocalRecognitionModelDownload.Outcome,
+        request: LocalRecognitionModelDownload.Request,
+        to model: ViewModel
+    ) {
+        // 保存前先补齐凭证，否则空的密钥会被当成删除写回去。
+        model.hydrateCredentials()
+        var settings = model.settings
+        settings.localASRModelID = outcome.modelID
+        settings.localASRModelPath = outcome.installedPath
+        settings.localASREnabled = true
+        let recognitionTool = settings.localASRRuntimePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let toolReady = !recognitionTool.isEmpty && FileManager.default.isExecutableFile(atPath: recognitionTool)
+        if toolReady {
+            settings.subtitleRecognitionMode = request.targetMode
+        }
+        model.settings = settings
+        guard model.saveSettings(), toolReady,
+              let queueID = request.capabilityRequest?.queuedTaskID else { return }
+        _ = model.refreshQueuedLocalRecognitionCapability(id: queueID)
     }
 
     func useAutomaticSubtitles() {

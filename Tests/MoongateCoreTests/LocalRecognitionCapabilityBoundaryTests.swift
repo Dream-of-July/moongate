@@ -1,4 +1,5 @@
 import XCTest
+@testable import MoongateCore
 @testable import MoongateMobileCore
 
 final class LocalRecognitionCapabilityBoundaryTests: XCTestCase {
@@ -68,11 +69,23 @@ final class LocalRecognitionCapabilityBoundaryTests: XCTestCase {
     }
 
     func testHomebrewRuntimeCandidatesWorkWithoutFinderPathInheritance() throws {
+        // A Finder-launched app has no Homebrew in PATH (here: no PATH at all); the lookup
+        // "Recheck" runs must still try both Homebrew locations.
+        let locator = ComponentLocator(environment: [:], managedBinDirectory: nil, isExecutable: { _ in false })
+        let places = locator.localRecognitionRuntimeSearchURLs(
+            runtimeDirectory: URL(fileURLWithPath: "/Support/asr/runtime", isDirectory: true),
+            configuredPath: "",
+            bundledRuntimeDirectory: nil
+        ).map(\.path)
+
+        XCTAssertTrue(places.contains("/opt/homebrew/bin/whisper-cli"))
+        XCTAssertTrue(places.contains("/usr/local/bin/whisper-cli"))
+
+        // And "Recheck" really goes through that lookup.
         let source = try String(contentsOf: packageRoot()
             .appendingPathComponent("Sources/Moongate/ViewModel.swift"))
-
-        XCTAssertTrue(source.contains("/opt/homebrew/bin/whisper-cli"))
-        XCTAssertTrue(source.contains("/usr/local/bin/whisper-cli"))
+        let adopt = try XCTUnwrap(functionBody(named: "adoptExistingLocalASRRuntime", in: source))
+        XCTAssertTrue(adopt.contains("locateLocalRecognitionRuntime("))
     }
 
     func testAttentionRoutesLocalAndCloudRecognitionToDifferentHonestDestinations() throws {

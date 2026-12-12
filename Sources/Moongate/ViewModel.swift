@@ -1861,30 +1861,16 @@ final class ViewModel: ObservableObject {
         // omits Keychain credentials, so hydrate before copying it into a
         // draft or save() would interpret empty tokens as removals.
         hydrateCredentials()
-        let runtimeDirectory = AppSettings.supportDirectory
-            .appendingPathComponent("asr", isDirectory: true)
-            .appendingPathComponent("runtime", isDirectory: true)
-        var searchURLs = [
-            runtimeDirectory,
-            runtimeDirectory.appendingPathComponent("bin", isDirectory: true),
-        ]
-        let configuredPath = settings.localASRRuntimePath
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !configuredPath.isEmpty {
-            searchURLs.append(URL(fileURLWithPath: configuredPath))
-        }
-        if let bundledRuntimeURL = Bundle.main.resourceURL?
-            .appendingPathComponent("asr", isDirectory: true)
-            .appendingPathComponent("runtime", isDirectory: true) {
-            searchURLs.append(bundledRuntimeURL)
-            searchURLs.append(bundledRuntimeURL.appendingPathComponent("bin", isDirectory: true))
-        }
-        // Finder-launched apps often receive a minimal PATH. This explicit
-        // capability check can still adopt a verified Homebrew installation
-        // without changing the generic locator's deterministic behavior.
-        searchURLs.append(URL(fileURLWithPath: "/opt/homebrew/bin/whisper-cli"))
-        searchURLs.append(URL(fileURLWithPath: "/usr/local/bin/whisper-cli"))
-        guard let runtime = ASRRuntimeLocator(extraSearchURLs: searchURLs).locate() else {
+        // The places and their order (app folder, saved path, bundle, Homebrew, PATH)
+        // are the locator's. Homebrew is in that list outright: Finder-launched apps
+        // often receive a minimal PATH.
+        guard let runtime = ComponentLocator.standard.locateLocalRecognitionRuntime(
+            runtimeDirectory: ComponentLocator.defaultLocalRecognitionRuntimeDirectory,
+            configuredPath: settings.localASRRuntimePath,
+            bundledRuntimeDirectory: Bundle.main.resourceURL?
+                .appendingPathComponent("asr", isDirectory: true)
+                .appendingPathComponent("runtime", isDirectory: true)
+        ) else {
             settingsNotice = nil
             return false
         }

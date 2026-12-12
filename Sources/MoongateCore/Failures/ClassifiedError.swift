@@ -21,10 +21,18 @@ public struct ClassifiedError: LocalizedError, Sendable {
     public var recoverySuggestion: String? { legacy.recoverySuggestion }
 }
 
+/// An error that knows its own classification without a `MoongateError` behind it:
+/// its own `errorDescription` is the sentence a person reads.
+public protocol FailureCarrying: Error {
+    var failure: Failure { get }
+}
+
+extension ClassifiedError: FailureCarrying {}
+
 extension Error {
     /// The typed failure, when the code that threw this error classified it.
     public var moongateFailure: Failure? {
-        (self as? ClassifiedError)?.failure
+        (self as? any FailureCarrying)?.failure
     }
 
     /// The `MoongateError` behind this error: the error itself, or the one a

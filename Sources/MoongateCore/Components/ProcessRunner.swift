@@ -69,6 +69,10 @@ public struct ProcessRunOptions: Sendable {
     /// While this returns true (the task is paused with SIGSTOP) the stall
     /// clock does not run.
     public var isSuspended: (@Sendable () -> Bool)?
+    /// A second sign of life next to stdout and stderr, read on every watchdog look:
+    /// a number that changes while the process still works, such as the size of the
+    /// file it writes. A change restarts the stall clock. nil: output only.
+    public var stallProgressProbe: (@Sendable () -> Int64?)?
     public var stopPolicy: ProcessStopPolicy
     /// How a stall is stopped, when it differs from `stopPolicy`. nil: `stopPolicy`.
     public var stallStopPolicy: ProcessStopPolicy?
@@ -89,6 +93,7 @@ public struct ProcessRunOptions: Sendable {
         stallTimeout: TimeInterval? = nil,
         stallCheckInterval: TimeInterval? = nil,
         isSuspended: (@Sendable () -> Bool)? = nil,
+        stallProgressProbe: (@Sendable () -> Int64?)? = nil,
         stopPolicy: ProcessStopPolicy,
         stallStopPolicy: ProcessStopPolicy? = nil,
         trimsUnterminatedLastLine: Bool = false,
@@ -102,6 +107,7 @@ public struct ProcessRunOptions: Sendable {
         self.stallTimeout = stallTimeout
         self.stallCheckInterval = stallCheckInterval
         self.isSuspended = isSuspended
+        self.stallProgressProbe = stallProgressProbe
         self.stopPolicy = stopPolicy
         self.stallStopPolicy = stallStopPolicy
         self.trimsUnterminatedLastLine = trimsUnterminatedLastLine
@@ -188,6 +194,7 @@ private final class ProcessRunState: @unchecked Sendable {
     /// The process was exiting right after the stop signal was sent.
     private var exitingAtSignal = false
     private var lastActivity = Date()
+    private var lastProbeValue: Int64?
     private var resumed = false
     private var buffers: [ProcessStream: Data] = [:]
     private var stdoutData = Data()
@@ -380,6 +387,8 @@ private final class ProcessRunState: @unchecked Sendable {
                 // A paused process is silent by design: keep the clock fresh instead of killing it.
                 if self.options.isSuspended?() == true {
                     self.touch()
+                } else if self.probeMoved() {
+                    self.touch()
                 } else if self.silence() > stall {
                     self.stop(.stalled)
                 }
@@ -412,6 +421,17 @@ private final class ProcessRunState: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// True when `stallProgressProbe` reports another value than at the last look.
+    private func probeMoved() -> Bool {
+        guard let probe = options.stallProgressProbe else { return false }
+        let value = probe()
+        lock.lock()
+        defer { lock.unlock() }
+        let moved = value != lastProbeValue
+        lastProbeValue = value
+        return moved
+    }
+
     private func silence() -> TimeInterval {
         lock.lock()
         defer { lock.unlock() }
@@ -422,10 +442,12 @@ private final class ProcessRunState: @unchecked Sendable {
 
     /// Returns the stop reason when a stop was requested before the launch.
     private func register(_ process: Process) -> ProcessEndReason? {
+        let probeValue = options.stallProgressProbe?()
         lock.lock()
         defer { lock.unlock() }
         self.process = process
         lastActivity = Date()
+        lastProbeValue = probeValue
         return endReason
     }
 

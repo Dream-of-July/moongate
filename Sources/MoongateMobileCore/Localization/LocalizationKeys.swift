@@ -645,6 +645,7 @@ public enum L {
         public static let errorTranslateFailed = "L.Core.ErrorTranslateFailed"
         public static let errorBurnFailed = "L.Core.ErrorBurnFailed"
         public static let errorCancelled = "L.Core.ErrorCancelled"
+        public static let errorLocalRecognitionStalled = "L.Core.ErrorLocalRecognitionStalled"
         public static let dolbyVisionBadge = "L.Core.DolbyVisionBadge"
         public static let outputOriginal = "L.Core.OutputOriginal"
         public static let outputH264 = "L.Core.OutputH264"

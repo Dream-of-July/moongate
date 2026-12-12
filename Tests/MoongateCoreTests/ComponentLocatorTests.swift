@@ -302,5 +302,88 @@ final class ComponentLocatorTests: XCTestCase {
         XCTAssertEqual(DependencySetup.find("deno", locator: loc), "\(managed)/deno")
         XCTAssertEqual(DependencySetup.find("yt-dlp", locator: loc), loc.locate(.ytDlp)?.path)
     }
+
+    // MARK: Local recognition runtime
+
+    func testLocalRecognitionRuntimePlacesKeepTheirOrder() {
+        let loc = locator(["PATH": "/somewhere/bin"], executables: [])
+        let urls = loc.localRecognitionRuntimeSearchURLs(
+            runtimeDirectory: URL(fileURLWithPath: "/Support/asr/runtime", isDirectory: true),
+            configuredPath: "  /chosen/whisper-cli\n",
+            bundledRuntimeDirectory: URL(fileURLWithPath: "/App/Resources/asr/runtime", isDirectory: true)
+        )
+        XCTAssertEqual(urls.map(\.path), [
+            "/Support/asr/runtime",
+            "/Support/asr/runtime/bin",
+            "/chosen/whisper-cli",
+            "/App/Resources/asr/runtime",
+            "/App/Resources/asr/runtime/bin",
+            "/opt/homebrew/bin/whisper-cli",
+            "/usr/local/bin/whisper-cli",
+        ])
+        // Folders are searched for the executable; the rest are the executable itself.
+        XCTAssertEqual(urls.map(\.hasDirectoryPath), [true, true, false, true, true, false, false])
+    }
+
+    func testLocalRecognitionRuntimePlacesWithoutSavedPathOrBundle() {
+        // An app opened from Finder: no PATH worth the name, yet Homebrew is still looked at.
+        let loc = locator([:], executables: [])
+        let urls = loc.localRecognitionRuntimeSearchURLs(
+            runtimeDirectory: URL(fileURLWithPath: "/Support/asr/runtime", isDirectory: true),
+            configuredPath: " ",
+            bundledRuntimeDirectory: nil
+        )
+        XCTAssertEqual(urls.map(\.path), [
+            "/Support/asr/runtime",
+            "/Support/asr/runtime/bin",
+            "/opt/homebrew/bin/whisper-cli",
+            "/usr/local/bin/whisper-cli",
+        ])
+    }
+
+    func testLocalRecognitionRuntimeIsFoundInTheFirstPlaceThatHasIt() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory
+            .appendingPathComponent("moongate-runtime-places-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        let runtimeDirectory = root.appendingPathComponent("runtime", isDirectory: true)
+        let bundled = root.appendingPathComponent("bundle", isDirectory: true)
+        let onPath = root.appendingPathComponent("path", isDirectory: true)
+        func install(in directory: URL) throws -> URL {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            let url = directory.appendingPathComponent("whisper-cli")
+            try Data("#!/bin/sh\n".utf8).write(to: url)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+            return url
+        }
+        let chosen = try install(in: root.appendingPathComponent("chosen", isDirectory: true))
+        let inBundle = try install(in: bundled.appendingPathComponent("bin", isDirectory: true))
+        let inPath = try install(in: onPath)
+        let loc = ComponentLocator(
+            environment: ["PATH": onPath.path],
+            managedBinDirectory: nil,
+            isExecutable: { fm.isExecutableFile(atPath: $0) }
+        )
+        func located(configuredPath: String, bundle: URL?) -> String? {
+            loc.locateLocalRecognitionRuntime(
+                runtimeDirectory: runtimeDirectory,
+                configuredPath: configuredPath,
+                bundledRuntimeDirectory: bundle
+            )?.executableURL.standardizedFileURL.path
+        }
+
+        // The saved path comes before the bundle, the bundle before PATH.
+        XCTAssertEqual(located(configuredPath: chosen.path, bundle: bundled), chosen.standardizedFileURL.path)
+        XCTAssertEqual(located(configuredPath: "", bundle: bundled), inBundle.standardizedFileURL.path)
+        // Skipped when a real Homebrew whisper-cli on this Mac would come before PATH.
+        if !ComponentLocator.standardHomebrewPrefixes.contains(where: {
+            fm.isExecutableFile(atPath: "\($0)/bin/whisper-cli")
+        }) {
+            XCTAssertEqual(located(configuredPath: "", bundle: nil), inPath.standardizedFileURL.path)
+        }
+        // The app's own folder wins over everything else.
+        let own = try install(in: runtimeDirectory)
+        XCTAssertEqual(located(configuredPath: chosen.path, bundle: bundled), own.standardizedFileURL.path)
+    }
 }
 #endif
