@@ -280,20 +280,7 @@ public struct JobRecord: Codable, Equatable, Sendable {
     /// The record of a task worth resuming, or nil: a draft that never started, a task
     /// being cancelled, or one that ended.
     public init?(item: PipelineItem, now: Date = Date(), fileManager: FileManager = .default) {
-        let stage: Stage
-        switch item.stage {
-        case .queued:
-            guard item.task != nil else { return nil }
-            stage = .queued
-        case .downloading: stage = .downloading
-        case .translating: stage = .translating
-        case .burning: stage = .burning
-        case .failed:
-            guard item.awaitingPaidConfirmation != nil else { return nil }
-            stage = .awaitingConfirmation
-        case .cancelling, .done, .cancelled:
-            return nil
-        }
+        guard let stage = Self.recordedStage(of: item) else { return nil }
         let url = JobURLSanitizer.sanitize(item.request.url)
         id = item.id
         libraryItemID = item.libraryItemID
@@ -335,6 +322,18 @@ public struct JobRecord: Codable, Equatable, Sendable {
         attempt = item.generation
         // Whole seconds: the value survives the file exactly.
         updatedAt = Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.down))
+    }
+
+    /// The stage a record names for this item, or nil when the item is not recorded.
+    public static func recordedStage(of item: PipelineItem) -> Stage? {
+        switch item.stage {
+        case .queued: return item.task != nil ? .queued : nil
+        case .downloading: return .downloading
+        case .translating: return .translating
+        case .burning: return .burning
+        case .failed: return item.awaitingPaidConfirmation != nil ? .awaitingConfirmation : nil
+        case .cancelling, .done, .cancelled: return nil
+        }
     }
 
     static func keptSettings(_ settings: AppSettings) -> [String: JobJSONValue] {
