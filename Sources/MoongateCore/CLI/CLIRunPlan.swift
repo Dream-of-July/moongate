@@ -17,6 +17,9 @@ public struct CLIStateLayout: Equatable, Sendable {
     public var jobsFile: URL { root.appendingPathComponent("jobs.json") }
     /// yt-dlp and deno, installed here when a link needs them.
     public var componentsDirectory: URL { root.appendingPathComponent("components", isDirectory: true) }
+    /// Site sign-ins for links (`<site>.txt`, the app's cookie-jar format), read only from
+    /// here: a run never uses the app's own saved sign-ins.
+    public var cookiesDirectory: URL { root.appendingPathComponent("cookies", isDirectory: true) }
     /// One folder per video.
     public var outputDirectory: URL { root.appendingPathComponent("downloads", isDirectory: true) }
 

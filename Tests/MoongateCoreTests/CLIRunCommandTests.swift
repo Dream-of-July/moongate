@@ -397,6 +397,156 @@ final class CLIRunCommandTests: XCTestCase {
                        "a finished job drops out of jobs.json")
     }
 
+    func testAResumedJobThatCannotStartKeepsItsRecord() async throws {
+        // A local file with cloud recognition, force-quit; resumed with --allow-paid while
+        // there is no cloud token, so the runner refuses to start it.
+        let record = try await writeCloudRecognitionRecord(awaitingConfirmation: false)
+        let options = try CLIRunOptions.parse([
+            "--resume", record.id.uuidString, "--state-dir", stateDirectory.path, "--allow-paid",
+        ])
+        let outcome = try await executeWithin(options, environment: environment())
+        guard case .summary(let summary) = outcome else { return XCTFail("expected a summary") }
+        XCTAssertEqual(summary.status, .notStarted)
+        XCTAssertEqual(summary.jobID, record.id.uuidString)
+        XCTAssertTrue(summary.message?.contains("--resume \(record.id.uuidString)") == true, summary.message ?? "")
+        XCTAssertEqual(CLIJobFile.readRecords(at: stateDirectory.appendingPathComponent("jobs.json")), [record],
+                       "the record stays, so the same --resume works once the token is there")
+    }
+
+    func testContinuingAWaitingJobThatCannotStartEndsAndKeepsItsRecord() async throws {
+        // It already waits before its paid cloud recognition; --allow-paid continues it and
+        // the runner refuses (no token). The run used to poll forever here.
+        let record = try await writeCloudRecognitionRecord(awaitingConfirmation: true)
+        XCTAssertEqual(record.stage, .awaitingConfirmation)
+        let options = try CLIRunOptions.parse([
+            "--resume", record.id.uuidString, "--state-dir", stateDirectory.path, "--allow-paid",
+        ])
+        let outcome = try await executeWithin(options, environment: environment())
+        guard case .summary(let summary) = outcome else { return XCTFail("expected a summary") }
+        XCTAssertEqual(summary.status, .notStarted, summary.message ?? "")
+        XCTAssertEqual(outcome.exitCode, 1)
+        let kept = CLIJobFile.readRecords(at: stateDirectory.appendingPathComponent("jobs.json"))
+        XCTAssertEqual(kept.map(\.id), [record.id])
+        XCTAssertEqual(kept.first?.stage, .awaitingConfirmation, "it still waits for Continue")
+    }
+
+    // MARK: - Ctrl-C
+
+    func testCtrlCCancelsTheRunningStageAndEndsWithACancelledSummary() async throws {
+        let engine = BlockingEngine()
+        let slot = InterruptSlot()
+        var env = environment(engine: engine)
+        env.installInterruptHandler = { slot.action = $0 }
+        let options = try CLIRunOptions.parse(["https://example.com/watch/1", "--state-dir", stateDirectory.path])
+
+        let run = Task { await CLIRunCommand.execute(options, environment: env) }
+        let deadline = Date().addingTimeInterval(20)
+        while !engine.started, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(engine.started, "the download should have begun")
+        let action = try XCTUnwrap(slot.action, "the run installs a Ctrl-C action")
+        action()
+
+        let outcome = try await awaitWithin(run)
+        guard case .summary(let summary) = outcome else { return XCTFail("expected a summary") }
+        XCTAssertEqual(summary.status, .cancelled, summary.message ?? "")
+        XCTAssertEqual(outcome.exitCode, 130)
+        XCTAssertTrue(engine.sawCancel, "the download (and its child process) was told to stop")
+        XCTAssertEqual(CLIJobFile.readRecords(at: stateDirectory.appendingPathComponent("jobs.json")), [],
+                       "a cancelled job keeps no record, like a quit in the app")
+    }
+
+    func testCtrlCBeforeTheTaskExistsCancelsIt() async throws {
+        let engine = BlockingEngine()
+        var env = environment(engine: engine)
+        env.installInterruptHandler = { action in action() }
+        let options = try CLIRunOptions.parse(["https://example.com/watch/1", "--state-dir", stateDirectory.path])
+        let outcome = try await executeWithin(options, environment: env)
+        guard case .summary(let summary) = outcome else { return XCTFail("expected a summary") }
+        XCTAssertEqual(summary.status, .cancelled, summary.message ?? "")
+        XCTAssertEqual(CLIJobFile.readRecords(at: stateDirectory.appendingPathComponent("jobs.json")), [])
+    }
+
+    // MARK: - Sign-ins
+
+    func testALinkRunReadsSignInsOnlyFromTheStateDirectory() throws {
+        let layout = CLIStateLayout(root: stateDirectory)
+        let engine = CLIRunSession.defaultEngine(layout: layout)
+        let url = "https://www.youtube.com/watch?v=abc"
+
+        XCTAssertEqual(engine._testCookieArguments(for: url).args, [],
+                       "no jar in the state directory: no --cookies at all, whatever the app has saved")
+
+        try FileManager.default.createDirectory(at: layout.cookiesDirectory, withIntermediateDirectories: true)
+        let jar = layout.cookiesDirectory.appendingPathComponent("youtube.txt")
+        try Data("# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tstate-dir\n".utf8).write(to: jar)
+        let cookie = engine._testCookieArguments(for: url)
+        defer { cookie.cleanup() }
+        XCTAssertEqual(cookie.args.first, "--cookies")
+        let copy = try XCTUnwrap(cookie.args.last)
+        XCTAssertNotEqual(copy, jar.path, "yt-dlp gets a private copy")
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: copy)), try Data(contentsOf: jar))
+        XCTAssertEqual(YtDlpEngine._testCookieFile(for: url, jars: .directory(layout.cookiesDirectory)), jar)
+        XCTAssertEqual(YtDlpEngine._testCookieFile(for: url), AppSettings.siteCookieFileURL("youtube"),
+                       "the app keeps its own jars")
+    }
+
+    /// A local file with cloud recognition, force-quit before recognition finished.
+    private func writeCloudRecognitionRecord(awaitingConfirmation: Bool) async throws -> JobRecord {
+        let folder = stateDirectory.appendingPathComponent("downloads/talk", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let video = folder.appendingPathComponent("talk.mp4")
+        try Data("video bytes".utf8).write(to: video)
+        let source = "moongate-library://\(UUID().uuidString)"
+        let track = SubtitleChoice(languageCode: "auto", label: "Cloud", sourceKind: .cloudASR,
+                                   provider: "library", variant: "import")
+        let request = DownloadRequest(
+            url: source, videoID: "library-2", formatID: "best",
+            subtitleLangs: [], autoSubtitleLangs: [],
+            subtitleTracks: [track], primarySubtitleTrackID: track.id,
+            subtitleSourcePolicy: .cloudASR,
+            destinationDirectory: folder, preferredTitle: "talk", outputFormat: .original
+        )
+        let info = VideoInfo(sourceURL: source, videoID: "library-2", title: "talk", durationText: nil,
+                             thumbnailURL: nil, uploader: nil,
+                             formats: [FormatChoice(id: "best", label: "Best")], subtitles: [track])
+        var settings = AppSettings()
+        settings.cloudASREnabled = true
+        settings.cloudASRConsentAccepted = true
+        let plan = QueueProgressPlan(shouldTranscode: false, shouldTranslate: false, shouldBurn: false)
+        var item = PipelineItem(
+            id: UUID(), libraryItemID: UUID(), libraryVersionID: UUID(),
+            title: "talk", thumbnailURL: nil, info: info, request: request,
+            chineseMode: .srtOnly, settings: settings,
+            stage: awaitingConfirmation ? .failed("waiting") : .translating,
+            progress: nil, overallProgress: nil, speedText: nil,
+            remainingSeconds: nil, progressPhase: nil,
+            progressPlan: plan, workPlan: TaskWorkPlan(queuePlan: plan),
+            statusText: nil, resultFiles: [video], isPaused: false,
+            control: TaskControlToken(), skipDownloadWhenStarted: true,
+            task: awaitingConfirmation ? nil : Task {}
+        )
+        if awaitingConfirmation { item.awaitingPaidConfirmation = .cloudRecognition }
+        let record = try XCTUnwrap(JobRecord(item: item))
+        let written = try await JobStore(directory: stateDirectory).replaceAll([record])
+        XCTAssertTrue(written)
+        return record
+    }
+
+    /// Runs `execute`, failing (instead of hanging the suite) if it does not end in time.
+    private func executeWithin(
+        _ options: CLIRunOptions, environment: CLIRunEnvironment, seconds: Double = 20
+    ) async throws -> CLIRunOutcome {
+        try await awaitWithin(Task { await CLIRunCommand.execute(options, environment: environment) }, seconds: seconds)
+    }
+
+    private func awaitWithin(_ run: Task<CLIRunOutcome, Never>, seconds: Double = 20) async throws -> CLIRunOutcome {
+        let box = OutcomeBox()
+        Task { box.value = await run.value }
+        let deadline = Date().addingTimeInterval(seconds)
+        while box.value == nil, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+        return try XCTUnwrap(box.value, "the run did not end within \(seconds) s")
+    }
+
     /// A download that was force-quit halfway: burned translated subtitles through an LLM.
     private func writeUnfinishedDownloadRecord() async throws -> JobRecord {
         let url = "https://www.youtube.com/watch?v=abc123"
@@ -524,6 +674,48 @@ private final class CountingEngine: DownloadEngine, @unchecked Sendable {
                   progress: @escaping @Sendable (DownloadProgress) -> Void) async throws -> DownloadResult {
         note()
         throw MoongateError.downloadFailed("not used")
+    }
+    func invalidateInfoCache(for url: String) {}
+}
+
+@MainActor
+private final class OutcomeBox {
+    var value: CLIRunOutcome?
+}
+
+@MainActor
+private final class InterruptSlot {
+    var action: (@MainActor () -> Void)?
+}
+
+/// Reads one video; its download runs until it is told to stop, like a long yt-dlp.
+private final class BlockingEngine: DownloadEngine, @unchecked Sendable {
+    private let lock = NSLock()
+    private var didStart = false
+    private var didSeeCancel = false
+    var started: Bool { lock.withLock { didStart } }
+    var sawCancel: Bool { lock.withLock { didSeeCancel } }
+
+    func resolveCandidates(for input: String) async throws -> [VideoCandidate] {
+        [VideoCandidate(url: input, kind: .supported, title: input)]
+    }
+    func analyze(url: String) async throws -> VideoInfo {
+        VideoInfo(
+            sourceURL: url, videoID: "vid2", title: "Long video",
+            durationText: "1:00:00", thumbnailURL: nil, uploader: nil,
+            formats: [FormatChoice(id: "best", label: "best")], subtitles: []
+        )
+    }
+    func download(_ request: DownloadRequest, control: TaskControlToken?,
+                  progress: @escaping @Sendable (DownloadProgress) -> Void) async throws -> DownloadResult {
+        lock.withLock { didStart = true }
+        let deadline = Date().addingTimeInterval(30)
+        while !(control?.isCancelled ?? false), !Task.isCancelled, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let cancelled = control?.isCancelled == true || Task.isCancelled
+        lock.withLock { didSeeCancel = cancelled }
+        throw CancellationError()
     }
     func invalidateInfoCache(for url: String) {}
 }

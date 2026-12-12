@@ -46,12 +46,14 @@ public struct CLIRunSummary: Codable, Equatable, Sendable {
         self.paidStages = paidStages
     }
 
-    /// 0: files came out. 1: failed, cancelled or not started. 3: needs `--allow-paid`.
+    /// 0: files came out. 1: failed or not started. 3: needs `--allow-paid`.
+    /// 130: stopped by Ctrl-C (or SIGTERM), the shell's code for an interrupted command.
     public var exitCode: Int32 {
         switch status {
         case .done, .partial: return 0
-        case .failed, .cancelled, .notStarted: return 1
+        case .failed, .notStarted: return 1
         case .refused, .awaitingConfirmation: return 3
+        case .cancelled: return 130
         }
     }
 }
@@ -84,7 +86,8 @@ public enum CLIRunOutcome: Equatable, Sendable {
 /// The real machine for `run`, or test doubles.
 @MainActor
 public struct CLIRunEnvironment {
-    public var engine: any DownloadEngine
+    /// nil: yt-dlp, with sign-ins read only from `<state>/cookies` (never the app's own).
+    public var engine: (any DownloadEngine)?
     public var needsHEVCRelabel: (URL) async -> Bool
     /// Where the four API tokens are read from for a paid run (the Keychain in the CLI).
     public var credentialStore: CredentialStore
@@ -96,9 +99,12 @@ public struct CLIRunEnvironment {
     public var progress: @Sendable (String) -> Void
     /// How often the run looks at its task.
     public var pollNanoseconds: UInt64
+    /// Hands the run the action for Ctrl-C (SIGINT/SIGTERM in the CLI): the action cancels
+    /// the task, which stops its child processes, and the run ends with a cancelled summary.
+    public var installInterruptHandler: @MainActor (@escaping @MainActor () -> Void) -> Void
 
     public init(
-        engine: any DownloadEngine = makeDefaultEngine(),
+        engine: (any DownloadEngine)? = nil,
         needsHEVCRelabel: @escaping (URL) async -> Bool,
         credentialStore: CredentialStore = AppSettings.credentialStore,
         makeComponents: @escaping @MainActor (CLIStateLayout, @escaping @Sendable (String) -> Void) -> (any DownloadComponentPreparing)? = { layout, progress in
@@ -112,7 +118,8 @@ public struct CLIRunEnvironment {
         makeTranslator: @escaping (AppSettings) -> any SubtitleTranslator = { MoongateCore.makeTranslator(settings: $0) },
         makeBurner: @escaping () -> any SubtitleBurner = { MoongateCore.makeBurner() },
         progress: @escaping @Sendable (String) -> Void,
-        pollNanoseconds: UInt64 = 100_000_000
+        pollNanoseconds: UInt64 = 100_000_000,
+        installInterruptHandler: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void = { _ in }
     ) {
         self.engine = engine
         self.needsHEVCRelabel = needsHEVCRelabel
@@ -122,6 +129,7 @@ public struct CLIRunEnvironment {
         self.makeBurner = makeBurner
         self.progress = progress
         self.pollNanoseconds = pollNanoseconds
+        self.installInterruptHandler = installInterruptHandler
     }
 }
 
@@ -203,16 +211,42 @@ final class CLIRunSession {
     private let environment: CLIRunEnvironment
     /// The state directory's settings; with the stored tokens only for a paid run.
     private let settings: AppSettings
+    private let engine: any DownloadEngine
     private var lastLine: String?
+    /// Ctrl-C arrived; the task (once there is one) is cancelled.
+    private var interrupted = false
+    private var activeRunner: PipelineRunner?
+    private var activeJobID: UUID?
 
     init(options: CLIRunOptions, layout: CLIStateLayout, settings: AppSettings, environment: CLIRunEnvironment) {
         self.options = options
         self.layout = layout
         self.environment = environment
         self.settings = options.allowPaid ? settings.withStoredCredentials(environment.credentialStore) : settings
+        self.engine = environment.engine ?? Self.defaultEngine(layout: layout)
+    }
+
+    /// yt-dlp with sign-ins from `<state>/cookies` only: a link run never sends the app's
+    /// saved YouTube or Bilibili session.
+    static func defaultEngine(layout: CLIStateLayout) -> YtDlpEngine {
+        YtDlpEngine(cookieJars: .directory(layout.cookiesDirectory))
+    }
+
+    /// Ctrl-C: cancel the task, so the runner stops yt-dlp, ffmpeg and whisper (SIGINT,
+    /// then SIGKILL) and removes its temporary files, instead of leaving them running.
+    private func interrupt() {
+        guard !interrupted else { return }
+        interrupted = true
+        environment.progress("interrupted: cancelling")
+        if let runner = activeRunner, let id = activeJobID { runner.cancel(id) }
+    }
+
+    private func interruptedSummary(jobID: UUID? = nil) -> CLIRunSummary {
+        CLIRunSummary(status: .cancelled, jobID: jobID?.uuidString, message: "已取消。")
     }
 
     func run(record: JobRecord?) async -> CLIRunSummary {
+        environment.installInterruptHandler { [weak self] in self?.interrupt() }
         do {
             try FileManager.default.createDirectory(at: layout.root, withIntermediateDirectories: true)
         } catch {
@@ -237,6 +271,7 @@ final class CLIRunSession {
         }
 
         let runner = makeRunner()
+        activeRunner = runner
         let recorder = PipelineJobRecorder(store: store, startsRecording: false)
         runner.jobRecorder = recorder
         // Every change of the (only) task, as it happens; the same line is never printed twice.
@@ -256,12 +291,18 @@ final class CLIRunSession {
             }
             needsComponents = !hasVideo && resumed.kind == .download
             if needsComponents, let failure = await prepareComponents(for: runner) { return failure }
+            if interrupted { return interruptedSummary(jobID: resumed.id) }
             let lock = await store.readLock(for: resumed.id)
             guard runner.resume(record: resumed, writerLock: lock) else {
                 return CLIRunSummary(status: .notStarted, jobID: resumed.id.uuidString,
                                      message: "这个任务无法继续（视频不在了，或链接没能完整记下）。")
             }
             jobID = resumed.id
+            if let item = runner.items.first(where: { $0.id == jobID }), item.isDeferredDraft {
+                // The runner refused to start it (recognition not ready). Recording has not
+                // begun, so jobs.json keeps the record and the same --resume works later.
+                return Self.notStartedKeepingRecord(item)
+            }
             recorder.startRecording()
         } else {
             recorder.startRecording()
@@ -269,6 +310,7 @@ final class CLIRunSession {
                 switch options.source {
                 case .link(let link)?:
                     if let failure = await prepareComponents(for: runner) { return failure }
+                    if interrupted { return interruptedSummary() }
                     jobID = try await enqueueLink(link, runner: runner)
                 case .localFile(let file)?:
                     jobID = try await enqueueLocalFile(file, runner: runner)
@@ -276,12 +318,15 @@ final class CLIRunSession {
                     return CLIRunSummary(status: .notStarted, message: "没有要处理的链接或文件。")
                 }
             } catch {
+                if interrupted { return interruptedSummary() }
                 return Self.summary(forStartError: error)
             }
         }
+        activeJobID = jobID
+        if interrupted { runner.cancel(jobID) }
 
         if let item = runner.items.first(where: { $0.id == jobID }), item.isDeferredDraft {
-            // The runner refused to start it (recognition not ready): say why, keep nothing.
+            // A new task the runner refused to start (recognition not ready): say why, keep nothing.
             runner.remove(jobID)
             await recorder.flush()
             return CLIRunSummary(status: .notStarted, jobID: jobID.uuidString, title: item.title,
@@ -295,9 +340,18 @@ final class CLIRunSession {
             }
             report(item)
             if Self.isTerminal(item) {
-                if item.awaitingPaidConfirmation != nil, options.allowPaid, !continued {
+                if item.awaitingPaidConfirmation != nil, options.allowPaid, !continued, !interrupted {
                     continued = true
-                    _ = runner.continueAfterConfirmation(jobID)
+                    // jobs.json holds the waiting record before the task is put back in the
+                    // queue; if the runner then refuses to start it (no cloud token, local
+                    // recognition missing), nothing more is written and the record stays.
+                    await recorder.flush()
+                    recorder.stopRecording()
+                    guard runner.continueAfterConfirmation(jobID) else {
+                        let refused = runner.items.first(where: { $0.id == jobID }) ?? item
+                        return Self.notStartedKeepingRecord(refused)
+                    }
+                    recorder.startRecording()
                     continue
                 }
                 await recorder.flush()
@@ -307,13 +361,21 @@ final class CLIRunSession {
         }
     }
 
+    /// The task stays in jobs.json: once the reason is fixed, the same --resume continues it.
+    static func notStartedKeepingRecord(_ item: PipelineItem) -> CLIRunSummary {
+        let reason = item.statusText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hint = "任务记录保留着，解决后用 --resume \(item.id.uuidString) 继续。"
+        return CLIRunSummary(status: .notStarted, jobID: item.id.uuidString, title: item.title,
+                             message: reason.isEmpty ? hint : reason + " " + hint)
+    }
+
     // MARK: Runner
 
     private func makeRunner() -> PipelineRunner {
         let allowPaid = options.allowPaid
         let supportDirectory = layout.root
         let runner = PipelineRunner(
-            engine: environment.engine,
+            engine: engine,
             localASRRunProvider: { settings in
                 LocalASRGeneratorFactory.make(settings: settings, supportDirectoryURL: supportDirectory)
             },
@@ -365,7 +427,6 @@ final class CLIRunSession {
     }
 
     private func enqueueLink(_ link: String, runner: PipelineRunner) async throws -> UUID {
-        let engine = environment.engine
         environment.progress("reading the link")
         guard let candidate = try await engine.resolveCandidates(for: link).first else {
             throw MoongateError.sniffFailed("")
