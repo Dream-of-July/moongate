@@ -169,7 +169,7 @@ public final class TaskControlToken: @unchecked Sendable {
         }
     }
 
-    private static func childPIDs(of pid: Int32) -> [Int32] {
+    static func childPIDs(of pid: Int32) -> [Int32] {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
         p.arguments = ["-P", String(pid)]
