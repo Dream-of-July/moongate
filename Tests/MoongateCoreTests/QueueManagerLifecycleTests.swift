@@ -560,16 +560,6 @@ final class QueueManagerLifecycleTests: XCTestCase {
         XCTFail("Timed out waiting for the conversion to fail")
     }
 
-    func testSheetHeightStaysWithinWhatItsContentAllows() {
-        XCTAssertEqual(SheetHeightFollower.fittingHeight(current: 238, minimum: 294, maximum: 294), 294)
-        XCTAssertEqual(SheetHeightFollower.fittingHeight(current: 294, minimum: 238, maximum: 238), 238)
-        XCTAssertNil(SheetHeightFollower.fittingHeight(current: 294, minimum: 294, maximum: 294))
-        XCTAssertNil(SheetHeightFollower.fittingHeight(current: 500, minimum: 440, maximum: 900))
-        // Several links make the field flexible, so the limits differ.
-        XCTAssertEqual(SheetHeightFollower.fittingHeight(current: 237, minimum: 269, maximum: 301), 269)
-        XCTAssertNil(SheetHeightFollower.fittingHeight(current: 238, minimum: 0, maximum: .greatestFiniteMagnitude))
-    }
-
     func testDeferredReprocessRetainsProvidedLibraryIDsUntilExplicitStart() async throws {
         let engine = ControlledDownloadEngine(mode: .suspended(makeDownloadResult()))
         let queue = QueueManager(engine: engine)

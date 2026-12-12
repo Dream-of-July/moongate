@@ -75,8 +75,9 @@ struct ContentView: View {
                 sheetDidChange(from: oldValue, to: newValue)
             }
             .sheet(item: $presentedSheet, onDismiss: { reconcileSheets() }) { sheet in
+                // 不指定 presentationSizing：系统默认让 sheet 跟着内容高度变（组件窗的进度区出现 / 收起）。
+                // 改成 .fitted 反而只更新尺寸上下限、窗口不动。
                 sheetContent(for: sheet)
-                    .sheetFollowsContentHeight()
             }
     }
 
