@@ -1,0 +1,4 @@
+[generic] Extracting URL: https://media.example.net/clips/intro
+[download] Destination: intro.mp4
+WARNING: [Errno 28] No space left on device; retrying in a smaller chunk
+ERROR: [generic] Unsupported URL: https://media.example.net/clips/intro

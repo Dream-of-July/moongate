@@ -1,0 +1,4 @@
+[generic] Extracting URL: https://media.example.net/clips/intro
+[generic] intro: Downloading webpage
+WARNING: [generic] Got error: The read operation timed out. Retrying (1/3)...
+ERROR: [generic] intro: No video formats found!

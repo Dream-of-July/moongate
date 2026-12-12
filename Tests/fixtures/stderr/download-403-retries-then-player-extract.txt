@@ -1,0 +1,5 @@
+[youtube] Extracting URL: https://www.youtube.com/watch?v=dQw4w9WgXcQ
+[info] dQw4w9WgXcQ: Downloading 1 format(s): 137+140
+[download] Destination: Sample [dQw4w9WgXcQ].f137.mp4
+[download] Got error: HTTP Error 403: Forbidden. Retrying fragment 3 (1/10)...
+ERROR: [youtube] dQw4w9WgXcQ: Unable to extract initial player response; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U
