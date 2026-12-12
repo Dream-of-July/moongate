@@ -564,6 +564,8 @@ public enum ProcessingAttentionClassifier {
         occurredAt: Date,
         failure: Failure? = nil
     ) -> ProcessingAttention? {
+        // Only a failed task carries a cause; one this version does not know says nothing.
+        let cause = state == .failed ? failure.flatMap { $0.kind.isRecognized ? $0 : nil } : nil
         guard let attention = classifyByFacts(
             state: state,
             stage: stage,
@@ -571,10 +573,10 @@ public enum ProcessingAttentionClassifier {
             loginSite: loginSite,
             usesLocalRecognition: usesLocalRecognition,
             usesCloudRecognition: usesCloudRecognition,
-            occurredAt: occurredAt
+            occurredAt: occurredAt,
+            cause: cause
         ) else { return nil }
-        // Kind, title, summary and action stay exactly what they always were; the
-        // classified cause rides along for readers that understand it. Only failures carry one.
+        // The classified cause rides along for readers that understand it. Only failures carry one.
         guard let failure, state == .failed || state == .needsAttention else { return attention }
         return ProcessingAttention(
             kind: attention.kind,
@@ -593,7 +595,8 @@ public enum ProcessingAttentionClassifier {
         loginSite: String?,
         usesLocalRecognition: Bool,
         usesCloudRecognition: Bool,
-        occurredAt: Date
+        occurredAt: Date,
+        cause: Failure?
     ) -> ProcessingAttention? {
         if let loginSite {
             return ProcessingAttention(
@@ -619,6 +622,21 @@ public enum ProcessingAttentionClassifier {
             // starts it, rather than turning a draft into a failure state.
             return nil
         case .failed, .partialSuccess:
+            // A cause the failing code classified decides, and the sentence is not read:
+            // a download error that happens to mention a file or a setting is neither a
+            // missing file nor recognition that needs setting up.
+            if let cause {
+                return classifyByCause(
+                    cause,
+                    stage: stage,
+                    usesLocalRecognition: usesLocalRecognition,
+                    usesCloudRecognition: usesCloudRecognition,
+                    occurredAt: occurredAt
+                )
+            }
+            // No classified cause: an error nobody classified (a subtitle step, a
+            // partial result) or a status written by an older version. The sentence is
+            // all there is to go by, so these words must keep matching.
             if isFileMissingStatus(statusText) {
                 return ProcessingAttention(
                     kind: .fileMissing,
@@ -660,6 +678,48 @@ public enum ProcessingAttentionClassifier {
             )
         case .cancelling, .downloading, .transcribing, .translating, .transcoding, .burning, .completed, .cancelled:
             return nil
+        }
+    }
+
+    private static func classifyByCause(
+        _ cause: Failure,
+        stage: LibraryProcessingStage,
+        usesLocalRecognition: Bool,
+        usesCloudRecognition: Bool,
+        occurredAt: Date
+    ) -> ProcessingAttention {
+        switch cause.kind {
+        case .fileMissing:
+            return ProcessingAttention(
+                kind: .fileMissing,
+                primaryAction: .locateFile,
+                stage: stage,
+                occurredAt: occurredAt
+            )
+        case .recognitionUnavailable:
+            // The failure names the engine; without one, the task's own choice does.
+            let isCloud: Bool
+            switch cause.recognitionEngine {
+            case .cloud?: isCloud = true
+            case .local?: isCloud = false
+            case .unrecognized?, nil: isCloud = usesCloudRecognition && !usesLocalRecognition
+            }
+            return ProcessingAttention(
+                kind: .capabilityUnavailable,
+                summary: isCloud ? "云端字幕识别尚未准备好。" : "本地字幕识别尚未准备好。",
+                primaryAction: isCloud ? .configureCloudRecognition : .prepareLocalRecognition,
+                stage: stage,
+                occurredAt: occurredAt
+            )
+        default:
+            // Every other cause is stored as a plain failure; `resolvedKind` refines it
+            // from the failure that rides along.
+            return ProcessingAttention(
+                kind: .processingFailed,
+                primaryAction: .retry,
+                stage: stage,
+                occurredAt: occurredAt
+            )
         }
     }
 
