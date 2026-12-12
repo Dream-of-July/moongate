@@ -240,6 +240,88 @@ final class LibraryFailureAttentionTests: XCTestCase {
         XCTAssertEqual(read.summary, "处理未完成，可重试。")
     }
 
+    // MARK: A failure an older version carried over
+
+    /// What an older writer leaves: its merge only visits keys it knows, so when it
+    /// replaces the attention (new kind, action and time) the old `failure` stays.
+    private func carriedOver(kind: String, action: String, failureKind: String) -> Object {
+        [
+            "kind": kind, "title": "x", "summary": "x", "primaryAction": action,
+            "stage": "recovery", "occurredAt": 782_345_999.0,
+            "failure": ["kind": failureKind, "stage": "download", "occurredAt": 782_345_678.5] as Object,
+        ]
+    }
+
+    func testAFailureAnOlderWriterCarriedOverIsIgnoredAndKept() async throws {
+        let original = library(schema: 4, attentions: [
+            carriedOver(kind: "fileMissing", action: "locateFile", failureKind: "loginRequired"),
+            carriedOver(kind: "processingFailed", action: "retry", failureKind: "fileMissing"),
+            carriedOver(kind: "processingFailed", action: "retry", failureKind: "loginRequired"),
+        ])
+        try write(original)
+        let attentions = try await loadedAttentions()
+        XCTAssertNotNil(attentions[0].failure, "still read, so it is written back")
+        XCTAssertNil(attentions[0].currentFailure)
+        XCTAssertEqual(attentions[0].resolvedKind, .fileMissing)
+        XCTAssertEqual(attentions[0].resolvedPrimaryAction, .locateFile)
+        for attention in attentions[1...] {
+            XCTAssertNil(attention.currentFailure)
+            XCTAssertEqual(attention.resolvedKind, .processingFailed)
+            XCTAssertEqual(attention.resolvedPrimaryAction, .retry)
+        }
+        let store = LibraryStore(directory: directory)
+        try await store.save(try await store.load())
+        let written = try read()
+        let failures = (written["items"] as? [Object] ?? []).compactMap {
+            ((($0["versions"] as? [Object])?[0]["processing"] as? Object)?["attention"] as? Object)?["failure"]
+        }
+        XCTAssertEqual(failures.count, 3, "the carried-over failures stay on disk")
+    }
+
+    func testRelinkDoesNotCompleteAFailedItemOnACarriedOverFileMissingFailure() async throws {
+        let missing = try LibraryArtifact(role: .video, relativePath: "old.mp4")
+        let found = try LibraryArtifact(role: .video, relativePath: "new.mp4")
+        let stale = try JSONDecoder().decode(
+            ProcessingAttention.self,
+            from: JSONSerialization.data(withJSONObject: carriedOver(
+                kind: "processingFailed", action: "retry", failureKind: "fileMissing"
+            ))
+        )
+        XCTAssertEqual(stale.failure?.kind, .fileMissing)
+        let version = LibraryVersion(
+            number: 1,
+            processing: ProcessingSummary(state: .failed, stage: .complete, progress: 1, attention: stale),
+            artifacts: [missing]
+        )
+        let item = MoongateCore.LibraryItem(title: "Video", versions: [version])
+        let store = LibraryStore(directory: directory)
+        try await store.upsert(item)
+
+        try await store.relinkArtifact(missing, to: found, itemID: item.id, versionID: version.id)
+        let stored = try await store.load().items[0].versions[0]
+        XCTAssertEqual(stored.artifacts, [found])
+        XCTAssertEqual(stored.processing.state, .failed, "a failed item is not silently marked done")
+        XCTAssertEqual(stored.processing.attention?.kind, .processingFailed)
+    }
+
+    func testASpecificStoredKindWinsOverTheFailure() {
+        let pairs: [(ProcessingAttentionKind, ProcessingAttentionAction)] = [
+            (.fileMissing, .locateFile),
+            (.capabilityUnavailable, .prepareLocalRecognition),
+            (.loginRequired, .login),
+            (.interrupted, .restart),
+        ]
+        for (kind, action) in pairs {
+            let attention = ProcessingAttention(
+                kind: kind, primaryAction: action, stage: .recovery,
+                failure: MoongateCore.Failure(kind: .other, stage: .download)
+            )
+            XCTAssertNotNil(attention.currentFailure)
+            XCTAssertEqual(attention.resolvedKind, kind)
+            XCTAssertEqual(attention.resolvedPrimaryAction, action)
+        }
+    }
+
     // MARK: Writing
 
     func testTheLibraryNeverStoresTheToolsDetailLine() throws {
@@ -282,7 +364,11 @@ final class LibraryFailureAttentionTests: XCTestCase {
                         XCTAssertEqual(after?.stage, before?.stage, label)
                         XCTAssertEqual(after?.occurredAt, before?.occurredAt, label)
                         if state == .failed || state == .needsAttention {
-                            XCTAssertEqual(after?.failure, failure.persisted, label)
+                            // Stored without its detail and stamped with the attention's time.
+                            var expected = failure.persisted
+                            expected.occurredAt = Date(timeIntervalSinceReferenceDate: 3)
+                            XCTAssertEqual(after?.failure, expected, label)
+                            XCTAssertEqual(after?.currentFailure, expected, label)
                         } else {
                             XCTAssertNil(after?.failure, label)
                         }

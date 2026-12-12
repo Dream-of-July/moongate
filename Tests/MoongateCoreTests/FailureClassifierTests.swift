@@ -86,6 +86,7 @@ final class FailureClassifierTests: XCTestCase {
         Case(file: "download-no-space-then-unsupported.txt", url: "https://media.example.net/clips/intro",
              stage: .download, kind: .unsupported),
         // Everything else
+        Case(file: "download-rename-no-such-file.txt", url: youtube, stage: .download, kind: .other),
         Case(file: "video-unavailable.txt", url: "https://www.youtube.com/watch?v=aaaaaaaaaaa", stage: .analyze,
              kind: .other),
         Case(file: "youtube-requested-format-unavailable.txt", url: youtube, stage: .download, kind: .other),

@@ -103,6 +103,77 @@ final class FailureConsumerParityTests: XCTestCase {
         }
     }
 
+    // MARK: Library record (list label and action, live and after a restart)
+
+    /// The library record a failed download leaves: with the typed failure riding
+    /// along, the label and action it resolves to are the ones the status text gave.
+    func testALibraryRecordOfADownloadFailureShowsTheSameKindAndActionAsItsText() throws {
+        let all = try fixtures()
+        let occurredAt = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        try inEveryLanguage {
+            for (name, stderr) in all {
+                for url in Self.urls {
+                    for deno in [false, true] {
+                        let wrapped = try XCTUnwrap(YtDlpEngine.classifiedFailure(
+                            stderr: stderr, url: url, stage: .download, hasCookies: false,
+                            denoInstalled: { deno }, log: log, recent: RecentFailures()
+                        ))
+                        let status = CoreL10n.t(L.Queue.failedWithReason, shortReason(wrapped.legacy))
+                        let loginSite = QueueManager.loginPrompt(from: wrapped)?.site
+                        for (local, cloud) in [(false, false), (true, false), (false, true)] {
+                            let label = "\(name) \(url) deno \(deno) local \(local) cloud \(cloud) \(CoreL10n.language)"
+                            let attention = try XCTUnwrap(ProcessingAttentionClassifier.classify(
+                                state: .failed, stage: .recovery, statusText: status, loginSite: loginSite,
+                                usesLocalRecognition: local, usesCloudRecognition: cloud,
+                                occurredAt: occurredAt, failure: wrapped.failure
+                            ), label)
+                            XCTAssertNotNil(attention.currentFailure, label)
+                            XCTAssertEqual(attention.resolvedKind, attention.kind, label)
+                            XCTAssertEqual(attention.resolvedPrimaryAction, attention.primaryAction, label)
+                            // After a restart: the record read back resolves the same way.
+                            let reread = try JSONDecoder().decode(
+                                ProcessingAttention.self, from: JSONEncoder().encode(attention)
+                            )
+                            XCTAssertNotNil(reread.currentFailure, label)
+                            XCTAssertEqual(reread.resolvedKind, attention.kind, label)
+                            XCTAssertEqual(reread.resolvedPrimaryAction, attention.primaryAction, label)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The two records the review found: a rename failure whose text names a missing
+    /// file, and a Traditional Chinese permission sentence whose 設定 reads as setup.
+    func testSpecificStoredKindsFromTheStatusTextStillWin() throws {
+        let saved = CoreL10n.language
+        defer { CoreL10n.setLanguage(saved) }
+        let cases: [(file: String, language: ResolvedLanguage, local: Bool, kind: ProcessingAttentionKind,
+                     action: ProcessingAttentionAction)] = [
+            ("download-rename-no-such-file.txt", .en, false, .fileMissing, .locateFile),
+            ("download-rename-no-such-file.txt", .zhHans, true, .fileMissing, .locateFile),
+            ("permission-denied.txt", .zhHant, true, .capabilityUnavailable, .prepareLocalRecognition),
+        ]
+        let all = Dictionary(uniqueKeysWithValues: try fixtures().map { ($0.name, $0.text) })
+        for c in cases {
+            CoreL10n.setLanguage(c.language)
+            let wrapped = try XCTUnwrap(YtDlpEngine.classifiedFailure(
+                stderr: try XCTUnwrap(all[c.file]), url: Self.urls[0], stage: .download, hasCookies: false,
+                denoInstalled: { true }, log: log, recent: RecentFailures()
+            ))
+            let attention = try XCTUnwrap(ProcessingAttentionClassifier.classify(
+                state: .failed, stage: .recovery,
+                statusText: CoreL10n.t(L.Queue.failedWithReason, shortReason(wrapped.legacy)),
+                loginSite: nil, usesLocalRecognition: c.local, usesCloudRecognition: false,
+                occurredAt: Date(timeIntervalSinceReferenceDate: 7), failure: wrapped.failure
+            ))
+            XCTAssertEqual(attention.kind, c.kind, c.file)
+            XCTAssertEqual(attention.resolvedKind, c.kind, c.file)
+            XCTAssertEqual(attention.resolvedPrimaryAction, c.action, c.file)
+        }
+    }
+
     // MARK: New download (add card)
 
     func testAddCardFailuresGiveTheSameRepairTypedAndByText() throws {
