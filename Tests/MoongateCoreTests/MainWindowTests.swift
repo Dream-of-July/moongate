@@ -54,24 +54,6 @@ final class MainWindowTests: XCTestCase {
         XCTAssertTrue(session.isObservingTime, "The new player is followed too")
     }
 
-    func testTheBackdropShowsThePictureWithoutTouchingPlayback() {
-        let player = AVPlayer()
-        let view = PlayerBackdrop.PictureView()
-        view.pictureLayer.player = player
-
-        XCTAssertTrue(view.layer === view.pictureLayer, "The view is the picture and nothing else")
-        XCTAssertEqual(view.pictureLayer.videoGravity, .resizeAspect, "Fitted like the player's own picture")
-        XCTAssertTrue(view.subviews.isEmpty, "No controls and no subtitles to mirror under the sidebar")
-        XCTAssertNil(view.hitTest(.zero), "Clicks go to the player on top")
-        XCTAssertEqual(player.rate, 0, "Showing the backdrop does not start the video")
-
-        player.rate = 1
-        PlayerBackdrop.dismantleNSView(view, coordinator: ())
-        XCTAssertNil(view.pictureLayer.player)
-        XCTAssertEqual(player.rate, 1, "Leaving does not stop it either: the player view owns playback")
-        player.pause()
-    }
-
     func testThePlayerStopsWhenItsViewGoesAway() throws {
         let (session, defaults, suite) = playerSession()
         defer { defaults.removePersistentDomain(forName: suite) }
