@@ -486,6 +486,79 @@ final class LibraryFailureAttentionTests: XCTestCase {
         XCTAssertNil(partial.failure)
     }
 
+    // MARK: Checked facts, for a status this version wrote
+
+    private func checked(
+        _ facts: ProcessingStopFacts, state: LibraryItemState, status: String?,
+        failure: MoongateCore.Failure? = nil, local: Bool = true, cloud: Bool = true
+    ) -> ProcessingAttention? {
+        ProcessingAttentionClassifier.classify(
+            state: state, stage: .recovery, statusText: status, loginSite: nil,
+            usesLocalRecognition: local, usesCloudRecognition: cloud,
+            occurredAt: Date(timeIntervalSinceReferenceDate: 11), failure: failure, facts: facts
+        )
+    }
+
+    /// With checked facts the sentence is never read: whatever it says about files or
+    /// settings, a task with nothing missing and recognition able to run just failed.
+    func testCheckedFactsMakeTheSentenceIrrelevant() throws {
+        let sentences = [
+            "找不到文件 a.mp4", "文件已移动", "No such file or directory", "本地识别尚未准备好", "云端识别未配置",
+            "尚未配置 API 凭证，请在设置里填写。", "請到設定中檢查", "not configured", "Setup required", nil,
+        ]
+        for state in [LibraryItemState.failed, .partialSuccess] {
+            for sentence in sentences {
+                let label = "\(state) \(sentence ?? "-")"
+                let plain = try XCTUnwrap(checked(ProcessingStopFacts(), state: state, status: sentence))
+                XCTAssertEqual(plain.kind, .processingFailed, label)
+                XCTAssertEqual(plain.primaryAction, .retry, label)
+                XCTAssertNil(plain.failure, label)
+
+                let missing = try XCTUnwrap(checked(ProcessingStopFacts(videoIsMissing: true), state: state, status: sentence))
+                XCTAssertEqual(missing.kind, .fileMissing, label)
+                XCTAssertEqual(missing.primaryAction, .locateFile, label)
+                XCTAssertEqual(missing.currentFailure?.kind, .fileMissing, label)
+
+                let engines: [(RecognitionEngineKind, ProcessingAttentionAction, String)] = [
+                    (.local, .prepareLocalRecognition, "本地字幕识别尚未准备好。"),
+                    (.cloud, .configureCloudRecognition, "云端字幕识别尚未准备好。"),
+                ]
+                for (engine, action, summary) in engines {
+                    let setup = try XCTUnwrap(checked(
+                        ProcessingStopFacts(unavailableRecognition: engine), state: state, status: sentence
+                    ))
+                    XCTAssertEqual(setup.kind, .capabilityUnavailable, label)
+                    XCTAssertEqual(setup.primaryAction, action, label)
+                    XCTAssertEqual(setup.summary, summary, label)
+                    XCTAssertEqual(setup.currentFailure?.kind, .recognitionUnavailable, label)
+                    XCTAssertEqual(setup.currentFailure?.recognitionEngine, engine, label)
+                    // After a restart the stored record reads the same.
+                    let reread = try JSONDecoder().decode(ProcessingAttention.self, from: JSONEncoder().encode(setup))
+                    XCTAssertEqual(reread.resolvedKind, .capabilityUnavailable, label)
+                    XCTAssertEqual(reread.resolvedPrimaryAction, action, label)
+                }
+            }
+        }
+    }
+
+    func testACauseFromTheFailingCodeComesBeforeCheckedFacts() throws {
+        let network = MoongateCore.Failure(kind: .network, stage: .download)
+        let attention = try XCTUnwrap(checked(
+            ProcessingStopFacts(videoIsMissing: true, unavailableRecognition: .local),
+            state: .failed, status: "找不到文件", failure: network
+        ))
+        XCTAssertEqual(attention.kind, .processingFailed)
+        XCTAssertEqual(attention.currentFailure?.kind, .network)
+        // Facts say nothing about a state that is not a stopped task.
+        XCTAssertNil(checked(ProcessingStopFacts(videoIsMissing: true), state: .completed, status: "找不到文件"))
+        XCTAssertNil(checked(ProcessingStopFacts(videoIsMissing: true), state: .queued, status: "找不到文件"))
+        // A missing video comes before recognition that cannot run.
+        XCTAssertEqual(
+            ProcessingStopFacts(videoIsMissing: true, unavailableRecognition: .cloud).cause?.kind, .fileMissing
+        )
+        XCTAssertNil(ProcessingStopFacts().cause)
+    }
+
     /// Records an older version stored: the kind it chose from the sentence, no failure.
     func testRecordsStoredByOlderVersionsKeepTheirKindAndAction() throws {
         let stored: [(kind: String, title: String, summary: String, action: String,

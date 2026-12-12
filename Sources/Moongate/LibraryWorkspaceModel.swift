@@ -686,6 +686,36 @@ final class LibraryWorkspaceModel: ObservableObject {
         canRedoMissingSteps ? .retry : .downloadAgain
     }
 
+    /// The processing record the library keeps for a queue task as it is now.
+    static func recordedProcessing(for item: QueueManager.QueueItem, at date: Date = Date()) -> ProcessingSummary {
+        QueueLibrarySnapshot.processingSummary(for: item, updatedAt: date)
+    }
+
+    /// What is checked about a task that failed or ended partly finished, so that
+    /// the record's reason does not depend on the wording of its status sentence:
+    /// whether the video it kept is gone, and whether the recognition it still
+    /// needed (no subtitle came out) cannot run. The readiness checks are only
+    /// asked when recognition was part of the task and left nothing.
+    nonisolated static func stopFacts(
+        resultFiles: [URL],
+        usesLocalRecognition: Bool,
+        usesCloudRecognition: Bool,
+        fileExists: (URL) -> Bool,
+        canRecognizeLocally: () -> Bool,
+        canRecognizeInCloud: () -> Bool
+    ) -> ProcessingStopFacts {
+        let videos = resultFiles.filter { PipelineRunner.videoExtensions.contains($0.pathExtension.lowercased()) }
+        var facts = ProcessingStopFacts(videoIsMissing: !videos.isEmpty && !videos.contains(where: fileExists))
+        let hasSubtitle = resultFiles.contains { ["srt", "vtt"].contains($0.pathExtension.lowercased()) }
+        guard !hasSubtitle else { return facts }
+        if usesLocalRecognition, !canRecognizeLocally() {
+            facts.unavailableRecognition = .local
+        } else if usesCloudRecognition, !canRecognizeInCloud() {
+            facts.unavailableRecognition = .cloud
+        }
+        return facts
+    }
+
     /// The retry of a partly finished item from its own files (see
     /// `ReprocessPlanner.partialRetry`). A live task retries itself.
     func savedPartialRetry(for itemID: UUID) -> PartialRetry? {
@@ -2786,7 +2816,7 @@ private struct QueueLibrarySnapshot: Sendable {
     }
 
     @MainActor
-    private static func processingSummary(for item: QueueManager.QueueItem, updatedAt: Date) -> ProcessingSummary {
+    fileprivate static func processingSummary(for item: QueueManager.QueueItem, updatedAt: Date) -> ProcessingSummary {
         var state: LibraryItemState
         let stage: LibraryProcessingStage
 
@@ -2860,7 +2890,23 @@ private struct QueueLibrarySnapshot: Sendable {
             usesLocalRecognition: usesLocalRecognition,
             usesCloudRecognition: usesCloudRecognition,
             occurredAt: updatedAt,
-            failure: item.stage.isFailed ? item.failure : nil
+            failure: item.stage.isFailed ? item.failure : nil,
+            facts: state == .failed || state == .partialSuccess
+                ? LibraryWorkspaceModel.stopFacts(
+                    resultFiles: item.resultFiles,
+                    usesLocalRecognition: usesLocalRecognition,
+                    usesCloudRecognition: usesCloudRecognition,
+                    fileExists: { FileManager.default.fileExists(atPath: $0.path) },
+                    // The same readiness the runner asks for before it starts a task.
+                    canRecognizeLocally: { LocalASRGeneratorFactory.make(settings: item.settings) != nil },
+                    canRecognizeInCloud: {
+                        CloudASRGeneratorFactory.make(
+                            settings: item.settings,
+                            localASRGenerator: LocalASRGeneratorFactory.make(settings: item.settings)
+                        ) != nil
+                    }
+                )
+                : nil
         )
         return ProcessingSummary(
             state: state,

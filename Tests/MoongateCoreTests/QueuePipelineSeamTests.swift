@@ -91,6 +91,105 @@ final class QueuePipelineSeamTests: XCTestCase {
         XCTAssertFalse(finished.partialFailure)
     }
 
+    /// Retry of a version whose translation finished but whose burn failed (and any
+    /// reprocess that only burns again): the track the reprocess path builds makes the
+    /// pipeline burn the finished translation as it is. Translating it a second time
+    /// would be paid for and would burn a translation of a translation.
+    func testReburningAFinishedTranslationNeverTranslatesItAgain() async throws {
+        let translator = FakeTranslator(fails: false)
+        let burner = FakeBurner()
+        let queue = makeQueue(translator: translator, burner: burner)
+
+        let video = directory.appendingPathComponent("Movie.mp4")
+        try Data().write(to: video)
+        let source = directory.appendingPathComponent("Movie.en.srt")
+        try englishSubtitle().write(to: source, atomically: true, encoding: .utf8)
+        let translated = directory.appendingPathComponent("Movie.en.zh-Hans.srt")
+        try "1\n00:00:00,000 --> 00:00:01,000\n你好\nHello\n".write(to: translated, atomically: true, encoding: .utf8)
+        XCTAssertTrue(TranslationLanguage.isTranslatedSubtitleFileName(translated.lastPathComponent))
+
+        var settings = AppSettings()
+        settings.translationTargetLanguage = "zh-Hans"
+        let track = ReprocessWorkspace.subtitleTrack(
+            kind: .importedFile,
+            file: translated,
+            finishedTranslationLanguage: settings.translationTargetLanguage
+        )
+        let request = DownloadRequest(
+            url: "moongate-library://reburn",
+            videoID: "seam-reburn",
+            formatID: "best",
+            subtitleLangs: [],
+            autoSubtitleLangs: [],
+            subtitleTracks: [track],
+            primarySubtitleTrackID: track.id,
+            preferredSubtitleLanguageCode: track.languageCode,
+            sourceLanguageIntent: .automatic,
+            subtitleSourcePolicy: .importedFile,
+            importedSubtitleFileURL: translated,
+            destinationDirectory: directory
+        )
+        let id = queue.enqueueReprocess(
+            info: VideoInfo(
+                sourceURL: request.url, videoID: request.videoID, title: "Movie", durationText: nil,
+                thumbnailURL: nil, uploader: nil, formats: [FormatChoice(id: "best", label: "Best")], subtitles: [track]
+            ),
+            request: request,
+            chineseMode: .burnIn,
+            settings: settings,
+            existingFiles: [video, source, translated],
+            libraryItemID: UUID(),
+            libraryVersionID: UUID(),
+            reuseExistingArtifacts: true,
+            startImmediately: false
+        )
+
+        XCTAssertTrue(queue.start(id: id))
+        let item = try await waitFor(id, in: queue) { $0.stage == .done }
+
+        XCTAssertFalse(item.partialFailure)
+        XCTAssertEqual(translator.callCount, 0, "The finished translation is not sent to the translation service again")
+        XCTAssertEqual(burner.callCount, 1)
+        XCTAssertEqual(burner.videos.first, video)
+        XCTAssertEqual(burner.subtitles.first?.standardizedFileURL, translated.standardizedFileURL,
+                       "The existing translation is what gets burned")
+        XCTAssertEqual(item.resultFiles.first?.lastPathComponent, burner.outputs.first?.lastPathComponent)
+    }
+
+    /// The record the library keeps for a task that stopped is decided by what was
+    /// checked, not by words in its status sentence: a translation error that talks
+    /// about configuring something, or about a file, is a plain failure to retry.
+    func testAPartlyFinishedTaskIsRecordedByCheckedFactsNotByItsSentence() async throws {
+        let reasons = [
+            "尚未配置 API 凭证，请在设置里填写。",
+            "尚未設定 API 憑證，請在設定裡填寫。",
+            "No API credential is configured. Not ready.",
+            "找不到文件 glossary.txt (No such file or directory)",
+        ]
+        for (index, reason) in reasons.enumerated() {
+            let queue = makeQueue(translator: FakeTranslator(fails: true, failureReason: reason), burner: FakeBurner())
+            // The task recognizes on this Mac, so the old word matching read these as setup.
+            let (id, video) = try enqueue(in: queue, mode: .burnIn, name: "facts-\(index)")
+            XCTAssertTrue(queue.start(id: id))
+            let item = try await waitFor(id, in: queue) { $0.stage == .done }
+            XCTAssertTrue(item.partialFailure)
+            XCTAssertTrue(item.statusText?.contains(reason) == true, "The sentence still carries the reason")
+
+            let processing = LibraryWorkspaceModel.recordedProcessing(for: item)
+            XCTAssertEqual(processing.state, .partialSuccess)
+            XCTAssertEqual(processing.attention?.kind, .processingFailed, reason)
+            XCTAssertEqual(processing.attention?.resolvedPrimaryAction, .retry, reason)
+            XCTAssertNil(processing.attention?.failure, reason)
+
+            // The kept video is gone: that is checked on disk, whatever the sentence says.
+            try FileManager.default.removeItem(at: video)
+            let moved = LibraryWorkspaceModel.recordedProcessing(for: item)
+            XCTAssertEqual(moved.attention?.kind, .fileMissing, reason)
+            XCTAssertEqual(moved.attention?.resolvedPrimaryAction, .locateFile, reason)
+            XCTAssertEqual(moved.attention?.currentFailure?.kind, .fileMissing, reason)
+        }
+    }
+
     // MARK: - Fixtures
 
     private func makeQueue(translator: FakeTranslator, burner: FakeBurner) -> QueueManager {
@@ -173,11 +272,15 @@ final class QueuePipelineSeamTests: XCTestCase {
 
 private final class FakeTranslator: SubtitleTranslator, @unchecked Sendable {
     private let fails: Bool
+    private let failureReason: String
     private let lock = NSLock()
     private var calls = 0
     private var written: [URL] = []
 
-    init(fails: Bool) { self.fails = fails }
+    init(fails: Bool, failureReason: String = "fake translation failure") {
+        self.fails = fails
+        self.failureReason = failureReason
+    }
 
     var callCount: Int { lock.withLock { calls } }
     var outputs: [URL] { lock.withLock { written } }
@@ -189,7 +292,7 @@ private final class FakeTranslator: SubtitleTranslator, @unchecked Sendable {
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> URL {
         lock.withLock { calls += 1 }
-        if fails { throw MoongateError.translateFailed("fake translation failure") }
+        if fails { throw MoongateError.translateFailed(failureReason) }
         let output = srtFile.deletingPathExtension().appendingPathExtension("zh.srt")
         try "1\n00:00:00,000 --> 00:00:01,000\n你好\n".write(to: output, atomically: true, encoding: .utf8)
         lock.withLock { written.append(output) }

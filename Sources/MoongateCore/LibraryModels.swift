@@ -550,6 +550,30 @@ public struct ProcessingAttention: Codable, Sendable, Equatable {
     }
 }
 
+/// What the app checked for itself about a task that stopped, instead of reading
+/// its status sentence: whether the video it kept is still there, and whether the
+/// recognition it still needed can run.
+public struct ProcessingStopFacts: Sendable, Equatable {
+    /// The task kept a video and none is on disk any more.
+    public var videoIsMissing: Bool
+    /// The recognition the task still needed, when it cannot run with the task's settings.
+    public var unavailableRecognition: RecognitionEngineKind?
+
+    public init(videoIsMissing: Bool = false, unavailableRecognition: RecognitionEngineKind? = nil) {
+        self.videoIsMissing = videoIsMissing
+        self.unavailableRecognition = unavailableRecognition
+    }
+
+    /// The cause these facts amount to, or nil for a plain failure.
+    public var cause: Failure? {
+        if videoIsMissing { return Failure(kind: .fileMissing) }
+        if let unavailableRecognition {
+            return Failure(kind: .recognitionUnavailable, recognitionEngine: unavailableRecognition)
+        }
+        return nil
+    }
+}
+
 /// Converts runtime-only queue state into a durable, privacy-safe recovery
 /// record. The classifier deliberately accepts primitive facts so it can be
 /// tested without serialising a QueueItem or AppSettings snapshot.
@@ -562,10 +586,15 @@ public enum ProcessingAttentionClassifier {
         usesLocalRecognition: Bool,
         usesCloudRecognition: Bool,
         occurredAt: Date,
-        failure: Failure? = nil
+        failure: Failure? = nil,
+        facts: ProcessingStopFacts? = nil
     ) -> ProcessingAttention? {
-        // Only a failed task carries a cause; one this version does not know says nothing.
-        let cause = state == .failed ? failure.flatMap { $0.kind.isRecognized ? $0 : nil } : nil
+        // Only a failed task carries a cause from the code that failed; one this
+        // version does not know says nothing.
+        let classified = state == .failed ? failure.flatMap { $0.kind.isRecognized ? $0 : nil } : nil
+        // What the app checked for itself applies to a partial result as well.
+        let checked = state == .failed || state == .partialSuccess ? facts?.cause : nil
+        let cause = classified ?? checked
         guard let attention = classifyByFacts(
             state: state,
             stage: stage,
@@ -574,10 +603,18 @@ public enum ProcessingAttentionClassifier {
             usesLocalRecognition: usesLocalRecognition,
             usesCloudRecognition: usesCloudRecognition,
             occurredAt: occurredAt,
-            cause: cause
+            cause: cause,
+            readsSentence: facts == nil
         ) else { return nil }
-        // The classified cause rides along for readers that understand it. Only failures carry one.
-        guard let failure, state == .failed || state == .needsAttention else { return attention }
+        // The cause rides along for readers that understand it: the one the failing code
+        // classified (only failures carry one), else the one the app checked.
+        let carried: Failure?
+        if let failure, state == .failed || state == .needsAttention {
+            carried = failure
+        } else {
+            carried = classified == nil ? checked : nil
+        }
+        guard let failure = carried else { return attention }
         return ProcessingAttention(
             kind: attention.kind,
             summary: attention.summary,
@@ -596,7 +633,8 @@ public enum ProcessingAttentionClassifier {
         usesLocalRecognition: Bool,
         usesCloudRecognition: Bool,
         occurredAt: Date,
-        cause: Failure?
+        cause: Failure?,
+        readsSentence: Bool
     ) -> ProcessingAttention? {
         if let loginSite {
             return ProcessingAttention(
@@ -634,9 +672,18 @@ public enum ProcessingAttentionClassifier {
                     occurredAt: occurredAt
                 )
             }
-            // No classified cause: an error nobody classified (a subtitle step, a
-            // partial result) or a status written by an older version. The sentence is
-            // all there is to go by, so these words must keep matching.
+            // The caller checked the facts and found neither: a plain failure. Its
+            // sentence is not read, so rewording it cannot change what is stored.
+            guard readsSentence else {
+                return ProcessingAttention(
+                    kind: .processingFailed,
+                    primaryAction: .retry,
+                    stage: stage,
+                    occurredAt: occurredAt
+                )
+            }
+            // No cause and no checked facts: a status written by an older version. The
+            // sentence is all there is to go by, so these words must keep matching.
             if isFileMissingStatus(statusText) {
                 return ProcessingAttention(
                     kind: .fileMissing,

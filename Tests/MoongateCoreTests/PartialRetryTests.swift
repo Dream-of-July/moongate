@@ -65,7 +65,7 @@ final class PartialRetryTests: XCTestCase {
             try artifact(.translatedSubtitle, "Movie.zh-Hans.srt"),
         ])
         let retry = try XCTUnwrap(retry(saved))
-        XCTAssertEqual(retry.plan.steps, [.burn], "No recognition and no translation are paid for twice")
+        XCTAssertEqual(retry.plan.steps, [.burn], "Recognition and translation are not planned again")
         XCTAssertEqual(retry.configuration, saved.processing.configuration)
     }
 
@@ -149,6 +149,75 @@ final class PartialRetryTests: XCTestCase {
             let saved = version(mode: "burnIn", source: source, artifacts: [try artifact(.video, "Movie.mp4")])
             XCTAssertNil(retry(saved), source?.rawValue ?? "automatic")
         }
+    }
+
+    // MARK: The track handed to the pipeline
+
+    func testAReusedTranslationIsHandedOverInItsOwnLanguage() {
+        let file = URL(fileURLWithPath: "/tmp/v2/Movie.en.zh-Hans.srt")
+        let reburn = ReprocessWorkspace.subtitleTrack(kind: .importedFile, file: file, finishedTranslationLanguage: "zh-Hans")
+        XCTAssertEqual(reburn.languageCode, "zh-Hans")
+        XCTAssertTrue(TranslationLanguage.matches(source: reburn.languageCode, target: "zh-Hans"),
+                      "The pipeline skips translation for a track already in the target language")
+        XCTAssertEqual(reburn.sourceKind, .importedFile)
+        XCTAssertEqual(reburn.metadata["path"], file.path)
+
+        // A source subtitle, or a new recognition, is still translated.
+        for language in [nil, "", "  "] as [String?] {
+            let source = ReprocessWorkspace.subtitleTrack(kind: .importedFile, file: file, finishedTranslationLanguage: language)
+            XCTAssertEqual(source.languageCode, "auto")
+            XCTAssertFalse(TranslationLanguage.matches(source: source.languageCode, target: "zh-Hans"))
+        }
+        let recognized = ReprocessWorkspace.subtitleTrack(kind: .localASR, file: nil, finishedTranslationLanguage: nil)
+        XCTAssertEqual(recognized.languageCode, "auto")
+        XCTAssertEqual(recognized.provider, "whisper.cpp")
+        XCTAssertTrue(recognized.metadata.isEmpty)
+    }
+
+    // MARK: What is checked about a stopped task
+
+    func testStopFactsComeFromTheDiskAndFromRecognitionReadiness() {
+        let video = URL(fileURLWithPath: "/tmp/a/Movie.mp4")
+        let subtitle = URL(fileURLWithPath: "/tmp/a/Movie.en.srt")
+        func facts(
+            _ files: [URL], local: Bool = false, cloud: Bool = false, onDisk: Set<URL> = [],
+            canLocal: Bool = true, canCloud: Bool = true
+        ) -> ProcessingStopFacts {
+            LibraryWorkspaceModel.stopFacts(
+                resultFiles: files, usesLocalRecognition: local, usesCloudRecognition: cloud,
+                fileExists: { onDisk.contains($0) },
+                canRecognizeLocally: { canLocal }, canRecognizeInCloud: { canCloud }
+            )
+        }
+        XCTAssertEqual(facts([video, subtitle], onDisk: [video]), ProcessingStopFacts())
+        XCTAssertEqual(facts([video, subtitle], onDisk: [subtitle]), ProcessingStopFacts(videoIsMissing: true))
+        XCTAssertEqual(facts([], local: true), ProcessingStopFacts(), "A download that kept nothing has no file to miss")
+
+        // Recognition that left nothing and cannot run needs setting up.
+        XCTAssertEqual(facts([video], local: true, onDisk: [video], canLocal: false),
+                       ProcessingStopFacts(unavailableRecognition: .local))
+        XCTAssertEqual(facts([video], cloud: true, onDisk: [video], canCloud: false),
+                       ProcessingStopFacts(unavailableRecognition: .cloud))
+        XCTAssertEqual(facts([video], local: true, cloud: true, onDisk: [video]), ProcessingStopFacts())
+        // Not part of the task, or it already produced its subtitle: nothing to set up.
+        XCTAssertEqual(facts([video], onDisk: [video], canLocal: false, canCloud: false), ProcessingStopFacts())
+        XCTAssertEqual(facts([video, subtitle], local: true, cloud: true, onDisk: [video], canLocal: false, canCloud: false),
+                       ProcessingStopFacts())
+    }
+
+    func testRecognitionReadinessIsOnlyAskedWhenItCouldBeTheReason() {
+        let video = URL(fileURLWithPath: "/tmp/a/Movie.mp4")
+        var asked = 0
+        _ = LibraryWorkspaceModel.stopFacts(
+            resultFiles: [video, URL(fileURLWithPath: "/tmp/a/Movie.en.srt")],
+            usesLocalRecognition: true, usesCloudRecognition: true, fileExists: { _ in true },
+            canRecognizeLocally: { asked += 1; return false }, canRecognizeInCloud: { asked += 1; return false }
+        )
+        _ = LibraryWorkspaceModel.stopFacts(
+            resultFiles: [video], usesLocalRecognition: false, usesCloudRecognition: false, fileExists: { _ in true },
+            canRecognizeLocally: { asked += 1; return false }, canRecognizeInCloud: { asked += 1; return false }
+        )
+        XCTAssertEqual(asked, 0)
     }
 
     // MARK: What the window is told
