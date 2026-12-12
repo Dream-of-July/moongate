@@ -1039,4 +1039,10 @@ public enum L {
         public static let restoreAllMessage = "L.Revisions.RestoreAllMessage"
         public static let restoreAllConfirm = "L.Revisions.RestoreAllConfirm"
     }
+
+    // MARK: m4a
+    public enum Space {
+        /// Download preflight: the destination disk is short. Args: needed, available (formatted sizes).
+        public static let downloadNotEnough = "L.Space.DownloadNotEnough"
+    }
 }

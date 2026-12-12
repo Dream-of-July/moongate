@@ -1006,6 +1006,11 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         return text.isEmpty ? nil : text
     }
 
+    /// 测试用：从 yt-dlp -J 的 JSON 直接建 VideoInfo，验证格式档位的大小与预检估计同源。
+    func _testBuildVideoInfo(sourceURL: String, json: [String: Any]) async -> VideoInfo {
+        await buildVideoInfo(sourceURL: sourceURL, json: json)
+    }
+
     private func buildVideoInfo(sourceURL: String, json: [String: Any]) async -> VideoInfo {
         let videoID = (json["id"] as? String) ?? (json["display_id"] as? String) ?? "video"
         let title = (json["title"] as? String) ?? sourceURL
@@ -1025,7 +1030,8 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                 .sorted(by: >)
             let audioBytes = Self.bestAudioSizeBytes(in: rawFormats)
 
-            func tierDetail(_ height: Int) -> String? {
+            // 该档估计字节数（视频 + 最佳音频）：同时用于 "≈ 42 MB" 文案和下载前磁盘预检。
+            func tierBytes(_ height: Int) -> Double? {
                 let tier = videoFormats.filter { Self.intValue($0["height"]) == height }
                 let best = tier.max {
                     (Self.doubleValue($0["tbr"]) ?? 0) < (Self.doubleValue($1["tbr"]) ?? 0)
@@ -1036,7 +1042,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                     Self.doubleValue($0["filesize"]) ?? Self.doubleValue($0["filesize_approx"])
                 }.max()
                 guard let videoBytes else { return nil }
-                return Self.sizeText(bytes: videoBytes + (audioBytes ?? 0))
+                return videoBytes + (audioBytes ?? 0)
             }
 
             // 每个可见档位先精确绑定高度，再回退到不高于该档位的可用格式。
@@ -1058,13 +1064,15 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                 if hdrAvailable {
                     label += CoreL10n.text(en: " · HDR available", zhHans: " · 可选 HDR", zhHant: " · 可選 HDR")
                 }
+                let bytes = tierBytes(height)
                 formats.append(FormatChoice(
                     id: formatID,
                     label: label,
-                    detail: tierDetail(height),
+                    detail: bytes.map { Self.sizeText(bytes: $0) },
                     hdrAvailable: hdrAvailable,
                     sourceVCodec: vcodec,
-                    sourceContainer: container
+                    sourceContainer: container,
+                    estimatedBytes: bytes.flatMap(Self.estimatedByteCount)
                 ))
             }
         } else {
@@ -1072,10 +1080,10 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             let urlExt = URL(string: sourceURL)?.pathExtension ?? ""
             let ext = (json["ext"] as? String) ?? (urlExt.isEmpty ? "mp4" : urlExt)
             var label = "\(CoreL10n.text(en: "Original file", zhHans: "原始文件", zhHant: "原始檔")) · \(ext)"
-            var sizeDetail: String?
+            var sizeBytes: Double?
             if let first = rawFormats.first,
                let bytes = Self.doubleValue(first["filesize"]) ?? Self.doubleValue(first["filesize_approx"]) {
-                sizeDetail = Self.sizeText(bytes: bytes)
+                sizeBytes = bytes
             }
             let mediaURL = (json["url"] as? String)
                 ?? rawFormats.first.flatMap { $0["url"] as? String }
@@ -1085,14 +1093,19 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                 if durationText == nil, let seconds = probe.duration {
                     durationText = Self.formatDuration(seconds)
                 }
-                if sizeDetail == nil, let bytes = probe.sizeBytes {
-                    sizeDetail = Self.sizeText(bytes: bytes)
+                if sizeBytes == nil, let bytes = probe.sizeBytes {
+                    sizeBytes = bytes
                 }
             }
-            if sizeDetail == nil, let bytes = await headContentLength(of: mediaURL) {
-                sizeDetail = Self.sizeText(bytes: bytes)
+            if sizeBytes == nil, let bytes = await headContentLength(of: mediaURL) {
+                sizeBytes = bytes
             }
-            formats.append(FormatChoice(id: "best", label: label, detail: sizeDetail))
+            formats.append(FormatChoice(
+                id: "best",
+                label: label,
+                detail: sizeBytes.map { Self.sizeText(bytes: $0) },
+                estimatedBytes: sizeBytes.flatMap(Self.estimatedByteCount)
+            ))
         }
 
         formats.append(FormatChoice(
@@ -2371,6 +2384,12 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     private static func sizeText(bytes: Double) -> String {
         let mb = bytes / 1_048_576
         return "≈ \(max(1, Int(mb.rounded()))) MB"
+    }
+
+    /// yt-dlp's size as a byte count for the disk preflight; nil when it is not a usable number.
+    static func estimatedByteCount(_ bytes: Double) -> Int64? {
+        guard bytes.isFinite, bytes > 0, bytes < Double(Int64.max) else { return nil }
+        return Int64(bytes.rounded(.up))
     }
 
     private static func formatDuration(_ seconds: Double) -> String {
