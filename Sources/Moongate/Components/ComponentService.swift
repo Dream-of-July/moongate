@@ -39,43 +39,7 @@ extension DownloadComponentRepair {
     }
 }
 
-/// What a repair did, as far as retrying is concerned.
-enum ComponentRepairOutcome: Equatable, Sendable {
-    /// Something was installed or updated.
-    case changed
-    /// Already the latest: nothing changed now, though it may have changed meanwhile.
-    case unchanged
-    /// The update failed, or every component is an environment override the app never replaces.
-    case failed
-    /// The caller stopped waiting (its task was cancelled). The repair itself goes on.
-    case cancelled
-
-    /// The person asked for this repair: try once more unless it could not have helped.
-    var allowsRequestedRetry: Bool { self == .changed || self == .unchanged }
-
-    static func of(_ outcomes: [ComponentUpdateOutcome]) -> ComponentRepairOutcome {
-        var sawChange = false
-        var sawFailure = false
-        var allOverridden = !outcomes.isEmpty
-        for outcome in outcomes {
-            switch outcome {
-            case .installed, .updated:
-                sawChange = true
-                allOverridden = false
-            case .failed:
-                sawFailure = true
-                allOverridden = false
-            case .overriddenByEnvironment:
-                break
-            case .alreadyCurrent, .notDue:
-                allOverridden = false
-            }
-        }
-        if sawChange { return .changed }
-        if sawFailure || allOverridden { return .failed }
-        return .unchanged
-    }
-}
+// `ComponentRepairOutcome` lives in MoongateCore (Pipeline/DownloadComponentPreparing.swift).
 
 /// Waits for a shared task's value but gives up as soon as the waiting task is cancelled; the
 /// shared task keeps running for everyone else.
@@ -134,7 +98,7 @@ private final class CancellableWait<Value: Sendable>: @unchecked Sendable {
 /// preparation or update instead of starting another.
 @MainActor
 @Observable
-final class ComponentService {
+final class ComponentService: DownloadComponentPreparing {
     /// What a card or queue item shows while it waits for components (MoongateCore's
     /// `ComponentActivity`).
     typealias Activity = ComponentActivity
