@@ -257,9 +257,10 @@ protocol CoverCollectionActions: AnyObject {
 /// Adds what `NSCollectionView` leaves out: Return, Command-Down Arrow and
 /// double-click, Space for Quick Look, Delete and Command-Delete, type to
 /// select, Paste and the context menu.
-final class CoverCollectionView: NSCollectionView, QLPreviewPanelDataSource {
+final class CoverCollectionView: NSCollectionView {
     weak var actions: CoverCollectionActions?
-    private var previewed: [URL] = []
+    /// The same preview the list uses; this view only answers the panel for it.
+    private let preview = QuickLookPreview()
 
     override func mouseDown(with event: NSEvent) {
         actions?.cancelTypeSelect()
@@ -320,49 +321,25 @@ final class CoverCollectionView: NSCollectionView, QLPreviewPanelDataSource {
     // MARK: Quick Look
 
     private func togglePreview() {
-        guard let panel = QLPreviewPanel.shared() else { return }
-        if panel.isVisible, panel.dataSource === self {
-            panel.orderOut(nil)
-            return
-        }
-        previewed = actions?.previewURLs ?? []
-        guard !previewed.isEmpty else { return NSSound.beep() }
-        panel.makeKeyAndOrderFront(nil)
+        preview.toggle(actions?.previewURLs ?? [])
     }
 
     /// An open preview shows the selection, as in Finder.
     func refreshPreview() {
-        guard QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(),
-              panel.isVisible, panel.dataSource === self else { return }
-        let urls = actions?.previewURLs ?? []
-        guard !urls.isEmpty, urls != previewed else { return }
-        previewed = urls
-        panel.reloadData()
+        preview.refresh(actions?.previewURLs ?? [])
     }
 
     /// The panel belongs to the app, so it would outlive the grid it shows.
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        guard newWindow == nil, QLPreviewPanel.sharedPreviewPanelExists(),
-              let panel = QLPreviewPanel.shared(), panel.dataSource === self else { return }
-        panel.orderOut(nil)
-        panel.dataSource = nil
+        if newWindow == nil { preview.close() }
     }
 
     override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
 
-    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
-        panel.dataSource = self
-        panel.reloadData()
-    }
+    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) { preview.begin(panel) }
 
-    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) { panel.dataSource = nil }
-
-    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { previewed.count }
-
-    func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
-        previewed[index] as NSURL
-    }
+    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) { preview.end(panel) }
 }
 
 /// Hosts one `CoverCell`.

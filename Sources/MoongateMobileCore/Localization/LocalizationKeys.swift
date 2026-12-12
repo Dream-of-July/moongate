@@ -379,6 +379,7 @@ public enum L {
         public static let linkCount = "L.Download.LinkCount"
         public static let actionLogin = "L.Download.ActionLogin"
         public static let actionCheckComponents = "L.Download.ActionCheckComponents"
+        public static let actionUpdateComponents = "L.Download.ActionUpdateComponents"
         public static let actionTranslationSettings = "L.Download.ActionTranslationSettings"
         public static let actionOpenSettings = "L.Download.ActionOpenSettings"
         public static let failureLoginRequired = "L.Download.FailureLoginRequired"

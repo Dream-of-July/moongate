@@ -27,7 +27,9 @@ struct BrowseShell: View {
         self.model = model
         self.workspace = workspace
         _browseHolder = StateObject(wrappedValue: BrowseModel(workspace: workspace, localizer: localizer))
-        _adds = State(initialValue: AddQueue(model: model))
+        _adds = State(initialValue: AddQueue(
+            model: model, pending: PendingAddStore(directory: workspace.jobStore.directory)
+        ))
     }
 
     var body: some View {
@@ -88,6 +90,15 @@ struct BrowseShell: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             workspace.refreshSelectedFiles()
         }
+        // Links that were still being added when the app last quit, once the library is
+        // there to tell which videos it already has.
+        // Only the copy of the app that owns the task records reads them again, so two
+        // running copies never add the same link twice.
+        .task(id: workspace.isLoaded) {
+            guard workspace.isLoaded else { return }
+            adds.restorePending(ownsFile: await workspace.jobStore.claimOwnership())
+        }
+        .modifier(RemovalUndoSupport(workspace: workspace))
         .modifier(BrowseDialogs(workspace: workspace, trashItemIDs: $trashItemIDs))
         .modifier(BrowseSceneRestoration(browse: browse, workspace: workspace))
         .focusedSceneValue(\.browseCommandTarget, BrowseCommandTarget(
@@ -371,7 +382,10 @@ struct BrowseShell: View {
             Button(localizer.t(L.Library.startAll)) { workspace.startAllWaitingTasks() }
                 .disabled(!workspace.hasWaitingTasks)
         } else {
-            BrowseItemMenu(actions: browse.itemActions(for: ids)) { entry in
+            BrowseItemMenu(
+                actions: browse.itemActions(for: ids),
+                componentsOutdated: { workspace.componentsAreOutdated(for: $0) }
+            ) { entry in
                 browse.run(entry, confirmTrash: { trashItemIDs = workspace.trashRequest($0) })
             }
         }

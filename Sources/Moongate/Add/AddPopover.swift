@@ -209,11 +209,10 @@ struct AddPopover: View {
     private var secondaryOptions: some View {
         HStack(spacing: Spacing.xl) {
             Picker(localizer.t(L.Add.translateInto), selection: $popover.options.targetLanguage) {
-                ForEach(AddOptions.listedLanguages, id: \.self) { code in
-                    Text(languageName(code)).tag(Optional(code))
-                }
-                if let current = popover.options.targetLanguage, !AddOptions.listedLanguages.contains(current) {
-                    Text(current).tag(Optional(current))
+                ForEach(
+                    TranslationTargetLanguages.choices(including: popover.options.targetLanguage), id: \.self
+                ) { code in
+                    Text(TranslationTargetLanguages.name(for: code, localizer: localizer)).tag(Optional(code))
                 }
                 Divider()
                 Text(localizer.t(L.Add.noTranslation)).tag(String?.none)
@@ -232,15 +231,6 @@ struct AddPopover: View {
         .controlSize(.small)
         .font(.callout)
         .foregroundStyle(.secondary)
-    }
-
-    private func languageName(_ code: String) -> String {
-        switch code {
-        case "zh-Hans": localizer.t(L.Download.languageChineseSimplified)
-        case "zh-Hant": localizer.t(L.Download.languageChineseTraditional)
-        case "en": localizer.t(L.Download.languageEnglish)
-        default: code
-        }
     }
 }
 

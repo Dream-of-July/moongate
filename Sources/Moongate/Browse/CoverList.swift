@@ -17,12 +17,28 @@ struct CoverList: View {
     var openPending: (UUID) -> Bool = { _ in false }
     @EnvironmentObject private var localizer: Localizer
     @State private var typing = TypeSelection()
+    /// Quick Look, the same as the grid's.
+    @State private var preview = QuickLookPreview()
 
     var body: some View {
         ScrollViewReader { proxy in
             table
                 .onKeyPress(phases: .down) { press in handle(press, scroll: proxy) }
         }
+        // The table is not a view of ours, so the preview answers the panel from behind
+        // the window instead.
+        .background { QuickLookPreviewHost(preview: preview) }
+        .onChange(of: browse.selection) { preview.refresh(previewURLs) }
+    }
+
+    /// The selected videos' files, in the order the list shows them. Links still being
+    /// added have none.
+    private var previewURLs: [URL] {
+        Self.previewURLs(cards: browse.cards, selection: browse.selection, fileURL: browse.fileURL(for:))
+    }
+
+    static func previewURLs(cards: [ItemCard], selection: Set<UUID>, fileURL: (UUID) -> URL?) -> [URL] {
+        cards.filter { selection.contains($0.id) }.compactMap { fileURL($0.id) }
     }
 
     private var selection: Binding<Set<UUID>> {
@@ -125,8 +141,8 @@ struct CoverList: View {
         .accessibilityLabel(localizer.t(L.Library.title))
     }
 
-    /// Command-Down Arrow opens, Command-Delete removes, and letters search
-    /// the titles as in the grid.
+    /// Command-Down Arrow opens, Command-Delete removes, letters search the
+    /// titles and Space opens Quick Look, as in the grid.
     private func handle(_ press: KeyPress, scroll proxy: ScrollViewProxy) -> KeyPress.Result {
         let modifiers = press.modifiers.intersection([.command, .option, .control, .shift])
         if modifiers == .command {
@@ -145,11 +161,19 @@ struct CoverList: View {
         let now = Date()
         guard TypeSelection.isSearchable(press.characters, continuing: typing.isTyping(at: now)) else {
             typing.reset()
-            return .ignored
+            // A space opens Quick Look unless a search is still being typed.
+            guard Self.opensPreview(characters: press.characters, modifiers: modifiers) else { return .ignored }
+            preview.toggle(previewURLs)
+            return .handled
         }
         if browse.selectTitle(matching: typing.type(press.characters, at: now)), let id = browse.selection.first {
             proxy.scrollTo(id)
         }
         return .handled
+    }
+
+    /// A plain Space, the key the grid opens Quick Look with.
+    static func opensPreview(characters: String, modifiers: EventModifiers) -> Bool {
+        modifiers.isEmpty && characters == " "
     }
 }

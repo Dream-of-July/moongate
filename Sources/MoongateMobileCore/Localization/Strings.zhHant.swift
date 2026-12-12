@@ -348,6 +348,7 @@ extension LocalizationTables {
         L.Download.linkCount: "%d 個連結",
         L.Download.actionLogin: "登入…",
         L.Download.actionCheckComponents: "檢查下載元件…",
+        L.Download.actionUpdateComponents: "更新下載元件",
         L.Download.actionTranslationSettings: "設定翻譯…",
         L.Download.actionOpenSettings: "打開設定…",
         L.Download.failureLoginRequired: "需要先登入 %@ 才能下載。",

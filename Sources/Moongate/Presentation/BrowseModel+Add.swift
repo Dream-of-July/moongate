@@ -71,8 +71,6 @@ struct AddOptions: Equatable {
     var targetLanguage: String?
     var resolution: DownloadResolution
 
-    static let listedLanguages = ["zh-Hans", "zh-Hant", "en"]
-
     private static let languageKey = "add.targetLanguage"
     private static let resolutionKey = "add.resolution"
     private static let noTranslation = "none"
@@ -258,8 +256,10 @@ final class AddPopoverModel {
 /// starts becomes a library item and leaves this list, one that fails stays
 /// here with its reason until it is retried or removed.
 ///
-/// Kept in memory only, like the old sheet's input: links still here when
-/// the app quits are not added.
+/// With a `PendingAddStore` the links also survive a quit: every link still
+/// here is kept in `pending-adds.json` and is read again after the next
+/// launch (see `restorePending`). A failure is not kept, only its link, so a
+/// link that had failed is simply tried again.
 @MainActor
 @Observable
 final class AddQueue {
@@ -296,9 +296,17 @@ final class AddQueue {
 
     typealias Submit = @MainActor (String, QueuedProcessingConfiguration) async -> NewDownloadResult
 
-    private(set) var entries: [Entry] = []
+    private(set) var entries: [Entry] = [] {
+        didSet { savePending() }
+    }
 
     @ObservationIgnored private let submit: Submit
+    /// Where the links are kept across a quit. nil: in memory only.
+    @ObservationIgnored private let pending: PendingAddStore?
+    /// What the file holds, so only a change to the links is written.
+    @ObservationIgnored private var savedRequests: [PendingAddStore.Request] = []
+    @ObservationIgnored private var hasRestoredPending = false
+    @ObservationIgnored private var pendingIsReadOnly = false
     @ObservationIgnored private let isBusy: @MainActor () -> Bool
     @ObservationIgnored private let cancelCurrent: @MainActor () -> Void
     @ObservationIgnored private var runner: Task<Void, Never>?
@@ -319,15 +327,19 @@ final class AddQueue {
         submit: @escaping Submit,
         isBusy: @escaping @MainActor () -> Bool,
         cancelCurrent: @escaping @MainActor () -> Void,
-        components: ComponentService? = nil
+        components: ComponentService? = nil,
+        pending: PendingAddStore? = nil
     ) {
         self.submit = submit
         self.isBusy = isBusy
         self.cancelCurrent = cancelCurrent
         self.components = components
+        self.pending = pending
     }
 
-    convenience init(model: ViewModel) {
+    /// Creating a queue reads nothing and starts nothing: SwiftUI may build
+    /// several and keep one. The kept one is told to `restorePending`.
+    convenience init(model: ViewModel, pending: PendingAddStore? = nil) {
         self.init(
             submit: { [weak model] link, configuration in
                 guard let model else { return NewDownloadResult(wasCancelled: true) }
@@ -340,11 +352,63 @@ final class AddQueue {
             },
             isBusy: { [weak model] in model?.isParsing ?? false },
             cancelCurrent: { [weak model] in model?.cancelParse() },
-            components: model.components.isEnabled ? model.components : nil
+            components: model.components.isEnabled ? model.components : nil,
+            pending: pending
         )
     }
 
+    /// Brings back the links that were still here when the app last quit and
+    /// goes on reading them. Does it once; later calls change nothing.
+    /// `ownsFile` false: another running copy of the app has the file, so this
+    /// one neither reads nor writes it and keeps its links in memory.
+    func restorePending(ownsFile: Bool = true) {
+        guard !hasRestoredPending else { return }
+        hasRestoredPending = true
+        guard ownsFile else {
+            pendingIsReadOnly = true
+            return
+        }
+        guard let pending else { return }
+        let contents = pending.load()
+        pendingIsReadOnly = contents.isReadOnly
+        savedRequests = contents.requests
+        var known = Set(entries.map(\.link))
+        let restored = contents.requests.filter { known.insert($0.link).inserted }.map { request in
+            Entry(
+                id: request.id, link: request.link, configuration: request.configuration.queued,
+                addedAt: request.addedAt, state: .waiting
+            )
+        }
+        guard !restored.isEmpty else { return }
+        entries.append(contentsOf: restored)
+        startReading()
+    }
+
+    /// Keeps the file in step with the links. A link leaves it when it has
+    /// become a library item or the person removed it; how far a read got is
+    /// not kept, so most changes to `entries` write nothing.
+    private func savePending() {
+        guard let pending, hasRestoredPending, !pendingIsReadOnly else { return }
+        let requests = entries.map {
+            PendingAddStore.Request(
+                id: $0.id, link: $0.link, addedAt: $0.addedAt,
+                configuration: PendingAddStore.Configuration($0.configuration)
+            )
+        }
+        guard requests != savedRequests else { return }
+        do {
+            try pending.save(requests)
+            savedRequests = requests
+        } catch {
+            DiagnosticLog.shared.error(
+                "\(PendingAddStore.fileName) could not be written: \(error.localizedDescription)", category: "add"
+            )
+        }
+    }
+
     func add(_ links: [String], configuration: QueuedProcessingConfiguration, now: Date = Date()) {
+        // Links from the last run come first, so adding never writes over them.
+        restorePending()
         for link in links {
             if let index = entries.firstIndex(where: { $0.link == link }) {
                 // Already waiting or being read: once is enough. A failed one

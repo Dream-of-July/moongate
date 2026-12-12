@@ -12,7 +12,7 @@ struct PendingAddMenu: View {
 
     var body: some View {
         if case .failed(let issue) = entry.state {
-            if let title = PendingAddFix.title(for: issue.recovery, localizer: localizer) {
+            if let title = PendingAddFix.title(for: issue, localizer: localizer) {
                 Button(title) { PendingAddFix.perform(issue, entryID: entry.id, adds: adds, model: model) }
             }
             Button(localizer.t(L.Common.retry)) { adds.retry(entry.id) }
@@ -54,10 +54,19 @@ enum PendingAddFix {
         case retry(UUID)
     }
 
-    static func title(for recovery: NewDownloadIssue.Recovery, localizer: Localizer) -> String? {
+    /// The fix's title for a failed link. An outdated component is updated, so it says so;
+    /// a missing one keeps the wording that checks.
+    static func title(for issue: NewDownloadIssue, localizer: Localizer) -> String? {
+        title(for: issue.recovery, componentsOutdated: issue.kind == .componentOutdated, localizer: localizer)
+    }
+
+    static func title(
+        for recovery: NewDownloadIssue.Recovery, componentsOutdated: Bool = false, localizer: Localizer
+    ) -> String? {
         switch recovery {
         case .login: localizer.t(L.Download.actionLogin)
-        case .components: localizer.t(L.Download.actionCheckComponents)
+        case .components:
+            localizer.t(componentsOutdated ? L.Download.actionUpdateComponents : L.Download.actionCheckComponents)
         case .translationSettings: localizer.t(L.Download.actionTranslationSettings)
         case .localRecognition, .cloudRecognition: localizer.t(L.Download.actionOpenSettings)
         case .retry, .none: nil

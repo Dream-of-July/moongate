@@ -47,16 +47,13 @@ extension SettingsView {
     /// 翻译目标语言。下载分区和翻译分区显示的是同一项设置。
     var targetLanguagePicker: some View {
         Picker(localizer.t(L.Download.targetLanguage), selection: $draft.translationTargetLanguage) {
-            Text(localizer.t(L.Settings.langHans)).tag("zh-Hans")
-            Text(localizer.t(L.Settings.langHant)).tag("zh-Hant")
-            Text(localizer.t(L.Settings.langEn)).tag("en")
-            if !Self.listedTargetLanguages.contains(draft.translationTargetLanguage) {
-                Text(draft.translationTargetLanguage).tag(draft.translationTargetLanguage)
+            ForEach(
+                TranslationTargetLanguages.choices(including: draft.translationTargetLanguage), id: \.self
+            ) { code in
+                Text(TranslationTargetLanguages.name(for: code, localizer: localizer)).tag(code)
             }
         }
     }
-
-    static let listedTargetLanguages: [String] = ["zh-Hans", "zh-Hant", "en"]
 
     private var defaultOutcomeNeedsTranslation: Bool {
         let outcome: DownloadSubtitleOutcome = Self.subtitleOutcome(forStoredMode: draft.lastSubtitleMode)
