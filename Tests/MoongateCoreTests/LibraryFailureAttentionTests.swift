@@ -1,0 +1,317 @@
+import XCTest
+@testable import MoongateCore
+
+/// `ProcessingAttention` carries an optional classified `failure`. The Chinese
+/// title and summary are still written as before, records without the key
+/// read exactly as they always did, and an older version can read and write
+/// records that have it.
+final class LibraryFailureAttentionTests: XCTestCase {
+    private typealias Object = [String: Any]
+
+    private var directory: URL!
+    private var fileURL: URL { directory.appendingPathComponent("library.json") }
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MoongateLibraryFailure-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    // MARK: Every sentence the library has stored
+
+    /// (kind, title, summary, action) as earlier versions wrote them (failure map, section D).
+    private static let storedSentences: [(String, String, String, String)] = [
+        ("loginRequired", "需要登录", "请登录后重试。", "login"),
+        ("loginRequired", "需要登录", "请登录 example.com 后重试。", "login"),
+        ("loginRequired", "需要登录", "请登录 bilibili.com 后重试。", "login"),
+        ("loginRequired", "需要登录", "请登录 m.youtube.com 后重试。", "login"),
+        ("fileMissing", "找不到文件", "原文件已移动或不可用。", "locateFile"),
+        ("capabilityUnavailable", "需要准备字幕识别", "字幕识别尚未准备好。", "prepareLocalRecognition"),
+        ("capabilityUnavailable", "需要准备字幕识别", "本地字幕识别尚未准备好。", "prepareLocalRecognition"),
+        ("capabilityUnavailable", "需要准备字幕识别", "云端字幕识别尚未准备好。", "configureCloudRecognition"),
+        ("interrupted", "任务已中断", "上次任务已中断。", "restart"),
+        ("processingFailed", "处理失败", "处理未完成，可重试。", "retry"),
+        ("needsReview", "需要重新检查", "需要重新检查此任务。", "review"),
+    ]
+
+    private func attention(_ sentence: (String, String, String, String), failure: Object? = nil) -> Object {
+        var object: Object = [
+            "kind": sentence.0, "title": sentence.1, "summary": sentence.2, "primaryAction": sentence.3,
+            "stage": "recovery", "occurredAt": 782_345_678.5,
+        ]
+        if let failure { object["failure"] = failure }
+        return object
+    }
+
+    private func library(schema: Int, attentions: [Object]) -> Object {
+        [
+            "folders": [Any](),
+            "schemaVersion": schema,
+            "items": attentions.enumerated().map { index, attention -> Object in
+                [
+                    "id": UUID().uuidString,
+                    "title": "Video \(index)",
+                    "createdAt": 782_345_678.123456,
+                    "updatedAt": 782_345_679.5,
+                    "versions": [[
+                        "id": UUID().uuidString,
+                        "number": 1,
+                        "createdAt": 782_345_678.123456,
+                        "processing": [
+                            "state": "failed",
+                            "stage": "recovery",
+                            "progress": 0,
+                            "actualModels": Object(),
+                            "configuration": ["outputFormat": "original"],
+                            "updatedAt": 782_345_679.25,
+                            "attention": attention,
+                        ] as Object,
+                        "artifacts": [Any](),
+                    ] as Object],
+                ]
+            },
+        ]
+    }
+
+    private func write(_ object: Object) throws {
+        try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]).write(to: fileURL)
+    }
+
+    private func read() throws -> Object {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fileURL)) as? Object)
+    }
+
+    private func items(_ object: Object) -> NSArray {
+        (object["items"] as? [Any] ?? []) as NSArray
+    }
+
+    private func loadedAttentions() async throws -> [ProcessingAttention] {
+        let loaded = try await LibraryStore(directory: directory).load()
+        return loaded.items.map { $0.versions[0].processing.attention! }
+    }
+
+    func testEveryStoredSentenceReadsAsBeforeAndSurvivesAWriteInV3AndV4() async throws {
+        for schema in [3, 4] {
+            let original = library(schema: schema, attentions: Self.storedSentences.map { attention($0) })
+            try write(original)
+
+            let store = LibraryStore(directory: directory)
+            let loaded = try await store.load()
+            for (index, item) in loaded.items.enumerated() {
+                let sentence = Self.storedSentences[index]
+                let attention = try XCTUnwrap(item.versions[0].processing.attention)
+                XCTAssertEqual(attention.kind.rawValue, sentence.0, "\(schema) \(sentence.2)")
+                XCTAssertEqual(attention.title, sentence.1, "\(schema) \(sentence.2)")
+                XCTAssertEqual(attention.summary, sentence.2, "\(schema) \(sentence.2)")
+                XCTAssertEqual(attention.primaryAction.rawValue, sentence.3, "\(schema) \(sentence.2)")
+                XCTAssertNil(attention.failure)
+                XCTAssertEqual(attention.resolvedKind, attention.kind, "without a failure the stored kind is used")
+                XCTAssertEqual(attention.resolvedPrimaryAction, attention.primaryAction)
+            }
+            try await store.save(loaded)
+            XCTAssertEqual(items(try read()), items(original), "schema \(schema): nothing but the version may change")
+        }
+    }
+
+    func testRecordsWithAFailureKeepTodaysSentencesAndReadTheFailureFirst() async throws {
+        let failure: Object = [
+            "kind": "fileMissing", "stage": "download", "occurredAt": 782_345_678.5,
+        ]
+        let original = library(schema: 4, attentions: [
+            attention(("processingFailed", "处理失败", "处理未完成，可重试。", "retry"), failure: failure),
+            attention(("loginRequired", "需要登录", "请登录 bilibili.com 后重试。", "login"), failure: [
+                "kind": "loginRequired", "site": "bilibili.com", "loginVariant": "membersOnly",
+                "stage": "download", "occurredAt": 782_345_678.5,
+            ]),
+        ])
+        try write(original)
+
+        let attentions = try await loadedAttentions()
+        XCTAssertEqual(attentions[0].kind, .processingFailed)
+        XCTAssertEqual(attentions[0].title, "处理失败")
+        XCTAssertEqual(attentions[0].summary, "处理未完成，可重试。")
+        XCTAssertEqual(attentions[0].failure?.kind, .fileMissing)
+        XCTAssertEqual(attentions[0].resolvedKind, .fileMissing)
+        XCTAssertEqual(attentions[0].resolvedPrimaryAction, .locateFile)
+        XCTAssertEqual(attentions[1].resolvedKind, .loginRequired)
+        XCTAssertEqual(attentions[1].resolvedPrimaryAction, .login)
+        XCTAssertEqual(attentions[1].failure?.loginVariant, .membersOnly)
+
+        let store = LibraryStore(directory: directory)
+        try await store.save(try await store.load())
+        XCTAssertEqual(items(try read()), items(original))
+    }
+
+    func testAnUnknownFailureKindRoundTripsAndFallsBackToTheStoredKind() async throws {
+        let failure: Object = [
+            "kind": "quotaExceeded", "stage": "uploadToCloud", "component": "futureTool",
+            "occurredAt": 782_345_678.5, "newerField": ["nested": true],
+        ]
+        let original = library(schema: 4, attentions: [
+            attention(("processingFailed", "处理失败", "处理未完成，可重试。", "retry"), failure: failure),
+        ])
+        try write(original)
+
+        let attention = try await loadedAttentions()[0]
+        XCTAssertEqual(attention.failure?.kind, .unrecognized("quotaExceeded"))
+        XCTAssertEqual(attention.failure?.stage, .unrecognized("uploadToCloud"))
+        XCTAssertEqual(attention.resolvedKind, .processingFailed)
+        XCTAssertEqual(attention.resolvedPrimaryAction, .retry)
+
+        // Encoding alone writes the unknown values back unchanged.
+        let encoded = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(attention)) as? Object
+        )
+        let encodedFailure = try XCTUnwrap(encoded["failure"] as? Object)
+        XCTAssertEqual(encodedFailure["kind"] as? String, "quotaExceeded")
+        XCTAssertEqual(encodedFailure["stage"] as? String, "uploadToCloud")
+        XCTAssertEqual(encodedFailure["component"] as? String, "futureTool")
+
+        // Through the library, fields this version does not know survive too.
+        let store = LibraryStore(directory: directory)
+        var loaded = try await store.load()
+        loaded.items[0].title = "Renamed"
+        try await store.save(loaded)
+        let written = try read()
+        let version = try XCTUnwrap(((written["items"] as? [Object])?[0]["versions"] as? [Object])?[0])
+        let writtenFailure = try XCTUnwrap(
+            ((version["processing"] as? Object)?["attention"] as? Object)?["failure"] as? Object
+        )
+        XCTAssertEqual(writtenFailure as NSDictionary, failure as NSDictionary)
+    }
+
+    func testAFailureValueThisVersionCannotReadIsIgnoredAndKept() async throws {
+        let original = library(schema: 4, attentions: [
+            attention(("interrupted", "任务已中断", "上次任务已中断。", "restart"))
+                .merging(["failure": "not an object"]) { $1 },
+        ])
+        try write(original)
+        let attention = try await loadedAttentions()[0]
+        XCTAssertNil(attention.failure)
+        XCTAssertEqual(attention.resolvedKind, .interrupted)
+
+        let store = LibraryStore(directory: directory)
+        try await store.save(try await store.load())
+        XCTAssertEqual(items(try read()), items(original))
+    }
+
+    // MARK: An older version
+
+    /// `ProcessingAttention` as it was before the failure key: same keys, plain decoding.
+    private struct PreChangeAttention: Codable, Equatable {
+        let kind: String
+        let title: String
+        let summary: String
+        let primaryAction: String
+        let stage: String
+        let occurredAt: Date
+    }
+
+    func testAnOlderReaderDecodesARecordWithAFailureAndIgnoresTheKey() throws {
+        let current = ProcessingAttention(
+            kind: .processingFailed,
+            primaryAction: .retry,
+            stage: .recovery,
+            occurredAt: Date(timeIntervalSinceReferenceDate: 9),
+            failure: MoongateCore.Failure(
+                kind: .diskFull, stage: .download, detail: "No space left on device",
+                occurredAt: Date(timeIntervalSinceReferenceDate: 9)
+            )
+        )
+        let data = try JSONEncoder().encode(current)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? Object)
+        XCTAssertNotNil(object["failure"])
+
+        let older = try JSONDecoder().decode(PreChangeAttention.self, from: data)
+        XCTAssertEqual(older, PreChangeAttention(
+            kind: "processingFailed", title: "处理失败", summary: "处理未完成，可重试。",
+            primaryAction: "retry", stage: "recovery", occurredAt: Date(timeIntervalSinceReferenceDate: 9)
+        ))
+
+        // And a record an older version wrote reads in this one with no failure.
+        let olderData = try JSONEncoder().encode(older)
+        let read = try JSONDecoder().decode(ProcessingAttention.self, from: olderData)
+        XCTAssertNil(read.failure)
+        XCTAssertEqual(read.kind, .processingFailed)
+        XCTAssertEqual(read.summary, "处理未完成，可重试。")
+    }
+
+    // MARK: Writing
+
+    func testTheLibraryNeverStoresTheToolsDetailLine() throws {
+        let failure = MoongateCore.Failure(
+            kind: .accessDenied, stage: .download, detail: "HTTP Error 403: Forbidden for /videoplayback"
+        )
+        let attention = ProcessingAttention(kind: .processingFailed, primaryAction: .retry, stage: .recovery, failure: failure)
+        XCTAssertNil(attention.failure?.detail)
+        XCTAssertEqual(attention.failure?.kind, .accessDenied)
+        let text = String(decoding: try JSONEncoder().encode(attention), as: UTF8.self)
+        XCTAssertFalse(text.contains("Forbidden"))
+        XCTAssertFalse(text.contains("detail"))
+    }
+
+    func testTheClassifierWritesTheSameSentencesWithOrWithoutAFailure() {
+        let failure = MoongateCore.Failure(kind: .network, stage: .download, detail: "timed out")
+        let states: [LibraryItemState] = LibraryItemState.allCases
+        let statuses: [String?] = [
+            nil, "下载失败：网络连接不稳定或被中断。", "找不到文件 a.mp4", "本地识别尚未准备好", "not configured",
+        ]
+        for state in states {
+            for status in statuses {
+                for login in [nil, "www.bilibili.com"] as [String?] {
+                    for local in [false, true] {
+                        let before = ProcessingAttentionClassifier.classify(
+                            state: state, stage: .recovery, statusText: status, loginSite: login,
+                            usesLocalRecognition: local, usesCloudRecognition: !local,
+                            occurredAt: Date(timeIntervalSinceReferenceDate: 3)
+                        )
+                        let after = ProcessingAttentionClassifier.classify(
+                            state: state, stage: .recovery, statusText: status, loginSite: login,
+                            usesLocalRecognition: local, usesCloudRecognition: !local,
+                            occurredAt: Date(timeIntervalSinceReferenceDate: 3), failure: failure
+                        )
+                        let label = "\(state) \(status ?? "-") \(login ?? "-") \(local)"
+                        XCTAssertEqual(after?.kind, before?.kind, label)
+                        XCTAssertEqual(after?.title, before?.title, label)
+                        XCTAssertEqual(after?.summary, before?.summary, label)
+                        XCTAssertEqual(after?.primaryAction, before?.primaryAction, label)
+                        XCTAssertEqual(after?.stage, before?.stage, label)
+                        XCTAssertEqual(after?.occurredAt, before?.occurredAt, label)
+                        if state == .failed || state == .needsAttention {
+                            XCTAssertEqual(after?.failure, failure.persisted, label)
+                        } else {
+                            XCTAssertNil(after?.failure, label)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testTheResolvedActionFollowsTheResolvedKind() {
+        func resolved(_ kind: FailureKind, engine: RecognitionEngineKind? = nil) -> ProcessingAttentionAction {
+            ProcessingAttention(
+                kind: .processingFailed, primaryAction: .retry, stage: .recovery,
+                failure: MoongateCore.Failure(kind: kind, recognitionEngine: engine)
+            ).resolvedPrimaryAction
+        }
+        XCTAssertEqual(resolved(.loginRequired), .login)
+        XCTAssertEqual(resolved(.fileMissing), .locateFile)
+        XCTAssertEqual(resolved(.recognitionUnavailable, engine: .local), .prepareLocalRecognition)
+        XCTAssertEqual(resolved(.recognitionUnavailable, engine: .cloud), .configureCloudRecognition)
+        XCTAssertEqual(resolved(.interrupted), .restart)
+        for kind in [FailureKind.network, .diskFull, .componentMissing, .componentOutdated, .other] {
+            XCTAssertEqual(resolved(kind), .retry, kind.rawValue)
+        }
+        // Same category: the stored action stays, whatever it is.
+        let stored = ProcessingAttention(
+            kind: .processingFailed, primaryAction: .review, stage: .recovery,
+            failure: MoongateCore.Failure(kind: .network)
+        )
+        XCTAssertEqual(stored.resolvedPrimaryAction, .review)
+    }
+}

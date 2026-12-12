@@ -234,7 +234,7 @@ public actor LibraryStore {
             // pipeline had not completed, make the remaining work explicit
             // instead of silently declaring it finished.
             var processing = item.versions[versionIndex].processing
-            if processing.attention?.kind == .fileMissing {
+            if processing.attention?.resolvedKind == .fileMissing {
                 if processing.stage == .complete || processing.progress >= 1 {
                     processing.state = .completed
                     processing.stage = .complete

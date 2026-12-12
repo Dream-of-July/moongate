@@ -276,6 +276,21 @@ public struct Failure: Codable, Hashable, Sendable {
         self.occurredAt = occurredAt
     }
 
+    /// What the library keeps: everything but the tool's detail line. The library stores
+    /// an actionable cause, never transport output, even redacted.
+    public var persisted: Failure {
+        var copy = self
+        copy.detail = nil
+        return copy
+    }
+
+    /// The cause without its time, for telling whether two failures differ.
+    public var cause: Failure {
+        var copy = persisted
+        copy.occurredAt = Date(timeIntervalSince1970: 0)
+        return copy
+    }
+
     /// Multi-line redaction first, then the public one-line display rule.
     static func sanitizedDetail(_ raw: String?) -> String? {
         guard let raw else { return nil }

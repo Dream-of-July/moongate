@@ -256,6 +256,9 @@ final class LibraryWorkspaceModel: ObservableObject {
             let summary: String
             let primaryAction: ProcessingAttentionAction
             let stage: LibraryProcessingStage
+            /// The classified cause without its time, so a new cause is saved
+            /// and a repeated one is not.
+            let failureCause: MoongateCore.Failure?
 
             init?(_ attention: ProcessingAttention?) {
                 guard let attention else { return nil }
@@ -264,6 +267,7 @@ final class LibraryWorkspaceModel: ObservableObject {
                 summary = attention.summary
                 primaryAction = attention.primaryAction
                 stage = attention.stage
+                failureCause = attention.failure?.cause
             }
         }
 
@@ -585,7 +589,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         // A saved video whose subtitles did not finish is still a video:
         // playing it comes first, and Reprocess stays in the menu.
         if let saved = processing(for: itemID), saved.state == .partialSuccess,
-           saved.attention == nil || saved.attention?.primaryAction == .retry,
+           saved.attention == nil || saved.attention?.resolvedPrimaryAction == .retry,
            fileStatus(for: itemID).videoExists {
             return .play
         }
@@ -633,7 +637,7 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     private func attentionAction(for itemID: UUID, hasLiveTask: Bool) -> ItemAction? {
         guard let attention = processing(for: itemID)?.attention else { return nil }
-        switch attention.primaryAction {
+        switch attention.resolvedPrimaryAction {
         case .login:
             // A saved record has no task waiting for the sign-in. Opening New
             // Download with its link lets that flow sign in and continue.
@@ -2430,6 +2434,7 @@ final class LibraryWorkspaceModel: ObservableObject {
                         || previous.processing.attention?.summary != snapshot.processing.attention?.summary
                         || previous.processing.attention?.primaryAction != snapshot.processing.attention?.primaryAction
                         || previous.processing.attention?.stage != snapshot.processing.attention?.stage
+                        || previous.processing.attention?.failure?.cause != snapshot.processing.attention?.failure?.cause
                     let configurationChanged = previous.processing.actualModels != snapshot.processing.actualModels
                         || previous.processing.configuration != snapshot.processing.configuration
                         || attentionChanged
@@ -2640,7 +2645,8 @@ private struct QueueLibrarySnapshot: Sendable {
             loginSite: item.needsLogin?.site,
             usesLocalRecognition: usesLocalRecognition,
             usesCloudRecognition: usesCloudRecognition,
-            occurredAt: updatedAt
+            occurredAt: updatedAt,
+            failure: item.stage.isFailed ? item.failure : nil
         )
         return ProcessingSummary(
             state: state,

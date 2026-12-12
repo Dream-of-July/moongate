@@ -409,6 +409,11 @@ public struct ProcessingAttention: Codable, Sendable, Equatable {
     public let primaryAction: ProcessingAttentionAction
     public let stage: LibraryProcessingStage
     public let occurredAt: Date
+    /// The classified cause, when the code that failed knew it. Optional and additive:
+    /// `kind`, `title` and `summary` are still written as before, so an older version
+    /// reads the record as it always did and keeps this key when it writes. Never holds
+    /// a detail line (see `Failure.persisted`).
+    public let failure: Failure?
     /// Stored values this version does not know, written back unchanged.
     private var unknownKind: String?
     private var unknownPrimaryAction: String?
@@ -419,7 +424,8 @@ public struct ProcessingAttention: Codable, Sendable, Equatable {
         summary: String? = nil,
         primaryAction: ProcessingAttentionAction,
         stage: LibraryProcessingStage,
-        occurredAt: Date = Date()
+        occurredAt: Date = Date(),
+        failure: Failure? = nil
     ) {
         self.kind = kind
         self.title = kind.defaultTitle
@@ -427,6 +433,31 @@ public struct ProcessingAttention: Codable, Sendable, Equatable {
         self.primaryAction = primaryAction
         self.stage = stage
         self.occurredAt = occurredAt
+        self.failure = failure?.persisted
+    }
+
+    /// The category to show and act on: the classified failure's when there is one this
+    /// version understands, else the stored `kind` (records written before the failure
+    /// key existed, whose summary is read through the owned-copy whitelist).
+    public var resolvedKind: ProcessingAttentionKind {
+        guard let failure, failure.kind.isRecognized else { return kind }
+        return failure.kind.processingAttentionKind
+    }
+
+    /// The action that goes with `resolvedKind`: the stored one while the two kinds
+    /// agree, else the action that category always gets.
+    public var resolvedPrimaryAction: ProcessingAttentionAction {
+        let resolved = resolvedKind
+        guard resolved != kind else { return primaryAction }
+        switch resolved {
+        case .loginRequired: return .login
+        case .fileMissing: return .locateFile
+        case .capabilityUnavailable:
+            return failure?.recognitionEngine == .cloud ? .configureCloudRecognition : .prepareLocalRecognition
+        case .interrupted: return .restart
+        case .processingFailed: return .retry
+        case .needsReview: return .review
+        }
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -436,6 +467,7 @@ public struct ProcessingAttention: Codable, Sendable, Equatable {
         case primaryAction
         case stage
         case occurredAt
+        case failure
     }
 
     public init(from decoder: Decoder) throws {
@@ -457,7 +489,9 @@ public struct ProcessingAttention: Codable, Sendable, Equatable {
             // A fixed date, not "now": reading the same file twice must give
             // the same record, or the store would see a change nobody made.
             occurredAt: try container.decodeIfPresent(Date.self, forKey: .occurredAt)
-                ?? Date(timeIntervalSince1970: 0)
+                ?? Date(timeIntervalSince1970: 0),
+            // A value this version cannot read is ignored here; the library merge keeps it on disk.
+            failure: (try? container.decodeIfPresent(Failure.self, forKey: .failure)) ?? nil
         )
         unknownKind = storedKind.unknownRawValue
         unknownPrimaryAction = storedAction.unknownRawValue
@@ -472,6 +506,7 @@ public struct ProcessingAttention: Codable, Sendable, Equatable {
         try container.encode(unknownPrimaryAction ?? primaryAction.rawValue, forKey: .primaryAction)
         try container.encode(unknownStage ?? stage.rawValue, forKey: .stage)
         try container.encode(occurredAt, forKey: .occurredAt)
+        try container.encodeIfPresent(failure, forKey: .failure)
     }
 
     /// Runtime status strings are untrusted. The library persists only copy
@@ -503,6 +538,38 @@ public struct ProcessingAttention: Codable, Sendable, Equatable {
 /// tested without serialising a QueueItem or AppSettings snapshot.
 public enum ProcessingAttentionClassifier {
     public static func classify(
+        state: LibraryItemState,
+        stage: LibraryProcessingStage,
+        statusText: String?,
+        loginSite: String?,
+        usesLocalRecognition: Bool,
+        usesCloudRecognition: Bool,
+        occurredAt: Date,
+        failure: Failure? = nil
+    ) -> ProcessingAttention? {
+        guard let attention = classifyByFacts(
+            state: state,
+            stage: stage,
+            statusText: statusText,
+            loginSite: loginSite,
+            usesLocalRecognition: usesLocalRecognition,
+            usesCloudRecognition: usesCloudRecognition,
+            occurredAt: occurredAt
+        ) else { return nil }
+        // Kind, title, summary and action stay exactly what they always were; the
+        // classified cause rides along for readers that understand it. Only failures carry one.
+        guard let failure, state == .failed || state == .needsAttention else { return attention }
+        return ProcessingAttention(
+            kind: attention.kind,
+            summary: attention.summary,
+            primaryAction: attention.primaryAction,
+            stage: attention.stage,
+            occurredAt: attention.occurredAt,
+            failure: failure
+        )
+    }
+
+    private static func classifyByFacts(
         state: LibraryItemState,
         stage: LibraryProcessingStage,
         statusText: String?,
