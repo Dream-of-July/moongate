@@ -180,9 +180,8 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
         XCTAssertFalse(provider.localizedCaseInsensitiveContains("pcc"))
         XCTAssertFalse(provider.localizedCaseInsensitiveContains("cloudPro"))
 
-        let offered = try XCTUnwrap(body(of: "offeredTranslationProviders", in: source))
-        XCTAssertTrue(offered.contains("Self.systemTranslationIsAvailable"))
-        XCTAssertTrue(try XCTUnwrap(body(of: "systemTranslationIsAvailable", in: source)).contains("#available(macOS 26.0, *)"))
+        // 系统翻译在本 App 支持的每个系统（macOS 26 起）上都有，所以三种服务总是全部列出。
+        XCTAssertEqual(SettingsTranslationProvider.offered, [.apple, .anthropic, .openAI])
 
         // 选系统翻译只写入系统翻译引擎，从不写入 PCC / Cloud Pro。
         let select = try XCTUnwrap(body(of: "selectTranslationProvider", in: source))

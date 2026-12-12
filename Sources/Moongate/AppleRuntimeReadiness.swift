@@ -39,14 +39,6 @@ struct AppleRuntimeReadinessEvaluator: TranslationRuntimeReadinessEvaluating {
         for request: TranslationRuntimeReadinessRequest
     ) async -> TranslationReadiness {
         #if canImport(Translation)
-        guard #available(macOS 26.0, iOS 26.0, *) else {
-            return TranslationReadiness(issues: [
-                TranslationReadinessIssue(
-                    kind: .needsRuntimeVerification,
-                    message: CoreL10n.t(L.Core.appleTranslationUnsupportedOS)
-                )
-            ])
-        }
         if request.engine == .appleTranslationHighFidelity {
             guard #available(macOS 26.4, iOS 26.4, *) else {
                 return TranslationReadiness(issues: [
@@ -104,14 +96,6 @@ struct AppleRuntimeReadinessEvaluator: TranslationRuntimeReadinessEvaluating {
         for request: TranslationRuntimeReadinessRequest
     ) -> TranslationReadiness {
         #if canImport(FoundationModels)
-        guard #available(macOS 26.0, iOS 26.0, *) else {
-            return TranslationReadiness(issues: [
-                TranslationReadinessIssue(
-                    kind: .appleIntelligenceUnavailable,
-                    message: CoreL10n.t(L.Core.readinessAppleIntelligenceUnavailable)
-                )
-            ])
-        }
         let model = SystemLanguageModel.default
         switch model.availability {
         case .available:

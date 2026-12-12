@@ -17,6 +17,9 @@ enum SettingsTranslationProvider: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// 设置里列出的服务。系统翻译在本 App 支持的每个系统上都有，所以总在其中。
+    static let offered: [SettingsTranslationProvider] = [.apple, .anthropic, .openAI]
+
     var localizationKey: String {
         switch self {
         case .apple: return L.Settings.translationProviderApple
@@ -95,26 +98,10 @@ extension SettingsView {
         }
     }
 
-    /// 系统翻译需要较新的系统；这台 Mac 用不了时不把它列出来（已经选了它的除外）。
-    static var systemTranslationIsAvailable: Bool {
-        if #available(macOS 26.0, *) {
-            return true
-        }
-        return false
-    }
-
     /// 选「系统翻译」时写入的引擎，与欢迎页一致。已保存的其他系统引擎不会被改写。
     static let preferredSystemTranslationEngine: TranslationEngine = .appleTranslationLowLatency
 
-    var offeredTranslationProviders: [SettingsTranslationProvider] {
-        var providers: [SettingsTranslationProvider] = []
-        if Self.systemTranslationIsAvailable || selectedTranslationProvider == .apple {
-            providers.append(.apple)
-        }
-        providers.append(.anthropic)
-        providers.append(.openAI)
-        return providers
-    }
+    var offeredTranslationProviders: [SettingsTranslationProvider] { SettingsTranslationProvider.offered }
 
     /// 界面上平时编辑哪一组字段：通常是主服务；只有主服务不是 API 服务、
     /// 而字幕翻译单独配了 API 服务时，才直接编辑那一组。
