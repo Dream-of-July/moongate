@@ -21,6 +21,9 @@ enum SubtitleRevisionSave {
         case cueMoved
         /// Nothing to save.
         case unchanged
+        /// A field was emptied. Blank is never a correction, and it must not
+        /// quietly undo an earlier one either: going back is 还原's job.
+        case blank
     }
 
     /// What was written, to record and to show.
@@ -47,6 +50,7 @@ enum SubtitleRevisionSave {
         switch change {
         case .edit(let key, let original, let translation):
             guard let index = revised.index(of: key) else { throw Failure.cueMoved }
+            if isBlank(original) || isBlank(translation) { throw Failure.blank }
             guard revised.revise(key, original: original, translation: translation, at: date) else {
                 throw Failure.unchanged
             }
@@ -62,6 +66,12 @@ enum SubtitleRevisionSave {
         }
     }
 
+    /// A field that was given but holds nothing but whitespace.
+    static func isBlank(_ text: String?) -> Bool {
+        guard let text else { return false }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// Reads the latest version's subtitle, applies `change` and writes the
     /// files. Runs off the main thread.
     static func write(
@@ -72,7 +82,7 @@ enum SubtitleRevisionSave {
     ) throws -> Written {
         guard let version = item.latestVersion else { throw Failure.unavailable }
         let resolve = { LibraryFileLocation.url(for: $0, root: root) }
-        guard let loaded = SubtitleDocument.load(for: version, resolve: resolve) else { throw Failure.unavailable }
+        guard let loaded = SubtitleRevisionFiles.load(for: version, resolve: resolve) else { throw Failure.unavailable }
         let earliest = loaded.document.earliestRevision
         let (document, changed) = try apply(change, to: loaded.document, at: now)
         func urls(_ role: LibraryArtifactRole) -> [URL] {

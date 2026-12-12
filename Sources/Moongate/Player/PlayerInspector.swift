@@ -54,7 +54,9 @@ struct TranscriptList: View {
     @State private var query = ""
     @State private var follow = TranscriptFollow()
     @State private var selection: Set<Int> = []
+    @State private var confirmingRestoreAll = false
     @FocusState private var searchFocused: Bool
+    @Environment(\.undoManager) private var undoManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var localizer: Localizer
 
@@ -103,11 +105,9 @@ struct TranscriptList: View {
                 let single = ids.count == 1 ? visible.first { ids.contains($0.id) } : nil
                 Button(localizer.t(L.Revisions.edit)) { if let single { beginEditing(single.id) } }
                     .disabled(single == nil || !editing.canEdit)
-                Button(localizer.t(L.Revisions.restore)) {
-                    if let single, let key = session.document?.key(at: single.id) { save(.restore(key)) }
-                }
-                .disabled(single?.isRevised != true || !editing.canEdit)
-                Button(localizer.t(L.Revisions.restoreAll)) { save(.restoreAll) }
+                Button(localizer.t(L.Revisions.restore)) { if let single { restore(single.id) } }
+                    .disabled(single?.isRevised != true || !editing.canEdit)
+                Button(localizer.t(L.Revisions.restoreAll)) { confirmingRestoreAll = true }
                     .disabled(session.document?.hasRevisions != true || !editing.canEdit)
                 Divider()
                 Button(localizer.t(L.Subtitles.copyCue)) { copy(visible.filter { ids.contains($0.id) }) }
@@ -126,6 +126,8 @@ struct TranscriptList: View {
                 return [NSItemProvider(object: Transcript.copyText(chosen) as NSString)]
             }
             .onChange(of: selection) { _, ids in
+                // Moving to another row keeps what was typed in the open one.
+                if let open = draft, !ids.contains(open.row) { endEditing(.leave) }
                 // Only the person changes the selection: by clicking or with the
                 // arrow keys. A single row plays from its start.
                 if ids.count == 1, let id = ids.first { play(id) }
@@ -135,7 +137,9 @@ struct TranscriptList: View {
                 if !canEdit { draft = nil }
             }
             .onChange(of: current) { _, index in
-                guard let target = follow.scrollTarget(current: index, visible: visible) else { return }
+                guard let target = follow.scrollTarget(current: index, visible: visible, isEditing: draft != nil) else {
+                    return
+                }
                 scroll(proxy, to: target)
             }
             .onScrollPhaseChange { _, phase in
@@ -160,7 +164,19 @@ struct TranscriptList: View {
                 }
             }
             .safeAreaBar(edge: .top) { searchField }
+            .confirmationDialog(
+                localizer.t(L.Revisions.restoreAllTitle, String(revisionCount)),
+                isPresented: $confirmingRestoreAll
+            ) {
+                Button(localizer.t(L.Revisions.restoreAllConfirm), role: .destructive) { save(.restoreAll) }
+            } message: {
+                Text(localizer.t(L.Revisions.restoreAllMessage))
+            }
         }
+    }
+
+    private var revisionCount: Int {
+        session.document?.cues.reduce(0) { $0 + ($1.revision == nil ? 0 : 1) } ?? 0
     }
 
     private var searchField: some View {
@@ -206,7 +222,10 @@ struct TranscriptList: View {
             TranscriptRowEditor(
                 draft: Binding(get: { draft ?? current }, set: { draft = $0 }),
                 time: row.time,
-                onSave: commitEditing,
+                onSave: { endEditing(.submit) },
+                // Only this row's editor: a late call from a row just
+                // closed must not end the one opened after it.
+                onLeave: { endEditing(.leave, row: row.id) },
                 onCancel: { draft = nil }
             )
         } else {
@@ -221,13 +240,34 @@ struct TranscriptList: View {
 
     private func beginEditing(_ index: Int) {
         guard editing.canEdit else { return }
-        draft = TranscriptEditDraft(document: session.document, row: index)
+        let opened = TranscriptEditorEnd.opening(row: index, in: session.document, over: draft)
+        if case .save(let change) = opened.ended { save(change) }
+        draft = opened.draft
     }
 
-    private func commitEditing() {
-        guard let current = draft else { return }
-        draft = nil
-        save(current.change)
+    private func endEditing(_ end: TranscriptEditorEnd, row: Int? = nil) {
+        guard let current = draft, row == nil || current.row == row else { return }
+        switch end.outcome(for: current) {
+        case .save(let change):
+            draft = nil
+            save(change)
+        case .keepOpen(let kept):
+            draft = kept
+        case .discard:
+            draft = nil
+        }
+    }
+
+    /// Reverts one line; Undo (⌘Z) puts the correction back.
+    private func restore(_ index: Int) {
+        guard let document = session.document, let key = document.key(at: index),
+              let revision = document.cues[index].revision else { return }
+        save(.restore(key))
+        let save = editing.save
+        undoManager?.registerUndo(withTarget: session) { _ in
+            save(.edit(key, original: revision.original, translation: revision.translation))
+        }
+        undoManager?.setActionName(localizer.t(L.Revisions.restore))
     }
 
     private func save(_ change: SubtitleRevisionChange) {
@@ -289,6 +329,8 @@ private struct TranscriptRowEditor: View {
     @Binding var draft: TranscriptEditDraft
     let time: String
     let onSave: () -> Void
+    /// Focus left the fields: keep what was typed.
+    let onLeave: () -> Void
     let onCancel: () -> Void
     @FocusState private var focused: Field?
     @EnvironmentObject private var localizer: Localizer
@@ -313,12 +355,24 @@ private struct TranscriptRowEditor: View {
                     ), focus: .original)
                     .font(.callout)
                 }
+                if draft.showsBlankHint, draft.hasBlankField {
+                    Text(localizer.t(L.Revisions.blankField))
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 2)
         .help(localizer.t(L.Revisions.editorHelp))
         .onAppear { focused = draft.translation != nil ? .translation : .original }
+        .onChange(of: focused) { old, new in
+            // Moving between the two fields passes through no focus for a
+            // moment; only a focus that stays away ends the editing.
+            guard old != nil, new == nil else { return }
+            DispatchQueue.main.async { if focused == nil { onLeave() } }
+        }
+        .onDisappear(perform: onLeave)
     }
 
     private func field(_ label: String, text: Binding<String>, focus: Field) -> some View {

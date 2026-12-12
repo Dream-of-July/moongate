@@ -53,7 +53,10 @@ extension LibraryWorkspaceModel {
                 self.showToast(CoreL10n.t(L.Revisions.cueMoved), style: .warning)
                 return completion(nil)
             case .failure(SubtitleRevisionSave.Failure.unavailable):
-                self.showToast(CoreL10n.t(L.Export.subtitleEmpty), style: .warning)
+                self.showToast(CoreL10n.t(L.Revisions.unavailable), style: .warning)
+                return completion(nil)
+            case .failure(SubtitleRevisionSave.Failure.blank):
+                self.showToast(CoreL10n.t(L.Revisions.blankField), style: .warning)
                 return completion(nil)
             case .failure(let error):
                 self.showToast(CoreL10n.t(L.Revisions.saveFailed, error.localizedDescription), style: .warning)

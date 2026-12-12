@@ -977,5 +977,10 @@ extension LocalizationTables {
         L.Revisions.fileUnchanged: "修改已儲存；原來的字幕檔沒有改動。",
         L.Revisions.staleBurn: "壓好字幕的影片未包含最新修改",
         L.Revisions.regenerate: "重新產生",
+        L.Revisions.unavailable: "找不到字幕檔，修改沒有儲存。",
+        L.Revisions.blankField: "不能留空。要回到原句，請用「還原」。",
+        L.Revisions.restoreAllTitle: "還原全部 %@ 處修改？",
+        L.Revisions.restoreAllMessage: "字幕會回到辨識和翻譯的原樣，這一步無法復原。",
+        L.Revisions.restoreAllConfirm: "還原全部",
     ]
 }

@@ -32,7 +32,7 @@ struct SubtitleSource: Sendable, Equatable {
     /// Reads the files; call it off the main thread.
     func load() -> SubtitleDocument? {
         let root = root
-        return SubtitleDocument.load(for: version, resolve: { LibraryFileLocation.url(for: $0, root: root) })?.document
+        return SubtitleRevisionFiles.load(for: version, resolve: { LibraryFileLocation.url(for: $0, root: root) })?.document
     }
 }
 

@@ -1033,5 +1033,10 @@ public enum L {
         public static let fileUnchanged = "L.Revisions.FileUnchanged"
         public static let staleBurn = "L.Revisions.StaleBurn"
         public static let regenerate = "L.Revisions.Regenerate"
+        public static let unavailable = "L.Revisions.Unavailable"
+        public static let blankField = "L.Revisions.BlankField"
+        public static let restoreAllTitle = "L.Revisions.RestoreAllTitle"
+        public static let restoreAllMessage = "L.Revisions.RestoreAllMessage"
+        public static let restoreAllConfirm = "L.Revisions.RestoreAllConfirm"
     }
 }

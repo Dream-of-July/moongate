@@ -129,15 +129,20 @@ public enum SubtitleRevisionFiles {
     /// Writes the subtitle file (for the `changed` cues), then the document.
     /// The document goes last, so it is never older than its file (the loader
     /// ignores a sidecar older than its SRT). When the document cannot be
-    /// written the subtitle file is put back.
+    /// written the subtitle file is put back, bytes and date: a newer date
+    /// would make the loader set the existing document aside as stale.
     public static func write(
         _ document: SubtitleDocument,
         changed: Set<Int>,
         to paths: Paths,
         read: (URL) -> Data? = { try? Data(contentsOf: $0) },
-        write: (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }
+        write: (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) },
+        modificationDate: (URL) -> Date? = SubtitleDocument.modificationDate,
+        setModificationDate: (Date, URL) throws -> Void = { date, url in
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+        }
     ) throws -> Outcome {
-        var previous: (url: URL, data: Data)?
+        var previous: (url: URL, data: Data, date: Date?)?
         var carries = false
         if let subtitle = paths.subtitle,
            subtitle.pathExtension.lowercased() == "srt",
@@ -147,17 +152,102 @@ public enum SubtitleRevisionFiles {
            let patched = patchedSRT(raw, document: document, changed: changed, kind: paths.kind) {
             carries = true
             if patched != raw {
+                let date = modificationDate(subtitle)
                 try write(Data(patched.utf8), subtitle)
-                previous = (subtitle, data)
+                previous = (subtitle, data, date)
             }
         }
         do {
             try write(try document.encodedData(), paths.sidecar)
         } catch {
-            if let previous { try? write(previous.data, previous.url) }
+            if let previous, (try? write(previous.data, previous.url)) != nil, let date = previous.date {
+                try? setModificationDate(date, previous.url)
+            }
             throw error
         }
         return Outcome(paths: paths, rewroteSubtitle: carries)
+    }
+
+    // MARK: - A document beside the file the loader read
+
+    /// The loaded document, or the document saved beside its file when the
+    /// loader passed it over: not listed yet (the library record failed after
+    /// a save) or dated before its file (a put-back). It is used only when it
+    /// still describes that file cue for cue (each cue showing either its
+    /// correction or what was produced), so a document the file has outgrown
+    /// stays set aside. Without this, the next save would take corrected text
+    /// from the file as if it were produced and overwrite the document.
+    public static func adoptingSidecar(
+        _ loaded: LoadedSubtitleDocument,
+        read: (URL) -> String? = SubtitleDocument.readText
+    ) -> LoadedSubtitleDocument {
+        guard loaded.origin != .sidecar else { return loaded }
+        let sidecar = SubtitleDocument.sidecarURL(forTranslatedSubtitle: loaded.url)
+        guard let text = read(sidecar),
+              let document = SubtitleDocument.decode(Data(text.utf8)),
+              let raw = read(loaded.url),
+              describes(document, file: raw, fileName: loaded.url.lastPathComponent,
+                        kind: loaded.origin == .sourceSubtitle ? .source : .translated) else { return loaded }
+        return LoadedSubtitleDocument(document: document, origin: .sidecar, url: sidecar)
+    }
+
+    /// Loads a version's subtitle as `SubtitleDocument.load` does, then
+    /// `adoptingSidecar`.
+    public static func load(
+        for version: LibraryVersion,
+        resolve: (LibraryArtifact) -> URL?,
+        read: (URL) -> String? = SubtitleDocument.readText
+    ) -> LoadedSubtitleDocument? {
+        SubtitleDocument.load(for: version, resolve: resolve, read: read).map { adoptingSidecar($0, read: read) }
+    }
+
+    /// Whether every cue of `file` has the times of the document's cue at the
+    /// same place and shows that cue's corrected or produced text.
+    static func describes(_ document: SubtitleDocument, file raw: String, fileName: String, kind: Kind) -> Bool {
+        let parsed = SubtitleFormats.parse(raw, fileName: fileName)
+        guard !parsed.isEmpty, parsed.count == document.cues.count else { return false }
+        for (fileCue, cue) in zip(parsed, document.cues) {
+            guard let start = SubtitleFormats.seconds(fromSRTTime: fileCue.start),
+                  let end = SubtitleFormats.seconds(fromSRTTime: fileCue.end),
+                  milliseconds(start) == milliseconds(cue.start),
+                  milliseconds(end) == milliseconds(cue.end) else { return false }
+            var produced = cue
+            produced.revision = nil
+            let text = fileCue.text
+            guard text == fileText(of: cue, style: document.style, kind: kind)
+                || text == fileText(of: produced, style: document.style, kind: kind) else { return false }
+        }
+        return true
+    }
+
+    // MARK: - Burning the corrections
+
+    /// The SRT text to burn instead of `subtitle` so the picture carries the
+    /// corrections; nil when there are none or the file already has them.
+    /// An SRT keeps its own layout with the corrected cues patched in; a file
+    /// that cannot be patched (a downloaded VTT, cues that do not line up) is
+    /// written from the document.
+    public static func burnText(
+        for document: SubtitleDocument,
+        subtitle: URL,
+        kind: Kind,
+        read: (URL) -> String? = SubtitleDocument.readText
+    ) -> String? {
+        guard document.hasRevisions else { return nil }
+        let changed = Set(document.cues.indices.filter { document.cues[$0].revision != nil })
+        if subtitle.pathExtension.lowercased() == "srt",
+           let raw = read(subtitle),
+           let patched = patchedSRT(raw, document: document, changed: changed, kind: kind) {
+            return patched == raw ? nil : patched
+        }
+        let content: SubtitleExport.Content
+        switch (kind, document.style) {
+        case (.source, _): content = .original
+        case (.translated, .translationOnly): content = .translation
+        case (.translated, _): content = .bilingual
+        }
+        let text = SubtitleExport.srt(document, content: content)
+        return text.isEmpty ? nil : text
     }
 
     private static func milliseconds(_ seconds: Double) -> Int {

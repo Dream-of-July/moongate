@@ -976,5 +976,10 @@ extension LocalizationTables {
         L.Revisions.fileUnchanged: "Edit saved. The original subtitle file is unchanged.",
         L.Revisions.staleBurn: "The video with burned-in subtitles doesn’t include the latest edits",
         L.Revisions.regenerate: "Make Again",
+        L.Revisions.unavailable: "The subtitle file can’t be found, so the edit wasn’t saved.",
+        L.Revisions.blankField: "A line can’t be left empty. To go back to what was produced, use Revert.",
+        L.Revisions.restoreAllTitle: "Revert all %@ edits?",
+        L.Revisions.restoreAllMessage: "The subtitles go back to what was recognized and translated. This can’t be undone.",
+        L.Revisions.restoreAllConfirm: "Revert All",
     ]
 }

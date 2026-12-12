@@ -7,6 +7,9 @@ struct BurnedExportPlan: Equatable {
     let versionID: UUID
     let video: URL
     let subtitle: URL
+    /// The SRT to burn in place of `subtitle` when the version has
+    /// corrections the file does not carry (M3c); nil burns the file itself.
+    var subtitleText: String? = nil
 
     enum Refusal: Error, Equatable {
         /// No clean original or no subtitle on disk.
@@ -23,7 +26,8 @@ struct BurnedExportPlan: Equatable {
             (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
         },
         available: (URL) -> Int64? = BurnSpaceCheck.availableCapacity,
-        volume: (URL) -> String? = BurnSpaceCheck.volumeIdentifier
+        volume: (URL) -> String? = BurnSpaceCheck.volumeIdentifier,
+        read: (URL) -> String? = SubtitleDocument.readText
     ) -> Result<BurnedExportPlan, Refusal> {
         let resolve = { LibraryFileLocation.url(for: $0, root: root) }
         guard let version = item.latestVersion,
@@ -42,7 +46,31 @@ struct BurnedExportPlan: Equatable {
         ) {
             return .failure(.notEnoughSpace(shortfall))
         }
-        return .success(BurnedExportPlan(versionID: version.id, video: video, subtitle: subtitle))
+        return .success(BurnedExportPlan(
+            versionID: version.id,
+            video: video,
+            subtitle: subtitle,
+            subtitleText: correctedText(version: version, subtitle: subtitle, resolve: resolve, read: read)
+        ))
+    }
+
+    /// The corrections the burn must carry, when `subtitle` lacks them: the
+    /// picture then matches the player, and the inspector's stale line is
+    /// only cleared by a video that really has them.
+    static func correctedText(
+        version: LibraryVersion,
+        subtitle: URL,
+        resolve: (LibraryArtifact) -> URL?,
+        read: (URL) -> String?
+    ) -> String? {
+        guard let document = SubtitleRevisionFiles.load(for: version, resolve: resolve, read: read)?.document,
+              document.hasRevisions else { return nil }
+        let isTranslated = version.artifacts.contains {
+            $0.role == .translatedSubtitle && resolve($0)?.standardizedFileURL == subtitle.standardizedFileURL
+        }
+        return SubtitleRevisionFiles.burnText(
+            for: document, subtitle: subtitle, kind: isTranslated ? .translated : .source, read: read
+        )
     }
 
     /// The one line shown when the export cannot start.

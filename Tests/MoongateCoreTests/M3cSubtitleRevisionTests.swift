@@ -435,6 +435,251 @@ final class M3cSubtitleRevisionTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(after.load()).searchableText.contains("壹"))
     }
 
+    // MARK: - Review fixes: produced text is never overwritten by a correction
+
+    func testAPutBackSRTKeepsItsDateSoTheDocumentStaysInUse() throws {
+        let folder = directory.appendingPathComponent("Talk", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let srt = folder.appendingPathComponent("Talk.en.zh-Hans.srt")
+        _ = try writeTranslatorOutput(to: srt)
+        let sidecar = SubtitleDocument.sidecarURL(forTranslatedSubtitle: srt)
+        // Made by the translator a while ago.
+        let made = Date().addingTimeInterval(-600)
+        for url in [srt, sidecar] {
+            try FileManager.default.setAttributes([.modificationDate: made], ofItemAtPath: url.path)
+        }
+        let item = try item(files: [
+            ("Talk/Talk.en.srt", .sourceSubtitle),
+            ("Talk/Talk.en.zh-Hans.srt", .translatedSubtitle),
+            ("Talk/Talk.en.zh-Hans.subtitles.json", .subtitleDocument),
+        ], writeFiles: false)
+        var document = try XCTUnwrap(load(item)).document
+        document.revise(try XCTUnwrap(document.key(at: 0)), original: nil, translation: "第一句（改）")
+        let paths = SubtitleRevisionFiles.Paths(sidecar: sidecar, subtitle: srt, kind: .translated, createsSidecar: false)
+        struct Refused: Error {}
+        let before = try Data(contentsOf: srt)
+        XCTAssertThrowsError(try SubtitleRevisionFiles.write(document, changed: [0], to: paths, write: { data, url in
+            guard url != sidecar else { throw Refused() }
+            try data.write(to: url, options: .atomic)
+        }))
+        XCTAssertEqual(try Data(contentsOf: srt), before)
+        let date = try XCTUnwrap(SubtitleDocument.modificationDate(srt))
+        XCTAssertEqual(date.timeIntervalSince(made), 0, accuracy: 1)
+        // The document is still read, not set aside as older than its file.
+        XCTAssertEqual(try XCTUnwrap(load(item)).origin, .sidecar)
+    }
+
+    func testASecondEditAfterAnUnrecordedFirstKeepsWhatWasProduced() throws {
+        let srtText = "1\n00:00:00,000 --> 00:00:02,000\n你好\nHello\n\n2\n00:00:02,000 --> 00:00:04,000\n世界\nWorld\n"
+        let item = try item(files: [("Old/Old.en.zh-Hans.srt", .translatedSubtitle)], srtText: srtText)
+        let first = try XCTUnwrap(load(item))
+        _ = try SubtitleRevisionSave.write(
+            .edit(try XCTUnwrap(first.document.key(at: 0)), original: "Hello", translation: "您好"), item: item, root: directory
+        )
+        // The library record failed: the item still lists only the SRT, which
+        // now carries the correction.
+        let unrecorded = try XCTUnwrap(SubtitleRevisionFiles.load(for: try XCTUnwrap(item.latestVersion)) {
+            LibraryFileLocation.url(for: $0, root: self.directory)
+        })
+        XCTAssertEqual(unrecorded.origin, .sidecar)
+        XCTAssertEqual(unrecorded.document.cues[0].translation, "你好")
+        XCTAssertEqual(unrecorded.document.cues[0].shownTranslation, "您好")
+
+        let second = try SubtitleRevisionSave.write(
+            .edit(try XCTUnwrap(unrecorded.document.key(at: 1)), original: "World", translation: "世界！"),
+            item: item, root: directory
+        )
+        XCTAssertFalse(second.outcome.paths.createsSidecar)
+        let saved = try XCTUnwrap(SubtitleDocument.decode(try Data(contentsOf:
+            directory.appendingPathComponent("Old/Old.en.zh-Hans.subtitles.json"))))
+        XCTAssertEqual(saved.cues[0].translation, "你好", "What was produced survives")
+        XCTAssertTrue(saved.cues[0].isRevised)
+        XCTAssertEqual(saved.cues[0].shownTranslation, "您好")
+        XCTAssertEqual(saved.cues[1].translation, "世界")
+        XCTAssertEqual(saved.cues[1].shownTranslation, "世界！")
+        // This save records the document the first one could not.
+        let recorded = try XCTUnwrap(try SubtitleRevisionSave.record(second, in: item, root: directory))
+        XCTAssertEqual(recorded.latestVersion?.artifacts.filter { $0.role == .subtitleDocument }.map(\.relativePath),
+                       ["Old/Old.en.zh-Hans.subtitles.json"])
+        // The player and search read the corrections too, marked as such.
+        let source = try XCTUnwrap(SubtitleSource(item: item, root: directory))
+        XCTAssertEqual(try XCTUnwrap(source.load()).cues.filter(\.isRevised).count, 2)
+    }
+
+    func testADocumentBesideAStaleDatedFileIsUsedWhenItStillDescribesIt() throws {
+        let folder = directory.appendingPathComponent("Talk", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let srt = folder.appendingPathComponent("Talk.en.zh-Hans.srt")
+        _ = try writeTranslatorOutput(to: srt)
+        let item = try item(files: [
+            ("Talk/Talk.en.srt", .sourceSubtitle),
+            ("Talk/Talk.en.zh-Hans.srt", .translatedSubtitle),
+            ("Talk/Talk.en.zh-Hans.subtitles.json", .subtitleDocument),
+        ], writeFiles: false)
+        let key = try XCTUnwrap(try XCTUnwrap(load(item)).document.key(at: 1))
+        _ = try SubtitleRevisionSave.write(.edit(key, original: nil, translation: "第二句（改）"), item: item, root: directory)
+        // The file's date moved on (a put-back whose date could not be kept).
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: srt.path)
+        XCTAssertEqual(try XCTUnwrap(load(item)).origin, .translatedSubtitle, "The plain loader sets it aside")
+
+        let adopted = try XCTUnwrap(SubtitleRevisionFiles.load(for: try XCTUnwrap(item.latestVersion)) {
+            LibraryFileLocation.url(for: $0, root: self.directory)
+        })
+        XCTAssertEqual(adopted.origin, .sidecar)
+        XCTAssertEqual(adopted.document.cues[1].translation, "第二句")
+        XCTAssertEqual(adopted.document.cues[1].shownTranslation, "第二句（改）")
+    }
+
+    func testADocumentTheFileHasOutgrownStaysSetAside() throws {
+        let srtText = "1\n00:00:00,000 --> 00:00:02,000\n新译文\nHello\n"
+        let item = try item(files: [("New/New.en.zh-Hans.srt", .translatedSubtitle)], srtText: srtText)
+        // An older document beside it, from before an older build translated again.
+        let old = SubtitleDocument(targetLanguage: "zh-Hans", style: .bilingual, cues: [
+            .init(start: 0, end: 2, original: "Hello", translation: "旧译文"),
+        ])
+        try old.encodedData().write(to: directory.appendingPathComponent("New/New.en.zh-Hans.subtitles.json"))
+        let loaded = try XCTUnwrap(SubtitleRevisionFiles.load(for: try XCTUnwrap(item.latestVersion)) {
+            LibraryFileLocation.url(for: $0, root: self.directory)
+        })
+        XCTAssertEqual(loaded.origin, .translatedSubtitle)
+        XCTAssertEqual(loaded.document.cues[0].translation, "新译文")
+    }
+
+    // MARK: - Review fixes: editing in the transcript
+
+    func testAnEmptiedFieldIsNeverSavedOrTakenAsARevert() throws {
+        var document = sampleDocument()
+        let key = try XCTUnwrap(document.key(at: 1))
+        document.revise(key, original: nil, translation: "第二句（改）")
+        XCTAssertThrowsError(try SubtitleRevisionSave.apply(
+            .edit(key, original: "Second line", translation: "  \n"), to: document, at: Date()
+        )) { XCTAssertEqual($0 as? SubtitleRevisionSave.Failure, .blank) }
+        XCTAssertThrowsError(try SubtitleRevisionSave.apply(
+            .edit(key, original: "", translation: "第二句（改）"), to: document, at: Date()
+        )) { XCTAssertEqual($0 as? SubtitleRevisionSave.Failure, .blank) }
+
+        var draft = try XCTUnwrap(TranscriptEditDraft(document: document, row: 1))
+        draft.translation = " "
+        XCTAssertTrue(draft.hasBlankField)
+        guard case .keepOpen(let kept) = TranscriptEditorEnd.submit.outcome(for: draft) else {
+            return XCTFail("Return on an emptied field keeps the editor open")
+        }
+        XCTAssertTrue(kept.showsBlankHint)
+        XCTAssertEqual(kept.translation, " ")
+        XCTAssertEqual(TranscriptEditorEnd.leave.outcome(for: draft), .discard)
+
+        draft.translation = "第二句（再改）"
+        XCTAssertFalse(draft.hasBlankField)
+        XCTAssertEqual(TranscriptEditorEnd.submit.outcome(for: draft), .save(draft.change))
+        XCTAssertEqual(TranscriptEditorEnd.leave.outcome(for: draft), .save(draft.change), "Leaving keeps what was typed")
+    }
+
+    func testOpeningALineKeepsWhatIsTypedAndSavesTheLineLeft() throws {
+        let document = sampleDocument()
+        var typing = try XCTUnwrap(TranscriptEditDraft(document: document, row: 0))
+        typing.translation = "第一句（改）"
+
+        // Return or a double-click on the same line (it may have been
+        // scrolled away and back) does not start over.
+        let same = TranscriptEditorEnd.opening(row: 0, in: document, over: typing)
+        XCTAssertNil(same.ended)
+        XCTAssertEqual(same.draft, typing)
+
+        // Another line: the one left is saved first.
+        let other = TranscriptEditorEnd.opening(row: 1, in: document, over: typing)
+        XCTAssertEqual(other.ended, .save(typing.change))
+        XCTAssertEqual(other.draft?.row, 1)
+        XCTAssertEqual(other.draft?.translation, "第二句")
+
+        let fresh = TranscriptEditorEnd.opening(row: 1, in: document, over: nil)
+        XCTAssertNil(fresh.ended)
+        XCTAssertEqual(fresh.draft?.row, 1)
+    }
+
+    func testFollowingPlaybackDoesNotScrollAnOpenEditorAway() {
+        let rows = Transcript.rows(sampleDocument(), mode: .bilingual)
+        let follow = TranscriptFollow()
+        XCTAssertEqual(follow.scrollTarget(current: 2, visible: rows), 2)
+        XCTAssertNil(follow.scrollTarget(current: 2, visible: rows, isEditing: true))
+    }
+
+    // MARK: - Review fixes: a new burned video carries the corrections
+
+    func testABurnCarriesCorrectionsTheSubtitleFileLacks() throws {
+        let vtt = "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHelo\n\n00:00:01.000 --> 00:00:02.000\nWorld\n"
+        var item = try item(files: [("Clip/Clip.en.vtt", .sourceSubtitle)], srtText: vtt)
+        let video = directory.appendingPathComponent("Clip/Clip.mp4")
+        try Data("bytes".utf8).write(to: video)
+        item.versions[0].artifacts.append(try LibraryArtifact(role: .video, relativePath: "Clip/Clip.mp4", size: 5))
+        func plan(_ item: MoongateCore.LibraryItem) throws -> BurnedExportPlan {
+            guard case .success(let plan) = BurnedExportPlan.make(
+                item: item, root: directory, available: { _ in nil }
+            ) else { throw XCTSkip("no plan") }
+            return plan
+        }
+        XCTAssertNil(try plan(item).subtitleText, "Nothing corrected: the file itself is burned")
+
+        let key = try XCTUnwrap(try XCTUnwrap(load(item)).document.key(at: 0))
+        let written = try SubtitleRevisionSave.write(.edit(key, original: "Hello", translation: nil), item: item, root: directory)
+        XCTAssertFalse(written.outcome.rewroteSubtitle)
+        item = try XCTUnwrap(try SubtitleRevisionSave.record(written, in: item, root: directory))
+        let corrected = try plan(item)
+        XCTAssertEqual(corrected.subtitle.lastPathComponent, "Clip.en.vtt")
+        let text = try XCTUnwrap(corrected.subtitleText)
+        XCTAssertEqual(SubtitleFormats.parseSRT(text).map(\.text), ["Hello", "World"])
+        XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("Clip/Clip.en.vtt"), encoding: .utf8), vtt)
+    }
+
+    func testABurnOfTheRewrittenSRTUsesTheFileAsItIs() throws {
+        let srtText = "1\n00:00:00,000 --> 00:00:02,000\n你好\nHello\n"
+        var item = try item(files: [("Old/Old.en.zh-Hans.srt", .translatedSubtitle)], srtText: srtText)
+        try Data("bytes".utf8).write(to: directory.appendingPathComponent("Old/Old.mp4"))
+        item.versions[0].artifacts.append(try LibraryArtifact(role: .video, relativePath: "Old/Old.mp4", size: 5))
+        let key = try XCTUnwrap(try XCTUnwrap(load(item)).document.key(at: 0))
+        let written = try SubtitleRevisionSave.write(.edit(key, original: nil, translation: "您好"), item: item, root: directory)
+        item = try XCTUnwrap(try SubtitleRevisionSave.record(written, in: item, root: directory))
+        guard case .success(let plan) = BurnedExportPlan.make(item: item, root: directory, available: { _ in nil }) else {
+            return XCTFail("Expected a plan")
+        }
+        XCTAssertNil(plan.subtitleText, "The SRT already carries the correction")
+
+        // A second copy of the translation, which the burn picks (the newest
+        // listed), gets the correction patched in.
+        let other = directory.appendingPathComponent("Old/Other.en.zh-Hans.srt")
+        try srtText.write(to: other, atomically: true, encoding: .utf8)
+        item.versions[0].artifacts.append(try LibraryArtifact(role: .translatedSubtitle, relativePath: "Old/Other.en.zh-Hans.srt"))
+        guard case .success(let otherPlan) = BurnedExportPlan.make(item: item, root: directory, available: { _ in nil }) else {
+            return XCTFail("Expected a plan")
+        }
+        XCTAssertEqual(otherPlan.subtitle.lastPathComponent, "Other.en.zh-Hans.srt")
+        XCTAssertEqual(otherPlan.subtitleText, srtText.replacingOccurrences(of: "你好", with: "您好"))
+        XCTAssertEqual(try String(contentsOf: other, encoding: .utf8), srtText, "The other copy itself is left alone")
+    }
+
+    func testAnExportWithCorrectedTextBurnsThatText() async throws {
+        let folder = directory.appendingPathComponent("Clip", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let video = folder.appendingPathComponent("Clip.mp4")
+        let vtt = folder.appendingPathComponent("Clip.en.vtt")
+        try Data("bytes".utf8).write(to: video)
+        try "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHelo\n".write(to: vtt, atomically: true, encoding: .utf8)
+        let queue = QueueManager(engine: M3cIdleEngine())
+        let burner = M3cRecordingBurner()
+        queue.makeExportBurner = { burner }
+        let text = "1\n00:00:00,000 --> 00:00:01,000\nHello\n"
+        let finished = expectation(description: "export finished")
+        queue.startExport(
+            libraryItemID: UUID(), libraryVersionID: UUID(), video: video, subtitle: vtt, subtitleText: text,
+            settings: AppSettings()
+        ) { _ in finished.fulfill() }
+        await fulfillment(of: [finished], timeout: 5)
+        XCTAssertEqual(burner.texts, [text])
+        XCTAssertEqual(burner.subtitles.first?.pathExtension, "srt")
+        XCTAssertFalse(burner.subtitles.first?.path.hasPrefix(directory.path) ?? true, "Written outside the person's folder")
+        let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        XCTAssertFalse(left.contains { $0.hasSuffix(".srt") })
+    }
+
     // MARK: - Helpers
 
     private func sampleDocument() -> SubtitleDocument {
@@ -523,5 +768,51 @@ private struct M3SubtitleDocument: Decodable {
             throw DecodingError.dataCorruptedError(forKey: .schemaVersion, in: container, debugDescription: "newer")
         }
         cues = try container.decode([Cue].self, forKey: .cues)
+    }
+}
+
+/// Downloads nothing; only the export entry point is used.
+private actor M3cIdleEngine: DownloadEngine {
+    func resolveCandidates(for input: String) async throws -> [VideoCandidate] { [] }
+    func analyze(url: String) async throws -> VideoInfo { throw MoongateError.analyzeFailed("not used") }
+    func download(
+        _ request: DownloadRequest,
+        control: TaskControlToken?,
+        progress: @escaping @Sendable (DownloadProgress) -> Void
+    ) async throws -> DownloadResult { DownloadResult(files: []) }
+    func fetchSubtitleText(url: String, preferredLanguages: [String], control: TaskControlToken?) async throws -> String? { nil }
+    nonisolated func invalidateInfoCache(for url: String) {}
+}
+
+/// Records the subtitle it is given (path and text) and writes a stand-in video.
+private final class M3cRecordingBurner: SubtitleBurner, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedSubtitles: [URL] = []
+    private var storedTexts: [String] = []
+
+    var subtitles: [URL] { lock.withLock { storedSubtitles } }
+    var texts: [String] { lock.withLock { storedTexts } }
+
+    func burn(
+        video: URL,
+        subtitle: URL,
+        maxHeight: Int?,
+        backend: EncodeBackend,
+        alwaysH264: Bool,
+        control: TaskControlToken?,
+        outputTag: String?,
+        subtitleFontScale: Double,
+        subtitleAlignment: Int,
+        subtitleColorBGRHex: String,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
+        let text = (try? String(contentsOf: subtitle, encoding: .utf8)) ?? ""
+        lock.withLock {
+            storedSubtitles.append(subtitle)
+            storedTexts.append(text)
+        }
+        let output = video.deletingLastPathComponent().appendingPathComponent("burned-\(UUID().uuidString).mp4")
+        try Data("burned".utf8).write(to: output)
+        return output
     }
 }
