@@ -143,6 +143,7 @@ struct DependencySetupSheet: View {
     @ObservedObject var model: ViewModel
     @StateObject private var installer = DependencyInstaller()
     @EnvironmentObject private var localizer: Localizer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showLog = false
 
     var body: some View {
@@ -163,8 +164,9 @@ struct DependencySetupSheet: View {
             actionBar
         }
         .frame(width: 520)
-        .animation(.smooth(duration: 0.3), value: installer.components)
-        .animation(.smooth(duration: 0.3), value: installer.inFlightFormulas)
+        // Reduce Motion: rows change in place instead of animating.
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: installer.components)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: installer.inFlightFormulas)
         .task {
             async let statuses: Void = model.components.refreshStatuses()
             await installer.refresh()
@@ -441,11 +443,11 @@ struct DependencySetupSheet: View {
         } else if component.isInstalled {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(.green)
-                .transition(.scale.combined(with: .opacity))
+                .transition(reduceMotion ? AnyTransition.identity : AnyTransition.scale.combined(with: .opacity))
         } else {
             Image(systemName: "exclamationmark.circle.fill")
                 .foregroundStyle(.orange)
-                .transition(.scale.combined(with: .opacity))
+                .transition(reduceMotion ? AnyTransition.identity : AnyTransition.scale.combined(with: .opacity))
         }
     }
 

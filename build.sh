@@ -7,8 +7,9 @@ set -euo pipefail
 PROJ_DIR="${0:a:h}"
 SCRATCH="$HOME/Library/Caches/vdl-build"
 APP_NAME="月之门"
-APP_VERSION="${MOONGATE_VERSION:-0.8.2}"
-APP_BUILD_NUMBER="${MOONGATE_BUILD_NUMBER:-8201}"
+# 版本号和构建号只在仓库根目录的 VERSION、BUILD_NUMBER 里写一次；环境变量可临时覆盖。
+APP_VERSION="${MOONGATE_VERSION:-$(<"$PROJ_DIR/VERSION")}"
+APP_BUILD_NUMBER="${MOONGATE_BUILD_NUMBER:-$(<"$PROJ_DIR/BUILD_NUMBER")}"
 BUILD_REVISION="$(git -C "$PROJ_DIR" rev-parse --verify HEAD 2>/dev/null || print -r -- unknown)"
 BUILD_TIMESTAMP="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 if [[ -n "$(git -C "$PROJ_DIR" status --porcelain --untracked-files=normal 2>/dev/null)" ]]; then

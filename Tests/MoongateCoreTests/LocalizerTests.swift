@@ -189,9 +189,9 @@ final class LocalizerTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.string(L.Settings.followSystem, language: .en), "Follow system")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.langHans, language: .zhHant), "简体中文")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.langHant, language: .en), "繁體中文")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.smartTranslationPrompts, language: .zhHant), "AI 翻譯規劃")
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.smartTranslationPrompts, language: .zhHant), "翻譯規劃")
         XCTAssertEqual(LocalizedStrings.format(L.Settings.connectionFailed, language: .zhHant, ["逾時"]), "連線失敗：逾時")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.appleActionOpenLanguageSettingsHelp, language: .zhHans), "打开系统设置，由你在系统里下载语言包；App 不会自动下载")
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.appleActionOpenLanguageSettingsHelp, language: .zhHans), "在系统设置里下载语言")
     }
 
     /// The welcome page and its "run initial setup again" item are retired, with their copy.
@@ -199,6 +199,56 @@ final class LocalizerTests: XCTestCase {
         for key in [
             "L.Settings.InitialSetupSection", "L.Settings.RestartInitialSetup",
             "L.Onboarding.WelcomeTitle", "L.Onboarding.Start",
+        ] {
+            for language in ResolvedLanguage.allCases {
+                XCTAssertEqual(LocalizedStrings.string(key, language: language), key, "\(key) should be removed")
+            }
+        }
+    }
+
+    /// One word per idea in the Chinese tables: 字幕压进画面, 本机识别, 云端识别, 下载组件,
+    /// 字幕文件 (and the Traditional equivalents). Sentences stored in the library (queue
+    /// status lines, the cloud setup line, the burn failure reason) keep their old wording,
+    /// because older records are read back and matched.
+    func testChineseCopyUsesTheAgreedTerms() {
+        let stored: (String) -> Bool = { key in
+            key.hasPrefix("L.Queue.") || key == L.Ready.cloudASRSetupRequired || key == L.Core.errorBurnFailed
+        }
+        let retired: [ResolvedLanguage: [String]] = [
+            .zhHans: ["烧录", "嵌入", "压制", "精准识别", "本地识别", "本机字幕识别", "依赖组件", "本地 ASR", "离线"],
+            .zhHant: ["燒錄", "嵌入", "壓製", "精準", "識別", "本地辨識", "本機字幕辨識", "依賴元件"],
+        ]
+        for (language, words) in retired {
+            for (key, value) in LocalizedStrings.table(for: language) where !stored(key) {
+                for word in words {
+                    XCTAssertFalse(value.contains(word), "\(language.rawValue) \(key) still says \(word): \(value)")
+                }
+                if language == .zhHant, value.contains("字幕檔") {
+                    XCTAssertTrue(value.contains("字幕檔案"), "\(key) should say 字幕檔案: \(value)")
+                }
+            }
+        }
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRSection, language: .zhHans), "云端识别")
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.localRecognitionStatusOff, language: .zhHant), "本機辨識：未啟用")
+        XCTAssertEqual(LocalizedStrings.string(L.Dependency.checking, language: .zhHans), "正在检查下载组件…")
+        // Stored wording stays as it was.
+        XCTAssertEqual(LocalizedStrings.string(L.Queue.phaseBurn, language: .zhHans), "压进画面")
+        XCTAssertEqual(LocalizedStrings.string(L.Ready.cloudASRSetupRequired, language: .zhHans), "使用前请先配置云端精准识别。")
+    }
+
+    /// The controls M5 hid (concurrency, encoder, 1080p cap, always H.264, the advanced
+    /// translation services, the fixed save-location text) took their copy with them.
+    func testRetiredSettingsCopyIsGone() {
+        for key in [
+            "L.Settings.PerformanceSection", "L.Settings.PerformanceFooter", "L.Settings.BurnSection",
+            "L.Settings.EncodingFooter", "L.Settings.EncodeBackendAuto", "L.Settings.EncodeBackendHardware",
+            "L.Settings.EncodeBackendSoftware", "L.Settings.ConcurrentDownloadsCount", "L.Settings.ConcurrentBurnsCount",
+            "L.Settings.ScaleHD1080", "L.Settings.AlwaysH264Toggle", "L.Settings.SaveLocationValue",
+            "L.Settings.ShowAdvancedTranslation", "L.Settings.SeparateTranslationService",
+            "L.Settings.SeparateTranslationFooter", "L.Settings.SeparateSummaryService",
+            "L.Settings.SeparateSummaryFooter", "L.Settings.ServiceInterface", "L.Settings.SummaryNeedsService",
+            "L.Settings.PaneStorage", "L.Settings.PaneDownloads", "L.Settings.PaneSubtitleOptions",
+            "L.Settings.PaneTranslation",
         ] {
             for language in ResolvedLanguage.allCases {
                 XCTAssertEqual(LocalizedStrings.string(key, language: language), key, "\(key) should be removed")
@@ -220,30 +270,28 @@ final class LocalizerTests: XCTestCase {
 
     func testSettingsSecondarySectionsAreLocalized() {
         XCTAssertEqual(LocalizedStrings.string(L.Settings.paneGeneral, language: .en), "General")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.performanceSection, language: .en), "Performance")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.notificationsSection, language: .zhHans), "完成提醒")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.completionSound, language: .zhHant), "佇列完成時播放提示音")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.localASRSection, language: .en), "Subtitle Recognition")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleRecognitionAutomatic, language: .zhHans), "自动（推荐）")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRSection, language: .en), "Cloud Recognition")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASREnabled, language: .zhHans), "允许使用云端精准识别")
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASREnabled, language: .zhHans), "使用云端识别")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRConsentAccepted, language: .zhHant), "我理解會上傳音訊並可能產生 API 費用")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRModel, language: .en), "Transcription model")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRReady, language: .zhHans), "云端精准识别已就绪")
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRReady, language: .zhHans), "云端识别已就绪")
         XCTAssertEqual(
             LocalizedStrings.string(L.Settings.cloudASRModelNeedsAlignment, language: .en),
             "This model needs a timed guide before it can produce subtitles. Configure local recognition, or use whisper-1."
         )
         XCTAssertEqual(
             LocalizedStrings.string(L.Settings.cloudASRUsesLocalTimingGuide, language: .zhHans),
-            "这个模型会先用本地识别生成时间轴参考，再把云端文本对齐到这条时间轴。"
+            "这个模型会先用本机识别生成时间轴参考，再把云端文本对齐到这条时间轴。"
         )
         XCTAssertEqual(LocalizedStrings.string(L.Settings.storageSection, language: .zhHans), "存储")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.styleSection, language: .zhHans), "字幕样式")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyle, language: .en), "Translated subtitle style")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyleBilingual, language: .zhHant), "雙語（原文 + 譯文）")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyleChineseOnly, language: .zhHans), "仅译文")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.burnSection, language: .zhHant), "嵌入字幕與轉換格式")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.loginSection, language: .zhHant), "站點登入")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.clearLoginAction, language: .en), "Clear login info")
     }

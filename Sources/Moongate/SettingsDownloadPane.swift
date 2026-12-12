@@ -6,19 +6,13 @@ import AppKit
 import MoongateCore
 #endif
 
-// MARK: - 下载
+// MARK: - 新下载的默认选择（在「通用」页；与「新建下载」用同一套说法）
 
+/// 并发数、编码方式、「缩放到 1080p」和「始终 H.264」不再单独列出：这台 Mac 按自动值运行，
+/// 只有输出格式选 MP4（H.264）时压制才强制 H.264（见 `AppSettings.automaticMediaHandling`）。
+/// 存着的旧值不改，Windows 读同一份设置时照旧。
 extension SettingsView {
-    @ViewBuilder
-    var downloadPane: some View {
-        downloadDefaultsSection
-        encodingSection
-        performanceSection
-    }
-
-    // MARK: 新下载的默认选择（与「新建下载」用同一套说法）
-
-    private var downloadDefaultsSection: some View {
+    var downloadDefaultsSection: some View {
         Section {
             Picker(selection: $draft.defaultDownloadFormat) {
                 ForEach(DownloadFormatChoice.allCases) { format in
@@ -42,14 +36,6 @@ extension SettingsView {
             }
             if defaultOutcomeNeedsTranslation {
                 targetLanguagePicker
-            }
-            LabeledContent(localizer.t(L.Settings.saveLocation)) {
-                HStack(spacing: Spacing.md) {
-                    Text(localizer.t(L.Settings.saveLocationValue))
-                    Button(localizer.t(L.Library.revealInFinder)) {
-                        revealDownloadsFolder()
-                    }
-                }
             }
         } header: {
             Text(localizer.t(L.Settings.downloadDefaultsSection))
@@ -98,58 +84,5 @@ extension SettingsView {
 
     static func storedSubtitleMode(for outcome: DownloadSubtitleOutcome) -> ChineseSubtitleMode {
         outcome.subtitleMode
-    }
-
-    private func revealDownloadsFolder() {
-        let directory: URL = ViewModel.appDownloadsDirectory
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        #if canImport(AppKit)
-        NSWorkspace.shared.activateFileViewerSelecting([directory])
-        #endif
-    }
-
-    // MARK: 嵌入字幕与转换格式时的画面处理
-
-    private var encodingSection: some View {
-        Section {
-            Toggle(
-                localizer.t(L.Settings.scaleHD1080),
-                isOn: Binding(
-                    get: { draft.maxBurnHeight != nil },
-                    set: { draft.maxBurnHeight = $0 ? 1080 : nil }
-                )
-            )
-            Toggle(localizer.t(L.Settings.alwaysH264Toggle), isOn: $draft.burnAlwaysH264)
-            Picker(localizer.t(L.Settings.encodeBackend), selection: $draft.encodeBackend) {
-                Text(localizer.t(L.Settings.encodeBackendAuto)).tag(EncodeBackend.auto)
-                Text(localizer.t(L.Settings.encodeBackendHardware)).tag(EncodeBackend.hardware)
-                Text(localizer.t(L.Settings.encodeBackendSoftware)).tag(EncodeBackend.software)
-            }
-        } header: {
-            Text(localizer.t(L.Settings.burnSection))
-        } footer: {
-            Text(localizer.t(L.Settings.encodingFooter))
-        }
-    }
-
-    // MARK: 同时进行的任务数
-
-    private var performanceSection: some View {
-        Section {
-            Stepper(
-                localizer.t(L.Settings.concurrentDownloadsCount, draft.maxConcurrentDownloads),
-                value: $draft.maxConcurrentDownloads,
-                in: 1...5
-            )
-            Stepper(
-                localizer.t(L.Settings.concurrentBurnsCount, draft.maxConcurrentBurns),
-                value: $draft.maxConcurrentBurns,
-                in: 1...3
-            )
-        } header: {
-            Text(localizer.t(L.Settings.performanceSection))
-        } footer: {
-            Text(localizer.t(L.Settings.performanceFooter))
-        }
     }
 }

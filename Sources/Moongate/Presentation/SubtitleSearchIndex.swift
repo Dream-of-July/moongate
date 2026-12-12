@@ -21,7 +21,8 @@ struct SubtitleSource: Sendable, Equatable {
         guard !paths.isEmpty else { return nil }
         itemID = item.id
         self.version = version
-        self.root = root
+        // `root` is the default folder; a version made in another one says so.
+        self.root = version.root(default: root)
         // A correction rewrites the files in place; its date tells a cached
         // read is stale.
         let revised = version.subtitlesRevisedAt.map { String($0.timeIntervalSinceReferenceDate) } ?? ""

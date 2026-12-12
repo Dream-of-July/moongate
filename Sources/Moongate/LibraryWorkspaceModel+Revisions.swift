@@ -18,7 +18,8 @@ extension LibraryWorkspaceModel {
     /// A burned video of the current version that lacks the latest corrections.
     func burnedVideoLacksRevisions(itemID: UUID) -> Bool {
         guard let version = libraryItem(id: itemID)?.latestVersion, version.subtitlesRevisedAt != nil else { return false }
-        return SubtitleRevisionMark.burnIsStale(version, fileDate: SubtitleRevisionSave.fileDate(root: ViewModel.appDownloadsDirectory))
+        let root = version.root(default: ViewModel.appDownloadsDirectory)
+        return SubtitleRevisionMark.burnIsStale(version, fileDate: SubtitleRevisionSave.fileDate(root: root))
     }
 
     /// Saves one correction: the subtitle file and the document on disk, then
@@ -71,7 +72,9 @@ extension LibraryWorkspaceModel {
             }
             do {
                 _ = try await self.store.mutate { library in
-                    let fileDate = SubtitleRevisionSave.fileDate(root: root)
+                    let versionRoot = library.items.first { $0.id == itemID }?
+                        .versions.first { $0.id == written.versionID }?.root(default: root) ?? root
+                    let fileDate = SubtitleRevisionSave.fileDate(root: versionRoot)
                     guard let index = library.items.firstIndex(where: { $0.id == itemID }),
                           let recorded = try SubtitleRevisionSave.record(
                               written, in: library.items[index], root: root, fileDate: fileDate

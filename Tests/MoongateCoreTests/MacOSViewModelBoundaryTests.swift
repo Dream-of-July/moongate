@@ -80,7 +80,7 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         let source = try viewModelSource()
         let initializerBody = try XCTUnwrap(functionBody(prefix: "init(", in: source))
 
-        XCTAssertTrue(initializerBody.contains("let initialSettings = AppSettings.load(readCredentials: false)"))
+        XCTAssertTrue(initializerBody.contains("let initialSettings = Self.sanitizedForThisMac(AppSettings.load(readCredentials: false))"))
         XCTAssertTrue(initializerBody.contains("LocalASRGeneratorFactory.make(settings: initialSettings)"))
         XCTAssertTrue(initializerBody.contains("localASRGenerator:"))
         XCTAssertFalse(initializerBody.contains("WhisperCppLocalASRSubtitleGenerator("))
@@ -220,15 +220,17 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         XCTAssertTrue(source.contains("old.localASRPreciseModeEnabled != new.localASRPreciseModeEnabled"))
     }
 
-    func testDownloadsUseAppOwnedDirectoryForStorageSafety() throws {
+    /// The behaviour (default folder, chosen folder, the check before new work and its
+    /// fallback, title subfolders) is pinned by DownloadsFolderTests; this only checks that
+    /// new downloads ask for the folder checked before new work.
+    func testNewDownloadsGoToTheCurrentDownloadsFolder() throws {
         let source = try viewModelSource()
-        let destinationBody = try XCTUnwrap(functionBody(prefix: "static func destinationDirectory", in: source))
 
-        XCTAssertTrue(source.contains("static var appDownloadsDirectory"))
-        XCTAssertTrue(source.contains("appendingPathComponent(\"Moongate\", isDirectory: true)"))
-        XCTAssertTrue(destinationBody.contains("let downloads = appDownloadsDirectory"))
-        XCTAssertTrue(destinationBody.contains("guard multiFile else { return downloads }"))
-        XCTAssertTrue(destinationBody.contains("downloads.appendingPathComponent(sanitizedFolderName(title), isDirectory: true)"))
+        XCTAssertTrue(source.contains("static var appDownloadsDirectory: URL { DownloadsFolder.defaultURL }"))
+        XCTAssertTrue(source.contains("var downloadsDirectory: URL { DownloadsFolder.current(for: settings) }"))
+        XCTAssertTrue(source.contains("let choice = DownloadsFolder.folderForNewWork(settings: settings)"))
+        XCTAssertTrue(source.contains("let saveLocation = downloadsFolderForNewWork()"))
+        XCTAssertTrue(source.contains("forTitle: info.title, multiFile: multiFile, root: saveLocation.folder"))
     }
 
     private func viewModelSource() throws -> String {

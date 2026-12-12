@@ -1,4 +1,6 @@
 import XCTest
+import MoongateCore
+@testable import Moongate
 
 /// 设置窗口的边界：这里只钉住不能退化的行为（密钥、确认、联网与安装的时机、如实的可用性），
 /// 不钉具体排版。设置拆成了 `Sources/Moongate/Settings*.swift` 若干文件，按文件或整体扫描。
@@ -72,40 +74,68 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
 
     // MARK: 分区
 
-    func testPanesAreGroupedFormsAndDeepLinkIDsStayValid() throws {
-        let source = try settingsFile("SettingsView.swift")
+    func testFivePagesAreGroupedFormsAndEveryOldDeepLinkStillLands() throws {
+        XCTAssertEqual(SettingsPane.allCases, [.general, .subtitlesTranslation, .servicesAccounts, .storage, .about])
 
-        for id in ["general", "downloadOutput", "subtitlesLanguage", "translation", "servicesAccounts", "storage"] {
-            XCTAssertTrue(source.contains("\"\(id)\""), "分区 id \(id) 被主窗口用来直达设置，不能改名")
+        // 主窗口、旧版本和队列恢复动作用这些标识直达设置：每一个都要落到对应的那一页。
+        let expected: [String: SettingsPane] = [
+            "general": .general, "videoOutput": .general, "downloadOutput": .general,
+            "subtitles": .subtitlesTranslation, "localSpeech": .subtitlesTranslation,
+            "subtitlesLanguage": .subtitlesTranslation, "aiServices": .subtitlesTranslation,
+            "translation": .subtitlesTranslation, "subtitlesTranslation": .subtitlesTranslation,
+            "siteLogin": .servicesAccounts, "servicesAccounts": .servicesAccounts,
+            "components": .storage, "storage": .storage,
+            "updates": .about, "about": .about,
+        ]
+        for (id, pane) in expected {
+            XCTAssertEqual(SettingsPane(deepLinkID: id), pane, id)
         }
-        XCTAssertTrue(source.contains("init?(deepLinkID: String)"))
+        for pane in SettingsPane.allCases {
+            XCTAssertEqual(SettingsPane(deepLinkID: pane.rawValue), pane, pane.rawValue)
+        }
+        XCTAssertNil(SettingsPane(deepLinkID: "performance"))
+
+        let source = try settingsFile("SettingsView.swift")
         XCTAssertTrue(source.contains("SettingsPane(deepLinkID: paneID)"))
         XCTAssertTrue(source.contains("init(model: ViewModel)"))
         XCTAssertTrue(source.contains("self._updater = ObservedObject(wrappedValue: model.updater)"))
         XCTAssertFalse(source.contains("UpdateService()"), "设置复用主程序的更新器，不另建一个")
 
-        let detail = try XCTUnwrap(body(of: "settingsPaneDetail", in: source))
-        XCTAssertTrue(detail.contains("Form {"))
-        XCTAssertTrue(detail.contains(".formStyle(.grouped)"))
-        for pane in ["generalPane", "downloadPane", "subtitlesPane", "translationPane", "accountsPane", "storagePane"] {
-            XCTAssertTrue(detail.contains(pane), pane)
+        // 五个标签页，每页一张系统分组表单。
+        let root = try XCTUnwrap(body(of: "settingsRoot", in: source))
+        XCTAssertTrue(root.contains("TabView(selection: paneSelection)"))
+        XCTAssertTrue(root.contains("ForEach(SettingsPane.allCases)"))
+        let form = try XCTUnwrap(body(of: "settingsPaneForm", in: source))
+        XCTAssertTrue(form.contains("Form {"))
+        XCTAssertTrue(form.contains(".formStyle(.grouped)"))
+        for pane in ["generalPane", "subtitlesPane", "translationPane", "accountsPane", "storagePane", "aboutPane"] {
+            XCTAssertTrue(form.contains(pane), pane)
         }
 
-        // 每个分区至少有一段说明文字（Section footer），而不是一排没有解释的开关。
+        // 每页至少有一段说明文字（Section footer），而不是一排没有解释的开关。
         for file in ["SettingsGeneralPane.swift", "SettingsDownloadPane.swift", "SettingsSubtitlesPane.swift",
-                     "SettingsTranslationPane.swift", "SettingsAccountsPane.swift", "SettingsStoragePane.swift"] {
+                     "SettingsTranslationPane.swift", "SettingsAccountsPane.swift", "SettingsStoragePane.swift",
+                     "SettingsAboutPane.swift"] {
             XCTAssertTrue(try settingsFile(file).contains("} footer: {"), file)
         }
     }
 
-    func testSidebarShowsUpdateBadgeWithAccessibleValue() throws {
+    func testAboutTabShowsUpdateBadgeWithAccessibleValueAndBlockedUpdatesLandThere() throws {
         let source = try settingsFile("SettingsView.swift")
-        let row = try XCTUnwrap(body(of: "settingsPaneRow", in: source))
+        let root = try XCTUnwrap(body(of: "settingsRoot", in: source))
+        XCTAssertTrue(root.contains(".badge(pane == .about && updater.updateAvailable ? 1 : 0)"))
+        let label = try XCTUnwrap(body(of: "settingsPaneLabel", in: source))
+        XCTAssertTrue(label.contains("pane == .about && updater.updateAvailable"))
+        XCTAssertTrue(label.contains("localizer.t(L.Update.updateAvailableStatus)"))
+        XCTAssertTrue(label.contains(".accessibilityValue"))
 
-        XCTAssertTrue(row.contains("pane == .general && updater.updateAvailable"))
-        XCTAssertTrue(row.contains(".badge("))
-        XCTAssertTrue(row.contains("localizer.t(L.Update.updateAvailableStatus)"))
-        XCTAssertTrue(row.contains(".accessibilityValue"))
+        // 被未完成的任务挡住的更新检查，打开的是「关于」页（更新区在那里）。
+        let app = try settingsFile("App.swift")
+        let workspace = try settingsFile("LibraryWorkspaceModel.swift")
+        for text in [app, workspace] {
+            XCTAssertTrue(text.contains("openSettings(paneID: SettingsPane.about.rawValue)"))
+            XCTAssertFalse(text.contains("SettingsPane.general.rawValue"))
+        }
     }
 
     // MARK: 下载默认值
@@ -122,9 +152,16 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
         XCTAssertTrue(source.contains("ForEach(DownloadResolution.allCases)"))
         XCTAssertTrue(source.contains("$draft.translationTargetLanguage"))
         XCTAssertTrue(source.contains("L.Settings.defaultSubtitles"))
-        XCTAssertTrue(source.contains("L.Settings.saveLocation"))
-        // 保存位置只显示名字，不显示完整路径。
-        XCTAssertFalse(source.contains("Text(ViewModel.appDownloadsDirectory.path"))
+        // 新下载的默认值在「通用」页。
+        XCTAssertTrue(try XCTUnwrap(body(of: "generalPane", in: try settingsFile("SettingsGeneralPane.swift")))
+            .contains("downloadDefaultsSection"))
+        // 并发、编码方式、1080p 和 H.264 不再单独列出（由自动值代替，见 SettingsMergeTests）。
+        let sources = try allSettingsSources()
+        for removed in ["$draft.maxConcurrentDownloads", "$draft.maxConcurrentBurns", "$draft.encodeBackend",
+                        "$draft.burnAlwaysH264", "draft.maxBurnHeight", "$draft.completionSoundEnabled",
+                        "$draft.completionNotificationsEnabled", "$draft.cloudASRConsentAccepted"] {
+            XCTAssertFalse(sources.contains(removed), removed)
+        }
     }
 
     // MARK: 翻译
@@ -161,24 +198,35 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
             .contains("draft.preferredSourceLanguage"))
     }
 
-    func testSeparateServicesStayReachableBehindAdvancedAndKeepSavedValues() throws {
+    func testOneServiceEditorAndSeparateServicesCanOnlyBeTurnedBackToTheMainOne() throws {
         let source = try settingsFile("SettingsTranslationPane.swift")
 
-        XCTAssertTrue(source.contains("L.Settings.showAdvancedTranslation"))
+        // 没有「显示高级选项」：原声语言和翻译规划直接在页面上。
+        XCTAssertFalse(source.contains("L.Settings.showAdvancedTranslation"))
+        XCTAssertFalse(source.contains("translationAdvancedExpanded"))
         let pane = try XCTUnwrap(body(of: "translationPane", in: source))
-        let advanced = try XCTUnwrap(section(in: pane, from: "if translationAdvancedExpanded", to: "\n    }"))
-        XCTAssertTrue(advanced.contains("separateTranslationServiceSection"))
-        XCTAssertTrue(advanced.contains("summaryServiceSection"))
+        XCTAssertTrue(pane.contains("translationServiceSection"))
+        XCTAssertTrue(pane.contains("translationBehaviorSection"))
 
-        // 三组已保存的服务字段都还接在界面上。
+        // 平时编辑的那组服务字段还接在界面上。
         for field in ["$draft.aiBaseURL", "$draft.aiModel", "$draft.aiAuthToken",
-                      "$draft.translationBaseURL", "$draft.translationModel", "$draft.translationAuthToken",
-                      "$draft.summaryBaseURL", "$draft.summaryModel", "$draft.summaryAuthToken"] {
+                      "$draft.translationBaseURL", "$draft.translationModel", "$draft.translationAuthToken"] {
             XCTAssertTrue(source.contains(field), field)
         }
-        XCTAssertTrue(source.contains("draft.translationFollowsDefault"))
-        XCTAssertTrue(source.contains("draft.summaryFollowsDefault"))
         XCTAssertTrue(source.contains("commitDraft: commitDraftImmediately"))
+
+        // 以前另配的服务照常生效，界面只能把它改回跟随主服务；已填的内容一个字都不动。
+        let separate = try XCTUnwrap(body(of: "separateServicesSection", in: source))
+        XCTAssertTrue(separate.contains("draft.translationFollowsDefault = true"))
+        XCTAssertTrue(separate.contains("draft.summaryFollowsDefault = true"))
+        XCTAssertTrue(separate.contains("L.Settings.useMainService"))
+        for field in ["summaryBaseURL", "summaryModel", "summaryAuthToken", "summaryEngine"] {
+            XCTAssertFalse(source.contains("draft.\(field) ="), field)
+            XCTAssertFalse(source.contains("$draft.\(field)"), field)
+        }
+        // 另配的翻译规划服务只在翻译规划开着时才提（关着时它什么都不影响）。
+        XCTAssertTrue(try XCTUnwrap(body(of: "showsSeparateSummaryNotice", in: source))
+            .contains("draft.smartTranslationPromptsEnabled"))
 
         // 切到系统翻译不清空已填的服务地址、模型和密钥。
         let select = try XCTUnwrap(body(of: "selectTranslationProvider", in: source))
@@ -210,19 +258,25 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
 
     // MARK: 云端识别
 
-    func testCloudRecognitionFieldsOnlyAppearAfterEnableAndConsent() throws {
+    func testCloudRecognitionTurnsOnOnlyThroughItsConfirmation() throws {
         let source = try settingsFile("SettingsSubtitlesPane.swift")
         let sectionBody = try XCTUnwrap(body(of: "cloudRecognitionServiceSection", in: source))
 
-        let enable = try XCTUnwrap(sectionBody.range(of: "$draft.cloudASREnabled"))
-        let enabledGate = try XCTUnwrap(sectionBody.range(of: "if draft.cloudASREnabled {"))
-        let consent = try XCTUnwrap(sectionBody.range(of: "$draft.cloudASRConsentAccepted"))
-        let consentGate = try XCTUnwrap(sectionBody.range(of: "if draft.cloudASRConsentAccepted {"))
+        // 一个开关；打开先弹确认框，确认按钮才写入（两项一起写见 SettingsMergeTests）。
+        let toggle = try XCTUnwrap(sectionBody.range(of: "isOn: cloudRecognitionBinding"))
+        let dialog = try XCTUnwrap(sectionBody.range(of: ".confirmationDialog("))
+        let confirm = try XCTUnwrap(sectionBody.range(of: "draft.setCloudRecognitionEnabled(true)"))
+        let gate = try XCTUnwrap(sectionBody.range(of: "if draft.cloudRecognitionEnabled {"))
         let fields = try XCTUnwrap(sectionBody.range(of: "cloudRecognitionServiceFields"))
-        XCTAssertTrue(enable.lowerBound < enabledGate.lowerBound)
-        XCTAssertTrue(enabledGate.lowerBound < consent.lowerBound)
-        XCTAssertTrue(consent.lowerBound < consentGate.lowerBound)
-        XCTAssertTrue(consentGate.lowerBound < fields.lowerBound)
+        XCTAssertTrue(toggle.lowerBound < dialog.lowerBound)
+        XCTAssertTrue(dialog.lowerBound < confirm.lowerBound)
+        XCTAssertTrue(confirm.lowerBound < gate.lowerBound)
+        XCTAssertTrue(gate.lowerBound < fields.lowerBound)
+        XCTAssertTrue(sectionBody.contains("L.Settings.cloudASRConfirmMessage"))
+        let binding = try XCTUnwrap(body(of: "cloudRecognitionBinding", in: source))
+        XCTAssertTrue(binding.contains("showCloudRecognitionConfirm = true"))
+        XCTAssertTrue(binding.contains("draft.setCloudRecognitionEnabled(false)"))
+        XCTAssertFalse(binding.contains("setCloudRecognitionEnabled(true)"))
 
         // 服务地址、模型和密钥只在那一个受同意保护的分组里。
         XCTAssertEqual(source.components(separatedBy: "cloudRecognitionServiceFields").count - 1, 2)
@@ -231,8 +285,9 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
             XCTAssertTrue(fieldBody.contains(field), field)
             XCTAssertEqual(source.components(separatedBy: field).count - 1, 1, field)
         }
-        // 设置界面不会替用户打开云端识别或代为同意。
+        // 只有确认按钮能打开它；设置界面别处不会替用户打开或代为同意。
         let sources = try allSettingsSources()
+        XCTAssertEqual(sources.components(separatedBy: "setCloudRecognitionEnabled(true)").count - 1, 1)
         XCTAssertFalse(sources.contains("cloudASREnabled = true"))
         XCTAssertFalse(sources.contains("cloudASRConsentAccepted = true"))
     }
@@ -322,7 +377,7 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
     // MARK: 更新
 
     func testUpdateSectionExposesSparkleCheckAndReleaseFallback() throws {
-        let source = try settingsFile("SettingsGeneralPane.swift")
+        let source = try settingsFile("SettingsAboutPane.swift")
         let section = try XCTUnwrap(body(of: "updateSection", in: source))
 
         XCTAssertTrue(section.contains("updater.currentVersion"))

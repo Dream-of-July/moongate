@@ -2,33 +2,46 @@
 
 **English** · [简体中文](README.zh-Hans.md) · [繁體中文](README.zh-Hant.md)
 
-A gateway to videos, subtitles, and your local library.
+A gateway to video, subtitles, and your local collection.
 
 ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-1f1f1f?style=flat-square)
 ![version](https://img.shields.io/badge/version-0.8.2-1f1f1f?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-1f1f1f?style=flat-square)
 
-Paste a video link, pick the quality and subtitles, then download — optionally summarizing, translating, or burning in subtitles before it lands in your library. Native apps for macOS and Windows.
+Paste a video link, pick how you want subtitles, and the download starts. Finished videos sit in a cover grid; open one to play it full-window with subtitles drawn over the picture. Native apps for macOS and Windows.
 
-> Named **月之门** (Moongate) since 0.4. Bundle id `com.moongate.app`; it installs as `月之门.app`.
+> Officially named 「月之门」 (Moongate) since 0.4. Bundle identifier `com.moongate.app`, installs as `月之门.app`.
 
-## How it works
+## Requirements
 
-1. **Resolve** — Links yt-dlp supports (YouTube, Vimeo, Bilibili, direct mp4, …) resolve directly. For other pages, Moongate sniffs embedded video (`og:video`, `<video>` tags, YouTube/Vimeo iframes, `data-videoid`) and lists what it finds.
-2. **Choose** — Quality is listed by tier with an estimated size and an HDR flag; subtitles separate real tracks from auto-generated ones. Keep the source container or transcode to MP4/MKV.
-3. **Summarize** *(optional)* — Let AI describe the video before you commit, so you don't download the wrong one.
-4. **Download** — yt-dlp and ffmpeg handle the download, merge, optional subtitle translation and burn-in, and transcode.
+- macOS 26 or later (all macOS features below assume it).
+- ffmpeg from Homebrew: `brew install ffmpeg-full`. Plain `ffmpeg` is enough to download, but burning subtitles into the picture needs `ffmpeg-full`, and component setup looks for it.
+
+## How it works (macOS)
+
+1. **Add** — press ⌘V anywhere in the window, drag a link in, or click ＋ in the toolbar (⌘N). The popover offers three choices, none preselected:
+   - **Video Only**
+   - **Subtitle File** — the video is untouched; subtitles can be toggled during playback and switched between original, translation, and bilingual
+   - **Burn In Subtitles** — saves an extra copy with subtitles in the picture, for any player
+
+   Press 1, 2, or 3 to start. Below them you choose the translation language (including "Don't translate") and quality; both remember your last choice.
+2. **Watch progress** — the item appears in the grid right away with progress on its cover. Everything in flight is collected under Activity in the toolbar, and the Dock icon shows overall progress.
+3. **Play** — open an item to play it full-window. Subtitles float over the picture; switch between original, translation, bilingual, or off at any time. The transcript on the right can be searched, clicked to jump, and double-clicked to fix a typo.
+4. **Export** — any item can later export a subtitle file (SRT, VTT, TXT) or produce a copy with subtitles burned in.
 
 ## Features
 
-- **AI video summary** — One-click content summary on the picker page (subtitles first, video description as fallback).
-- **HDR / Dolby Vision** — Detects HDR sources; an optional HDR toggle, mkv by default to preserve fidelity.
-- **Transcode** — Remux or transcode to MP4 (H.264/H.265) or MKV. HDR→H.265 keeps 10-bit HDR; HDR→H.264 tonemaps to SDR with a heads-up.
-- **HDR-safe burn-in** — Burns subtitles over HDR footage (libx265 10-bit + HDR10 metadata passthrough).
-- **Subtitle translation** — Anthropic- / OpenAI-compatible APIs, or on-device Apple engines.
-- **Unified AI settings** — Translation and summary share one default config; each can follow the default or be set separately.
-- **Sign in only when needed** — When a site requires login, the failed task offers a *Sign in* button, opens the site, saves cookies, and retries.
-- **Self-update** — Sparkle on macOS (appcast + GitHub Releases); a dedicated installer flow on Windows.
+- **Library** — cover grid or list; multi-select, sorting, Quick Look with Space, drag to Finder. Search also matches subtitle text.
+- **Local videos** — drag a video file into the window or use File › Import Videos… (⇧⌘I) to recognise, translate, or burn subtitles for it.
+- **Subtitle sources** — platform subtitles first; otherwise on-device recognition, or cloud recognition if you turn it on and agree to the upload.
+- **Subtitle translation** — Apple Translation, or Anthropic / OpenAI-compatible services.
+- **HDR / Dolby Vision** — detects HDR sources; HDR→H.265 keeps 10-bit HDR, HDR→H.264 tonemaps to SDR and says so.
+- **Managed download components** — the app downloads, verifies, and checks daily for updates to yt-dlp and deno, and on a "component too old" failure updates and retries once. ffmpeg still comes from Homebrew (`ffmpeg-full`).
+- **Work isn't lost** — closing the main window keeps tasks running, and the Mac stays awake while downloading. After a force quit, crash, or power loss, the next launch picks the tasks back up. A normal quit (⌘Q) stops and cleans up running tasks. Steps that would cost money again (cloud recognition, LLM translation) ask first.
+- **Failures come with a fix** — each failure is one sentence with one button that addresses it (sign in, update components, retry…), and it survives a restart.
+- **Sign in when needed** — when a site needs a login, sign in inside the app, save cookies, and retry.
+- **Export Diagnostics** — Help › Export Diagnostics… writes a text file without cookies or keys for someone helping you debug.
+- **Self-update** — Sparkle on macOS (appcast + GitHub Releases); a standalone installer on Windows.
 
 ## Install
 
@@ -38,14 +51,11 @@ Paste a video link, pick the quality and subtitles, then download — optionally
 ./build.sh
 ```
 
-Build artifacts go to `~/Library/Caches/vdl-build` — the repo lives under iCloud-synced `~/Documents`, where in-tree artifacts would break code signing. The app installs to `/Applications/月之门.app`.
+Build output lives in `~/Library/Caches/vdl-build` — this repo sits under iCloud-synced `~/Documents`, and leaving products in-project breaks code signing. The app installs to `/Applications/月之门.app`.
 
-Runtime media tools come from Homebrew:
+The version and build number are written once, in `VERSION` and `BUILD_NUMBER` at the repository root; every packaging script reads them from there. Set `MOONGATE_VERSION` / `MOONGATE_BUILD_NUMBER` to override for one run.
 
-- `yt-dlp` (≥ 2026.06.09 recommended; older builds get throttled by YouTube)
-- `ffmpeg` / `ffprobe`
-
-The app itself pulls only Sparkle 2 via SwiftPM, for macOS self-update.
+The app itself pulls in only Sparkle 2 via SwiftPM, for macOS self-updates.
 
 Release/update packaging is separate from the local install build: `./make-sparkle-zip.sh` creates `Moongate-macOS-v0.8.2.zip` for Sparkle, then `./make-appcast.sh` signs that ZIP into `docs/appcast.xml` after it is uploaded to the matching GitHub Release. `./make-dmg.sh` remains the manual drag-install fallback.
 
@@ -57,28 +67,33 @@ Release/update packaging is separate from the local install build: `./make-spark
 
 Produces `Moongate-Windows-Setup-v0.8.2.exe` (plus a `.sha256`). Double-click to install — no admin rights — and the first launch auto-downloads yt-dlp / ffmpeg / deno. Details in [docs/WINDOWS.md](docs/WINDOWS.md).
 
-## AI setup
+## Translation services
 
-Settings folds translation and summary into one **AI settings** page: configure a default engine once; both follow it by default, or each can be configured on its own.
+Pick one in Settings:
 
-**Cloud APIs** — leave the model blank, then *Fetch models* from the server's `/v1/models` once the URL and credential are in:
+- **Apple Translation** (macOS only) — the system translation framework, no address or credentials; Settings shows whether it is ready and can open System Settings to get a missing language pack.
+- **Anthropic-compatible** — the official Anthropic API, a company Claude gateway, or a gateway that maps the Anthropic protocol onto other models.
+- **OpenAI-compatible** — set the address to `https://api.openai.com` and the credential to an OpenAI API key.
 
-- **Anthropic-compatible** — the Anthropic API, corporate Claude gateways, or gateways that map the Anthropic protocol onto DeepSeek and others.
-- **OpenAI-compatible** — the OpenAI Responses API. Use `https://api.openai.com` with an OpenAI key.
+API services take an address, a model name, and a credential; credentials are stored in the Keychain.
 
-**Apple engines** (macOS only, detected at runtime, no URL or credential):
+## Command line
 
-- **Apple Translation** — the system framework; translation only.
-- **Apple Intelligence** — the on-device Foundation model; translates and summarizes.
-- **Apple PCC / Cloud Pro** — gated by OS version and eligibility; shown as unavailable with a reason rather than faked.
+The published command name is `moongate-cli`; the SwiftPM target sources live in `Sources/moongate-cli/`.
 
-> Summary needs text generation. An Apple Translation-only engine can't summarize, and the settings page says so instead of failing silently.
+`run` follows the same pipeline as the app (download → recognise or pick subtitles → translate → burn). Settings, the task record, download components, and output all live in the `--state-dir` directory; it does not write to the app's own data folder (with `--allow-paid`, API keys are read from the Keychain):
 
-## CLI
+```sh
+swift run --scratch-path ~/Library/Caches/vdl-build moongate-cli run <link-or-local-video> \
+    --state-dir <dir> [--choice video|subtitles|burn] [--translate <lang>|--no-translate] [--allow-paid] [--dry-run]
+swift run --scratch-path ~/Library/Caches/vdl-build moongate-cli run --resume <task-id> --state-dir <dir>
+```
 
-The published command is `moongate-cli`; its SwiftPM target source lives in `Sources/moongate-cli/`.
+- Paid steps (cloud recognition, LLM translation) don't run without `--allow-paid`.
+- Links only use logins from `--state-dir/cookies/<site>.txt`.
+- Ctrl-C cancels the task and stops the processes it started; after a force kill, continue with `--resume`.
 
-Run the whole flow without the GUI:
+The single-step commands still work:
 
 ```sh
 swift run --scratch-path ~/Library/Caches/vdl-build moongate-cli resolve <url>
@@ -87,21 +102,18 @@ swift run --scratch-path ~/Library/Caches/vdl-build moongate-cli download <url> 
     --video-id <id> --format <formatID> [--subs en] [--auto-subs zh-Hans] [--dest <path>]
 ```
 
-## Performance & queue
-
-- Concurrency caps (Settings → Performance): 3 downloads and 2 burns by default. Tasks over the cap wait as *Queued*; **pausing one hands its slot to the next**.
-- Subtitle translation runs three requests in parallel per task.
-- Stall watchdogs abort stuck download / burn / HLS-subtitle steps (10 / 2 / 1 min) and let you retry.
+Run `moongate-cli` with no arguments for the full usage.
 
 ## Platform support
 
-macOS and Windows are the shipping native apps. iOS and Android are work-in-progress and **not** part of the shipping matrix yet — don't read source-level boundary tests or local smoke runs as mobile release readiness.
+macOS and Windows are the released native apps. iOS and Android remain in-development surfaces and are **not** part of the current release matrix — do not treat source-boundary tests or local smoke checks as mobile release readiness.
 
 ## Known limitations
 
-- macOS prompts once for permission to write to `~/Downloads` — allow it and you're set.
-- Downloads only public videos you have access to; it bypasses no DRM or paywall.
-- Builds are ad-hoc signed (no Apple Developer Program / notarization), so the first launch may need a manual confirmation.
+- A Mac without Homebrew needs ffmpeg installed before it can download, and `ffmpeg-full` to burn subtitles in.
+- macOS asks once for permission the first time the app writes to `~/Downloads`; allow it.
+- Download only public videos you're entitled to access; Moongate doesn't bypass DRM or paywalls.
+- No Apple Developer Program signing or notarization: a local `./build.sh` install is signed with this Mac's Apple Development certificate (ad-hoc if there is none), while ZIP / DMG packages for others are ad-hoc signed and may need a manual confirmation on first launch.
 
 ## License
 

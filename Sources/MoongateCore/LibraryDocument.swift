@@ -71,6 +71,35 @@ struct LibraryDocument {
         return paths
     }
 
+    /// `artifactPaths` with each path's folder: the version's `rootPath`
+    /// (empty for the default downloads folder), records this version cannot
+    /// read included.
+    var artifactLocations: Set<String> {
+        var locations = Set(envelope.items.flatMap { item in
+            item.versions.flatMap { version in
+                version.artifacts.map { Self.locationKey(rootPath: version.rootPath, relativePath: $0.relativePath) }
+            }
+        })
+        for item in rawItems {
+            for version in (item as? Object)?["versions"] as? [Any] ?? [] {
+                let rootPath = LibraryVersion.normalizedRootPath((version as? Object)?["rootPath"] as? String)
+                for artifact in (version as? Object)?["artifacts"] as? [Any] ?? [] {
+                    if let path = (artifact as? Object)?["relativePath"] as? String {
+                        locations.insert(Self.locationKey(rootPath: rootPath, relativePath: path))
+                    }
+                }
+            }
+        }
+        return locations
+    }
+
+    /// One file of the library: its folder and its path in it. The default
+    /// folder is the empty string, so its keys are just the paths.
+    public static func locationKey(rootPath: String?, relativePath: String) -> String {
+        guard let rootPath else { return relativePath }
+        return rootPath + "\u{0}" + relativePath
+    }
+
     /// Raw records by id, for carrying their unknown fields to another write.
     func rawRecords(inArray key: String) -> [UUID: Object] {
         var records: [UUID: Object] = [:]

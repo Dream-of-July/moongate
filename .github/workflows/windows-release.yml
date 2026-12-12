@@ -6,11 +6,9 @@ on:
       tag:
         description: Release tag to upload to
         required: true
-        default: v0.8.2
       version:
         description: App version
         required: true
-        default: 0.8.2
 
 permissions:
   contents: write
@@ -34,6 +32,11 @@ jobs:
           $expectedTag = "v${{ inputs.version }}"
           if ("${{ inputs.tag }}" -ne $expectedTag) {
             Write-Error "Release tag/version mismatch: tag must be $expectedTag when version is ${{ inputs.version }}."
+            exit 1
+          }
+          $fileVersion = (Get-Content -Raw VERSION).Trim()
+          if ("${{ inputs.version }}" -ne $fileVersion) {
+            Write-Error "Release version mismatch: VERSION file says $fileVersion but the input is ${{ inputs.version }}."
             exit 1
           }
 

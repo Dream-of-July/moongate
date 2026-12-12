@@ -29,9 +29,11 @@ struct BurnedExportPlan: Equatable {
         volume: (URL) -> String? = BurnSpaceCheck.volumeIdentifier,
         read: (URL) -> String? = SubtitleDocument.readText
     ) -> Result<BurnedExportPlan, Refusal> {
-        let resolve = { LibraryFileLocation.url(for: $0, root: root) }
-        guard let version = item.latestVersion,
-              let videoArtifact = BurnedExport.cleanVideo(in: version),
+        guard let version = item.latestVersion else { return .failure(.unavailable) }
+        // `root` is the default folder; the version's own folder wins.
+        let versionRoot = version.root(default: root)
+        let resolve = { LibraryFileLocation.url(for: $0, root: versionRoot) }
+        guard let videoArtifact = BurnedExport.cleanVideo(in: version),
               let video = resolve(videoArtifact), exists(video),
               let subtitle = BurnedExport.subtitle(in: version, resolve: resolve, exists: exists) else {
             return .failure(.unavailable)
@@ -99,6 +101,7 @@ struct BurnedExportPlan: Equatable {
         versionID: UUID,
         root: URL
     ) throws -> (item: MoongateCore.LibraryItem, replaced: [URL])? {
+        let root = item.versions.first { $0.id == versionID }?.root(default: root) ?? root
         guard let relativePath = LibraryArtifactRelinker.managedRelativePath(for: output, within: root) else {
             throw LibraryArtifactRelinkError.outsideManagedDirectory
         }

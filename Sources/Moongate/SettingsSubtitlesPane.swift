@@ -108,23 +108,46 @@ extension SettingsView {
 
     // MARK: 云端识别（默认关闭，需要明确同意）
 
-    /// 云端识别会上传音频并可能产生费用：先打开开关，再确认同意，之后才出现服务地址和密钥。
+    /// 云端识别会上传音频并可能产生费用：只有一个开关，打开时先弹确认框，
+    /// 确认后才同时写入「允许」和「同意」，服务地址和密钥也才出现。关掉只关「允许」。
     private var cloudRecognitionServiceSection: some View {
         Section {
-            Toggle(localizer.t(L.Settings.cloudASREnabled), isOn: $draft.cloudASREnabled)
-            if draft.cloudASREnabled {
-                Toggle(localizer.t(L.Settings.cloudASRConsentAccepted), isOn: $draft.cloudASRConsentAccepted)
-                if draft.cloudASRConsentAccepted {
-                    cloudRecognitionServiceFields
+            Toggle(localizer.t(L.Settings.cloudASREnabled), isOn: cloudRecognitionBinding)
+                .confirmationDialog(
+                    localizer.t(L.Settings.cloudASRConfirmTitle),
+                    isPresented: $showCloudRecognitionConfirm
+                ) {
+                    Button(localizer.t(L.Settings.cloudASRConfirmAction)) {
+                        draft.setCloudRecognitionEnabled(true)
+                    }
+                    Button(localizer.t(L.Common.cancel), role: .cancel) {}
+                } message: {
+                    Text(localizer.t(L.Settings.cloudASRConfirmMessage))
                 }
+            if draft.cloudRecognitionEnabled {
+                cloudRecognitionServiceFields
             }
         } header: {
             Text(localizer.t(L.Settings.cloudASRSection))
         } footer: {
-            Text(localizer.t(draft.cloudASREnabled
+            Text(localizer.t(draft.cloudRecognitionEnabled
                 ? L.Settings.cloudASRFooterEnabled
                 : L.Settings.cloudASRFooterDisabled))
         }
+    }
+
+    private var cloudRecognitionBinding: Binding<Bool> {
+        Binding(
+            get: { draft.cloudRecognitionEnabled },
+            set: { isOn in
+                if isOn {
+                    // 先问清楚：确认框里点「打开」才真的打开。
+                    showCloudRecognitionConfirm = true
+                } else {
+                    draft.setCloudRecognitionEnabled(false)
+                }
+            }
+        )
     }
 
     @ViewBuilder
@@ -217,7 +240,7 @@ extension SettingsView {
         pendingCloudRecognitionTaskID = queueID
         // 同时到达的分区跳转（旧标识指向「账号」）不再生效。
         model.pendingSettingsPaneID = nil
-        selectedPane = .subtitlesLanguage
+        selectedPane = .subtitlesTranslation
     }
 
     var activeQueuedCapabilityTaskID: UUID? {
@@ -338,7 +361,7 @@ extension SettingsView {
             _ = model.applyQueuedRecognitionFallback(id: queueID, fallback: .cloudRecognition)
             pendingCloudRecognitionTaskID = queueID
         }
-        selectedPane = .subtitlesLanguage
+        selectedPane = .subtitlesTranslation
     }
 
     func continueWithVideoOnly() {

@@ -194,8 +194,11 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         XCTAssertTrue(trash.contains("undoRemovalAvailable = false"))
         // The folder check itself is a behaviour test:
         // PlayerSubtitleTests.testLibraryFilesNeverResolveOutsideTheLibraryFolder.
-        XCTAssertTrue(model.contains("LibraryFileLocation.url(for: artifact, root: ViewModel.appDownloadsDirectory)"),
+        XCTAssertTrue(model.contains("LibraryFileLocation.url(for: artifact, root: root(of: artifact))"),
                       "只处理下载文件夹里的文件")
+        // An artifact is resolved in its own version's folder; without one, the default folder
+        // (behaviour: DownloadsFolderTests.testArtifactsResolveInTheirVersionsOwnFolder).
+        XCTAssertTrue(model.contains("?? ViewModel.appDownloadsDirectory"))
     }
 
     func testMissingFileRecoveryUsesARealPickerAndSafelyRelinksTheArtifact() throws {

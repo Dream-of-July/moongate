@@ -366,8 +366,20 @@ public final class PipelineRunner {
         return item.canRetryWithLocalASR
     }
 
+    /// true（macOS App）：并发数、编码方式和压制画面一律用自动值，见
+    /// `AppSettings.automaticMediaHandling(outputFormat:)`；设置里存的旧值不读。
+    /// false（CLI、测试）：照旧按设置里的值。改了之后要再调一次 syncConcurrency。
+    public var usesAutomaticMediaHandling = false
+
+    /// 这次运行实际用的设置：自动处理时换成自动值，其余各项不变。
+    func mediaSettings(_ settings: AppSettings, outputFormat: OutputFormat?) -> AppSettings {
+        guard usesAutomaticMediaHandling else { return settings }
+        return settings.automaticMediaHandling(outputFormat: outputFormat)
+    }
+
     /// 设置保存后同步并发上限（didSet 会唤醒排队者）。
-    public func syncConcurrency(from settings: AppSettings) {
+    public func syncConcurrency(from storedSettings: AppSettings) {
+        let settings = mediaSettings(storedSettings, outputFormat: nil)
         if maxConcurrentDownloads != settings.maxConcurrentDownloads {
             maxConcurrentDownloads = settings.maxConcurrentDownloads
         }
@@ -786,9 +798,9 @@ public final class PipelineRunner {
                 let burned = try await burner.burn(
                     video: video,
                     subtitle: burnSubtitle,
-                    maxHeight: settings.maxBurnHeight,
-                    backend: settings.encodeBackend,
-                    alwaysH264: settings.burnAlwaysH264,
+                    maxHeight: mediaSettings(settings, outputFormat: nil).maxBurnHeight,
+                    backend: mediaSettings(settings, outputFormat: nil).encodeBackend,
+                    alwaysH264: mediaSettings(settings, outputFormat: nil).burnAlwaysH264,
                     control: control,
                     outputTag: CoreL10n.t(L.Queue.subtitleVersionTag),
                     subtitleFontScale: settings.subtitleFontScale.multiplier,
@@ -1205,9 +1217,9 @@ public final class PipelineRunner {
                 let burned = try await burner.burn(
                     video: video,
                     subtitle: burnSubtitle,
-                    maxHeight: settings.maxBurnHeight,
-                    backend: settings.encodeBackend,
-                    alwaysH264: settings.burnAlwaysH264,
+                    maxHeight: mediaSettings(settings, outputFormat: request.outputFormat).maxBurnHeight,
+                    backend: mediaSettings(settings, outputFormat: request.outputFormat).encodeBackend,
+                    alwaysH264: mediaSettings(settings, outputFormat: request.outputFormat).burnAlwaysH264,
                     control: control,
                     outputTag: CoreL10n.t(L.Queue.subtitleVersionTag),
                     subtitleFontScale: settings.subtitleFontScale.multiplier,
@@ -1282,9 +1294,9 @@ public final class PipelineRunner {
                 let burned = try await burner.burn(
                     video: video,
                     subtitle: burnSubtitle,
-                    maxHeight: settings.maxBurnHeight,
-                    backend: settings.encodeBackend,
-                    alwaysH264: settings.burnAlwaysH264,
+                    maxHeight: mediaSettings(settings, outputFormat: request.outputFormat).maxBurnHeight,
+                    backend: mediaSettings(settings, outputFormat: request.outputFormat).encodeBackend,
+                    alwaysH264: mediaSettings(settings, outputFormat: request.outputFormat).burnAlwaysH264,
                     control: control,
                     subtitleFontScale: settings.subtitleFontScale.multiplier,
                     subtitleAlignment: settings.subtitlePosition.assAlignment,
@@ -1423,9 +1435,9 @@ public final class PipelineRunner {
             let burned = try await burner.burn(
                 video: video,
                 subtitle: zhSrt,
-                maxHeight: settings.maxBurnHeight,
-                backend: settings.encodeBackend,
-                alwaysH264: settings.burnAlwaysH264,
+                maxHeight: mediaSettings(settings, outputFormat: request.outputFormat).maxBurnHeight,
+                backend: mediaSettings(settings, outputFormat: request.outputFormat).encodeBackend,
+                alwaysH264: mediaSettings(settings, outputFormat: request.outputFormat).burnAlwaysH264,
                 control: control,
                 subtitleFontScale: settings.subtitleFontScale.multiplier,
                 subtitleAlignment: settings.subtitlePosition.assAlignment,
@@ -1491,7 +1503,7 @@ public final class PipelineRunner {
             format: request.outputFormat,
             sourceVCodec: nil,
             sourceIsHDR: sourceIsHDRFallback,
-            backend: settings.encodeBackend,
+            backend: mediaSettings(settings, outputFormat: request.outputFormat).encodeBackend,
             control: control
         ) { [weak self] fraction in
             Task { @MainActor in
