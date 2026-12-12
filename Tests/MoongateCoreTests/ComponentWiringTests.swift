@@ -201,7 +201,7 @@ final class ComponentWiringTests: XCTestCase {
             submit: { link, _ in
                 reads += 1
                 return reads == 1
-                    ? NewDownloadResult(issues: [self.issue(link, .componentMissing, detail: "缺少脚本运行时（deno）")])
+                    ? NewDownloadResult(issues: [self.issue(link, .componentMissing, detail: "缺少脚本运行时（deno）", component: .deno)])
                     : NewDownloadResult(startedCount: 1)
             },
             isBusy: { false }, cancelCurrent: {}, components: service
@@ -297,7 +297,7 @@ final class ComponentWiringTests: XCTestCase {
         await service.refreshStatuses()
         let model = ViewModel(updater: UpdateService(startsUpdater: false), components: service)
         let adds = AddQueue(
-            submit: { link, _ in NewDownloadResult(issues: [self.issue(link, .componentMissing, reason: "缺少下载组件 ffmpeg。")]) },
+            submit: { link, _ in NewDownloadResult(issues: [self.issue(link, .componentMissing, reason: "缺少下载组件 ffmpeg。", component: .ffmpeg)]) },
             isBusy: { false }, cancelCurrent: {}, components: service
         )
         adds.add([link], configuration: QueuedProcessingConfiguration())
@@ -555,16 +555,28 @@ final class ComponentWiringTests: XCTestCase {
         XCTAssertNotEqual(adds.entries.first?.state, .updatingComponents, "Never 「正在更新下载组件…」 for ffmpeg")
     }
 
-    func testTheSubtitleRendererTextRoutesToTheSheetInEveryLanguage() {
+    /// The burn-in card is typed `.subtitleRenderer`, so it opens the sheet in every language
+    /// even with an ffmpeg that can merge; so does a failure that names that component.
+    func testTheSubtitleRendererFailureRoutesToTheSheetInEveryLanguage() {
         for language in ResolvedLanguage.allCases {
             let text = LocalizedStrings.string(L.Download.failureSubtitleComponentMissing, language: language)
-            XCTAssertEqual(
-                DownloadComponentRepair.repair(kind: .componentMissing, text: text, ffmpegMissing: { false }),
-                .homebrewSheet, language.rawValue
+            let issue = NewDownloadIssue(
+                url: link, host: "youtube.com", reason: text, kind: .componentMissing,
+                recovery: .components, keepsLink: true, componentProblem: .subtitleRenderer
             )
+            XCTAssertEqual(DownloadComponentRepair.repair(for: issue, ffmpegMissing: { false }), .homebrewSheet, language.rawValue)
         }
+        XCTAssertEqual(
+            DownloadComponentRepair.repair(
+                for: MoongateCore.Failure(kind: .componentMissing, component: .subtitleRenderer), ffmpegMissing: { false }
+            ),
+            .homebrewSheet
+        )
         // A generic missing component with an ffmpeg that can merge is the app's install.
-        XCTAssertEqual(DownloadComponentRepair.repair(kind: .componentMissing, text: "r", ffmpegMissing: { false }), .install)
+        XCTAssertEqual(
+            DownloadComponentRepair.repair(for: MoongateCore.Failure(kind: .componentMissing), ffmpegMissing: { false }),
+            .install
+        )
     }
 
     func testTheSettingsFfmpegRowUsesOneConsistentCheck() async {
@@ -645,9 +657,11 @@ final class ComponentWiringTests: XCTestCase {
         XCTAssertTrue(reason.contains(CoreL10n.t(L.Components.preparationFailed)), "The marker phrase stays")
         XCTAssertTrue(reason.contains("offline-cause"), "The cause is kept: \(reason)")
         XCTAssertEqual(LinkFailureClassifier.classify(diagnostic: reason), .componentMissing)
-        XCTAssertEqual(queue.items.first { $0.id == id }?.componentProblem, .preparation)
+        let failure = try XCTUnwrap(queue.items.first { $0.id == id }?.failure)
+        XCTAssertEqual(failure.kind, .componentMissing)
+        XCTAssertEqual(failure.component, .preparation)
+        XCTAssertEqual(failure.stage, .prepareComponents)
         XCTAssertEqual(queue.componentRepair(for: id), .install, "Not the ffmpeg sheet, though ffmpeg is absent")
-        XCTAssertEqual(DownloadComponentRepair.problem(in: reason), .preparation)
 
         manager.ensureReadyError = nil
         XCTAssertTrue(queue.retryRepairingComponents(id, repair: .install))
@@ -864,15 +878,26 @@ final class ComponentWiringTests: XCTestCase {
 
     nonisolated private static let ffmpeg = ComponentLocator.Location(path: "/opt/homebrew/bin/ffmpeg", source: .homebrew)
 
+    /// A component card as the read gives it: typed by its problem, or classified by the
+    /// engine (`component` is the one the yt-dlp output or the missing binary named).
     private func issue(
         _ link: String,
         _ kind: LinkFailureKind,
         reason: String = "r",
         detail: String? = nil,
-        problem: ComponentProblem? = nil
+        problem: ComponentProblem? = nil,
+        component: FailureComponent? = nil
     ) -> NewDownloadIssue {
-        NewDownloadIssue(url: link, host: "youtube.com", reason: reason, detail: detail,
-                         kind: kind, recovery: .components, keepsLink: true, componentProblem: problem)
+        let failure = problem == nil
+            ? MoongateCore.Failure(
+                kind: kind == .componentOutdated ? .componentOutdated : .componentMissing,
+                stage: .analyze,
+                component: component
+            )
+            : nil
+        return NewDownloadIssue(url: link, host: "youtube.com", reason: reason, detail: detail,
+                                kind: kind, recovery: .components, keepsLink: true, componentProblem: problem,
+                                failure: failure)
     }
 
     private func waitUntil(
@@ -1046,6 +1071,8 @@ final class FakeComponentManager: ComponentManaging, @unchecked Sendable {
 private actor ScriptedDownloadEngine: DownloadEngine {
     enum Step: Sendable {
         case success
+        /// An outdated-downloader failure with this shown reason, classified as the
+        /// engine's yt-dlp boundary does.
         case failure(String)
     }
 
@@ -1078,7 +1105,10 @@ private actor ScriptedDownloadEngine: DownloadEngine {
                 FileManager.default.temporaryDirectory.appendingPathComponent("component-wiring.mp4")
             ])
         case .failure(let reason):
-            throw MoongateError.downloadFailed(reason)
+            throw ClassifiedError(
+                failure: MoongateCore.Failure(kind: .componentOutdated, stage: .download),
+                legacy: .downloadFailed(reason)
+            )
         }
     }
 

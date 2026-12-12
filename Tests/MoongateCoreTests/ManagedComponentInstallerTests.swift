@@ -894,6 +894,91 @@ final class ManagedComponentLocalToolsTests: XCTestCase {
         XCTAssertNotEqual(slow.exitCode, 0)
     }
 
+    func testFoundationRunnerRethrowsTheFoundationLaunchError() async {
+        let runner = FoundationComponentProcessRunner()
+        do {
+            _ = try await runner.run(URL(fileURLWithPath: "/nonexistent/moongate-tool"), arguments: [], timeout: 5)
+            XCTFail("launching a missing file must throw")
+        } catch {
+            // The installer folds `String(describing: error)` into its message, so the error stays Foundation's.
+            XCTAssertEqual((error as NSError).domain, NSCocoaErrorDomain)
+        }
+    }
+
+    func testFoundationRunnerKeepsTheWholeStandardError() async throws {
+        let runner = FoundationComponentProcessRunner()
+        let result = try await runner.run(
+            URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "i=0; while [ $i -lt 700 ]; do printf '%063d\\n' $i >&2; i=$((i+1)); done"],
+            timeout: 10
+        )
+        XCTAssertEqual(result.exitCode, 0)
+        XCTAssertEqual(result.standardError.utf8.count, 700 * 64)
+    }
+
+    func testFoundationRunnerTimeoutSendsSIGTERMThenKillsOnlyTheProcessAfterTwoSeconds() async throws {
+        let runner = FoundationComponentProcessRunner()
+        let start = Date()
+        // TERM is ignored, so only the SIGKILL 2 s later ends it; the background child is not in scope.
+        let result = try await runner.run(
+            URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "trap '' TERM; sleep 20 >/dev/null 2>&1 & echo $!; while :; do sleep 0.05; done"],
+            timeout: 0.3
+        )
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertTrue(result.timedOut)
+        XCTAssertEqual(result.exitCode, SIGKILL)
+        XCTAssertGreaterThanOrEqual(elapsed, 2.2)
+        XCTAssertLessThan(elapsed, 6)
+        let child = try XCTUnwrap(Int32(result.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)))
+        XCTAssertEqual(kill(child, 0), 0, "the child must survive a process-only kill")
+        kill(child, SIGKILL)
+    }
+
+    func testFoundationRunnerTermEndsACooperativeProcess() async throws {
+        let runner = FoundationComponentProcessRunner()
+        let start = Date()
+        let result = try await runner.run(
+            URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "trap 'echo got-term; exit 7' TERM; while :; do sleep 0.05; done"],
+            timeout: 0.3
+        )
+        XCTAssertTrue(result.timedOut)
+        XCTAssertEqual(result.exitCode, 7)
+        XCTAssertEqual(result.standardOutput, "got-term\n")
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+    }
+
+    func testFoundationRunnerReturnsWhenAGrandchildKeepsThePipeOpen() async throws {
+        let runner = FoundationComponentProcessRunner()
+        let start = Date()
+        let result = try await runner.run(
+            URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "sleep 60 & echo $!; exit 0"],
+            timeout: 30
+        )
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertEqual(result.exitCode, 0)
+        XCTAssertFalse(result.timedOut)
+        XCTAssertLessThan(elapsed, FoundationComponentProcessRunner.eofGrace + 5)
+        let child = try XCTUnwrap(Int32(result.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)))
+        kill(child, SIGKILL)
+    }
+
+    func testFoundationRunnerIgnoresTaskCancellation() async throws {
+        let runner = FoundationComponentProcessRunner()
+        let task = Task {
+            try await runner.run(URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", "sleep 0.5; echo done"], timeout: 10)
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        task.cancel()
+        // The installer checks cancellation between steps; a started run always finishes.
+        let result = try await task.value
+        XCTAssertEqual(result.exitCode, 0)
+        XCTAssertEqual(result.standardOutput, "done\n")
+        XCTAssertFalse(result.timedOut)
+    }
+
     func testRealZipinfoAndDittoUnpackSingleExecutable() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("ditto-\(UUID().uuidString)", isDirectory: true)

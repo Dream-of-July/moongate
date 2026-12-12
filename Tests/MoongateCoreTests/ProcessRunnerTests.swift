@@ -66,6 +66,16 @@ final class ProcessRunnerTests: XCTestCase {
         XCTAssertFalse(outcome.pipesLeftOpen)
     }
 
+    func testTrimsOnlyAnUnterminatedLastLineWhenAsked() async throws {
+        let script = "printf ' kept \\n  tail  '"
+        let plain = Lines()
+        _ = try await run(script, ProcessRunOptions(stopPolicy: .killTree), lines: plain)
+        XCTAssertEqual(plain.lines(.stdout), [" kept ", "  tail  "])
+        let trimmed = Lines()
+        _ = try await run(script, ProcessRunOptions(stopPolicy: .killTree, trimsUnterminatedLastLine: true), lines: trimmed)
+        XCTAssertEqual(trimmed.lines(.stdout), [" kept ", "tail"])
+    }
+
     func testCollectsStdoutAndCapsTheStderrTail() async throws {
         let lines = Lines()
         let (outcome, _) = try await run(
@@ -294,6 +304,26 @@ final class ProcessRunnerTests: XCTestCase {
         let child = try XCTUnwrap(lines.lines(.stdout).first.flatMap { Int32($0.dropFirst(6)) })
         XCTAssertEqual(kill(child, 0), 0, "process-only scope must not reach the child")
         kill(child, SIGKILL)
+    }
+
+    func testStallUsesItsOwnStopPolicy() async throws {
+        let lines = Lines()
+        let (outcome, elapsed) = try await run(
+            "trap 'echo got-int' INT; echo ready; sleep 30",
+            ProcessRunOptions(
+                stallTimeout: 0.4,
+                stallCheckInterval: 0.1,
+                stopPolicy: .interruptThenKill(grace: 3, scope: .directChildren),
+                stallStopPolicy: .kill(scope: .directChildren),
+                eofGrace: 0.5
+            ),
+            lines: lines
+        )
+        XCTAssertEqual(outcome.endReason, .stalled)
+        XCTAssertTrue(outcome.signaled)
+        XCTAssertEqual(outcome.status, SIGKILL)
+        XCTAssertEqual(lines.lines(.stdout), ["ready"], "no SIGINT on a stall")
+        XCTAssertLessThan(elapsed, 2.5)
     }
 
     func testFirstStopReasonWins() async throws {

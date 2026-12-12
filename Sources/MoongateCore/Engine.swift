@@ -8,24 +8,6 @@ public func makeDefaultEngine() -> any DownloadEngine {
 
 // MARK: - 跨线程小工具
 
-/// 进程输出缓冲（多队列并发写入时加锁）。
-private final class DataBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage = Data()
-
-    func append(_ data: Data) {
-        lock.lock()
-        storage.append(data)
-        lock.unlock()
-    }
-
-    var data: Data {
-        lock.lock()
-        defer { lock.unlock() }
-        return storage
-    }
-}
-
 /// yt-dlp 合并前分轨文件与合并临时文件的命名规则，取消清理和「在磁盘上找视频」共用。
 /// 同一视频的其它版本在 "[id]" 后带编号，如 "<title> [id] 2.f137.mp4"。
 /// yt-dlp 把每路流命名为 "<title> [id].f<format_id>.<ext>"，合并中间文件为 "<title> [id].temp.<ext>"。
@@ -68,216 +50,18 @@ private final class PathCollector: @unchecked Sendable {
     }
 }
 
-/// 持有子进程引用，支持跨任务取消与超时标记。
-private final class ProcessBox: @unchecked Sendable {
+/// Set once by a task cancellation handler, read from process callbacks.
+private final class CancellationFlag: @unchecked Sendable {
     private let lock = NSLock()
-    private var process: Process?
-    private var cancelled = false
-    private var timedOutFlag = false
-
-    /// 返回 true 表示注册前已请求取消，调用方需立即终止子进程。
-    func register(_ p: Process) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        process = p
-        return cancelled
-    }
-
-    func cancel() {
-        lock.lock()
-        cancelled = true
-        let p = process
-        lock.unlock()
-        guard let p, p.isRunning else { return }
-        p.terminate()
-        // SIGTERM 不进树也可能被无视：3 秒后整棵进程树 SIGKILL 兜底，
-        // 防止孙进程占着管道写端让 EOF 永不到来。
-        DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
-            if p.isRunning {
-                TaskControlToken.signalTree(p.processIdentifier, SIGKILL)
-            }
-        }
-    }
-
-    var isCancelled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelled
-    }
-
-    func markTimedOut() {
-        lock.lock()
-        timedOutFlag = true
-        lock.unlock()
-    }
-
-    var timedOut: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return timedOutFlag
-    }
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
 }
 
-/// 流式下载进程的共享状态：stdout 行缓冲（半行拼接）、stderr 尾部、单次 resume 保护。
 /// 进程停滞（看门狗超时无任何输出被强杀）。调用方据此映射为各自的友好错误。
 struct ProcessStalledError: Error {}
 
-private final class StreamingState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var process: Process?
-    private var cancelled = false
-    private var resumed = false
-    private var lineBuffer = Data()
-    private var stderrData = Data()
-    private let stderrLimit = 16 * 1024
-    private var lastActivity = Date()
-    private var stalledFlag = false
-    private var stallTimer: DispatchSourceTimer?
-
-    func register(_ p: Process) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        process = p
-        lastActivity = Date()
-        return cancelled
-    }
-
-    /// 刷新活动时间（有任何输出 / 暂停期间由看门狗代为刷新）。
-    func touch() {
-        lock.lock()
-        lastActivity = Date()
-        lock.unlock()
-    }
-
-    var isStalled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return stalledFlag
-    }
-
-    /// 看门狗：静默超过 timeout 则标记停滞并强杀进程树（含子进程）。
-    func killIfSilent(longerThan timeout: TimeInterval) {
-        lock.lock()
-        let silent = Date().timeIntervalSince(lastActivity) > timeout
-        if silent { stalledFlag = true }
-        let p = process
-        lock.unlock()
-        guard silent, let p, p.isRunning else { return }
-        let pid = p.processIdentifier
-        for child in Self.childProcessIDs(of: pid) {
-            kill(child, SIGKILL)
-        }
-        if p.isRunning { kill(pid, SIGKILL) }
-    }
-
-    func setStallTimer(_ timer: DispatchSourceTimer) {
-        lock.lock()
-        stallTimer = timer
-        lock.unlock()
-    }
-
-    func cancelStallTimer() {
-        lock.lock()
-        let timer = stallTimer
-        stallTimer = nil
-        lock.unlock()
-        timer?.cancel()
-    }
-
-    func cancel() {
-        lock.lock()
-        cancelled = true
-        let p = process
-        lock.unlock()
-        guard let p, p.isRunning else { return }
-        // 先发 SIGINT，让 yt-dlp 走自身的 KeyboardInterrupt 清理逻辑；
-        // 3 秒后仍未退出则先杀 ffmpeg 等子进程，再强杀 yt-dlp 本身。
-        p.interrupt()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
-            guard p.isRunning else { return }
-            let pid = p.processIdentifier
-            for child in Self.childProcessIDs(of: pid) {
-                kill(child, SIGKILL)
-            }
-            if p.isRunning { kill(pid, SIGKILL) }
-        }
-    }
-
-    /// 用 pgrep 找直接子进程（ffmpeg 等）。
-    private static func childProcessIDs(of pid: Int32) -> [Int32] {
-        let pgrep = Process()
-        pgrep.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        pgrep.arguments = ["-P", String(pid)]
-        let pipe = Pipe()
-        pgrep.standardOutput = pipe
-        pgrep.standardError = FileHandle.nullDevice
-        do { try pgrep.run() } catch { return [] }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        pgrep.waitUntilExit()
-        return String(decoding: data, as: UTF8.self)
-            .split(whereSeparator: \.isNewline)
-            .compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
-    }
-
-    var isCancelled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelled
-    }
-
-    func appendStderr(_ data: Data) {
-        lock.lock()
-        stderrData.append(data)
-        if stderrData.count > stderrLimit {
-            stderrData.removeFirst(stderrData.count - stderrLimit)
-        }
-        lastActivity = Date()
-        lock.unlock()
-    }
-
-    var stderrTail: String {
-        lock.lock()
-        defer { lock.unlock() }
-        return String(decoding: stderrData, as: UTF8.self)
-    }
-
-    /// 追加 stdout 数据，返回新凑齐的完整行（不含换行符）。
-    func consumeLines(appending data: Data) -> [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        lastActivity = Date()
-        lineBuffer.append(data)
-        var lines: [String] = []
-        while let index = lineBuffer.firstIndex(of: 0x0A) {
-            let lineData = lineBuffer.subdata(in: lineBuffer.startIndex..<index)
-            lineBuffer.removeSubrange(lineBuffer.startIndex...index)
-            var line = String(decoding: lineData, as: UTF8.self)
-            if line.hasSuffix("\r") { line.removeLast() }
-            if !line.isEmpty { lines.append(line) }
-        }
-        return lines
-    }
-
-    func flushRemainder() -> [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !lineBuffer.isEmpty else { return [] }
-        let line = String(decoding: lineBuffer, as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        lineBuffer.removeAll()
-        return line.isEmpty ? [] : [line]
-    }
-
-    func resumeOnce(_ body: () -> Void) {
-        lock.lock()
-        let shouldRun = !resumed
-        resumed = true
-        lock.unlock()
-        if shouldRun { body() }
-    }
-}
-
-private struct ProcessOutput {
+struct ProcessOutput {
     let status: Int32
     let stdout: Data
     let stderr: Data
@@ -961,6 +745,19 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         return await buildVideoInfo(sourceURL: trimmed, json: json)
     }
 
+    /// The read (`-J`) ran past its timeout. Today's sentence, classified here where the
+    /// timeout is known, so no screen has to read the sentence to know it is the network.
+    static func readTimedOutError() -> ClassifiedError {
+        ClassifiedError(
+            failure: Failure(kind: .network),
+            legacy: .analyzeFailed(CoreL10n.text(
+                en: "Parsing timed out. Check the network and retry.",
+                zhHans: "解析超时，请检查网络后重试",
+                zhHant: "解析逾時，請檢查網路後重試"
+            ))
+        )
+    }
+
     private enum YtDlpJSONResult {
         case success([String: Any])
         case failure(stderr: String)
@@ -973,20 +770,24 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         defer { cookie.cleanup() }
         var lastStderr = ""
         for attempt in 0..<2 {
-            let output = try await Self.runProcess(
-                executable: ytdlp,
-                arguments: ["-J", "--no-playlist", "--ffmpeg-location", ffmpegDir]
-                    + Self.systemProxyArguments() + cookie.args + [url],
-                // 90s 而非 60s：中国大陆经代理/VPN 访问时握手+TLS+deno 冷启动延迟更高。
-                timeout: 90
+            let output = try await Self.runCollecting(
+                ProcessSpec(
+                    executable: URL(fileURLWithPath: ytdlp),
+                    arguments: ["-J", "--no-playlist", "--ffmpeg-location", ffmpegDir]
+                        + Self.systemProxyArguments() + cookie.args + [url],
+                    environment: Self.subprocessEnvironment()
+                ),
+                options: ProcessRunOptions(
+                    lineStreams: [],
+                    collectStdout: true,
+                    stderrTailBytes: .max,
+                    // 90s 而非 60s：中国大陆经代理/VPN 访问时握手+TLS+deno 冷启动延迟更高。
+                    timeout: 90,
+                    stopPolicy: .terminateThenKill(grace: 3, scope: .tree),
+                    eofGrace: 10
+                )
             )
-            if output.timedOut {
-                throw MoongateError.analyzeFailed(CoreL10n.text(
-                    en: "Parsing timed out. Check the network and retry.",
-                    zhHans: "解析超时，请检查网络后重试",
-                    zhHant: "解析逾時，請檢查網路後重試"
-                ))
-            }
+            if output.timedOut { throw Self.readTimedOutError() }
             if output.status == 0,
                let object = try? JSONSerialization.jsonObject(with: output.stdout),
                var dict = object as? [String: Any] {
@@ -1045,7 +846,17 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         args += cookie.args
         args.append(url)
 
-        let output = try? await Self.runProcess(executable: ytdlp, arguments: args, timeout: 60)
+        let output = try? await Self.runCollecting(
+            ProcessSpec(executable: URL(fileURLWithPath: ytdlp), arguments: args, environment: Self.subprocessEnvironment()),
+            options: ProcessRunOptions(
+                lineStreams: [],
+                collectStdout: true,
+                stderrTailBytes: .max,
+                timeout: 60,
+                stopPolicy: .terminateThenKill(grace: 3, scope: .tree),
+                eofGrace: 10
+            )
+        )
         if Task.isCancelled { throw MoongateError.cancelled }
         guard output != nil else { return nil }
 
@@ -1332,10 +1143,20 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
 
     private func runFFProbe(on urlString: String) async -> ProbeInfo? {
         guard let ffprobe = ffprobePath() else { return nil }
-        guard let output = try? await Self.runProcess(
-            executable: ffprobe,
-            arguments: ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", urlString],
-            timeout: 20
+        guard let output = try? await Self.runCollecting(
+            ProcessSpec(
+                executable: URL(fileURLWithPath: ffprobe),
+                arguments: ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", urlString],
+                environment: Self.subprocessEnvironment()
+            ),
+            options: ProcessRunOptions(
+                lineStreams: [],
+                collectStdout: true,
+                stderrTailBytes: .max,
+                timeout: 20,
+                stopPolicy: .terminateThenKill(grace: 3, scope: .tree),
+                eofGrace: 10
+            )
         ), output.status == 0,
         let object = try? JSONSerialization.jsonObject(with: output.stdout),
         let dict = object as? [String: Any] else { return nil }
@@ -1493,12 +1314,24 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         }
         let lines = PathCollector()
         do {
-            _ = try await runStreamingProcess(
-                executable: ytdlp,
-                arguments: arguments + ["--simulate", "--print", ExistingDownload.Choice.template, request.url],
-                stallTimeout: 120,
-                isSuspended: { control?.isPaused ?? false },
-                onStart: { pid in control?.setActivePID(pid) }
+            _ = try await runStreaming(
+                ProcessSpec(
+                    executable: URL(fileURLWithPath: ytdlp),
+                    arguments: arguments + ["--simulate", "--print", ExistingDownload.Choice.template, request.url],
+                    environment: Self.subprocessEnvironment()
+                ),
+                program: "yt-dlp",
+                options: ProcessRunOptions(
+                    lineStreams: [.stdout],
+                    stderrTailBytes: 16 * 1024,
+                    stallTimeout: 120,
+                    isSuspended: { control?.isPaused ?? false },
+                    stopPolicy: .interruptThenKill(grace: 3, scope: .directChildren),
+                    stallStopPolicy: .kill(scope: .directChildren),
+                    trimsUnterminatedLastLine: true,
+                    eofGrace: 5,
+                    onStart: { pid in control?.setActivePID(pid) }
+                )
             ) { lines.append($0) }
             control?.setActivePID(0)
         } catch {
@@ -1609,17 +1442,29 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             printedPaths.reset()
             ownOutputNames.reset()
             do {
-                (status, stderrTail) = try await Self.runStreamingProcess(
-                    executable: ytdlp,
-                    arguments: args,
-                    // 停滞看门狗：10 分钟完全无输出视为挂死（暂停中不计时）。
-                    stallTimeout: 600,
-                    isSuspended: { control?.isPaused ?? false },
-                    onStart: { pid in
-                        // 登记主下载进程 pid：暂停时 TaskControlToken 向其进程树
-                        // （含派生的 ffmpeg）发 SIGSTOP/SIGCONT。
-                        control?.setActivePID(pid)
-                    }
+                (status, stderrTail) = try await Self.runStreaming(
+                    ProcessSpec(
+                        executable: URL(fileURLWithPath: ytdlp),
+                        arguments: args,
+                        environment: Self.subprocessEnvironment()
+                    ),
+                    program: "yt-dlp",
+                    options: ProcessRunOptions(
+                        lineStreams: [.stdout],
+                        stderrTailBytes: 16 * 1024,
+                        // 停滞看门狗：10 分钟完全无输出视为挂死（暂停中不计时）。
+                        stallTimeout: 600,
+                        isSuspended: { control?.isPaused ?? false },
+                        stopPolicy: .interruptThenKill(grace: 3, scope: .directChildren),
+                        stallStopPolicy: .kill(scope: .directChildren),
+                        trimsUnterminatedLastLine: true,
+                        eofGrace: 5,
+                        onStart: { pid in
+                            // 登记主下载进程 pid：暂停时 TaskControlToken 向其进程树
+                            // （含派生的 ffmpeg）发 SIGSTOP/SIGCONT。
+                            control?.setActivePID(pid)
+                        }
+                    )
                 ) { line in
                     Self.handleOutputLine(line, state: progressTracker, progress: progress)
                     if line.hasPrefix(destPrefix) { printedPaths.append(line) }
@@ -1762,14 +1607,26 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         let output = videoFile.deletingLastPathComponent()
             .appendingPathComponent("\(stem).\(lang).srt")
         try? FileManager.default.removeItem(at: output)
-        let result = try? await runStreamingProcess(
-            executable: ffmpeg,
-            arguments: ["-y", "-i", m3u8, output.path],
-            // 远端 m3u8 可能死链/停滞：1 分钟无输出即放弃该语言（try? 吞掉停滞错误）。
-            stallTimeout: 60,
-            isSuspended: { control?.isPaused ?? false },
-            // 登记 pid：暂停/取消也能管到这个收尾阶段的 ffmpeg。
-            onStart: { pid in control?.setActivePID(pid) },
+        let result = try? await runStreaming(
+            ProcessSpec(
+                executable: URL(fileURLWithPath: ffmpeg),
+                arguments: ["-y", "-i", m3u8, output.path],
+                environment: Self.subprocessEnvironment()
+            ),
+            program: "ffmpeg",
+            options: ProcessRunOptions(
+                lineStreams: [.stdout],
+                stderrTailBytes: 16 * 1024,
+                // 远端 m3u8 可能死链/停滞：1 分钟无输出即放弃该语言（try? 吞掉停滞错误）。
+                stallTimeout: 60,
+                isSuspended: { control?.isPaused ?? false },
+                stopPolicy: .interruptThenKill(grace: 3, scope: .directChildren),
+                stallStopPolicy: .kill(scope: .directChildren),
+                trimsUnterminatedLastLine: true,
+                eofGrace: 5,
+                // 登记 pid：暂停/取消也能管到这个收尾阶段的 ffmpeg。
+                onStart: { pid in control?.setActivePID(pid) }
+            ),
             onLine: { _ in }
         )
         control?.setActivePID(0)
@@ -1989,202 +1846,69 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
 
     // MARK: - 进程执行
 
-    /// 一次性进程：整体收集 stdout/stderr，可选超时；支持任务取消。
-    private static func runProcess(
-        executable: String,
-        arguments: [String],
-        timeout: TimeInterval?
+    /// Runs `spec` on `ProcessRunner` with the limits the call site states and collects the
+    /// whole output, mapping the end the way the run-once calls always have: a cancel throws
+    /// `MoongateError.cancelled` (also after a timeout), a timeout is reported in `timedOut`,
+    /// a launch failure throws `.analyzeFailed("Could not start <program>：…")`.
+    static func runCollecting(
+        _ spec: ProcessSpec,
+        options: ProcessRunOptions,
+        runner: any ProcessRunning = ProcessRunner()
     ) async throws -> ProcessOutput {
-        let box = ProcessBox()
-        let output: ProcessOutput = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ProcessOutput, Error>) in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let process = Process()
-                    process.executableURL = URL(fileURLWithPath: executable)
-                    process.arguments = arguments
-                    process.environment = Self.subprocessEnvironment()
-                    process.standardInput = FileHandle.nullDevice
-                    let outPipe = Pipe()
-                    let errPipe = Pipe()
-                    process.standardOutput = outPipe
-                    process.standardError = errPipe
-
-                    do {
-                        try process.run()
-                    } catch {
-                        let name = (executable as NSString).lastPathComponent
-                        continuation.resume(throwing: MoongateError.analyzeFailed("\(CoreL10n.text(en: "Could not start", zhHans: "无法启动", zhHant: "無法啟動")) \(name)：\(error.localizedDescription)"))
-                        return
-                    }
-                    if box.register(process) { process.terminate() }
-
-                    var timeoutItem: DispatchWorkItem?
-                    if let timeout {
-                        let item = DispatchWorkItem {
-                            if process.isRunning {
-                                box.markTimedOut()
-                                process.terminate()
-                                // SIGTERM 被无视时 3 秒后强杀整棵进程树兜底。
-                                DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
-                                    if process.isRunning {
-                                        TaskControlToken.signalTree(process.processIdentifier, SIGKILL)
-                                    }
-                                }
-                            }
-                        }
-                        timeoutItem = item
-                        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: item)
-                    }
-
-                    // 并发读两个管道，避免输出过大时互相阻塞。
-                    let outBuf = DataBuffer()
-                    let errBuf = DataBuffer()
-                    let group = DispatchGroup()
-                    group.enter()
-                    DispatchQueue.global().async {
-                        outBuf.append(outPipe.fileHandleForReading.readDataToEndOfFile())
-                        group.leave()
-                    }
-                    group.enter()
-                    DispatchQueue.global().async {
-                        errBuf.append(errPipe.fileHandleForReading.readDataToEndOfFile())
-                        group.leave()
-                    }
-                    process.waitUntilExit()
-                    // 子进程若把 stdout/stderr fd 传给了仍存活的孙进程，EOF 永不到来：
-                    // 进程退出后最多再等 10 秒读尾巴，防止 group.wait 永久阻塞蚕食线程。
-                    _ = group.wait(timeout: .now() + 10)
-                    timeoutItem?.cancel()
-
-                    continuation.resume(returning: ProcessOutput(
-                        status: process.terminationStatus,
-                        stdout: outBuf.data,
-                        stderr: errBuf.data,
-                        timedOut: box.timedOut
-                    ))
-                }
+        let cancelled = CancellationFlag()
+        let outcome: ProcessOutcome
+        do {
+            outcome = try await withTaskCancellationHandler {
+                try await runner.run(spec, options: options) { _, _ in }
+            } onCancel: {
+                cancelled.set()
             }
-        } onCancel: {
-            box.cancel()
+        } catch let error as ProcessLaunchError {
+            throw MoongateError.analyzeFailed("\(CoreL10n.text(en: "Could not start", zhHans: "无法启动", zhHant: "無法啟動")) \(error.executable)：\(error.underlying)")
         }
-        if box.isCancelled { throw MoongateError.cancelled }
-        return output
+        if cancelled.isSet || outcome.endReason == .cancelled { throw MoongateError.cancelled }
+        return ProcessOutput(
+            status: outcome.status,
+            stdout: outcome.stdout ?? Data(),
+            stderr: Data(outcome.stderrTail.utf8),
+            timedOut: outcome.endReason == .timedOut
+        )
     }
 
-    /// 流式进程：stdout 按行回调（处理半行到达），stderr 保留尾部 16KB。
-    /// internal：Burner 复用它跑 ffmpeg/ffprobe。currentDirectory 为 nil 时不改工作目录。
-    /// onStart 非空时在子进程成功启动后回调其 pid（用于登记到 TaskControlToken 实现暂停）；
-    /// 默认 nil 不改变现有调用行为。
-    /// stallTimeout 非空时启用停滞看门狗：进程连续这么多秒没有任何 stdout/stderr 输出
-    /// 即视为挂死，强杀进程树并抛 ProcessStalledError（isSuspended 返回 true 期间不计时，
-    /// 避免误杀被 SIGSTOP 暂停的进程）。
-    static func runStreamingProcess(
-        executable: String,
-        arguments: [String],
-        currentDirectory: URL? = nil,
-        stallTimeout: TimeInterval? = nil,
-        isSuspended: (@Sendable () -> Bool)? = nil,
-        onStart: (@Sendable (Int32) -> Void)? = nil,
+    /// Runs `spec` on `ProcessRunner` with the limits the call site states, delivers stdout
+    /// lines, and maps the end the way the old streaming runner always did: a cancel throws
+    /// `MoongateError.cancelled` (it wins over a stall), a stall throws `ProcessStalledError`,
+    /// a launch failure throws `.downloadFailed("Could not start <program>：…")`. `onStart` is
+    /// skipped when the task was cancelled before the launch.
+    static func runStreaming(
+        _ spec: ProcessSpec,
+        program: String,
+        options: ProcessRunOptions,
+        runner: any ProcessRunning = ProcessRunner(),
         onLine: @escaping @Sendable (String) -> Void
     ) async throws -> (status: Int32, stderrTail: String) {
-        let state = StreamingState()
-        let status: Int32 = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: executable)
-                process.arguments = arguments
-                process.environment = Self.subprocessEnvironment()
-                if let currentDirectory { process.currentDirectoryURL = currentDirectory }
-                process.standardInput = FileHandle.nullDevice
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                process.standardOutput = outPipe
-                process.standardError = errPipe
-
-                // 两条管道各自读到 EOF 后 leave；收尾统一等待，
-                // 消除 terminationHandler 与在途回调并发读同一管道的竞态。
-                let ioGroup = DispatchGroup()
-                ioGroup.enter()
-                ioGroup.enter()
-
-                outPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let data = handle.availableData
-                    if data.isEmpty {
-                        handle.readabilityHandler = nil
-                        ioGroup.leave()
-                        return
-                    }
-                    for line in state.consumeLines(appending: data) { onLine(line) }
-                }
-                errPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let data = handle.availableData
-                    if data.isEmpty {
-                        handle.readabilityHandler = nil
-                        ioGroup.leave()
-                        return
-                    }
-                    state.appendStderr(data)
-                }
-                process.terminationHandler = { finished in
-                    let status = finished.terminationStatus
-                    DispatchQueue.global().async {
-                        state.cancelStallTimer()
-                        // 等两条管道 EOF（带兜底超时，防极端情况下挂起）再收尾。
-                        _ = ioGroup.wait(timeout: .now() + 5)
-                        outPipe.fileHandleForReading.readabilityHandler = nil
-                        errPipe.fileHandleForReading.readabilityHandler = nil
-                        for line in state.flushRemainder() { onLine(line) }
-                        state.resumeOnce {
-                            // 用户取消优先于停滞（取消也会让进程无输出退出）
-                            if state.isStalled, !state.isCancelled {
-                                continuation.resume(throwing: ProcessStalledError())
-                            } else {
-                                continuation.resume(returning: status)
-                            }
-                        }
-                    }
-                }
-
-                do {
-                    try process.run()
-                } catch {
-                    process.terminationHandler = nil
-                    // 子进程未启动，管道不会有数据/EOF，手动配平 ioGroup。
-                    outPipe.fileHandleForReading.readabilityHandler = nil
-                    errPipe.fileHandleForReading.readabilityHandler = nil
-                    ioGroup.leave()
-                    ioGroup.leave()
-                    state.resumeOnce {
-                        continuation.resume(throwing: MoongateError.downloadFailed("\(CoreL10n.text(en: "Could not start yt-dlp", zhHans: "无法启动 yt-dlp", zhHant: "無法啟動 yt-dlp"))：\(error.localizedDescription)"))
-                    }
-                    return
-                }
-                if state.register(process) {
-                    state.cancel()
-                } else {
-                    onStart?(process.processIdentifier)
-                    if let stallTimeout {
-                        let timer = DispatchSource.makeTimerSource(queue: .global())
-                        let interval = max(5, min(15, stallTimeout / 4))
-                        timer.schedule(deadline: .now() + interval, repeating: interval)
-                        timer.setEventHandler {
-                            // 暂停（SIGSTOP）期间进程必然无输出：刷新计时而不是误杀。
-                            if isSuspended?() == true {
-                                state.touch()
-                                return
-                            }
-                            state.killIfSilent(longerThan: stallTimeout)
-                        }
-                        state.setStallTimer(timer)
-                        timer.resume()
-                    }
-                }
+        let cancelled = CancellationFlag()
+        var options = options
+        if let onStart = options.onStart {
+            options.onStart = { pid in
+                if !cancelled.isSet { onStart(pid) }
             }
-        } onCancel: {
-            state.cancel()
         }
-        if state.isCancelled { throw MoongateError.cancelled }
-        return (status, state.stderrTail)
+        let outcome: ProcessOutcome
+        do {
+            outcome = try await withTaskCancellationHandler {
+                try await runner.run(spec, options: options) { stream, line in
+                    if stream == .stdout { onLine(line) }
+                }
+            } onCancel: {
+                cancelled.set()
+            }
+        } catch let error as ProcessLaunchError {
+            throw MoongateError.downloadFailed("\(CoreL10n.text(en: "Could not start", zhHans: "无法启动", zhHant: "無法啟動")) \(program)：\(error.underlying)")
+        }
+        if cancelled.isSet || outcome.endReason == .cancelled { throw MoongateError.cancelled }
+        if outcome.endReason == .stalled { throw ProcessStalledError() }
+        return (outcome.status, outcome.stderrTail)
     }
 
     // MARK: - 杂项

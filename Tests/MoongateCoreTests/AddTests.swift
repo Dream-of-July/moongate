@@ -381,10 +381,12 @@ final class AddTests: XCTestCase {
         )
     }
 
+    /// A component card as the read gives it: classified by the engine.
     private func componentIssue(_ link: String, outdated: Bool) -> NewDownloadIssue {
         NewDownloadIssue(
             url: link, host: "example.com", reason: "Components",
-            kind: outdated ? .componentOutdated : .componentMissing, recovery: .components, keepsLink: true
+            kind: outdated ? .componentOutdated : .componentMissing, recovery: .components, keepsLink: true,
+            failure: MoongateCore.Failure(kind: outdated ? .componentOutdated : .componentMissing, stage: .analyze)
         )
     }
 

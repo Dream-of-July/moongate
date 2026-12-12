@@ -28,8 +28,7 @@ extension ComponentManager: ComponentManaging {}
 
 // MARK: Repair routing
 
-/// Which component problem a failure is, when the code that produced it knows. Routing by
-/// this type comes before reading the failure text.
+/// Which component problem an add card's failure is, when the code that produced it knows.
 enum ComponentProblem: Equatable, Sendable {
     /// Burning subtitles needs an ffmpeg that can render them (libass, Homebrew's ffmpeg-full).
     /// A plain ffmpeg that can only merge does not help.
@@ -61,54 +60,11 @@ enum DownloadComponentRepair: Equatable, Sendable {
         return nil
     }
 
-    private static let ffmpegMarkers = ["ffmpeg", "ffprobe"]
-    private static let runtimeMarkers = [
-        "deno", "javascript runtime", "js runtime", "script runtime",
-    ]
-
     /// The repair for a typed component problem.
     static func repair(for problem: ComponentProblem) -> DownloadComponentRepair {
         switch problem {
         case .subtitleRenderer: return .homebrewSheet
         case .preparation: return .install
-        }
-    }
-
-    /// A problem recognisable from text the app wrote itself, in any of its languages
-    /// (queue failures are kept as text only).
-    static func problem(in text: String) -> ComponentProblem? {
-        let lower = text.lowercased()
-        func mentions(_ key: String) -> Bool {
-            ResolvedLanguage.allCases.contains { language in
-                lower.contains(LocalizedStrings.string(key, language: language).lowercased())
-            }
-        }
-        if mentions(L.Download.failureSubtitleComponentMissing) { return .subtitleRenderer }
-        if mentions(L.Components.preparationFailed) { return .preparation }
-        return nil
-    }
-
-    /// The repair for a classified failure. `text` is the shown reason plus its detail.
-    /// `ffmpegMissing` means "no ffmpeg at all, so nothing can merge": it is asked only when
-    /// the text names no component. Burning subtitles needs more than that (an ffmpeg with
-    /// libass); that failure is routed by `ComponentProblem.subtitleRenderer` instead.
-    static func repair(
-        kind: LinkFailureKind?,
-        text: String,
-        ffmpegMissing: () -> Bool
-    ) -> DownloadComponentRepair? {
-        switch kind {
-        case .componentOutdated:
-            return .update(.outdatedDownloader)
-        case .componentMissing:
-            if let problem = problem(in: text) { return repair(for: problem) }
-            let lower = text.lowercased()
-            if ffmpegMarkers.contains(where: lower.contains) { return .homebrewSheet }
-            if runtimeMarkers.contains(where: lower.contains) { return .update(.missingScriptRuntime) }
-            if lower.contains("yt-dlp") { return .install }
-            return ffmpegMissing() ? .homebrewSheet : .install
-        default:
-            return nil
         }
     }
 
@@ -132,32 +88,18 @@ enum DownloadComponentRepair: Equatable, Sendable {
         }
     }
 
-    /// The repair for a failed download: the classified failure first, then typed
-    /// "binary not found", then the text.
-    static func repair(for error: Error, reason: String, ffmpegMissing: () -> Bool) -> DownloadComponentRepair? {
-        if let failure = error.moongateFailure {
-            return repair(for: failure, ffmpegMissing: ffmpegMissing)
-        }
-        if case .binaryNotFound(let name)? = error.legacyMoongateError {
-            return name == "yt-dlp" ? .install : .homebrewSheet
-        }
-        return repair(
-            kind: LinkFailureClassifier.classify(diagnostic: reason),
-            text: reason,
-            ffmpegMissing: ffmpegMissing
-        )
+    /// The repair for a failed download. Every failure an update can fix is classified
+    /// where it happens (the yt-dlp boundary, component preparation, a missing binary), so
+    /// an error without a classified failure has no component repair.
+    static func repair(for error: Error, ffmpegMissing: () -> Bool) -> DownloadComponentRepair? {
+        error.moongateFailure.flatMap { repair(for: $0, ffmpegMissing: ffmpegMissing) }
     }
 
-    /// For an add card's failure.
+    /// For an add card's failure: the typed problem, else the classified failure.
     static func repair(for issue: NewDownloadIssue, ffmpegMissing: () -> Bool) -> DownloadComponentRepair? {
         guard issue.recovery == .components else { return nil }
         if let problem = issue.componentProblem { return repair(for: problem) }
-        if let failure = issue.failure { return repair(for: failure, ffmpegMissing: ffmpegMissing) }
-        return repair(
-            kind: issue.kind,
-            text: [issue.reason, issue.detail ?? ""].joined(separator: " "),
-            ffmpegMissing: ffmpegMissing
-        )
+        return issue.failure.flatMap { repair(for: $0, ffmpegMissing: ffmpegMissing) }
     }
 }
 

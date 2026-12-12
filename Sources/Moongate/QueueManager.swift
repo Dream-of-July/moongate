@@ -264,11 +264,9 @@ final class QueueManager: ObservableObject {
         var needsLogin: QueueLoginPrompt? = nil
         /// Set while the item waits for download components to be prepared or updated.
         var componentActivity: ComponentService.Activity? = nil
-        /// The typed component problem behind this item's failure, when known (a failed
-        /// preparation), so its fix installs yt-dlp/deno instead of guessing from the text.
-        var componentProblem: ComponentProblem? = nil
         /// The classified cause of the last failure, when the code that failed knew it.
-        /// In memory only; read before the failure text, and only while the stage is `.failed`.
+        /// In memory only, and read only while the stage is `.failed`. The fix action and
+        /// the library's failure kind come from it alone, never from the failure text.
         var failure: MoongateCore.Failure? = nil
         /// 本项流水线的控制令牌；retry 时换新的（旧的已 cancel）。
         var control: TaskControlToken
@@ -447,7 +445,7 @@ final class QueueManager: ObservableObject {
     /// Repairs a person asked for with a failed item's fix action. They run on the item
     /// itself, right before its retried download, so it shows 「正在更新下载组件…」.
     private var pendingComponentRepairs: [UUID: (
-        repair: DownloadComponentRepair, reason: String, problem: ComponentProblem?, failure: MoongateCore.Failure?
+        repair: DownloadComponentRepair, reason: String, failure: MoongateCore.Failure?
     )] = [:]
 
     /// Called right before a finished/failed task runs again. The owner uses
@@ -1612,7 +1610,6 @@ final class QueueManager: ObservableObject {
         try checkDownloadSpace(context)
         var repairUsed = false
         if let components {
-            update(id, generation: generation) { $0.componentProblem = nil }
             if let pending = pendingComponentRepairs.removeValue(forKey: id) {
                 repairUsed = true
                 let outcome = await runComponentRepair(pending.repair, components: components, context: context)
@@ -1620,9 +1617,6 @@ final class QueueManager: ObservableObject {
                 // The person asked for it: download once more unless the repair could not have
                 // helped. Then keep today's failure and its fix action, without a pointless download.
                 guard outcome.allowsRequestedRetry else {
-                    if let problem = pending.problem {
-                        update(id, generation: generation) { $0.componentProblem = problem }
-                    }
                     let legacy = MoongateError.downloadFailed(pending.reason)
                     if let failure = pending.failure {
                         throw ClassifiedError(failure: failure, legacy: legacy)
@@ -1639,7 +1633,6 @@ final class QueueManager: ObservableObject {
                 clearComponentActivity(id: id, generation: generation)
                 guard ensureRunActive(context), !(error is CancellationError) else { return nil }
                 let failure = error as? ComponentPreparationFailed ?? ComponentPreparationFailed(reason: "")
-                update(id, generation: generation) { $0.componentProblem = .preparation }
                 throw ClassifiedError(
                     failure: failure.classified,
                     legacy: .downloadFailed(failure.queueReason)
@@ -1657,7 +1650,6 @@ final class QueueManager: ObservableObject {
                   ensureRunActive(context),
                   let repair = DownloadComponentRepair.repair(
                       for: error,
-                      reason: Self.shortReason(of: error),
                       ffmpegMissing: { components.isMergingFFmpegMissing() }
                   ),
                   repair.isAutomatic else {
@@ -1747,7 +1739,7 @@ final class QueueManager: ObservableObject {
     func retryRepairingComponents(_ id: UUID, repair: DownloadComponentRepair) -> Bool {
         guard components != nil, repair.isAutomatic,
               let current = item(id), case .failed(let reason) = current.stage else { return false }
-        pendingComponentRepairs[id] = (repair, reason, current.componentProblem, current.failure)
+        pendingComponentRepairs[id] = (repair, reason, current.failure)
         retry(id)
         if item(id)?.task == nil {
             // Not started (for example recognition is not ready): do not leave a stale repair.
@@ -1757,29 +1749,15 @@ final class QueueManager: ObservableObject {
     }
 
     /// The repair a failed item's fix action should run, or nil when it is not a component
-    /// problem. The classified failure comes first; without one, a typed problem (a failed
-    /// preparation), then the text.
+    /// problem. Read from the classified failure only: every component failure the queue
+    /// can show is classified where it happens (the yt-dlp boundary, component preparation,
+    /// a missing binary), and a failure without one has no component repair.
     func componentRepair(for id: UUID) -> DownloadComponentRepair? {
-        guard let current = item(id), case .failed(let reason) = current.stage else { return nil }
-        let ffmpegMissing = {
+        guard let current = item(id), case .failed = current.stage, let failure = current.failure else { return nil }
+        return DownloadComponentRepair.repair(for: failure) {
             self.components?.isMergingFFmpegMissing()
                 ?? (ComponentLocator.standard.locate(.ffmpeg) == nil)
         }
-        if let failure = current.failure {
-            return DownloadComponentRepair.repair(for: failure, ffmpegMissing: ffmpegMissing)
-        }
-        let kind = LinkFailureClassifier.classify(diagnostic: reason)
-        if let problem = current.componentProblem, kind == .componentMissing {
-            return DownloadComponentRepair.repair(for: problem)
-        }
-        return DownloadComponentRepair.repair(
-            kind: kind,
-            text: reason,
-            ffmpegMissing: {
-                components?.isMergingFFmpegMissing()
-                    ?? (ComponentLocator.standard.locate(.ffmpeg) == nil)
-            }
-        )
     }
 
     /// Makes an H.265 download open in the system player. Nothing is
@@ -2146,7 +2124,6 @@ final class QueueManager: ObservableObject {
             $0.postDownloadProcessingKind = nil
             $0.partialFailure = false
             $0.needsLogin = nil
-            $0.componentProblem = nil
             $0.failure = nil
             $0.executedModels = .init()
             $0.statusText = skipDownload ? nil : CoreL10n.t(L.Queue.retryDownloadAndProcess)

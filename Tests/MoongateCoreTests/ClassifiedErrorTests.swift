@@ -174,11 +174,25 @@ final class ClassifiedErrorTests: XCTestCase {
                         denoInstalled: { true }, log: quietLog(), recent: RecentFailures()
                     ) else { continue }
                     let label = "\(name) \(stage.rawValue) \(hasCookies)"
-                    same(
-                        ViewModel.newDownloadIssue(for: wrapped, urlString: Self.youtube, title: "T"),
-                        ViewModel.newDownloadIssue(for: wrapped.legacy, urlString: Self.youtube, title: "T"),
-                        label
-                    )
+                    let typed = ViewModel.newDownloadIssue(for: wrapped, urlString: Self.youtube, title: "T")
+                    let plain = ViewModel.newDownloadIssue(for: wrapped.legacy, urlString: Self.youtube, title: "T")
+                    if let text = LegacyTextFailureRouting.addCard(for: wrapped.legacy) {
+                        // The sentence the text routing made of it, now from the typed failure.
+                        XCTAssertEqual(
+                            LegacyTextFailureRouting.AddCard(
+                                kind: typed.kind, reason: typed.reason, detail: typed.detail, recovery: typed.recovery
+                            ),
+                            text,
+                            label
+                        )
+                        XCTAssertEqual(typed.url, plain.url, label)
+                        XCTAssertEqual(typed.host, plain.host, label)
+                        XCTAssertEqual(typed.title, plain.title, label)
+                        XCTAssertEqual(typed.keepsLink, plain.keepsLink, label)
+                        XCTAssertEqual(typed.componentProblem, plain.componentProblem, label)
+                    } else {
+                        same(typed, plain, label)
+                    }
                 }
             }
         }
@@ -198,7 +212,7 @@ final class ClassifiedErrorTests: XCTestCase {
             failure: MoongateCore.Failure(kind: .componentMissing, component: .ytDlp),
             legacy: .binaryNotFound("yt-dlp")
         )
-        XCTAssertEqual(DownloadComponentRepair.repair(for: wrapped, reason: "", ffmpegMissing: { false }), .install)
+        XCTAssertEqual(DownloadComponentRepair.repair(for: wrapped, ffmpegMissing: { false }), .install)
     }
 
     // MARK: The queue end to end

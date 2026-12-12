@@ -3,9 +3,9 @@ import MoongateMobileCore
 @testable import Moongate
 @testable import MoongateCore
 
-/// Every consumer now reads the classified `Failure` first and falls back to
-/// the text only without one. For every input the typed path must give the
-/// same repair action and the same kind as the text path did.
+/// Every consumer reads only the classified `Failure`; the text routing it replaced is kept
+/// frozen in `LegacyTextFailureRouting`. For every input the typed path must give the same
+/// repair action and the same kind as that text routing did.
 @MainActor
 final class FailureConsumerParityTests: XCTestCase {
     private static let urls = [
@@ -39,9 +39,7 @@ final class FailureConsumerParityTests: XCTestCase {
     private func textQueueRepair(
         reason: String, problem: ComponentProblem?, ffmpegMissing: Bool
     ) -> DownloadComponentRepair? {
-        let kind = LinkFailureClassifier.classify(diagnostic: reason)
-        if let problem, kind == .componentMissing { return DownloadComponentRepair.repair(for: problem) }
-        return DownloadComponentRepair.repair(kind: kind, text: reason, ffmpegMissing: { ffmpegMissing })
+        LegacyTextFailureRouting.queueRepair(reason: reason, problem: problem, ffmpegMissing: ffmpegMissing)
     }
 
     private func inEveryLanguage(_ body: () throws -> Void) rethrows {
@@ -72,8 +70,8 @@ final class FailureConsumerParityTests: XCTestCase {
                             for ffmpegMissing in [false, true] {
                                 // The auto repair after a failed download.
                                 XCTAssertEqual(
-                                    DownloadComponentRepair.repair(for: wrapped, reason: reason, ffmpegMissing: { ffmpegMissing }),
-                                    DownloadComponentRepair.repair(for: wrapped.legacy, reason: reason, ffmpegMissing: { ffmpegMissing }),
+                                    DownloadComponentRepair.repair(for: wrapped, ffmpegMissing: { ffmpegMissing }),
+                                    textQueueRepair(reason: reason, problem: nil, ffmpegMissing: ffmpegMissing),
                                     label
                                 )
                                 // The fix action of the failed item.
@@ -84,9 +82,9 @@ final class FailureConsumerParityTests: XCTestCase {
                                 )
                             }
                             // The kind the library list and its action use.
-                            let textKind = LibraryWorkspaceModel.liveFailureKind(raw: reason, needsLogin: needsLogin, failure: nil)
+                            let textKind = LegacyTextFailureRouting.liveKind(reason: reason, needsLogin: needsLogin)
                             let typedKind = LibraryWorkspaceModel.liveFailureKind(
-                                raw: reason, needsLogin: needsLogin, failure: wrapped.failure
+                                needsLogin: needsLogin, failure: wrapped.failure
                             )
                             XCTAssertEqual(typedKind, textKind, label)
                             for state in [LibraryItemState.failed, .needsAttention] {
@@ -188,10 +186,16 @@ final class FailureConsumerParityTests: XCTestCase {
                                 denoInstalled: { deno }, log: log, recent: RecentFailures()
                             ) else { continue }
                             let typed = ViewModel.newDownloadIssue(for: wrapped, urlString: url, title: nil)
-                            let text = ViewModel.newDownloadIssue(for: wrapped.legacy, urlString: url, title: nil)
                             let label = "\(name) \(url) \(stage.rawValue) deno \(deno) \(CoreL10n.language)"
                             XCTAssertEqual(typed.failure, wrapped.failure, label)
-                            XCTAssertNil(text.failure, label)
+                            let text: LegacyTextFailureRouting.AddCard
+                            if let card = LegacyTextFailureRouting.addCard(for: wrapped.legacy) {
+                                text = card
+                            } else {
+                                // Sign-in: never classified by text, so the plain error gives the reference.
+                                let plain = ViewModel.newDownloadIssue(for: wrapped.legacy, urlString: url, title: nil)
+                                text = .init(kind: plain.kind, reason: plain.reason, detail: plain.detail, recovery: plain.recovery)
+                            }
                             XCTAssertEqual(typed.kind, text.kind, label)
                             XCTAssertEqual(typed.recovery, text.recovery, label)
                             XCTAssertEqual(typed.reason, text.reason, label)
@@ -199,7 +203,7 @@ final class FailureConsumerParityTests: XCTestCase {
                             for ffmpegMissing in [false, true] {
                                 XCTAssertEqual(
                                     DownloadComponentRepair.repair(for: typed, ffmpegMissing: { ffmpegMissing }),
-                                    DownloadComponentRepair.repair(for: text, ffmpegMissing: { ffmpegMissing }),
+                                    LegacyTextFailureRouting.addCardRepair(text, ffmpegMissing: ffmpegMissing),
                                     label
                                 )
                             }
@@ -235,8 +239,8 @@ final class FailureConsumerParityTests: XCTestCase {
                     )
                 }
                 XCTAssertEqual(
-                    LibraryWorkspaceModel.liveFailureKind(raw: reason, needsLogin: false, failure: failure),
-                    LibraryWorkspaceModel.liveFailureKind(raw: reason, needsLogin: false, failure: nil)
+                    LibraryWorkspaceModel.liveFailureKind(needsLogin: false, failure: failure),
+                    LegacyTextFailureRouting.liveKind(reason: reason, needsLogin: false)
                 )
             }
         }
@@ -253,26 +257,37 @@ final class FailureConsumerParityTests: XCTestCase {
                 )
             }
             XCTAssertEqual(
-                LibraryWorkspaceModel.liveFailureKind(raw: message, needsLogin: false, failure: failure),
-                LibraryWorkspaceModel.liveFailureKind(raw: message, needsLogin: false, failure: nil)
+                LibraryWorkspaceModel.liveFailureKind(needsLogin: false, failure: failure),
+                LegacyTextFailureRouting.liveKind(reason: message, needsLogin: false)
             )
         }
     }
 
+    /// The engine throws a missing binary classified (see `ytDlpPath`, `ffmpegDirectory`).
+    /// The repairs are the ones the plain `binaryNotFound` branch gave: install for yt-dlp,
+    /// the Homebrew sheet for ffmpeg, whatever else is missing.
     func testMissingBinaryIsTheSameTypedAndPlain() {
-        for (name, component) in [("yt-dlp", FailureComponent.ytDlp), ("ffmpeg", .ffmpeg)] {
+        for (name, component, expected) in [
+            ("yt-dlp", FailureComponent.ytDlp, DownloadComponentRepair.install),
+            ("ffmpeg", .ffmpeg, .homebrewSheet),
+        ] {
             let plain = MoongateError.binaryNotFound(name)
             let wrapped = ClassifiedError(
                 failure: MoongateCore.Failure(kind: .componentMissing, component: component), legacy: plain
             )
+            let typed = ViewModel.newDownloadIssue(for: wrapped, urlString: Self.urls[0], title: nil)
             for ffmpegMissing in [false, true] {
+                XCTAssertEqual(DownloadComponentRepair.repair(for: wrapped, ffmpegMissing: { ffmpegMissing }), expected, name)
+                XCTAssertEqual(DownloadComponentRepair.repair(for: typed, ffmpegMissing: { ffmpegMissing }), expected, name)
                 XCTAssertEqual(
-                    DownloadComponentRepair.repair(for: wrapped, reason: "", ffmpegMissing: { ffmpegMissing }),
-                    DownloadComponentRepair.repair(for: plain, reason: "", ffmpegMissing: { ffmpegMissing }),
-                    name
+                    DownloadComponentRepair.repair(for: typed, ffmpegMissing: { ffmpegMissing }),
+                    LegacyTextFailureRouting.repair(
+                        kind: typed.kind, text: [typed.reason, typed.detail ?? ""].joined(separator: " "),
+                        ffmpegMissing: { ffmpegMissing }
+                    ),
+                    "the add card's repair is the one its text gave: \(name)"
                 )
             }
-            let typed = ViewModel.newDownloadIssue(for: wrapped, urlString: Self.urls[0], title: nil)
             let text = ViewModel.newDownloadIssue(for: plain, urlString: Self.urls[0], title: nil)
             XCTAssertEqual(typed.kind, text.kind)
             XCTAssertEqual(typed.recovery, text.recovery)
@@ -288,6 +303,72 @@ final class FailureConsumerParityTests: XCTestCase {
         }
         XCTAssertEqual(reason, CoreL10n.t(L.Download.reprocessSourceVideoMissing))
         XCTAssertEqual(error.localizedDescription, MoongateError.analyzeFailed(reason).localizedDescription)
+    }
+
+    /// The read timeout is the one sentence the engine threw unclassified that the text routing
+    /// read as a kind (English "timed out" → network). It is now classified at the throw site.
+    /// The sentence is today's; the add card offers the same retry in every language, and in
+    /// English it is exactly what the text gave. In Chinese the text found no marker, so the
+    /// card now says it is the network, as the English one always did.
+    func testAReadTimeoutIsClassifiedAsTheNetworkWithTodaysSentence() {
+        let sentences: [ResolvedLanguage: String] = [
+            .en: "Parsing timed out. Check the network and retry.",
+            .zhHans: "解析超时，请检查网络后重试",
+            .zhHant: "解析逾時，請檢查網路後重試",
+        ]
+        inEveryLanguage {
+            let error = YtDlpEngine.readTimedOutError()
+            XCTAssertEqual(error.failure.kind, .network)
+            guard case .analyzeFailed(let sentence) = error.legacy else { return XCTFail("analyze failure") }
+            XCTAssertEqual(sentence, sentences[CoreL10n.language])
+            let typed = ViewModel.newDownloadIssue(for: error, urlString: Self.urls[0], title: nil)
+            let text = LegacyTextFailureRouting.addCard(for: error.legacy)
+            XCTAssertEqual(typed.kind, .network)
+            XCTAssertEqual(typed.recovery, .retry)
+            XCTAssertEqual(typed.recovery, text?.recovery)
+            XCTAssertEqual(typed.reason, CoreL10n.t(L.Download.failureNetwork))
+            XCTAssertEqual(typed.detail, sentence)
+            if CoreL10n.language == .en {
+                XCTAssertEqual(
+                    text, .init(kind: typed.kind, reason: typed.reason, detail: typed.detail, recovery: typed.recovery)
+                )
+            }
+        }
+    }
+
+    /// The failures that still come without a classification (the app's own sniff sentences,
+    /// a read without formats) never read as a kind by their text either, so dropping the
+    /// text routing changes nothing for them: no repair, `.other` in the list, and the add
+    /// card's sentence, kind and recovery are the ones the text gave.
+    func testFailuresLeftUnclassifiedNeverReadAsAKindByTheirText() {
+        inEveryLanguage {
+            let sniffSentences = [
+                "",
+                CoreL10n.t(L.Core.pageLoadFailed),
+                CoreL10n.t(L.Core.pageMediaFileNotPage, "video/mp4"),
+                CoreL10n.t(L.Core.pageTooLarge, 12),
+            ]
+            let errors = sniffSentences.map(MoongateError.sniffFailed)
+                + [MoongateError.analyzeFailed(CoreL10n.t(L.Main.noAvailableFormat))]
+            for error in errors {
+                let label = "\(error.localizedDescription) \(CoreL10n.language)"
+                let reason = error.localizedDescription
+                XCTAssertEqual(LinkFailureClassifier.classify(diagnostic: reason), .other, label)
+                for ffmpegMissing in [false, true] {
+                    XCTAssertNil(textQueueRepair(reason: reason, problem: nil, ffmpegMissing: ffmpegMissing), label)
+                    XCTAssertNil(DownloadComponentRepair.repair(for: error, ffmpegMissing: { ffmpegMissing }), label)
+                }
+                XCTAssertEqual(LibraryWorkspaceModel.liveFailureKind(needsLogin: false, failure: nil), .other)
+                let typed = ViewModel.newDownloadIssue(for: error, urlString: Self.urls[2], title: nil)
+                XCTAssertEqual(
+                    LegacyTextFailureRouting.AddCard(
+                        kind: typed.kind, reason: typed.reason, detail: typed.detail, recovery: typed.recovery
+                    ),
+                    LegacyTextFailureRouting.addCard(for: error),
+                    label
+                )
+            }
+        }
     }
 
     // MARK: The interface kind
@@ -310,6 +391,9 @@ final class FailureConsumerParityTests: XCTestCase {
 
     // MARK: The queue end to end
 
+    /// The fix action comes from the classified failure the item keeps, and is the one its
+    /// text gave. The same sentence without a classification offers no component repair:
+    /// the failure text is shown, never re-read.
     func testAFailedItemKeepsItsFailureAndItsFixActionMatchesTheText() async throws {
         let stderr = try XCTUnwrap(try fixtures().first { $0.name == "youtube-nsig-outdated.txt" }).text
         let wrapped = try XCTUnwrap(YtDlpEngine.classifiedFailure(
@@ -327,7 +411,11 @@ final class FailureConsumerParityTests: XCTestCase {
             XCTAssertEqual(item.failure, error.moongateFailure)
             repairs.append(queue.componentRepair(for: id))
         }
-        XCTAssertEqual(repairs, [.update(.outdatedDownloader), .update(.outdatedDownloader)])
+        XCTAssertEqual(repairs, [.update(.outdatedDownloader), nil])
+        XCTAssertEqual(
+            textQueueRepair(reason: shortReason(wrapped.legacy), problem: nil, ffmpegMissing: false),
+            .update(.outdatedDownloader)
+        )
     }
 }
 

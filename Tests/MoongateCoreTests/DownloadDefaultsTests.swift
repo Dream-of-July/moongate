@@ -340,12 +340,16 @@ final class DownloadDefaultsTests: XCTestCase {
         let subtitle = folder.appendingPathComponent("a.srt")
         try "1\n00:00:00,000 --> 00:00:00,090\nHi\n".write(to: subtitle, atomically: true, encoding: .utf8)
         let file = folder.appendingPathComponent("video.mp4")
-        let (status, tail) = try await YtDlpEngine.runStreamingProcess(executable: ffmpeg, arguments: [
-            "-nostdin", "-y", "-i", picture.path,
-            "-f", "lavfi", "-t", "0.1", "-i", "sine=440", "-f", "lavfi", "-t", "0.1", "-i", "sine=880",
-            "-i", subtitle.path, "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s",
-            "-c:v", "copy", "-tag:v", "hev1", "-c:a", "aac", "-c:s", "mov_text", file.path,
-        ]) { _ in }
+        let (status, tail) = try await YtDlpEngine.runStreaming(
+            ProcessSpec(executable: URL(fileURLWithPath: ffmpeg), arguments: [
+                "-nostdin", "-y", "-i", picture.path,
+                "-f", "lavfi", "-t", "0.1", "-i", "sine=440", "-f", "lavfi", "-t", "0.1", "-i", "sine=880",
+                "-i", subtitle.path, "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s",
+                "-c:v", "copy", "-tag:v", "hev1", "-c:a", "aac", "-c:s", "mov_text", file.path,
+            ], environment: YtDlpEngine.subprocessEnvironment()),
+            program: "ffmpeg",
+            options: ProcessRunOptions(stopPolicy: .interruptThenKill(grace: 3, scope: .directChildren))
+        ) { _ in }
         XCTAssertEqual(status, 0, tail)
         let before = await EmbeddedPlayback.needsHEVCRelabel(file)
         XCTAssertTrue(before)
