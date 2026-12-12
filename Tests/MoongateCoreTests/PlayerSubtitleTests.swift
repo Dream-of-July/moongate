@@ -246,8 +246,9 @@ final class PlayerSubtitleTests: XCTestCase {
             videoSize: CGSize(width: 1920, height: 1080), renderedSize: CGSize(width: 512, height: 288)
         ))
         XCTAssertEqual(atScript.lines.map(\.role), [.translation, .original], "translation above the original")
-        XCTAssertEqual(atScript.lines[0].pointSize, Double(layout.chineseSize), accuracy: 0.001)
-        XCTAssertEqual(atScript.lines[1].pointSize, Double(layout.originalSize), accuracy: 0.001)
+        let em = SubtitleOverlayFrame.libassFontSizeScale(fontName: "PingFang SC")
+        XCTAssertEqual(atScript.lines[0].pointSize, Double(layout.chineseSize) * em, accuracy: 0.001)
+        XCTAssertEqual(atScript.lines[1].pointSize, Double(layout.originalSize) * em, accuracy: 0.001)
         XCTAssertEqual(atScript.lines[0].fontName, "PingFang SC")
         XCTAssertEqual(atScript.lines[0].outlineWidth, 1, accuracy: 0.001)
         XCTAssertEqual(atScript.verticalMargin, Double(layout.marginV), accuracy: 0.001)
@@ -267,7 +268,13 @@ final class PlayerSubtitleTests: XCTestCase {
             videoSize: CGSize(width: 1920, height: 1080), renderedSize: CGSize(width: 1280, height: 720)
         ))
         XCTAssertEqual(tall.lines.map(\.role), [.translation])
-        XCTAssertEqual(tall.lines[0].pointSize, Double(layout.chineseSize) * 720 / 288, accuracy: 0.001)
+        XCTAssertEqual(tall.lines[0].pointSize, Double(layout.chineseSize) * 720 / 288 * em, accuracy: 0.001)
+    }
+
+    func testOverlayUsesLibassLineHeightForTheFontSize() {
+        // libass sizes PingFang by its whole line (ascent 1.06 em + descent 0.34 em),
+        // measured against a burned frame: the burned text is 0.71 of the ASS value as points.
+        XCTAssertEqual(SubtitleOverlayFrame.libassFontSizeScale(fontName: "PingFang SC"), 1 / 1.4, accuracy: 0.01)
     }
 
     func testOverlayMatchesTheBurnedStyle() throws {
@@ -278,7 +285,8 @@ final class PlayerSubtitleTests: XCTestCase {
         ))
         let layout = SubtitleLayout(videoWidth: 1080, videoHeight: 1920, fontScale: 1.4, alignment: SubtitleLayout.topAlignment)
         XCTAssertTrue(frame.alignsTop)
-        XCTAssertEqual(frame.lines[0].pointSize, layout.points(Double(layout.chineseSize), renderedHeight: 512), accuracy: 0.001,
+        XCTAssertEqual(frame.lines[0].pointSize, layout.points(Double(layout.chineseSize), renderedHeight: 512)
+                       * SubtitleOverlayFrame.libassFontSizeScale(fontName: "PingFang SC"), accuracy: 0.001,
                        "portrait and size scaling come from the shared layout")
         XCTAssertEqual(frame.lines[1].fillOpacity, 0.8, accuracy: 0.001, "the original under a translation is 80 % opaque")
         XCTAssertEqual(frame.lines[1].outlineOpacity, 0.8, accuracy: 0.001)

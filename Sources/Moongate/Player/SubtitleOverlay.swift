@@ -3,6 +3,7 @@ import AVFoundation
 import AVKit
 import MoongateCore
 import SwiftUI
+import Synchronization
 
 /// The subtitle settings the burned video uses, applied to soft subtitles.
 struct SubtitleOverlayAppearance: Equatable, Sendable {
@@ -79,7 +80,8 @@ struct SubtitleOverlayFrame: Equatable {
                 role: line.role,
                 text: line.text,
                 fontName: line.fontName,
-                pointSize: layout.points(Double(line.size), renderedHeight: height),
+                pointSize: layout.points(Double(line.size), renderedHeight: height)
+                    * libassFontSizeScale(fontName: line.fontName),
                 // Increase Contrast thickens the outline and drops the fade.
                 outlineWidth: layout.points(line.outlineWidth, renderedHeight: height) * (increasedContrast ? 1.6 : 1),
                 fillOpacity: increasedContrast ? 1 : line.fillOpacity,
@@ -94,6 +96,21 @@ struct SubtitleOverlayFrame: Equatable {
             alignsTop: layout.alignment == SubtitleLayout.topAlignment
         )
     }
+
+    /// libass reads an ASS `Fontsize` as the height of a whole line (the
+    /// font's ascent plus descent), not as the em size. PingFang's line is
+    /// 1.4 em, so drawing the ASS value as a point size came out 1.4 times
+    /// larger than the burned subtitle. Returns em per ASS size unit.
+    static func libassFontSizeScale(fontName: String) -> Double {
+        if let cached = fontScaleCache.withLock({ $0[fontName] }) { return cached }
+        let font = CTFontCreateWithName(fontName as CFString, 100, nil)
+        let line = Double(CTFontGetAscent(font) + CTFontGetDescent(font))
+        let scale = line > 0 ? 100 / line : 1
+        fontScaleCache.withLock { $0[fontName] = scale }
+        return scale
+    }
+
+    private static let fontScaleCache = Mutex<[String: Double]>([:])
 
     /// Where the picture is drawn inside `bounds`. The player draws with
     /// `.resizeAspect`, so the aspect-fit rectangle of the picture's size is
