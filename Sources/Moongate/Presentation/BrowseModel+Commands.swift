@@ -18,7 +18,6 @@ struct BrowseCommandAvailability: Equatable {
         var isPinned: (UUID) -> Bool
         var hasFile: (UUID) -> Bool
         var canRemove: (UUID) -> Bool
-        var canTrash: (UUID) -> Bool
         var hasSourceLink: (UUID) -> Bool
     }
 
@@ -33,7 +32,6 @@ struct BrowseCommandAvailability: Equatable {
     /// Nil when there is nothing to pin.
     var pinChange: PinChange?
     var canRemove = false
-    var canTrash = false
 
     /// The one video a single-item command acts on.
     var single: UUID? { targets.count == 1 ? targets.first : nil }
@@ -60,9 +58,9 @@ struct BrowseCommandAvailability: Equatable {
             result.pinChange = result.targets.contains { !facts.isPinned($0) } ? .pin : .unpin
         }
         // Several videos leave the library in one step that one Undo takes
-        // back; the Trash asks about one video at a time.
+        // back. Which of them may go to the Trash is decided by
+        // `BrowseItemActions`.
         result.canRemove = result.targets.contains(where: facts.canRemove)
-        result.canTrash = single.map(facts.canTrash) ?? false
         return result
     }
 

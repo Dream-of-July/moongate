@@ -356,4 +356,200 @@ final class AddTests: XCTestCase {
         adds.remove(adds.entries[0].id)
         XCTAssertTrue(adds.selected.isEmpty)
     }
+
+    // MARK: Fixes
+
+    private func loginIssue(_ link: String, site: String = "example.com") -> NewDownloadIssue {
+        NewDownloadIssue(
+            url: link, host: site, reason: "Sign in first",
+            kind: .loginRequired, recovery: .login(site: site, url: nil), keepsLink: true
+        )
+    }
+
+    private func componentIssue(_ link: String, outdated: Bool) -> NewDownloadIssue {
+        NewDownloadIssue(
+            url: link, host: "example.com", reason: "Components",
+            kind: outdated ? .componentOutdated : .componentMissing, recovery: .components, keepsLink: true
+        )
+    }
+
+    private func failedEntry(_ issue: NewDownloadIssue) -> AddQueue.Entry {
+        AddQueue.Entry(
+            id: UUID(), link: issue.url, configuration: QueuedProcessingConfiguration(),
+            addedAt: Date(), state: .failed(issue)
+        )
+    }
+
+    func testEachFailureKindMapsToOneFix() {
+        let localID = UUID()
+        let cloudID = UUID()
+        let url = URL(string: "https://example.com/login")
+        let login = failedEntry(NewDownloadIssue(
+            url: "https://example.com/a", host: "example.com", reason: "", kind: .loginRequired,
+            recovery: .login(site: "example.com", url: url), keepsLink: true
+        ))
+        let otherSite = failedEntry(loginIssue("https://other.com/b", site: "other.com"))
+        let sameSite = failedEntry(loginIssue("https://example.com/c", site: "EXAMPLE.com"))
+        let missing = failedEntry(componentIssue("https://example.com/d", outdated: false))
+        let outdated = failedEntry(componentIssue("https://example.com/e", outdated: true))
+        let offline = failedEntry(NewDownloadIssue(url: "https://example.com/f", host: "", reason: "", recovery: .retry, keepsLink: true))
+        let waiting = AddQueue.Entry(
+            id: UUID(), link: "https://example.com/g", configuration: QueuedProcessingConfiguration(),
+            addedAt: Date(), state: .waiting
+        )
+        let entries = [login, otherSite, sameSite, missing, outdated, offline, waiting]
+        func call(_ entry: AddQueue.Entry) -> PendingAddFix.Call {
+            PendingAddFix.call(for: entry.failure!, entryID: entry.id, entries: entries)
+        }
+
+        XCTAssertEqual(call(login), .login(site: "example.com", url: url, retrying: [login.id, sameSite.id]),
+                       "Every card waiting for the same site is retried after one sign-in")
+        XCTAssertEqual(call(otherSite), .login(site: "other.com", url: nil, retrying: [otherSite.id]))
+        XCTAssertEqual(call(missing), .components(purpose: .update, retrying: [missing.id, outdated.id]),
+                       "An outdated component among the waiting cards makes the sheet an update")
+        XCTAssertEqual(
+            PendingAddFix.call(for: missing.failure!, entryID: missing.id, entries: [missing, login]),
+            .components(purpose: .setup, retrying: [missing.id])
+        )
+        XCTAssertEqual(call(offline), .retry(offline.id))
+
+        let translation = NewDownloadIssue(url: "", host: "", reason: "", recovery: .translationSettings, keepsLink: true)
+        XCTAssertEqual(PendingAddFix.call(for: translation, entryID: UUID(), entries: []), .translationSettings)
+        let local = NewDownloadIssue(url: "", host: "", reason: "", recovery: .localRecognition(queueID: localID), keepsLink: true)
+        XCTAssertEqual(PendingAddFix.call(for: local, entryID: UUID(), entries: []), .localRecognition(queueID: localID))
+        let cloud = NewDownloadIssue(url: "", host: "", reason: "", recovery: .cloudRecognition(queueID: cloudID), keepsLink: true)
+        XCTAssertEqual(PendingAddFix.call(for: cloud, entryID: UUID(), entries: []), .cloudRecognition(queueID: cloudID))
+        let none = NewDownloadIssue(url: "", host: "", reason: "", recovery: .none, keepsLink: true)
+        let noneID = UUID()
+        XCTAssertEqual(PendingAddFix.call(for: none, entryID: noneID, entries: []), .retry(noneID))
+    }
+
+    /// A queue whose links fail with `issue` until `fixed` is set.
+    private func failingQueue(
+        failure: @escaping (String) -> NewDownloadIssue,
+        fixed: @escaping () -> Bool,
+        attempts: @escaping (String) -> Void
+    ) -> AddQueue {
+        AddQueue(
+            submit: { link, _ in
+                attempts(link)
+                return fixed() ? NewDownloadResult(startedCount: 1) : NewDownloadResult(issues: [failure(link)])
+            },
+            isBusy: { false },
+            cancelCurrent: {}
+        )
+    }
+
+    private func fixableModel(stamp: @escaping () -> Date?, componentsPresent: Bool = true) -> ViewModel {
+        let model = ViewModel(updater: UpdateService(startsUpdater: false))
+        model.addRecoveryHandoffDelayNanoseconds = 0
+        model.addRecoveryProbes = ViewModel.AddRecoveryProbes(
+            loginJarStamp: { _, _ in stamp() },
+            requiredComponentsPresent: { componentsPresent }
+        )
+        return model
+    }
+
+    /// Lets the hand-off after a sheet closes run, then the reads it started.
+    private func settle(_ adds: AddQueue) async {
+        for _ in 0..<5 { await Task.yield() }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        await adds.waitUntilIdle()
+    }
+
+    func testASignInThatWorkedRetriesTheWaitingCardsOnce() async throws {
+        var stamp: Date? = nil
+        var signedIn = false
+        var attempts: [String] = []
+        let model = fixableModel(stamp: { stamp })
+        let adds = failingQueue(failure: { self.loginIssue($0) }, fixed: { signedIn }, attempts: { attempts.append($0) })
+        adds.add(["https://example.com/a", "https://example.com/b"], configuration: QueuedProcessingConfiguration())
+        await adds.waitUntilIdle()
+        XCTAssertEqual(adds.entries.count, 2)
+        let clicked = try XCTUnwrap(adds.entries.first)
+
+        PendingAddFix.perform(try XCTUnwrap(clicked.failure), entryID: clicked.id, adds: adds, model: model)
+        XCTAssertNotNil(model.loginSite, "The existing sign-in sheet opens")
+
+        // The sign-in sheet saved the site's cookies, then closed.
+        stamp = Date()
+        signedIn = true
+        model.loginSite = nil
+        await settle(adds)
+
+        XCTAssertEqual(attempts.count, 4, "Both cards are read again, once")
+        XCTAssertTrue(adds.entries.isEmpty)
+
+        // A later close of the sheet retries nothing more.
+        model.loginSite = "example.com"
+        model.loginSite = nil
+        await settle(adds)
+        XCTAssertEqual(attempts.count, 4)
+    }
+
+    func testACancelledSignInLeavesTheCardAsItIs() async throws {
+        var attempts = 0
+        let model = fixableModel(stamp: { nil })
+        let adds = failingQueue(failure: { self.loginIssue($0) }, fixed: { false }, attempts: { _ in attempts += 1 })
+        adds.add(["https://example.com/a"], configuration: QueuedProcessingConfiguration())
+        await adds.waitUntilIdle()
+        let entry = try XCTUnwrap(adds.entries.first)
+
+        PendingAddFix.perform(try XCTUnwrap(entry.failure), entryID: entry.id, adds: adds, model: model)
+        model.loginSite = nil
+        await settle(adds)
+
+        XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(adds.entries.first?.failure, entry.failure)
+    }
+
+    func testOutdatedComponentsRetryOnlyAfterTheUpdateWorked() async throws {
+        var attempts = 0
+        var updated = false
+        let model = fixableModel(stamp: { nil }, componentsPresent: true)
+        let adds = failingQueue(
+            failure: { self.componentIssue($0, outdated: true) }, fixed: { updated }, attempts: { _ in attempts += 1 }
+        )
+        adds.add(["https://example.com/a"], configuration: QueuedProcessingConfiguration())
+        await adds.waitUntilIdle()
+        let entry = try XCTUnwrap(adds.entries.first)
+
+        // Closed without updating: the components are there, but still old.
+        PendingAddFix.perform(try XCTUnwrap(entry.failure), entryID: entry.id, adds: adds, model: model)
+        XCTAssertTrue(model.showDependencySetup)
+        XCTAssertEqual(model.dependencySetupPurpose, .update)
+        XCTAssertTrue(model.componentUpdateRetriesKeptLinks)
+        model.showDependencySetup = false
+        await settle(adds)
+        XCTAssertEqual(attempts, 1)
+        XCTAssertNotNil(adds.entries.first?.failure)
+
+        // Opened again and the update worked.
+        PendingAddFix.perform(try XCTUnwrap(adds.entries.first?.failure), entryID: entry.id, adds: adds, model: model)
+        model.recordDependencyUpdateSucceeded()
+        updated = true
+        model.showDependencySetup = false
+        await settle(adds)
+        XCTAssertEqual(attempts, 2)
+        XCTAssertTrue(adds.entries.isEmpty)
+    }
+
+    func testMissingComponentsRetryOnceTheyAreInstalled() async throws {
+        var attempts = 0
+        let model = fixableModel(stamp: { nil }, componentsPresent: true)
+        let adds = failingQueue(
+            failure: { self.componentIssue($0, outdated: false) }, fixed: { attempts > 1 }, attempts: { _ in attempts += 1 }
+        )
+        adds.add(["https://example.com/a"], configuration: QueuedProcessingConfiguration())
+        await adds.waitUntilIdle()
+        let entry = try XCTUnwrap(adds.entries.first)
+
+        PendingAddFix.perform(try XCTUnwrap(entry.failure), entryID: entry.id, adds: adds, model: model)
+        XCTAssertEqual(model.dependencySetupPurpose, .setup)
+        XCTAssertFalse(model.componentUpdateRetriesKeptLinks)
+        model.showDependencySetup = false
+        await settle(adds)
+        XCTAssertEqual(attempts, 2)
+        XCTAssertTrue(adds.entries.isEmpty)
+    }
 }

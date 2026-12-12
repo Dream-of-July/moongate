@@ -94,13 +94,8 @@ struct NewDownloadProgress: Equatable, Sendable {
     let total: Int
 }
 
-/// What the sheet hands to the view model before it steps aside for a sign-in
-/// or component setup sheet, so the links, options and reasons come back
-/// exactly as they were.
+/// Links the library hands to the add popover, such as "download again".
+/// Only the links travel: the subtitle choice is made in the popover.
 struct NewDownloadCarryover: Equatable, Sendable {
     var text: String
-    var draft: DownloadOptionsDraft
-    var issues: [NewDownloadIssue]
-    /// Set once the recovery finished and the kept links should be tried again.
-    var retriesAutomatically = false
 }

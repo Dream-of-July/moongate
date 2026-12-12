@@ -80,7 +80,9 @@ struct FeedbackLook: Equatable {
     var morphs: Bool { usesGlass && !reduceMotion }
     var showsBorder: Bool { reduceTransparency || increasedContrast }
     var borderWidth: CGFloat { increasedContrast ? 1.5 : 1 }
-    var animation: Animation? { reduceMotion ? nil : .smooth(duration: 0.3) }
+    /// Reduce Motion still fades, briefly; only the morph and its movement
+    /// are dropped.
+    var animation: Animation { reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.3) }
 
     var secondaryStyle: AnyShapeStyle {
         increasedContrast ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)
@@ -109,7 +111,7 @@ private struct FeedbackSurface<S: InsettableShape>: ViewModifier {
             } else {
                 content
                     .background(Color(nsColor: .windowBackgroundColor), in: shape)
-                    .transition(look.reduceMotion ? .identity : .opacity)
+                    .transition(.opacity)
             }
         }
         .overlay {

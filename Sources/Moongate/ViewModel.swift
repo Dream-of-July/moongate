@@ -199,7 +199,7 @@ final class ViewModel: ObservableObject {
     @Published var loginSite: String? {
         didSet {
             if oldValue != nil, loginSite == nil {
-                newDownloadRecoveryDidEnd(wasLogin: true)
+                addRecoveryDidEnd(wasLogin: true)
             }
         }
     }
@@ -221,7 +221,7 @@ final class ViewModel: ObservableObject {
                 requestedDependencySetupPurpose = nil
                 dependencyUpdateSucceededInSheet = false
             } else {
-                newDownloadRecoveryDidEnd(wasLogin: false)
+                addRecoveryDidEnd(wasLogin: false)
             }
         }
     }
@@ -239,10 +239,14 @@ final class ViewModel: ObservableObject {
     @Published var batchStatusText: String?
     /// 正在解析第几条链接。「新建下载」据此显示「正在解析 2/3…」。
     @Published private(set) var newDownloadProgress: NewDownloadProgress?
-    /// 「新建下载」为登录或组件安装让位时留下的链接、选项与失败原因。
-    /// 修复流程结束后 Sheet 重新打开并原样恢复，链接不会丢。只在内存里，不持久化。
+    /// 资料库交给添加入口的链接（如「重新下载」）。添加入口出现时取走。只在内存里，不持久化。
     @Published private(set) var newDownloadCarryover: NewDownloadCarryover?
-    private var pendingNewDownloadRecovery: PendingNewDownloadRecovery?
+    /// 添加队列里某些卡片在等的登录或组件修复。窗口关闭且修好了，就把这些卡片各重试一次。
+    private var pendingAddRecovery: PendingAddRecovery?
+    /// 修复窗关闭后等多久再判断结果：登录完成的后续动作与关窗动画都在这之后才结束。测试里设为 0。
+    var addRecoveryHandoffDelayNanoseconds: UInt64 = 450_000_000
+    /// 判断修复是否成功时读的两样外部状态。测试里换成假的，不碰真实文件。
+    var addRecoveryProbes = AddRecoveryProbes.live
     @Published private(set) var runtimeTranslationReadiness: TranslationReadiness?
     private var runtimeTranslationReadinessContext: TranslationContext?
     @Published private(set) var runtimeSummaryReadiness: TranslationReadiness?
@@ -541,63 +545,62 @@ final class ViewModel: ObservableObject {
         return urls.isEmpty ? nil : urls.joined(separator: "\n")
     }
 
-    /// 资料库把拖入、粘贴或要重新下载的链接交给「新建下载」：Sheet 打开时原样带入，
-    /// 由用户确认后才开始下载。文本里没有 http(s) 链接时什么也不做。
+    /// 资料库把要重新下载的链接交给添加入口：打开时原样带入，由用户选好方式后才开始。
+    /// 文本里没有 http(s) 链接时什么也不做。
     func presentNewDownload(prefilledWith text: String) {
         let links = Self.extractURLs(from: text)
         guard !links.isEmpty else { return }
-        newDownloadCarryover = NewDownloadCarryover(
-            text: links.joined(separator: "\n"),
-            draft: .defaults(from: settings),
-            issues: []
-        )
+        newDownloadCarryover = NewDownloadCarryover(text: links.joined(separator: "\n"))
         NotificationCenter.default.post(name: AppWorkspaceCommand.newDownloadRequested, object: nil)
     }
 
-    /// Sheet 在收起自己之前调用：记下链接与选项，随后打开登录或组件安装流程。
-    /// 同一个窗口一次只能有一张 sheet，所以等「新建下载」收起后再弹出修复流程。
-    func beginNewDownloadRecovery(
-        _ recovery: NewDownloadIssue.Recovery,
-        carryover: NewDownloadCarryover
+    /// The fix a failed card in the add queue asks for.
+    enum AddRecovery: Equatable, Sendable {
+        case login(site: String, url: URL?)
+        case components(purpose: DependencySetupPurpose)
+    }
+
+    /// What deciding "the fix worked" reads from outside the view model.
+    struct AddRecoveryProbes {
+        /// The modification date of the site's cookie file, or nil.
+        var loginJarStamp: @MainActor (_ site: String, _ url: URL?) -> Date?
+        var requiredComponentsPresent: @MainActor () -> Bool
+
+        static var live: AddRecoveryProbes {
+            AddRecoveryProbes(
+                loginJarStamp: { site, url in ViewModel.loginJarStamp(site: site, url: url) },
+                requiredComponentsPresent: { DependencySetup.missing.isEmpty }
+            )
+        }
+    }
+
+    /// 添加队列的卡片点了「登录」或「检查组件」：记下哪些卡片在等这次修复，然后打开既有的登录窗或组件窗。
+    /// 窗口关闭后，修好了就调用 `retry` 把这些卡片各重试一次；没修好卡片原样留着。
+    func beginAddRecovery(
+        _ recovery: AddRecovery,
+        entryIDs: [UUID],
+        retry: @escaping @MainActor ([UUID]) -> Void
     ) {
-        let pending: PendingNewDownloadRecovery
         switch recovery {
         case .login(let site, let url):
-            pending = PendingNewDownloadRecovery(
+            pendingAddRecovery = PendingAddRecovery(
                 recovery: recovery,
-                isLogin: true,
-                jarStamp: Self.loginJarStamp(site: site, url: url),
-                loginRetrySignal: queue.loginRetrySignal
+                jarStamp: addRecoveryProbes.loginJarStamp(site, url),
+                loginRetrySignal: queue.loginRetrySignal,
+                entryIDs: entryIDs,
+                retry: retry
             )
-        case .components:
-            pending = PendingNewDownloadRecovery(
+            openLoginForQueueItem(site: site, loginURL: url)
+        case .components(let purpose):
+            pendingAddRecovery = PendingAddRecovery(
                 recovery: recovery,
-                isLogin: false,
                 jarStamp: nil,
                 loginRetrySignal: queue.loginRetrySignal,
-                needsComponentUpdate: Self.componentSetupPurpose(for: carryover.issues) == .update
+                entryIDs: entryIDs,
+                retry: retry
             )
-        case .retry, .translationSettings, .localRecognition, .cloudRecognition, .none:
-            return
-        }
-        var kept = carryover
-        kept.retriesAutomatically = false
-        newDownloadCarryover = kept
-        pendingNewDownloadRecovery = pending
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: ViewModel.sheetHandoffDelayNanoseconds)
-            guard let self,
-                  let current = self.pendingNewDownloadRecovery,
-                  current.recovery == recovery else { return }
-            switch recovery {
-            case .login(let site, let url):
-                self.openLoginForQueueItem(site: site, loginURL: url)
-            case .components:
-                self.prepareDependencySetup(purpose: current.needsComponentUpdate ? .update : .setup)
-                self.showDependencySetup = true
-            case .retry, .translationSettings, .localRecognition, .cloudRecognition, .none:
-                break
-            }
+            prepareDependencySetup(purpose: purpose)
+            showDependencySetup = true
         }
     }
 
@@ -618,9 +621,9 @@ final class ViewModel: ObservableObject {
         }
     }
 
-    /// 组件窗关闭后，更新成功会不会自动重试「新建下载」里留着的链接（只有从那里因组件过旧打开时才会）。
+    /// 组件窗关闭后，更新成功会不会自动重试留着的链接（只有卡片因组件过旧打开组件窗时才会）。
     var componentUpdateRetriesKeptLinks: Bool {
-        pendingNewDownloadRecovery?.needsComponentUpdate == true
+        pendingAddRecovery?.needsComponentUpdate == true
     }
 
     /// 组件窗里的更新真的换上了新版本。关闭窗口时据此决定是否自动重试留着的链接。
@@ -628,55 +631,59 @@ final class ViewModel: ObservableObject {
         dependencyUpdateSucceededInSheet = true
     }
 
-    /// Sheet 重新出现并取回保留内容后调用，避免同一份内容被恢复两次。
+    /// 添加入口取走带入的链接后调用，避免同一份内容被带入两次。
     func consumeNewDownloadCarryover() {
         newDownloadCarryover = nil
-        pendingNewDownloadRecovery = nil
     }
 
-    private struct PendingNewDownloadRecovery: Sendable {
-        let recovery: NewDownloadIssue.Recovery
-        let isLogin: Bool
+    private struct PendingAddRecovery {
+        let recovery: AddRecovery
         /// 登录前该站点验证信息文件的修改时间；登录后变了就说明保存成功。只比较时间，不读内容。
         let jarStamp: Date?
         let loginRetrySignal: Int
+        let entryIDs: [UUID]
+        let retry: @MainActor ([UUID]) -> Void
+
+        var isLogin: Bool {
+            if case .login = recovery { return true }
+            return false
+        }
+
         /// 链接因组件过旧失败：只有组件窗里真的更新成功才算修好。
-        var needsComponentUpdate = false
+        var needsComponentUpdate: Bool { recovery == .components(purpose: .update) }
     }
 
-    private static let sheetHandoffDelayNanoseconds: UInt64 = 450_000_000
-
-    /// 登录窗或组件安装窗关闭后：重新打开「新建下载」，修复成功时自动重试保留的链接。
-    private func newDownloadRecoveryDidEnd(wasLogin: Bool) {
-        guard let pending = pendingNewDownloadRecovery, pending.isLogin == wasLogin else { return }
-        pendingNewDownloadRecovery = nil
+    /// 登录窗或组件窗关闭后：修复成功时把在等的卡片各重试一次。
+    private func addRecoveryDidEnd(wasLogin: Bool) {
+        guard let pending = pendingAddRecovery, pending.isLogin == wasLogin else { return }
+        pendingAddRecovery = nil
+        let delay = addRecoveryHandoffDelayNanoseconds
         Task { @MainActor [weak self] in
-            // 登录完成的后续动作与关窗动画都在这之后才结束。
-            try? await Task.sleep(nanoseconds: ViewModel.sheetHandoffDelayNanoseconds)
-            guard let self, var carryover = self.newDownloadCarryover else { return }
-            carryover.retriesAutomatically = self.newDownloadRecoverySucceeded(pending)
-            self.newDownloadCarryover = carryover
-            NotificationCenter.default.post(name: AppWorkspaceCommand.newDownloadRequested, object: nil)
+            // 登录完成的后续动作（loginCompleted 在关窗之后才重试队列）与关窗动画都在这之后才结束。
+            try? await Task.sleep(nanoseconds: delay)
+            guard let self, self.addRecoverySucceeded(pending) else { return }
+            pending.retry(pending.entryIDs)
         }
     }
 
-    private func newDownloadRecoverySucceeded(_ pending: PendingNewDownloadRecovery) -> Bool {
-        guard pending.isLogin else {
+    private func addRecoverySucceeded(_ pending: PendingAddRecovery) -> Bool {
+        switch pending.recovery {
+        case .components:
             // 缺组件：装齐即算修好。组件过旧：组件在不代表修好，必须这次真的更新成功。
             return DependencySetup.componentRecoverySucceeded(
                 needsUpdate: pending.needsComponentUpdate,
                 updateSucceeded: dependencyUpdateSucceededInSheet,
-                requiredComponentsPresent: DependencySetup.missing.isEmpty
+                requiredComponentsPresent: addRecoveryProbes.requiredComponentsPresent()
             )
+        case .login(let site, let url):
+            // loginCompleted() 会让队列重试登录类失败项；取消登录则不会。
+            if queue.loginRetrySignal != pending.loginRetrySignal { return true }
+            return addRecoveryProbes.loginJarStamp(site, url) != pending.jarStamp
         }
-        // loginCompleted() 会让队列重试登录类失败项；取消登录则不会。
-        if queue.loginRetrySignal != pending.loginRetrySignal { return true }
-        guard case .login(let site, let url) = pending.recovery else { return false }
-        return Self.loginJarStamp(site: site, url: url) != pending.jarStamp
     }
 
     /// 与登录窗写入的是同一个文件（短链、嵌入域名都归到已注册站点的 jar）。
-    private static func loginJarStamp(site: String, url: URL?) -> Date? {
+    static func loginJarStamp(site: String, url: URL?) -> Date? {
         let knownKey: String? = CookieSites.knownSite(site: site, failedURL: url)?.key
         guard let key = knownKey ?? CookieSites.dynamicKey(forHost: site) else {
             return nil

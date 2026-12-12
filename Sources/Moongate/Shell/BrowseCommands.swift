@@ -38,8 +38,6 @@ extension BrowseCommandTarget {
                 isPinned: { workspace.item(for: $0)?.isPinned == true },
                 hasFile: { browse.fileURL(for: $0) != nil },
                 canRemove: { workspace.canRemoveFromLibrary(itemID: $0) },
-                // Files a running task still writes to cannot go to the Trash.
-                canTrash: { workspace.processing(for: $0)?.state.isActive != true },
                 hasSourceLink: { workspace.copyableSourceLink(itemID: $0) != nil }
             )
         )

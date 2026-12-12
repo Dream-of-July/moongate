@@ -207,6 +207,12 @@ final class AddQueue {
         var state: State
         /// Reads that ended because something else took over the reader.
         var interruptions = 0
+
+        /// Why the link could not be read, or nil while it waits or is read.
+        var failure: NewDownloadIssue? {
+            if case .failed(let issue) = state { return issue }
+            return nil
+        }
     }
 
     typealias Submit = @MainActor (String, QueuedProcessingConfiguration) async -> NewDownloadResult
@@ -279,6 +285,12 @@ final class AddQueue {
         entries[index].state = .waiting
         entries[index].interruptions = 0
         startReading()
+    }
+
+    /// Tries these failed links again, for example once the sign-in or the
+    /// components they waited for are fixed. Links no longer failed are left.
+    func retry(_ ids: [UUID]) {
+        for id in ids { retry(id) }
     }
 
     func remove(_ id: UUID) {

@@ -486,7 +486,7 @@ private struct BrowseDialogs: ViewModifier {
             ) { ids in
                 // Only the videos the dialog was opened for, never the selection.
                 Button(localizer.t(L.Library.moveToTrash), role: .destructive) {
-                    for id in ids { workspace.moveArtifactsToTrash(itemID: id) }
+                    workspace.moveArtifactsToTrash(itemIDs: ids)
                 }
                 Button(localizer.t(L.Common.cancel), role: .cancel) {}
             } message: { ids in

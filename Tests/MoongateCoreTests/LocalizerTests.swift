@@ -1,3 +1,4 @@
+@testable import Moongate
 @testable import MoongateMobileCore
 import XCTest
 
@@ -79,14 +80,15 @@ final class LocalizerTests: XCTestCase {
 
         XCTAssertEqual(LocalizedStrings.format(L.Download.linkCount, language: .zhHans, [3]), "3 个链接")
         XCTAssertEqual(LocalizedStrings.string(L.Download.subtitleResult, language: .zhHans), "字幕")
+        // Settings > Download, onboarding, the inspector and the options
+        // sheet all name a subtitle outcome the same way.
         XCTAssertEqual(
-            [
-                L.Download.subtitleResultNone,
-                L.Download.subtitleResultOriginal,
-                L.Download.subtitleResultTranslated,
-                L.Download.subtitleResultEmbedded,
-            ].map { LocalizedStrings.string($0, language: .zhHans) },
-            ["无", "原字幕（嵌入画面）", "翻译字幕（单独文件）", "翻译字幕（嵌入画面）"]
+            DownloadSubtitleOutcome.allCases.map { LocalizedStrings.string($0.localizationKey, language: .zhHans) },
+            ["无", "原文字幕压进画面", "翻译字幕文件", "翻译字幕压进画面"]
+        )
+        XCTAssertEqual(
+            DownloadSubtitleOutcome.allCases.map(\.localizationKey),
+            DownloadSubtitleOutcome.allCases.map { BrowseWording.subtitleOutcomeKey($0.subtitleMode) }
         )
         XCTAssertEqual(
             LocalizedStrings.format(L.Download.subtitleHintEmbedded, language: .zhHans, ["简体中文"]),
@@ -166,7 +168,7 @@ final class LocalizerTests: XCTestCase {
 
         XCTAssertEqual(LocalizedStrings.string(L.Library.allVideos, language: .en), "All Videos")
         XCTAssertEqual(LocalizedStrings.string(L.Library.allVideos, language: .zhHant), "全部影片")
-        XCTAssertEqual(LocalizedStrings.string(L.Library.localRecognitionUnavailable, language: .zhHant), "本機字幕辨識尚未準備好")
+        XCTAssertEqual(LocalizedStrings.string(L.Library.localRecognitionUnavailable, language: .zhHant), "本機辨識尚未準備好")
         XCTAssertEqual(LocalizedStrings.format(L.Library.savedWithFormat, language: .en, ["MP4"]), "Saved · MP4")
         XCTAssertEqual(LocalizedStrings.format(L.Library.recoveryFound, language: .zhHant, [2]), "發現 2 支已有影片")
     }

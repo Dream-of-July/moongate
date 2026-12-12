@@ -19,7 +19,6 @@ final class CommandsTests: XCTestCase {
             isPinned: { $0 == a },
             hasFile: { $0 != b },
             canRemove: { $0 != b },
-            canTrash: { $0 != b },
             hasSourceLink: { $0 == a }
         )
     }
@@ -42,7 +41,6 @@ final class CommandsTests: XCTestCase {
         XCTAssertFalse(result.canCopySourceLink)
         XCTAssertNil(result.pinChange)
         XCTAssertFalse(result.canRemove)
-        XCTAssertFalse(result.canTrash)
         XCTAssertFalse(result.canGoBack)
         XCTAssertTrue(result.canShowActivity)
     }
@@ -55,7 +53,6 @@ final class CommandsTests: XCTestCase {
         XCTAssertTrue(pinned.canCopySourceLink)
         XCTAssertEqual(pinned.pinChange, .unpin)
         XCTAssertTrue(pinned.canRemove)
-        XCTAssertTrue(pinned.canTrash)
 
         let running = evaluate([b])
         XCTAssertTrue(running.canOpen, "A running task still has a page")
@@ -63,10 +60,9 @@ final class CommandsTests: XCTestCase {
         XCTAssertFalse(running.canCopySourceLink)
         XCTAssertEqual(running.pinChange, .pin)
         XCTAssertFalse(running.canRemove, "A running task is cancelled before it is removed")
-        XCTAssertFalse(running.canTrash)
     }
 
-    func testSeveralVideosArePinnedAndRemovedTogetherButTrashedOneAtATime() {
+    func testSeveralVideosArePinnedAndRemovedTogether() {
         let result = evaluate([c, a])
         XCTAssertEqual(result.targets, [a, c], "In the library's order")
         XCTAssertNil(result.single)
@@ -75,7 +71,6 @@ final class CommandsTests: XCTestCase {
         XCTAssertFalse(result.canCopySourceLink)
         XCTAssertEqual(result.pinChange, .pin, "One of them is not pinned yet")
         XCTAssertTrue(result.canRemove, "All leave in one step that one Undo takes back")
-        XCTAssertFalse(result.canTrash)
 
         XCTAssertEqual(evaluate([b, c]).canReveal, true, "Revealed when any of them has a file")
         XCTAssertEqual(evaluate([b]).canReveal, false)
@@ -86,7 +81,7 @@ final class CommandsTests: XCTestCase {
             selection: [a, c], openItemID: nil, order: [a, b, c],
             facts: BrowseCommandAvailability.Facts(
                 exists: { _ in true }, isPinned: { _ in true }, hasFile: { _ in true },
-                canRemove: { _ in true }, canTrash: { _ in true }, hasSourceLink: { _ in true }
+                canRemove: { _ in true }, hasSourceLink: { _ in true }
             )
         )
         XCTAssertEqual(pinnedOnly.pinChange, .unpin)

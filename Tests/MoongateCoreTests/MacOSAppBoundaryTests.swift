@@ -154,31 +154,15 @@ final class MacOSAppBoundaryTests: XCTestCase {
                       "显示给用户的原因必须先脱敏")
     }
 
-    func testNewDownloadRecoveryKeepsLinksAndRetriesAfterLogin() throws {
+    /// The retry after a fix is covered by behaviour tests in AddTests. What
+    /// stays here is the privacy rule of the sign-in check.
+    func testTheSignInCheckComparesOnlyTheCookieFilesDate() throws {
         let viewModel = try viewModelSource()
-        let queue = try queueManagerSource()
-
-        let begin = try XCTUnwrap(functionBody(prefix: "func beginNewDownloadRecovery", in: viewModel))
-        XCTAssertTrue(begin.contains("newDownloadCarryover = kept"))
-        XCTAssertTrue(begin.contains("self.openLoginForQueueItem(site: site, loginURL: url)"),
-                      "登录走既有的站点登录窗")
-        XCTAssertTrue(begin.contains("self.showDependencySetup = true"),
-                      "组件问题走既有的组件安装窗")
-
-        let ended = try XCTUnwrap(functionBody(prefix: "private func newDownloadRecoveryDidEnd", in: viewModel))
-        XCTAssertTrue(ended.contains("carryover.retriesAutomatically = self.newDownloadRecoverySucceeded(pending)"))
-        let succeeded = try XCTUnwrap(functionBody(prefix: "private func newDownloadRecoverySucceeded", in: viewModel))
-        XCTAssertTrue(succeeded.contains("DependencySetup.componentRecoverySucceeded("),
-                      "组件过旧时，只有这次真的更新成功才自动重试")
-        XCTAssertTrue(succeeded.contains("needsUpdate: pending.needsComponentUpdate"))
-        XCTAssertTrue(succeeded.contains("updateSucceeded: dependencyUpdateSucceededInSheet"))
-        XCTAssertTrue(ended.contains("AppWorkspaceCommand.newDownloadRequested"),
-                      "修复流程结束后重新打开新建下载，链接不会丢")
-
-        let stamp = try XCTUnwrap(functionBody(prefix: "private static func loginJarStamp", in: viewModel))
+        let stamp = try XCTUnwrap(functionBody(prefix: "static func loginJarStamp", in: viewModel))
         XCTAssertTrue(stamp.contains(".modificationDate"))
         XCTAssertFalse(stamp.contains("contentsOf"), "只比较修改时间，绝不读取 Cookie 内容")
 
+        let queue = try queueManagerSource()
         let retry = try XCTUnwrap(functionBody(prefix: "func retryFailedNeedingLogin", in: queue))
         XCTAssertTrue(retry.contains("loginRetrySignal &+= 1"))
     }
