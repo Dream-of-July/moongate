@@ -399,29 +399,34 @@ final class AddTests: XCTestCase {
         )
         let entries = [login, otherSite, sameSite, missing, outdated, offline, waiting]
         func call(_ entry: AddQueue.Entry) -> PendingAddFix.Call {
-            PendingAddFix.call(for: entry.failure!, entryID: entry.id, entries: entries)
+            PendingAddFix.call(for: entry.failure!, entryID: entry.id, entries: entries, ffmpegMissing: { false })
         }
 
         XCTAssertEqual(call(login), .login(site: "example.com", url: url, retrying: [login.id, sameSite.id]),
                        "Every card waiting for the same site is retried after one sign-in")
         XCTAssertEqual(call(otherSite), .login(site: "other.com", url: nil, retrying: [otherSite.id]))
-        XCTAssertEqual(call(missing), .components(purpose: .update, retrying: [missing.id, outdated.id]),
-                       "An outdated component among the waiting cards makes the sheet an update")
+        XCTAssertEqual(call(missing), .repairComponents(.update(.outdatedDownloader), retrying: [missing.id, outdated.id]),
+                       "An outdated component among the waiting cards makes the app's repair an update")
         XCTAssertEqual(
-            PendingAddFix.call(for: missing.failure!, entryID: missing.id, entries: [missing, login]),
-            .components(purpose: .setup, retrying: [missing.id])
+            PendingAddFix.call(for: missing.failure!, entryID: missing.id, entries: [missing, login], ffmpegMissing: { false }),
+            .repairComponents(.install, retrying: [missing.id])
+        )
+        XCTAssertEqual(
+            PendingAddFix.call(for: missing.failure!, entryID: missing.id, entries: entries, ffmpegMissing: { true }),
+            .componentSheet(retrying: [missing.id]),
+            "ffmpeg missing: the Homebrew sheet, for the cards it can help only"
         )
         XCTAssertEqual(call(offline), .retry(offline.id))
 
         let translation = NewDownloadIssue(url: "", host: "", reason: "", recovery: .translationSettings, keepsLink: true)
-        XCTAssertEqual(PendingAddFix.call(for: translation, entryID: UUID(), entries: []), .translationSettings)
+        XCTAssertEqual(PendingAddFix.call(for: translation, entryID: UUID(), entries: [], ffmpegMissing: { false }), .translationSettings)
         let local = NewDownloadIssue(url: "", host: "", reason: "", recovery: .localRecognition(queueID: localID), keepsLink: true)
-        XCTAssertEqual(PendingAddFix.call(for: local, entryID: UUID(), entries: []), .localRecognition(queueID: localID))
+        XCTAssertEqual(PendingAddFix.call(for: local, entryID: UUID(), entries: [], ffmpegMissing: { false }), .localRecognition(queueID: localID))
         let cloud = NewDownloadIssue(url: "", host: "", reason: "", recovery: .cloudRecognition(queueID: cloudID), keepsLink: true)
-        XCTAssertEqual(PendingAddFix.call(for: cloud, entryID: UUID(), entries: []), .cloudRecognition(queueID: cloudID))
+        XCTAssertEqual(PendingAddFix.call(for: cloud, entryID: UUID(), entries: [], ffmpegMissing: { false }), .cloudRecognition(queueID: cloudID))
         let none = NewDownloadIssue(url: "", host: "", reason: "", recovery: .none, keepsLink: true)
         let noneID = UUID()
-        XCTAssertEqual(PendingAddFix.call(for: none, entryID: noneID, entries: []), .retry(noneID))
+        XCTAssertEqual(PendingAddFix.call(for: none, entryID: noneID, entries: [], ffmpegMissing: { false }), .retry(noneID))
     }
 
     /// A queue whose links fail with `issue` until `fixed` is set.
@@ -503,38 +508,7 @@ final class AddTests: XCTestCase {
         XCTAssertEqual(adds.entries.first?.failure, entry.failure)
     }
 
-    func testOutdatedComponentsRetryOnlyAfterTheUpdateWorked() async throws {
-        var attempts = 0
-        var updated = false
-        let model = fixableModel(stamp: { nil }, componentsPresent: true)
-        let adds = failingQueue(
-            failure: { self.componentIssue($0, outdated: true) }, fixed: { updated }, attempts: { _ in attempts += 1 }
-        )
-        adds.add(["https://example.com/a"], configuration: QueuedProcessingConfiguration())
-        await adds.waitUntilIdle()
-        let entry = try XCTUnwrap(adds.entries.first)
-
-        // Closed without updating: the components are there, but still old.
-        PendingAddFix.perform(try XCTUnwrap(entry.failure), entryID: entry.id, adds: adds, model: model)
-        XCTAssertTrue(model.showDependencySetup)
-        XCTAssertEqual(model.dependencySetupPurpose, .update)
-        XCTAssertTrue(model.componentUpdateRetriesKeptLinks)
-        model.showDependencySetup = false
-        await settle(adds)
-        XCTAssertEqual(attempts, 1)
-        XCTAssertNotNil(adds.entries.first?.failure)
-
-        // Opened again and the update worked.
-        PendingAddFix.perform(try XCTUnwrap(adds.entries.first?.failure), entryID: entry.id, adds: adds, model: model)
-        model.recordDependencyUpdateSucceeded()
-        updated = true
-        model.showDependencySetup = false
-        await settle(adds)
-        XCTAssertEqual(attempts, 2)
-        XCTAssertTrue(adds.entries.isEmpty)
-    }
-
-    func testMissingComponentsRetryOnceTheyAreInstalled() async throws {
+    func testMissingFfmpegRetriesOnceItIsInstalled() async throws {
         var attempts = 0
         let model = fixableModel(stamp: { nil }, componentsPresent: true)
         let adds = failingQueue(
@@ -544,9 +518,9 @@ final class AddTests: XCTestCase {
         await adds.waitUntilIdle()
         let entry = try XCTUnwrap(adds.entries.first)
 
+        // Without component management (as here) every component fix is the sheet.
         PendingAddFix.perform(try XCTUnwrap(entry.failure), entryID: entry.id, adds: adds, model: model)
-        XCTAssertEqual(model.dependencySetupPurpose, .setup)
-        XCTAssertFalse(model.componentUpdateRetriesKeptLinks)
+        XCTAssertTrue(model.showDependencySetup)
         model.showDependencySetup = false
         await settle(adds)
         XCTAssertEqual(attempts, 2)

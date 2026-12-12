@@ -14,7 +14,7 @@ struct MoongateApp: App {
         // SEC-CRED-001：在任何 AppSettings.load()（ViewModel/Localizer 初始化即会触发）之前注入
         // Keychain 凭证存储，旧版 settings.json 里的明文 Token 会在首次加载时迁移进 Keychain 并从磁盘抹除。
         AppSettings.credentialStore = KeychainCredentialStore()
-        _model = StateObject(wrappedValue: ViewModel())
+        _model = StateObject(wrappedValue: ViewModel(components: .standard()))
         _localizer = StateObject(wrappedValue: Localizer(
             language: AppLanguage(rawValue: ViewModel.persistedAppLanguage) ?? .auto))
     }
@@ -118,7 +118,7 @@ struct MoongateApp: App {
 
     /// 欢迎页、登录或组件安装正占着主窗口时，新建下载和查找都没有意义。
     private var rootFlowIsBusy: Bool {
-        model.showOnboarding || model.showDependencySetup || model.loginSite != nil
+        model.showDependencySetup || model.loginSite != nil
     }
 }
 

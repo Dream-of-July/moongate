@@ -120,25 +120,36 @@ final class NewDownloadFlowTests: XCTestCase {
         XCTAssertFalse(issue.reason.contains("SECRET2"))
         XCTAssertFalse(issue.reason.contains("\n"))
     }
-    func testOutdatedComponentFailureOpensTheComponentSheetForUpdating() {
-        let outdated = NewDownloadIssue(
-            url: link, host: "youtube.com", reason: "r",
-            kind: .componentOutdated, recovery: .components, keepsLink: true
+    /// yt-dlp and deno are the app's to repair; only ffmpeg still opens the component sheet.
+    func testComponentFailuresRouteToTheAppsOwnRepairOrToTheSheetForFfmpeg() {
+        func issue(_ kind: LinkFailureKind, reason: String = "r", detail: String? = nil) -> NewDownloadIssue {
+            NewDownloadIssue(
+                url: link, host: "youtube.com", reason: reason, detail: detail,
+                kind: kind, recovery: kind == .network ? .retry : .components, keepsLink: true
+            )
+        }
+        let noFfmpegProblem: () -> Bool = { false }
+        XCTAssertEqual(DownloadComponentRepair.repair(for: issue(.componentOutdated), ffmpegMissing: noFfmpegProblem),
+                       .update(.outdatedDownloader))
+        XCTAssertEqual(
+            DownloadComponentRepair.repair(
+                for: issue(.componentMissing, detail: "缺少脚本运行时（deno），解不开网站的播放器校验。"),
+                ffmpegMissing: noFfmpegProblem
+            ),
+            .update(.missingScriptRuntime)
         )
-        let missing = NewDownloadIssue(
-            url: link, host: "youtube.com", reason: "r",
-            kind: .componentMissing, recovery: .components, keepsLink: true
+        XCTAssertEqual(
+            DownloadComponentRepair.repair(for: issue(.componentMissing, reason: "缺少下载组件 yt-dlp。"), ffmpegMissing: noFfmpegProblem),
+            .install
         )
-        let network = NewDownloadIssue(
-            url: link, host: "youtube.com", reason: "r",
-            kind: .network, recovery: .retry, keepsLink: true
+        XCTAssertEqual(
+            DownloadComponentRepair.repair(for: issue(.componentMissing, reason: "缺少下载组件 ffmpeg。"), ffmpegMissing: noFfmpegProblem),
+            .homebrewSheet
         )
-
-        XCTAssertEqual(ViewModel.componentSetupPurpose(for: [outdated]), .update)
-        XCTAssertEqual(ViewModel.componentSetupPurpose(for: [missing, outdated]), .update)
-        XCTAssertEqual(ViewModel.componentSetupPurpose(for: [missing]), .setup)
-        XCTAssertEqual(ViewModel.componentSetupPurpose(for: [network]), .setup)
-        XCTAssertEqual(ViewModel.componentSetupPurpose(for: []), .setup)
+        // The burn-in card names no tool: whether ffmpeg is there decides.
+        XCTAssertEqual(DownloadComponentRepair.repair(for: issue(.componentMissing), ffmpegMissing: { true }), .homebrewSheet)
+        XCTAssertEqual(DownloadComponentRepair.repair(for: issue(.componentMissing), ffmpegMissing: { false }), .install)
+        XCTAssertNil(DownloadComponentRepair.repair(for: issue(.network), ffmpegMissing: noFfmpegProblem))
     }
 
     func testOutdatedDownloaderDiagnosticRoutesToComponentRecovery() {
@@ -149,6 +160,26 @@ final class NewDownloadFlowTests: XCTestCase {
         )
         XCTAssertEqual(issue.kind, .componentOutdated)
         XCTAssertEqual(issue.recovery, .components)
-        XCTAssertEqual(ViewModel.componentSetupPurpose(for: [issue]), .update)
+        XCTAssertEqual(DownloadComponentRepair.repair(for: issue, ffmpegMissing: { false }), .update(.outdatedDownloader))
+    }
+
+    /// A failed download: typed "binary not found" first, then the classified reason.
+    func testDownloadFailuresRouteByTypeThenByText() {
+        XCTAssertEqual(
+            DownloadComponentRepair.repair(for: MoongateError.binaryNotFound("yt-dlp"), reason: "", ffmpegMissing: { false }),
+            .install
+        )
+        XCTAssertEqual(
+            DownloadComponentRepair.repair(for: MoongateError.binaryNotFound("ffmpeg"), reason: "", ffmpegMissing: { false }),
+            .homebrewSheet
+        )
+        let outdated = "下载组件版本过旧，解不开网站现在的播放器校验。请更新下载组件后重试。"
+        XCTAssertEqual(
+            DownloadComponentRepair.repair(for: MoongateError.downloadFailed(outdated), reason: outdated, ffmpegMissing: { false }),
+            .update(.outdatedDownloader)
+        )
+        XCTAssertNil(DownloadComponentRepair.repair(
+            for: MoongateError.downloadFailed("HTTP Error 403"), reason: "HTTP Error 403", ffmpegMissing: { false }
+        ))
     }
 }

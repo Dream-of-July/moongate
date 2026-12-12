@@ -147,6 +147,8 @@ final class LibraryWorkspaceModel: ObservableObject {
         /// workspace only needs this typed recovery state to show a stable,
         /// localized explanation for a queued item that cannot start yet.
         let queuedReadiness: QueuedReadinessRecovery?
+        /// Set while the task waits for download components to be prepared or updated.
+        var componentActivity: ComponentService.Activity? = nil
     }
 
     /// The single non-modal feedback channel of the workspace. It dismisses
@@ -645,10 +647,13 @@ final class LibraryWorkspaceModel: ObservableObject {
         case .login:
             openLogin(for: itemID)
         case .updateComponents:
-            // 下载器过旧时组件窗以「更新组件」为主；缺组件时照常检查和安装。
-            let outdated = liveQueueDetails[itemID]?.failureKind == .componentOutdated
-            appModel.prepareDependencySetup(purpose: outdated ? .update : .setup)
-            appModel.showDependencySetup = true
+            // yt-dlp / deno: the task is retried and updates the components first.
+            // ffmpeg (from Homebrew): the component sheet.
+            if let queueItem = queueItem(for: itemID) {
+                appModel.repairComponents(forQueueItem: queueItem.id)
+            } else {
+                appModel.showDependencySetup = true
+            }
         case .retry:
             recoverQueueTask(for: itemID)
         case .restart:
@@ -1950,7 +1955,7 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     private var isPresentingSheet: Bool {
         processingSheet != nil || showRecoverySheet || showBackupSheet
-            || appModel.showOnboarding || appModel.showDependencySetup || appModel.loginSite != nil
+            || appModel.showDependencySetup || appModel.loginSite != nil
             || MainWindowPresenter.shared.window?.attachedSheet != nil
     }
 
@@ -2166,7 +2171,8 @@ final class LibraryWorkspaceModel: ObservableObject {
                     isWaitingForSlot: snapshot.isWaitingForSlot,
                     failureReason: snapshot.failureReason,
                     failureKind: snapshot.failureKind,
-                    queuedReadiness: snapshot.queuedReadiness
+                    queuedReadiness: snapshot.queuedReadiness,
+                    componentActivity: snapshot.componentActivity
                 )
             }
         }
@@ -2402,6 +2408,7 @@ private struct QueueLibrarySnapshot: Sendable {
     let failureReason: String?
     let failureKind: LinkFailureKind?
     let queuedReadiness: LibraryWorkspaceModel.QueuedReadinessRecovery?
+    let componentActivity: ComponentService.Activity?
     let createdAt: Date
     let updatedAt: Date
 
@@ -2426,6 +2433,7 @@ private struct QueueLibrarySnapshot: Sendable {
         failureReason = failure?.reason
         failureKind = failure?.kind
         queuedReadiness = LibraryWorkspaceModel.queuedReadiness(for: item)
+        componentActivity = item.componentActivity
         createdAt = now
         updatedAt = now
     }

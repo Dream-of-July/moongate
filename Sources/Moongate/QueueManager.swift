@@ -256,6 +256,8 @@ final class QueueManager: ObservableObject {
         /// 失败态若为「需要登录该站点」：记录站点 host 与登录起始 URL，供 UI 显示登录按钮并在登录后自动重试。
         /// nil 表示这不是登录类失败（走普通重试）。
         var needsLogin: QueueLoginPrompt? = nil
+        /// Set while the item waits for download components to be prepared or updated.
+        var componentActivity: ComponentService.Activity? = nil
         /// 本项流水线的控制令牌；retry 时换新的（旧的已 cancel）。
         var control: TaskControlToken
         /// 流水线代际：每次 enqueue/retry 递增；@MainActor 写回前校验，作废陈旧回调。
@@ -405,6 +407,13 @@ final class QueueManager: ObservableObject {
         self.maxConcurrentBurns = settings.maxConcurrentBurns
         self.effectiveBurnCapacity = settings.effectiveMaxConcurrentBurns
     }
+
+    /// App-managed yt-dlp and deno. nil: the queue neither prepares nor repairs components
+    /// (tests that do not exercise them).
+    var components: ComponentService?
+    /// Repairs a person asked for with a failed item's fix action. They run on the item
+    /// itself, right before its retried download, so it shows 「正在更新下载组件…」.
+    private var pendingComponentRepairs: [UUID: (repair: DownloadComponentRepair, reason: String)] = [:]
 
     /// Called right before a finished/failed task runs again. The owner uses
     /// it to bring the task's frozen settings snapshot up to date with the
@@ -953,11 +962,7 @@ final class QueueManager: ObservableObject {
                     $0.postDownloadProcessingKind = nil
                     self.applyProgress(&$0, id: id, generation: generation, phase: .download, phaseProgress: nil)
                 }
-                let result = try await engine.download(request, control: control) { [weak self] p in
-                    Task { @MainActor in
-                        self?.applyDownloadProgress(id: id, generation: generation, p)
-                    }
-                }
+                guard let result = try await downloadPreparingComponents(context) else { return }
                 guard ensureRunActive(context) else { return }
                 downloadFiles = result.files
                 for file in result.files { downloadedBy[file.standardizedFileURL, default: []].insert(id) }
@@ -1437,6 +1442,132 @@ final class QueueManager: ObservableObject {
         let video = video.standardizedFileURL
         return downloadedVideo?.standardizedFileURL == video
             || !initialFiles.contains { $0.standardizedFileURL == video }
+    }
+
+    // MARK: - 下载组件
+
+    /// Downloads with yt-dlp and deno made ready first. A failure that an update can fix
+    /// (outdated downloader, missing runtime, missing yt-dlp) updates the components and, if
+    /// anything was actually installed or updated, downloads once more. Never loops: one
+    /// repair per run, and a repair the fix action asked for counts as that one. Returns nil
+    /// when the run was cancelled or replaced meanwhile.
+    private func downloadPreparingComponents(_ context: RunContext) async throws -> DownloadResult? {
+        let id = context.id
+        let generation = context.generation
+        var repairUsed = false
+        if let components {
+            if let pending = pendingComponentRepairs.removeValue(forKey: id) {
+                repairUsed = true
+                let changed = await runComponentRepair(pending.repair, components: components, context: context)
+                guard ensureRunActive(context) else { return nil }
+                // Nothing changed: keep today's failure and its fix action, without a pointless download.
+                guard changed else { throw MoongateError.downloadFailed(pending.reason) }
+            }
+            do {
+                try await components.prepareForDownload { [weak self] activity in
+                    self?.showComponentActivity(activity, id: id, generation: generation)
+                }
+                clearComponentActivity(id: id, generation: generation)
+            } catch {
+                clearComponentActivity(id: id, generation: generation)
+                throw MoongateError.downloadFailed(CoreL10n.t(L.Components.preparationFailed))
+            }
+            guard ensureRunActive(context) else { return nil }
+        }
+        do {
+            return try await engineDownload(context)
+        } catch {
+            guard !repairUsed,
+                  let components,
+                  !isCancellation(error),
+                  ensureRunActive(context),
+                  let repair = DownloadComponentRepair.repair(
+                      for: error,
+                      reason: Self.shortReason(of: error),
+                      ffmpegMissing: { components.ffmpegMissing }
+                  ),
+                  repair.isAutomatic else {
+                throw error
+            }
+            let changed = await runComponentRepair(repair, components: components, context: context)
+            guard ensureRunActive(context) else { return nil }
+            guard changed else { throw error }
+            update(id, generation: generation) {
+                $0.clearProgress()
+                self.applyProgress(&$0, id: id, generation: generation, phase: .download, phaseProgress: nil)
+            }
+            return try await engineDownload(context)
+        }
+    }
+
+    private func engineDownload(_ context: RunContext) async throws -> DownloadResult {
+        let id = context.id
+        let generation = context.generation
+        return try await engine.download(context.request, control: context.control) { [weak self] p in
+            Task { @MainActor in
+                self?.applyDownloadProgress(id: id, generation: generation, p)
+            }
+        }
+    }
+
+    private func runComponentRepair(
+        _ repair: DownloadComponentRepair,
+        components: ComponentService,
+        context: RunContext
+    ) async -> Bool {
+        let id = context.id
+        let generation = context.generation
+        showComponentActivity(
+            ComponentService.Activity(purpose: .updating, component: nil, fraction: nil),
+            id: id,
+            generation: generation
+        )
+        let changed = await components.repair(repair) { [weak self] activity in
+            self?.showComponentActivity(activity, id: id, generation: generation)
+        }
+        clearComponentActivity(id: id, generation: generation)
+        return changed
+    }
+
+    private func showComponentActivity(_ activity: ComponentService.Activity, id: UUID, generation: Int) {
+        update(id, generation: generation) {
+            $0.componentActivity = activity
+            $0.progress = activity.fraction
+        }
+    }
+
+    private func clearComponentActivity(id: UUID, generation: Int) {
+        guard item(id)?.componentActivity != nil else { return }
+        update(id, generation: generation) {
+            $0.componentActivity = nil
+            $0.progress = nil
+        }
+    }
+
+    /// The fix action of a failed item whose download components an update can fix: retries
+    /// it, and the retried run updates the components first (see `downloadPreparingComponents`).
+    /// Returns false when the item cannot be retried or the repair is not the app's to do.
+    @discardableResult
+    func retryRepairingComponents(_ id: UUID, repair: DownloadComponentRepair) -> Bool {
+        guard components != nil, repair.isAutomatic,
+              let current = item(id), case .failed(let reason) = current.stage else { return false }
+        pendingComponentRepairs[id] = (repair, reason)
+        retry(id)
+        if item(id)?.task == nil {
+            // Not started (for example recognition is not ready): do not leave a stale repair.
+            pendingComponentRepairs[id] = nil
+        }
+        return true
+    }
+
+    /// The repair a failed item's fix action should run, or nil when it is not a component problem.
+    func componentRepair(for id: UUID) -> DownloadComponentRepair? {
+        guard let current = item(id), case .failed(let reason) = current.stage else { return nil }
+        return DownloadComponentRepair.repair(
+            kind: LinkFailureClassifier.classify(diagnostic: reason),
+            text: reason,
+            ffmpegMissing: { components?.ffmpegMissing ?? DependencySetup.missing.contains { $0.id == "ffmpeg" } }
+        )
     }
 
     /// Makes an H.265 download open in the system player. Nothing is

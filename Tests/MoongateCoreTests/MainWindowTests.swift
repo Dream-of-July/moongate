@@ -9,9 +9,9 @@ import XCTest
 final class MainWindowTests: XCTestCase {
     // MARK: Root sheets
 
-    func testRootSheetsAreRepairsFirstAndNoLongerIncludeNewDownload() {
-        XCTAssertEqual(RootSheet.presentationOrder, [.login, .dependencySetup, .onboarding],
-                       "Sign-in and components come before the welcome sheet")
+    func testRootSheetsAreRepairsOnlyWithoutNewDownloadOrWelcome() {
+        XCTAssertEqual(RootSheet.presentationOrder, [.login, .dependencySetup],
+                       "The welcome sheet is retired: components are prepared on the first download")
         XCTAssertEqual(Set(RootSheet.allCases), Set(RootSheet.presentationOrder),
                        "Every root sheet has a place in the order, so none is lost")
     }

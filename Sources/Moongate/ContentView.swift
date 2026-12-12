@@ -8,17 +8,16 @@ import MoongateCore
 enum RootSheet: String, Identifiable, CaseIterable {
     case login
     case dependencySetup
-    case onboarding
 
     var id: String { rawValue }
 
-    /// 多个请求同时存在时的呈现顺序：修复流程（登录、组件）先于欢迎页。
-    static let presentationOrder: [RootSheet] = [.login, .dependencySetup, .onboarding]
+    /// 多个请求同时存在时的呈现顺序。欢迎页已退役：下载组件在第一次下载时由 App 自己准备。
+    static let presentationOrder: [RootSheet] = [.login, .dependencySetup]
 }
 
 /// 主窗口根视图：浏览窗口 + 根级 sheet 路由。
 ///
-/// 登录、组件安装和欢迎页都只在这里呈现；浏览窗口通过 `ViewModel` 的方法发起，不自己再挂一份。
+/// 登录和组件窗都只在这里呈现；浏览窗口通过 `ViewModel` 的方法发起，不自己再挂一份。
 /// 新建下载走浏览窗口自己的添加浮层（`AddRequests`）。
 struct ContentView: View {
     @ObservedObject var model: ViewModel
@@ -70,7 +69,6 @@ struct ContentView: View {
                 // 每次请求都 openWindow 一次，把它带到最前。
                 openWindow(id: "settings")
             }
-            .onChange(of: model.showOnboarding) { reconcileSheets() }
             .onChange(of: model.showDependencySetup) { reconcileSheets() }
             .onChange(of: model.loginSite) { reconcileSheets() }
             .onChange(of: presentedSheet) { oldValue, newValue in
@@ -90,8 +88,6 @@ struct ContentView: View {
             return model.loginSite != nil
         case .dependencySetup:
             return model.showDependencySetup
-        case .onboarding:
-            return model.showOnboarding
         }
     }
 
@@ -120,8 +116,6 @@ struct ContentView: View {
             if model.loginSite != nil { model.cancelLogin() }
         case .dependencySetup:
             if model.showDependencySetup { model.closeDependencySetup() }
-        case .onboarding:
-            if model.showOnboarding { model.showOnboarding = false }
         }
     }
 
@@ -132,9 +126,6 @@ struct ContentView: View {
             loginSheet
         case .dependencySetup:
             DependencySetupSheet(model: model)
-                .environmentObject(localizer)
-        case .onboarding:
-            DownloadFirstOnboardingView(model: model)
                 .environmentObject(localizer)
         }
     }

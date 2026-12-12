@@ -96,17 +96,8 @@ extension SettingsView {
                 }
                 .foregroundStyle(.secondary)
             }
-            LabeledContent(localizer.t(L.Settings.initialSetupSection)) {
-                Button(localizer.t(L.Settings.restartInitialSetup)) {
-                    guard commitDraftImmediately() else { return }
-                    model.restartOnboarding()
-                    closeSettingsRevealingMainWindow()
-                }
-            }
         } header: {
             Text(localizer.t(L.Settings.aboutSection))
-        } footer: {
-            Text(localizer.t(L.Settings.initialSetupDetail))
         }
     }
 }

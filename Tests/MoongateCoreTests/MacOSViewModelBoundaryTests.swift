@@ -209,49 +209,9 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         XCTAssertTrue(startBody.contains("hydrateCredentials()"))
     }
 
-    func testDownloadFirstOnboardingAcknowledgementOnlyMarksCompletion() throws {
-        let source = try viewModelSource()
-        let body = try XCTUnwrap(functionBody(
-            prefix: "func acknowledgeOnboardingKeepingCurrentDefaults",
-            in: source
-        ))
-        let transition = try XCTUnwrap(functionBody(
-            prefix: "static func acknowledgingOnboarding",
-            in: source
-        ))
-
-        XCTAssertTrue(body.contains("hydrateCredentials()"))
-        XCTAssertTrue(body.contains("Self.acknowledgingOnboarding(settings)"))
-        XCTAssertTrue(transition.contains("var draft = settings"))
-        XCTAssertTrue(transition.contains("draft.onboardingCompleted = true"))
-        XCTAssertFalse(transition.contains("draft.lastSubtitleMode"))
-        XCTAssertFalse(transition.contains("draft.translation"))
-        XCTAssertFalse(transition.contains("draft.ai"))
-        XCTAssertFalse(transition.contains("draft.localASR"))
-        XCTAssertFalse(body.contains("showDependencySetup"))
-    }
-
-    func testDownloadFirstOnboardingDefaultsOnlyWriteExplicitResultFields() throws {
-        let source = try viewModelSource()
-        let body = try XCTUnwrap(functionBody(
-            prefix: "func commitOnboardingDefaultEdits",
-            in: source
-        ))
-        let transition = try XCTUnwrap(functionBody(
-            prefix: "static func applyingOnboardingDefaults",
-            in: source
-        ))
-
-        XCTAssertTrue(body.contains("hydrateCredentials()"))
-        XCTAssertTrue(body.contains("Self.applyingOnboardingDefaults("))
-        XCTAssertTrue(transition.contains("draft.lastSubtitleMode = subtitleMode.rawValue"))
-        XCTAssertTrue(transition.contains("if let translationTargetLanguage"))
-        XCTAssertTrue(transition.contains("if let useSystemTranslation"))
-        XCTAssertFalse(transition.contains("draft.aiBaseURL"))
-        XCTAssertFalse(transition.contains("draft.aiModel"))
-        XCTAssertFalse(transition.contains("draft.aiAuthToken"))
-        XCTAssertFalse(body.contains("showDependencySetup"))
-    }
+    // The welcome page and its default-writing helpers are retired; what replaced them
+    // (marking it completed on first launch without touching credentials) is covered by
+    // behaviour tests in ComponentWiringTests.
 
     func testStartupAndOnboardingCompletionDoNotAutomaticallyOpenDependencySetup() throws {
         let source = try viewModelSource()
@@ -280,16 +240,6 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         let saveIndex = try XCTUnwrap(body.range(of: "try draft.save()")?.lowerBound)
         XCTAssertTrue(hydrateIndex < draftIndex)
         XCTAssertTrue(hydrateIndex < saveIndex)
-    }
-
-    func testRestartOnboardingOnlyRestartsTheDraftFlow() throws {
-        let source = try viewModelSource()
-        let body = try XCTUnwrap(functionBody(prefix: "func restartOnboarding", in: source))
-
-        XCTAssertTrue(body.contains("showOnboarding = true"))
-        XCTAssertFalse(body.contains("saveSettings"))
-        XCTAssertFalse(body.contains("settings ="))
-        XCTAssertFalse(body.contains("Library"))
     }
 
     func testReadySelectionAlwaysIncludesLocalASRTracksAndGatesDownloadOnReadiness() throws {

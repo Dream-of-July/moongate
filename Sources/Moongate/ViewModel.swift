@@ -61,14 +61,6 @@ enum LocalRecognitionCapabilitySetupRequest: Equatable {
     }
 }
 
-/// Why the download-component sheet is open. `.update` means a link failed
-/// because the installed downloader is out of date, so the sheet leads with
-/// "Update Components" instead of only checking what is installed.
-enum DependencySetupPurpose: Equatable, Sendable {
-    case setup
-    case update
-}
-
 /// A recovery choice made from the local-recognition capability sheet for a
 /// deferred task. These are outcomes a person can understand; model/runtime
 /// details remain in the capability implementation.
@@ -193,8 +185,6 @@ final class ViewModel: ObservableObject {
     /// saves the service snapshot back into that queued configuration.
     @Published var cloudRecognitionConfigurationRequestQueueID: UUID?
     @Published var cloudRecognitionConfigurationRequested = false
-    /// 首启引导：选择 App 语言与默认译文目标；不强制配置 API。
-    @Published var showOnboarding = false
     /// 非 nil 时弹出站点 Cookie 捕获窗（值为站点 host，如 "youtube.com"）
     @Published var loginSite: String? {
         didSet {
@@ -215,22 +205,11 @@ final class ViewModel: ObservableObject {
     @Published var showDependencySetup = false {
         didSet {
             guard oldValue != showDependencySetup else { return }
-            if showDependencySetup {
-                // 每次打开都重新决定这次是「安装」还是「更新」，并清掉上一次的更新结果。
-                dependencySetupPurpose = requestedDependencySetupPurpose ?? .setup
-                requestedDependencySetupPurpose = nil
-                dependencyUpdateSucceededInSheet = false
-            } else {
+            if !showDependencySetup {
                 addRecoveryDidEnd(wasLogin: false)
             }
         }
     }
-    /// 组件窗这次为什么打开；窗口据此决定标题和主按钮。只在打开时改变。
-    @Published private(set) var dependencySetupPurpose: DependencySetupPurpose = .setup
-    /// 下一次打开组件窗时使用的目的；nil 表示普通的安装/检查。
-    private var requestedDependencySetupPurpose: DependencySetupPurpose?
-    /// 这次打开的组件窗里是否真的更新成功（换上了新版本）。只由用户点击更新后的结果写入。
-    private var dependencyUpdateSucceededInSheet = false
     /// 设置窗里的提示（保存失败 / 请先配置翻译服务）
     @Published var settingsNotice: String?
     /// 入队成功后的一行轻提示（如「已加入队列」）
@@ -266,6 +245,11 @@ final class ViewModel: ObservableObject {
     let queue: QueueManager
     /// 远程更新器贯穿主界面与设置页；发现新版后用于设置按钮红点提示。
     let updater: UpdateService
+    /// App-managed yt-dlp and deno, shared with the download queue and the add queue.
+    let components: ComponentService
+    /// Writes the launch-time "welcome page done" flag. Tests replace it so they never
+    /// touch the real settings file.
+    var persistLaunchSettings: (AppSettings) throws -> Void = { try $0.saveExcludingCredentials() }
     private let engine: any DownloadEngine
     private let runtimeReadinessEvaluator: any TranslationRuntimeReadinessEvaluating
     private var runtimeReadinessTask: Task<Void, Never>?
@@ -292,6 +276,7 @@ final class ViewModel: ObservableObject {
         engine: any DownloadEngine = makeDefaultEngine(),
         queue: QueueManager? = nil,
         updater: UpdateService? = nil,
+        components: ComponentService? = nil,
         runtimeReadinessEvaluator: any TranslationRuntimeReadinessEvaluating = AppleRuntimeReadinessEvaluator()
     ) {
         let initialSettings = AppSettings.load(readCredentials: false)
@@ -319,6 +304,11 @@ final class ViewModel: ObservableObject {
             completionNotifier: SystemQueueCompletionNotifier(settingsProvider: { AppSettings.load(readCredentials: false) })
         )
         self.updater = updater ?? UpdateService()
+        // nil: component management is off (tests). The app passes `.standard()`.
+        self.components = components ?? .disabled
+        if self.components.isEnabled {
+            self.queue.components = self.components
+        }
         self.updater.followOpenTasks(in: self.queue)
         self.runtimeReadinessEvaluator = runtimeReadinessEvaluator
         self.updater.prepareForUpdateUI = { [weak self] in
@@ -357,7 +347,8 @@ final class ViewModel: ObservableObject {
     // MARK: - 行为
 
     func onAppear() {
-        showOnboardingIfNeeded()
+        markWelcomeCompletedIfNeeded()
+        startComponentMaintenance()
         checkForUpdatesIfNeeded()
         refreshTranslationRuntimeReadiness()
         refreshSummaryRuntimeReadiness()
@@ -554,10 +545,11 @@ final class ViewModel: ObservableObject {
         NotificationCenter.default.post(name: AppWorkspaceCommand.newDownloadRequested, object: nil)
     }
 
-    /// The fix a failed card in the add queue asks for.
+    /// The fix a failed card in the add queue asks for. Components here means ffmpeg from
+    /// Homebrew: yt-dlp and deno are repaired by the app itself (`AddQueue.repairComponents`).
     enum AddRecovery: Equatable, Sendable {
         case login(site: String, url: URL?)
-        case components(purpose: DependencySetupPurpose)
+        case components
     }
 
     /// What deciding "the fix worked" reads from outside the view model.
@@ -574,61 +566,30 @@ final class ViewModel: ObservableObject {
         }
     }
 
-    /// 添加队列的卡片点了「登录」或「检查组件」：记下哪些卡片在等这次修复，然后打开既有的登录窗或组件窗。
+    /// 添加队列的卡片点了「登录」或「检查组件」（缺 ffmpeg）：记下哪些卡片在等这次修复，然后打开既有的登录窗或组件窗。
     /// 窗口关闭后，修好了就调用 `retry` 把这些卡片各重试一次；没修好卡片原样留着。
     func beginAddRecovery(
         _ recovery: AddRecovery,
         entryIDs: [UUID],
         retry: @escaping @MainActor ([UUID]) -> Void
     ) {
+        var jarStamp: Date?
+        if case .login(let site, let url) = recovery {
+            jarStamp = addRecoveryProbes.loginJarStamp(site, url)
+        }
+        pendingAddRecovery = PendingAddRecovery(
+            recovery: recovery,
+            jarStamp: jarStamp,
+            loginRetrySignal: queue.loginRetrySignal,
+            entryIDs: entryIDs,
+            retry: retry
+        )
         switch recovery {
         case .login(let site, let url):
-            pendingAddRecovery = PendingAddRecovery(
-                recovery: recovery,
-                jarStamp: addRecoveryProbes.loginJarStamp(site, url),
-                loginRetrySignal: queue.loginRetrySignal,
-                entryIDs: entryIDs,
-                retry: retry
-            )
             openLoginForQueueItem(site: site, loginURL: url)
-        case .components(let purpose):
-            pendingAddRecovery = PendingAddRecovery(
-                recovery: recovery,
-                jarStamp: nil,
-                loginRetrySignal: queue.loginRetrySignal,
-                entryIDs: entryIDs,
-                retry: retry
-            )
-            prepareDependencySetup(purpose: purpose)
+        case .components:
             showDependencySetup = true
         }
-    }
-
-    /// 留着的链接里有「组件过旧」的，组件窗就以更新为主；否则只是检查和安装。
-    static func componentSetupPurpose(for issues: [NewDownloadIssue]) -> DependencySetupPurpose {
-        let needsUpdate = issues.contains { issue in
-            issue.recovery == .components && issue.kind == .componentOutdated
-        }
-        return needsUpdate ? .update : .setup
-    }
-
-    /// 下一次打开组件窗时以什么为主。窗口已经开着时直接切换。
-    func prepareDependencySetup(purpose: DependencySetupPurpose) {
-        if showDependencySetup {
-            dependencySetupPurpose = purpose
-        } else {
-            requestedDependencySetupPurpose = purpose
-        }
-    }
-
-    /// 组件窗关闭后，更新成功会不会自动重试留着的链接（只有卡片因组件过旧打开组件窗时才会）。
-    var componentUpdateRetriesKeptLinks: Bool {
-        pendingAddRecovery?.needsComponentUpdate == true
-    }
-
-    /// 组件窗里的更新真的换上了新版本。关闭窗口时据此决定是否自动重试留着的链接。
-    func recordDependencyUpdateSucceeded() {
-        dependencyUpdateSucceededInSheet = true
     }
 
     /// 添加入口取走带入的链接后调用，避免同一份内容被带入两次。
@@ -648,9 +609,6 @@ final class ViewModel: ObservableObject {
             if case .login = recovery { return true }
             return false
         }
-
-        /// 链接因组件过旧失败：只有组件窗里真的更新成功才算修好。
-        var needsComponentUpdate: Bool { recovery == .components(purpose: .update) }
     }
 
     /// 登录窗或组件窗关闭后：修复成功时把在等的卡片各重试一次。
@@ -669,12 +627,8 @@ final class ViewModel: ObservableObject {
     private func addRecoverySucceeded(_ pending: PendingAddRecovery) -> Bool {
         switch pending.recovery {
         case .components:
-            // 缺组件：装齐即算修好。组件过旧：组件在不代表修好，必须这次真的更新成功。
-            return DependencySetup.componentRecoverySucceeded(
-                needsUpdate: pending.needsComponentUpdate,
-                updateSucceeded: dependencyUpdateSucceededInSheet,
-                requiredComponentsPresent: addRecoveryProbes.requiredComponentsPresent()
-            )
+            // 缺 ffmpeg：装齐即算修好。
+            return addRecoveryProbes.requiredComponentsPresent()
         case .login(let site, let url):
             // loginCompleted() 会让队列重试登录类失败项；取消登录则不会。
             if queue.loginRetrySignal != pending.loginRetrySignal { return true }
@@ -2623,18 +2577,6 @@ final class ViewModel: ObservableObject {
         }
     }
 
-    private func showOnboardingIfNeeded() {
-        guard !settings.onboardingCompleted else { return }
-        showOnboarding = true
-    }
-
-    /// Reopens onboarding as a draft-only flow. Existing settings, credentials,
-    /// login state, and the durable video library are deliberately untouched.
-    func restartOnboarding() {
-        settingsNotice = nil
-        showOnboarding = true
-    }
-
     /// Adopts a runtime that is already installed locally. This is intentionally
     /// not an installer: without a published, verified project asset the app
     /// must not pretend it can download or repair the runtime.
@@ -2685,85 +2627,68 @@ final class ViewModel: ObservableObject {
         }
     }
 
-    @discardableResult
-    func acknowledgeOnboardingKeepingCurrentDefaults() -> Bool {
-        // This is the welcome-page exit: it must preserve every existing
-        // download, subtitle, service, and credential preference.
-        hydrateCredentials()
-        let draft = Self.acknowledgingOnboarding(settings)
-        do {
-            try draft.save()
-            settings = draft
-            settingsNotice = nil
-            showOnboarding = false
-            return true
-        } catch {
-            settingsNotice = CoreL10n.t(L.Settings.saveFailed, error.localizedDescription)
-            return false
-        }
-    }
+    // MARK: - 启动：欢迎页退役
 
-    /// Persists only the choices a person explicitly made in onboarding's
-    /// optional defaults page. Service endpoints and credentials stay intact.
-    @discardableResult
-    func commitOnboardingDefaultEdits(
-        appLanguage: AppLanguage,
-        subtitleMode: ChineseSubtitleMode,
-        translationTargetLanguage: String?,
-        useSystemTranslation: Bool?
-    ) -> Bool {
-        hydrateCredentials()
-        let draft = Self.applyingOnboardingDefaults(
-            to: settings,
-            appLanguage: appLanguage,
-            subtitleMode: subtitleMode,
-            translationTargetLanguage: translationTargetLanguage,
-            useSystemTranslation: useSystemTranslation
-        )
-        do {
-            try draft.save()
-            settings = draft
-            settingsNotice = nil
-            showOnboarding = false
-            return true
-        } catch {
-            settingsNotice = CoreL10n.t(L.Settings.saveFailed, error.localizedDescription)
-            return false
-        }
-    }
-
-    /// The two download-first onboarding exits deliberately share small,
-    /// side-effect-free settings transitions. This keeps the persisted action
-    /// easy to verify with isolated settings/credential stores and prevents a
-    /// future UI branch from silently rewriting unrelated service or ASR data.
-    static func acknowledgingOnboarding(_ settings: AppSettings) -> AppSettings {
+    /// The welcome page is retired: downloads start from the first paste. The flag is still
+    /// read and written because Windows shares the settings file. Returns the settings to
+    /// write, or nil when there is nothing to do. Settings loaded at launch carry no
+    /// credentials; ones still holding legacy plaintext tokens are left for the regular
+    /// credential migration instead of being rewritten here.
+    static func markingWelcomeCompleted(_ settings: AppSettings) -> AppSettings? {
+        guard !settings.onboardingCompleted else { return nil }
+        let hasPlaintextTokens = !settings.translationAuthToken.isEmpty
+            || !settings.aiAuthToken.isEmpty
+            || !settings.summaryAuthToken.isEmpty
+            || !settings.cloudASRAuthToken.isEmpty
+        guard !hasPlaintextTokens else { return nil }
         var draft = settings
         draft.onboardingCompleted = true
         return draft
     }
 
-    static func applyingOnboardingDefaults(
-        to settings: AppSettings,
-        appLanguage: AppLanguage,
-        subtitleMode: ChineseSubtitleMode,
-        translationTargetLanguage: String?,
-        useSystemTranslation: Bool?
-    ) -> AppSettings {
-        var draft = acknowledgingOnboarding(settings)
-        draft.appLanguage = appLanguage.rawValue
-        draft.lastSubtitleMode = subtitleMode.rawValue
-        if let translationTargetLanguage {
-            draft.translationTargetLanguage = translationTargetLanguage
+    private func markWelcomeCompletedIfNeeded() {
+        guard let draft = Self.markingWelcomeCompleted(settings) else { return }
+        do {
+            try persistLaunchSettings(draft)
+            settings.onboardingCompleted = true
+        } catch {
+            // Not worth a message: nothing reads the flag on this Mac any more.
         }
-        if let useSystemTranslation {
-            if useSystemTranslation {
-                draft.translationEngine = .appleTranslationLowLatency
-                draft.translationFollowsDefault = false
-            } else {
-                draft.translationFollowsDefault = true
+    }
+
+    // MARK: - 下载组件
+
+    /// Loads the component statuses and schedules the silent daily freshness check, which
+    /// waits until no task is running. Never blocks launch.
+    private func startComponentMaintenance() {
+        guard components.isEnabled else { return }
+        Task { await components.refreshStatuses() }
+        components.scheduleDailyCheck { [weak self] in
+            self?.hasRunningWork == false
+        }
+    }
+
+    /// True while a link is read or any task has started and not finished (paused included;
+    /// drafts that were never started are not work).
+    var hasRunningWork: Bool {
+        isParsing || queue.items.contains { item in
+            switch item.stage {
+            case .downloading, .translating, .burning, .cancelling: return true
+            case .queued: return !item.isDeferredDraft
+            case .done, .failed, .cancelled: return false
             }
         }
-        return draft
+    }
+
+    /// The fix action of a failed library task whose problem is a download component. yt-dlp
+    /// and deno: the task is retried and updates the components first. ffmpeg: the existing
+    /// Homebrew sheet.
+    func repairComponents(forQueueItem id: UUID) {
+        if let repair = queue.componentRepair(for: id), repair.isAutomatic,
+           queue.retryRepairingComponents(id, repair: repair) {
+            return
+        }
+        showDependencySetup = true
     }
 
     // MARK: - 设置与站点登录
