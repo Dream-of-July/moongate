@@ -336,6 +336,9 @@ final class LibraryFailureAttentionTests: XCTestCase {
         XCTAssertFalse(text.contains("detail"))
     }
 
+    /// A classified failure rides along without changing what is written, with one
+    /// exception: on a failed task its sentence is no longer read, so a network failure
+    /// is written like any failure whose sentence names neither a file nor a setting.
     func testTheClassifierWritesTheSameSentencesWithOrWithoutAFailure() {
         let failure = MoongateCore.Failure(kind: .network, stage: .download, detail: "timed out")
         let states: [LibraryItemState] = LibraryItemState.allCases
@@ -347,7 +350,8 @@ final class LibraryFailureAttentionTests: XCTestCase {
                 for login in [nil, "www.bilibili.com"] as [String?] {
                     for local in [false, true] {
                         let before = ProcessingAttentionClassifier.classify(
-                            state: state, stage: .recovery, statusText: status, loginSite: login,
+                            state: state, stage: .recovery,
+                            statusText: state == .failed ? nil : status, loginSite: login,
                             usesLocalRecognition: local, usesCloudRecognition: !local,
                             occurredAt: Date(timeIntervalSinceReferenceDate: 3)
                         )
@@ -375,6 +379,210 @@ final class LibraryFailureAttentionTests: XCTestCase {
                     }
                 }
             }
+        }
+    }
+
+    // MARK: The cause, not the sentence
+
+    private func classified(
+        _ failure: MoongateCore.Failure?, state: LibraryItemState = .failed, status: String?,
+        local: Bool = false, cloud: Bool = false
+    ) -> ProcessingAttention? {
+        ProcessingAttentionClassifier.classify(
+            state: state, stage: .recovery, statusText: status, loginSite: nil,
+            usesLocalRecognition: local, usesCloudRecognition: cloud,
+            occurredAt: Date(timeIntervalSinceReferenceDate: 9), failure: failure
+        )
+    }
+
+    func testAClassifiedCauseDecidesAMissingFileAndRecognitionSetup() throws {
+        // Sentences that name neither a file nor a setting: only the cause can decide.
+        let plain = "处理失败，请重试。"
+        let missing = try XCTUnwrap(classified(MoongateCore.Failure(kind: .fileMissing), status: plain))
+        XCTAssertEqual(missing.kind, .fileMissing)
+        XCTAssertEqual(missing.primaryAction, .locateFile)
+        XCTAssertEqual(missing.currentFailure?.kind, .fileMissing)
+
+        let cases: [(engine: RecognitionEngineKind?, local: Bool, cloud: Bool, action: ProcessingAttentionAction,
+                     summary: String)] = [
+            (.local, false, true, .prepareLocalRecognition, "本地字幕识别尚未准备好。"),
+            (.cloud, true, false, .configureCloudRecognition, "云端字幕识别尚未准备好。"),
+            // No engine on the failure: the task's own choice says which.
+            (nil, false, true, .configureCloudRecognition, "云端字幕识别尚未准备好。"),
+            (nil, true, false, .prepareLocalRecognition, "本地字幕识别尚未准备好。"),
+            (nil, false, false, .prepareLocalRecognition, "本地字幕识别尚未准备好。"),
+        ]
+        for c in cases {
+            let failure = MoongateCore.Failure(kind: .recognitionUnavailable, recognitionEngine: c.engine)
+            let attention = try XCTUnwrap(classified(failure, status: plain, local: c.local, cloud: c.cloud))
+            let label = "\(c.engine?.rawValue ?? "-") \(c.local) \(c.cloud)"
+            XCTAssertEqual(attention.kind, .capabilityUnavailable, label)
+            XCTAssertEqual(attention.primaryAction, c.action, label)
+            XCTAssertEqual(attention.summary, c.summary, label)
+            // After a restart the stored record reads the same.
+            let reread = try JSONDecoder().decode(ProcessingAttention.self, from: JSONEncoder().encode(attention))
+            XCTAssertEqual(reread.resolvedKind, .capabilityUnavailable, label)
+            XCTAssertEqual(reread.resolvedPrimaryAction, c.action, label)
+            XCTAssertEqual(reread.currentFailure?.kind, .recognitionUnavailable, label)
+        }
+    }
+
+    func testAClassifiedCauseIsNotOverriddenByItsSentence() throws {
+        let sentences = ["找不到文件 a.mp4", "No such file or directory", "本地识别尚未准备好", "請到設定中檢查", "not configured"]
+        for kind in [FailureKind.network, .diskFull, .folderNotWritable, .componentMissing, .accessDenied, .other] {
+            for sentence in sentences {
+                for local in [false, true] {
+                    let attention = try XCTUnwrap(classified(
+                        MoongateCore.Failure(kind: kind), status: sentence, local: local, cloud: !local
+                    ))
+                    let label = "\(kind.rawValue) \(sentence) \(local)"
+                    XCTAssertEqual(attention.kind, .processingFailed, label)
+                    XCTAssertEqual(attention.primaryAction, .retry, label)
+                    XCTAssertEqual(attention.resolvedPrimaryAction, .retry, label)
+                }
+            }
+        }
+    }
+
+    /// A status with no classified cause: one an older version wrote, a subtitle step
+    /// that failed, or a partial result. Their sentences must keep matching.
+    func testAStatusWithoutACauseIsStillReadFromItsSentence() throws {
+        let missingFile = [
+            "文件已移动", "文件已移動", "文件缺失", "文件不存在", "找不到文件",
+            "失败：找不到文件 a.mp4", "File not found", "missing file", "file moved", "No such file or directory",
+        ]
+        let needsSetup = [
+            "所选的本地转录模型尚未准备好。", "本機辨識尚未準備好", "识别未准备", "辨識未準備", "云端识别未配置",
+            "雲端辨識未設定", "需要设置", "需要設定", "Cloud recognition needs setup.", "Setup required",
+            "not ready", "not configured", "Configure cloud recognition before retrying.",
+        ]
+        // A cause this version does not know (written by a newer one) says nothing either.
+        let causes: [MoongateCore.Failure?] = [nil, MoongateCore.Failure(kind: .unrecognized("fromANewerVersion"))]
+        for state in [LibraryItemState.failed, .partialSuccess] {
+            for cause in causes {
+                for sentence in missingFile {
+                    let attention = try XCTUnwrap(classified(cause, state: state, status: sentence, local: true))
+                    XCTAssertEqual(attention.kind, .fileMissing, "\(state) \(sentence)")
+                    XCTAssertEqual(attention.primaryAction, .locateFile, "\(state) \(sentence)")
+                }
+                for sentence in needsSetup {
+                    let local = try XCTUnwrap(classified(cause, state: state, status: sentence, local: true))
+                    XCTAssertEqual(local.kind, .capabilityUnavailable, "\(state) \(sentence)")
+                    XCTAssertEqual(local.primaryAction, .prepareLocalRecognition, "\(state) \(sentence)")
+                    let cloud = try XCTUnwrap(classified(cause, state: state, status: sentence, cloud: true))
+                    XCTAssertEqual(cloud.kind, .capabilityUnavailable, "\(state) \(sentence)")
+                    XCTAssertEqual(cloud.primaryAction, .configureCloudRecognition, "\(state) \(sentence)")
+                    // Recognition was not part of the task: nothing to set up.
+                    let neither = try XCTUnwrap(classified(cause, state: state, status: sentence))
+                    XCTAssertEqual(neither.kind, .processingFailed, "\(state) \(sentence)")
+                }
+            }
+        }
+        // A partial result never carries a cause, so its sentence is read even next to one.
+        let partial = try XCTUnwrap(classified(
+            MoongateCore.Failure(kind: .network), state: .partialSuccess, status: "找不到文件", local: true
+        ))
+        XCTAssertEqual(partial.kind, .fileMissing)
+        XCTAssertNil(partial.failure)
+    }
+
+    // MARK: Checked facts, for a status this version wrote
+
+    private func checked(
+        _ facts: ProcessingStopFacts, state: LibraryItemState, status: String?,
+        failure: MoongateCore.Failure? = nil, local: Bool = true, cloud: Bool = true
+    ) -> ProcessingAttention? {
+        ProcessingAttentionClassifier.classify(
+            state: state, stage: .recovery, statusText: status, loginSite: nil,
+            usesLocalRecognition: local, usesCloudRecognition: cloud,
+            occurredAt: Date(timeIntervalSinceReferenceDate: 11), failure: failure, facts: facts
+        )
+    }
+
+    /// With checked facts the sentence is never read: whatever it says about files or
+    /// settings, a task with nothing missing and recognition able to run just failed.
+    func testCheckedFactsMakeTheSentenceIrrelevant() throws {
+        let sentences = [
+            "找不到文件 a.mp4", "文件已移动", "No such file or directory", "本地识别尚未准备好", "云端识别未配置",
+            "尚未配置 API 凭证，请在设置里填写。", "請到設定中檢查", "not configured", "Setup required", nil,
+        ]
+        for state in [LibraryItemState.failed, .partialSuccess] {
+            for sentence in sentences {
+                let label = "\(state) \(sentence ?? "-")"
+                let plain = try XCTUnwrap(checked(ProcessingStopFacts(), state: state, status: sentence))
+                XCTAssertEqual(plain.kind, .processingFailed, label)
+                XCTAssertEqual(plain.primaryAction, .retry, label)
+                XCTAssertNil(plain.failure, label)
+
+                let missing = try XCTUnwrap(checked(ProcessingStopFacts(videoIsMissing: true), state: state, status: sentence))
+                XCTAssertEqual(missing.kind, .fileMissing, label)
+                XCTAssertEqual(missing.primaryAction, .locateFile, label)
+                XCTAssertEqual(missing.currentFailure?.kind, .fileMissing, label)
+
+                let engines: [(RecognitionEngineKind, ProcessingAttentionAction, String)] = [
+                    (.local, .prepareLocalRecognition, "本地字幕识别尚未准备好。"),
+                    (.cloud, .configureCloudRecognition, "云端字幕识别尚未准备好。"),
+                ]
+                for (engine, action, summary) in engines {
+                    let setup = try XCTUnwrap(checked(
+                        ProcessingStopFacts(unavailableRecognition: engine), state: state, status: sentence
+                    ))
+                    XCTAssertEqual(setup.kind, .capabilityUnavailable, label)
+                    XCTAssertEqual(setup.primaryAction, action, label)
+                    XCTAssertEqual(setup.summary, summary, label)
+                    XCTAssertEqual(setup.currentFailure?.kind, .recognitionUnavailable, label)
+                    XCTAssertEqual(setup.currentFailure?.recognitionEngine, engine, label)
+                    // After a restart the stored record reads the same.
+                    let reread = try JSONDecoder().decode(ProcessingAttention.self, from: JSONEncoder().encode(setup))
+                    XCTAssertEqual(reread.resolvedKind, .capabilityUnavailable, label)
+                    XCTAssertEqual(reread.resolvedPrimaryAction, action, label)
+                }
+            }
+        }
+    }
+
+    func testACauseFromTheFailingCodeComesBeforeCheckedFacts() throws {
+        let network = MoongateCore.Failure(kind: .network, stage: .download)
+        let attention = try XCTUnwrap(checked(
+            ProcessingStopFacts(videoIsMissing: true, unavailableRecognition: .local),
+            state: .failed, status: "找不到文件", failure: network
+        ))
+        XCTAssertEqual(attention.kind, .processingFailed)
+        XCTAssertEqual(attention.currentFailure?.kind, .network)
+        // Facts say nothing about a state that is not a stopped task.
+        XCTAssertNil(checked(ProcessingStopFacts(videoIsMissing: true), state: .completed, status: "找不到文件"))
+        XCTAssertNil(checked(ProcessingStopFacts(videoIsMissing: true), state: .queued, status: "找不到文件"))
+        // A missing video comes before recognition that cannot run.
+        XCTAssertEqual(
+            ProcessingStopFacts(videoIsMissing: true, unavailableRecognition: .cloud).cause?.kind, .fileMissing
+        )
+        XCTAssertNil(ProcessingStopFacts().cause)
+    }
+
+    /// Records an older version stored: the kind it chose from the sentence, no failure.
+    func testRecordsStoredByOlderVersionsKeepTheirKindAndAction() throws {
+        let stored: [(kind: String, title: String, summary: String, action: String,
+                      expectedKind: ProcessingAttentionKind, expectedAction: ProcessingAttentionAction)] = [
+            ("fileMissing", "找不到文件", "原文件已移动或不可用。", "locateFile", .fileMissing, .locateFile),
+            ("capabilityUnavailable", "需要准备字幕识别", "本地字幕识别尚未准备好。", "prepareLocalRecognition",
+             .capabilityUnavailable, .prepareLocalRecognition),
+            ("capabilityUnavailable", "需要准备字幕识别", "云端字幕识别尚未准备好。", "configureCloudRecognition",
+             .capabilityUnavailable, .configureCloudRecognition),
+        ]
+        for record in stored {
+            let json = """
+            {"kind":"\(record.kind)","title":"\(record.title)","summary":"\(record.summary)",\
+            "primaryAction":"\(record.action)","stage":"recovery","occurredAt":5}
+            """
+            let attention = try JSONDecoder().decode(ProcessingAttention.self, from: Data(json.utf8))
+            XCTAssertNil(attention.failure, record.summary)
+            XCTAssertEqual(attention.resolvedKind, record.expectedKind, record.summary)
+            XCTAssertEqual(attention.resolvedPrimaryAction, record.expectedAction, record.summary)
+            XCTAssertEqual(attention.title, record.title, record.summary)
+            XCTAssertEqual(attention.summary, record.summary, record.summary)
+            // Written back as it was read.
+            let rewritten = try JSONDecoder().decode(ProcessingAttention.self, from: JSONEncoder().encode(attention))
+            XCTAssertEqual(rewritten, attention, record.summary)
         }
     }
 

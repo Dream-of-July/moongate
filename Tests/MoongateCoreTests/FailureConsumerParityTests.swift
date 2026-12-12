@@ -144,7 +144,10 @@ final class FailureConsumerParityTests: XCTestCase {
 
     /// The two records the review found: a rename failure whose text names a missing
     /// file, and a Traditional Chinese permission sentence whose 設定 reads as setup.
-    func testSpecificStoredKindsFromTheStatusTextStillWin() throws {
+    /// With the classified failure the sentence is no longer read, so neither becomes
+    /// "locate the file" or "set up recognition". The same sentence without a failure
+    /// (a status an older version wrote) still reads as it always did.
+    func testAClassifiedDownloadFailureIsNotReclassifiedFromItsSentence() throws {
         let saved = CoreL10n.language
         defer { CoreL10n.setLanguage(saved) }
         let cases: [(file: String, language: ResolvedLanguage, local: Bool, kind: ProcessingAttentionKind,
@@ -160,15 +163,26 @@ final class FailureConsumerParityTests: XCTestCase {
                 stderr: try XCTUnwrap(all[c.file]), url: Self.urls[0], stage: .download, hasCookies: false,
                 denoInstalled: { true }, log: log, recent: RecentFailures()
             ))
+            let status = CoreL10n.t(L.Queue.failedWithReason, shortReason(wrapped.legacy))
+            XCTAssertNotEqual(wrapped.failure.kind, .fileMissing, c.file)
+            XCTAssertNotEqual(wrapped.failure.kind, .recognitionUnavailable, c.file)
             let attention = try XCTUnwrap(ProcessingAttentionClassifier.classify(
-                state: .failed, stage: .recovery,
-                statusText: CoreL10n.t(L.Queue.failedWithReason, shortReason(wrapped.legacy)),
+                state: .failed, stage: .recovery, statusText: status,
                 loginSite: nil, usesLocalRecognition: c.local, usesCloudRecognition: false,
                 occurredAt: Date(timeIntervalSinceReferenceDate: 7), failure: wrapped.failure
             ))
-            XCTAssertEqual(attention.kind, c.kind, c.file)
-            XCTAssertEqual(attention.resolvedKind, c.kind, c.file)
-            XCTAssertEqual(attention.resolvedPrimaryAction, c.action, c.file)
+            XCTAssertEqual(attention.kind, .processingFailed, c.file)
+            XCTAssertEqual(attention.resolvedKind, .processingFailed, c.file)
+            XCTAssertEqual(attention.resolvedPrimaryAction, .retry, c.file)
+
+            let legacy = try XCTUnwrap(ProcessingAttentionClassifier.classify(
+                state: .failed, stage: .recovery, statusText: status,
+                loginSite: nil, usesLocalRecognition: c.local, usesCloudRecognition: false,
+                occurredAt: Date(timeIntervalSinceReferenceDate: 7)
+            ))
+            XCTAssertEqual(legacy.kind, c.kind, c.file)
+            XCTAssertEqual(legacy.resolvedKind, c.kind, c.file)
+            XCTAssertEqual(legacy.resolvedPrimaryAction, c.action, c.file)
         }
     }
 

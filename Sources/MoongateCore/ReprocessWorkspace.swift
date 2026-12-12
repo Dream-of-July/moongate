@@ -44,6 +44,36 @@ public enum ReprocessWorkspace {
         return result
     }
 
+    /// The subtitle track a reprocess hands the pipeline. `file` is the subtitle
+    /// already in the version folder, nil when recognition makes a new one.
+    ///
+    /// The pipeline translates any track whose language is not the target one,
+    /// so a finished translation that is reused as it is (a burn that failed, a
+    /// new style) carries the language it was translated into: the pipeline then
+    /// burns it without translating, and paying, a second time. Everything else
+    /// stays "auto".
+    public static func subtitleTrack(
+        kind: SubtitleSourceKind,
+        file: URL?,
+        finishedTranslationLanguage: String?
+    ) -> SubtitleChoice {
+        let label: String
+        switch kind {
+        case .localASR: label = CoreL10n.t(L.Download.localRecognitionTrack)
+        case .cloudASR: label = CoreL10n.t(L.Download.cloudRecognitionTrack)
+        default: label = CoreL10n.t(L.Download.existingSubtitleTrack)
+        }
+        let translatedInto = finishedTranslationLanguage?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return SubtitleChoice(
+            languageCode: translatedInto?.isEmpty == false ? translatedInto! : "auto",
+            label: label,
+            sourceKind: kind,
+            provider: kind == .localASR ? "whisper.cpp" : "library",
+            variant: "reprocess",
+            metadata: file.map { ["path": $0.path] } ?? [:]
+        )
+    }
+
     /// The video to play for a version. Soft subtitles are drawn over the clean
     /// original, chosen by the same rules a re-burn uses (including v1 records
     /// that stored both videos as `.video`). When no clean video is available

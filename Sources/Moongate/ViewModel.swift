@@ -1529,19 +1529,13 @@ final class ViewModel: ObservableObject {
         }
 
         let subtitleTrack = subtitleKind.map { kind in
-            SubtitleChoice(
-                languageCode: "auto",
-                label: {
-                    switch kind {
-                    case .localASR: CoreL10n.t(L.Download.localRecognitionTrack)
-                    case .cloudASR: CoreL10n.t(L.Download.cloudRecognitionTrack)
-                    default: CoreL10n.t(L.Download.existingSubtitleTrack)
-                    }
-                }(),
-                sourceKind: kind,
-                provider: kind == .localASR ? "whisper.cpp" : "library",
-                variant: "reprocess",
-                metadata: selectedSubtitle.map { ["path": $0.path] } ?? [:]
+            ReprocessWorkspace.subtitleTrack(
+                kind: kind,
+                file: selectedSubtitle,
+                // A finished translation that is only burned again must not be translated again.
+                finishedTranslationLanguage: selectedSubtitle != nil && selectedSubtitle == translatedSubtitle
+                    ? taskSettings.translationTargetLanguage
+                    : nil
             )
         }
         let sourcePolicy: SubtitleSourcePolicy
