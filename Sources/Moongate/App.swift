@@ -328,10 +328,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         didSet {
             guard let model, model !== oldValue else { return }
             keepAwake = QueueKeepAwake(queue: model.queue)
+            dockProgress = DockProgressController(queue: model.queue)
         }
     }
     weak var localizer: Localizer?
     private var keepAwake: QueueKeepAwake?
+    private var dockProgress: DockProgressController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 必须在启动完成前设好，App 没运行时点的通知才收得到。无 bundle id 的环境原因同下。
