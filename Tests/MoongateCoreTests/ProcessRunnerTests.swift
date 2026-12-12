@@ -154,6 +154,28 @@ final class ProcessRunnerTests: XCTestCase {
         XCTAssertLessThan(elapsed, 5)
     }
 
+    /// A timer that fires between the real exit and the end of the run must not turn a
+    /// clean exit into a timeout. Timeouts are spread around the exit time so many runs
+    /// land in that window (before the fix about 1 in 5 did at 60 ms).
+    func testTimerFiringJustAfterACleanExitIsNotATimeout() async throws {
+        let spec = ProcessSpec(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["0.02"])
+        var outcomes: [(TimeInterval, ProcessOutcome)] = []
+        for index in 0..<80 {
+            let timeout = 0.02 + Double(index % 4) * 0.005
+            let options = ProcessRunOptions(timeout: timeout, stopPolicy: .terminateThenKill(grace: 2, scope: .processOnly))
+            outcomes.append((timeout, try await ProcessRunner().run(spec, options: options)))
+        }
+        for (timeout, outcome) in outcomes {
+            if outcome.endReason == .timedOut {
+                XCTAssertTrue(outcome.signaled, "timeout \(timeout): reported as timed out but the process exited \(outcome.status) on its own")
+            } else {
+                XCTAssertEqual(outcome.endReason, .exited, "timeout \(timeout)")
+                XCTAssertFalse(outcome.signaled)
+                XCTAssertEqual(outcome.status, 0)
+            }
+        }
+    }
+
     func testSuspendedProcessIsNotKilledByTheStallWatchdog() async throws {
         let lines = Lines()
         let (outcome, _) = try await run(

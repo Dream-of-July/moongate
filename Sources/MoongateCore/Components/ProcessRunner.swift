@@ -164,6 +164,10 @@ private final class ProcessRunState: @unchecked Sendable {
     private let lock = NSLock()
     private var process: Process?
     private var endReason: ProcessEndReason?
+    /// Set once the stop policy signalled a process that was not already exiting.
+    private var stopSignalSent = false
+    /// The process was exiting right after the stop signal was sent.
+    private var exitingAtSignal = false
     private var lastActivity = Date()
     private var resumed = false
     private var buffers: [ProcessStream: Data] = [:]
@@ -222,7 +226,7 @@ private final class ProcessRunState: @unchecked Sendable {
                     ProcessOutcome(
                         status: status,
                         signaled: signaled,
-                        endReason: currentEndReason ?? .exited,
+                        endReason: currentEndReason(signaled: signaled) ?? .exited,
                         stdout: options.collectStdout ? collectedStdout : nil,
                         stderrTail: stderrTail,
                         pipesLeftOpen: !drained
@@ -274,6 +278,22 @@ private final class ProcessRunState: @unchecked Sendable {
         lock.unlock()
         guard let process, process.isRunning else { return }
         let pid = process.processIdentifier
+        // `isRunning` is still true while the child is inside the kernel's exit path, where
+        // a signal has no effect. Such a process is still signalled (a tree kill must still
+        // reach its children), but the run is not reported as stopped by us. The check is
+        // repeated right after the signal, because the child may have entered its exit
+        // between the first check and the signal; see `currentEndReason(signaled:)`.
+        // Recorded before the signal, so an outcome built right after a kill sees it.
+        let exitingBefore = Self.hasExited(pid)
+        lock.lock()
+        stopSignalSent = !exitingBefore
+        lock.unlock()
+        defer {
+            let exitingAfter = Self.hasExited(pid)
+            lock.lock()
+            exitingAtSignal = exitingAfter
+            lock.unlock()
+        }
         switch options.stopPolicy {
         case .killTree:
             Self.signal(pid, SIGKILL, scope: .tree)
@@ -291,6 +311,17 @@ private final class ProcessRunState: @unchecked Sendable {
             guard process.isRunning else { return }
             Self.signal(process.processIdentifier, SIGKILL, scope: scope)
         }
+    }
+
+    /// True when `pid` is exiting or gone: already reaped, a zombie, or inside the
+    /// kernel's exit path (`P_WEXIT`), where a signal no longer has any effect.
+    private static func hasExited(_ pid: Int32) -> Bool {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0 else { return false }
+        if size == 0 { return true }
+        return info.kp_proc.p_stat == SZOMB || info.kp_proc.p_flag & P_WEXIT != 0
     }
 
     private static func signal(_ pid: Int32, _ sig: Int32, scope: ProcessKillScope) {
@@ -372,10 +403,19 @@ private final class ProcessRunState: @unchecked Sendable {
         return endReason
     }
 
-    private var currentEndReason: ProcessEndReason? {
+    /// A timeout or stall that fired when the process was already exiting on its own is
+    /// not a timeout: the run ended normally, as the old `runProcess` reported it. That
+    /// is the case when no signal was sent, or when the process was exiting right after
+    /// the signal and was not ended by one. A cancel is always reported.
+    private func currentEndReason(signaled: Bool) -> ProcessEndReason? {
         lock.lock()
         defer { lock.unlock() }
-        return endReason
+        switch endReason {
+        case .timedOut?, .stalled?:
+            return stopSignalSent && (signaled || !exitingAtSignal) ? endReason : nil
+        default:
+            return endReason
+        }
     }
 
     private var collectedStdout: Data {
