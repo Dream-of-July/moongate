@@ -892,6 +892,7 @@ extension LocalizationTables {
         L.Components.manifestUnreadable: "The download components record could not be read. The next update sets it aside and starts a new one.",
         L.Components.manifestSetAside: "The download components record could not be read, so it was set aside and a new one was started.",
         L.Components.ffmpegFooter: "ffmpeg comes from Homebrew; you install and update it yourself.",
+        L.Components.ffmpegCannotBurn: "This ffmpeg can't burn in subtitles. Burning in needs ffmpeg-full.",
 
     ]
 }

@@ -892,6 +892,7 @@ extension LocalizationTables {
         L.Components.manifestUnreadable: "下载组件的记录读不懂，下次更新时会另存一份并重新记录。",
         L.Components.manifestSetAside: "下载组件的记录曾经读不懂，已另存一份并重新记录。",
         L.Components.ffmpegFooter: "ffmpeg 来自 Homebrew，需要你自己安装和更新。",
+        L.Components.ffmpegCannotBurn: "这个 ffmpeg 不能压制字幕，压制字幕需要 ffmpeg-full。",
 
     ]
 }

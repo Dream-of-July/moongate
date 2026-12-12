@@ -109,7 +109,6 @@ struct SettingsView: View {
     @State var showDeleteModelsConfirm = false
     @State var showClearCacheConfirm = false
     @State var storageFeedback: String?
-    @State var componentStatus: SettingsComponentStatus = .unknown
 
     init(model: ViewModel) {
         self.model = model

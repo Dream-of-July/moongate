@@ -44,14 +44,6 @@ struct SettingsStatusLabel: View {
     }
 }
 
-/// 下载所需组件的状态。只有打开「存储」分区时才在本机检查，不联网、不安装。
-enum SettingsComponentStatus: Equatable {
-    case unknown
-    case checking
-    case ready
-    case missing(Int)
-}
-
 // MARK: - 翻译服务编辑器
 
 enum SettingsServiceCheckState: Equatable {

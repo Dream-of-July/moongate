@@ -213,6 +213,9 @@ final class AddQueue {
         var interruptions = 0
         /// A component repair already ran for this link, so a second failure stays a failure.
         var componentRepairUsed = false
+        /// The component versions when this link was last read, to tell whether a component
+        /// changed meanwhile (for example the daily check updated it during the read).
+        var componentVersions: [ManagedComponentID: String] = [:]
 
         /// Why the link could not be read, or nil while it waits or is read.
         var failure: NewDownloadIssue? {
@@ -298,10 +301,11 @@ final class AddQueue {
         startReading()
     }
 
-    /// The fix action for cards whose download components an update can fix: shows
-    /// 「正在更新下载组件…」 on them, runs the repair, and reads them again if anything was
-    /// installed or updated. Otherwise the cards keep their failure and fix action.
-    /// Returns whether the cards were retried.
+    /// The fix action for cards whose download components the app can fix: shows
+    /// 「正在更新下载组件…」 on them, runs the repair, and reads them again once. The person
+    /// asked for it, so "already the latest" retries too (the component may have been updated
+    /// meanwhile, after the failed read); only a failed repair or one the environment
+    /// overrides keeps the cards' failure and fix action. Returns whether the cards were retried.
     @discardableResult
     func repairComponents(_ ids: [UUID], repair: DownloadComponentRepair) async -> Bool {
         guard let components, repair.isAutomatic else { return false }
@@ -314,15 +318,15 @@ final class AddQueue {
             entries[index].componentRepairUsed = true
         }
         guard !failures.isEmpty else { return false }
-        let changed = await components.repair(repair)
+        let retries = await components.repairOutcome(repair).allowsRequestedRetry
         for (id, issue) in failures {
             guard let index = entries.firstIndex(where: { $0.id == id }),
                   entries[index].state == .updatingComponents else { continue }
-            entries[index].state = changed ? .waiting : .failed(issue)
+            entries[index].state = retries ? .waiting : .failed(issue)
             entries[index].interruptions = 0
         }
-        if changed { startReading() }
-        return changed
+        if retries { startReading() }
+        return retries
     }
 
     /// Tries these failed links again, for example once the sign-in or the
@@ -367,10 +371,16 @@ final class AddQueue {
                     try await components.prepareForDownload()
                 } catch {
                     // No managed copy and nothing to fall back on: the existing
-                    // missing-components failure, with its fix action.
-                    if let index = entries.firstIndex(where: { $0.id == next.id }),
-                       entries[index].state == .preparingComponents {
-                        entries[index].state = .failed(Self.componentsMissingIssue(for: next.link))
+                    // missing-components failure, with its cause and the install fix. Every
+                    // link still waiting fails the same way instead of each preparing in turn.
+                    let cause = (error as? ComponentPreparationFailed)?.shownReason
+                    for index in entries.indices
+                    where entries[index].id == next.id
+                        ? entries[index].state == .preparingComponents
+                        : entries[index].state == .waiting {
+                        entries[index].state = .failed(
+                            Self.componentsMissingIssue(for: entries[index].link, preparationFailure: cause)
+                        )
                     }
                     continue
                 }
@@ -381,6 +391,7 @@ final class AddQueue {
             guard let index = entries.firstIndex(where: { $0.id == next.id }),
                   entries[index].state == .waiting else { continue }
             entries[index].state = .resolving
+            entries[index].componentVersions = components?.versionStamp ?? [:]
             isReading = true
             let result = await submit(next.link, next.configuration)
             isReading = false
@@ -390,7 +401,8 @@ final class AddQueue {
     }
 
     /// After a read failed because a download component is outdated or missing: updates the
-    /// components and puts the card back in line if anything changed. Once per card.
+    /// components and puts the card back in line if anything changed, or if a component's
+    /// version differs from the one the failed read used (updated meanwhile). Once per card.
     private func repairedComponents(for id: UUID, after result: NewDownloadResult) async -> Bool {
         guard let components,
               !result.wasCancelled,
@@ -403,13 +415,15 @@ final class AddQueue {
         }
         entries[index].componentRepairUsed = true
         entries[index].state = .updatingComponents
-        let changed = await components.repair(repair)
+        let readWith = entries[index].componentVersions
+        let outcome = await components.repairOutcome(repair)
         guard let index = entries.firstIndex(where: { $0.id == id }),
               entries[index].state == .updatingComponents else {
             // Removed while the components were updated.
             return true
         }
-        guard changed else {
+        let changedMeanwhile = outcome == .unchanged && !readWith.isEmpty && readWith != components.versionStamp
+        guard outcome == .changed || changedMeanwhile else {
             entries[index].state = .resolving
             return false
         }
@@ -417,15 +431,19 @@ final class AddQueue {
         return true
     }
 
-    /// The existing "components need to be installed" failure.
-    static func componentsMissingIssue(for link: String) -> NewDownloadIssue {
+    /// The existing "components need to be installed" failure. After a failed preparation it
+    /// carries the cause as its detail and is typed, so its fix installs yt-dlp and deno
+    /// instead of opening the ffmpeg sheet.
+    static func componentsMissingIssue(for link: String, preparationFailure cause: String? = nil) -> NewDownloadIssue {
         NewDownloadIssue(
             url: link,
             host: LinkFailureClassifier.displayHost(for: link),
             reason: CoreL10n.t(L.Download.failureComponentsNeeded),
+            detail: cause.flatMap { $0.isEmpty ? nil : $0 },
             kind: .componentMissing,
             recovery: .components,
-            keepsLink: true
+            keepsLink: true,
+            componentProblem: .preparation
         )
     }
 

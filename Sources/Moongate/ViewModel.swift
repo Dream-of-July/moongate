@@ -249,7 +249,18 @@ final class ViewModel: ObservableObject {
     let components: ComponentService
     /// Writes the launch-time "welcome page done" flag. Tests replace it so they never
     /// touch the real settings file.
-    var persistLaunchSettings: (AppSettings) throws -> Void = { try $0.saveExcludingCredentials() }
+    var persistLaunchSettings: (AppSettings) throws -> Void = { try ViewModel.writeLaunchSettings($0) }
+
+    /// The launch write: settings.json only, never the credential store. Settings loaded at
+    /// launch carry no tokens (`load(readCredentials: false)`); a full `save()` would read
+    /// those empty tokens as removals and wipe the stored ones.
+    nonisolated static func writeLaunchSettings(
+        _ settings: AppSettings,
+        supportDirectory: URL = AppSettings.supportDirectory,
+        settingsFileURL: URL = AppSettings.settingsFileURL
+    ) throws {
+        try settings.saveExcludingCredentials(supportDirectory: supportDirectory, settingsFileURL: settingsFileURL)
+    }
     private let engine: any DownloadEngine
     private let runtimeReadinessEvaluator: any TranslationRuntimeReadinessEvaluating
     private var runtimeReadinessTask: Task<Void, Never>?
@@ -505,12 +516,15 @@ final class ViewModel: ObservableObject {
         let mode = configuration.subtitleMode
         if burnerComponentMissing(for: mode) {
             // 不再静默返回：把缺的组件说清楚，链接原样保留，装好后自动继续。
+            // Typed: only an ffmpeg that can burn subtitles fixes this (the Homebrew sheet),
+            // never the app's yt-dlp/deno repair, even when a plain ffmpeg is installed.
             result.issues = urls.map { url in
                 Self.keptLinkIssue(
                     url: url,
                     reason: CoreL10n.t(L.Download.failureSubtitleComponentMissing),
                     kind: .componentMissing,
-                    recovery: .components
+                    recovery: .components,
+                    componentProblem: .subtitleRenderer
                 )
             }
             return result
@@ -653,7 +667,8 @@ final class ViewModel: ObservableObject {
         reason: String,
         detail: String? = nil,
         kind: LinkFailureKind,
-        recovery: NewDownloadIssue.Recovery
+        recovery: NewDownloadIssue.Recovery,
+        componentProblem: ComponentProblem? = nil
     ) -> NewDownloadIssue {
         NewDownloadIssue(
             url: url,
@@ -663,7 +678,8 @@ final class ViewModel: ObservableObject {
             detail: detail,
             kind: kind,
             recovery: recovery,
-            keepsLink: true
+            keepsLink: true,
+            componentProblem: componentProblem
         )
     }
 
@@ -2646,7 +2662,7 @@ final class ViewModel: ObservableObject {
         return draft
     }
 
-    private func markWelcomeCompletedIfNeeded() {
+    func markWelcomeCompletedIfNeeded() {
         guard let draft = Self.markingWelcomeCompleted(settings) else { return }
         do {
             try persistLaunchSettings(draft)

@@ -648,7 +648,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         try saveExcludingCredentials(supportDirectory: Self.supportDirectory, settingsFileURL: Self.settingsFileURL)
     }
 
-    func saveExcludingCredentials(supportDirectory dir: URL, settingsFileURL url: URL) throws {
+    public func saveExcludingCredentials(supportDirectory dir: URL, settingsFileURL url: URL) throws {
         try Self.writePersistedJSON(self, supportDirectory: dir, settingsFileURL: url)
     }
 
