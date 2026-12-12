@@ -600,6 +600,7 @@ extension LocalizationTables {
         L.Library.showAllVideos: "顯示全部影片",
 
         L.Core.errorBinaryNotFound: "找不到 %1$@。請確認已透過 Homebrew 安裝（brew install %2$@）。",
+        L.Core.errorManagedComponentNotFound: "找不到 %@。請安裝下載元件後再試。",
         L.Core.errorSniffFailed: "沒有在這個頁面裡找到可下載的影片。%@",
         L.Core.errorAnalyzeFailed: "解析影片資訊失敗：%@",
         L.Core.errorDownloadFailed: "下載失敗：%@",

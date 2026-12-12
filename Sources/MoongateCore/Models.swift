@@ -16,9 +16,18 @@ public enum MoongateError: LocalizedError, Sendable {
     case burnFailed(String)
     case cancelled
 
+    /// Binaries the app downloads and updates itself. The wording "install the download
+    /// components" is also what `LinkFailureClassifier` reads as a missing component.
+    private static let appManagedBinaries: Set<String> = ["yt-dlp", "deno"]
+
     public var errorDescription: String? {
         switch self {
         case .binaryNotFound(let name):
+            // yt-dlp and deno are prepared by the app itself (the download components), so the
+            // advice points there; ffmpeg still comes from Homebrew.
+            if Self.appManagedBinaries.contains(name) {
+                return CoreL10n.t(L.Core.errorManagedComponentNotFound, name)
+            }
             return CoreL10n.t(L.Core.errorBinaryNotFound, name, name)
         case .sniffFailed(let reason):
             return CoreL10n.t(L.Core.errorSniffFailed, reason)
