@@ -1958,6 +1958,7 @@ final class QueueManager: ObservableObject {
             $0.postDownloadProcessingKind = nil
             $0.partialFailure = false
             $0.needsLogin = nil
+            $0.componentProblem = nil
             $0.executedModels = .init()
             $0.statusText = skipDownload ? nil : CoreL10n.t(L.Queue.retryDownloadAndProcess)
             if !skipDownload {

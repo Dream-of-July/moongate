@@ -409,7 +409,7 @@ final class AddQueue {
               let index = entries.firstIndex(where: { $0.id == id }),
               !entries[index].componentRepairUsed,
               let issue = result.issues.first(where: \.keepsLink),
-              let repair = DownloadComponentRepair.repair(for: issue, ffmpegMissing: { components.ffmpegMissing }),
+              let repair = DownloadComponentRepair.repair(for: issue, ffmpegMissing: { components.isMergingFFmpegMissing() }),
               repair.isAutomatic else {
             return false
         }
