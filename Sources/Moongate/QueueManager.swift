@@ -361,6 +361,7 @@ final class QueueManager: ObservableObject {
         video: URL,
         subtitle: URL,
         subtitleText: String? = nil,
+        overlay: BurnOverlay? = nil,
         settings: AppSettings,
         completion: @escaping @MainActor (Result<URL, Error>) -> Void
     ) -> UUID? {
@@ -370,6 +371,7 @@ final class QueueManager: ObservableObject {
             video: video,
             subtitle: subtitle,
             subtitleText: subtitleText,
+            overlay: overlay,
             settings: settings,
             completion: completion
         )

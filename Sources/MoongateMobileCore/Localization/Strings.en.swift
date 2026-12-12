@@ -735,6 +735,7 @@ extension LocalizationTables {
         L.Export.toolbarHelp: "Export a subtitle file or a video with burned-in subtitles",
         L.Export.format: "Format",
         L.Export.content: "Content",
+        L.Export.withGlosses: "Include term notes",
         L.Export.subtitleSaved: "Subtitle file exported",
         L.Export.subtitleEmpty: "This video has no subtitles to export.",
         L.Export.subtitleWriteFailed: "The subtitle file couldn’t be written: %@",

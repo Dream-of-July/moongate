@@ -81,15 +81,42 @@ enum SubtitleFileExport {
         case empty
     }
 
+    /// The document with its term glosses in the translations, for the
+    /// "with glosses" choice of the save panel; nil when the version has none
+    /// that can be shown, and the choice is then not offered.
+    static func glossed(
+        _ document: SubtitleDocument,
+        version: LibraryVersion,
+        resolve: (LibraryArtifact) -> URL?,
+        load: (URL) -> ScreenTextDocument? = ScreenTextDocument.load
+    ) -> SubtitleDocument? {
+        let screenText = version.artifacts.lazy
+            .filter { $0.role == .translatedSubtitle }
+            .compactMap(resolve)
+            .compactMap { BurnOverlay.screenTextDocument(in: version, subtitle: $0, resolve: resolve, load: load) }
+            .first { $0.targetLanguage == nil || document.targetLanguage == nil || $0.targetLanguage == document.targetLanguage }
+        return SubtitleExport.glossed(document, screenText: screenText)
+    }
+
+    /// Glosses are part of the translation: a file with the original only
+    /// has none.
+    static func carriesGlosses(_ content: SubtitleExport.Content) -> Bool {
+        content != .original
+    }
+
     /// Writes the file atomically. The save panel has already asked before
-    /// an existing file is replaced.
+    /// an existing file is replaced. `glossed` is the document with its
+    /// glosses (see `glossed`), written in place of `document` where the
+    /// content has translations.
     static func write(
         _ document: SubtitleDocument,
+        glossed: SubtitleDocument? = nil,
         format: SubtitleExport.Format,
         content: SubtitleExport.Content,
         to url: URL
     ) throws {
-        let text = SubtitleExport.render(document, format: format, content: content)
+        let source = carriesGlosses(content) ? glossed ?? document : document
+        let text = SubtitleExport.render(source, format: format, content: content)
         let hasCues = format == .vtt ? text.contains("-->") : !text.isEmpty
         guard hasCues else { throw WriteError.empty }
         try text.write(to: url, atomically: true, encoding: .utf8)

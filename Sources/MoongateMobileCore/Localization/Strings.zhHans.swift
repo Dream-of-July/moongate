@@ -735,6 +735,7 @@ extension LocalizationTables {
         L.Export.toolbarHelp: "导出字幕文件或压好字幕的视频",
         L.Export.format: "格式",
         L.Export.content: "内容",
+        L.Export.withGlosses: "带注释",
         L.Export.subtitleSaved: "字幕文件已导出",
         L.Export.subtitleEmpty: "这个视频没有可导出的字幕。",
         L.Export.subtitleWriteFailed: "字幕文件没能写入：%@",

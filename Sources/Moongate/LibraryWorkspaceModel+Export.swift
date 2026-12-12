@@ -36,13 +36,17 @@ extension LibraryWorkspaceModel {
             return
         }
         let document = loaded.document
+        let glossed = SubtitleFileExport.glossed(document, version: version, resolve: absoluteURL(for:))
         SubtitleExportPanel.present(
             title: item.title,
-            contents: SubtitleFileExport.contents(for: document)
-        ) { [weak self] url, format, content in
+            contents: SubtitleFileExport.contents(for: document),
+            offersGlosses: glossed != nil
+        ) { [weak self] url, format, content, withGlosses in
             guard let self else { return }
             do {
-                try SubtitleFileExport.write(document, format: format, content: content, to: url)
+                try SubtitleFileExport.write(
+                    document, glossed: withGlosses ? glossed : nil, format: format, content: content, to: url
+                )
                 self.showToast(CoreL10n.t(L.Export.subtitleSaved))
             } catch SubtitleFileExport.WriteError.empty {
                 self.showToast(CoreL10n.t(L.Export.subtitleEmpty), style: .warning)
@@ -71,6 +75,7 @@ extension LibraryWorkspaceModel {
                 video: plan.video,
                 subtitle: plan.subtitle,
                 subtitleText: plan.subtitleText,
+                overlay: plan.overlay,
                 settings: appModel.settings
             ) { [weak self] result in
                 self?.finishExport(result, itemID: itemID, versionID: plan.versionID)
@@ -247,24 +252,29 @@ extension LibraryWorkspaceModel {
 
 /// The system save panel with Format and Content choices. Only the contents
 /// the document has are offered; changing the format changes the extension.
+/// "With glosses" (off until ticked) can be chosen when the video has term
+/// glosses and the content has translations.
 @MainActor
 enum SubtitleExportPanel {
     static func present(
         title: String,
         contents: [SubtitleExport.Content],
-        completion: @escaping (URL, SubtitleExport.Format, SubtitleExport.Content) -> Void
+        offersGlosses: Bool = false,
+        completion: @escaping (URL, SubtitleExport.Format, SubtitleExport.Content, _ withGlosses: Bool) -> Void
     ) {
         let panel = NSSavePanel()
         panel.title = CoreL10n.t(L.Export.subtitleFile).trimmingCharacters(in: CharacterSet(charactersIn: "…."))
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
-        let controller = AccessoryController(panel: panel, title: title, contents: contents)
+        let controller = AccessoryController(
+            panel: panel, title: title, contents: contents, offersGlosses: offersGlosses
+        )
         panel.accessoryView = controller.view
         controller.apply()
         let handler: (NSApplication.ModalResponse) -> Void = { response in
             withExtendedLifetime(controller) {}
             guard response == .OK, let url = panel.url else { return }
-            completion(url, controller.format, controller.content)
+            completion(url, controller.format, controller.content, controller.withGlosses)
         }
         if let window = NSApp.keyWindow ?? NSApp.mainWindow {
             panel.beginSheetModal(for: window, completionHandler: handler)
@@ -282,20 +292,28 @@ enum SubtitleExportPanel {
         private let contents: [SubtitleExport.Content]
         private let formatPopUp = NSPopUpButton()
         private let contentPopUp = NSPopUpButton()
+        private let glossCheckbox = NSButton(
+            checkboxWithTitle: CoreL10n.t(L.Export.withGlosses), target: nil, action: nil
+        )
+        private let offersGlosses: Bool
 
         var format: SubtitleExport.Format { formats[max(formatPopUp.indexOfSelectedItem, 0)] }
         var content: SubtitleExport.Content { contents[max(contentPopUp.indexOfSelectedItem, 0)] }
+        var withGlosses: Bool { glossCheckbox.isEnabled && glossCheckbox.state == .on }
 
-        init(panel: NSSavePanel, title: String, contents: [SubtitleExport.Content]) {
+        init(panel: NSSavePanel, title: String, contents: [SubtitleExport.Content], offersGlosses: Bool) {
             self.panel = panel
             self.title = title
             self.contents = contents
+            self.offersGlosses = offersGlosses
+            glossCheckbox.state = .off
             formatPopUp.addItems(withTitles: formats.map { $0.rawValue.uppercased() })
             contentPopUp.addItems(withTitles: contents.map(Self.label(for:)))
             contentPopUp.isEnabled = contents.count > 1
             let grid = NSGridView(views: [
                 [NSTextField(labelWithString: CoreL10n.t(L.Export.format)), formatPopUp],
                 [NSTextField(labelWithString: CoreL10n.t(L.Export.content)), contentPopUp],
+                [NSGridCell.emptyContentView, glossCheckbox],
             ])
             grid.column(at: 0).xPlacement = .trailing
             grid.rowSpacing = 8
@@ -313,7 +331,17 @@ enum SubtitleExportPanel {
             super.init()
             formatPopUp.target = self
             formatPopUp.action = #selector(formatChanged)
+            contentPopUp.target = self
+            contentPopUp.action = #selector(contentChanged)
+            updateGlossChoice()
         }
+
+        /// Glosses sit in the translation, so the original alone has none.
+        private func updateGlossChoice() {
+            glossCheckbox.isEnabled = offersGlosses && SubtitleFileExport.carriesGlosses(content)
+        }
+
+        @objc private func contentChanged() { updateGlossChoice() }
 
         /// False until the title has been put in the name field; a fresh
         /// panel starts with "Untitled", so the field cannot tell.

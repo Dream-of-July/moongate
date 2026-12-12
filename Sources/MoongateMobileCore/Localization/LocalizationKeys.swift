@@ -787,6 +787,8 @@ public enum L {
         public static let toolbarHelp = "L.Export.ToolbarHelp"
         public static let format = "L.Export.Format"
         public static let content = "L.Export.Content"
+        /// The save panel's checkbox: write term glosses into the translations.
+        public static let withGlosses = "L.Export.WithGlosses"
         public static let subtitleSaved = "L.Export.SubtitleSaved"
         public static let subtitleEmpty = "L.Export.SubtitleEmpty"
         public static let subtitleWriteFailed = "L.Export.SubtitleWriteFailed"
