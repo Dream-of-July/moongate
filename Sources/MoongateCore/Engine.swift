@@ -404,7 +404,10 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         let path = Self.locateBinary(.ytDlp)
         #endif
         guard let path else {
-            throw MoongateError.binaryNotFound("yt-dlp")
+            throw ClassifiedError(
+                failure: Failure(kind: .componentMissing, component: .ytDlp),
+                legacy: .binaryNotFound("yt-dlp")
+            )
         }
         return path
     }
@@ -417,7 +420,10 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         let path = Self.locateBinary(.ffmpeg)
         #endif
         guard let path else {
-            throw MoongateError.binaryNotFound("ffmpeg")
+            throw ClassifiedError(
+                failure: Failure(kind: .componentMissing, component: .ffmpeg),
+                legacy: .binaryNotFound("ffmpeg")
+            )
         }
         return (path as NSString).deletingLastPathComponent
     }

@@ -143,6 +143,8 @@ final class LibraryWorkspaceModel: ObservableObject {
         /// only and never contains query strings, credentials or full paths.
         let failureReason: String?
         let failureKind: LinkFailureKind?
+        /// The classified cause, when the code that failed knew it. Read before `failureKind`.
+        var classifiedFailure: MoongateCore.Failure? = nil
         /// Queue diagnostics remain private to the queue implementation. The
         /// workspace only needs this typed recovery state to show a stable,
         /// localized explanation for a queued item that cannot start yet.
@@ -604,6 +606,14 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// cancelled; it can only be downloaded again.
     func isOrphanedQueuedRecord(_ itemID: UUID) -> Bool {
         processing(for: itemID)?.state == .queued && queueItem(for: itemID) == nil
+    }
+
+    /// The kind a live task's failure shows: sign-in when the queue asks for it, else the
+    /// classified failure, and only without one the text of the reason.
+    static func liveFailureKind(raw: String, needsLogin: Bool, failure: MoongateCore.Failure?) -> LinkFailureKind {
+        if needsLogin { return .loginRequired }
+        if let failure { return failure.kind.linkFailureKind }
+        return LinkFailureClassifier.classify(diagnostic: raw)
     }
 
     private func failedTaskAction(for itemID: UUID, queueItem: QueueManager.QueueItem) -> ItemAction {
@@ -2246,6 +2256,7 @@ final class LibraryWorkspaceModel: ObservableObject {
                     isWaitingForSlot: snapshot.isWaitingForSlot,
                     failureReason: snapshot.failureReason,
                     failureKind: snapshot.failureKind,
+                    classifiedFailure: snapshot.classifiedFailure,
                     queuedReadiness: snapshot.queuedReadiness,
                     componentActivity: snapshot.componentActivity
                 )
@@ -2498,6 +2509,7 @@ private struct QueueLibrarySnapshot: Sendable {
     let isWaitingForSlot: Bool
     let failureReason: String?
     let failureKind: LinkFailureKind?
+    let classifiedFailure: MoongateCore.Failure?
     let queuedReadiness: LibraryWorkspaceModel.QueuedReadinessRecovery?
     let componentActivity: ComponentService.Activity?
     let createdAt: Date
@@ -2520,9 +2532,10 @@ private struct QueueLibrarySnapshot: Sendable {
         isEstimatingRemaining = item.isEstimatingRemaining
         isPaused = item.isPaused && item.stage != .cancelling
         isWaitingForSlot = item.stage == .queued && !item.isDeferredDraft && !item.isPaused
-        let failure = Self.failure(for: item)
-        failureReason = failure?.reason
-        failureKind = failure?.kind
+        let shownFailure = Self.failure(for: item)
+        failureReason = shownFailure?.reason
+        failureKind = shownFailure?.kind
+        classifiedFailure = item.stage.isFailed ? item.failure : nil
         queuedReadiness = LibraryWorkspaceModel.queuedReadiness(for: item)
         componentActivity = item.componentActivity
         createdAt = now
@@ -2545,9 +2558,11 @@ private struct QueueLibrarySnapshot: Sendable {
         }
         let reason = LinkFailureClassifier.sanitizedReason(raw)
         guard !reason.isEmpty else { return nil }
-        let kind: LinkFailureKind = item.needsLogin == nil
-            ? LinkFailureClassifier.classify(diagnostic: raw)
-            : .loginRequired
+        let kind = LibraryWorkspaceModel.liveFailureKind(
+            raw: raw,
+            needsLogin: item.needsLogin != nil,
+            failure: item.stage.isFailed ? item.failure : nil
+        )
         return (reason, kind)
     }
 

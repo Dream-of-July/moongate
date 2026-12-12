@@ -99,10 +99,14 @@ public enum FailureClassifier {
         }
     }
 
-    private static func component(mentionedIn line: String) -> FailureComponent? {
+    /// The component a free-form line names, checked in the order the component
+    /// repair has always read the text: ffmpeg, then the script runtime, then yt-dlp.
+    static func component(mentionedIn line: String) -> FailureComponent? {
         let lower = line.lowercased()
-        if lower.contains("javascript runtime") || lower.contains("js runtime") { return .deno }
         if lower.contains("ffmpeg") || lower.contains("ffprobe") { return .ffmpeg }
+        let runtimeMarkers = ["deno", "javascript runtime", "js runtime", "script runtime"]
+        if runtimeMarkers.contains(where: lower.contains) { return .deno }
+        if lower.contains("yt-dlp") { return .ytDlp }
         return nil
     }
 }

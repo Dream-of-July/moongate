@@ -671,7 +671,8 @@ final class ViewModel: ObservableObject {
         detail: String? = nil,
         kind: LinkFailureKind,
         recovery: NewDownloadIssue.Recovery,
-        componentProblem: ComponentProblem? = nil
+        componentProblem: ComponentProblem? = nil,
+        failure: MoongateCore.Failure? = nil
     ) -> NewDownloadIssue {
         NewDownloadIssue(
             url: url,
@@ -682,7 +683,16 @@ final class ViewModel: ObservableObject {
             kind: kind,
             recovery: recovery,
             keepsLink: true,
-            componentProblem: componentProblem
+            componentProblem: componentProblem,
+            failure: failure
+        )
+    }
+
+    /// The reprocess source video is gone: today's sentence, classified as a missing file.
+    static func sourceVideoMissing() -> ClassifiedError {
+        ClassifiedError(
+            failure: MoongateCore.Failure(kind: .fileMissing),
+            legacy: .analyzeFailed(CoreL10n.t(L.Download.reprocessSourceVideoMissing))
         )
     }
 
@@ -706,7 +716,8 @@ final class ViewModel: ObservableObject {
                 title: title,
                 reason: CoreL10n.t(L.Download.failureLoginRequired, site),
                 kind: .loginRequired,
-                recovery: .login(site: site, url: URL(string: urlString))
+                recovery: .login(site: site, url: URL(string: urlString)),
+                failure: error.moongateFailure
             )
         case .siteCookieRequired(let site, let failedURL, let reason):
             // 这句原因是 App 自己写的完整说明，放宽长度上限，避免被截成半句。
@@ -716,7 +727,8 @@ final class ViewModel: ObservableObject {
                 title: title,
                 reason: detail.isEmpty ? CoreL10n.t(L.Download.failureLoginRequired, site) : detail,
                 kind: .loginRequired,
-                recovery: .login(site: site, url: URL(string: failedURL) ?? URL(string: urlString))
+                recovery: .login(site: site, url: URL(string: failedURL) ?? URL(string: urlString)),
+                failure: error.moongateFailure
             )
         case .binaryNotFound(let name):
             return keptLinkIssue(
@@ -724,11 +736,13 @@ final class ViewModel: ObservableObject {
                 title: title,
                 reason: CoreL10n.t(L.Download.failureComponentMissing, name),
                 kind: .componentMissing,
-                recovery: .components
+                recovery: .components,
+                failure: error.moongateFailure
             )
         case .sniffFailed(let diagnostic):
             return newDownloadIssue(
                 diagnostic: diagnostic,
+                failure: error.moongateFailure,
                 fallbackKind: .unsupported,
                 urlString: urlString,
                 title: title
@@ -736,6 +750,7 @@ final class ViewModel: ObservableObject {
         case .analyzeFailed(let diagnostic):
             return newDownloadIssue(
                 diagnostic: diagnostic,
+                failure: error.moongateFailure,
                 fallbackKind: .other,
                 urlString: urlString,
                 title: title
@@ -743,6 +758,7 @@ final class ViewModel: ObservableObject {
         default:
             return newDownloadIssue(
                 diagnostic: moongateError.localizedDescription,
+                failure: error.moongateFailure,
                 fallbackKind: .other,
                 urlString: urlString,
                 title: title
@@ -750,13 +766,17 @@ final class ViewModel: ObservableObject {
         }
     }
 
+    /// `failure` is the engine's classification of the raw output. When there is one its
+    /// kind is used; only without it is the sentence classified by text.
     private static func newDownloadIssue(
         diagnostic: String,
+        failure: MoongateCore.Failure?,
         fallbackKind: LinkFailureKind,
         urlString: String,
         title: String?
     ) -> NewDownloadIssue {
-        let classified = LinkFailureClassifier.classify(diagnostic: diagnostic)
+        let classified = failure?.kind.linkFailureKind
+            ?? LinkFailureClassifier.classify(diagnostic: diagnostic)
         let kind = classified == .other ? fallbackKind : classified
         let sanitized = LinkFailureClassifier.sanitizedReason(diagnostic)
         let detail: String? = sanitized.isEmpty ? nil : sanitized
@@ -797,7 +817,8 @@ final class ViewModel: ObservableObject {
             reason: reason,
             detail: shownDetail,
             kind: kind,
-            recovery: recovery
+            recovery: recovery,
+            failure: failure
         )
     }
 
@@ -1625,7 +1646,7 @@ final class ViewModel: ObservableObject {
         }
         let existingFiles = existingArtifacts.map(\.1)
         guard existingFiles.contains(where: { QueueManager.videoExtensions.contains($0.pathExtension.lowercased()) }) else {
-            throw MoongateError.analyzeFailed(CoreL10n.t(L.Download.reprocessSourceVideoMissing))
+            throw Self.sourceVideoMissing()
         }
 
         let outputFormat: OutputFormat
@@ -1702,7 +1723,7 @@ final class ViewModel: ObservableObject {
         guard let sourceVideo = existingArtifacts.first(where: {
             QueueManager.videoExtensions.contains($0.1.pathExtension.lowercased())
         })?.1 else {
-            throw MoongateError.analyzeFailed(CoreL10n.t(L.Download.reprocessSourceVideoMissing))
+            throw Self.sourceVideoMissing()
         }
         let versionDirectory = try ReprocessWorkspace.createVersionDirectory(
             beside: sourceVideo.deletingLastPathComponent(),

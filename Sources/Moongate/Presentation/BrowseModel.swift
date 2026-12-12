@@ -194,7 +194,8 @@ final class BrowseModel: ObservableObject {
         let failure = Failure.kind(
             state: processing?.state,
             attention: processing?.attention?.kind,
-            linkFailure: details?.failureKind
+            linkFailure: details?.failureKind,
+            failure: details?.classifiedFailure?.kind
         ).map { kind in
             Failure(
                 kind: kind,

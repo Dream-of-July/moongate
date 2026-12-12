@@ -614,7 +614,9 @@ extension AddQueue {
         case .failed(let issue):
             status = LibraryStatusLine(text: issue.reason, symbol: "exclamationmark.triangle.fill", tone: .warning)
             failure = Failure(
-                kind: Failure.kind(state: .failed, attention: nil, linkFailure: issue.kind) ?? .other,
+                kind: Failure.kind(
+                    state: .failed, attention: nil, linkFailure: issue.kind, failure: issue.failure?.kind
+                ) ?? .other,
                 message: issue.reason,
                 action: nil
             )
