@@ -118,6 +118,12 @@ public enum LibraryArtifactRole: String, Codable, Sendable, Equatable, CaseItera
     /// The aligned subtitle document (`*.subtitles.json`). Builds before M3
     /// read it as `.other` and keep the stored raw value.
     case subtitleDocument
+    /// A file made afterwards from the clean original and the subtitles, such
+    /// as a video with the subtitles burned in. It can be made again, so it is
+    /// never the version's video: playback, reprocessing and "the last video"
+    /// rule of older records only look at `.video` and `.renderedVideo`.
+    /// Builds before M3b read it as `.other` and keep the stored raw value.
+    case export
     case other
 }
 

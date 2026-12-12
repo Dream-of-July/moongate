@@ -33,8 +33,10 @@ public enum ReprocessWorkspace {
             inputVideo = nil
         }
 
+        // An export is made again from the new version when needed; copying
+        // it would leave an unrecorded copy of a large file in vN.
         var result = version.artifacts.filter {
-            $0.role != .video && $0.role != .renderedVideo
+            $0.role != .video && $0.role != .renderedVideo && $0.role != .export
         }
         if let inputVideo {
             result.insert(inputVideo, at: 0)

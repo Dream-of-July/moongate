@@ -345,9 +345,11 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// False until the saved library has been read, so an empty state is
     /// never shown for a library that is still loading.
     @Published private(set) var isLoaded = false
+    /// Burned videos being made afterwards (M3b), mirrored from the queue.
+    @Published private(set) var exportJobs: [QueueManager.ExportJob] = []
 
-    private let appModel: ViewModel
-    private let store: LibraryStore
+    let appModel: ViewModel
+    let store: LibraryStore
     private var examinedPlayback: [PlaybackFileIdentity: EmbeddedPlayback] = [:]
     private var playbackExaminations: [PlaybackFileIdentity: Task<Void, Never>] = [:]
     private var queueSubscription: AnyCancellable?
@@ -368,6 +370,9 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// QueueItem on its next progress update. This is session-scoped because
     /// QueueItem itself is intentionally not restored across app launches.
     private var suppressedQueueLibraryItemIDs = Set<UUID>()
+    /// Older versions whose files went to the Trash from the file list. A
+    /// finished task of that version still in memory must not add it back.
+    var suppressedQueueVersionIDs = Set<UUID>()
     /// High-frequency progress is intentionally independent from the durable
     /// list projection. Rows consult this overlay by ID, so a 30 Hz queue
     /// update never filters or sorts the entire library.
@@ -407,6 +412,13 @@ final class LibraryWorkspaceModel: ObservableObject {
             .sink { [weak self] items in
                 self?.receiveQueue(items)
             }
+        model.queue.$exportJobs
+            .sink { [weak self] jobs in
+                guard let self, self.exportJobs != jobs else { return }
+                self.exportJobs = jobs
+                self.rebuildProjectionCache()
+            }
+            .store(in: &notificationSubscriptions)
         NotificationCenter.default.publisher(for: AppWorkspaceCommand.searchRequested)
             .sink { [weak self] _ in self?.presentSearch() }
             .store(in: &notificationSubscriptions)
@@ -1057,6 +1069,10 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     /// Stops a task that is waiting or running. Files that already exist stay.
     func cancelTask(for itemID: UUID) {
+        if let job = exportJob(for: itemID) {
+            appModel.queue.cancelExport(id: job.id)
+            return
+        }
         guard let queueItem = queueItem(for: itemID) else { return }
         appModel.queue.cancel(queueItem.id)
     }
@@ -1079,6 +1095,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     func canCancelTask(for itemID: UUID) -> Bool {
+        if exportJob(for: itemID) != nil { return true }
         guard let state = processing(for: itemID)?.state, state.isActive, state != .cancelling else {
             return false
         }
@@ -1496,7 +1513,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     /// Listed for this session only, because the library cannot be opened.
-    private func isUnsaved(_ itemID: UUID) -> Bool {
+    func isUnsaved(_ itemID: UUID) -> Bool {
         accessProblem != nil && unsavedItemIDs.contains(itemID)
     }
 
@@ -1908,7 +1925,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         return .unreadable
     }
 
-    private func reloadLibrary() async throws {
+    func reloadLibrary() async throws {
         envelope = try await store.load()
         await refreshLibraryNotices()
     }
@@ -1938,7 +1955,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         UserDefaults.standard.removeObject(forKey: Self.damagedFileDefaultsKey)
     }
 
-    private func libraryOperationFailed(_ error: Error) {
+    func libraryOperationFailed(_ error: Error) {
         if case LibraryStoreError.unsupportedSchemaVersion = error {
             accessProblem = .newerVersion
         }
@@ -2103,7 +2120,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         }
     }
 
-    private func libraryAcceptsChanges() -> Bool {
+    func libraryAcceptsChanges() -> Bool {
         guard accessProblem == nil else {
             showToast(CoreL10n.t(L.Library.cannotOpen), style: .warning)
             return false
@@ -2172,7 +2189,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         self.selectedItemID = nil
     }
 
-    private func libraryItem(id: UUID?) -> MoongateCore.LibraryItem? {
+    func libraryItem(id: UUID?) -> MoongateCore.LibraryItem? {
         guard let id else { return nil }
         return envelope.items.first { $0.id == id }
     }
@@ -2324,6 +2341,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         guard isCurrentQueueSync(generation) else { return }
         let visibleSnapshots = snapshots.filter {
             !suppressedQueueLibraryItemIDs.contains($0.libraryItemID)
+                && !suppressedQueueVersionIDs.contains($0.libraryVersionID)
         }
         guard !visibleSnapshots.isEmpty else { return }
         guard accessProblem == nil else {
@@ -2365,6 +2383,16 @@ final class LibraryWorkspaceModel: ObservableObject {
         }
     }
 
+    /// The task's files plus the exports recorded under the version that
+    /// the task's own file list cannot know about.
+    nonisolated static func keepingExports(
+        of version: LibraryVersion,
+        in artifacts: [LibraryArtifact]
+    ) -> [LibraryArtifact] {
+        let paths = Set(artifacts.map(\.relativePath))
+        return artifacts + version.artifacts.filter { $0.role == .export && !paths.contains($0.relativePath) }
+    }
+
     nonisolated private static func apply(
         _ snapshots: [QueueLibrarySnapshot],
         to stored: inout LibraryEnvelope
@@ -2388,7 +2416,10 @@ final class LibraryWorkspaceModel: ObservableObject {
                     let configurationChanged = previous.processing.actualModels != snapshot.processing.actualModels
                         || previous.processing.configuration != snapshot.processing.configuration
                         || attentionChanged
-                    let artifactsChanged = !snapshot.artifacts.isEmpty && previous.artifacts != snapshot.artifacts
+                    // A burned video made afterwards is recorded under the
+                    // version but never in its task's files: keep it.
+                    let merged = Self.keepingExports(of: previous, in: snapshot.artifacts)
+                    let artifactsChanged = !snapshot.artifacts.isEmpty && previous.artifacts != merged
 
                     // Queue progress is a high-frequency in-memory overlay.
                     // Persist only structural phase/config/artifact changes so
@@ -2398,7 +2429,7 @@ final class LibraryWorkspaceModel: ObservableObject {
                         item.versions[versionIndex].processing = snapshot.processing
                     }
                     if artifactsChanged {
-                        item.versions[versionIndex].artifacts = snapshot.artifacts
+                        item.versions[versionIndex].artifacts = merged
                     }
                     // Keep active rows stable while their progress ticks.
                     // Move a record only when it enters/leaves a terminal

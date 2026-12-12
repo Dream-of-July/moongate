@@ -563,7 +563,7 @@ final class QueueManager: ObservableObject {
     /// 未到终态的任务数（queued/downloading/translating/burning，含已暂停）。
     /// 关窗确认据此统计，避免「只剩暂停任务」时静默丢弃。
     var openTaskCount: Int {
-        Self.openTaskCount(in: items)
+        Self.openTaskCount(in: items) + exportJobs.count
     }
 
     static func openTaskCount(in items: [QueueItem]) -> Int {
@@ -806,6 +806,111 @@ final class QueueManager: ObservableObject {
             _ = beginRun(id: id)
         }
         return id
+    }
+
+    // MARK: - Export (m3b)
+
+    /// A burned video being made afterwards from a finished version. It is
+    /// not a queue item: it creates no version and copies nothing, so the
+    /// library projection never sees it as a new run. It shares the burn
+    /// slots with the queue's own burn stages.
+    struct ExportJob: Identifiable, Equatable {
+        let id: UUID
+        let libraryItemID: UUID
+        let libraryVersionID: UUID
+        /// 0...1 once the burner reports; nil while it starts.
+        var progress: Double?
+        var isWaitingForSlot: Bool
+    }
+
+    @Published private(set) var exportJobs: [ExportJob] = []
+    private var exportControls: [UUID: TaskControlToken] = [:]
+    /// The burner exports use. Tests put a fake here.
+    var makeExportBurner: () -> any SubtitleBurner = { makeBurner() }
+
+    func exportJob(forLibraryItem itemID: UUID) -> ExportJob? {
+        exportJobs.first { $0.libraryItemID == itemID }
+    }
+
+    /// Burns `subtitle` onto `video` through a burn slot. The result is
+    /// written next to `video` only when it is complete (the burner works in
+    /// a temporary folder); a failure or a cancel leaves nothing behind.
+    /// One export per item at a time: nil when one is already running.
+    @discardableResult
+    func startExport(
+        libraryItemID: UUID,
+        libraryVersionID: UUID,
+        video: URL,
+        subtitle: URL,
+        settings: AppSettings,
+        completion: @escaping @MainActor (Result<URL, Error>) -> Void
+    ) -> UUID? {
+        guard exportJob(forLibraryItem: libraryItemID) == nil else { return nil }
+        let id = UUID()
+        let control = TaskControlToken()
+        exportControls[id] = control
+        exportJobs.append(ExportJob(
+            id: id,
+            libraryItemID: libraryItemID,
+            libraryVersionID: libraryVersionID,
+            progress: nil,
+            isWaitingForSlot: !burnPool.hasFreeSlot
+        ))
+        let burner = makeExportBurner()
+        Task { [weak self] in
+            guard let self else { return }
+            let result: Result<URL, Error>
+            let workDirectory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("moongate-export-\(id.uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: workDirectory) }
+            do {
+                try await burnPool.acquire(id: id, control: control, respectPause: false)
+                defer { burnPool.release() }
+                updateExport(id) { $0.isWaitingForSlot = false }
+                let burnSubtitle = try BurnedExport.burnableSubtitle(subtitle, workDirectory: workDirectory)
+                let burned = try await burner.burn(
+                    video: video,
+                    subtitle: burnSubtitle,
+                    maxHeight: settings.maxBurnHeight,
+                    backend: settings.encodeBackend,
+                    alwaysH264: settings.burnAlwaysH264,
+                    control: control,
+                    outputTag: CoreL10n.t(L.Queue.subtitleVersionTag),
+                    subtitleFontScale: settings.subtitleFontScale.multiplier,
+                    subtitleAlignment: settings.subtitlePosition.assAlignment,
+                    subtitleColorBGRHex: settings.subtitleColor.assBGRHex
+                ) { [weak self] fraction in
+                    Task { @MainActor in
+                        self?.updateExport(id) { $0.progress = min(max(fraction, 0), 1) }
+                    }
+                }
+                if control.isCancelled {
+                    // Finished in the same moment it was cancelled: keep the promise.
+                    try? FileManager.default.removeItem(at: burned)
+                    throw MoongateError.cancelled
+                }
+                result = .success(burned)
+            } catch {
+                result = .failure(control.isCancelled ? MoongateError.cancelled : error)
+            }
+            exportJobs.removeAll { $0.id == id }
+            exportControls[id] = nil
+            completion(result)
+        }
+        return id
+    }
+
+    func cancelExport(id: UUID) {
+        guard let control = exportControls[id] else { return }
+        control.cancel()
+        burnPool.wake(id: id)
+    }
+
+    private func updateExport(_ id: UUID, _ change: (inout ExportJob) -> Void) {
+        guard let index = exportJobs.firstIndex(where: { $0.id == id }) else { return }
+        var job = exportJobs[index]
+        change(&job)
+        if job != exportJobs[index] { exportJobs[index] = job }
     }
 
     // MARK: - 流水线

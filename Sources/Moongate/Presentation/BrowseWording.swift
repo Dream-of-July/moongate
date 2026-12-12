@@ -17,6 +17,10 @@ enum BrowseWording {
     @MainActor
     static func subtitleOutcome(_ configuration: LibraryProcessingConfiguration?, localizer: Localizer) -> String? {
         guard let raw = configuration?.subtitleMode, let mode = ChineseSubtitleMode(rawValue: raw) else { return nil }
+        // No subtitle processing, yet a subtitle source: the original-language subtitle file.
+        if mode == .off, configuration?.subtitleSource?.isEmpty == false {
+            return localizer.t(L.Files.subtitleOutcomeOriginalFile)
+        }
         return localizer.t(subtitleOutcomeKey(mode))
     }
 }

@@ -964,4 +964,57 @@ public enum L {
         public static let copyAllCues = "L.Subtitles.CopyAllCues"
         public static let nowPlaying = "L.Subtitles.NowPlaying"
     }
+
+    // MARK: m3b
+    public enum Import {
+        public static let menuItem = "L.Import.MenuItem"
+        public static let panelTitle = "L.Import.PanelTitle"
+        public static let panelPrompt = "L.Import.PanelPrompt"
+        public static let fileCount = "L.Import.FileCount"
+        public static let recognitionNotReady = "L.Import.RecognitionNotReady"
+        public static let openRecognitionSettings = "L.Import.OpenRecognitionSettings"
+        public static let rejectedOne = "L.Import.RejectedOne"
+        public static let rejectedSeveral = "L.Import.RejectedSeveral"
+        public static let failed = "L.Import.Failed"
+        public static let imported = "L.Import.Imported"
+        public static let importedCount = "L.Import.ImportedCount"
+        public static let videoOnly = "L.Import.VideoOnly"
+        public static let dropToImport = "L.Import.DropToImport"
+    }
+    public enum Export {
+        public static let menu = "L.Export.Menu"
+        public static let subtitleFile = "L.Export.SubtitleFile"
+        public static let burnedVideo = "L.Export.BurnedVideo"
+        public static let showBurnedVideo = "L.Export.ShowBurnedVideo"
+        public static let regenerateBurnedVideo = "L.Export.RegenerateBurnedVideo"
+        public static let toolbarHelp = "L.Export.ToolbarHelp"
+        public static let format = "L.Export.Format"
+        public static let content = "L.Export.Content"
+        public static let subtitleSaved = "L.Export.SubtitleSaved"
+        public static let subtitleEmpty = "L.Export.SubtitleEmpty"
+        public static let subtitleWriteFailed = "L.Export.SubtitleWriteFailed"
+        public static let burning = "L.Export.Burning"
+        public static let waitingForSlot = "L.Export.WaitingForSlot"
+        public static let burnDone = "L.Export.BurnDone"
+        public static let burnFailed = "L.Export.BurnFailed"
+        public static let burnCancelled = "L.Export.BurnCancelled"
+        public static let notEnoughSpace = "L.Export.NotEnoughSpace"
+        public static let notEnoughTemporarySpace = "L.Export.NotEnoughTemporarySpace"
+        public static let burnUnavailable = "L.Export.BurnUnavailable"
+        public static let artifact = "L.Export.Artifact"
+    }
+    public enum Files {
+        public static let version = "L.Files.Version"
+        public static let current = "L.Files.Current"
+        public static let total = "L.Files.Total"
+        public static let moveExportToTrash = "L.Files.MoveExportToTrash"
+        public static let moveVersionToTrash = "L.Files.MoveVersionToTrash"
+        public static let confirmExportTitle = "L.Files.ConfirmExportTitle"
+        public static let confirmVersionTitle = "L.Files.ConfirmVersionTitle"
+        public static let confirmDetail = "L.Files.ConfirmDetail"
+        public static let moved = "L.Files.Moved"
+        public static let moveFailed = "L.Files.MoveFailed"
+        public static let busy = "L.Files.Busy"
+        public static let subtitleOutcomeOriginalFile = "L.Files.SubtitleOutcomeOriginalFile"
+    }
 }

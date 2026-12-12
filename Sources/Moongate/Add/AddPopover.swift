@@ -9,6 +9,8 @@ struct AddPopover: View {
     @Bindable var popover: AddPopoverModel
     let adds: AddQueue
     @ObservedObject var model: ViewModel
+    /// Imports the chosen video files with the picked configuration.
+    var importFiles: ([URL], QueuedProcessingConfiguration?) -> Void = { _, _ in }
     let close: () -> Void
     @EnvironmentObject private var localizer: Localizer
     @FocusState private var linkFieldFocused: Bool
@@ -17,6 +19,9 @@ struct AddPopover: View {
         VStack(alignment: .leading, spacing: Spacing.lg) {
             linkSection
             choices
+            if popover.recognitionProblem {
+                recognitionNotice
+            }
             if popover.translationProblem != nil {
                 translationNotice
             }
@@ -36,7 +41,18 @@ struct AddPopover: View {
 
     @ViewBuilder
     private var linkSection: some View {
-        if popover.isEditingLinks {
+        if popover.isImportingFiles {
+            HStack(spacing: Spacing.md) {
+                Image(systemName: "film")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text(fileSummary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(popover.files.map(\.lastPathComponent).joined(separator: "\n"))
+                Spacer(minLength: 0)
+            }
+        } else if popover.isEditingLinks {
             TextField(localizer.t(L.Download.linkPlaceholder), text: $popover.linkText, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(1...4)
@@ -63,6 +79,12 @@ struct AddPopover: View {
                 .buttonStyle(.link)
             }
         }
+    }
+
+    private var fileSummary: String {
+        let files = popover.files
+        if files.count == 1, let only = files.first { return only.lastPathComponent }
+        return localizer.t(L.Import.fileCount, files.count)
     }
 
     private var linkSummary: String {
@@ -101,7 +123,7 @@ struct AddPopover: View {
                     .font(.title2)
                     .frame(height: 28)
                     .accessibilityHidden(true)
-                Text(localizer.t(choice.titleKey))
+                Text(localizer.t(popover.titleKey(for: choice)))
                     .font(.callout.weight(.medium))
                 Text(localizer.t(choice.detailKey))
                     .font(.caption)
@@ -124,7 +146,7 @@ struct AddPopover: View {
         .buttonStyle(AddChoiceButtonStyle())
         // Number keys would type into the link field while it is being edited.
         .keyboardShortcut(linkFieldFocused ? nil : KeyboardShortcut(KeyEquivalent(number), modifiers: []))
-        .disabled(reason != nil || popover.links.isEmpty)
+        .disabled(reason != nil || (!popover.isImportingFiles && popover.links.isEmpty))
         .help(reason ?? localizer.t(L.Add.choiceShortcut, choice.rawValue))
         .accessibilityHint(localizer.t(L.Add.choiceShortcut, choice.rawValue))
     }
@@ -136,7 +158,10 @@ struct AddPopover: View {
         case .start(let links, let configuration):
             adds.add(links, configuration: configuration)
             close()
-        case .needsTranslationSetup:
+        case .importFiles(let files, let configuration):
+            close()
+            importFiles(files, configuration)
+        case .needsTranslationSetup, .needsRecognitionSetup:
             break
         case .unavailable, .noLinks:
             NSSound.beep()
@@ -161,6 +186,24 @@ struct AddPopover: View {
         }
     }
 
+    // MARK: Recognition not set up
+
+    private var recognitionNotice: some View {
+        HStack(spacing: Spacing.md) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            Text(localizer.t(L.Import.recognitionNotReady))
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: Spacing.md)
+            Button(localizer.t(L.Import.openRecognitionSettings)) {
+                model.openLocalASRSettings()
+                close()
+            }
+        }
+    }
+
     // MARK: Language and quality
 
     private var secondaryOptions: some View {
@@ -176,12 +219,14 @@ struct AddPopover: View {
                 Text(localizer.t(L.Add.noTranslation)).tag(String?.none)
             }
             .fixedSize()
-            Picker(localizer.t(L.Download.quality), selection: $popover.options.resolution) {
-                ForEach(DownloadResolution.allCases) { resolution in
-                    Text(localizer.t(resolution.localizationKey)).tag(resolution)
+            if popover.showsQualityPicker {
+                Picker(localizer.t(L.Download.quality), selection: $popover.options.resolution) {
+                    ForEach(DownloadResolution.allCases) { resolution in
+                        Text(localizer.t(resolution.localizationKey)).tag(resolution)
+                    }
                 }
+                .fixedSize()
             }
-            .fixedSize()
             Spacer(minLength: 0)
         }
         .controlSize(.small)
