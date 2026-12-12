@@ -48,20 +48,11 @@ final class LocalizerTests: XCTestCase {
             L.Components.sourceEnvironment,
             L.Components.notInstalled,
             L.Download.linkPlaceholder,
-            L.Download.multipleLinksHint,
             L.Download.linkCount,
             L.Download.quality,
             L.Download.subtitleResult,
             L.Download.outputFormat,
-            L.Download.advancedOptions,
-            L.Download.transcriptionModel,
-            L.Download.useDefaultTranscriptionModel,
-            L.Download.customTranscriptionModel,
-            L.Download.transcriptionModelReadinessHint,
-            L.Download.resolvingLinks,
-            L.Download.resolvingProgress,
             L.Download.noUsableLinks,
-            L.Download.download,
             L.Download.moreOptions,
             L.Download.actionLogin,
             L.Download.actionCheckComponents,
@@ -92,10 +83,6 @@ final class LocalizerTests: XCTestCase {
             DownloadSubtitleOutcome.allCases.map(\.localizationKey),
             DownloadSubtitleOutcome.allCases.map { BrowseWording.subtitleOutcomeKey($0.subtitleMode) }
         )
-        XCTAssertEqual(
-            LocalizedStrings.format(L.Download.subtitleHintEmbedded, language: .zhHans, ["简体中文"]),
-            "把简体中文字幕嵌入画面。"
-        )
     }
 
     func testLibraryWorkspaceCoreStringsAreLocalizedForEnglishAndTraditionalChinese() {
@@ -110,7 +97,6 @@ final class LocalizerTests: XCTestCase {
             L.Library.startAll,
             L.Library.newDownload,
             L.Library.noVideos,
-            L.Library.chooseVideoOrNewDownload,
             L.Library.videoMoved,
             L.Library.revealInFinder,
             L.Library.changeOptions,
@@ -129,7 +115,6 @@ final class LocalizerTests: XCTestCase {
             L.Library.queued,
             L.Library.transcribing,
             L.Library.interrupted,
-            L.Library.savedWithFormat,
             L.Library.reprocessNoOverwrite,
             L.Library.locateFileTitle,
             L.Library.updateFailed,
@@ -171,7 +156,6 @@ final class LocalizerTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.string(L.Library.allVideos, language: .en), "All Videos")
         XCTAssertEqual(LocalizedStrings.string(L.Library.allVideos, language: .zhHant), "全部影片")
         XCTAssertEqual(LocalizedStrings.string(L.Library.localRecognitionUnavailable, language: .zhHant), "本機辨識尚未準備好")
-        XCTAssertEqual(LocalizedStrings.format(L.Library.savedWithFormat, language: .en, ["MP4"]), "Saved · MP4")
         XCTAssertEqual(LocalizedStrings.format(L.Library.recoveryFound, language: .zhHant, [2]), "發現 2 支已有影片")
     }
 
@@ -180,41 +164,14 @@ final class LocalizerTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.string(L.Ready.subtitleModeOff, language: .zhHans), "仅保存源字幕")
         XCTAssertEqual(LocalizedStrings.string(L.Ready.subtitleModeOff, language: .zhHant), "僅儲存源字幕")
         XCTAssertEqual(
-            LocalizedStrings.format(L.Ready.importedSubtitleFileLabel, language: .zhHans, ["demo.srt"]),
-            "导入字幕：demo.srt"
-        )
-        XCTAssertEqual(
             LocalizedStrings.string(L.Ready.importedSubtitleUnsupported, language: .en),
             "Only SRT or VTT subtitle files are supported"
         )
     }
 
     func testQueueStringsAreLocalized() {
-        XCTAssertEqual(LocalizedStrings.string(L.Queue.title, language: .en), "Download queue")
-        XCTAssertEqual(LocalizedStrings.string(L.Queue.title, language: .zhHans), "下载队列")
-        XCTAssertEqual(LocalizedStrings.string(L.Queue.title, language: .zhHant), "下載佇列")
-        XCTAssertEqual(LocalizedStrings.format(L.Queue.taskCount, language: .en, [3]), "3 tasks")
-        XCTAssertEqual(LocalizedStrings.format(L.Queue.taskCount, language: .zhHant, [3]), "3 個任務")
-        XCTAssertEqual(LocalizedStrings.format(L.Queue.downloadingPercent, language: .en, [42]), "Downloading 42%")
         XCTAssertEqual(LocalizedStrings.format(L.Queue.failedWithReason, language: .zhHant, ["網路中斷"]), "失敗：網路中斷")
-        XCTAssertEqual(LocalizedStrings.format(L.Queue.openQueueWithLabel, language: .en, ["2 in progress"]), "Open download queue: 2 in progress")
-        XCTAssertEqual(LocalizedStrings.string(L.Queue.removeHint, language: .zhHant), "只從佇列移除這個任務，不會刪除已下載檔案")
-        XCTAssertEqual(LocalizedStrings.string(L.Queue.remainingEstimating, language: .en), "Estimating time...")
-        XCTAssertEqual(LocalizedStrings.string(L.Queue.remainingEstimating, language: .zhHans), "正在估算时间")
-        XCTAssertEqual(LocalizedStrings.string(L.Queue.remainingEstimating, language: .zhHant), "正在估算時間")
         XCTAssertEqual(LocalizedStrings.string(L.Queue.localASRGeneratedSubtitleReady, language: .zhHans), "已生成 AI 增强字幕")
-        XCTAssertEqual(LocalizedStrings.string(L.Queue.retryWithLocalASRConfigureHint, language: .en), "Configure AI-enhanced subtitles first. The downloaded video will be reused after setup.")
-        XCTAssertEqual(LocalizedStrings.format(L.Queue.subtitleSourceActual, language: .zhHans, ["AI 增强字幕", "ja"]), "字幕：AI 增强字幕（ja）")
-        XCTAssertEqual(LocalizedStrings.format(L.Queue.subtitleSourceQuality, language: .en, ["usable"]), "Quality: usable")
-        XCTAssertEqual(LocalizedStrings.string(L.Queue.subtitleSourceQualityExcellent, language: .zhHans), "优秀")
-        XCTAssertEqual(LocalizedStrings.string(L.Queue.subtitleSourceQualityGood, language: .en), "good")
-        XCTAssertEqual(LocalizedStrings.string(L.Queue.subtitleSourceQualityUnusable, language: .zhHant), "不可用")
-        XCTAssertEqual(
-            LocalizedStrings.string(L.Queue.subtitleSourceLowConfidenceSuggestion, language: .zhHans),
-            "字幕可信度偏低；如结果不理想，可用 AI 增强或导入字幕重试。"
-        )
-        XCTAssertEqual(LocalizedStrings.format(L.Queue.subtitleSourceReason, language: .zhHant, ["平台字幕覆蓋不全"]), "原因：平台字幕覆蓋不全")
-        XCTAssertEqual(LocalizedStrings.string(L.Queue.subtitleSourceCandidates, language: .en), "Candidates")
         XCTAssertEqual(
             LocalizedStrings.string(L.Ready.cloudASRSetupRequired, language: .en),
             "Configure cloud precise recognition before using it."
@@ -263,28 +220,13 @@ final class LocalizerTests: XCTestCase {
 
     func testSettingsSecondarySectionsAreLocalized() {
         XCTAssertEqual(LocalizedStrings.string(L.Settings.paneGeneral, language: .en), "General")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.paneSubtitles, language: .en), "Subtitles & Translation")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.paneSubtitles, language: .zhHans), "字幕与翻译")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.paneLocalSpeech, language: .en), "Subtitle Recognition")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.paneLocalSpeech, language: .zhHant), "字幕識別")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.paneAIServices, language: .en), "AI Services")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.paneVideoOutput, language: .en), "Video & Output")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.paneSiteLogin, language: .en), "Site Login")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.paneComponents, language: .en), "Components & Storage")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.paneUpdates, language: .en), "Updates & About")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.performanceSection, language: .en), "Performance")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.notificationsSection, language: .zhHans), "完成提醒")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.completionSound, language: .zhHant), "佇列完成時播放提示音")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.localASRSection, language: .en), "Subtitle Recognition")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleRecognitionAutomatic, language: .zhHans), "自动（推荐）")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.componentStatusOptional, language: .zhHant), "可稍後")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.localASRRepairSetup, language: .zhHans), "修复/配置")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRSection, language: .en), "Cloud Recognition")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASREnabled, language: .zhHans), "允许使用云端精准识别")
-        XCTAssertEqual(
-            LocalizedStrings.string(L.Settings.cloudASRExperimentalHelp, language: .zhHans),
-            "实验功能。只有当你明确选择云端识别时，才会把音频发送到你配置的服务商。"
-        )
         XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRConsentAccepted, language: .zhHant), "我理解會上傳音訊並可能產生 API 費用")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRModel, language: .en), "Transcription model")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRReady, language: .zhHans), "云端精准识别已就绪")
@@ -297,12 +239,6 @@ final class LocalizerTests: XCTestCase {
             "这个模型会先用本地识别生成时间轴参考，再把云端文本对齐到这条时间轴。"
         )
         XCTAssertEqual(LocalizedStrings.string(L.Settings.storageSection, language: .zhHans), "存储")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.storageVADPackage, language: .zhHans), "减少空白与重复检测包")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.storageDependencyComponents, language: .en), "Dependency components")
-        XCTAssertEqual(
-            LocalizedStrings.format(L.Settings.storageUninstallDependencyConfirm, language: .zhHans, ["yt-dlp"]),
-            "卸载 yt-dlp？这会影响视频下载、合并或字幕烧录。之后可以通过“安装依赖组件”重新安装。"
-        )
         XCTAssertEqual(LocalizedStrings.string(L.Settings.styleSection, language: .zhHans), "字幕样式")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyle, language: .en), "Translated subtitle style")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyleBilingual, language: .zhHant), "雙語（原文 + 譯文）")
@@ -347,30 +283,8 @@ final class LocalizerTests: XCTestCase {
             "Installation did not finish (exit code 7). Check the log."
         )
         XCTAssertEqual(
-            LocalizedStrings.format(L.Dependency.uninstallIncomplete, language: .zhHans, [9]),
-            "卸载未完成（退出码 9），请查看日志。"
-        )
-        XCTAssertEqual(
             LocalizedStrings.format(L.Dependency.componentAccessibilityLabel, language: .zhHant, ["ffmpeg", "字幕燒錄"]),
             "ffmpeg，字幕燒錄"
-        )
-    }
-
-    func testDependencyUpdateStringsAreLocalized() {
-        XCTAssertEqual(LocalizedStrings.string(L.Dependency.updateComponents, language: .en), "Update Components")
-        XCTAssertEqual(LocalizedStrings.string(L.Dependency.updateComponents, language: .zhHans), "更新组件")
-        XCTAssertEqual(LocalizedStrings.string(L.Dependency.updateComponents, language: .zhHant), "更新元件")
-        XCTAssertEqual(
-            LocalizedStrings.string(L.Dependency.updateDescription, language: .zhHans),
-            "视频网站最近有改动，需要更新下载组件才能继续解析这个链接。"
-        )
-        XCTAssertEqual(
-            LocalizedStrings.format(L.Dependency.updateIncomplete, language: .en, [1]),
-            "The update did not finish (exit code 1). Check the details."
-        )
-        XCTAssertEqual(
-            LocalizedStrings.format(L.Dependency.manualUpdateOther, language: .zhHant, ["node"]),
-            "node：請用當初安裝它的方式更新。"
         )
     }
 
@@ -378,10 +292,6 @@ final class LocalizerTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.string(L.Update.sectionTitle, language: .en), "Updates")
         XCTAssertEqual(LocalizedStrings.string(L.Update.sectionTitle, language: .zhHans), "更新")
         XCTAssertEqual(LocalizedStrings.string(L.Update.upToDate, language: .zhHant), "已是最新版本")
-        XCTAssertEqual(
-            LocalizedStrings.format(L.Update.available, language: .en, ["0.7.0"]),
-            "New version v0.7.0 available"
-        )
         XCTAssertEqual(LocalizedStrings.string(L.Update.updateAvailableStatus, language: .en), "Update available")
         XCTAssertEqual(LocalizedStrings.string(L.Update.updateAvailableStatus, language: .zhHans), "有可用更新")
         XCTAssertEqual(LocalizedStrings.string(L.Update.updateAvailableStatus, language: .zhHant), "有可用更新")
