@@ -935,16 +935,19 @@ final class ViewModel: ObservableObject {
             from: configuration.subtitleSource,
             fallback: item.request.subtitleSourcePolicy
         )
+        let subtitleMode = ChineseSubtitleMode(rawValue: configuration.subtitleMode ?? "") ?? item.chineseMode
         let queuedConfiguration = QueuedProcessingConfiguration(
             quality: configuration.quality ?? item.request.formatID,
             outputFormat: OutputFormat(rawValue: configuration.outputFormat ?? "") ?? item.request.outputFormat,
-            subtitleMode: ChineseSubtitleMode(rawValue: configuration.subtitleMode ?? "") ?? item.chineseMode,
+            subtitleMode: subtitleMode,
             subtitleSourcePolicy: sourcePolicy,
             targetLanguage: configuration.targetLanguage ?? item.settings.translationTargetLanguage,
             transcriptionModel: configuration.transcriptionModel ?? item.settings.localASRModelID,
             translationModel: configuration.translationModel
                 ?? (item.settings.translationFollowsDefault ? item.settings.aiModel : item.settings.translationModel),
-            subtitleStyle: SubtitleStyle(rawValue: configuration.subtitleStyle ?? "") ?? item.settings.subtitleStyle
+            subtitleStyle: SubtitleStyle(rawValue: configuration.subtitleStyle ?? "") ?? item.settings.subtitleStyle,
+            // An untouched "subtitle file, no translation" task keeps its subtitle.
+            keepsSourceSubtitle: subtitleMode == .off && Self.keepsSourceSubtitle(item)
         )
         return updateQueuedTaskConfiguration(id: id, configuration: queuedConfiguration)
     }
@@ -959,8 +962,8 @@ final class ViewModel: ObservableObject {
             return false
         }
         let subtitleTrack = queuedSubtitleTrack(for: configuration, from: item.request)
-        let subtitleTracks = configuration.subtitleMode == .off
-            ? [] : subtitleTrack.map { [$0] } ?? []
+        let subtitleTracks = configuration.picksSubtitleSource
+            ? subtitleTrack.map { [$0] } ?? [] : []
         let subtitleLangs = subtitleTrack?.sourceKind == .manual ? [subtitleTrack!.languageCode] : []
         let autoSubtitleLangs = subtitleTrack?.sourceKind == .platformAuto ? [subtitleTrack!.languageCode] : []
         let request = DownloadRequest(
@@ -1014,6 +1017,7 @@ final class ViewModel: ObservableObject {
             configuration.transcriptionModel = nil
         case .videoOnly:
             configuration.subtitleMode = .off
+            configuration.keepsSourceSubtitle = false
             configuration.subtitleSourcePolicy = .autoBest
             configuration.transcriptionModel = nil
             configuration.translationModel = nil
@@ -1102,8 +1106,15 @@ final class ViewModel: ObservableObject {
             translationModel: item.settings.translationFollowsDefault
                 ? item.settings.aiModel
                 : item.settings.translationModel,
-            subtitleStyle: item.settings.subtitleStyle
+            subtitleStyle: item.settings.subtitleStyle,
+            keepsSourceSubtitle: Self.keepsSourceSubtitle(item)
         )
+    }
+
+    /// A task without subtitle processing that still has a subtitle source:
+    /// "subtitle file, no translation".
+    static func keepsSourceSubtitle(_ item: QueueManager.QueueItem) -> Bool {
+        item.chineseMode == .off && item.request.primarySubtitleTrack != nil
     }
 
     /// Brings a task snapshot up to date with the current translation/AI
@@ -1305,7 +1316,10 @@ final class ViewModel: ObservableObject {
                         variant: "queued"
                     )
                     : nil
-                if mode != .off,
+                // "Subtitle file, no translation" runs with mode off but still
+                // needs a subtitle source; the pipeline keeps it as the result.
+                let picksSubtitleSource = queuedConfiguration?.picksSubtitleSource ?? (mode != .off)
+                if picksSubtitleSource,
                    let sub = configuredCloudASRTrack ?? sourceDecision.selectedTrack {
                     subtitleTracks = [sub]
                     primarySubtitleTrackID = sub.id
@@ -1332,7 +1346,7 @@ final class ViewModel: ObservableObject {
                     )
                     guard token == session else { return nil }
                 }
-                let multiFile = mode != .off
+                let multiFile = picksSubtitleSource
                     || !subtitleLangs.isEmpty || !autoSubtitleLangs.isEmpty
                 let request = DownloadRequest(
                     url: info.sourceURL,
@@ -1593,7 +1607,9 @@ final class ViewModel: ObservableObject {
         }
 
         hydrateCredentials()
+        // An export is made from this version, never an input to the next one.
         let existingArtifacts = sourceVersion.artifacts.compactMap { artifact -> (LibraryArtifact, URL)? in
+            guard artifact.role != .export else { return nil }
             let root = Self.appDownloadsDirectory.standardizedFileURL
             let candidate = root.appendingPathComponent(artifact.relativePath).standardizedFileURL
             let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
@@ -1696,7 +1712,7 @@ final class ViewModel: ObservableObject {
         if refreshesSourceVideo {
             artifactsToCopy = existingArtifacts.compactMap { artifact, url in
                 switch artifact.role {
-                case .video, .renderedVideo: nil
+                case .video, .renderedVideo, .export: nil
                 case .sourceSubtitle, .translatedSubtitle, .subtitleDocument, .thumbnail, .other: url
                 }
             }

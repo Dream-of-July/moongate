@@ -1,6 +1,7 @@
 import AppKit
 import MoongateCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The main window: the system's glass sidebar and toolbar over a grid of
 /// covers, and a full page for one video.
@@ -51,6 +52,10 @@ struct BrowseShell: View {
                     }
             }
         }
+        // Video files from Finder; links and text go to the drop below.
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            receiveDroppedFiles(providers)
+        }
         .searchable(
             text: $workspace.searchText,
             isPresented: $workspace.searchPresented,
@@ -83,8 +88,63 @@ struct BrowseShell: View {
         .focusedSceneValue(\.browseCommandTarget, BrowseCommandTarget(
             browse: browse, workspace: workspace,
             requestTrash: { trashItemIDs = workspace.trashRequest($0) },
-            showActivity: { showsActivity = true }
+            showActivity: { showsActivity = true },
+            importVideos: { chooseVideosToImport() }
         ))
+    }
+
+    // MARK: Local videos
+
+    /// File > Import Videos…: the system open panel, then the add popover.
+    private func chooseVideosToImport() {
+        let panel = NSOpenPanel()
+        panel.title = localizer.t(L.Import.panelTitle)
+        panel.prompt = localizer.t(L.Import.panelPrompt)
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [.movie, .video, .audiovisualContent]
+        let handler: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK else { return }
+            presentImport(panel.urls)
+        }
+        if let window = NSApp.keyWindow ?? NSApp.mainWindow {
+            panel.beginSheetModal(for: window, completionHandler: handler)
+        } else {
+            panel.begin(completionHandler: handler)
+        }
+    }
+
+    /// Files dropped or chosen: anything that is not a video is turned away
+    /// in one line, and the videos wait in the add popover for a choice.
+    private func presentImport(_ urls: [URL]) {
+        let (videos, rejected) = LocalVideoImport.partition(urls)
+        workspace.rejectNonVideos(rejected)
+        guard !videos.isEmpty else { return }
+        let popover = AddPopoverModel(files: videos, recognition: workspace.importRecognition, settings: model.settings)
+        guard browseHolder.path.isEmpty else {
+            browseHolder.path = []
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { self.addPopover = popover }
+            return
+        }
+        addPopover = popover
+    }
+
+    private func receiveDroppedFiles(_ providers: [NSItemProvider]) -> Bool {
+        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !fileProviders.isEmpty else { return false }
+        let group = DispatchGroup()
+        let collected = DroppedFileURLs()
+        for (index, provider) in fileProviders.enumerated() {
+            group.enter()
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                if let url { collected.set(url, at: index) }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            presentImport(collected.ordered)
+        }
+        return true
     }
 
     // MARK: Adding
@@ -232,7 +292,12 @@ struct BrowseShell: View {
                 .help(localizer.t(L.Library.newDownloadHelp))
                 .popover(isPresented: addIsPresented, arrowEdge: .bottom) {
                     if let addPopover {
-                        AddPopover(popover: addPopover, adds: adds, model: model) { self.addPopover = nil }
+                        AddPopover(
+                            popover: addPopover, adds: adds, model: model,
+                            importFiles: { files, configuration in
+                                workspace.importVideos(files, configuration: configuration)
+                            }
+                        ) { self.addPopover = nil }
                             .environmentObject(localizer)
                     }
                 }
@@ -255,10 +320,33 @@ struct BrowseShell: View {
             }
         }
         ToolbarItem {
+            let entries = exportEntries
+            Menu {
+                BrowseExportMenuItems(entries: entries) { entry in
+                    browseHolder.run(entry, confirmTrash: { trashItemIDs = workspace.trashRequest($0) })
+                }
+            } label: {
+                Label(localizer.t(L.Export.menu), systemImage: "square.and.arrow.up.on.square")
+            }
+            .menuIndicator(.hidden)
+            .disabled(!entries.contains(where: \.isEnabled))
+            .help(localizer.t(L.Export.toolbarHelp))
+        }
+        ToolbarItem {
             let title = localizer.t(workspace.showInspector ? L.Library.hideInspector : L.Library.showInspector)
             Button(title, systemImage: "sidebar.trailing") { workspace.toggleInspector() }
                 .help(title)
         }
+    }
+
+    /// The Export entries of the one selected or open video.
+    private var exportEntries: [BrowseItemEntry] {
+        let browse = browseHolder
+        let ids = BrowseCommandAvailability.targets(
+            selection: browse.selection, openItemID: browse.openItemID, order: browse.commandOrder
+        )
+        guard ids.count == 1, let id = ids.first, workspace.item(for: id) != nil else { return [] }
+        return BrowseItemActions.exportEntries(id, options: workspace.exportOptions(for: id))
     }
 
     private var shareLabel: some View {

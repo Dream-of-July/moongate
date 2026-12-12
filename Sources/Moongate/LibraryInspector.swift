@@ -16,7 +16,15 @@ struct LibraryInspector: View {
     let requestTrash: (UUID) -> Void
     @State private var note: NoteDraft
     @State private var tagInput = ""
+    /// The export or older version waiting for the Trash confirmation.
+    @State private var pendingRemoval: PendingRemoval?
     @EnvironmentObject private var localizer: Localizer
+
+    struct PendingRemoval: Equatable {
+        let removal: LibraryFileList.Removal
+        /// All files of an older version, not one export.
+        let isWholeVersion: Bool
+    }
 
     init(
         item: MoongateCore.LibraryItem,
@@ -42,6 +50,18 @@ struct LibraryInspector: View {
             removalSection
         }
         .formStyle(.grouped)
+        .confirmationDialog(
+            confirmationTitle(pendingRemoval),
+            isPresented: removalConfirmation,
+            presenting: pendingRemoval
+        ) { pending in
+            Button(localizer.t(L.Library.moveToTrash), role: .destructive) {
+                workspace.removeFiles(pending.removal, itemID: item.id)
+            }
+            Button(localizer.t(L.Common.cancel), role: .cancel) {}
+        } message: { _ in
+            Text(localizer.t(L.Files.confirmDetail))
+        }
         .task(id: note.text) {
             await saveNoteAfterPause()
         }
@@ -93,30 +113,95 @@ struct LibraryInspector: View {
 
     // MARK: Files
 
+    /// Every version and export with its size; the current version first and
+    /// marked. An export, or an older version's files, can go to the Trash
+    /// after a confirmation; the current version's video never can.
+    @ViewBuilder
     private var filesSection: some View {
-        Section(localizer.t(L.Library.artifacts)) {
-            let artifacts = item.latestVersion?.artifacts ?? []
-            if artifacts.isEmpty {
+        let list = workspace.fileList(for: item.id)
+        let versions = list?.versions.filter { !$0.files.isEmpty } ?? []
+        if versions.isEmpty {
+            Section(localizer.t(L.Library.artifacts)) {
                 Text(localizer.t(L.Library.artifactPending))
                     .foregroundStyle(.secondary)
-            } else {
-                ForEach(artifacts) { artifact in
-                    LabeledContent {
-                        Text(LibraryDisplay.fileSize(artifact.size) ?? "")
-                            .monospacedDigit()
-                    } label: {
-                        Label(
-                            LibraryDisplay.artifactLabel(artifact.role, localizer: localizer),
-                            systemImage: LibraryDisplay.artifactSymbol(artifact.role)
-                        )
+            }
+        } else {
+            ForEach(versions) { version in
+                Section {
+                    ForEach(version.files) { file in
+                        fileRow(file)
                     }
+                    if version.isCurrent {
+                        Button(localizer.t(L.Library.revealInFinder)) {
+                            workspace.revealInFinder(itemID: item.id)
+                        }
+                        .disabled(workspace.selectedFiles.revealURL == nil)
+                    } else if let removal = version.removal {
+                        Button(localizer.t(L.Files.moveVersionToTrash), role: .destructive) {
+                            pendingRemoval = PendingRemoval(removal: removal, isWholeVersion: true)
+                        }
+                    }
+                } header: {
+                    versionHeader(version, isOnly: versions.count == 1)
                 }
-                Button(localizer.t(L.Library.revealInFinder)) {
-                    workspace.revealInFinder(itemID: item.id)
-                }
-                .disabled(workspace.selectedFiles.revealURL == nil)
             }
         }
+    }
+
+    private func versionHeader(_ version: LibraryFileList.Version, isOnly: Bool) -> some View {
+        HStack(spacing: 6) {
+            // Versions are told apart by when they were made; the current one
+            // says so, and a video with one version keeps the plain title.
+            if isOnly {
+                Text(localizer.t(L.Library.artifacts))
+            } else if version.isCurrent {
+                Text(localizer.t(L.Files.current))
+            } else {
+                Text(localizer.t(
+                    L.Files.version,
+                    version.createdAt.formatted(date: .abbreviated, time: .shortened)
+                ))
+            }
+            Spacer(minLength: 8)
+            if let total = LibraryDisplay.fileSize(version.totalSize), version.totalSize > 0 {
+                Text(localizer.t(L.Files.total, total))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func fileRow(_ file: LibraryFileList.File) -> some View {
+        LabeledContent {
+            HStack(spacing: 6) {
+                Text(LibraryDisplay.fileSize(file.size) ?? "")
+                    .monospacedDigit()
+                if let removal = file.removal {
+                    Button {
+                        pendingRemoval = PendingRemoval(removal: removal, isWholeVersion: false)
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.borderless)
+                    .help(localizer.t(L.Files.moveExportToTrash))
+                    .accessibilityLabel(localizer.t(L.Files.moveExportToTrash))
+                }
+            }
+        } label: {
+            Label(
+                LibraryDisplay.artifactLabel(file.role, localizer: localizer),
+                systemImage: LibraryDisplay.artifactSymbol(file.role)
+            )
+            .help(file.name)
+        }
+    }
+
+    private var removalConfirmation: Binding<Bool> {
+        Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })
+    }
+
+    private func confirmationTitle(_ pending: PendingRemoval?) -> String {
+        localizer.t(pending?.isWholeVersion == true ? L.Files.confirmVersionTitle : L.Files.confirmExportTitle)
     }
 
     // MARK: Tags

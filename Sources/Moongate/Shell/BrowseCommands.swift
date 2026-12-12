@@ -11,6 +11,8 @@ struct BrowseCommandTarget {
     /// The Trash asks first; the window owns that dialog.
     let requestTrash: ([UUID]) -> Void
     let showActivity: () -> Void
+    /// File > Import Videos: the window owns the open panel and the popover.
+    var importVideos: () -> Void = {}
 }
 
 private struct BrowseCommandTargetKey: FocusedValueKey {
@@ -79,6 +81,42 @@ struct BrowseCommands: Commands {
         CommandMenu(localizer.t(L.Library.menuVideo)) {
             BrowseVideoMenuItems(target: target, localizer: localizer)
         }
+        CommandGroup(after: .importExport) {
+            BrowseFileMenuItems(target: target, localizer: localizer)
+        }
+    }
+}
+
+// MARK: - File menu
+
+/// Import Videos… and the Export submenu of the selected or open video.
+private struct BrowseFileMenuItems: View {
+    let target: BrowseCommandTarget?
+    @ObservedObject var localizer: Localizer
+
+    var body: some View {
+        if let target {
+            WorkspaceObserver(workspace: target.workspace) { items(target) }
+        } else {
+            items(nil)
+        }
+    }
+
+    @ViewBuilder
+    private func items(_ target: BrowseCommandTarget?) -> some View {
+        Divider()
+        Button(localizer.t(L.Import.menuItem)) { target?.importVideos() }
+            .keyboardShortcut("i", modifiers: [.command, .shift])
+            .disabled(target == nil)
+        let entries = target.map { $0.itemActions(for: $0.availability).export } ?? []
+        Menu(localizer.t(L.Export.menu)) {
+            ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                Button(entry.command.title(localizer: localizer)) { target?.run(entry) }
+                    .disabled(!entry.isEnabled)
+            }
+        }
+        .disabled(!entries.contains(where: \.isEnabled))
+        Divider()
     }
 }
 

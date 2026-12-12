@@ -14,18 +14,28 @@ enum AddChoice: Int, CaseIterable, Identifiable {
     var id: Int { rawValue }
 
     /// The one place where a choice becomes an existing subtitle outcome, and
-    /// through `DownloadOptionsDraft` a subtitle mode. nil: the pipeline has
-    /// no such combination yet (a subtitle file in the original language
-    /// only), so the choice is disabled instead of inventing one.
+    /// through `DownloadOptionsDraft` a subtitle mode. A subtitle file without
+    /// translation is the "no subtitle processing" mode that still fetches
+    /// the subtitle (see `keepsSourceSubtitle`): the pipeline then keeps the
+    /// source or recognized subtitle as the item's subtitle file. nil would
+    /// mean a combination the pipeline cannot run; none is left.
     func subtitleOutcome(translatingTo language: String?) -> DownloadSubtitleOutcome? {
         switch (self, language) {
         case (.videoOnly, _): DownloadSubtitleOutcome.none
-        case (.subtitleFile, nil): nil
+        case (.subtitleFile, nil): DownloadSubtitleOutcome.none
         case (.subtitleFile, _): .translatedFile
         case (.burnIn, nil): .original
         case (.burnIn, _): .embeddedTranslation
         }
     }
+
+    /// The choice wants the subtitle in its original language only.
+    func keepsSourceSubtitle(translatingTo language: String?) -> Bool {
+        self == .subtitleFile && language == nil
+    }
+
+    /// The choice needs subtitles at all: a local video then has to be recognized.
+    var needsSubtitles: Bool { self != .videoOnly }
 
     var titleKey: String {
         switch self {
@@ -92,7 +102,9 @@ struct AddOptions: Equatable {
         draft.subtitleOutcome = outcome
         if let targetLanguage { draft.targetLanguage = targetLanguage }
         draft.resolution = resolution
-        return draft.queuedConfiguration()
+        var configuration = draft.queuedConfiguration()
+        configuration.keepsSourceSubtitle = choice.keepsSourceSubtitle(translatingTo: targetLanguage)
+        return configuration
     }
 }
 
@@ -106,11 +118,23 @@ final class AddPopoverModel {
     enum Pick: Equatable {
         /// Close the popover and add these links.
         case start(links: [String], configuration: QueuedProcessingConfiguration)
+        /// Close the popover and import these video files; no configuration:
+        /// the video only, nothing runs.
+        case importFiles([URL], configuration: QueuedProcessingConfiguration?)
         /// Translation is needed and not set up: stay open and say so.
         case needsTranslationSetup
+        /// Local videos have no subtitles to download, and neither local nor
+        /// cloud recognition is ready: stay open and say so.
+        case needsRecognitionSetup
         case unavailable
         case noLinks
     }
+
+    /// Video files being imported instead of links. Empty for links.
+    let files: [URL]
+    /// How imported videos get subtitles: recognition on this Mac or in the
+    /// cloud, whichever is ready. nil: neither is.
+    let importRecognition: SubtitleSourceKind?
 
     var linkText: String
     /// Links that came with the popover are shown, not edited, so number keys
@@ -123,15 +147,37 @@ final class AddPopoverModel {
     private(set) var choice: AddChoice?
     /// Set when a pick needed translation that is not set up.
     private(set) var translationProblem: String?
+    /// Set when a pick for local videos needed recognition that is not set up.
+    private(set) var recognitionProblem = false
 
     @ObservationIgnored private let defaults: UserDefaults
 
     init(links: [String], settings: AppSettings, defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        files = []
+        importRecognition = nil
         linkText = links.joined(separator: "\n")
         isEditingLinks = links.isEmpty
         options = AddOptions.load(from: defaults, settings: settings)
     }
+
+    /// The popover for video files dropped on the window or chosen with
+    /// File > Import Video. The same three choices; there are no links.
+    init(
+        files: [URL],
+        recognition: SubtitleSourceKind?,
+        settings: AppSettings,
+        defaults: UserDefaults = .standard
+    ) {
+        self.defaults = defaults
+        self.files = files
+        importRecognition = recognition
+        linkText = ""
+        isEditingLinks = false
+        options = AddOptions.load(from: defaults, settings: settings)
+    }
+
+    var isImportingFiles: Bool { !files.isEmpty }
 
     var links: [String] { ViewModel.extractURLs(from: linkText) }
 
@@ -152,8 +198,17 @@ final class AddPopoverModel {
     /// check sees what a run would see.
     func pick(_ choice: AddChoice, settings: AppSettings) -> Pick {
         let links = links
-        guard !links.isEmpty else { return .noLinks }
-        guard let configuration = options.configuration(for: choice, settings: settings) else { return .unavailable }
+        guard isImportingFiles || !links.isEmpty else { return .noLinks }
+        guard var configuration = options.configuration(for: choice, settings: settings) else { return .unavailable }
+        if isImportingFiles, choice.needsSubtitles {
+            guard let importRecognition else {
+                recognitionProblem = true
+                translationProblem = nil
+                return .needsRecognitionSetup
+            }
+            configuration.subtitleSourcePolicy = importRecognition == .cloudASR ? .cloudASR : .forceLocalASR
+        }
+        recognitionProblem = false
         if configuration.subtitleMode.requiresTranslation,
            let problem = Self.translationSetupProblem(in: settings) {
             translationProblem = problem
@@ -161,11 +216,17 @@ final class AddPopoverModel {
         }
         translationProblem = nil
         self.choice = choice
+        if isImportingFiles {
+            return .importFiles(files, configuration: choice.needsSubtitles ? configuration : nil)
+        }
         return .start(links: links, configuration: configuration)
     }
 
-    /// The options changed, so an earlier translation warning may not apply.
-    func clearTranslationProblem() { translationProblem = nil }
+    /// The options changed, so an earlier warning may not apply.
+    func clearTranslationProblem() {
+        translationProblem = nil
+        recognitionProblem = false
+    }
 
     /// Only what is wrong whatever the video: a service that is not filled
     /// in, or one that cannot run on this Mac. Whether Apple Translation has

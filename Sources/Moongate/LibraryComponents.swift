@@ -280,13 +280,14 @@ enum LibraryDisplay {
         case .translatedSubtitle: return localizer.t(L.Library.artifactTranslatedSubtitle)
         case .renderedVideo: return localizer.t(L.Library.artifactRenderedVideo)
         case .subtitleDocument: return localizer.t(L.Subtitles.documentArtifact)
+        case .export: return localizer.t(L.Export.artifact)
         case .thumbnail, .other: return localizer.t(L.Library.artifactOther)
         }
     }
 
     static func artifactSymbol(_ role: LibraryArtifactRole) -> String {
         switch role {
-        case .video, .renderedVideo: return "film"
+        case .video, .renderedVideo, .export: return "film"
         case .sourceSubtitle, .translatedSubtitle: return "captions.bubble"
         case .subtitleDocument: return "text.quote"
         case .thumbnail: return "photo"

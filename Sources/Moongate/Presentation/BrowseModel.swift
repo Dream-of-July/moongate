@@ -147,7 +147,15 @@ final class BrowseModel: ObservableObject {
             .items(in: workspace.envelope, filter: .active, liveProcessing: workspace.liveProcessing)
         let waiting = LibraryProjection
             .items(in: workspace.envelope, filter: .needsAttention, liveProcessing: workspace.liveProcessing)
-        let entries = (working + waiting).map { card(for: $0) }
+        var entries = (working + waiting).map { card(for: $0) }
+        // A burned video made afterwards runs outside the queue's records.
+        let exporting = Set(workspace.exportJobs.map(\.libraryItemID)).subtracting(entries.map(\.id))
+        if !exporting.isEmpty {
+            let exports = LibraryProjection
+                .items(in: workspace.envelope, filter: .all, liveProcessing: workspace.liveProcessing)
+                .filter { exporting.contains($0.id) }
+            entries = exports.map { card(for: $0) } + entries
+        }
         if entries != activity { activity = entries }
 
         // Items that are gone cannot stay selected or open.
@@ -175,6 +183,12 @@ final class BrowseModel: ObservableObject {
                 progress: processing.progress,
                 isPaused: isPaused,
                 detail: isPaused ? "" : LibraryDisplay.liveDetail(details, localizer: localizer)
+            )
+        } else if let job = workspace.exportJob(for: item.id) {
+            activity = ItemCard.Activity(
+                progress: job.progress,
+                isPaused: false,
+                detail: localizer.t(job.isWaitingForSlot ? L.Export.waitingForSlot : L.Export.burning)
             )
         }
         let failure = Failure.kind(

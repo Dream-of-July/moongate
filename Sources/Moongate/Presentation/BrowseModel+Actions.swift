@@ -26,6 +26,14 @@ enum BrowseItemCommand: Equatable {
     case removeFromLibrary
     /// Asks first; cannot be undone from the app.
     case moveToTrash
+    /// Export: a subtitle file, through the save panel.
+    case exportSubtitleFile
+    /// Export: a video with the subtitles burned in, made from the clean original.
+    case exportBurnedVideo
+    /// The burned video that is already there, in Finder.
+    case showBurnedVideo
+    /// Makes the burned video again from the current subtitles.
+    case regenerateBurnedVideo
 }
 
 /// One command and the videos it acts on, in the order the library shows them.
@@ -54,13 +62,34 @@ struct BrowseItemActions: Equatable {
         var isPinned: (UUID) -> Bool
         var canRemove: (UUID) -> Bool
         var canTrash: (UUID) -> Bool
+        /// What one video can export; looks at the disk.
+        var exportOptions: (UUID) -> ItemExportOptions? = { _ in nil }
     }
 
     var task: [BrowseItemEntry] = []
     var file: [BrowseItemEntry] = []
     var removal: [BrowseItemEntry] = []
+    /// One video's Export submenu; empty for several.
+    var export: [BrowseItemEntry] = []
 
-    var all: [BrowseItemEntry] { task + file + removal }
+    var all: [BrowseItemEntry] { task + file + removal + export }
+
+    /// The Export entries for one video. Each is shown and is enabled only
+    /// when that export can be made now. With a burned video already there,
+    /// showing it comes first and making it again second.
+    static func exportEntries(_ id: UUID, options: ItemExportOptions?) -> [BrowseItemEntry] {
+        guard let options else { return [] }
+        var entries = [
+            BrowseItemEntry(command: .exportSubtitleFile, targets: [id], isEnabled: options.canExportSubtitleFile),
+        ]
+        if options.burnedVideo != nil {
+            entries.append(BrowseItemEntry(command: .showBurnedVideo, targets: [id]))
+            entries.append(BrowseItemEntry(command: .regenerateBurnedVideo, targets: [id], isEnabled: options.canBurn))
+        } else {
+            entries.append(BrowseItemEntry(command: .exportBurnedVideo, targets: [id], isEnabled: options.canBurn))
+        }
+        return entries
+    }
 
     /// The entry for a command, if it is offered.
     func entry(_ command: BrowseItemCommand) -> BrowseItemEntry? {
@@ -120,6 +149,7 @@ struct BrowseItemActions: Equatable {
         if facts.canTrash(id) {
             result.removal.append(BrowseItemEntry(command: .moveToTrash, targets: [id]))
         }
+        result.export = exportEntries(id, options: facts.exportOptions(id))
         return result
     }
 
@@ -178,6 +208,9 @@ enum BrowseItemCall: Equatable {
     case removeFromLibrary([UUID])
     /// The window asks before anything goes to the Trash.
     case confirmTrash([UUID])
+    case exportSubtitleFile(UUID)
+    case exportBurnedVideo(UUID)
+    case revealBurnedVideo(UUID)
 }
 
 extension BrowseItemEntry {
@@ -209,6 +242,12 @@ extension BrowseItemEntry {
             return [.removeFromLibrary(targets)]
         case .moveToTrash:
             return [.confirmTrash(targets)]
+        case .exportSubtitleFile:
+            return targets.prefix(1).map { .exportSubtitleFile($0) }
+        case .exportBurnedVideo, .regenerateBurnedVideo:
+            return targets.prefix(1).map { .exportBurnedVideo($0) }
+        case .showBurnedVideo:
+            return targets.prefix(1).map { .revealBurnedVideo($0) }
         }
     }
 }
@@ -229,6 +268,10 @@ extension BrowseItemCommand {
         case .unpin: return localizer.t(L.Library.unpin)
         case .removeFromLibrary: return localizer.t(L.Library.removeFromLibrary)
         case .moveToTrash: return localizer.t(L.Library.moveToTrashEllipsis)
+        case .exportSubtitleFile: return localizer.t(L.Export.subtitleFile)
+        case .exportBurnedVideo: return localizer.t(L.Export.burnedVideo)
+        case .showBurnedVideo: return localizer.t(L.Export.showBurnedVideo)
+        case .regenerateBurnedVideo: return localizer.t(L.Export.regenerateBurnedVideo)
         }
     }
 }
@@ -259,7 +302,8 @@ extension LibraryWorkspaceModel {
             // Files a running task still writes to cannot go to the Trash.
             // Whether files exist is checked once, when Trash is chosen
             // (LibraryWorkspaceModel.trashRequest), never while the menu redraws.
-            canTrash: { [unowned self] id in processing(for: id)?.state.isActive != true }
+            canTrash: { [unowned self] id in processing(for: id)?.state.isActive != true },
+            exportOptions: { [unowned self] in exportOptions(for: $0) }
         )
     }
 }
@@ -293,6 +337,9 @@ extension BrowseModel {
             case .setPinned(let pinned, let ids): setPinned(pinned, on: Set(ids))
             case .removeFromLibrary(let ids): removeFromLibrary(Set(ids))
             case .confirmTrash(let ids): confirmTrash(ids)
+            case .exportSubtitleFile(let id): workspace.exportSubtitleFile(itemID: id)
+            case .exportBurnedVideo(let id): workspace.exportBurnedVideo(itemID: id)
+            case .revealBurnedVideo(let id): workspace.revealBurnedVideo(itemID: id)
             }
         }
     }

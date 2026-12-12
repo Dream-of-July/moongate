@@ -14,6 +14,12 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
     var transcriptionModel: String?
     var translationModel: String?
     var subtitleStyle: SubtitleStyle
+    /// With `subtitleMode == .off`: still pick a subtitle source (platform
+    /// subtitles or recognition) and keep that subtitle as the result, the
+    /// "subtitle file, no translation" choice. The pipeline already does this
+    /// for an off-mode task that has a subtitle track; only the new-download
+    /// path needs to be told to choose one. Never persisted.
+    var keepsSourceSubtitle: Bool
 
     init(
         quality: String = "best",
@@ -23,7 +29,8 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
         targetLanguage: String = "zh-Hans",
         transcriptionModel: String? = nil,
         translationModel: String? = nil,
-        subtitleStyle: SubtitleStyle = .bilingual
+        subtitleStyle: SubtitleStyle = .bilingual,
+        keepsSourceSubtitle: Bool = false
     ) {
         self.quality = quality
         self.outputFormat = outputFormat
@@ -33,7 +40,11 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
         self.transcriptionModel = Self.nonEmpty(transcriptionModel)
         self.translationModel = Self.nonEmpty(translationModel)
         self.subtitleStyle = subtitleStyle
+        self.keepsSourceSubtitle = keepsSourceSubtitle
     }
+
+    /// The task should come out with a subtitle file, translated or not.
+    var picksSubtitleSource: Bool { subtitleMode != .off || keepsSourceSubtitle }
 
     static func defaults(from settings: AppSettings) -> Self {
         let subtitleMode = settings.lastSubtitleMode

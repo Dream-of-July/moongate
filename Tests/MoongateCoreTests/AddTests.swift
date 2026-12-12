@@ -52,7 +52,13 @@ final class AddTests: XCTestCase {
         XCTAssertEqual(mode(.videoOnly, "zh-Hans"), .off)
         XCTAssertEqual(mode(.videoOnly, nil), .off)
         XCTAssertEqual(mode(.subtitleFile, "en"), .srtOnly)
-        XCTAssertNil(mode(.subtitleFile, nil), "No original-only subtitle file mode exists yet")
+        // M3b: "subtitle file, no translation" runs without subtitle
+        // processing and keeps the source subtitle.
+        XCTAssertEqual(mode(.subtitleFile, nil), .off)
+        XCTAssertEqual(options(nil).configuration(for: .subtitleFile, settings: settings)?.keepsSourceSubtitle, true)
+        XCTAssertEqual(options("en").configuration(for: .subtitleFile, settings: settings)?.keepsSourceSubtitle, false)
+        XCTAssertEqual(options(nil).configuration(for: .videoOnly, settings: settings)?.keepsSourceSubtitle, false)
+        XCTAssertEqual(options(nil).configuration(for: .burnIn, settings: settings)?.keepsSourceSubtitle, false)
         XCTAssertEqual(mode(.burnIn, "zh-Hant"), .burnIn)
         XCTAssertEqual(mode(.burnIn, nil), .burnOriginal)
     }
@@ -147,14 +153,23 @@ final class AddTests: XCTestCase {
         XCTAssertNil(AddPopoverModel.translationSetupProblem(in: settings))
     }
 
-    func testASubtitleFileWithoutTranslationIsDisabledWithAReason() {
-        let settings = configuredSettings()
+    /// M3b replaced the disabled choice: a subtitle file without translation
+    /// starts and keeps the original-language subtitle.
+    func testASubtitleFileWithoutTranslationStartsAndKeepsTheOriginalSubtitle() throws {
+        let settings = AppSettings()  // no translation set up: none is needed
         let popover = AddPopoverModel(links: ["https://example.com/a"], settings: settings, defaults: defaults)
         popover.options.targetLanguage = nil
-        XCTAssertEqual(popover.unavailableReasonKey(for: .subtitleFile), L.Add.subtitleFileNeedsLanguage)
+        XCTAssertNil(popover.unavailableReasonKey(for: .subtitleFile))
         XCTAssertNil(popover.unavailableReasonKey(for: .videoOnly))
         XCTAssertNil(popover.unavailableReasonKey(for: .burnIn))
-        XCTAssertEqual(popover.pick(.subtitleFile, settings: settings), .unavailable)
+        guard case .start(let links, let configuration) = popover.pick(.subtitleFile, settings: settings) else {
+            return XCTFail("Expected a start")
+        }
+        XCTAssertEqual(links, ["https://example.com/a"])
+        XCTAssertEqual(configuration.subtitleMode, .off)
+        XCTAssertTrue(configuration.keepsSourceSubtitle)
+        XCTAssertTrue(configuration.picksSubtitleSource)
+        XCTAssertFalse(configuration.subtitleMode.requiresTranslation)
     }
 
     func testNothingStartsWithoutALink() {
