@@ -391,6 +391,16 @@ final class QueueManager: ObservableObject {
         "mp4", "mov", "mkv", "webm", "m4v", "avi", "flv", "ts",
     ]
 
+    /// The subtitle document the translator wrote beside `translatedSubtitle`,
+    /// when it exists (it is best effort, so it may not).
+    nonisolated static func subtitleDocumentSidecar(
+        forTranslatedSubtitle translatedSubtitle: URL,
+        fileManager: FileManager = .default
+    ) -> URL? {
+        let sidecar = SubtitleDocument.sidecarURL(forTranslatedSubtitle: translatedSubtitle)
+        return fileManager.fileExists(atPath: sidecar.path) ? sidecar : nil
+    }
+
     init(
         engine: any DownloadEngine = makeDefaultEngine(),
         localASRGenerator: (any LocalASRSubtitleGenerator)? = nil,
@@ -1299,6 +1309,10 @@ final class QueueManager: ObservableObject {
             update(id, generation: generation) {
                 $0.clearProgress()
                 if !$0.resultFiles.contains(zhSrt) { $0.resultFiles.append(zhSrt) }
+                if let sidecar = Self.subtitleDocumentSidecar(forTranslatedSubtitle: zhSrt),
+                   !$0.resultFiles.contains(sidecar) {
+                    $0.resultFiles.append(sidecar)
+                }
             }
         } catch {
             guard runMatches(context) else { return }

@@ -64,7 +64,8 @@ extension SubtitleDocument {
     public static func load(
         for version: LibraryVersion,
         resolve: (LibraryArtifact) -> URL?,
-        read: (URL) -> String? = SubtitleDocument.readText
+        read: (URL) -> String? = SubtitleDocument.readText,
+        modificationDate: (URL) -> Date? = SubtitleDocument.modificationDate
     ) -> LoadedSubtitleDocument? {
         func urls(_ role: LibraryArtifactRole) -> [URL] {
             version.artifacts.filter { $0.role == role }.compactMap { resolve($0) }
@@ -74,7 +75,8 @@ extension SubtitleDocument {
             translatedSubtitles: urls(.translatedSubtitle),
             sourceSubtitles: urls(.sourceSubtitle),
             styleHint: version.processing.configuration.subtitleStyle.flatMap(Self.style(fromSubtitleStyle:)),
-            read: read
+            read: read,
+            modificationDate: modificationDate
         )
     }
 
@@ -84,9 +86,10 @@ extension SubtitleDocument {
         translatedSubtitles: [URL],
         sourceSubtitles: [URL],
         styleHint: Style? = nil,
-        read: (URL) -> String? = SubtitleDocument.readText
+        read: (URL) -> String? = SubtitleDocument.readText,
+        modificationDate: (URL) -> Date? = SubtitleDocument.modificationDate
     ) -> LoadedSubtitleDocument? {
-        for url in sidecars {
+        for url in usableSidecars(sidecars, translatedSubtitles: translatedSubtitles, modificationDate: modificationDate) {
             if let text = read(url), let document = decode(Data(text.utf8)) {
                 return LoadedSubtitleDocument(document: document, origin: .sidecar, url: url)
             }
@@ -103,6 +106,35 @@ extension SubtitleDocument {
             }
         }
         return nil
+    }
+
+    /// A sidecar is trusted only next to the SRT it was written with: when the
+    /// version lists translated SRTs, an unpaired sidecar is ignored, and so is
+    /// one older than its SRT (rewritten later by a build that writes no sidecar).
+    static func usableSidecars(
+        _ sidecars: [URL],
+        translatedSubtitles: [URL],
+        modificationDate: (URL) -> Date?
+    ) -> [URL] {
+        guard !translatedSubtitles.isEmpty else { return sidecars }
+        let byPath = Dictionary(sidecars.map { ($0.standardizedFileURL.path, $0) }, uniquingKeysWith: { first, _ in first })
+        return translatedSubtitles.compactMap { srt -> URL? in
+            let expected = sidecarURL(forTranslatedSubtitle: srt).standardizedFileURL.path
+            guard let sidecar = byPath[expected] else { return nil }
+            if let sidecarDate = modificationDate(sidecar), let srtDate = modificationDate(srt),
+               sidecarDate.addingTimeInterval(staleTolerance) < srtDate {
+                return nil
+            }
+            return sidecar
+        }
+    }
+
+    /// The translator writes the sidecar right after the SRT; allow for coarse
+    /// file-system timestamps.
+    static let staleTolerance: TimeInterval = 2
+
+    public static func modificationDate(_ url: URL) -> Date? {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
     }
 
     public static func readText(_ url: URL) -> String? {

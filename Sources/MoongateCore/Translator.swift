@@ -3250,7 +3250,51 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
         } catch {
             throw MoongateError.translateFailed("\(CoreL10n.text(en: "Could not write translated subtitle file", zhHans: "无法写入译文文件", zhHant: "無法寫入譯文檔"))：\(error.localizedDescription)")
         }
+        // 字幕文档（M3）：把内存里已对齐的原文/译文多写一份，供 App 切换显示与导出。
+        // 只在 SRT 写成功之后追加，写不成就跳过，绝不影响翻译结果。
+        Self.writeSubtitleDocumentSidecar(
+            cues: cues,
+            translatedLines: translatedLines,
+            style: style,
+            targetLanguage: TranslationLanguage.normalizedScript(context.targetLanguage),
+            besideTranslatedSubtitle: outputURL
+        )
         return outputURL
+    }
+
+    /// Best effort: a sidecar that cannot be built or written is simply absent;
+    /// readers then fall back to the SRT.
+    static func writeSubtitleDocumentSidecar(
+        cues: [SubtitleCue],
+        translatedLines: [(text: String, usedSourceFallback: Bool)],
+        style: SubtitleStyle,
+        targetLanguage: String?,
+        besideTranslatedSubtitle srtURL: URL
+    ) {
+        let sidecarURL = SubtitleDocument.sidecarURL(forTranslatedSubtitle: srtURL)
+        guard let document = SubtitleDocument.fromTranslation(
+            cues: cues,
+            translatedLines: translatedLines,
+            style: style,
+            targetLanguage: targetLanguage
+        ), let data = try? document.encodedData() else {
+            removeStaleSidecar(at: sidecarURL)
+            return
+        }
+        do {
+            try data.write(to: sidecarURL, options: .atomic)
+        } catch {
+            removeStaleSidecar(at: sidecarURL)
+        }
+    }
+
+    /// A sidecar left by an earlier run must not outlive the new SRT. Only a
+    /// regular file is removed; anything else at that path is left alone.
+    private static func removeStaleSidecar(at url: URL) {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue else { return }
+        try? FileManager.default.removeItem(at: url)
     }
 
     static func sanitizedSourceCuesForTranslation(

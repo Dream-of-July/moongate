@@ -1,4 +1,5 @@
 import Foundation
+import MoongateMobileCore
 
 // MARK: - Tolerant decoding
 
@@ -118,6 +119,25 @@ public enum LibraryArtifactRole: String, Codable, Sendable, Equatable, CaseItera
     /// read it as `.other` and keep the stored raw value.
     case subtitleDocument
     case other
+}
+
+extension LibraryArtifactRole {
+    /// The role a finished task's file is recorded with, from its name alone.
+    /// `renderedVideo` is the burned output when the task burned subtitles.
+    public static func recorded(forFinishedFile fileURL: URL, renderedVideo: URL?) -> LibraryArtifactRole {
+        let standardized = fileURL.standardizedFileURL
+        switch standardized.pathExtension.lowercased() {
+        case "mp4", "mov", "m4v", "mkv", "webm", "avi", "flv", "ts":
+            return standardized == renderedVideo?.standardizedFileURL ? .renderedVideo : .video
+        case "srt", "vtt", "ass":
+            return TranslationLanguage.isTranslatedSubtitleFileName(standardized.lastPathComponent)
+                ? .translatedSubtitle : .sourceSubtitle
+        case "json" where SubtitleDocument.isSidecarFileName(standardized.lastPathComponent):
+            return .subtitleDocument
+        default:
+            return .other
+        }
+    }
 }
 
 public enum LibraryPathError: LocalizedError, Sendable, Equatable {
