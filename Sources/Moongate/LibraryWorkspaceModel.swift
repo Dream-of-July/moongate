@@ -244,6 +244,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     private struct CachedQueueArtifacts {
         let fingerprint: QueueArtifactFingerprint
         let artifacts: [LibraryArtifact]
+        let rootPath: String?
     }
 
     /// The durable subset of a queue snapshot. Queue progress and timestamps
@@ -367,6 +368,15 @@ final class LibraryWorkspaceModel: ObservableObject {
     private var queueSyncTask: Task<Void, Never>?
     private var queueSyncGeneration = 0
     private var artifactSnapshotCache: [UUID: CachedQueueArtifacts] = [:]
+    /// The folder of every artifact that is not in the default downloads
+    /// folder, by artifact id: library versions with a `rootPath` and the
+    /// files of queue tasks (M5). Everything else is in the default folder.
+    private var artifactRootPaths: [UUID: String] = [:]
+    /// The folder each queue task's files are recorded under, by queue id,
+    /// when it is not the default one.
+    private var queueRootPaths: [UUID: String] = [:]
+    /// Queue files by artifact id with their folder, kept until the library lists them.
+    private var queueArtifactRootPaths: [UUID: String] = [:]
     private var relinkedArtifacts = RelinkedArtifacts()
     /// The records of the last removal, in the order they were removed. One
     /// Undo brings all of them back.
@@ -973,7 +983,8 @@ final class LibraryWorkspaceModel: ObservableObject {
         panel.title = CoreL10n.t(L.Library.locateFileTitle)
         panel.message = CoreL10n.t(L.Library.locateFileDetail)
         panel.prompt = CoreL10n.t(L.Library.chooseFile)
-        panel.directoryURL = ViewModel.appDownloadsDirectory
+        panel.directoryURL = libraryItem(id: itemID)?.latestVersion?.root(default: ViewModel.appDownloadsDirectory)
+            ?? ViewModel.appDownloadsDirectory
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -1022,7 +1033,7 @@ final class LibraryWorkspaceModel: ObservableObject {
             let replacement = try LibraryArtifactRelinker.replacement(
                 for: original,
                 selectedURL: selectedURL,
-                managedRootURL: ViewModel.appDownloadsDirectory,
+                managedRootURL: item.versions[location.versionIndex].root(default: ViewModel.appDownloadsDirectory),
                 size: size,
                 modifiedAt: modifiedAt
             )
@@ -1058,7 +1069,8 @@ final class LibraryWorkspaceModel: ObservableObject {
                     to: cached.artifacts,
                     versionID: versionID,
                     isMissing: isFileMissing
-                )
+                ),
+                rootPath: cached.rootPath
             )
         }
     }
@@ -1579,7 +1591,28 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     func absoluteURL(for artifact: LibraryArtifact) -> URL? {
-        LibraryFileLocation.url(for: artifact, root: ViewModel.appDownloadsDirectory)
+        LibraryFileLocation.url(for: artifact, root: root(of: artifact))
+    }
+
+    /// The folder an artifact's path is relative to: its version's folder.
+    func root(of artifact: LibraryArtifact) -> URL {
+        artifactRootPaths[artifact.id].map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? ViewModel.appDownloadsDirectory
+    }
+
+    private func rebuildArtifactRoots() {
+        var roots: [UUID: String] = [:]
+        for item in envelope.items {
+            for version in item.versions {
+                guard let rootPath = version.rootPath else { continue }
+                for artifact in version.artifacts { roots[artifact.id] = rootPath }
+            }
+        }
+        // Queue files not saved yet keep the folder they were recorded with.
+        for (id, rootPath) in queueArtifactRootPaths where roots[id] == nil {
+            roots[id] = rootPath
+        }
+        artifactRootPaths = roots
     }
 
     /// Where the player and search read this item's subtitle from.
@@ -1973,7 +2006,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// shows the reason in Settings instead.
     func checkForUpdates() {
         guard !updater.blockInstallDueToOpenTasks(count: appModel.queue.openTaskCount) else {
-            appModel.openSettings(paneID: SettingsPane.general.rawValue)
+            appModel.openSettings(paneID: SettingsPane.about.rawValue)
             return
         }
         updater.checkForUpdates()
@@ -2042,9 +2075,14 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     private func videosMissingFromLibrary() async throws -> [LibraryRecoveredCandidate] {
-        let candidates = try await store.discoverLegacyDownloads(at: ViewModel.appDownloadsDirectory)
-        let knownPaths = try await store.knownArtifactPaths()
-        return candidates.filter { !knownPaths.contains($0.relativePath) }
+        // The default folder and, when another one is chosen, that one too.
+        var candidates = try await store.discoverLegacyDownloads(at: ViewModel.appDownloadsDirectory)
+        let chosen = appModel.downloadsDirectory
+        if let rootPath = DownloadsFolder.storedPath(for: chosen) {
+            candidates += try await store.discoverLegacyDownloads(at: chosen, rootPath: rootPath)
+        }
+        let known = try await store.knownArtifactLocations()
+        return candidates.filter { !known.contains($0.id) }
     }
 
     // MARK: - File menu
@@ -2206,6 +2244,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     private func rebuildProjectionCache() {
+        rebuildArtifactRoots()
         durableMembershipSignatures = LibraryProjection.membershipSignatures(in: envelope)
         // Subtitles are read only once someone searches, and both reading and
         // matching run off the main thread: only the matching ids come back,
@@ -2283,7 +2322,13 @@ final class LibraryWorkspaceModel: ObservableObject {
     private func receiveQueue(_ items: [QueueManager.QueueItem]) {
         let activeQueueIDs = Set(items.map(\.id))
         artifactSnapshotCache = artifactSnapshotCache.filter { activeQueueIDs.contains($0.key) }
+        queueRootPaths = queueRootPaths.filter { activeQueueIDs.contains($0.key) }
         let snapshots = items.map { QueueLibrarySnapshot($0, artifacts: artifactsForQueueItem($0)) }
+            .map { snapshot in
+                var snapshot = snapshot
+                snapshot.rootPath = queueRootPaths[snapshot.queueID]
+                return snapshot
+            }
         // A completed v1 and an active v2 can coexist in QueueManager. Prefer
         // the active/newest snapshot without `Dictionary(uniqueKeys...)`, which
         // would otherwise trap on the intentional shared library item id.
@@ -2316,25 +2361,58 @@ final class LibraryWorkspaceModel: ObservableObject {
         scheduleQueueSynchronization(snapshots)
     }
 
+    /// The folder a task's files are recorded under: its version's folder
+    /// when the library has it and the task writes inside it, else the default
+    /// folder, the chosen one or another known one that holds the task's
+    /// folder, else the task's own folder. A task therefore keeps its folder
+    /// when the download folder changes while it runs or waits to resume.
+    private func recordingRoot(for item: QueueManager.QueueItem) -> URL {
+        let destination = item.request.destinationDirectory
+        let existing = envelope.items.first { $0.id == item.libraryItemID }?
+            .versions.first { $0.id == item.libraryVersionID }
+        var candidates: [URL] = []
+        if let existing { candidates.append(existing.root(default: ViewModel.appDownloadsDirectory)) }
+        candidates.append(ViewModel.appDownloadsDirectory)
+        candidates.append(appModel.downloadsDirectory)
+        candidates += Set(artifactRootPaths.values).sorted().map { URL(fileURLWithPath: $0, isDirectory: true) }
+        return candidates.first { DownloadsFolder.isLocated(destination, inside: $0) } ?? destination
+    }
+
     private func artifactsForQueueItem(_ item: QueueManager.QueueItem) -> [LibraryArtifact] {
+        let root = recordingRoot(for: item)
+        let rootPath = DownloadsFolder.storedPath(for: root, defaultURL: ViewModel.appDownloadsDirectory)
+        queueRootPaths[item.id] = rootPath
         let fingerprint = QueueArtifactFingerprint(
             paths: item.resultFiles.map { $0.standardizedFileURL.path }.sorted(),
             subtitleMode: item.chineseMode,
             stage: item.stage
         )
-        if let cached = artifactSnapshotCache[item.id], cached.fingerprint == fingerprint {
+        if let cached = artifactSnapshotCache[item.id], cached.fingerprint == fingerprint, cached.rootPath == rootPath {
+            registerRoot(rootPath, for: cached.artifacts)
             return cached.artifacts
         }
+        let recorded = QueueLibrarySnapshot.libraryArtifacts(from: item, root: root)
+        registerRoot(rootPath, for: recorded)
         let artifacts = relinkedArtifacts.applied(
-            to: QueueLibrarySnapshot.libraryArtifacts(from: item),
+            to: recorded,
             versionID: item.libraryVersionID,
             isMissing: isFileMissing
         )
         artifactSnapshotCache[item.id] = CachedQueueArtifacts(
             fingerprint: fingerprint,
-            artifacts: artifacts
+            artifacts: artifacts,
+            rootPath: rootPath
         )
+        registerRoot(rootPath, for: artifacts)
         return artifacts
+    }
+
+    /// Remembers which folder these queue files are in until the library has them.
+    private func registerRoot(_ rootPath: String?, for artifacts: [LibraryArtifact]) {
+        for artifact in artifacts {
+            queueArtifactRootPaths[artifact.id] = rootPath
+            if let rootPath { artifactRootPaths[artifact.id] = rootPath }
+        }
     }
 
     /// Publishes the active overlay at most eight times per second. This keeps
@@ -2497,6 +2575,7 @@ final class LibraryWorkspaceModel: ObservableObject {
                     }
                     if artifactsChanged {
                         item.versions[versionIndex].artifacts = merged
+                        item.versions[versionIndex].rootPath = snapshot.rootPath
                     }
                     // Keep active rows stable while their progress ticks.
                     // Move a record only when it enters/leaves a terminal
@@ -2512,7 +2591,8 @@ final class LibraryWorkspaceModel: ObservableObject {
                             number: nextVersion,
                             processing: snapshot.processing,
                             artifacts: snapshot.artifacts,
-                            createdAt: snapshot.createdAt
+                            createdAt: snapshot.createdAt,
+                            rootPath: snapshot.rootPath
                         )
                     )
                     item.updatedAt = snapshot.updatedAt
@@ -2524,7 +2604,8 @@ final class LibraryWorkspaceModel: ObservableObject {
                     number: 1,
                     processing: snapshot.processing,
                     artifacts: snapshot.artifacts,
-                    createdAt: snapshot.createdAt
+                    createdAt: snapshot.createdAt,
+                    rootPath: snapshot.rootPath
                 )
                 stored.items.append(
                     MoongateCore.LibraryItem(
@@ -2551,6 +2632,8 @@ private struct QueueLibrarySnapshot: Sendable {
     let thumbnail: LibrarySourceDescriptor?
     let processing: ProcessingSummary
     let artifacts: [LibraryArtifact]
+    /// The folder `artifacts` are relative to when it is not the default one.
+    var rootPath: String?
     let speedText: String?
     let remainingSeconds: Double?
     let remainingIsApproximate: Bool
@@ -2575,7 +2658,7 @@ private struct QueueLibrarySnapshot: Sendable {
         source = LibrarySourceDescriptor(urlString: item.request.url)
         thumbnail = item.thumbnailURL.flatMap { LibrarySourceDescriptor(urlString: $0.absoluteString) }
         processing = Self.processingSummary(for: item, updatedAt: now)
-        self.artifacts = artifacts ?? Self.libraryArtifacts(from: item)
+        self.artifacts = artifacts ?? Self.libraryArtifacts(from: item, root: ViewModel.appDownloadsDirectory)
         speedText = item.speedText
         remainingSeconds = item.remainingSeconds
         remainingIsApproximate = item.remainingIsApproximate
@@ -2704,7 +2787,7 @@ private struct QueueLibrarySnapshot: Sendable {
     }
 
     @MainActor
-    static func libraryArtifacts(from item: QueueManager.QueueItem) -> [LibraryArtifact] {
+    static func libraryArtifacts(from item: QueueManager.QueueItem, root: URL) -> [LibraryArtifact] {
         let files = item.resultFiles
         let videoFiles = files.filter {
             QueueManager.videoExtensions.contains($0.pathExtension.lowercased())
@@ -2715,7 +2798,7 @@ private struct QueueLibrarySnapshot: Sendable {
         let renderedVideo = item.chineseMode.requiresBurner && videoFiles.count > 1
             ? videoFiles.first?.standardizedFileURL
             : nil
-        let root = ViewModel.appDownloadsDirectory.standardizedFileURL
+        let root = root.standardizedFileURL
         let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
         return files.compactMap { fileURL in
             let standardized = fileURL.standardizedFileURL

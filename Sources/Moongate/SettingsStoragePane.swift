@@ -1,15 +1,105 @@
 import SwiftUI
+#if canImport(AppKit)
+import AppKit
+#endif
 #if canImport(MoongateCore)
 import MoongateCore
 #endif
 
-// MARK: - 存储
+// MARK: - 存储与组件
 
 extension SettingsView {
     @ViewBuilder
     var storagePane: some View {
+        saveLocationSection
         componentsSection
         storageSection
+    }
+
+    // MARK: 保存位置
+
+    /// 新下载和导入放在哪里。资料库里已有的视频和已经开始的任务都留在原来的文件夹。
+    private var saveLocationSection: some View {
+        Section {
+            LabeledContent(localizer.t(L.Settings.saveLocation)) {
+                Text(DownloadsFolder.displayPath(draftDownloadsFolder))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(draftDownloadsFolder.path)
+            }
+            HStack(spacing: Spacing.md) {
+                Spacer(minLength: 0)
+                Button(localizer.t(L.Settings.downloadsFolderChange)) {
+                    chooseDownloadsFolder()
+                }
+                Button(localizer.t(L.Library.revealInFinder)) {
+                    revealDownloadsFolder()
+                }
+                if draft.downloadsFolderPath != nil {
+                    Button(localizer.t(L.Settings.downloadsFolderRestoreDefault)) {
+                        downloadsFolderProblem = nil
+                        draft.downloadsFolderPath = nil
+                        storageSizes["downloads"] = nil
+                        recalculateStorage()
+                    }
+                }
+            }
+            if let downloadsFolderProblem {
+                SettingsStatusLabel(text: downloadsFolderProblem, tone: .warning)
+            }
+        } footer: {
+            Text(localizer.t(L.Settings.downloadsFolderFooter))
+        }
+    }
+
+    private var draftDownloadsFolder: URL { DownloadsFolder.current(for: draft) }
+
+    private func chooseDownloadsFolder() {
+        #if canImport(AppKit)
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = localizer.t(L.Settings.downloadsFolderChoose)
+        panel.directoryURL = draftDownloadsFolder
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in
+                applyChosenDownloadsFolder(url)
+            }
+        }
+        #endif
+    }
+
+    func applyChosenDownloadsFolder(_ url: URL) {
+        switch DownloadsFolder.validate(url) {
+        case .success(let folder):
+            downloadsFolderProblem = nil
+            draft.downloadsFolderPath = DownloadsFolder.storedPath(for: folder)
+            storageSizes["downloads"] = nil
+            recalculateStorage()
+        case .failure(let problem):
+            downloadsFolderProblem = localizer.t(Self.messageKey(for: problem))
+        }
+    }
+
+    static func messageKey(for problem: DownloadsFolder.Problem) -> String {
+        switch problem {
+        case .cannotCreate: return L.Settings.downloadsFolderCannotCreate
+        case .notAFolder: return L.Settings.downloadsFolderNotAFolder
+        case .notWritable: return L.Settings.downloadsFolderNotWritable
+        case .reserved: return L.Settings.downloadsFolderReserved
+        }
+    }
+
+    private func revealDownloadsFolder() {
+        let directory: URL = draftDownloadsFolder
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        #if canImport(AppKit)
+        NSWorkspace.shared.activateFileViewerSelecting([directory])
+        #endif
     }
 
     // MARK: 下载组件
@@ -159,7 +249,12 @@ extension SettingsView {
     }
 
     private var supportDataURL: URL { AppSettings.supportDirectory }
-    private var appDownloadsDirectoryURL: URL { ViewModel.appDownloadsDirectory }
+    /// The chosen folder and, when it differs, the default one: videos downloaded before the change stay there.
+    private var downloadFolderURLs: [URL] {
+        let current = draftDownloadsFolder
+        let fallback = ViewModel.appDownloadsDirectory
+        return current.standardizedFileURL == fallback.standardizedFileURL ? [current] : [current, fallback]
+    }
 
     private var recognitionCacheURL: URL {
         AppSettings.supportDirectory
@@ -175,7 +270,7 @@ extension SettingsView {
         guard !storageCalculating else { return }
         storageCalculating = true
         let supportDir: URL = supportDataURL
-        let downloadsDir: URL = appDownloadsDirectoryURL
+        let downloadDirs: [URL] = downloadFolderURLs
         let modelsDir: URL = localASRModelStoreURL
         let vadDir: URL = localASRVADStoreURL
         let cacheDir: URL = recognitionCacheURL
@@ -188,7 +283,7 @@ extension SettingsView {
             sizes["asrModels"] = modelsSize
             sizes["vad"] = vadSize
             sizes["cache"] = cacheSize
-            sizes["downloads"] = Self.directorySize(downloadsDir)
+            sizes["downloads"] = downloadDirs.reduce(0) { $0 + Self.directorySize($1) }
             return sizes
         }.value
         storageSizes = result

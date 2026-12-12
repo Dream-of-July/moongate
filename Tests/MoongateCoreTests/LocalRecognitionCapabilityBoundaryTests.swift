@@ -111,8 +111,9 @@ final class LocalRecognitionCapabilityBoundaryTests: XCTestCase {
         XCTAssertTrue(settings.contains("applyQueuedRecognitionFallback(id: queueID, fallback: .videoOnly)"))
         XCTAssertTrue(settings.contains("refreshQueuedLocalRecognitionCapability(id: queueID)"))
         XCTAssertTrue(settings.contains("cloudRecognitionServiceSection"))
-        XCTAssertTrue(settings.contains("$draft.cloudASREnabled"))
-        XCTAssertTrue(settings.contains("$draft.cloudASRConsentAccepted"))
+        // One switch, turned on through its confirmation (both values: SettingsMergeTests).
+        XCTAssertTrue(settings.contains("isOn: cloudRecognitionBinding"))
+        XCTAssertTrue(settings.contains("draft.setCloudRecognitionEnabled(true)"))
         XCTAssertTrue(settings.contains("$draft.cloudASRBaseURL"))
         XCTAssertTrue(settings.contains("$draft.cloudASRModel"))
         XCTAssertTrue(settings.contains("$draft.cloudASRAuthToken"))
@@ -133,7 +134,7 @@ final class LocalRecognitionCapabilityBoundaryTests: XCTestCase {
         XCTAssertFalse(addFlow.isEmpty)
 
         let ordinarySettings = [
-            try XCTUnwrap(functionBody(named: "settingsPaneDetail", in: settings)),
+            try XCTUnwrap(functionBody(named: "settingsPaneForm", in: settings)),
             try XCTUnwrap(functionBody(named: "recognitionSection", in: settings)),
             try XCTUnwrap(functionBody(named: "translationServiceSection", in: settings)),
             try XCTUnwrap(functionBody(named: "componentsSection", in: settings)),

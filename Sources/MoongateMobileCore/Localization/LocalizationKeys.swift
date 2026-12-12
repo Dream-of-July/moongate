@@ -277,6 +277,23 @@ public enum L {
         public static let storageDeletionFailedPlain = "L.Settings.StorageDeletionFailedPlain"
         public static let storageFooter = "L.Settings.StorageFooter"
         public static let localRecognitionOtherWays = "L.Settings.LocalRecognitionOtherWays"
+        public static let paneSubtitlesTranslation = "L.Settings.PaneSubtitlesTranslation"
+        public static let paneStorageComponents = "L.Settings.PaneStorageComponents"
+        public static let completionReminder = "L.Settings.CompletionReminder"
+        public static let cloudASRConfirmTitle = "L.Settings.CloudASRConfirmTitle"
+        public static let cloudASRConfirmMessage = "L.Settings.CloudASRConfirmMessage"
+        public static let cloudASRConfirmAction = "L.Settings.CloudASRConfirmAction"
+        public static let separateTranslationInUse = "L.Settings.SeparateTranslationInUse"
+        public static let separateSummaryInUse = "L.Settings.SeparateSummaryInUse"
+        public static let useMainService = "L.Settings.UseMainService"
+        public static let downloadsFolderChange = "L.Settings.DownloadsFolderChange"
+        public static let downloadsFolderRestoreDefault = "L.Settings.DownloadsFolderRestoreDefault"
+        public static let downloadsFolderChoose = "L.Settings.DownloadsFolderChoose"
+        public static let downloadsFolderFooter = "L.Settings.DownloadsFolderFooter"
+        public static let downloadsFolderCannotCreate = "L.Settings.DownloadsFolderCannotCreate"
+        public static let downloadsFolderNotAFolder = "L.Settings.DownloadsFolderNotAFolder"
+        public static let downloadsFolderNotWritable = "L.Settings.DownloadsFolderNotWritable"
+        public static let downloadsFolderReserved = "L.Settings.DownloadsFolderReserved"
     }
 
     public enum Summary {

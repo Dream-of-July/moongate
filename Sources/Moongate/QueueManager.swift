@@ -251,6 +251,12 @@ final class QueueManager: ObservableObject {
         runner.syncCloudASRGenerator(from: settings)
     }
 
+    /// See `PipelineRunner.usesAutomaticMediaHandling`. The app turns it on.
+    var usesAutomaticMediaHandling: Bool {
+        get { runner.usesAutomaticMediaHandling }
+        set { runner.usesAutomaticMediaHandling = newValue }
+    }
+
     func syncConcurrency(from settings: AppSettings) {
         runner.syncConcurrency(from: settings)
     }

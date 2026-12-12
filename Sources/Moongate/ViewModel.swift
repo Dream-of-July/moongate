@@ -186,7 +186,7 @@ final class ViewModel: ObservableObject {
         components: ComponentService? = nil,
         runtimeReadinessEvaluator: any TranslationRuntimeReadinessEvaluating = AppleRuntimeReadinessEvaluator()
     ) {
-        let initialSettings = AppSettings.load(readCredentials: false)
+        let initialSettings = Self.sanitizedForThisMac(AppSettings.load(readCredentials: false))
         self.settings = initialSettings
         DiagnosticSecrets.shared.update(initialSettings.credentialValues)
         self.readySourceLanguagePreference = initialSettings.preferredSourceLanguage
@@ -210,6 +210,10 @@ final class ViewModel: ObservableObject {
             },
             completionNotifier: SystemQueueCompletionNotifier(settingsProvider: { AppSettings.load(readCredentials: false) })
         )
+        // The Mac's Settings no longer offer concurrency, encoder or burn-size choices:
+        // run with the automatic values (the stored ones stay as they are for Windows).
+        self.queue.usesAutomaticMediaHandling = true
+        self.queue.syncConcurrency(from: initialSettings)
         self.updater = updater ?? UpdateService()
         // nil: component management is off (tests). The app passes `.standard()`.
         self.components = components ?? .disabled
@@ -237,7 +241,17 @@ final class ViewModel: ObservableObject {
     func hydrateCredentials() {
         guard !credentialsHydrated else { return }
         credentialsHydrated = true
-        settings = AppSettings.load(readCredentials: true)
+        settings = Self.sanitizedForThisMac(AppSettings.load(readCredentials: true))
+    }
+
+    /// Settings this Mac no longer offers stay off, so an old file cannot switch them on
+    /// where nobody can see them. The precise-mode sidecar has no controls any more, and with
+    /// it on but no sidecar set up, local recognition would silently stop working.
+    /// The key still decodes; the next save writes it back as off, as Settings always did.
+    static func sanitizedForThisMac(_ settings: AppSettings) -> AppSettings {
+        var sanitized = settings
+        sanitized.localASRPreciseModeEnabled = false
+        return sanitized
     }
 
     // MARK: - 派生状态
@@ -268,19 +282,17 @@ final class ViewModel: ObservableObject {
         showSettings = false
     }
 
-    /// App 管理的下载根目录。设置页的存储清理只允许操作这个目录，不能扫描整个 Downloads。
-    static var appDownloadsDirectory: URL {
-        // 极少数沙箱/无 Downloads 目录的环境下 urls(for:) 可能为空，回退到家目录下 Downloads，避免越界崩溃。
-        let base = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
-        return base.appendingPathComponent("Moongate", isDirectory: true)
-    }
+    /// 默认的下载根目录（下载/Moongate）。M5 之前的资料库记录都相对于它；
+    /// 记录里没写 rootPath 的版本仍在这里找文件。
+    static var appDownloadsDirectory: URL { DownloadsFolder.defaultURL }
 
-    /// 下载目的地：所有 v0.8 产物都放在 Downloads/Moongate 下；多文件任务再按视频标题建子文件夹。
-    static func destinationDirectory(forTitle title: String, multiFile: Bool) -> URL {
-        let downloads = appDownloadsDirectory
-        guard multiFile else { return downloads }
-        return downloads.appendingPathComponent(sanitizedFolderName(title), isDirectory: true)
+    /// 新下载和导入现在放在哪里：设置里选过的文件夹，没选过就是默认位置。
+    var downloadsDirectory: URL { DownloadsFolder.current(for: settings) }
+
+    /// 下载目的地：放在当前的下载位置下；多文件任务再按视频标题建子文件夹。
+    static func destinationDirectory(forTitle title: String, multiFile: Bool, root: URL) -> URL {
+        guard multiFile else { return root }
+        return root.appendingPathComponent(sanitizedFolderName(title), isDirectory: true)
     }
 
     /// 标题转安全文件夹名：去路径分隔/控制字符、截长、去结尾点号（兼容 Windows）。
@@ -1212,7 +1224,7 @@ final class ViewModel: ObservableObject {
                     sourceLanguageIntent: readySourceLanguageIntent,
                     subtitleSourcePolicy: sourcePolicy,
                     destinationDirectory: Self.destinationDirectory(
-                        forTitle: info.title, multiFile: multiFile
+                        forTitle: info.title, multiFile: multiFile, root: downloadsDirectory
                     ),
                     preferredTitle: (candidate.kind == .pageMain || candidate.kind == .directFile)
                         ? info.title : nil,
@@ -1322,7 +1334,8 @@ final class ViewModel: ObservableObject {
         // An export is made from this version, never an input to the next one.
         let existingArtifacts = sourceVersion.artifacts.compactMap { artifact -> (LibraryArtifact, URL)? in
             guard artifact.role != .export else { return nil }
-            let root = Self.appDownloadsDirectory.standardizedFileURL
+            // The source version's own folder: it may be a download folder chosen earlier.
+            let root = sourceVersion.root(default: Self.appDownloadsDirectory).standardizedFileURL
             let candidate = root.appendingPathComponent(artifact.relativePath).standardizedFileURL
             let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
             guard candidate.path.hasPrefix(rootPrefix),

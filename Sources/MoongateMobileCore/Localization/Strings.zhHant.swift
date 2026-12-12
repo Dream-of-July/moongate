@@ -255,6 +255,23 @@ extension LocalizationTables {
         L.Settings.storageDeletionFailedPlain: "無法完成，請再試一次。",
         L.Settings.storageFooter: "在資料庫裡可以把單支影片移到垃圾桶。",
         L.Settings.localRecognitionOtherWays: "其他方式",
+        L.Settings.paneSubtitlesTranslation: "字幕與翻譯",
+        L.Settings.paneStorageComponents: "儲存與元件",
+        L.Settings.completionReminder: "完成時通知我",
+        L.Settings.cloudASRConfirmTitle: "開啟雲端辨識？",
+        L.Settings.cloudASRConfirmMessage: "沒有字幕的影片，聲音會上傳到你填寫的服務去辨識，可能產生費用。",
+        L.Settings.cloudASRConfirmAction: "開啟",
+        L.Settings.separateTranslationInUse: "字幕翻譯另用了一個服務",
+        L.Settings.separateSummaryInUse: "翻譯規劃另用了一個服務",
+        L.Settings.useMainService: "改用上面的服務",
+        L.Settings.downloadsFolderChange: "更改…",
+        L.Settings.downloadsFolderRestoreDefault: "恢復預設",
+        L.Settings.downloadsFolderChoose: "選取",
+        L.Settings.downloadsFolderFooter: "新下載和匯入的影片放在這裡。已在資料庫裡的影片留在原來的位置。",
+        L.Settings.downloadsFolderCannotCreate: "沒能建立這個檔案夾，請換一個位置。",
+        L.Settings.downloadsFolderNotAFolder: "請選擇一個檔案夾。",
+        L.Settings.downloadsFolderNotWritable: "月之門沒辦法寫入這個檔案夾，請換一個位置。",
+        L.Settings.downloadsFolderReserved: "這個位置不能放下載的影片，請換一個檔案夾。",
 
 
 

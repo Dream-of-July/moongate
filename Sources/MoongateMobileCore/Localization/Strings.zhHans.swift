@@ -254,6 +254,23 @@ extension LocalizationTables {
         L.Settings.storageDeletionFailedPlain: "没能完成，请重试。",
         L.Settings.storageFooter: "在资料库里可以把单个视频移到废纸篓。",
         L.Settings.localRecognitionOtherWays: "其他方式",
+        L.Settings.paneSubtitlesTranslation: "字幕与翻译",
+        L.Settings.paneStorageComponents: "存储与组件",
+        L.Settings.completionReminder: "完成时通知我",
+        L.Settings.cloudASRConfirmTitle: "打开云端识别？",
+        L.Settings.cloudASRConfirmMessage: "没有字幕的视频，声音会上传到你填写的服务去识别，可能产生费用。",
+        L.Settings.cloudASRConfirmAction: "打开",
+        L.Settings.separateTranslationInUse: "字幕翻译另用了一个服务",
+        L.Settings.separateSummaryInUse: "翻译规划另用了一个服务",
+        L.Settings.useMainService: "改用上面的服务",
+        L.Settings.downloadsFolderChange: "更改…",
+        L.Settings.downloadsFolderRestoreDefault: "恢复默认",
+        L.Settings.downloadsFolderChoose: "选取",
+        L.Settings.downloadsFolderFooter: "新下载和导入的视频放在这里。已在资料库里的视频留在原来的位置。",
+        L.Settings.downloadsFolderCannotCreate: "没能创建这个文件夹，请换一个位置。",
+        L.Settings.downloadsFolderNotAFolder: "请选择一个文件夹。",
+        L.Settings.downloadsFolderNotWritable: "月之门没法写入这个文件夹，请换一个位置。",
+        L.Settings.downloadsFolderReserved: "这个位置不能放下载的视频，请换一个文件夹。",
 
 
 

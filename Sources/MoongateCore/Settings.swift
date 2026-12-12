@@ -136,6 +136,11 @@ public struct AppSettings: Codable, Sendable, Equatable {
     /// 队列完成时是否播放提示音。默认开，满足长任务完成后的可感知提醒。
     public var completionSoundEnabled: Bool
 
+    // MARK: 下载位置（M5，仅 macOS）
+    /// 新下载和导入的视频放在哪个文件夹。nil = 默认的「下载/Moongate」。
+    /// 只有 macOS 写这个键；Windows 不认识它，读取时会忽略。已在资料库里的视频不跟着它走。
+    public var downloadsFolderPath: String?
+
     private static func normalizedSingleLineField(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -205,7 +210,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
         cloudASRModel: String = "whisper-1",
         cloudASRAuthToken: String = "",
         completionNotificationsEnabled: Bool = true,
-        completionSoundEnabled: Bool = true
+        completionSoundEnabled: Bool = true,
+        downloadsFolderPath: String? = nil
     ) {
         let resolvedEngine = translationEngine ?? TranslationEngine.compatible(with: translationProvider)
         let normalizedTranslationBaseURL = Self.normalizedSingleLineField(translationBaseURL)
@@ -266,6 +272,15 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.cloudASRAuthToken = cloudASRAuthToken
         self.completionNotificationsEnabled = completionNotificationsEnabled
         self.completionSoundEnabled = completionSoundEnabled
+        self.downloadsFolderPath = Self.normalizedFolderPath(downloadsFolderPath)
+    }
+
+    /// 空白或空字符串都当作「没有选过」，用默认位置。
+    static func normalizedFolderPath(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 
     // MARK: 存储位置
@@ -315,6 +330,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         case localASRPreciseModeEnabled, localASRSidecarRuntimePath, localASRSidecarModelPath, localASRVADModelPath
         case cloudASREnabled, cloudASRConsentAccepted, cloudASRBaseURL, cloudASRModel, cloudASRAuthToken
         case completionNotificationsEnabled, completionSoundEnabled
+        case downloadsFolderPath
     }
 
     public init(from decoder: Decoder) throws {
@@ -442,6 +458,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
             forKey: .completionNotificationsEnabled
         ) ?? true
         completionSoundEnabled = try c.decodeIfPresent(Bool.self, forKey: .completionSoundEnabled) ?? true
+        // 读不懂（比如类型不对）也不让整个设置文件作废：退回默认位置。
+        downloadsFolderPath = Self.normalizedFolderPath((try? c.decodeIfPresent(String.self, forKey: .downloadsFolderPath)) ?? nil)
     }
 
     /// 自定义编码：必须显式写出 maxBurnHeight。
@@ -507,6 +525,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
         try c.encode(cloudASRAuthToken, forKey: .cloudASRAuthToken)
         try c.encode(completionNotificationsEnabled, forKey: .completionNotificationsEnabled)
         try c.encode(completionSoundEnabled, forKey: .completionSoundEnabled)
+        // 没选过时不写这个键，文件和以前一模一样。
+        try c.encodeIfPresent(Self.normalizedFolderPath(downloadsFolderPath), forKey: .downloadsFolderPath)
     }
 
     // MARK: 翻译目标语言（0.7 — B 的单一漏斗）
@@ -819,6 +839,49 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public var effectiveMaxConcurrentBurns: Int {
         guard encodeBackend.prefersHardware else { return maxConcurrentBurns }
         return min(maxConcurrentBurns + 1, 4)
+    }
+
+    // MARK: 自动处理画面（M5，macOS）
+
+    /// macOS 的设置里已经没有并发数、编码方式、「缩放到 1080p」和「始终 H.264」这几项。
+    /// 这台 Mac 一律按自动值运行：同时下载 3 个、压制 2 个（硬件编码再多一路）、编码方式自动、
+    /// 不额外缩小画面（清晰度在下载时就选好了），只有输出格式选了 MP4（H.264）时压制才强制 H.264。
+    /// 存着的旧值原样保留、照常写回：Windows 读同一份设置时看到的仍是它自己的选择。
+    public func automaticMediaHandling(outputFormat: OutputFormat?) -> AppSettings {
+        var automatic = self
+        automatic.maxConcurrentDownloads = Self.automaticMaxConcurrentDownloads
+        automatic.maxConcurrentBurns = Self.automaticMaxConcurrentBurns
+        automatic.encodeBackend = .auto
+        automatic.maxBurnHeight = nil
+        automatic.burnAlwaysH264 = outputFormat == .mp4H264
+        return automatic
+    }
+
+    public static let automaticMaxConcurrentDownloads = 3
+    public static let automaticMaxConcurrentBurns = 2
+
+    /// 「完成提醒」在 macOS 上只有一个开关：通知和提示音任一开着就算开着。
+    public var completionReminderEnabled: Bool {
+        get { completionNotificationsEnabled || completionSoundEnabled }
+        set {
+            completionNotificationsEnabled = newValue
+            completionSoundEnabled = newValue
+        }
+    }
+
+    /// 云端识别在 macOS 上只有一个开关：打开它就是确认了会上传音频、可能产生费用，两项一起写；
+    /// 关掉只关 cloudASREnabled，同意记录留着（Windows 也这样读）。只开了一半的旧设置按「关」显示。
+    public var cloudRecognitionEnabled: Bool {
+        cloudASREnabled && cloudASRConsentAccepted
+    }
+
+    public mutating func setCloudRecognitionEnabled(_ isOn: Bool) {
+        if isOn {
+            cloudASREnabled = true
+            cloudASRConsentAccepted = true
+        } else {
+            cloudASREnabled = false
+        }
     }
 
     /// 翻译运行前 readiness。区别于 `isTranslationConfigured`：

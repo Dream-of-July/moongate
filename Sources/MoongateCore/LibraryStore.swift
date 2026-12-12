@@ -27,17 +27,21 @@ public enum LibraryStoreError: LocalizedError, Sendable, Equatable {
 }
 
 public struct LibraryRecoveredCandidate: Sendable, Equatable, Identifiable {
-    public var id: String { relativePath }
+    public var id: String { LibraryDocument.locationKey(rootPath: rootPath, relativePath: relativePath) }
     public let title: String
     public let relativePath: String
     public let size: Int64?
     public let modifiedAt: Date?
+    /// The folder `relativePath` is in when it is not the default downloads
+    /// folder (see `LibraryVersion.rootPath`); nil for the default one.
+    public let rootPath: String?
 
-    public init(title: String, relativePath: String, size: Int64?, modifiedAt: Date?) {
+    public init(title: String, relativePath: String, size: Int64?, modifiedAt: Date?, rootPath: String? = nil) {
         self.title = title
         self.relativePath = relativePath
         self.size = size
         self.modifiedAt = modifiedAt
+        self.rootPath = rootPath
     }
 }
 
@@ -354,10 +358,19 @@ public actor LibraryStore {
         try readDocument().artifactPaths
     }
 
+    /// Every artifact the library file mentions, as folder and path together
+    /// (`LibraryDocument.locationKey`), so the same name in two download
+    /// folders counts as two files.
+    public func knownArtifactLocations() throws -> Set<String> {
+        try readDocument().artifactLocations
+    }
+
     /// Reads a former downloads directory without moving any files or creating
     /// library records. The UI can show this count first and ask the user to
     /// confirm import.
-    public func discoverLegacyDownloads(at rootURL: URL) throws -> [LibraryRecoveredCandidate] {
+    /// `rootPath`: what to record as the candidates' folder (nil for the
+    /// default downloads folder).
+    public func discoverLegacyDownloads(at rootURL: URL, rootPath: String? = nil) throws -> [LibraryRecoveredCandidate] {
         let root = rootURL.standardizedFileURL
         guard FileManager.default.fileExists(atPath: root.path) else { return [] }
 
@@ -398,7 +411,8 @@ public actor LibraryStore {
                     title: fileURL.deletingPathExtension().lastPathComponent,
                     relativePath: relativePath,
                     size: values?.fileSize.map(Int64.init),
-                    modifiedAt: values?.contentModificationDate
+                    modifiedAt: values?.contentModificationDate,
+                    rootPath: rootPath
                 )
             )
         }
@@ -425,10 +439,10 @@ public actor LibraryStore {
     @discardableResult
     public func importRecovered(_ candidates: [LibraryRecoveredCandidate], now: Date = Date()) throws -> Int {
         var envelope = try load()
-        var knownPaths = try readDocument().artifactPaths
+        var knownLocations = try readDocument().artifactLocations
         var importedCount = 0
 
-        for candidate in candidates where knownPaths.insert(candidate.relativePath).inserted {
+        for candidate in candidates where knownLocations.insert(candidate.id).inserted {
             let artifact = try LibraryArtifact(
                 role: .video,
                 relativePath: candidate.relativePath,
@@ -446,7 +460,8 @@ public actor LibraryStore {
                 number: 1,
                 processing: processing,
                 artifacts: [artifact],
-                createdAt: timestamp
+                createdAt: timestamp,
+                rootPath: candidate.rootPath
             )
             envelope.items.append(
                 LibraryItem(

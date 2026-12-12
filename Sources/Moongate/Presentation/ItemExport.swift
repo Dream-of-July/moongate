@@ -199,9 +199,14 @@ struct LibraryFileList: Equatable {
         root: URL,
         exists: ((LibraryArtifact) -> Bool)? = nil
     ) -> (item: MoongateCore.LibraryItem, files: [URL])? {
+        // `root` is the default folder; each version may have its own.
+        let url = { (artifact: LibraryArtifact) -> URL? in
+            let versionRoot = item.versions.first { $0.artifacts.contains { $0.id == artifact.id } }?
+                .root(default: root) ?? root
+            return LibraryFileLocation.url(for: artifact, root: versionRoot)
+        }
         let exists = exists ?? { artifact in
-            LibraryFileLocation.url(for: artifact, root: root)
-                .map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+            url(artifact).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
         }
         guard let current = item.latestVersion?.id else { return nil }
         var updated = item
@@ -220,11 +225,17 @@ struct LibraryFileList: Equatable {
             removed = updated.versions[index].artifacts
             updated.versions.remove(at: index)
         }
-        let kept = Set(updated.versions.flatMap(\.artifacts).map(\.relativePath))
+        // Compared as files on disk: the same relative path in another version's
+        // folder is a different file, and one still listed by a kept version stays.
+        let kept = Set(updated.versions.flatMap { version in
+            version.artifacts.compactMap {
+                LibraryFileLocation.url(for: $0, root: version.root(default: root))?.standardizedFileURL.path
+            }
+        })
         var seen = Set<String>()
         let files = removed
-            .filter { !kept.contains($0.relativePath) && seen.insert($0.relativePath).inserted }
-            .compactMap { LibraryFileLocation.url(for: $0, root: root) }
+            .compactMap(url)
+            .filter { !kept.contains($0.standardizedFileURL.path) && seen.insert($0.standardizedFileURL.path).inserted }
         return (updated, files)
     }
 }
@@ -298,6 +309,7 @@ enum LocalVideoImport {
         itemID: UUID,
         versionID: UUID,
         configuration: QueuedProcessingConfiguration?,
+        rootPath: String? = nil,
         now: Date = Date()
     ) throws -> MoongateCore.LibraryItem {
         guard let relativePath = LibraryArtifactRelinker.managedRelativePath(for: clone, within: root) else {
@@ -321,7 +333,9 @@ enum LocalVideoImport {
         return MoongateCore.LibraryItem(
             id: itemID,
             title: title,
-            versions: [LibraryVersion(id: versionID, number: 1, processing: processing, artifacts: [artifact], createdAt: now)],
+            versions: [LibraryVersion(
+                id: versionID, number: 1, processing: processing, artifacts: [artifact], createdAt: now, rootPath: rootPath
+            )],
             createdAt: now,
             updatedAt: now
         )
@@ -346,6 +360,7 @@ enum LocalVideoImport {
     static func run(
         _ videos: [URL],
         root: URL,
+        rootPath: String? = nil,
         configuration: QueuedProcessingConfiguration?,
         settings: AppSettings,
         store: LibraryStore,
@@ -369,7 +384,8 @@ enum LocalVideoImport {
                     title: title,
                     itemID: itemID,
                     versionID: versionID,
-                    configuration: configuration
+                    configuration: configuration,
+                    rootPath: rootPath
                 )
                 try await store.insertIfAbsent(item)
                 if let configuration {

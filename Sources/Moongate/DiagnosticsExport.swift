@@ -94,6 +94,9 @@ enum DiagnosticsReport {
                   "Cloud recognition service: \(hostOnly(settings.cloudASRBaseURL))",
                   "Default download resolution: \(settings.defaultDownloadResolution)",
                   "Prefer playable formats: \(settings.downloadPrefersPlayableFormat)",
+                  "Downloads folder: \(settings.downloadsFolderPath == nil ? "default" : "chosen")",
+                  // The Mac runs with automatic values; these are what the file holds (Windows uses them).
+                  "Media handling: automatic on this Mac; stored values follow",
                   "Concurrent downloads: \(settings.maxConcurrentDownloads)",
                   "Concurrent burns: \(settings.maxConcurrentBurns)",
                   "Encoder: \(settings.encodeBackend)",
@@ -213,7 +216,7 @@ enum DiagnosticsExporter {
     }
 
     static func gather(model: ViewModel) -> DiagnosticsReport.Input {
-        let downloads = ViewModel.appDownloadsDirectory
+        let downloads = model.downloadsDirectory
         return DiagnosticsReport.Input(
             provenance: .current,
             operatingSystem: ProcessInfo.processInfo.operatingSystemVersionString,

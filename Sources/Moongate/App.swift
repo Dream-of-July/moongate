@@ -200,7 +200,7 @@ private struct CheckForUpdatesCommandButton: View {
     var body: some View {
         Button(title) {
             guard !updater.blockInstallDueToOpenTasks(count: model.queue.openTaskCount) else {
-                model.openSettings(paneID: SettingsPane.general.rawValue)
+                model.openSettings(paneID: SettingsPane.about.rawValue)
                 openWindow(id: "settings")
                 return
             }

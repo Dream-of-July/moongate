@@ -6,25 +6,23 @@ import AppKit
 import MoongateCore
 #endif
 
-/// 设置窗口的分区。rawValue 同时是 `ViewModel.openSettings(paneID:)` 接受的标识。
+/// 设置窗口的五页。rawValue 同时是 `ViewModel.openSettings(paneID:)` 接受的标识。
 enum SettingsPane: String, CaseIterable, Identifiable {
     case general
-    case downloadOutput
-    case subtitlesLanguage
-    case translation
+    case subtitlesTranslation
     case servicesAccounts
     case storage
+    case about
 
     var id: String { rawValue }
 
     var systemImage: String {
         switch self {
         case .general: return "gearshape"
-        case .downloadOutput: return "arrow.down.circle"
-        case .subtitlesLanguage: return "captions.bubble"
-        case .translation: return "character.bubble"
+        case .subtitlesTranslation: return "captions.bubble"
         case .servicesAccounts: return "person.crop.circle"
         case .storage: return "externaldrive"
+        case .about: return "info.circle"
         }
     }
 
@@ -32,23 +30,22 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     func title(_ localizer: Localizer) -> String {
         switch self {
         case .general: return localizer.t(L.Settings.paneGeneral)
-        case .downloadOutput: return localizer.t(L.Settings.paneDownloads)
-        case .subtitlesLanguage: return localizer.t(L.Settings.paneSubtitleOptions)
-        case .translation: return localizer.t(L.Settings.paneTranslation)
+        case .subtitlesTranslation: return localizer.t(L.Settings.paneSubtitlesTranslation)
         case .servicesAccounts: return localizer.t(L.Settings.paneAccounts)
-        case .storage: return localizer.t(L.Settings.paneStorage)
+        case .storage: return localizer.t(L.Settings.paneStorageComponents)
+        case .about: return localizer.t(L.Settings.aboutSection)
         }
     }
 
-    /// 旧版分区标识仍然有效：统一映射到现在的六个分区。
+    /// 旧版分区标识仍然有效：统一映射到现在的五页。
     init?(deepLinkID: String) {
         switch deepLinkID {
-        case "general", "updates": self = .general
-        case "videoOutput", "downloadOutput": self = .downloadOutput
-        case "subtitles", "localSpeech", "subtitlesLanguage": self = .subtitlesLanguage
-        case "aiServices", "translation": self = .translation
+        case "general", "videoOutput", "downloadOutput": self = .general
+        case "subtitles", "localSpeech", "subtitlesLanguage", "aiServices", "translation", "subtitlesTranslation":
+            self = .subtitlesTranslation
         case "siteLogin", "servicesAccounts": self = .servicesAccounts
         case "components", "storage": self = .storage
+        case "updates", "about": self = .about
         default: return nil
         }
     }
@@ -60,7 +57,7 @@ struct SettingsLoginRequest: Identifiable, Equatable {
     var id: String { site }
 }
 
-/// 独立设置窗口：左侧分区、右侧分组表单。
+/// 独立设置窗口：顶部五个标签页，每页一张系统分组表单。
 /// 草稿只是输入缓冲：普通设置短暂防抖后保存；凭证改动要由明确动作（保存、回车、离开输入框、
 /// 切换分区、关闭窗口）提交。各分区的内容在 Settings*Pane.swift 里。
 struct SettingsView: View {
@@ -80,7 +77,6 @@ struct SettingsView: View {
     // MARK: 翻译
     @State var draftRuntimeReadiness: TranslationReadiness?
     @State var draftRuntimeReadinessTask: Task<Void, Never>?
-    @State var translationAdvancedExpanded = false
 
     // MARK: 语音识别
     @State var localASRModelCatalogVersion = 0
@@ -109,6 +105,10 @@ struct SettingsView: View {
     @State var showDeleteModelsConfirm = false
     @State var showClearCacheConfirm = false
     @State var storageFeedback: String?
+    @State var downloadsFolderProblem: String?
+
+    // MARK: 云端识别
+    @State var showCloudRecognitionConfirm = false
 
     init(model: ViewModel) {
         self.model = model
@@ -120,21 +120,28 @@ struct SettingsView: View {
     }
 
     private var settingsRoot: some View {
-        // 设置窗口的分区栏始终可见：不提供收起按钮，也不响应「隐藏边栏」。
-        NavigationSplitView(columnVisibility: .constant(NavigationSplitViewVisibility.all)) {
-            List(SettingsPane.allCases, selection: $selectedPane) { pane in
-                settingsPaneRow(pane)
-                    .tag(pane)
-            }
-            .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 230)
-            .toolbar(removing: .sidebarToggle)
-        } detail: {
-            settingsPaneDetail
-                .safeAreaInset(edge: .bottom) {
-                    settingsNoticeBar
+        TabView(selection: paneSelection) {
+            ForEach(SettingsPane.allCases) { pane in
+                Tab(value: pane) {
+                    settingsPaneForm(pane)
+                        .safeAreaInset(edge: .bottom) {
+                            settingsNoticeBar
+                        }
+                } label: {
+                    settingsPaneLabel(pane)
                 }
+                .badge(pane == .about && updater.updateAvailable ? 1 : 0)
+            }
         }
-        .frame(minWidth: 760, idealWidth: 820, maxWidth: 860, minHeight: 560, idealHeight: 640)
+        .frame(minWidth: 640, idealWidth: 700, maxWidth: 820, minHeight: 520, idealHeight: 620)
+    }
+
+    /// 标签页总得选中一页；旧的可选值仍保留，方便跳转请求直接赋值。
+    private var paneSelection: Binding<SettingsPane> {
+        Binding(
+            get: { selectedPane ?? .general },
+            set: { selectedPane = $0 }
+        )
     }
 
     /// 草稿与外部状态之间的同步。
@@ -176,11 +183,6 @@ struct SettingsView: View {
                 // 打开设置即补齐凭证，使密钥输入框反映已保存的状态、连接检查可用。
                 model.hydrateCredentials()
                 draft = sanitizeRemovedRecognitionExpertSettings(model.settings)
-                // 已经在用单独服务的人，一打开就能看到那几组设置。
-                translationAdvancedExpanded = !model.settings.summaryFollowsDefault
-                    || (!model.settings.translationFollowsDefault
-                        && model.settings.translationEngine.requiresCloudConfiguration
-                        && model.settings.aiEngine.requiresCloudConfiguration)
                 applyPendingSettingsPane()
                 refreshLoginStatus()
                 refreshDraftRuntimeReadiness()
@@ -351,36 +353,34 @@ struct SettingsView: View {
         if let pane = SettingsPane(deepLinkID: paneID) {
             selectedPane = pane
         }
-        // 云端识别的入口沿用旧分区标识，它的设置现在在「字幕」分区：
+        // 云端识别的入口沿用旧分区标识，它的设置现在在「字幕与翻译」：
         // 不论两个请求谁先到，最后都停在那里。
         consumePendingCloudRecognitionConfigurationRequest()
     }
 
-    private var settingsPaneDetail: some View {
+    private func settingsPaneForm(_ pane: SettingsPane) -> some View {
         Form {
-            switch selectedPane ?? .general {
+            switch pane {
             case .general:
                 generalPane
-            case .downloadOutput:
-                downloadPane
-            case .subtitlesLanguage:
+            case .subtitlesTranslation:
                 subtitlesPane
-            case .translation:
                 translationPane
             case .servicesAccounts:
                 accountsPane
             case .storage:
                 storagePane
+            case .about:
+                aboutPane
             }
         }
         .formStyle(.grouped)
-        .navigationTitle((selectedPane ?? .general).title(localizer))
     }
 
-    private func settingsPaneRow(_ pane: SettingsPane) -> some View {
-        let showsUpdateBadge: Bool = pane == .general && updater.updateAvailable
+    /// 有更新时「关于」页带一个标记，读屏也会念出来。
+    private func settingsPaneLabel(_ pane: SettingsPane) -> some View {
+        let showsUpdateBadge: Bool = pane == .about && updater.updateAvailable
         return Label(pane.title(localizer), systemImage: pane.systemImage)
-            .badge(showsUpdateBadge ? 1 : 0)
             .accessibilityLabel(pane.title(localizer))
             .accessibilityValue(showsUpdateBadge ? localizer.t(L.Update.updateAvailableStatus) : "")
     }

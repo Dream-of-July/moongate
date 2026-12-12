@@ -254,6 +254,23 @@ extension LocalizationTables {
         L.Settings.storageDeletionFailedPlain: "That didn't work. Try again.",
         L.Settings.storageFooter: "You can move individual videos to the Trash from the library.",
         L.Settings.localRecognitionOtherWays: "Other Options",
+        L.Settings.paneSubtitlesTranslation: "Subtitles & Translation",
+        L.Settings.paneStorageComponents: "Storage & Components",
+        L.Settings.completionReminder: "Notify me when downloads finish",
+        L.Settings.cloudASRConfirmTitle: "Turn on cloud recognition?",
+        L.Settings.cloudASRConfirmMessage: "For videos without subtitles, the audio is uploaded to the service you enter for recognition, which may cost money.",
+        L.Settings.cloudASRConfirmAction: "Turn On",
+        L.Settings.separateTranslationInUse: "Subtitle translation uses another service",
+        L.Settings.separateSummaryInUse: "Translation planning uses another service",
+        L.Settings.useMainService: "Use the Service Above",
+        L.Settings.downloadsFolderChange: "Change…",
+        L.Settings.downloadsFolderRestoreDefault: "Restore Default",
+        L.Settings.downloadsFolderChoose: "Choose",
+        L.Settings.downloadsFolderFooter: "New downloads and imported videos go here. Videos already in the library stay where they are.",
+        L.Settings.downloadsFolderCannotCreate: "Couldn’t create this folder. Choose another location.",
+        L.Settings.downloadsFolderNotAFolder: "Choose a folder.",
+        L.Settings.downloadsFolderNotWritable: "Moongate can’t write to this folder. Choose another location.",
+        L.Settings.downloadsFolderReserved: "Downloads can’t go in this location. Choose another folder.",
 
 
 

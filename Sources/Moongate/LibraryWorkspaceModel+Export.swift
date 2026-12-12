@@ -194,13 +194,16 @@ extension LibraryWorkspaceModel {
     /// `configuration == nil`: the video only.
     func importVideos(_ videos: [URL], configuration: QueuedProcessingConfiguration?) {
         guard !videos.isEmpty, libraryAcceptsChanges() else { return }
-        let root = ViewModel.appDownloadsDirectory
+        // Imports go where new downloads go; the item remembers that folder.
+        let root = appModel.downloadsDirectory
+        let rootPath = DownloadsFolder.storedPath(for: root)
         let settings = appModel.settings
         Task { [weak self] in
             guard let self else { return }
             let outcome = await LocalVideoImport.run(
                 videos,
                 root: root,
+                rootPath: rootPath,
                 configuration: configuration,
                 settings: settings,
                 store: self.store,

@@ -835,6 +835,11 @@ public struct LibraryVersion: Codable, Sendable, Equatable, Identifiable {
     /// this lacks the corrections. Optional and omitted when nil, so the
     /// record reads the same in builds before M3c (which ignore it).
     public var subtitlesRevisedAt: Date?
+    /// The folder this version's artifact paths are relative to, when it is
+    /// not the default downloads folder (M5: a chosen download folder). Nil:
+    /// the default folder, as for every record written before M5. Optional
+    /// and omitted when nil, so such records read the same everywhere.
+    public var rootPath: String?
 
     public init(
         id: UUID = UUID(),
@@ -842,7 +847,8 @@ public struct LibraryVersion: Codable, Sendable, Equatable, Identifiable {
         processing: ProcessingSummary,
         artifacts: [LibraryArtifact] = [],
         createdAt: Date = Date(),
-        subtitlesRevisedAt: Date? = nil
+        subtitlesRevisedAt: Date? = nil,
+        rootPath: String? = nil
     ) {
         self.id = id
         self.number = number
@@ -850,6 +856,26 @@ public struct LibraryVersion: Codable, Sendable, Equatable, Identifiable {
         self.artifacts = artifacts
         self.createdAt = createdAt
         self.subtitlesRevisedAt = subtitlesRevisedAt
+        self.rootPath = Self.normalizedRootPath(rootPath)
+    }
+
+    /// The folder to resolve this version's artifacts in.
+    public func root(default defaultRoot: URL) -> URL {
+        guard let rootPath else { return defaultRoot }
+        return URL(fileURLWithPath: rootPath, isDirectory: true)
+    }
+
+    /// The value to store for files under `root`: nil for the default folder.
+    public static func storedRootPath(for root: URL, defaultRoot: URL) -> String? {
+        let path = root.standardizedFileURL.path
+        guard path != defaultRoot.standardizedFileURL.path else { return nil }
+        return normalizedRootPath(path)
+    }
+
+    static func normalizedRootPath(_ value: String?) -> String? {
+        guard let value, value.hasPrefix("/") else { return nil }
+        let path = URL(fileURLWithPath: value, isDirectory: true).standardizedFileURL.path
+        return path == "/" ? nil : path
     }
 
     public init(from decoder: Decoder) throws {
@@ -860,6 +886,7 @@ public struct LibraryVersion: Codable, Sendable, Equatable, Identifiable {
         artifacts = try container.decodeReadableElements(LibraryArtifact.self, forKey: .artifacts)
         createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? processing.updatedAt
         subtitlesRevisedAt = try? container.decodeIfPresent(Date.self, forKey: .subtitlesRevisedAt)
+        rootPath = Self.normalizedRootPath((try? container.decodeIfPresent(String.self, forKey: .rootPath)) ?? nil)
     }
 }
 

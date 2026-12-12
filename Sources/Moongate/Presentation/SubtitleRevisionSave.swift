@@ -81,6 +81,8 @@ enum SubtitleRevisionSave {
         now: Date = Date()
     ) throws -> Written {
         guard let version = item.latestVersion else { throw Failure.unavailable }
+        // `root` is the default folder; the version's own folder wins.
+        let root = version.root(default: root)
         let resolve = { LibraryFileLocation.url(for: $0, root: root) }
         guard let loaded = SubtitleRevisionFiles.load(for: version, resolve: resolve) else { throw Failure.unavailable }
         let earliest = loaded.document.earliestRevision
@@ -113,6 +115,7 @@ enum SubtitleRevisionSave {
         guard let index = item.versions.firstIndex(where: { $0.id == written.versionID }) else { return nil }
         var updated = item
         var version = updated.versions[index]
+        let root = version.root(default: root)
         if let relativePath = LibraryArtifactRelinker.managedRelativePath(for: written.outcome.paths.sidecar, within: root),
            !version.artifacts.contains(where: { $0.relativePath == relativePath }) {
             let values = try? written.outcome.paths.sidecar.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])

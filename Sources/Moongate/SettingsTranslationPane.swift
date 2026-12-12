@@ -50,28 +50,24 @@ enum SettingsTranslationProvider: String, CaseIterable, Identifiable {
     }
 }
 
-/// 已保存的三组服务字段。界面平时只显示一组，其余两组默认跟随它。
+/// 界面上能编辑的两组服务字段：平时是主服务；主服务不是 API 服务、而字幕翻译单独配了
+/// API 服务时是字幕翻译那一组。总结（翻译规划）那一组不再单独编辑，只能改回跟随主服务。
 enum SettingsServiceSlot: Equatable {
     case main
     case translation
-    case summary
 }
 
 // MARK: - 翻译
 
 extension SettingsView {
+    /// 只有一个服务编辑框。以前另配过的字幕翻译服务、翻译规划服务仍然有效：
+    /// 各显示一行，点「改用上面的服务」才改回跟随，已填的内容照旧保存。
     @ViewBuilder
     var translationPane: some View {
         translationServiceSection
-        Section {
-            Toggle(localizer.t(L.Settings.showAdvancedTranslation), isOn: $translationAdvancedExpanded)
-        }
-        if translationAdvancedExpanded {
-            translationBehaviorSection
-            if showsSeparateTranslationSection {
-                separateTranslationServiceSection
-            }
-            summaryServiceSection
+        translationBehaviorSection
+        if showsSeparateServicesSection {
+            separateServicesSection
         }
     }
 
@@ -220,17 +216,6 @@ extension SettingsView {
                     draft.translationBaseURL = provider.defaultBaseURL
                 }
             }
-        case .summary:
-            let previous: TranslationEngine = draft.summaryEngine
-            guard previous != engine else { return }
-            draft.summaryEngine = engine
-            if let oldProvider = previous.legacyProvider, oldProvider != engine.legacyProvider {
-                draft.summaryModel = ""
-            }
-            let trimmed: String = draft.summaryBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let provider = engine.legacyProvider, trimmed.isEmpty || defaults.contains(trimmed) {
-                draft.summaryBaseURL = provider.defaultBaseURL
-            }
         }
     }
 
@@ -272,19 +257,6 @@ extension SettingsView {
         )
     }
 
-    private var summarySlotEditor: some View {
-        SettingsServiceEditor(
-            baseURL: $draft.summaryBaseURL,
-            modelName: $draft.summaryModel,
-            authToken: $draft.summaryAuthToken,
-            savedAuthToken: model.settings.summaryAuthToken,
-            baseURLPrompt: baseURLPrompt(for: draft.summaryEngine),
-            resetToken: "summary." + draft.summaryEngine.rawValue,
-            settingsForRequest: { requestSettings(for: .summary) },
-            commitDraft: commitDraftImmediately
-        )
-    }
-
     /// 把某一组字段固化进一份可直接调用的设置，供检查连接使用。
     func requestSettings(for slot: SettingsServiceSlot) -> AppSettings {
         let config: LLMEndpointConfig
@@ -302,13 +274,6 @@ extension SettingsView {
                 baseURL: draft.translationBaseURL,
                 model: draft.translationModel,
                 authToken: draft.translationAuthToken
-            )
-        case .summary:
-            config = LLMEndpointConfig(
-                engine: draft.summaryEngine,
-                baseURL: draft.summaryBaseURL,
-                model: draft.summaryModel,
-                authToken: draft.summaryAuthToken
             )
         }
         return draft.applyingTranslationConfig(config)
@@ -472,94 +437,39 @@ extension SettingsView {
         return TranslationLanguage.sourceDisplayName(for: code) ?? code
     }
 
-    // MARK: 高级：字幕翻译单独使用的服务
+    // MARK: 以前另配的服务
 
-    /// 主服务就是 API 服务时，才谈得上「另外再配一组」。
-    private var showsSeparateTranslationSection: Bool {
-        selectedTranslationProvider != .apple && primaryServiceSlot == .main
+    /// 主服务是 API 服务、而字幕翻译另用一组时；或翻译规划不跟随主服务时。
+    private var showsSeparateServicesSection: Bool {
+        showsSeparateTranslationNotice || showsSeparateSummaryNotice
     }
 
-    private var separateTranslationServiceSection: some View {
+    private var showsSeparateTranslationNotice: Bool {
+        selectedTranslationProvider != .apple && primaryServiceSlot == .main && hasSeparateTranslationService
+    }
+
+    /// 只在翻译规划开着时才有意义：它是唯一用到这组服务的地方。
+    private var showsSeparateSummaryNotice: Bool {
+        !draft.summaryFollowsDefault && draft.smartTranslationPromptsEnabled
+    }
+
+    private var separateServicesSection: some View {
         Section {
-            Toggle(localizer.t(L.Settings.separateTranslationService), isOn: separateTranslationBinding)
-            if hasSeparateTranslationService {
-                Picker(localizer.t(L.Settings.serviceInterface), selection: translationSlotEngineBinding) {
-                    Text(localizer.t(L.Settings.translationProviderAnthropic)).tag(TranslationEngine.anthropicCompatible)
-                    Text(localizer.t(L.Settings.translationProviderOpenAI)).tag(TranslationEngine.openAICompatible)
-                }
-                translationSlotEditor
-            }
-        } footer: {
-            Text(localizer.t(L.Settings.separateTranslationFooter))
-        }
-    }
-
-    private var separateTranslationBinding: Binding<Bool> {
-        Binding(
-            get: { hasSeparateTranslationService },
-            set: { isOn in
-                if isOn {
-                    if !draft.translationEngine.requiresCloudConfiguration {
-                        draft.translationEngine = TranslationEngine.compatible(with: draft.translationProvider)
-                    }
-                    draft.translationFollowsDefault = false
-                } else {
-                    // 关掉只是改回跟随主服务；这一组已填的地址、模型和密钥仍然保存着。
-                    draft.translationFollowsDefault = true
-                }
-                refreshDraftRuntimeReadiness()
-            }
-        )
-    }
-
-    private var translationSlotEngineBinding: Binding<TranslationEngine> {
-        Binding(
-            get: { draft.translationEngine },
-            set: { setEngine($0, for: .translation) }
-        )
-    }
-
-    // MARK: 高级：总结与翻译规划使用的服务
-
-    private var summaryServiceSection: some View {
-        Section {
-            Toggle(localizer.t(L.Settings.separateSummaryService), isOn: separateSummaryBinding)
-            if !draft.summaryFollowsDefault {
-                Picker(localizer.t(L.Settings.serviceInterface), selection: summarySlotEngineBinding) {
-                    Text(localizer.t(L.Settings.translationProviderAnthropic)).tag(TranslationEngine.anthropicCompatible)
-                    Text(localizer.t(L.Settings.translationProviderOpenAI)).tag(TranslationEngine.openAICompatible)
-                    if !draft.summaryEngine.requiresCloudConfiguration {
-                        // 旧版本里选过的本机引擎：保留显示，不悄悄改掉。
-                        Text(draft.summaryEngine.displayName).tag(draft.summaryEngine)
+            if showsSeparateTranslationNotice {
+                LabeledContent(localizer.t(L.Settings.separateTranslationInUse)) {
+                    Button(localizer.t(L.Settings.useMainService)) {
+                        draft.translationFollowsDefault = true
+                        refreshDraftRuntimeReadiness()
                     }
                 }
-                if draft.summaryEngine.requiresCloudConfiguration {
-                    summarySlotEditor
+            }
+            if showsSeparateSummaryNotice {
+                LabeledContent(localizer.t(L.Settings.separateSummaryInUse)) {
+                    Button(localizer.t(L.Settings.useMainService)) {
+                        draft.summaryFollowsDefault = true
+                    }
                 }
             }
-        } footer: {
-            Text(localizer.t(summaryCanGenerateText
-                ? L.Settings.separateSummaryFooter
-                : L.Settings.summaryNeedsService))
         }
-    }
-
-    private var separateSummaryBinding: Binding<Bool> {
-        Binding(
-            get: { !draft.summaryFollowsDefault },
-            set: { isOn in
-                if isOn, !draft.summaryEngine.canGenerateText {
-                    draft.summaryEngine = .anthropicCompatible
-                }
-                draft.summaryFollowsDefault = !isOn
-            }
-        )
-    }
-
-    private var summarySlotEngineBinding: Binding<TranslationEngine> {
-        Binding(
-            get: { draft.summaryEngine },
-            set: { setEngine($0, for: .summary) }
-        )
     }
 }
