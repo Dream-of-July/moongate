@@ -746,19 +746,26 @@ public struct LibraryVersion: Codable, Sendable, Equatable, Identifiable {
     public var processing: ProcessingSummary
     public var artifacts: [LibraryArtifact]
     public let createdAt: Date
+    /// The last time the person corrected (or restored) this version's
+    /// subtitles; nil when they are as produced. A burned video older than
+    /// this lacks the corrections. Optional and omitted when nil, so the
+    /// record reads the same in builds before M3c (which ignore it).
+    public var subtitlesRevisedAt: Date?
 
     public init(
         id: UUID = UUID(),
         number: Int,
         processing: ProcessingSummary,
         artifacts: [LibraryArtifact] = [],
-        createdAt: Date = Date()
+        createdAt: Date = Date(),
+        subtitlesRevisedAt: Date? = nil
     ) {
         self.id = id
         self.number = number
         self.processing = processing
         self.artifacts = artifacts
         self.createdAt = createdAt
+        self.subtitlesRevisedAt = subtitlesRevisedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -768,6 +775,7 @@ public struct LibraryVersion: Codable, Sendable, Equatable, Identifiable {
         processing = try container.decode(ProcessingSummary.self, forKey: .processing)
         artifacts = try container.decodeReadableElements(LibraryArtifact.self, forKey: .artifacts)
         createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? processing.updatedAt
+        subtitlesRevisedAt = try? container.decodeIfPresent(Date.self, forKey: .subtitlesRevisedAt)
     }
 }
 

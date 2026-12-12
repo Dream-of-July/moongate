@@ -43,7 +43,7 @@ struct PlayerPage<Info: View>: View {
         .onExitCommand { browse.path = [] }
         .toolbar { subtitleTools }
         .inspector(isPresented: $workspace.showInspector) {
-            PlayerInspector(session: session, info: info)
+            PlayerInspector(session: session, editing: transcriptEditing, info: info)
                 .inspectorColumnWidth(min: 260, ideal: 320, max: 420)
         }
         .focusedSceneValue(\.playbackSession, session)
@@ -63,6 +63,17 @@ struct PlayerPage<Info: View>: View {
             session.loadSubtitle(key: source.key) { source.load() }
         } else {
             session.loadSubtitle(key: "") { nil }
+        }
+    }
+
+    /// Corrections go through the library; the saved document is shown at
+    /// once, on the picture and in the transcript.
+    private var transcriptEditing: TranscriptEditing {
+        let session = session
+        return TranscriptEditing(canEdit: workspace.canEditSubtitles(itemID: itemID)) { [workspace, itemID] change in
+            workspace.reviseSubtitles(change, itemID: itemID) { document in
+                if let document { session.setDocument(document) }
+            }
         }
     }
 

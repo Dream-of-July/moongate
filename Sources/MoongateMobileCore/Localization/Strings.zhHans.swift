@@ -961,5 +961,25 @@ extension LocalizationTables {
         L.Files.moveFailed: "有文件没能移到废纸篓，记录没有改动。",
         L.Files.busy: "任务进行中，结束后再清理。",
         L.Files.subtitleOutcomeOriginalFile: "字幕文件（原文）",
+
+        // MARK: m3c
+        L.Revisions.edit: "修改…",
+        L.Revisions.restore: "还原",
+        L.Revisions.restoreAll: "还原全部修改",
+        L.Revisions.edited: "已修改",
+        L.Revisions.translationField: "译文",
+        L.Revisions.originalField: "原文",
+        L.Revisions.editorHelp: "按 Return 保存，按 Esc 取消",
+        L.Revisions.busy: "任务进行中，结束后再修改字幕。",
+        L.Revisions.cueMoved: "这句字幕已经变了，没有保存。",
+        L.Revisions.saveFailed: "修改没能保存：%@",
+        L.Revisions.fileUnchanged: "修改已保存；原来的字幕文件没有改动。",
+        L.Revisions.staleBurn: "压好字幕的视频未包含最新修改",
+        L.Revisions.regenerate: "重新生成",
+        L.Revisions.unavailable: "找不到字幕文件，修改没有保存。",
+        L.Revisions.blankField: "不能留空。要回到原句，请用“还原”。",
+        L.Revisions.restoreAllTitle: "还原全部 %@ 处修改？",
+        L.Revisions.restoreAllMessage: "字幕会回到识别和翻译的原样，这一步无法撤销。",
+        L.Revisions.restoreAllConfirm: "还原全部",
     ]
 }

@@ -1,0 +1,87 @@
+import Foundation
+import MoongateCore
+
+/// M3c: correcting subtitles in the transcript. The rules live in
+/// `SubtitleDocument` (revisions), `SubtitleRevisionFiles` (what is written)
+/// and `SubtitleRevisionSave` (one save); this connects them to the library.
+extension LibraryWorkspaceModel {
+    /// Corrections are refused while a task or an export uses the files.
+    func canEditSubtitles(itemID: UUID) -> Bool {
+        SubtitleRevisionSave.canEdit(
+            isTaskActive: processing(for: itemID)?.state.isActive == true,
+            isExporting: exportJob(for: itemID) != nil,
+            isUnsaved: isUnsaved(itemID) || accessProblem != nil,
+            isSaving: revisingSubtitleItemIDs.contains(itemID)
+        )
+    }
+
+    /// A burned video of the current version that lacks the latest corrections.
+    func burnedVideoLacksRevisions(itemID: UUID) -> Bool {
+        guard let version = libraryItem(id: itemID)?.latestVersion, version.subtitlesRevisedAt != nil else { return false }
+        return SubtitleRevisionMark.burnIsStale(version, fileDate: SubtitleRevisionSave.fileDate(root: ViewModel.appDownloadsDirectory))
+    }
+
+    /// Saves one correction: the subtitle file and the document on disk, then
+    /// the record. `completion` gets the saved document (nil when nothing was
+    /// saved), so the player shows it at once.
+    func reviseSubtitles(
+        _ change: SubtitleRevisionChange,
+        itemID: UUID,
+        completion: @escaping @MainActor (SubtitleDocument?) -> Void = { _ in }
+    ) {
+        guard let item = libraryItem(id: itemID) else { return completion(nil) }
+        guard canEditSubtitles(itemID: itemID) else {
+            showToast(CoreL10n.t(L.Revisions.busy), style: .warning)
+            return completion(nil)
+        }
+        guard libraryAcceptsChanges() else { return completion(nil) }
+        revisingSubtitleItemIDs.insert(itemID)
+        let root = ViewModel.appDownloadsDirectory
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try SubtitleRevisionSave.write(change, item: item, root: root) }
+            }.value
+            guard let self else { return }
+            defer { self.revisingSubtitleItemIDs.remove(itemID) }
+            let written: SubtitleRevisionSave.Written
+            switch result {
+            case .success(let value):
+                written = value
+            case .failure(SubtitleRevisionSave.Failure.unchanged):
+                return completion(nil)
+            case .failure(SubtitleRevisionSave.Failure.cueMoved):
+                self.showToast(CoreL10n.t(L.Revisions.cueMoved), style: .warning)
+                return completion(nil)
+            case .failure(SubtitleRevisionSave.Failure.unavailable):
+                self.showToast(CoreL10n.t(L.Revisions.unavailable), style: .warning)
+                return completion(nil)
+            case .failure(SubtitleRevisionSave.Failure.blank):
+                self.showToast(CoreL10n.t(L.Revisions.blankField), style: .warning)
+                return completion(nil)
+            case .failure(let error):
+                self.showToast(CoreL10n.t(L.Revisions.saveFailed, error.localizedDescription), style: .warning)
+                return completion(nil)
+            }
+            // The files carry the correction now; show it even if the record
+            // below cannot be written.
+            completion(written.document)
+            if !written.outcome.rewroteSubtitle {
+                // A VTT is kept as downloaded; say where the edit went.
+                self.showToast(CoreL10n.t(L.Revisions.fileUnchanged))
+            }
+            do {
+                _ = try await self.store.mutate { library in
+                    let fileDate = SubtitleRevisionSave.fileDate(root: root)
+                    guard let index = library.items.firstIndex(where: { $0.id == itemID }),
+                          let recorded = try SubtitleRevisionSave.record(
+                              written, in: library.items[index], root: root, fileDate: fileDate
+                          ) else { return }
+                    library.items[index] = recorded
+                }
+                try await self.reloadLibrary()
+            } catch {
+                self.libraryOperationFailed(error)
+            }
+        }
+    }
+}

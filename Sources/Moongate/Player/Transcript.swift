@@ -13,8 +13,84 @@ struct TranscriptRow: Identifiable, Equatable {
     let primary: String
     /// The original under a translation, when both are shown.
     let secondary: String?
+    /// The person corrected this cue (M3c).
+    var isRevised = false
 
     var lines: [String] { [primary] + (secondary.map { [$0] } ?? []) }
+}
+
+/// The fields of one cue while it is being corrected.
+struct TranscriptEditDraft: Equatable {
+    let row: Int
+    let key: SubtitleDocument.CueKey
+    /// nil when the cue has no translation (the translator kept the original).
+    var translation: String?
+    /// nil when the cue has no original to show beside its translation.
+    var original: String?
+
+    /// The cue's text as shown now, corrections included.
+    init?(document: SubtitleDocument?, row: Int) {
+        guard let document, let key = document.key(at: row) else { return nil }
+        let cue = document.cues[row]
+        self.row = row
+        self.key = key
+        translation = cue.shownTranslation
+        original = cue.translation == nil || !cue.original.isEmpty ? cue.shownOriginal : nil
+    }
+
+    /// Set when Return found an emptied field: the editor stays open and says why.
+    var showsBlankHint = false
+
+    var change: SubtitleRevisionChange {
+        .edit(key, original: original, translation: translation)
+    }
+
+    /// A field was emptied. Blank is never saved: it would read as "no
+    /// correction" and quietly undo an earlier one.
+    var hasBlankField: Bool {
+        SubtitleRevisionSave.isBlank(translation) || SubtitleRevisionSave.isBlank(original)
+    }
+}
+
+/// What ends an open editor, and what becomes of its text. Like a rename in
+/// Finder, leaving the field keeps what was typed; only Esc in the field
+/// throws it away.
+enum TranscriptEditorEnd: Equatable {
+    /// Return in the field.
+    case submit
+    /// Focus went elsewhere: another row, the video, another window.
+    case leave
+
+    enum Outcome: Equatable {
+        case save(SubtitleRevisionChange)
+        /// Return on an emptied field: stay open with the hint.
+        case keepOpen(TranscriptEditDraft)
+        /// Left with an emptied field: nothing is saved, earlier corrections stay.
+        case discard
+    }
+
+    func outcome(for draft: TranscriptEditDraft) -> Outcome {
+        guard draft.hasBlankField else { return .save(draft.change) }
+        switch self {
+        case .submit:
+            var kept = draft
+            kept.showsBlankHint = true
+            return .keepOpen(kept)
+        case .leave:
+            return .discard
+        }
+    }
+
+    /// Opening `row` for editing while `existing` is open: the same row keeps
+    /// what was typed; another row first ends the open one as a leave.
+    static func opening(
+        row: Int,
+        in document: SubtitleDocument?,
+        over existing: TranscriptEditDraft?
+    ) -> (ended: Outcome?, draft: TranscriptEditDraft?) {
+        if let existing, existing.row == row { return (nil, existing) }
+        return (existing.map { TranscriptEditorEnd.leave.outcome(for: $0) }, TranscriptEditDraft(document: document, row: row))
+    }
 }
 
 /// The transcript's rows, search and copy. Pure, so the inspector's logic is
@@ -34,7 +110,8 @@ enum Transcript {
                 start: cue.start,
                 time: timeLabel(cue.start),
                 primary: primary,
-                secondary: lines.count > 1 ? lines[1] : nil
+                secondary: lines.count > 1 ? lines[1] : nil,
+                isRevised: cue.isRevised
             )
         }
     }
@@ -75,9 +152,10 @@ struct TranscriptFollow: Equatable {
     mutating func userScrolled() { isFollowing = false }
     mutating func resume() { isFollowing = true }
 
-    /// The row to scroll to when the current cue changes, if any.
-    func scrollTarget(current: Int?, visible: [TranscriptRow]) -> Int? {
-        guard isFollowing, let current, visible.contains(where: { $0.id == current }) else { return nil }
+    /// The row to scroll to when the current cue changes, if any. None while
+    /// a line is being corrected: scrolling would carry its field away.
+    func scrollTarget(current: Int?, visible: [TranscriptRow], isEditing: Bool = false) -> Int? {
+        guard isFollowing, !isEditing, let current, visible.contains(where: { $0.id == current }) else { return nil }
         return current
     }
 

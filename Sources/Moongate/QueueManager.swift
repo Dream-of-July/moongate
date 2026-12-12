@@ -842,6 +842,7 @@ final class QueueManager: ObservableObject {
         libraryVersionID: UUID,
         video: URL,
         subtitle: URL,
+        subtitleText: String? = nil,
         settings: AppSettings,
         completion: @escaping @MainActor (Result<URL, Error>) -> Void
     ) -> UUID? {
@@ -867,7 +868,17 @@ final class QueueManager: ObservableObject {
                 try await burnPool.acquire(id: id, control: control, respectPause: false)
                 defer { burnPool.release() }
                 updateExport(id) { $0.isWaitingForSlot = false }
-                let burnSubtitle = try BurnedExport.burnableSubtitle(subtitle, workDirectory: workDirectory)
+                let burnSubtitle: URL
+                if let subtitleText {
+                    // Corrected text (M3c), written outside the person's folder.
+                    try FileManager.default.createDirectory(at: workDirectory, withIntermediateDirectories: true)
+                    burnSubtitle = workDirectory.appendingPathComponent(
+                        subtitle.deletingPathExtension().lastPathComponent + ".srt"
+                    )
+                    try Data(subtitleText.utf8).write(to: burnSubtitle, options: .atomic)
+                } else {
+                    burnSubtitle = try BurnedExport.burnableSubtitle(subtitle, workDirectory: workDirectory)
+                }
                 let burned = try await burner.burn(
                     video: video,
                     subtitle: burnSubtitle,

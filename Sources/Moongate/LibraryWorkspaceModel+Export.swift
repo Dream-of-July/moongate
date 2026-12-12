@@ -30,7 +30,7 @@ extension LibraryWorkspaceModel {
     func exportSubtitleFile(itemID: UUID) {
         guard let item = libraryItem(id: itemID),
               let version = item.latestVersion,
-              let loaded = SubtitleDocument.load(for: version, resolve: absoluteURL(for:)),
+              let loaded = SubtitleRevisionFiles.load(for: version, resolve: absoluteURL(for:)),
               !loaded.document.cues.isEmpty else {
             showToast(CoreL10n.t(L.Export.subtitleEmpty), style: .warning)
             return
@@ -70,6 +70,7 @@ extension LibraryWorkspaceModel {
                 libraryVersionID: plan.versionID,
                 video: plan.video,
                 subtitle: plan.subtitle,
+                subtitleText: plan.subtitleText,
                 settings: appModel.settings
             ) { [weak self] result in
                 self?.finishExport(result, itemID: itemID, versionID: plan.versionID)
