@@ -1197,53 +1197,17 @@ public final class PipelineRunner {
                 finishDone(id, generation: generation, files: downloadFiles, statusText: CoreL10n.t(L.Queue.noVideoFileSkippedBurn))
                 return
             }
-            do {
-                try await acquireSlot(
-                    burnPool,
-                    context: context,
-                    waitingText: CoreL10n.t(L.Queue.waitingForBurnSlot)
-                )
-                defer { releaseSlot(id, generation: generation) }
-                update(id, generation: generation) {
-                    $0.stage = .burning
-                    $0.clearProgress()
-                    $0.statusText = CoreL10n.t(L.Queue.burnOriginalSubtitle)
-                    $0.isPostDownloadProcessing = false
-                    $0.postDownloadProcessingKind = nil
-                    self.applyProgress(&$0, id: id, generation: generation, phase: .burn, phaseProgress: nil)
-                }
-                let burnSubtitle = try Self.ensureSRTSubtitle(sourceSubtitle)
-                let burner = makeBurner()
-                let burned = try await burner.burn(
-                    video: video,
-                    subtitle: burnSubtitle,
-                    maxHeight: mediaSettings(settings, outputFormat: request.outputFormat).maxBurnHeight,
-                    backend: mediaSettings(settings, outputFormat: request.outputFormat).encodeBackend,
-                    alwaysH264: mediaSettings(settings, outputFormat: request.outputFormat).burnAlwaysH264,
-                    control: control,
-                    outputTag: CoreL10n.t(L.Queue.subtitleVersionTag),
-                    subtitleFontScale: settings.subtitleFontScale.multiplier,
-                    subtitleAlignment: settings.subtitlePosition.assAlignment,
-                    subtitleColorBGRHex: settings.subtitleColor.assBGRHex
-                ) { [weak self] p in
-                    Task { @MainActor in
-                        self?.update(id, generation: generation) {
-                            guard $0.stage == .burning else { return }
-                            self?.applyProgress(&$0, id: id, generation: generation, phase: .burn, phaseProgress: p)
-                        }
-                    }
-                }
-                guard ensureRunActive(context) else { return }
-                completeProgressPhase(id, generation: generation, phase: .burn)
-                update(id, generation: generation) {
-                    $0.resultFiles.removeAll { $0 == burned }
-                    $0.resultFiles.insert(burned, at: 0)
-                }
-                finishDone(id, generation: generation, files: item(id)?.resultFiles ?? downloadFiles, statusText: CoreL10n.t(L.Queue.burnedOriginalSubtitle))
-            } catch {
-                guard runMatches(context) else { return }
-                settlePartial(id, generation: generation, files: item(id)?.resultFiles ?? downloadFiles, error: error, phase: CoreL10n.t(L.Queue.phaseBurn))
-            }
+            await burnAndFinish(
+                video: video,
+                subtitle: { try Self.ensureSRTSubtitle(sourceSubtitle) },
+                burningStatusKey: L.Queue.burnOriginalSubtitle,
+                doneStatusKey: L.Queue.burnedOriginalSubtitle,
+                outputTagKey: L.Queue.subtitleVersionTag,
+                request: request,
+                settings: settings,
+                downloadFiles: downloadFiles,
+                context: context
+            )
             return
         }
 
@@ -1274,52 +1238,17 @@ public final class PipelineRunner {
                 finishDone(id, generation: generation, files: downloadFiles, statusText: CoreL10n.t(L.Queue.noVideoFileSkippedBurn))
                 return
             }
-            do {
-                try await acquireSlot(
-                    burnPool,
-                    context: context,
-                    waitingText: CoreL10n.t(L.Queue.waitingForBurnSlot)
-                )
-                defer { releaseSlot(id, generation: generation) }
-                update(id, generation: generation) {
-                    $0.stage = .burning
-                    $0.clearProgress()
-                    $0.statusText = CoreL10n.t(L.Queue.sourceTargetSubtitleBurn)
-                    $0.isPostDownloadProcessing = false
-                    $0.postDownloadProcessingKind = nil
-                    self.applyProgress(&$0, id: id, generation: generation, phase: .burn, phaseProgress: nil)
-                }
-                let burnSubtitle = try Self.ensureSRTSubtitle(sourceSubtitle)
-                let burner = makeBurner()
-                let burned = try await burner.burn(
-                    video: video,
-                    subtitle: burnSubtitle,
-                    maxHeight: mediaSettings(settings, outputFormat: request.outputFormat).maxBurnHeight,
-                    backend: mediaSettings(settings, outputFormat: request.outputFormat).encodeBackend,
-                    alwaysH264: mediaSettings(settings, outputFormat: request.outputFormat).burnAlwaysH264,
-                    control: control,
-                    subtitleFontScale: settings.subtitleFontScale.multiplier,
-                    subtitleAlignment: settings.subtitlePosition.assAlignment,
-                    subtitleColorBGRHex: settings.subtitleColor.assBGRHex
-                ) { [weak self] p in
-                    Task { @MainActor in
-                        self?.update(id, generation: generation) {
-                            guard $0.stage == .burning else { return }
-                            self?.applyProgress(&$0, id: id, generation: generation, phase: .burn, phaseProgress: p)
-                        }
-                    }
-                }
-                guard ensureRunActive(context) else { return }
-                completeProgressPhase(id, generation: generation, phase: .burn)
-                update(id, generation: generation) {
-                    $0.resultFiles.removeAll { $0 == burned }
-                    $0.resultFiles.insert(burned, at: 0)
-                }
-                finishDone(id, generation: generation, files: item(id)?.resultFiles ?? downloadFiles, statusText: CoreL10n.t(L.Queue.burnedSourceTargetSubtitle))
-            } catch {
-                guard runMatches(context) else { return }
-                settlePartial(id, generation: generation, files: item(id)?.resultFiles ?? downloadFiles, error: error, phase: CoreL10n.t(L.Queue.phaseBurn))
-            }
+            await burnAndFinish(
+                video: video,
+                subtitle: { try Self.ensureSRTSubtitle(sourceSubtitle) },
+                burningStatusKey: L.Queue.sourceTargetSubtitleBurn,
+                doneStatusKey: L.Queue.burnedSourceTargetSubtitle,
+                outputTagKey: nil,
+                request: request,
+                settings: settings,
+                downloadFiles: downloadFiles,
+                context: context
+            )
             return
         }
 
@@ -1416,6 +1345,40 @@ public final class PipelineRunner {
             return
         }
 
+        await burnAndFinish(
+            video: video,
+            subtitle: { zhSrt },
+            burningStatusKey: nil,
+            doneStatusKey: nil,
+            outputTagKey: nil,
+            request: request,
+            settings: settings,
+            downloadFiles: downloadFiles,
+            context: context
+        )
+    }
+
+    /// The burn step every burn-in path ends with: wait for a burn slot, show the burning
+    /// stage, burn `subtitle` into `video`, put the result first in the item's files and
+    /// finish the item. A failure settles the item as partly done, keeping the files it has.
+    ///
+    /// `subtitle` is resolved after the item shows the burning stage, so a subtitle that
+    /// cannot be prepared is reported as a failed burn. The texts are passed as string-table
+    /// keys and read where they are shown. `outputTagKey` nil keeps the burner's default
+    /// file name.
+    private func burnAndFinish(
+        video: URL,
+        subtitle: () throws -> URL,
+        burningStatusKey: String?,
+        doneStatusKey: String?,
+        outputTagKey: String?,
+        request: DownloadRequest,
+        settings: AppSettings,
+        downloadFiles: [URL],
+        context: RunContext
+    ) async {
+        let id = context.id
+        let generation = context.generation
         do {
             try await acquireSlot(
                 burnPool,
@@ -1426,37 +1389,39 @@ public final class PipelineRunner {
             update(id, generation: generation) {
                 $0.stage = .burning
                 $0.clearProgress()
-                $0.statusText = nil
+                $0.statusText = burningStatusKey.map { CoreL10n.t($0) }
                 $0.isPostDownloadProcessing = false
                 $0.postDownloadProcessingKind = nil
                 self.applyProgress(&$0, id: id, generation: generation, phase: .burn, phaseProgress: nil)
             }
+            let burnSubtitle = try subtitle()
             let burner = makeBurner()
             let burned = try await burner.burn(
                 video: video,
-                subtitle: zhSrt,
+                subtitle: burnSubtitle,
                 maxHeight: mediaSettings(settings, outputFormat: request.outputFormat).maxBurnHeight,
                 backend: mediaSettings(settings, outputFormat: request.outputFormat).encodeBackend,
                 alwaysH264: mediaSettings(settings, outputFormat: request.outputFormat).burnAlwaysH264,
-                control: control,
+                control: context.control,
+                outputTag: outputTagKey.map { CoreL10n.t($0) },
                 subtitleFontScale: settings.subtitleFontScale.multiplier,
                 subtitleAlignment: settings.subtitlePosition.assAlignment,
                 subtitleColorBGRHex: settings.subtitleColor.assBGRHex
             ) { [weak self] p in
-                    Task { @MainActor in
-                        self?.update(id, generation: generation) {
-                            guard $0.stage == .burning else { return }
-                            self?.applyProgress(&$0, id: id, generation: generation, phase: .burn, phaseProgress: p)
-                        }
+                Task { @MainActor in
+                    self?.update(id, generation: generation) {
+                        guard $0.stage == .burning else { return }
+                        self?.applyProgress(&$0, id: id, generation: generation, phase: .burn, phaseProgress: p)
                     }
                 }
+            }
             guard ensureRunActive(context) else { return }
             completeProgressPhase(id, generation: generation, phase: .burn)
             update(id, generation: generation) {
                 $0.resultFiles.removeAll { $0 == burned }
                 $0.resultFiles.insert(burned, at: 0)
             }
-            finishDone(id, generation: generation, files: item(id)?.resultFiles ?? downloadFiles, statusText: nil)
+            finishDone(id, generation: generation, files: item(id)?.resultFiles ?? downloadFiles, statusText: doneStatusKey.map { CoreL10n.t($0) })
         } catch {
             guard runMatches(context) else { return }
             settlePartial(id, generation: generation, files: item(id)?.resultFiles ?? downloadFiles, error: error, phase: CoreL10n.t(L.Queue.phaseBurn))

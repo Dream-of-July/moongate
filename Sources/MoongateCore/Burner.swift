@@ -79,16 +79,8 @@ public struct FFmpegBurner: SubtitleBurner {
         }
         encoderCacheLock.unlock()
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: ffmpeg)
-        process.arguments = ["-hide_banner", "-encoders"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-        guard (try? process.run()) != nil else { return false }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        let text = String(decoding: data, as: UTF8.self)
+        // A probe that cannot start or does not finish in time is not cached: the next call asks again.
+        guard let text = probe(ffmpeg, ["-hide_banner", "-encoders"])?.text else { return false }
         var found: Set<String> = []
         for token in ["libx265", "libx264", "libsvtav1", "hevc_videotoolbox", "h264_videotoolbox"] where text.contains(token) {
             found.insert(token)
@@ -109,21 +101,55 @@ public struct FFmpegBurner: SubtitleBurner {
     }
 
     private static func ffmpegSupportsSubtitleRendering(_ path: String) -> Bool {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: path)
-        process.arguments = ["-hide_banner", "-filters"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-        do {
-            try process.run()
-        } catch {
-            return false
+        guard let result = probe(path, ["-hide_banner", "-filters"]), result.status == 0 else { return false }
+        return filterListHasSubtitleRenderer(result.text)
+    }
+
+    /// How long a capability query (`-encoders`, `-filters`) may take before it counts as failed.
+    static let probeTimeout: TimeInterval = 15
+
+    /// Runs a short ffmpeg capability query on `ProcessRunner` and returns its exit status and
+    /// output (stdout, then stderr). nil when ffmpeg cannot be started or does not finish within
+    /// `timeout`: a hung ffmpeg is killed and treated like one that is not there.
+    /// Synchronous because its callers are; the wait itself is bounded as well, so a caller is
+    /// never held longer than the timeout plus the runner's EOF grace.
+    internal static func probe(
+        _ ffmpeg: String,
+        _ arguments: [String],
+        timeout: TimeInterval = probeTimeout,
+        runner: any ProcessRunning = ProcessRunner()
+    ) -> (status: Int32, text: String)? {
+        let result = CapabilityProbeResult()
+        let done = DispatchSemaphore(value: 0)
+        let eofGrace: TimeInterval = 2
+        let task = Task.detached(priority: .userInitiated) {
+            defer { done.signal() }
+            guard let outcome = try? await runner.run(
+                ProcessSpec(executable: URL(fileURLWithPath: ffmpeg), arguments: arguments),
+                options: ProcessRunOptions(
+                    lineStreams: [],
+                    collectStdout: true,
+                    stderrTailBytes: 256 * 1024,
+                    timeout: timeout,
+                    stopPolicy: .killTree,
+                    eofGrace: eofGrace
+                ),
+                onLine: { _, _ in }
+            ), outcome.endReason == .exited, !outcome.signaled else { return }
+            result.set((outcome.status, String(decoding: outcome.stdout ?? Data(), as: UTF8.self) + outcome.stderrTail))
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return false }
-        return filterListHasSubtitleRenderer(String(decoding: data, as: UTF8.self))
+        if done.wait(timeout: .now() + timeout + eofGrace + 3) == .timedOut {
+            task.cancel()
+            return nil
+        }
+        return result.value
+    }
+
+    private final class CapabilityProbeResult: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: (status: Int32, text: String)?
+        var value: (status: Int32, text: String)? { lock.withLock { stored } }
+        func set(_ value: (status: Int32, text: String)) { lock.withLock { stored = value } }
     }
     #endif
 

@@ -11,7 +11,12 @@ final class CoreRuntimeLocalizationTests: XCTestCase {
         CoreL10n.setLanguage(.en)
         XCTAssertEqual(
             MoongateError.binaryNotFound("yt-dlp").errorDescription,
-            "Cannot find yt-dlp. Confirm it was installed with Homebrew (brew install yt-dlp)."
+            "Cannot find yt-dlp. Install the download components, then try again."
+        )
+        // ffmpeg is the one binary that still comes from Homebrew.
+        XCTAssertEqual(
+            MoongateError.binaryNotFound("ffmpeg").errorDescription,
+            "Cannot find ffmpeg. Confirm it was installed with Homebrew (brew install ffmpeg)."
         )
 
         CoreL10n.setLanguage(.zhHant)
@@ -19,6 +24,22 @@ final class CoreRuntimeLocalizationTests: XCTestCase {
         XCTAssertTrue(
             MoongateError.loginRequired("youtube.com").errorDescription?.contains("前往登入") == true
         )
+    }
+
+    /// A missing yt-dlp is repaired from the app's own download components, never with
+    /// Homebrew, and the sentence stays recognisable as "a component is missing".
+    func testMissingDownloaderPointsAtTheDownloadComponentsInEveryLanguage() {
+        for language in [ResolvedLanguage.zhHans, .zhHant, .en] {
+            CoreL10n.setLanguage(language)
+            for name in ["yt-dlp", "deno"] {
+                let text = MoongateError.binaryNotFound(name).errorDescription ?? ""
+                XCTAssertTrue(text.contains(name), text)
+                XCTAssertFalse(text.lowercased().contains("brew"), text)
+                XCTAssertEqual(LinkFailureClassifier.classify(diagnostic: text), .componentMissing, text)
+            }
+        }
+        CoreL10n.setLanguage(.zhHans)
+        XCTAssertEqual(MoongateError.binaryNotFound("yt-dlp").errorDescription, "找不到 yt-dlp。请安装下载组件后重试。")
     }
 
     func testCoreReadinessMessagesUseRuntimeLanguage() {

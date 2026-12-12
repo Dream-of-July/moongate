@@ -639,6 +639,7 @@ public enum L {
 
     public enum Core {
         public static let errorBinaryNotFound = "L.Core.ErrorBinaryNotFound"
+        public static let errorManagedComponentNotFound = "L.Core.ErrorManagedComponentNotFound"
         public static let errorSniffFailed = "L.Core.ErrorSniffFailed"
         public static let errorAnalyzeFailed = "L.Core.ErrorAnalyzeFailed"
         public static let errorDownloadFailed = "L.Core.ErrorDownloadFailed"
