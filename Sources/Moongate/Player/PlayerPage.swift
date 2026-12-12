@@ -1,28 +1,36 @@
 import MoongateCore
 import SwiftUI
 
-/// One video on the whole page. What cannot play here shows its cover, one
-/// sentence, and the button that helps.
-struct PlayerPage: View {
+/// One video on the whole page, with soft subtitles over the clean picture
+/// and its transcript in the inspector. What cannot play here shows its
+/// cover, one sentence, and the button that helps.
+struct PlayerPage<Info: View>: View {
     let itemID: UUID
     let browse: BrowseModel
     @ObservedObject var workspace: LibraryWorkspaceModel
+    let appearance: SubtitleOverlayAppearance
+    /// The video's information, as the library's inspector shows it.
+    @ViewBuilder let info: () -> Info
+    @State private var session = PlaybackSession()
     @EnvironmentObject private var localizer: Localizer
 
     private var item: MoongateCore.LibraryItem? { workspace.item(for: itemID) }
     private var files: LibraryWorkspaceModel.FileStatus { workspace.fileStatus(for: itemID) }
+    private var isPlayable: Bool { files.videoExists && files.embeddedPlayback == .supported && files.videoURL != nil }
 
     var body: some View {
         Group {
-            if files.videoExists, files.embeddedPlayback == .supported, let url = files.videoURL {
+            if isPlayable, let player = session.player {
                 NativeVideoPlayer(
-                    url: url,
+                    session: session,
+                    player: player,
+                    appearance: appearance,
                     playbackRequestID: playbackRequestID,
                     onPlaybackRequestHandled: { requestID in
                         DispatchQueue.main.async { workspace.consumePlaybackRequest(id: requestID) }
                     }
                 )
-            } else if files.videoExists, files.embeddedPlayback == .checking {
+            } else if isPlayable || (files.videoExists && files.embeddedPlayback == .checking) {
                 ProgressView()
             } else {
                 unavailable
@@ -33,6 +41,38 @@ struct PlayerPage: View {
         .navigationTitle(item?.title ?? "")
         .navigationSubtitle(item.flatMap(LibraryDisplay.sourceSite) ?? "")
         .onExitCommand { browse.path = [] }
+        .toolbar { subtitleTools }
+        .inspector(isPresented: $workspace.showInspector) {
+            PlayerInspector(session: session, info: info)
+                .inspectorColumnWidth(min: 260, ideal: 320, max: 420)
+        }
+        .focusedSceneValue(\.playbackSession, session)
+        .onAppear(perform: syncSession)
+        .onChange(of: files) { syncSession() }
+        .onChange(of: subtitleKey) { syncSession() }
+        .onDisappear { session.close() }
+    }
+
+    // MARK: Session
+
+    private var subtitleKey: String? { workspace.subtitleSource(for: itemID)?.key }
+
+    private func syncSession() {
+        session.setVideo(isPlayable ? files.videoURL : nil, hasBurnedSubtitles: files.videoHasBurnedSubtitles)
+        if let source = workspace.subtitleSource(for: itemID) {
+            session.loadSubtitle(key: source.key) { source.load() }
+        } else {
+            session.loadSubtitle(key: "") { nil }
+        }
+    }
+
+    // MARK: Subtitle switch
+
+    @ToolbarContentBuilder
+    private var subtitleTools: some ToolbarContent {
+        ToolbarItem {
+            SubtitleModePicker(session: session)
+        }
     }
 
     private var playbackRequestID: UUID? {
@@ -121,5 +161,45 @@ struct PlayerPage: View {
             }
         }
         .controlSize(.large)
+    }
+}
+
+/// 原文 / 译文 / 双语 / 关闭. Only what the subtitle has can be chosen; on a
+/// video with burned subtitles it starts off and says why.
+struct SubtitleModePicker: View {
+    let session: PlaybackSession
+    @EnvironmentObject private var localizer: Localizer
+
+    var body: some View {
+        Picker(localizer.t(L.Subtitles.modePicker), selection: Binding(
+            get: { session.mode },
+            set: { session.select($0) }
+        )) {
+            ForEach(SubtitleDisplayMode.allCases) { mode in
+                Text(SubtitleModePicker.title(mode, localizer: localizer))
+                    .tag(mode)
+                    .disabled(!session.availability.allows(mode))
+            }
+        }
+        .pickerStyle(.segmented)
+        .disabled(session.subtitleState != .loaded)
+        .help(help)
+        .accessibilityLabel(localizer.t(L.Subtitles.modePicker))
+        .accessibilityHint(help)
+    }
+
+    private var help: String {
+        if session.subtitleState == .none { return localizer.t(L.Subtitles.noSubtitleHelp) }
+        if session.videoHasBurnedSubtitles { return localizer.t(L.Subtitles.burnedVideoHelp) }
+        return localizer.t(L.Subtitles.modePickerHelp)
+    }
+
+    static func title(_ mode: SubtitleDisplayMode, localizer: Localizer) -> String {
+        switch mode {
+        case .original: return localizer.t(L.Subtitles.modeOriginal)
+        case .translation: return localizer.t(L.Subtitles.modeTranslation)
+        case .bilingual: return localizer.t(L.Subtitles.modeBilingual)
+        case .off: return localizer.t(L.Subtitles.modeOff)
+        }
     }
 }

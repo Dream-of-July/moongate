@@ -192,7 +192,9 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         XCTAssertFalse(trash.contains("removeItem(at:"))
         XCTAssertTrue(trash.contains("removedItemsForUndo = []"), "文件进了废纸篓就不能只恢复一条记录")
         XCTAssertTrue(trash.contains("undoRemovalAvailable = false"))
-        XCTAssertTrue(model.contains("guard candidate.path.hasPrefix(rootPrefix) else { return nil }"),
+        // The folder check itself is a behaviour test:
+        // PlayerSubtitleTests.testLibraryFilesNeverResolveOutsideTheLibraryFolder.
+        XCTAssertTrue(model.contains("LibraryFileLocation.url(for: artifact, root: ViewModel.appDownloadsDirectory)"),
                       "只处理下载文件夹里的文件")
     }
 

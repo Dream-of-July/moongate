@@ -391,10 +391,17 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// queue state once the durable envelope is ready.
     private var bootstrapFinished = false
     private var restoredExplicitSelection = false
+    /// Subtitle text for search, read per item version.
+    private let subtitleSearch = SubtitleSearchIndex()
 
     init(model: ViewModel, store: LibraryStore = LibraryStore()) {
         self.appModel = model
         self.store = store
+        subtitleSearch.onChange = { [weak self] in
+            guard let self, !self.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            self.rebuildProjectionCache()
+            self.clearSelectionIfHiddenByProjection()
+        }
 
         queueSubscription = model.queue.$items
             .sink { [weak self] items in
@@ -1529,11 +1536,12 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     func absoluteURL(for artifact: LibraryArtifact) -> URL? {
-        let root = ViewModel.appDownloadsDirectory.standardizedFileURL
-        let candidate = root.appendingPathComponent(artifact.relativePath).standardizedFileURL
-        let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        guard candidate.path.hasPrefix(rootPrefix) else { return nil }
-        return candidate
+        LibraryFileLocation.url(for: artifact, root: ViewModel.appDownloadsDirectory)
+    }
+
+    /// Where the player and search read this item's subtitle from.
+    func subtitleSource(for itemID: UUID) -> SubtitleSource? {
+        libraryItem(id: itemID).flatMap { SubtitleSource(item: $0, root: ViewModel.appDownloadsDirectory) }
     }
 
     /// The destructive operation is intentionally separate from index removal
@@ -2119,11 +2127,19 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     private func rebuildProjectionCache() {
         durableMembershipSignatures = LibraryProjection.membershipSignatures(in: envelope)
+        // Subtitles are read only once someone searches, and off the main thread;
+        // items whose text arrives later appear when it does.
+        let isSearching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if isSearching {
+            let root = ViewModel.appDownloadsDirectory
+            subtitleSearch.prepare(envelope.items.compactMap { SubtitleSource(item: $0, root: root) })
+        }
         projectedItems = LibraryProjection.items(
             in: envelope,
             filter: sidebarDestination.libraryFilter,
             searchQuery: searchText,
-            liveProcessing: liveProcessing
+            liveProcessing: liveProcessing,
+            subtitleText: isSearching ? subtitleSearch.texts : [:]
         )
         sidebarCounts = LibraryProjection.sidebarCounts(
             in: envelope,

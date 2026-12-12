@@ -83,7 +83,8 @@ public enum LibraryProjection {
         in envelope: LibraryEnvelope,
         filter: LibraryFilter = .all,
         searchQuery: String = "",
-        liveProcessing: [UUID: ProcessingSummary] = [:]
+        liveProcessing: [UUID: ProcessingSummary] = [:],
+        subtitleText: [UUID: String] = [:]
     ) -> [LibraryProjectedItem] {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let projections = envelope.items.map { item in
@@ -95,7 +96,7 @@ public enum LibraryProjection {
 
         return projections
             .filter { matches($0, filter: filter) }
-            .filter { matches($0, searchQuery: query) }
+            .filter { matches($0, searchQuery: query, subtitleText: subtitleText[$0.item.id]) }
             .sorted(by: sort)
     }
 
@@ -118,9 +119,14 @@ public enum LibraryProjection {
         }
     }
 
-    private static func matches(_ projection: LibraryProjectedItem, searchQuery: String) -> Bool {
+    /// Title, note and tags as before; `subtitleText` (the item's subtitle,
+    /// when the caller has read it) is searched the same way.
+    private static func matches(
+        _ projection: LibraryProjectedItem, searchQuery: String, subtitleText: String?
+    ) -> Bool {
         guard !searchQuery.isEmpty else { return true }
         let searchable = [projection.item.title, projection.item.note ?? ""] + projection.item.tags
+            + (subtitleText.map { [$0] } ?? [])
         return searchable.contains {
             $0.range(of: searchQuery, options: [.caseInsensitive, .diacriticInsensitive]) != nil
         }

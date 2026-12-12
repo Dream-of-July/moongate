@@ -17,10 +17,20 @@ private struct BrowseCommandTargetKey: FocusedValueKey {
     typealias Value = BrowseCommandTarget
 }
 
+private struct PlaybackSessionKey: FocusedValueKey {
+    typealias Value = PlaybackSession
+}
+
 extension FocusedValues {
     var browseCommandTarget: BrowseCommandTarget? {
         get { self[BrowseCommandTargetKey.self] }
         set { self[BrowseCommandTargetKey.self] = newValue }
+    }
+
+    /// The open player page's session, for the subtitle commands.
+    var playbackSession: PlaybackSession? {
+        get { self[PlaybackSessionKey.self] }
+        set { self[PlaybackSessionKey.self] = newValue }
     }
 }
 
@@ -59,10 +69,12 @@ extension BrowseCommandTarget {
 struct BrowseCommands: Commands {
     let localizer: Localizer
     @FocusedValue(\.browseCommandTarget) private var target
+    @FocusedValue(\.playbackSession) private var session
 
     var body: some Commands {
         CommandGroup(before: .toolbar) {
             BrowseViewMenuItems(target: target, localizer: localizer)
+            SubtitleMenuItems(target: target, focusedSession: session, localizer: localizer)
         }
         CommandMenu(localizer.t(L.Library.menuVideo)) {
             BrowseVideoMenuItems(target: target, localizer: localizer)
@@ -147,6 +159,41 @@ private struct BrowseViewMenuItems: View {
             set: { if $0 { browse?.order = order } }
         ))
         .keyboardShortcut(shortcut, modifiers: [.command, .option, .control])
+    }
+}
+
+// MARK: - Subtitles
+
+/// The player's subtitle switch in the View menu, with its shortcuts. Disabled
+/// unless a video's page is open and has that subtitle.
+private struct SubtitleMenuItems: View {
+    let target: BrowseCommandTarget?
+    let focusedSession: PlaybackSession?
+    @ObservedObject var localizer: Localizer
+
+    /// The page stays alive a moment after going back; only an open one counts.
+    private var session: PlaybackSession? {
+        target?.browse.openItemID == nil ? nil : focusedSession
+    }
+
+    static let shortcuts: [(SubtitleDisplayMode, KeyEquivalent)] = [
+        (.original, "1"), (.translation, "2"), (.bilingual, "3"), (.off, "0"),
+    ]
+
+    var body: some View {
+        Menu(localizer.t(L.Subtitles.modePicker)) {
+            ForEach(Self.shortcuts, id: \.0) { mode, key in
+                Toggle(SubtitleModePicker.title(mode, localizer: localizer), isOn: Binding(
+                    get: { session?.mode == mode },
+                    set: { if $0 { session?.select(mode) } }
+                ))
+                .keyboardShortcut(key, modifiers: [.command, .control])
+                .disabled(session?.subtitleState != .loaded || session?.availability.allows(mode) != true)
+            }
+        }
+        .disabled(session == nil)
+
+        Divider()
     }
 }
 

@@ -136,6 +136,19 @@ public struct SubtitleDocument: Codable, Sendable, Equatable {
         cueIndex(at: time).map { cues[$0] }
     }
 
+    // MARK: Search
+
+    /// Every original and translation, one per line, for library search.
+    public var searchableText: String {
+        var lines: [String] = []
+        lines.reserveCapacity(cues.count * 2)
+        for cue in cues {
+            if let translation = cue.translation { lines.append(translation) }
+            if !cue.original.isEmpty { lines.append(cue.original) }
+        }
+        return lines.joined(separator: "\n")
+    }
+
     // MARK: Sidecar naming
 
     /// `<stem>.<target>.srt` → `<stem>.<target>.subtitles.json` (same folder).

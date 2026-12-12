@@ -169,12 +169,14 @@ final class MainWindowPresenterTests: XCTestCase {
     }
 
     func testHidingPausesPlaybackAndShowingDoesNotResumeIt() throws {
+        let suite = "MainWindowPresenterTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = PlaybackSession(defaults: defaults)
+        session.setVideo(URL(fileURLWithPath: "/nonexistent.mp4"), hasBurnedSubtitles: false)
         let view = AVPlayerView()
-        let coordinator = NativeVideoPlayer.Coordinator()
-        coordinator.load(
-            URL(fileURLWithPath: "/nonexistent.mp4"), into: view,
-            playbackRequestID: UUID(), onPlaybackRequestHandled: { _ in }
-        )
+        view.player = session.player
+        NativeVideoPlayer.Coordinator().handle(UUID(), in: view, onHandled: { _ in })
         let player = try XCTUnwrap(view.player)
         XCTAssertEqual(player.rate, 1)
         _ = window

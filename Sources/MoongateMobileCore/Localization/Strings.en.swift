@@ -896,6 +896,24 @@ extension LocalizationTables {
 
         // MARK: m3
         L.Subtitles.documentArtifact: "Subtitle Transcript",
+        L.Subtitles.modePicker: "Subtitles",
+        L.Subtitles.modeOriginal: "Original",
+        L.Subtitles.modeTranslation: "Translation",
+        L.Subtitles.modeBilingual: "Bilingual",
+        L.Subtitles.modeOff: "Off",
+        L.Subtitles.modePickerHelp: "Choose the subtitles shown on the video",
+        L.Subtitles.burnedVideoHelp: "This video already has subtitles in the picture, so soft subtitles start off",
+        L.Subtitles.noSubtitleHelp: "This video has no subtitles",
+        L.Subtitles.inspectorPicker: "Inspector Content",
+        L.Subtitles.transcriptTab: "Transcript",
+        L.Subtitles.infoTab: "Info",
+        L.Subtitles.searchTranscript: "Search Subtitles",
+        L.Subtitles.clearSearch: "Clear Search",
+        L.Subtitles.loadingTranscript: "Reading subtitles",
+        L.Subtitles.backToCurrent: "Back to Current",
+        L.Subtitles.copyCue: "Copy",
+        L.Subtitles.copyAllCues: "Copy All Subtitles in List",
+        L.Subtitles.nowPlaying: "Now playing",
 
     ]
 }

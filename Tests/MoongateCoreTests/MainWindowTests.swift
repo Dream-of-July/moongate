@@ -18,41 +18,64 @@ final class MainWindowTests: XCTestCase {
 
     // MARK: Player
 
+    private func playerSession() -> (PlaybackSession, UserDefaults, String) {
+        let suite = "MainWindowTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        return (PlaybackSession(defaults: defaults), defaults, suite)
+    }
+
     func testThePlayerPlaysAnExplicitRequestExactlyOnce() throws {
+        let (session, defaults, suite) = playerSession()
+        defer { defaults.removePersistentDomain(forName: suite) }
         let view = AVPlayerView()
         let coordinator = NativeVideoPlayer.Coordinator()
         let url = URL(fileURLWithPath: "/nonexistent.mp4")
         let request = UUID()
         var handled: [UUID] = []
 
-        coordinator.load(url, into: view, playbackRequestID: nil, onPlaybackRequestHandled: { handled.append($0) })
-        let player = try XCTUnwrap(view.player)
+        session.setVideo(url, hasBurnedSubtitles: false)
+        let player = try XCTUnwrap(session.player)
+        view.player = player
+        coordinator.handle(nil, in: view, onHandled: { handled.append($0) })
         XCTAssertEqual(player.rate, 0, "Showing a video does not start it")
 
-        coordinator.load(url, into: view, playbackRequestID: request, onPlaybackRequestHandled: { handled.append($0) })
+        coordinator.handle(request, in: view, onHandled: { handled.append($0) })
         XCTAssertEqual(player.rate, 1)
         player.pause()
 
         // SwiftUI updates the view again with the same request.
-        coordinator.load(url, into: view, playbackRequestID: request, onPlaybackRequestHandled: { handled.append($0) })
+        coordinator.handle(request, in: view, onHandled: { handled.append($0) })
         XCTAssertEqual(player.rate, 0, "An old request does not start playback again")
         XCTAssertEqual(handled, [request])
-        XCTAssertTrue(view.player === player, "The same file keeps its player")
+        session.setVideo(url, hasBurnedSubtitles: false)
+        XCTAssertTrue(session.player === player, "The same file keeps its player")
+        session.setVideo(URL(fileURLWithPath: "/other.mp4"), hasBurnedSubtitles: false)
+        XCTAssertFalse(session.player === player, "Another file gets a new player")
+        XCTAssertTrue(session.isObservingTime, "The new player is followed too")
     }
 
     func testThePlayerStopsWhenItsViewGoesAway() throws {
+        let (session, defaults, suite) = playerSession()
+        defer { defaults.removePersistentDomain(forName: suite) }
         let view = AVPlayerView()
         let coordinator = NativeVideoPlayer.Coordinator()
-        coordinator.load(
-            URL(fileURLWithPath: "/nonexistent.mp4"), into: view,
-            playbackRequestID: UUID(), onPlaybackRequestHandled: { _ in }
-        )
-        let player = try XCTUnwrap(view.player)
+        session.setVideo(URL(fileURLWithPath: "/nonexistent.mp4"), hasBurnedSubtitles: false)
+        let player = try XCTUnwrap(session.player)
+        view.player = player
+        coordinator.session = session
+        coordinator.handle(UUID(), in: view, onHandled: { _ in })
         XCTAssertEqual(player.rate, 1)
+        XCTAssertTrue(session.isObservingTime)
 
         NativeVideoPlayer.dismantleNSView(view, coordinator: coordinator)
         XCTAssertEqual(player.rate, 0)
         XCTAssertNil(view.player)
+        XCTAssertFalse(session.isObservingTime, "The time observer leaves with the view")
+
+        session.attachView()
+        XCTAssertTrue(session.isObservingTime, "A new view follows playback again")
+        session.close()
+        XCTAssertFalse(session.isObservingTime)
     }
 
     // MARK: Fixes for links that could not be added
