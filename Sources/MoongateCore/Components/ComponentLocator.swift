@@ -1,6 +1,7 @@
 import Foundation
 
-/// One search order for every external executable the app runs (yt-dlp, deno, ffmpeg, ffprobe):
+/// One search order for every external executable the app runs (yt-dlp, deno, ffmpeg, ffprobe;
+/// the local recognition runtime has its own list of places, see `locateLocalRecognitionRuntime`):
 ///
 ///     env var override -> app-managed (<support>/components/bin) -> Homebrew -> /usr/bin -> PATH
 ///
@@ -223,6 +224,64 @@ public struct ComponentLocator: Sendable {
     /// First executable candidate outside the app-managed directory (the Homebrew/PATH fallback).
     public func locateExternal(_ tool: Tool) -> Location? {
         candidates(for: tool).first { $0.source != .appManaged && isExecutable($0.path) }
+    }
+
+    // MARK: Local recognition runtime
+
+    /// Executable names of the local recognition runtime (whisper.cpp's CLI).
+    public static let localRecognitionRuntimeNames = ["whisper-cli", "whisper-cli.exe"]
+
+    /// `<support>/asr/runtime`: where a staged runtime and its manifest live.
+    public static var defaultLocalRecognitionRuntimeDirectory: URL {
+        AppSettings.supportDirectory
+            .appendingPathComponent("asr", isDirectory: true)
+            .appendingPathComponent("runtime", isDirectory: true)
+    }
+
+    /// The places the local recognition runtime is looked for before PATH, in order:
+    /// the app's runtime folder and its `bin`, the path saved in Settings, the runtime
+    /// inside the app bundle and its `bin`, then the standard Homebrew bins. Homebrew is
+    /// named outright because an app opened from Finder gets a PATH without it.
+    public func localRecognitionRuntimeSearchURLs(
+        runtimeDirectory: URL,
+        configuredPath: String,
+        bundledRuntimeDirectory: URL?
+    ) -> [URL] {
+        var urls = [
+            runtimeDirectory,
+            runtimeDirectory.appendingPathComponent("bin", isDirectory: true),
+        ]
+        let configured = configuredPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !configured.isEmpty {
+            urls.append(URL(fileURLWithPath: configured))
+        }
+        if let bundledRuntimeDirectory {
+            urls.append(bundledRuntimeDirectory)
+            urls.append(bundledRuntimeDirectory.appendingPathComponent("bin", isDirectory: true))
+        }
+        let name = Self.localRecognitionRuntimeNames[0]
+        urls.append(contentsOf: Self.standardHomebrewPrefixes.map {
+            URL(fileURLWithPath: "\($0)/bin/\(name)")
+        })
+        return urls
+    }
+
+    /// The local recognition runtime on this machine: the places above, then PATH.
+    /// A folder with a runtime manifest only counts when its executable passes the
+    /// manifest's checks (`ASRRuntimeLocator`).
+    public func locateLocalRecognitionRuntime(
+        runtimeDirectory: URL,
+        configuredPath: String,
+        bundledRuntimeDirectory: URL?
+    ) -> ASRRuntimeInfo? {
+        ASRRuntimeLocator(
+            extraSearchURLs: localRecognitionRuntimeSearchURLs(
+                runtimeDirectory: runtimeDirectory,
+                configuredPath: configuredPath,
+                bundledRuntimeDirectory: bundledRuntimeDirectory
+            ),
+            environmentPath: environment["PATH"]
+        ).locate()
     }
 
     // MARK: Subprocess PATH

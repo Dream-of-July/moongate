@@ -198,6 +198,61 @@ final class ProcessRunnerTests: XCTestCase {
         XCTAssertEqual(lines.lines(.stdout), ["done"])
     }
 
+    // MARK: - Stall clock
+
+    private final class FakeClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: TimeInterval = 1_000
+        var now: TimeInterval { lock.lock(); defer { lock.unlock() }; return value }
+        func advance(_ seconds: TimeInterval) { lock.lock(); value += seconds; lock.unlock() }
+    }
+
+    /// Lid closed: wall time passes, the awake clock does not. A process that was
+    /// asleep with the Mac is not stuck, however long the sleep was.
+    func testTimeTheMacSpentAsleepIsNotSilence() async throws {
+        let clock = FakeClock()
+        let lines = Lines()
+        let (outcome, _) = try await run(
+            // Far longer in wall time than the stall limit.
+            "sleep 1.2; echo done",
+            ProcessRunOptions(stallTimeout: 0.3, stallCheckInterval: 0.1, stopPolicy: .killTree,
+                              stallClock: { clock.now }),
+            lines: lines
+        )
+        XCTAssertEqual(outcome.endReason, .exited)
+        XCTAssertEqual(outcome.status, 0)
+        XCTAssertEqual(lines.lines(.stdout), ["done"])
+    }
+
+    func testSilenceOnTheStallClockStopsTheRun() async throws {
+        let clock = FakeClock()
+        let spec = ProcessSpec(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"])
+        let started = Date()
+        let outcome = try await ProcessRunner().run(
+            spec,
+            options: ProcessRunOptions(
+                stallTimeout: 300, stallCheckInterval: 0.1, stopPolicy: .killTree,
+                onStart: { _ in
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { clock.advance(301) }
+                },
+                stallClock: { clock.now }
+            )
+        )
+        XCTAssertEqual(outcome.endReason, .stalled)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+    }
+
+    /// The default clock is the one that stands still while the Mac sleeps (the
+    /// one DispatchTime and the watchdog's timer use), not the wall clock.
+    func testDefaultStallClockIsTheAwakeClock() {
+        let before = TimeInterval(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
+        let value = ProcessRunOptions.awakeSeconds()
+        let after = TimeInterval(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
+        XCTAssertGreaterThanOrEqual(value, before)
+        XCTAssertLessThanOrEqual(value, after)
+        XCTAssertNil(ProcessRunOptions(stopPolicy: .killTree).stallClock)
+    }
+
     func testGrandchildHoldingThePipeCannotHoldTheRun() async throws {
         let lines = Lines()
         let (outcome, elapsed) = try await run(

@@ -1,0 +1,151 @@
+import Foundation
+import SwiftUI
+#if canImport(MoongateCore)
+import MoongateCore
+#endif
+
+/// The one download of recognition files, owned by the app instead of the Settings
+/// window: closing Settings lets it finish, reopening Settings shows it again, and only
+/// `cancel()` stops it.
+@MainActor
+final class LocalRecognitionModelDownload: ObservableObject {
+    static let shared = LocalRecognitionModelDownload()
+
+    struct Outcome: Equatable {
+        let modelID: String
+        let installedPath: String
+    }
+
+    /// What the download was started for, so its result lands in the right place
+    /// whether or not the Settings window is still there.
+    struct Request: Equatable {
+        var capabilityRequest: LocalRecognitionCapabilitySetupRequest?
+        var targetMode: SubtitleRecognitionMode
+    }
+
+    enum Phase: Equatable {
+        case idle
+        case downloading(progress: Double?)
+        case cancelling
+        case failed
+        /// Done while Settings was open; Settings applies it and calls `acknowledge()`.
+        case finished(Outcome)
+    }
+
+    typealias Install = @Sendable (
+        _ modelID: String,
+        _ progress: @escaping @Sendable (ASRProgress) -> Void
+    ) async throws -> ASRModelStatus
+
+    @Published private(set) var phase: Phase = .idle
+    private(set) var request: Request?
+
+    private var task: Task<Void, Never>?
+    private var runID = 0
+    private var isAttached = false
+    private var finishUnattended: ((Outcome, Request) -> Void)?
+
+    var isRunning: Bool {
+        switch phase {
+        case .downloading, .cancelling: return true
+        case .idle, .failed, .finished: return false
+        }
+    }
+
+    /// Starts the download unless one is running. `finishUnattended` applies the result
+    /// when no Settings window is open at the end; it must not capture view state.
+    func start(
+        modelID: String,
+        request: Request,
+        install: @escaping Install,
+        finishUnattended: @escaping (Outcome, Request) -> Void
+    ) {
+        guard task == nil else { return }
+        runID += 1
+        let runID = runID
+        self.request = request
+        self.finishUnattended = finishUnattended
+        phase = .downloading(progress: 0)
+        task = Task { [weak self] in
+            do {
+                let status = try await install(modelID) { progress in
+                    guard let fraction = progress.fraction else { return }
+                    Task { @MainActor in self?.report(fraction, runID: runID) }
+                }
+                if Task.isCancelled {
+                    self?.end(runID: runID, phase: .idle)
+                } else {
+                    self?.succeed(
+                        Outcome(modelID: modelID, installedPath: status.installedURL.path),
+                        runID: runID
+                    )
+                }
+            } catch {
+                let cancelled = Task.isCancelled || error is CancellationError
+                self?.end(runID: runID, phase: cancelled ? .idle : .failed)
+            }
+        }
+    }
+
+    /// The explicit Cancel button. The unfinished file is not kept.
+    func cancel() {
+        guard let task, phase != .cancelling else { return }
+        phase = .cancelling
+        task.cancel()
+    }
+
+    /// A newer request (another task asked for the same files) replaces the old one.
+    func retarget(_ request: Request) {
+        guard isRunning else { return }
+        self.request = request
+    }
+
+    /// Settings opened: results are handed to it from now on.
+    func attach() {
+        isAttached = true
+    }
+
+    /// Settings closed: a download still running finishes on its own.
+    func detach() {
+        isAttached = false
+    }
+
+    /// Settings has applied a finished download, or the person moved on from a failure.
+    func acknowledge() {
+        switch phase {
+        case .finished, .failed:
+            phase = .idle
+            request = nil
+        case .idle, .downloading, .cancelling:
+            break
+        }
+    }
+
+    private func report(_ fraction: Double, runID: Int) {
+        guard runID == self.runID, case .downloading = phase else { return }
+        phase = .downloading(progress: fraction)
+    }
+
+    private func succeed(_ outcome: Outcome, runID: Int) {
+        guard runID == self.runID else { return }
+        task = nil
+        if isAttached {
+            phase = .finished(outcome)
+            return
+        }
+        let request = request
+        let apply = finishUnattended
+        self.request = nil
+        finishUnattended = nil
+        phase = .idle
+        if let request { apply?(outcome, request) }
+    }
+
+    private func end(runID: Int, phase: Phase) {
+        guard runID == self.runID else { return }
+        task = nil
+        finishUnattended = nil
+        if phase == .idle { request = nil }
+        self.phase = phase
+    }
+}

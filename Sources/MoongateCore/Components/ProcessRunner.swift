@@ -69,6 +69,10 @@ public struct ProcessRunOptions: Sendable {
     /// While this returns true (the task is paused with SIGSTOP) the stall
     /// clock does not run.
     public var isSuspended: (@Sendable () -> Bool)?
+    /// A second sign of life next to stdout and stderr, read on every watchdog look:
+    /// a number that changes while the process still works, such as the size of the
+    /// file it writes. A change restarts the stall clock. nil: output only.
+    public var stallProgressProbe: (@Sendable () -> Int64?)?
     public var stopPolicy: ProcessStopPolicy
     /// How a stall is stopped, when it differs from `stopPolicy`. nil: `stopPolicy`.
     public var stallStopPolicy: ProcessStopPolicy?
@@ -80,6 +84,17 @@ public struct ProcessRunOptions: Sendable {
     public var eofGrace: TimeInterval
     /// Called with the pid right after launch, for example to register it for pausing.
     public var onStart: (@Sendable (Int32) -> Void)?
+    /// The clock the stall watchdog measures silence on, in seconds. nil:
+    /// `awakeSeconds`. Tests inject their own.
+    public var stallClock: (@Sendable () -> TimeInterval)?
+
+    /// Seconds this Mac has been awake since boot. It stands still during system
+    /// sleep, like the watchdog's timer, so time spent asleep is not counted as
+    /// silence: a wall clock would make the first look after a long sleep see the
+    /// whole sleep as a stall and stop a healthy process.
+    public static func awakeSeconds() -> TimeInterval {
+        TimeInterval(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
+    }
 
     public init(
         lineStreams: Set<ProcessStream> = [.stdout],
@@ -89,11 +104,13 @@ public struct ProcessRunOptions: Sendable {
         stallTimeout: TimeInterval? = nil,
         stallCheckInterval: TimeInterval? = nil,
         isSuspended: (@Sendable () -> Bool)? = nil,
+        stallProgressProbe: (@Sendable () -> Int64?)? = nil,
         stopPolicy: ProcessStopPolicy,
         stallStopPolicy: ProcessStopPolicy? = nil,
         trimsUnterminatedLastLine: Bool = false,
         eofGrace: TimeInterval = 5,
-        onStart: (@Sendable (Int32) -> Void)? = nil
+        onStart: (@Sendable (Int32) -> Void)? = nil,
+        stallClock: (@Sendable () -> TimeInterval)? = nil
     ) {
         self.lineStreams = lineStreams
         self.collectStdout = collectStdout
@@ -102,11 +119,13 @@ public struct ProcessRunOptions: Sendable {
         self.stallTimeout = stallTimeout
         self.stallCheckInterval = stallCheckInterval
         self.isSuspended = isSuspended
+        self.stallProgressProbe = stallProgressProbe
         self.stopPolicy = stopPolicy
         self.stallStopPolicy = stallStopPolicy
         self.trimsUnterminatedLastLine = trimsUnterminatedLastLine
         self.eofGrace = eofGrace
         self.onStart = onStart
+        self.stallClock = stallClock
     }
 }
 
@@ -187,7 +206,9 @@ private final class ProcessRunState: @unchecked Sendable {
     private var stopSignalSent = false
     /// The process was exiting right after the stop signal was sent.
     private var exitingAtSignal = false
-    private var lastActivity = Date()
+    /// On `now()`'s clock, not the wall clock.
+    private var lastActivity: TimeInterval = 0
+    private var lastProbeValue: Int64?
     private var resumed = false
     private var buffers: [ProcessStream: Data] = [:]
     private var stdoutData = Data()
@@ -380,6 +401,8 @@ private final class ProcessRunState: @unchecked Sendable {
                 // A paused process is silent by design: keep the clock fresh instead of killing it.
                 if self.options.isSuspended?() == true {
                     self.touch()
+                } else if self.probeMoved() {
+                    self.touch()
                 } else if self.silence() > stall {
                     self.stop(.stalled)
                 }
@@ -408,24 +431,41 @@ private final class ProcessRunState: @unchecked Sendable {
 
     private func touch() {
         lock.lock()
-        lastActivity = Date()
+        lastActivity = now()
         lock.unlock()
+    }
+
+    /// True when `stallProgressProbe` reports another value than at the last look.
+    private func probeMoved() -> Bool {
+        guard let probe = options.stallProgressProbe else { return false }
+        let value = probe()
+        lock.lock()
+        defer { lock.unlock() }
+        let moved = value != lastProbeValue
+        lastProbeValue = value
+        return moved
+    }
+
+    private func now() -> TimeInterval {
+        options.stallClock?() ?? ProcessRunOptions.awakeSeconds()
     }
 
     private func silence() -> TimeInterval {
         lock.lock()
         defer { lock.unlock() }
-        return Date().timeIntervalSince(lastActivity)
+        return now() - lastActivity
     }
 
     // MARK: - State
 
     /// Returns the stop reason when a stop was requested before the launch.
     private func register(_ process: Process) -> ProcessEndReason? {
+        let probeValue = options.stallProgressProbe?()
         lock.lock()
         defer { lock.unlock() }
         self.process = process
-        lastActivity = Date()
+        lastActivity = now()
+        lastProbeValue = probeValue
         return endReason
     }
 
@@ -459,7 +499,7 @@ private final class ProcessRunState: @unchecked Sendable {
     private func consume(_ data: Data, from stream: ProcessStream) -> [String] {
         lock.lock()
         defer { lock.unlock() }
-        lastActivity = Date()
+        lastActivity = now()
         switch stream {
         case .stdout:
             if options.collectStdout { stdoutData.append(data) }

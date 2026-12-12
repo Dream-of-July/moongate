@@ -4328,17 +4328,20 @@ public struct SidecarLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
     public let modelURL: URL
     public let workDirectoryURL: URL
     public let modelID: String
+    public let watchdog: LocalRecognitionWatchdog
 
     public init(
         executableURL: URL,
         modelURL: URL,
         workDirectoryURL: URL,
-        modelID: String = "sidecar:local-precise"
+        modelID: String = "sidecar:local-precise",
+        watchdog: LocalRecognitionWatchdog = .standard
     ) {
         self.executableURL = executableURL
         self.modelURL = modelURL
         self.workDirectoryURL = workDirectoryURL
         self.modelID = modelID
+        self.watchdog = watchdog
     }
 
     public func generateSourceSubtitle(
@@ -4403,84 +4406,21 @@ public struct SidecarLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
         outputURL: URL,
         control: TaskControlToken?
     ) async throws {
-        let state = ASRCommandProcessState()
-        let status: Int32 = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
-                let process = Process()
-                process.executableURL = executableURL
-                process.arguments = [
-                    "--input", videoFile.path,
-                    "--output", outputURL.path,
-                    "--language", normalizedSidecarLanguage(languageCode),
-                    "--model", modelURL.path,
-                    "--format", "srt"
-                ]
-                process.standardInput = FileHandle.nullDevice
-
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                process.standardOutput = outPipe
-                process.standardError = errPipe
-
-                let ioGroup = DispatchGroup()
-                ioGroup.enter()
-                ioGroup.enter()
-                outPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let data = handle.availableData
-                    if data.isEmpty {
-                        handle.readabilityHandler = nil
-                        ioGroup.leave()
-                        return
-                    }
-                    _ = state.consume(data, stream: .stdout)
-                }
-                errPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let data = handle.availableData
-                    if data.isEmpty {
-                        handle.readabilityHandler = nil
-                        ioGroup.leave()
-                        return
-                    }
-                    _ = state.consume(data, stream: .stderr)
-                }
-                process.terminationHandler = { finished in
-                    let terminationStatus = finished.terminationStatus
-                    DispatchQueue.global().async {
-                        _ = ioGroup.wait(timeout: .now() + 5)
-                        outPipe.fileHandleForReading.readabilityHandler = nil
-                        errPipe.fileHandleForReading.readabilityHandler = nil
-                        _ = state.flushRemainder()
-                        control?.setActivePID(0)
-                        state.resumeOnce {
-                            continuation.resume(returning: terminationStatus)
-                        }
-                    }
-                }
-
-                do {
-                    try process.run()
-                } catch {
-                    process.terminationHandler = nil
-                    outPipe.fileHandleForReading.readabilityHandler = nil
-                    errPipe.fileHandleForReading.readabilityHandler = nil
-                    ioGroup.leave()
-                    ioGroup.leave()
-                    state.resumeOnce {
-                        continuation.resume(throwing: error)
-                    }
-                    return
-                }
-                if state.register(process) {
-                    TaskControlToken.signalTree(process.processIdentifier, SIGKILL)
-                }
-                control?.setActivePID(process.processIdentifier)
-            }
-        } onCancel: {
-            state.cancel()
-        }
-        if state.isCancelled { throw CancellationError() }
-        guard status == 0 else {
-            throw LocalASRSidecarError.processFailed(status: status, stderrTail: state.stderrTail)
+        let result = try await LocalRecognitionProcess.run(
+            executableURL: executableURL,
+            arguments: [
+                "--input", videoFile.path,
+                "--output", outputURL.path,
+                "--language", normalizedSidecarLanguage(languageCode),
+                "--model", modelURL.path,
+                "--format", "srt"
+            ],
+            outputURL: outputURL,
+            control: control,
+            watchdog: watchdog
+        )
+        guard result.status == 0 else {
+            throw LocalASRSidecarError.processFailed(status: result.status, stderrTail: result.stderrTail)
         }
     }
 
@@ -4746,7 +4686,11 @@ public protocol ASRAudioActivityDetector: Sendable {
 }
 
 public struct ProcessASRAudioExtractor: ASRAudioExtractor {
-    public init() {}
+    public let watchdog: LocalRecognitionWatchdog
+
+    public init(watchdog: LocalRecognitionWatchdog = .standard) {
+        self.watchdog = watchdog
+    }
 
     public func extractAudio(
         plan: ASRAudioExtractionPlan,
@@ -4760,78 +4704,15 @@ public struct ProcessASRAudioExtractor: ASRAudioExtractor {
             withIntermediateDirectories: true
         )
         progress(ASRProgress(phase: .audioExtract, completedUnits: 0, totalUnits: 1))
-        let state = ASRCommandProcessState()
-        let status: Int32 = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
-                let process = Process()
-                process.executableURL = plan.ffmpegURL
-                process.arguments = plan.arguments
-                process.standardInput = FileHandle.nullDevice
-
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                process.standardOutput = outPipe
-                process.standardError = errPipe
-
-                let ioGroup = DispatchGroup()
-                ioGroup.enter()
-                ioGroup.enter()
-                outPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let data = handle.availableData
-                    if data.isEmpty {
-                        handle.readabilityHandler = nil
-                        ioGroup.leave()
-                        return
-                    }
-                    _ = state.consume(data, stream: .stdout)
-                }
-                errPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let data = handle.availableData
-                    if data.isEmpty {
-                        handle.readabilityHandler = nil
-                        ioGroup.leave()
-                        return
-                    }
-                    _ = state.consume(data, stream: .stderr)
-                }
-                process.terminationHandler = { finished in
-                    let terminationStatus = finished.terminationStatus
-                    DispatchQueue.global().async {
-                        _ = ioGroup.wait(timeout: .now() + 5)
-                        outPipe.fileHandleForReading.readabilityHandler = nil
-                        errPipe.fileHandleForReading.readabilityHandler = nil
-                        _ = state.flushRemainder()
-                        control?.setActivePID(0)
-                        state.resumeOnce {
-                            continuation.resume(returning: terminationStatus)
-                        }
-                    }
-                }
-
-                do {
-                    try process.run()
-                } catch {
-                    process.terminationHandler = nil
-                    outPipe.fileHandleForReading.readabilityHandler = nil
-                    errPipe.fileHandleForReading.readabilityHandler = nil
-                    ioGroup.leave()
-                    ioGroup.leave()
-                    state.resumeOnce {
-                        continuation.resume(throwing: error)
-                    }
-                    return
-                }
-                if state.register(process) {
-                    TaskControlToken.signalTree(process.processIdentifier, SIGKILL)
-                }
-                control?.setActivePID(process.processIdentifier)
-            }
-        } onCancel: {
-            state.cancel()
-        }
-        if state.isCancelled { throw CancellationError() }
-        guard status == 0 else {
-            throw ASRAudioExtractorError.processFailed(status: status, stderrTail: state.stderrTail)
+        let result = try await LocalRecognitionProcess.run(
+            executableURL: plan.ffmpegURL,
+            arguments: plan.arguments,
+            outputURL: plan.outputURL,
+            control: control,
+            watchdog: watchdog
+        )
+        guard result.status == 0 else {
+            throw ASRAudioExtractorError.processFailed(status: result.status, stderrTail: result.stderrTail)
         }
         guard FileManager.default.fileExists(atPath: plan.outputURL.path) else {
             throw ASRAudioExtractorError.missingOutput(plan.outputURL)
@@ -4842,7 +4723,11 @@ public struct ProcessASRAudioExtractor: ASRAudioExtractor {
 }
 
 public struct ProcessASRAudioActivityDetector: ASRAudioActivityDetector {
-    public init() {}
+    public let watchdog: LocalRecognitionWatchdog
+
+    public init(watchdog: LocalRecognitionWatchdog = .standard) {
+        self.watchdog = watchdog
+    }
 
     public func detectActivity(
         audioURL: URL,
@@ -4852,79 +4737,18 @@ public struct ProcessASRAudioActivityDetector: ASRAudioActivityDetector {
         try Task.checkCancellation()
         try await control?.gate()
         let plan = ASRAudioActivityDetectionPlan(ffmpegURL: ffmpegURL, audioURL: audioURL)
-        let state = ASRCommandProcessState()
         let lines = LockedStringLines()
-        let status: Int32 = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
-                let process = Process()
-                process.executableURL = plan.ffmpegURL
-                process.arguments = plan.arguments
-                process.standardInput = FileHandle.nullDevice
-
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                process.standardOutput = outPipe
-                process.standardError = errPipe
-
-                let ioGroup = DispatchGroup()
-                ioGroup.enter()
-                ioGroup.enter()
-                outPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let data = handle.availableData
-                    if data.isEmpty {
-                        handle.readabilityHandler = nil
-                        ioGroup.leave()
-                        return
-                    }
-                    lines.append(contentsOf: state.consume(data, stream: .stdout))
-                }
-                errPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let data = handle.availableData
-                    if data.isEmpty {
-                        handle.readabilityHandler = nil
-                        ioGroup.leave()
-                        return
-                    }
-                    lines.append(contentsOf: state.consume(data, stream: .stderr))
-                }
-                process.terminationHandler = { finished in
-                    let terminationStatus = finished.terminationStatus
-                    DispatchQueue.global().async {
-                        _ = ioGroup.wait(timeout: .now() + 5)
-                        outPipe.fileHandleForReading.readabilityHandler = nil
-                        errPipe.fileHandleForReading.readabilityHandler = nil
-                        lines.append(contentsOf: state.flushRemainder())
-                        control?.setActivePID(0)
-                        state.resumeOnce {
-                            continuation.resume(returning: terminationStatus)
-                        }
-                    }
-                }
-
-                do {
-                    try process.run()
-                } catch {
-                    process.terminationHandler = nil
-                    outPipe.fileHandleForReading.readabilityHandler = nil
-                    errPipe.fileHandleForReading.readabilityHandler = nil
-                    ioGroup.leave()
-                    ioGroup.leave()
-                    state.resumeOnce {
-                        continuation.resume(throwing: error)
-                    }
-                    return
-                }
-                if state.register(process) {
-                    TaskControlToken.signalTree(process.processIdentifier, SIGKILL)
-                }
-                control?.setActivePID(process.processIdentifier)
-            }
-        } onCancel: {
-            state.cancel()
+        let result = try await LocalRecognitionProcess.run(
+            executableURL: plan.ffmpegURL,
+            arguments: plan.arguments,
+            outputURL: nil,
+            control: control,
+            watchdog: watchdog
+        ) { line in
+            lines.append(contentsOf: [line])
         }
-        if state.isCancelled { throw CancellationError() }
-        guard status == 0 else {
-            throw ASRAudioActivityDetectorError.processFailed(status: status, stderrTail: state.stderrTail)
+        guard result.status == 0 else {
+            throw ASRAudioActivityDetectorError.processFailed(status: result.status, stderrTail: result.stderrTail)
         }
         return ASRAudioActivity.parseSilencedetectOutput(lines.joined())
     }
@@ -5376,13 +5200,16 @@ public protocol ASRCommandRunner: Sendable {
 public struct ProcessASRCommandRunner: ASRCommandRunner {
     public let environment: [String: String]
     public let currentDirectoryURL: URL?
+    public let watchdog: LocalRecognitionWatchdog
 
     public init(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        currentDirectoryURL: URL? = nil
+        currentDirectoryURL: URL? = nil,
+        watchdog: LocalRecognitionWatchdog = .standard
     ) {
         self.environment = environment
         self.currentDirectoryURL = currentDirectoryURL
+        self.watchdog = watchdog
     }
 
     public func runWhisper(
@@ -5390,80 +5217,17 @@ public struct ProcessASRCommandRunner: ASRCommandRunner {
         control: TaskControlToken? = nil,
         onLine: @escaping @Sendable (String) -> Void
     ) async throws -> ASRCommandResult {
-        let state = ASRCommandProcessState()
-        let status: Int32 = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
-                let process = Process()
-                process.executableURL = plan.executableURL
-                process.arguments = plan.arguments
-                process.environment = environment
-                if let currentDirectoryURL { process.currentDirectoryURL = currentDirectoryURL }
-                process.standardInput = FileHandle.nullDevice
-
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                process.standardOutput = outPipe
-                process.standardError = errPipe
-
-                let ioGroup = DispatchGroup()
-                ioGroup.enter()
-                ioGroup.enter()
-
-                outPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let data = handle.availableData
-                    if data.isEmpty {
-                        handle.readabilityHandler = nil
-                        ioGroup.leave()
-                        return
-                    }
-                    for line in state.consume(data, stream: .stdout) { onLine(line) }
-                }
-                errPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let data = handle.availableData
-                    if data.isEmpty {
-                        handle.readabilityHandler = nil
-                        ioGroup.leave()
-                        return
-                    }
-                    for line in state.consume(data, stream: .stderr) { onLine(line) }
-                }
-                process.terminationHandler = { finished in
-                    let terminationStatus = finished.terminationStatus
-                    DispatchQueue.global().async {
-                        _ = ioGroup.wait(timeout: .now() + 5)
-                        outPipe.fileHandleForReading.readabilityHandler = nil
-                        errPipe.fileHandleForReading.readabilityHandler = nil
-                        for line in state.flushRemainder() { onLine(line) }
-                        control?.setActivePID(0)
-                        state.resumeOnce {
-                            continuation.resume(returning: terminationStatus)
-                        }
-                    }
-                }
-
-                do {
-                    try process.run()
-                } catch {
-                    process.terminationHandler = nil
-                    outPipe.fileHandleForReading.readabilityHandler = nil
-                    errPipe.fileHandleForReading.readabilityHandler = nil
-                    ioGroup.leave()
-                    ioGroup.leave()
-                    state.resumeOnce {
-                        continuation.resume(throwing: error)
-                    }
-                    return
-                }
-                if state.register(process) {
-                    TaskControlToken.signalTree(process.processIdentifier, SIGKILL)
-                }
-                control?.setActivePID(process.processIdentifier)
-            }
-        } onCancel: {
-            state.cancel()
-        }
-        if state.isCancelled { throw CancellationError() }
-        return ASRCommandResult(status: status, stderrTail: state.stderrTail)
+        let result = try await LocalRecognitionProcess.run(
+            executableURL: plan.executableURL,
+            arguments: plan.arguments,
+            environment: environment,
+            currentDirectoryURL: currentDirectoryURL,
+            outputURL: plan.outputJSONURL,
+            control: control,
+            watchdog: watchdog,
+            onLine: onLine
+        )
+        return ASRCommandResult(status: result.status, stderrTail: result.stderrTail)
     }
 }
 
@@ -6086,112 +5850,106 @@ public struct WhisperCppSpeechRecognizer: SpeechRecognizer {
     }
 }
 
-private final class ASRCommandProcessState: @unchecked Sendable {
-    enum Stream {
-        case stdout
-        case stderr
+/// When a local recognition child process counts as hung: no stdout or stderr output and
+/// no growth of its output file for `stallTimeout` seconds. Loading a model and long
+/// quiet passages are silent for a while, so the default is generous; progress lines
+/// count as output.
+public struct LocalRecognitionWatchdog: Sendable, Equatable {
+    public var stallTimeout: TimeInterval
+    /// How often the watchdog looks. nil: the shared runner's default.
+    public var checkInterval: TimeInterval?
+    /// Seconds between SIGTERM and SIGKILL once the process is given up on.
+    public var terminateGrace: TimeInterval
+
+    public init(
+        stallTimeout: TimeInterval = 5 * 60,
+        checkInterval: TimeInterval? = nil,
+        terminateGrace: TimeInterval = 5
+    ) {
+        self.stallTimeout = stallTimeout
+        self.checkInterval = checkInterval
+        self.terminateGrace = terminateGrace
     }
 
-    private let lock = NSLock()
-    private var process: Process?
-    private var cancelled = false
-    private var resumed = false
-    private var stdoutRemainder = Data()
-    private var stderrRemainder = Data()
-    private var stderrStorage = Data()
-    private let stderrLimit = 16 * 1024
+    public static let standard = LocalRecognitionWatchdog()
+}
 
-    var isCancelled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelled
+/// Local recognition was silent for too long and has been stopped.
+public struct LocalRecognitionStalledError: LocalizedError, FailureCarrying, Equatable {
+    public init() {}
+
+    public var errorDescription: String? {
+        CoreL10n.t(L.Core.errorLocalRecognitionStalled)
     }
 
-    var stderrTail: String {
-        lock.lock()
-        defer { lock.unlock() }
-        return String(decoding: stderrStorage, as: UTF8.self)
+    /// A recognition failure of the local engine. Not `recognitionUnavailable`: the
+    /// files are in place, so the way out is to try again, not to set recognition up.
+    public var failure: Failure {
+        Failure(kind: .other, stage: .transcribe, recognitionEngine: .local, detail: errorDescription)
     }
+}
 
-    func register(_ process: Process) -> Bool {
-        lock.lock()
-        if cancelled {
-            lock.unlock()
-            return true
+/// Runs one local recognition child process (ffmpeg, whisper-cli, a sidecar) on the
+/// shared runner. A cancelled task kills the process tree at once, as before; a stall
+/// ends it with SIGTERM, then SIGKILL, and throws `LocalRecognitionStalledError`.
+enum LocalRecognitionProcess {
+    static func run(
+        executableURL: URL,
+        arguments: [String],
+        environment: [String: String]? = nil,
+        currentDirectoryURL: URL? = nil,
+        outputURL: URL?,
+        control: TaskControlToken?,
+        watchdog: LocalRecognitionWatchdog,
+        onLine: @escaping @Sendable (String) -> Void = { _ in }
+    ) async throws -> (status: Int32, stderrTail: String) {
+        var outputSize: (@Sendable () -> Int64?)?
+        if let outputPath = outputURL?.path {
+            outputSize = {
+                (try? FileManager.default.attributesOfItem(atPath: outputPath)[.size] as? NSNumber)?.int64Value
+            }
         }
-        self.process = process
-        lock.unlock()
-        return false
-    }
-
-    func cancel() {
-        let process: Process?
-        lock.lock()
-        cancelled = true
-        process = self.process
-        lock.unlock()
-        if let process, process.isRunning {
-            TaskControlToken.signalTree(process.processIdentifier, SIGKILL)
+        let outcome: ProcessOutcome
+        do {
+            defer { control?.setActivePID(0) }
+            outcome = try await ProcessRunner().run(
+                ProcessSpec(
+                    executable: executableURL,
+                    arguments: arguments,
+                    environment: environment,
+                    currentDirectory: currentDirectoryURL
+                ),
+                options: ProcessRunOptions(
+                    lineStreams: [.stdout, .stderr],
+                    stderrTailBytes: 16 * 1024,
+                    stallTimeout: watchdog.stallTimeout,
+                    stallCheckInterval: watchdog.checkInterval,
+                    // A paused task is stopped with SIGSTOP: silent by design.
+                    isSuspended: { control?.isPaused ?? false },
+                    stallProgressProbe: outputSize,
+                    stopPolicy: .killTree,
+                    stallStopPolicy: .terminateThenKill(grace: watchdog.terminateGrace, scope: .tree),
+                    eofGrace: 5,
+                    onStart: { pid in control?.setActivePID(pid) }
+                )
+            ) { _, line in
+                onLine(line)
+            }
+        } catch let error as ProcessLaunchError {
+            throw error.cause
         }
-    }
-
-    func consume(_ data: Data, stream: Stream) -> [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        if stream == .stderr { appendStderrLocked(data) }
-        var buffer = stream == .stdout ? stdoutRemainder : stderrRemainder
-        buffer.append(data)
-        let lines = extractLines(from: &buffer)
-        if stream == .stdout {
-            stdoutRemainder = buffer
-        } else {
-            stderrRemainder = buffer
+        switch outcome.endReason {
+        case .cancelled:
+            throw CancellationError()
+        case .stalled:
+            DiagnosticLog.shared.error(
+                "\(executableURL.lastPathComponent) produced no output for \(Int(watchdog.stallTimeout))s; stopped",
+                category: "local-asr"
+            )
+            throw LocalRecognitionStalledError()
+        case .exited, .timedOut:
+            return (outcome.status, outcome.stderrTail)
         }
-        return lines
-    }
-
-    func flushRemainder() -> [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        var lines: [String] = []
-        if !stdoutRemainder.isEmpty {
-            lines.append(String(decoding: stdoutRemainder, as: UTF8.self))
-            stdoutRemainder.removeAll(keepingCapacity: true)
-        }
-        if !stderrRemainder.isEmpty {
-            lines.append(String(decoding: stderrRemainder, as: UTF8.self))
-            stderrRemainder.removeAll(keepingCapacity: true)
-        }
-        return lines
-    }
-
-    func resumeOnce(_ body: () -> Void) {
-        lock.lock()
-        guard !resumed else {
-            lock.unlock()
-            return
-        }
-        resumed = true
-        lock.unlock()
-        body()
-    }
-
-    private func appendStderrLocked(_ data: Data) {
-        stderrStorage.append(data)
-        if stderrStorage.count > stderrLimit {
-            stderrStorage.removeFirst(stderrStorage.count - stderrLimit)
-        }
-    }
-
-    private func extractLines(from data: inout Data) -> [String] {
-        var lines: [String] = []
-        while let index = data.firstIndex(of: 0x0A) {
-            let lineData = data[..<index]
-            let next = data.index(after: index)
-            data.removeSubrange(..<next)
-            lines.append(String(decoding: lineData, as: UTF8.self).trimmingCharacters(in: CharacterSet(charactersIn: "\r")))
-        }
-        return lines
     }
 }
 
@@ -6376,7 +6134,7 @@ public struct ASRRuntimeLocator: Sendable {
     public let runtimeManifestFileName: String
 
     public init(
-        candidateNames: [String] = ["whisper-cli", "whisper-cli.exe"],
+        candidateNames: [String] = ComponentLocator.localRecognitionRuntimeNames,
         extraSearchURLs: [URL] = [],
         environmentPath: String? = ProcessInfo.processInfo.environment["PATH"],
         runtimeManifestFileName: String = Self.runtimeManifestFileName
@@ -6443,9 +6201,12 @@ public struct ASRRuntimeLocator: Sendable {
                 urls.append(url)
             }
         }
-        let pathEntries = (environmentPath ?? "")
-            .split(separator: ":")
-            .map { URL(fileURLWithPath: String($0), isDirectory: true) }
+        // PATH is read the way every other executable lookup reads it.
+        let pathEntries = ComponentLocator(
+            environment: ["PATH": environmentPath ?? ""],
+            managedBinDirectory: nil,
+            isExecutable: { _ in false }
+        ).pathDirectories.map { URL(fileURLWithPath: $0, isDirectory: true) }
         for dir in pathEntries {
             urls.append(contentsOf: candidateNames.map { dir.appendingPathComponent($0, isDirectory: false) })
         }
@@ -6587,7 +6348,9 @@ public struct ASRModelStore: Sendable {
     public func delete(model: ASRModelInfo) throws {
         try validateFileName(model.fileName)
         let fm = FileManager.default
-        for url in [installedURL(for: model), stagedURL(for: model)] where fm.fileExists(atPath: url.path) {
+        let staged = stagedURL(for: model)
+        let resumeInfo = ASRModelDownloadResumeInfo.url(forPartialFile: staged)
+        for url in [installedURL(for: model), staged, resumeInfo] where fm.fileExists(atPath: url.path) {
             try fm.removeItem(at: url)
         }
     }
@@ -6659,6 +6422,33 @@ public protocol ASRModelDownloadClient: Sendable {
     ) async throws
 }
 
+/// What the server said about the file a partial download belongs to. Kept next to the
+/// partial file, so a later attempt can ask for the rest of that same file.
+struct ASRModelDownloadResumeInfo: Codable, Equatable, Sendable {
+    /// A strong ETag or, without one, the Last-Modified date: what `If-Range` accepts.
+    var validator: String?
+    var totalBytes: Int64
+
+    static func url(forPartialFile url: URL) -> URL {
+        url.appendingPathExtension("resume")
+    }
+
+    static func validator(from response: HTTPURLResponse) -> String? {
+        if let etag = response.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: .whitespaces),
+           !etag.isEmpty, !etag.hasPrefix("W/") {
+            return etag
+        }
+        let modified = response.value(forHTTPHeaderField: "Last-Modified")?.trimmingCharacters(in: .whitespaces)
+        return modified.flatMap { $0.isEmpty ? nil : $0 }
+    }
+}
+
+/// Downloads a model file, continuing a partial file left by an earlier attempt.
+///
+/// A partial file at the destination is kept and the rest is asked for with an HTTP
+/// `Range` request. The download starts over when the server answers 200 instead of
+/// 206, when the answer is for another range or another total size, or when nothing
+/// usable is known about the partial file. The caller verifies the finished file.
 public struct URLSessionASRModelDownloadClient: ASRModelDownloadClient {
     private let session: URLSession
 
@@ -6676,37 +6466,104 @@ public struct URLSessionASRModelDownloadClient: ASRModelDownloadClient {
             at: destinationURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        if fm.fileExists(atPath: destinationURL.path) {
-            try fm.removeItem(at: destinationURL)
+        let resumeInfoURL = ASRModelDownloadResumeInfo.url(forPartialFile: destinationURL)
+        let resumeInfo = (try? Data(contentsOf: resumeInfoURL)).flatMap {
+            try? JSONDecoder().decode(ASRModelDownloadResumeInfo.self, from: $0)
         }
-        fm.createFile(atPath: destinationURL.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: destinationURL)
-        defer { try? handle.close() }
+        var existingBytes = Self.fileSize(destinationURL) ?? 0
+        if existingBytes > 0, resumeInfo == nil || resumeInfo?.totalBytes != model.sizeBytes
+            || existingBytes > model.sizeBytes {
+            // Nothing says which file these bytes belong to, or it is not this one.
+            existingBytes = 0
+        }
+        if existingBytes > 0, existingBytes == model.sizeBytes {
+            // Everything arrived before the last attempt ended; the caller checks the hash.
+            progress(ASRProgress(
+                phase: .modelDownload,
+                completedUnits: Double(existingBytes),
+                totalUnits: Double(model.sizeBytes)
+            ))
+            return
+        }
 
-        let (bytes, response) = try await session.bytes(from: model.downloadURL)
+        var request = URLRequest(url: model.downloadURL)
+        if existingBytes > 0 {
+            request.setValue("bytes=\(existingBytes)-", forHTTPHeaderField: "Range")
+            if let validator = resumeInfo?.validator {
+                request.setValue(validator, forHTTPHeaderField: "If-Range")
+            }
+        }
+        var (bytes, response) = try await session.bytes(for: request)
+        var startOffset: Int64 = 0
+        if existingBytes > 0 {
+            if let http = response as? HTTPURLResponse, http.statusCode == 206,
+               Self.contentRange(of: http).map({ $0.start == existingBytes && $0.total == model.sizeBytes }) == true,
+               resumeInfo?.validator == nil
+                || ASRModelDownloadResumeInfo.validator(from: http) == nil
+                || ASRModelDownloadResumeInfo.validator(from: http) == resumeInfo?.validator {
+                startOffset = existingBytes
+            } else if let http = response as? HTTPURLResponse, http.statusCode == 200 {
+                // The server sent the whole file: start over with this answer.
+                startOffset = 0
+            } else {
+                // A range that cannot be satisfied or does not fit: ask again for everything.
+                bytes.task.cancel()
+                (bytes, response) = try await session.bytes(for: URLRequest(url: model.downloadURL))
+                startOffset = 0
+            }
+        }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw URLError(.badServerResponse)
         }
-        let totalBytes = response.expectedContentLength > 0
-            ? response.expectedContentLength
-            : model.sizeBytes
-        progress(ASRProgress(phase: .modelDownload, completedUnits: 0, totalUnits: Double(totalBytes)))
 
-        var receivedBytes: Int64 = 0
+        let totalBytes: Int64
+        if startOffset > 0 {
+            totalBytes = model.sizeBytes
+        } else {
+            totalBytes = response.expectedContentLength > 0 ? response.expectedContentLength : model.sizeBytes
+            try? fm.removeItem(at: resumeInfoURL)
+            if fm.fileExists(atPath: destinationURL.path) {
+                try fm.removeItem(at: destinationURL)
+            }
+            fm.createFile(atPath: destinationURL.path, contents: nil)
+            if let http = response as? HTTPURLResponse {
+                let info = ASRModelDownloadResumeInfo(
+                    validator: ASRModelDownloadResumeInfo.validator(from: http),
+                    totalBytes: totalBytes
+                )
+                try? JSONEncoder().encode(info).write(to: resumeInfoURL, options: .atomic)
+            }
+        }
+        let handle = try FileHandle(forWritingTo: destinationURL)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        progress(ASRProgress(
+            phase: .modelDownload,
+            completedUnits: Double(startOffset),
+            totalUnits: Double(totalBytes)
+        ))
+
+        var receivedBytes = startOffset
         var buffer = Data()
         buffer.reserveCapacity(64 * 1024)
-        for try await byte in bytes {
-            buffer.append(byte)
-            if buffer.count >= 64 * 1024 {
-                try handle.write(contentsOf: buffer)
-                receivedBytes += Int64(buffer.count)
-                buffer.removeAll(keepingCapacity: true)
-                progress(ASRProgress(
-                    phase: .modelDownload,
-                    completedUnits: Double(receivedBytes),
-                    totalUnits: Double(totalBytes)
-                ))
+        do {
+            for try await byte in bytes {
+                buffer.append(byte)
+                if buffer.count >= 64 * 1024 {
+                    try handle.write(contentsOf: buffer)
+                    receivedBytes += Int64(buffer.count)
+                    buffer.removeAll(keepingCapacity: true)
+                    progress(ASRProgress(
+                        phase: .modelDownload,
+                        completedUnits: Double(receivedBytes),
+                        totalUnits: Double(totalBytes)
+                    ))
+                }
             }
+        } catch {
+            // Keep what arrived before the connection dropped, for the next attempt.
+            if !buffer.isEmpty { try? handle.write(contentsOf: buffer) }
+            throw error
         }
         if !buffer.isEmpty {
             try handle.write(contentsOf: buffer)
@@ -6717,6 +6574,21 @@ public struct URLSessionASRModelDownloadClient: ASRModelDownloadClient {
             completedUnits: Double(receivedBytes),
             totalUnits: Double(totalBytes)
         ))
+    }
+
+    private static func fileSize(_ url: URL) -> Int64? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value
+    }
+
+    /// `Content-Range: bytes 100-199/200` as (start: 100, total: 200).
+    private static func contentRange(of response: HTTPURLResponse) -> (start: Int64, total: Int64)? {
+        guard let value = response.value(forHTTPHeaderField: "Content-Range")?.lowercased(),
+              value.hasPrefix("bytes ") else { return nil }
+        let parts = value.dropFirst("bytes ".count).split(separator: "/")
+        guard parts.count == 2,
+              let start = parts[0].split(separator: "-").first.flatMap({ Int64($0.trimmingCharacters(in: .whitespaces)) }),
+              let total = Int64(parts[1].trimmingCharacters(in: .whitespaces)) else { return nil }
+        return (start, total)
     }
 }
 
@@ -6815,18 +6687,21 @@ public struct ASRModelInstaller: Sendable {
         let fm = FileManager.default
         let stagedURL = store.stagedURL(for: model)
         let installedURL = store.installedURL(for: model)
-        if fm.fileExists(atPath: stagedURL.path) {
-            try fm.removeItem(at: stagedURL)
+        let resumeInfoURL = ASRModelDownloadResumeInfo.url(forPartialFile: stagedURL)
+        func discardPartialDownload() {
+            try? fm.removeItem(at: stagedURL)
+            try? fm.removeItem(at: resumeInfoURL)
         }
 
         do {
+            // A partial file from an earlier attempt stays: the downloader continues it.
             try await downloader.downloadModel(model, to: stagedURL, progress: progress)
             guard fm.fileExists(atPath: stagedURL.path) else {
                 throw ASRModelInstallerError.missingDownloadedFile(stagedURL)
             }
             let actualSha256 = try ASRModelStore.sha256(of: stagedURL)
             guard actualSha256.lowercased() == model.sha256.lowercased() else {
-                try? fm.removeItem(at: stagedURL)
+                discardPartialDownload()
                 throw ASRModelInstallerError.hashMismatch(
                     modelID: model.id,
                     expected: model.sha256,
@@ -6837,6 +6712,7 @@ public struct ASRModelInstaller: Sendable {
                 try fm.removeItem(at: installedURL)
             }
             try fm.moveItem(at: stagedURL, to: installedURL)
+            try? fm.removeItem(at: resumeInfoURL)
             progress(ASRProgress(
                 phase: .modelDownload,
                 completedUnits: Double(model.sizeBytes),
@@ -6844,8 +6720,10 @@ public struct ASRModelInstaller: Sendable {
             ))
             return try store.status(for: model)
         } catch {
-            if fm.fileExists(atPath: stagedURL.path) {
-                try? fm.removeItem(at: stagedURL)
+            // A dropped connection keeps the partial file so the next attempt continues
+            // it. A cancelled download leaves nothing behind, as before.
+            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                discardPartialDownload()
             }
             throw error
         }
