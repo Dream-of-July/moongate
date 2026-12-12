@@ -116,6 +116,14 @@ public final class PipelineRunner {
         /// In memory only, and read only while the stage is `.failed`. The fix action and
         /// the library's failure kind come from it alone, never from the failure text.
         public var failure: MoongateCore.Failure? = nil
+        /// The cloud-recognition subtitle this run already paid for, once that stage finished.
+        /// Read only by the job record, so a resumed task does not pay for it twice.
+        public var cloudRecognitionSubtitle: URL? = nil
+        /// The translated subtitle this run already paid for, once translation finished.
+        public var translatedSubtitle: URL? = nil
+        /// A task resumed after a force quit that stopped before a paid stage: it waits
+        /// for the person to say Continue (the stage is `.failed` with a one-line reason).
+        public var awaitingPaidConfirmation: JobRecord.PaidStage? = nil
         /// 本项流水线的控制令牌；retry 时换新的（旧的已 cancel）。
         public var control: TaskControlToken
         /// 流水线代际：每次 enqueue/retry 递增；@MainActor 写回前校验，作废陈旧回调。
@@ -198,9 +206,19 @@ public final class PipelineRunner {
         let cloudModelLabel: String?
     }
 
-    public var items: [QueueItem] = [] { didSet { onChange?(items) } }
+    public var items: [QueueItem] = [] {
+        didSet {
+            onChange?(items)
+            jobRecorder?.observe(items)
+        }
+    }
     /// Called once after every change of `items`, before anything else reacts to it.
     public var onChange: (([QueueItem]) -> Void)?
+    /// Keeps `jobs.json` in step with the started, unfinished items (debounced). nil: no
+    /// job records (tests, the CLI).
+    public var jobRecorder: PipelineJobRecorder? {
+        didSet { jobRecorder?.observe(items) }
+    }
     /// 每次「登录成功后重试」被调用时递增。新建下载据此分辨登录窗是保存成功还是被取消，
     /// 不携带任何站点或 Cookie 信息。
     public private(set) var loginRetrySignal = 0
@@ -250,7 +268,7 @@ public final class PipelineRunner {
     /// 视频文件后缀（用于在产物里识别可烧录的视频）
     /// 可播放/可本地重识别判定共用的视频扩展名集合。非 private 以便同 target 的三栏预览
     /// （SplitLayoutView.playableVideo）复用同一份来源，避免两处副本漂移（播放叠层与重识别资格判定不一致）。
-    public static let videoExtensions: Set<String> = [
+    public nonisolated static let videoExtensions: Set<String> = [
         "mp4", "mov", "mkv", "webm", "m4v", "avi", "flv", "ts",
     ]
 
@@ -1306,6 +1324,7 @@ public final class PipelineRunner {
             completeProgressPhase(id, generation: generation, phase: .translate)
             update(id, generation: generation) {
                 $0.clearProgress()
+                $0.translatedSubtitle = zhSrt
                 if !$0.resultFiles.contains(zhSrt) { $0.resultFiles.append(zhSrt) }
                 if let sidecar = Self.subtitleDocumentSidecar(forTranslatedSubtitle: zhSrt),
                    !$0.resultFiles.contains(sidecar) {
@@ -1990,6 +2009,8 @@ public final class PipelineRunner {
             $0.needsLogin = nil
             $0.failure = nil
             $0.executedModels = .init()
+            $0.cloudRecognitionSubtitle = nil
+            $0.translatedSubtitle = nil
             $0.statusText = skipDownload ? nil : CoreL10n.t(L.Queue.retryDownloadAndProcess)
             if !skipDownload {
                 $0.resultFiles = []
@@ -2040,6 +2061,8 @@ public final class PipelineRunner {
             $0.needsLogin = nil
             $0.timingWarning = false
             $0.executedModels = .init()
+            $0.cloudRecognitionSubtitle = nil
+            $0.translatedSubtitle = nil
             $0.statusText = nil
             $0.skipDownloadWhenStarted = true
             $0.task = nil
@@ -2409,6 +2432,7 @@ public final class PipelineRunner {
                 usedCloudEscalation = true
                 if !downloadFiles.contains(cloudSRT.url) { downloadFiles.append(cloudSRT.url) }
                 update(id, generation: generation) {
+                    $0.cloudRecognitionSubtitle = cloudSRT.url
                     if let local = asr.localModelLabel, let cloud = asr.cloudModelLabel {
                         $0.executedModels.transcription = "\(local) → \(cloud)"
                     } else {
@@ -2666,6 +2690,7 @@ public final class PipelineRunner {
         if !nextFiles.contains(generated.url) { nextFiles.append(generated.url) }
         update(id, generation: generation) {
             $0.resultFiles = nextFiles
+            $0.cloudRecognitionSubtitle = generated.url
             $0.executedModels.transcription = asr.cloudModelLabel
             $0.clearProgress()
             $0.isPostDownloadProcessing = false

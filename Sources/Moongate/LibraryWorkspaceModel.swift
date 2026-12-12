@@ -358,6 +358,8 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     let appModel: ViewModel
     let store: LibraryStore
+    /// `jobs.json`, next to `library.json`: the started, unfinished tasks.
+    let jobStore: JobStore
     private var examinedPlayback: [PlaybackFileIdentity: EmbeddedPlayback] = [:]
     private var playbackExaminations: [PlaybackFileIdentity: Task<Void, Never>] = [:]
     private var queueSubscription: AnyCancellable?
@@ -407,9 +409,12 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// Subtitle text for search, read per item version.
     private let subtitleSearch = SubtitleSearchIndex()
 
-    init(model: ViewModel, store: LibraryStore = LibraryStore()) {
+    init(model: ViewModel, store: LibraryStore = LibraryStore(), jobStore: JobStore? = nil) {
         self.appModel = model
         self.store = store
+        let jobStore = jobStore ?? JobStore(directory: store.fileURL.deletingLastPathComponent())
+        self.jobStore = jobStore
+        model.queue.runner.jobRecorder = PipelineJobRecorder(store: jobStore)
         subtitleSearch.onChange = { [weak self] in
             guard let self, !self.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             self.rebuildProjectionCache()
