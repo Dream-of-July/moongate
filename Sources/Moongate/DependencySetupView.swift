@@ -37,9 +37,14 @@ final class DependencyInstaller: ObservableObject {
     @Published var inFlightFormulas: Set<String> = []
     @Published private(set) var brewAvailable = DependencySetup.brewPath() != nil
 
-    private var process: Process?
+    private let runner: any ProcessRunning
+    private var installTask: Task<Void, Never>?
     /// 体检代际：每次 refresh 自增，只接受最新一次的结果。
     private var refreshGeneration = 0
+
+    init(runner: any ProcessRunning = ProcessRunner()) {
+        self.runner = runner
+    }
 
     /// Components that come from Homebrew (ffmpeg).
     var homebrewComponents: [DependencySetup.Component] {
@@ -76,38 +81,58 @@ final class DependencyInstaller: ObservableObject {
         inFlightFormulas = Set(formulas)
         log = "$ brew install " + formulas.joined(separator: " ") + "\n"
 
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: brew)
-        task.arguments = ["install"] + formulas
-        // GUI App 的 PATH 只有系统目录，brew 自身与其子工具都需要 Homebrew 路径
-        var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-        env["HOMEBREW_NO_ENV_HINTS"] = "1"
-        task.environment = env
-        let pipe = Pipe()
-        task.standardOutput = pipe
-        task.standardError = pipe
-        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
-            Task { @MainActor in self?.append(text) }
-        }
-        task.terminationHandler = { [weak self] finished in
-            let status = finished.terminationStatus
-            Task { @MainActor in self?.finish(status: status) }
-        }
-        do {
-            try task.run()
-            process = task
-        } catch {
-            isRunning = false
-            inFlightFormulas = []
-            self.error = .brewLaunchFailed(error.localizedDescription)
+        let spec = Self.installSpec(brew: brew, formulas: formulas)
+        let runner = self.runner
+        installTask = Task { [weak self] in
+            do {
+                let outcome = try await runner.run(spec, options: Self.installOptions) { _, line in
+                    Task { @MainActor in self?.append(line + "\n") }
+                }
+                self?.finish(status: outcome.status)
+            } catch {
+                self?.failToLaunch(error)
+            }
         }
     }
 
+    /// `brew install <formulas>`, with the PATH Homebrew and its helpers need.
+    nonisolated static func installSpec(
+        brew: String,
+        formulas: [String],
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> ProcessSpec {
+        // GUI App 的 PATH 只有系统目录，brew 自身与其子工具都需要 Homebrew 路径
+        var env = environment
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        env["HOMEBREW_NO_ENV_HINTS"] = "1"
+        return ProcessSpec(
+            executable: URL(fileURLWithPath: brew),
+            arguments: ["install"] + formulas,
+            environment: env
+        )
+    }
+
+    /// Both streams go to the log line by line. An install has no fixed length, so there is
+    /// no absolute limit; a brew that prints nothing for half an hour is hung and is stopped.
+    /// Cancelling asks brew to stop (SIGTERM) and kills what is left a few seconds later.
+    nonisolated static var installOptions: ProcessRunOptions {
+        ProcessRunOptions(
+            lineStreams: [.stdout, .stderr],
+            stallTimeout: 30 * 60,
+            stopPolicy: .terminateThenKill(grace: 5, scope: .tree)
+        )
+    }
+
     func cancel() {
-        process?.terminate()
+        installTask?.cancel()
+    }
+
+    private func failToLaunch(_ error: any Error) {
+        installTask = nil
+        isRunning = false
+        inFlightFormulas = []
+        let reason = (error as? ProcessLaunchError)?.underlying ?? error.localizedDescription
+        self.error = .brewLaunchFailed(reason)
     }
 
     private func append(_ text: String) {
@@ -117,7 +142,7 @@ final class DependencyInstaller: ObservableObject {
     }
 
     private func finish(status: Int32) {
-        process = nil
+        installTask = nil
         // isRunning 保持到复查结束：期间「重新检测」不可用，免得新一轮体检让这次复查被丢弃、结果判错。
         Task { await refreshAfterInstall(status: status) }
     }

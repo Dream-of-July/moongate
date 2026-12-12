@@ -33,4 +33,48 @@ final class SystemProxyTests: XCTestCase {
         XCTAssertEqual(args.first, "--proxy")
         XCTAssertTrue(args.contains("socks5://127.0.0.1:7891"), "实际：\(args)")
     }
+
+    // MARK: ffmpeg (HLS subtitles)
+
+    /// ffmpeg only speaks to plain HTTP proxies: the first such candidate is used, SOCKS and
+    /// TLS proxies are skipped.
+    func testFfmpegTakesTheFirstPlainHTTPProxy() {
+        XCTAssertEqual(
+            YtDlpEngine.ffmpegHTTPProxy(from: ["socks5://127.0.0.1:7891", "http://127.0.0.1:7890", "http://10.0.0.1:80"]),
+            "http://127.0.0.1:7890"
+        )
+        XCTAssertEqual(YtDlpEngine.ffmpegHTTPProxy(from: [" HTTP://proxy.local:3128 "]), "HTTP://proxy.local:3128")
+        XCTAssertNil(YtDlpEngine.ffmpegHTTPProxy(from: ["socks5://127.0.0.1:7891", "https://secure.proxy:443", "127.0.0.1:7890"]))
+        XCTAssertNil(YtDlpEngine.ffmpegHTTPProxy(from: []))
+    }
+
+    func testProxyCandidatesKeepYtDlpsFirstChoice() {
+        for k in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+            let previous = ProcessInfo.processInfo.environment[k]
+            unsetenv(k)
+            addTeardownBlock {
+                if let previous { setenv(k, previous, 1) } else { unsetenv(k) }
+            }
+        }
+        setenv("ALL_PROXY", "socks5://127.0.0.1:7891", 1)
+        setenv("HTTP_PROXY", "http://127.0.0.1:7890", 1)
+
+        let candidates = YtDlpEngine.systemProxyCandidates()
+        XCTAssertEqual(Array(candidates.prefix(2)), ["http://127.0.0.1:7890", "socks5://127.0.0.1:7891"])
+        XCTAssertEqual(YtDlpEngine.systemProxyArguments(), ["--proxy", "http://127.0.0.1:7890"])
+        XCTAssertEqual(YtDlpEngine.ffmpegHTTPProxy(), "http://127.0.0.1:7890")
+    }
+
+    func testHLSSubtitleFetchPassesTheProxyBeforeTheInput() {
+        let output = URL(fileURLWithPath: "/tmp/clip.en.srt")
+        XCTAssertEqual(
+            YtDlpEngine.hlsSubtitleArguments(m3u8: "https://cdn.example/sub.m3u8", output: output, proxy: "http://127.0.0.1:7890"),
+            ["-y", "-http_proxy", "http://127.0.0.1:7890", "-i", "https://cdn.example/sub.m3u8", "/tmp/clip.en.srt"]
+        )
+        XCTAssertEqual(
+            YtDlpEngine.hlsSubtitleArguments(m3u8: "https://cdn.example/sub.m3u8", output: output, proxy: nil),
+            ["-y", "-i", "https://cdn.example/sub.m3u8", "/tmp/clip.en.srt"],
+            "no usable proxy: the command is what it always was"
+        )
+    }
 }

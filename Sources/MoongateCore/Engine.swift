@@ -58,6 +58,14 @@ private final class CancellationFlag: @unchecked Sendable {
     func set() { lock.withLock { value = true } }
 }
 
+/// The pid of a running subprocess, shared with a monitor task. 0: none.
+private final class PIDBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pid: Int32 = 0
+    var value: Int32 { lock.withLock { pid } }
+    func set(_ pid: Int32) { lock.withLock { self.pid = pid } }
+}
+
 /// 进程停滞（看门狗超时无任何输出被强杀）。调用方据此映射为各自的友好错误。
 struct ProcessStalledError: Error {}
 
@@ -169,9 +177,12 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     }
 
     private let cookieJars: CookieJars
+    /// When a live recording that stopped receiving data is closed (see `LiveRecordingWatch`).
+    private let liveRecording: LiveRecordingLimits
 
-    public init(cookieJars: CookieJars = .appSupport) {
+    public init(cookieJars: CookieJars = .appSupport, liveRecording: LiveRecordingLimits = .init()) {
         self.cookieJars = cookieJars
+        self.liveRecording = liveRecording
     }
 
     // MARK: 二进制定位
@@ -280,37 +291,52 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     /// 仍可能下不动 YouTube。这里显式把系统代理传给 yt-dlp。优先 SOCKS（Clash/Surge 常用），
     /// 其次 HTTPS、HTTP。读不到则返回空（保持原行为，不影响国内站点/直连）。
     static func systemProxyArguments() -> [String] {
+        systemProxyCandidates().first.map { ["--proxy", $0] } ?? []
+    }
+
+    /// The proxies in effect, most preferred first: environment variables, then the system's
+    /// SOCKS, HTTPS and HTTP proxies. yt-dlp takes the first; ffmpeg takes the first it supports.
+    static func systemProxyCandidates() -> [String] {
         #if os(Windows)
         // Windows：yt-dlp 经 WinINET 已能感知系统代理，无需显式传。
         return []
         #else
+        var candidates: [String] = []
         // 环境变量优先（用户/终端显式设置时尊重之）。
         let env = ProcessInfo.processInfo.environment
         for key in ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"] {
             if let v = env[key], !v.trimmingCharacters(in: .whitespaces).isEmpty {
-                return ["--proxy", v]
+                candidates.append(v)
             }
         }
         guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue()
-            as? [String: Any] else { return [] }
+            as? [String: Any] else { return candidates }
         func str(_ key: CFString) -> String? { settings[key as String] as? String }
         func num(_ key: CFString) -> Int? { (settings[key as String] as? NSNumber)?.intValue }
         func enabled(_ key: CFString) -> Bool { (settings[key as String] as? NSNumber)?.intValue == 1 }
         // SOCKS 优先（Clash/Surge 常配 socks5）。
         if enabled(kCFNetworkProxiesSOCKSEnable), let host = str(kCFNetworkProxiesSOCKSProxy) {
             let port = num(kCFNetworkProxiesSOCKSPort) ?? 1080
-            return ["--proxy", "socks5://\(host):\(port)"]
+            candidates.append("socks5://\(host):\(port)")
         }
         if enabled(kCFNetworkProxiesHTTPSEnable), let host = str(kCFNetworkProxiesHTTPSProxy) {
             let port = num(kCFNetworkProxiesHTTPSPort) ?? 443
-            return ["--proxy", "http://\(host):\(port)"]
+            candidates.append("http://\(host):\(port)")
         }
         if enabled(kCFNetworkProxiesHTTPEnable), let host = str(kCFNetworkProxiesHTTPProxy) {
             let port = num(kCFNetworkProxiesHTTPPort) ?? 80
-            return ["--proxy", "http://\(host):\(port)"]
+            candidates.append("http://\(host):\(port)")
         }
-        return []
+        return candidates
         #endif
+    }
+
+    /// The proxy ffmpeg can use for its own network reads, out of `candidates`: ffmpeg only
+    /// speaks to plain HTTP proxies (`http://host:port`), so SOCKS and TLS proxies are skipped.
+    static func ffmpegHTTPProxy(from candidates: [String] = systemProxyCandidates()) -> String? {
+        candidates
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { $0.lowercased().hasPrefix("http://") }
     }
 
     // MARK: 站点登录 cookies
@@ -1440,6 +1466,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             }
         }
         // --print 默认隐含 simulate/quiet，必须配 --no-simulate / --no-quiet 抵消。
+        args += LiveRecordingWatch.printArguments
         args += ["--print", "after_move:filepath", "--no-simulate", "--no-quiet"]
         args.append(request.url)
 
@@ -1458,12 +1485,34 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         )
         var status: Int32 = -1
         var stderrTail = ""
+        // Set when a live recording was closed because the broadcast ended.
+        var liveRecordingEnded = false
         // 首次下载偶发 "Requested format is not available"（YouTube n-challenge 冷启动 /
         // 临时风控），yt-dlp 第二次运行 player 缓存已热即成功——正是用户反馈的「要点两次才能下载」。
         // 这里自动重试一次，省掉用户手动再点。仅对该可恢复错误重试，其它错误立即上抛。
         for attempt in 0..<2 {
             printedPaths.reset()
             ownOutputNames.reset()
+            // Live streams only: closes the recording once the broadcast has ended, the way
+            // Ctrl-C does for yt-dlp (SIGINT: it has ffmpeg finish the file and exits).
+            let liveWatch = LiveRecordingWatch(idleLimit: liveRecording.idleLimit)
+            let downloaderPID = PIDBox()
+            let liveMonitor = LiveRecordingWatch.monitor(
+                liveWatch,
+                limits: liveRecording,
+                recordedBytes: { LiveRecordingWatch.recordedBytes(in: destDir, outputNames: ownOutputNames.values) },
+                isPaused: { control?.isPaused ?? false },
+                stop: { force in
+                    let pid = downloaderPID.value
+                    guard pid > 0 else { return }
+                    if force {
+                        TaskControlToken.signalTree(pid, SIGKILL)
+                    } else {
+                        kill(pid, SIGINT)
+                    }
+                }
+            )
+            defer { liveMonitor.cancel() }
             do {
                 (status, stderrTail) = try await Self.runStreaming(
                     ProcessSpec(
@@ -1486,14 +1535,18 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                             // 登记主下载进程 pid：暂停时 TaskControlToken 向其进程树
                             // （含派生的 ffmpeg）发 SIGSTOP/SIGCONT。
                             control?.setActivePID(pid)
+                            downloaderPID.set(pid)
                         }
                     )
                 ) { line in
+                    liveWatch.noteOutput(line)
                     Self.handleOutputLine(line, state: progressTracker, progress: progress)
                     if line.hasPrefix(destPrefix) { printedPaths.append(line) }
                     for name in Self.ownOutputNames(fromLine: line) { ownOutputNames.append(name) }
                 }
                 control?.setActivePID(0)
+                downloaderPID.set(0)
+                liveMonitor.cancel()
             } catch is ProcessStalledError {
                 control?.setActivePID(0)
                 // 保留 .part 文件：yt-dlp 重试时可断点续传。
@@ -1516,6 +1569,10 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                 }
                 throw error
             }
+            if liveWatch.endedRecording, control?.isCancelled != true {
+                liveRecordingEnded = true
+                break
+            }
             // 可恢复的格式缺失：未取消、还有重试机会时，自动再跑一次。
             if attempt == 0, status != 0, control?.isCancelled != true,
                stderrTail.contains("Requested format is not available") {
@@ -1524,7 +1581,22 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             break
         }
 
-        guard status == 0 else {
+        // A closed live recording: yt-dlp was interrupted (non-zero exit, nothing printed by
+        // `after_move`), so the recorded part is finished here and the task carries on with it.
+        var recordedFiles: [URL] = []
+        if liveRecordingEnded {
+            recordedFiles = await LiveRecordingWatch.salvage(
+                in: destDir, outputNames: ownOutputNames.values
+            ) { part, temporary in
+                await Self.remuxRecording(part, to: temporary, ffmpeg: ffmpegDir + "/ffmpeg")
+            }
+            // Cancelled while the recording was being finished: the file stays, the task stops.
+            if control?.isCancelled == true || Task.isCancelled { throw MoongateError.cancelled }
+            FileHandle.standardError.write(Data(
+                "Live recording closed: no new data for \(Int(liveRecording.idleLimit)) s; kept \(recordedFiles.count) file(s)\n".utf8
+            ))
+        }
+        guard status == 0 || !recordedFiles.isEmpty else {
             throw Self.classifiedFailure(
                 stderr: stderrTail,
                 url: request.url,
@@ -1539,9 +1611,11 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
 
         // 优先用 --print after_move:filepath 的精确产出；目录扫描降级为兜底。
         let fm = FileManager.default
-        var files = printedPaths.values
-            .map { URL(fileURLWithPath: $0) }
-            .filter { fm.fileExists(atPath: $0.path) }
+        var files = recordedFiles.isEmpty
+            ? printedPaths.values
+                .map { URL(fileURLWithPath: $0) }
+                .filter { fm.fileExists(atPath: $0.path) }
+            : recordedFiles
         if files.isEmpty {
             files = Self.collectOutputFiles(in: destDir, videoID: request.videoID)
         } else if !allSubLangs.isEmpty {
@@ -1630,11 +1704,17 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         let output = videoFile.deletingLastPathComponent()
             .appendingPathComponent("\(stem).\(lang).srt")
         try? FileManager.default.removeItem(at: output)
+        // Same proxy as yt-dlp, when ffmpeg can use it. `-http_proxy` covers the playlist and
+        // its segments over http; for https URLs ffmpeg's TLS layer reads the `http_proxy`
+        // environment variable instead, so both are set.
+        let proxy = ffmpegHTTPProxy()
+        var environment = Self.subprocessEnvironment()
+        if let proxy { environment["http_proxy"] = proxy }
         let result = try? await runStreaming(
             ProcessSpec(
                 executable: URL(fileURLWithPath: ffmpeg),
-                arguments: ["-y", "-i", m3u8, output.path],
-                environment: Self.subprocessEnvironment()
+                arguments: hlsSubtitleArguments(m3u8: m3u8, output: output, proxy: proxy),
+                environment: environment
             ),
             program: "ffmpeg",
             options: ProcessRunOptions(
@@ -1659,6 +1739,38 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         }
         FileHandle.standardError.write(Data("HLS 字幕转换失败，已跳过：\(lang)\n".utf8))
         return nil
+    }
+
+    /// Rewrites an interrupted live recording (MPEG-TS data) into the container `output`'s
+    /// extension names, copying the streams: what yt-dlp's own fix-up does after a recording
+    /// that ended normally. False when ffmpeg is missing, fails or takes too long.
+    private static func remuxRecording(_ part: URL, to output: URL, ffmpeg: String) async -> Bool {
+        guard FileManager.default.isExecutableFile(atPath: ffmpeg) else { return false }
+        let result = try? await runCollecting(
+            ProcessSpec(
+                executable: URL(fileURLWithPath: ffmpeg),
+                arguments: [
+                    "-y", "-v", "error", "-i", part.path,
+                    "-map", "0", "-dn", "-ignore_unknown", "-c", "copy", output.path,
+                ],
+                environment: subprocessEnvironment()
+            ),
+            options: ProcessRunOptions(
+                lineStreams: [],
+                timeout: 1800,
+                stopPolicy: .terminateThenKill(grace: 3, scope: .directChildren)
+            )
+        )
+        guard let result else { return false }
+        return result.status == 0 && !result.timedOut
+    }
+
+    /// ffmpeg arguments that turn one HLS subtitle playlist into an srt file. Input options
+    /// (the proxy) go before `-i`.
+    static func hlsSubtitleArguments(m3u8: String, output: URL, proxy: String?) -> [String] {
+        var arguments = ["-y"]
+        if let proxy { arguments += ["-http_proxy", proxy] }
+        return arguments + ["-i", m3u8, output.path]
     }
 
     /// 取消后清理 yt-dlp 留下的临时文件（.part / .ytdl / 分片 .part-Frag…）。

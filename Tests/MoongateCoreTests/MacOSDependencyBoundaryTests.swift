@@ -1,3 +1,5 @@
+@testable import Moongate
+@testable import MoongateCore
 import XCTest
 
 final class MacOSDependencyBoundaryTests: XCTestCase {
@@ -82,7 +84,7 @@ final class MacOSDependencyBoundaryTests: XCTestCase {
         XCTAssertTrue(missing.contains("homebrewComponents"))
         let install = try XCTUnwrap(functionBody(prefix: "func install()", in: source))
         XCTAssertTrue(install.contains("missingRequired.map(\\.formula)"))
-        XCTAssertTrue(install.contains("task.arguments = [\"install\"] + formulas"))
+        XCTAssertTrue(install.contains("Self.installSpec(brew: brew, formulas: formulas)"))
 
         for gone in ["\"upgrade\"", "\"uninstall\"", "func update()", "func uninstall(", "updatePlan", "/usr/bin/curl", "\"curl\""] {
             XCTAssertFalse(source.contains(gone), gone)
@@ -99,6 +101,34 @@ final class MacOSDependencyBoundaryTests: XCTestCase {
                       "yt-dlp / deno rows: managed version, source, check now and roll back")
         XCTAssertTrue(sheet.contains("ForEach(installer.homebrewComponents)"))
         XCTAssertFalse(sheet.contains(".task { installer.install"), "打开窗口不会自动安装")
+    }
+
+    /// What Homebrew is actually asked to do: `brew install` with the missing Homebrew formulas
+    /// (ffmpeg) and nothing else, even when yt-dlp and deno are missing too.
+    @MainActor
+    func testHomebrewInstallCommandOnlyNamesTheMissingFfmpegFormula() {
+        let installer = DependencyInstaller()
+        installer.components = DependencySetup.components(
+            ytDlpInstalled: false, subtitleRendererFfmpegInstalled: false, jsRuntimeInstalled: false
+        )
+        let formulas = installer.missingRequired.map(\.formula)
+        XCTAssertEqual(formulas, ["ffmpeg-full"])
+
+        let spec = DependencyInstaller.installSpec(
+            brew: "/opt/homebrew/bin/brew", formulas: formulas, environment: ["HOME": "/Users/me", "PATH": "/usr/bin"]
+        )
+        XCTAssertEqual(spec.executable.path, "/opt/homebrew/bin/brew")
+        XCTAssertEqual(spec.arguments, ["install", "ffmpeg-full"])
+        XCTAssertEqual(spec.environment?["PATH"], "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+        XCTAssertEqual(spec.environment?["HOMEBREW_NO_ENV_HINTS"], "1")
+        XCTAssertEqual(spec.environment?["HOME"], "/Users/me")
+
+        // The install runs on ProcessRunner: a silent brew is stopped, a cancel reaches its children.
+        let options = DependencyInstaller.installOptions
+        XCTAssertEqual(options.lineStreams, [.stdout, .stderr])
+        XCTAssertNotNil(options.stallTimeout)
+        XCTAssertNil(options.timeout, "an install has no fixed length")
+        XCTAssertEqual(options.stopPolicy, .terminateThenKill(grace: 5, scope: .tree))
     }
 
     func testDependencySetupSheetExposesAccessibleStatusSemantics() throws {
