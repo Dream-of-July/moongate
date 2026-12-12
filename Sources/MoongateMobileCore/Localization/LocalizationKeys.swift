@@ -1017,4 +1017,21 @@ public enum L {
         public static let busy = "L.Files.Busy"
         public static let subtitleOutcomeOriginalFile = "L.Files.SubtitleOutcomeOriginalFile"
     }
+
+    // MARK: m3c
+    public enum Revisions {
+        public static let edit = "L.Revisions.Edit"
+        public static let restore = "L.Revisions.Restore"
+        public static let restoreAll = "L.Revisions.RestoreAll"
+        public static let edited = "L.Revisions.Edited"
+        public static let translationField = "L.Revisions.TranslationField"
+        public static let originalField = "L.Revisions.OriginalField"
+        public static let editorHelp = "L.Revisions.EditorHelp"
+        public static let busy = "L.Revisions.Busy"
+        public static let cueMoved = "L.Revisions.CueMoved"
+        public static let saveFailed = "L.Revisions.SaveFailed"
+        public static let fileUnchanged = "L.Revisions.FileUnchanged"
+        public static let staleBurn = "L.Revisions.StaleBurn"
+        public static let regenerate = "L.Revisions.Regenerate"
+    }
 }

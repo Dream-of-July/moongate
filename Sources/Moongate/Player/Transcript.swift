@@ -13,8 +13,34 @@ struct TranscriptRow: Identifiable, Equatable {
     let primary: String
     /// The original under a translation, when both are shown.
     let secondary: String?
+    /// The person corrected this cue (M3c).
+    var isRevised = false
 
     var lines: [String] { [primary] + (secondary.map { [$0] } ?? []) }
+}
+
+/// The fields of one cue while it is being corrected.
+struct TranscriptEditDraft: Equatable {
+    let row: Int
+    let key: SubtitleDocument.CueKey
+    /// nil when the cue has no translation (the translator kept the original).
+    var translation: String?
+    /// nil when the cue has no original to show beside its translation.
+    var original: String?
+
+    /// The cue's text as shown now, corrections included.
+    init?(document: SubtitleDocument?, row: Int) {
+        guard let document, let key = document.key(at: row) else { return nil }
+        let cue = document.cues[row]
+        self.row = row
+        self.key = key
+        translation = cue.shownTranslation
+        original = cue.translation == nil || !cue.original.isEmpty ? cue.shownOriginal : nil
+    }
+
+    var change: SubtitleRevisionChange {
+        .edit(key, original: original, translation: translation)
+    }
 }
 
 /// The transcript's rows, search and copy. Pure, so the inspector's logic is
@@ -34,7 +60,8 @@ enum Transcript {
                 start: cue.start,
                 time: timeLabel(cue.start),
                 primary: primary,
-                secondary: lines.count > 1 ? lines[1] : nil
+                secondary: lines.count > 1 ? lines[1] : nil,
+                isRevised: cue.isRevised
             )
         }
     }

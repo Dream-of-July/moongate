@@ -16,9 +16,10 @@ public enum SubtitleExport {
 
     /// The text of each cue for `content`; cues with nothing to show are left out.
     /// A cue without a translation shows its original, as the translated SRT does.
+    /// A corrected cue is written as corrected.
     public static func lines(of cue: SubtitleDocument.Cue, content: Content) -> [String] {
-        let original = cue.original.trimmingCharacters(in: .whitespacesAndNewlines)
-        let translation = cue.translation?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let original = cue.shownOriginal.trimmingCharacters(in: .whitespacesAndNewlines)
+        let translation = cue.shownTranslation?.trimmingCharacters(in: .whitespacesAndNewlines)
         let text: String
         switch content {
         case .original:
@@ -78,8 +79,8 @@ public enum SubtitleExport {
                 let text = lines(of: cue, content: content)
                 return text.isEmpty ? nil : joinedForReading(text)
             case .bilingual:
-                let translation = cue.translation.map { joinedForReading($0.components(separatedBy: "\n")) }
-                let original = joinedForReading(cue.original.components(separatedBy: "\n"))
+                let translation = cue.shownTranslation.map { joinedForReading($0.components(separatedBy: "\n")) }
+                let original = joinedForReading(cue.shownOriginal.components(separatedBy: "\n"))
                 let pair = [translation, original.isEmpty ? nil : original].compactMap { $0 }
                     .filter { !$0.isEmpty }
                 return pair.isEmpty ? nil : pair.joined(separator: "\n")

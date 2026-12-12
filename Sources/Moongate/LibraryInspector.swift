@@ -100,6 +100,15 @@ struct LibraryInspector: View {
             if let subtitles = BrowseWording.subtitleOutcome(processing?.configuration, localizer: localizer) {
                 LabeledContent(localizer.t(L.Library.fieldSubtitles), value: subtitles)
             }
+            if workspace.burnedVideoLacksRevisions(itemID: item.id) {
+                LabeledContent {
+                    Button(localizer.t(L.Revisions.regenerate)) { workspace.exportBurnedVideo(itemID: item.id) }
+                        .disabled(workspace.exportOptions(for: item.id)?.canBurn != true)
+                } label: {
+                    Text(localizer.t(L.Revisions.staleBurn))
+                        .foregroundStyle(.secondary)
+                }
+            }
             Toggle(localizer.t(L.Library.pinVideo), isOn: pinnedBinding)
         }
     }

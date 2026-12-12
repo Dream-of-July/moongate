@@ -22,7 +22,10 @@ struct SubtitleSource: Sendable, Equatable {
         itemID = item.id
         self.version = version
         self.root = root
-        key = ([version.id.uuidString, version.processing.configuration.targetLanguage ?? ""] + paths)
+        // A correction rewrites the files in place; its date tells a cached
+        // read is stale.
+        let revised = version.subtitlesRevisedAt.map { String($0.timeIntervalSinceReferenceDate) } ?? ""
+        key = ([version.id.uuidString, version.processing.configuration.targetLanguage ?? "", revised] + paths)
             .joined(separator: "|")
     }
 

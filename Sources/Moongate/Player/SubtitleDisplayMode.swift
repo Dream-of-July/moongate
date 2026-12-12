@@ -65,18 +65,21 @@ enum SubtitleDisplayMode: String, CaseIterable, Identifiable, Sendable {
 
     /// The text of one cue in this mode: translation above the original. A cue
     /// the translator kept in the original shows its original where the
-    /// translation would be, as the translated SRT does.
+    /// translation would be, as the translated SRT does. Corrections show in
+    /// place of what was produced.
     func text(for cue: SubtitleDocument.Cue) -> (translation: String?, original: String?) {
-        let original = cue.original.isEmpty ? nil : cue.original
+        let shownOriginal = cue.shownOriginal
+        let original = shownOriginal.isEmpty ? nil : shownOriginal
+        let translation = cue.shownTranslation
         switch self {
         case .off:
             return (nil, nil)
         case .original:
             return (nil, original)
         case .translation:
-            return cue.translation.map { ($0, nil) } ?? (nil, original)
+            return translation.map { ($0, nil) } ?? (nil, original)
         case .bilingual:
-            return (cue.translation, original)
+            return (translation, original)
         }
     }
 }

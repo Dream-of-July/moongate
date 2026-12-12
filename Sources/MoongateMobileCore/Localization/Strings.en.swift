@@ -961,5 +961,20 @@ extension LocalizationTables {
         L.Files.moveFailed: "Some files couldn’t be moved to the Trash; the record is unchanged.",
         L.Files.busy: "A task is running. Clean up after it finishes.",
         L.Files.subtitleOutcomeOriginalFile: "Subtitle File (Original)",
+
+        // MARK: m3c
+        L.Revisions.edit: "Edit…",
+        L.Revisions.restore: "Revert",
+        L.Revisions.restoreAll: "Revert All Edits",
+        L.Revisions.edited: "Edited",
+        L.Revisions.translationField: "Translation",
+        L.Revisions.originalField: "Original",
+        L.Revisions.editorHelp: "Press Return to save or Esc to cancel",
+        L.Revisions.busy: "A task is running. Edit the subtitles after it finishes.",
+        L.Revisions.cueMoved: "This line has changed, so the edit wasn’t saved.",
+        L.Revisions.saveFailed: "The edit couldn’t be saved: %@",
+        L.Revisions.fileUnchanged: "Edit saved. The original subtitle file is unchanged.",
+        L.Revisions.staleBurn: "The video with burned-in subtitles doesn’t include the latest edits",
+        L.Revisions.regenerate: "Make Again",
     ]
 }

@@ -7,9 +7,19 @@ enum PlayerInspectorTab: String, CaseIterable {
     case info
 }
 
+/// What the transcript may do to the subtitle (M3c): whether it can be
+/// corrected now, and how a correction is saved.
+struct TranscriptEditing {
+    var canEdit: Bool
+    var save: (SubtitleRevisionChange) -> Void
+
+    static let readOnly = TranscriptEditing(canEdit: false) { _ in }
+}
+
 /// The player page's inspector: the transcript, or the video's information.
 struct PlayerInspector<Info: View>: View {
     let session: PlaybackSession
+    var editing: TranscriptEditing = .readOnly
     @ViewBuilder let info: () -> Info
     @AppStorage("player.inspectorTab") private var tab: PlayerInspectorTab = .transcript
     @EnvironmentObject private var localizer: Localizer
@@ -27,7 +37,7 @@ struct PlayerInspector<Info: View>: View {
 
             switch tab {
             case .transcript:
-                TranscriptList(session: session)
+                TranscriptList(session: session, editing: editing)
             case .info:
                 info()
             }
@@ -38,6 +48,9 @@ struct PlayerInspector<Info: View>: View {
 /// Every cue, the current one marked, searchable; a click plays from there.
 struct TranscriptList: View {
     let session: PlaybackSession
+    var editing: TranscriptEditing = .readOnly
+    /// The cue being corrected, with its fields.
+    @State private var draft: TranscriptEditDraft?
     @State private var query = ""
     @State private var follow = TranscriptFollow()
     @State private var selection: Set<Int> = []
@@ -67,15 +80,16 @@ struct TranscriptList: View {
         return ScrollViewReader { proxy in
             List(selection: $selection) {
                 ForEach(visible) { row in
-                    TranscriptRowView(row: row, isCurrent: row.id == current, nowPlaying: localizer.t(L.Subtitles.nowPlaying))
+                    rowContent(row, isCurrent: row.id == current)
                         .tag(row.id)
                         .id(row.id)
                         .contentShape(Rectangle())
                         // Selection alone misses a click on the row that is
                         // already selected; replaying a line is that click.
+                        // Not while the row's text is being edited.
                         .simultaneousGesture(TapGesture().onEnded {
                             if TranscriptInteraction.clickPlays(modifiers: NSEvent.modifierFlags) { play(row.id) }
-                        })
+                        }, including: draft?.row == row.id ? .subviews : .all)
                         .listRowBackground(
                             row.id == current
                                 ? RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -86,12 +100,25 @@ struct TranscriptList: View {
                 }
             }
             .contextMenu(forSelectionType: Int.self) { ids in
+                let single = ids.count == 1 ? visible.first { ids.contains($0.id) } : nil
+                Button(localizer.t(L.Revisions.edit)) { if let single { beginEditing(single.id) } }
+                    .disabled(single == nil || !editing.canEdit)
+                Button(localizer.t(L.Revisions.restore)) {
+                    if let single, let key = session.document?.key(at: single.id) { save(.restore(key)) }
+                }
+                .disabled(single?.isRevised != true || !editing.canEdit)
+                Button(localizer.t(L.Revisions.restoreAll)) { save(.restoreAll) }
+                    .disabled(session.document?.hasRevisions != true || !editing.canEdit)
+                Divider()
                 Button(localizer.t(L.Subtitles.copyCue)) { copy(visible.filter { ids.contains($0.id) }) }
                     .disabled(ids.isEmpty)
                 Button(localizer.t(L.Subtitles.copyAllCues)) { copy(visible) }
                     .disabled(visible.isEmpty)
             } primaryAction: { ids in
-                if let first = visible.first(where: { ids.contains($0.id) }) { play(first.id) }
+                // Double-click or Return corrects the line; the click has
+                // already played from it.
+                guard let first = visible.first(where: { ids.contains($0.id) }) else { return }
+                if editing.canEdit { beginEditing(first.id) } else { play(first.id) }
             }
             .onCopyCommand {
                 let chosen = visible.filter { selection.contains($0.id) }
@@ -102,6 +129,10 @@ struct TranscriptList: View {
                 // Only the person changes the selection: by clicking or with the
                 // arrow keys. A single row plays from its start.
                 if ids.count == 1, let id = ids.first { play(id) }
+            }
+            .onChange(of: editing.canEdit) { _, canEdit in
+                // A task started on this video: its files are in use.
+                if !canEdit { draft = nil }
             }
             .onChange(of: current) { _, index in
                 guard let target = follow.scrollTarget(current: index, visible: visible) else { return }
@@ -169,6 +200,41 @@ struct TranscriptList: View {
         }
     }
 
+    @ViewBuilder
+    private func rowContent(_ row: TranscriptRow, isCurrent: Bool) -> some View {
+        if let current = draft, current.row == row.id {
+            TranscriptRowEditor(
+                draft: Binding(get: { draft ?? current }, set: { draft = $0 }),
+                time: row.time,
+                onSave: commitEditing,
+                onCancel: { draft = nil }
+            )
+        } else {
+            TranscriptRowView(
+                row: row,
+                isCurrent: isCurrent,
+                nowPlaying: localizer.t(L.Subtitles.nowPlaying),
+                edited: localizer.t(L.Revisions.edited)
+            )
+        }
+    }
+
+    private func beginEditing(_ index: Int) {
+        guard editing.canEdit else { return }
+        draft = TranscriptEditDraft(document: session.document, row: index)
+    }
+
+    private func commitEditing() {
+        guard let current = draft else { return }
+        draft = nil
+        save(current.change)
+    }
+
+    private func save(_ change: SubtitleRevisionChange) {
+        guard editing.canEdit else { return }
+        editing.save(change)
+    }
+
     private func play(_ index: Int) {
         follow.resume()
         session.seek(toCue: index)
@@ -185,13 +251,21 @@ private struct TranscriptRowView: View {
     let row: TranscriptRow
     let isCurrent: Bool
     let nowPlaying: String
+    let edited: String
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
-            Text(row.time)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 36, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.time)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                if row.isRevised {
+                    Text(edited)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(minWidth: 36, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.primary)
                     .fontWeight(isCurrent ? .semibold : .regular)
@@ -205,6 +279,55 @@ private struct TranscriptRowView: View {
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
-        .accessibilityValue(isCurrent ? nowPlaying : "")
+        .accessibilityValue([isCurrent ? nowPlaying : nil, row.isRevised ? edited : nil].compactMap { $0 }.joined(separator: ", "))
+    }
+}
+
+/// One cue's text in fields, the translation above the original as listed.
+/// Return saves, Esc cancels.
+private struct TranscriptRowEditor: View {
+    @Binding var draft: TranscriptEditDraft
+    let time: String
+    let onSave: () -> Void
+    let onCancel: () -> Void
+    @FocusState private var focused: Field?
+    @EnvironmentObject private var localizer: Localizer
+
+    private enum Field { case translation, original }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
+            Text(time)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 36, alignment: .leading)
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                if draft.translation != nil {
+                    field(localizer.t(L.Revisions.translationField), text: Binding(
+                        get: { draft.translation ?? "" }, set: { draft.translation = $0 }
+                    ), focus: .translation)
+                }
+                if draft.original != nil {
+                    field(localizer.t(L.Revisions.originalField), text: Binding(
+                        get: { draft.original ?? "" }, set: { draft.original = $0 }
+                    ), focus: .original)
+                    .font(.callout)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 2)
+        .help(localizer.t(L.Revisions.editorHelp))
+        .onAppear { focused = draft.translation != nil ? .translation : .original }
+    }
+
+    private func field(_ label: String, text: Binding<String>, focus: Field) -> some View {
+        TextField(label, text: text, axis: .vertical)
+            .textFieldStyle(.roundedBorder)
+            .lineLimit(1...4)
+            .focused($focused, equals: focus)
+            .accessibilityLabel(label)
+            .onSubmit(onSave)
+            .onExitCommand(perform: onCancel)
     }
 }

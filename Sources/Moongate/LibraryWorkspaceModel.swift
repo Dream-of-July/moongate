@@ -347,6 +347,8 @@ final class LibraryWorkspaceModel: ObservableObject {
     @Published private(set) var isLoaded = false
     /// Burned videos being made afterwards (M3b), mirrored from the queue.
     @Published private(set) var exportJobs: [QueueManager.ExportJob] = []
+    /// Items whose subtitle correction is being written (M3c).
+    @Published var revisingSubtitleItemIDs: Set<UUID> = []
 
     let appModel: ViewModel
     let store: LibraryStore
@@ -2384,13 +2386,15 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     /// The task's files plus the exports recorded under the version that
-    /// the task's own file list cannot know about.
+    /// the task's own file list cannot know about, and the subtitle document
+    /// a correction created afterwards (M3c).
     nonisolated static func keepingExports(
         of version: LibraryVersion,
         in artifacts: [LibraryArtifact]
     ) -> [LibraryArtifact] {
         let paths = Set(artifacts.map(\.relativePath))
-        return artifacts + version.artifacts.filter { $0.role == .export && !paths.contains($0.relativePath) }
+        let keptRoles: Set<LibraryArtifactRole> = [.export, .subtitleDocument]
+        return artifacts + version.artifacts.filter { keptRoles.contains($0.role) && !paths.contains($0.relativePath) }
     }
 
     nonisolated private static func apply(
