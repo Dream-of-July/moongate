@@ -255,6 +255,105 @@ final class GridTests: XCTestCase {
         XCTAssertTrue(LibraryWorkspaceModel.removalMessage(count: 3).contains("3"))
     }
 
+    // MARK: Trashing several
+
+    func testTrashTakesOnlyVideosWithFilesThatAreNotRunning() {
+        let running = UUID()
+        let fileless = UUID()
+        let a = UUID()
+        let b = UUID()
+        let files: [UUID: [URL]] = [
+            a: [URL(fileURLWithPath: "/tmp/a.mp4")],
+            b: [URL(fileURLWithPath: "/tmp/b.mp4"), URL(fileURLWithPath: "/tmp/b.srt")],
+            running: [URL(fileURLWithPath: "/tmp/r.mp4")],
+        ]
+        let plan = LibraryWorkspaceModel.trashPlan(
+            [a, running, fileless, b, a],
+            isRunning: { $0 == running },
+            files: { files[$0] ?? [] }
+        )
+        XCTAssertEqual(plan.targets.map(\.id), [a, b], "Asked twice, taken once")
+        XCTAssertEqual(plan.targets.last?.urls.count, 2)
+        XCTAssertEqual(plan.running, [running])
+        XCTAssertEqual(plan.withoutFile, [fileless])
+    }
+
+    func testSeveralVideosGoToTheTrashAndTheirRecordsLeaveInOneWrite() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MoongateGridTests-\(UUID().uuidString)", isDirectory: true)
+        let media = directory.appendingPathComponent("media", isDirectory: true)
+        let trashed = directory.appendingPathComponent("trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: trashed, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: directory.appendingPathComponent("library", isDirectory: true), withIntermediateDirectories: true
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let items = ["One", "Two", "Three", "Four"].map(libraryItem)
+        let writes = WriteCounter()
+        let store = LibraryStore(directory: directory.appendingPathComponent("library", isDirectory: true)) { data, url in
+            _ = writes.next()
+            try data.write(to: url, options: .atomic)
+        }
+        try await store.save(LibraryEnvelope(items: items))
+        let before = writes.next()
+
+        func file(_ name: String) throws -> URL {
+            let url = media.appendingPathComponent(name)
+            try Data("x".utf8).write(to: url)
+            return url
+        }
+        let files: [UUID: [URL]] = [
+            items[0].id: [try file("one.mp4"), try file("one.srt")],
+            items[1].id: [try file("two.mp4")],
+            // Three's file cannot be moved; Four has none.
+            items[2].id: [try file("three.mp4")],
+        ]
+        let plan = LibraryWorkspaceModel.trashPlan(items.map(\.id), isRunning: { _ in false }, files: { files[$0] ?? [] })
+        let outcome = LibraryWorkspaceModel.trashFiles(of: plan.targets) { url in
+            if url.lastPathComponent == "three.mp4" { throw WriteFailure.injected }
+            try FileManager.default.moveItem(at: url, to: trashed.appendingPathComponent(url.lastPathComponent))
+        }
+        XCTAssertEqual(outcome.moved, [items[0].id, items[1].id])
+        XCTAssertEqual(outcome.failed, [items[2].id])
+        XCTAssertEqual(plan.withoutFile, [items[3].id])
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: trashed.path).sorted(),
+            ["one.mp4", "one.srt", "two.mp4"]
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: media.appendingPathComponent("three.mp4").path),
+                      "A file that could not move stays")
+
+        let removal = await LibraryWorkspaceModel.removeRecords(outcome.moved, from: store)
+        XCTAssertNil(removal.error)
+        XCTAssertEqual(writes.next(), before + 2, "One write for every record whose files moved")
+        let left = try await store.load().items.map(\.id)
+        XCTAssertEqual(left, [items[2].id, items[3].id], "Failed and skipped videos keep their records")
+    }
+
+    func testOneMessageSaysWhatHappenedToEveryVideo() {
+        let ids = (0..<6).map { _ in UUID() }
+        let plan = LibraryWorkspaceModel.TrashPlan(
+            targets: [], running: [ids[0]], withoutFile: [ids[1], ids[2]]
+        )
+        let outcome = LibraryWorkspaceModel.TrashOutcome(moved: [ids[3], ids[4]], failed: [ids[5]])
+        XCTAssertEqual(
+            LibraryWorkspaceModel.trashSummary(plan: plan, outcome: outcome),
+            [
+                CoreL10n.t(L.Library.trashMovedCount, 2),
+                CoreL10n.t(L.Library.trashSkippedNoFileCount, 2),
+                CoreL10n.t(L.Library.trashSkippedRunningCount, 1),
+                CoreL10n.t(L.Library.trashFailedCount, 1),
+            ].joined(separator: " · ")
+        )
+        XCTAssertEqual(
+            LibraryWorkspaceModel.trashSummary(plan: LibraryWorkspaceModel.TrashPlan(), outcome: LibraryWorkspaceModel.TrashOutcome(moved: ids)),
+            CoreL10n.t(L.Library.trashMovedCount, 6)
+        )
+        let english = Localizer(language: .en)
+        XCTAssertEqual(english.t(L.Library.trashSkippedNoFileCount, 2), "Skipped, no file: 2")
+    }
+
     // MARK: List columns
 
     func testColumnsMapToTheLibraryOrder() {

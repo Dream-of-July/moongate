@@ -1564,6 +1564,154 @@ final class LibraryWorkspaceModel: ObservableObject {
         }
     }
 
+    /// Moves the files of several videos to the Trash after one confirmation.
+    /// Every guard of the single-video path holds: running videos and videos
+    /// without files are skipped, nothing moves while the library cannot
+    /// follow, only files inside the downloads folder go, and they go to the
+    /// Trash, never deleted. The records of the videos whose files moved leave
+    /// in one write, and one message says what happened to all of them.
+    func moveArtifactsToTrash(itemIDs: [UUID]) {
+        var seen = Set<UUID>()
+        let ids = itemIDs.filter { seen.insert($0).inserted && libraryItem(id: $0) != nil }
+        if ids.count == 1 {
+            moveArtifactsToTrash(itemID: ids[0])
+            return
+        }
+        guard !ids.isEmpty else { return }
+        // Files never go to the Trash while their record cannot follow.
+        guard ids.allSatisfy({ isUnsaved($0) }) || libraryAcceptsChanges() else { return }
+        let plan = Self.trashPlan(
+            ids,
+            isRunning: { [unowned self] in processing(for: $0)?.state.isActive == true },
+            files: { [unowned self] in trashableFileURLs(for: $0) }
+        )
+        let outcome = Self.trashFiles(of: plan.targets) { url in
+            _ = try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        }
+        let summary = Self.trashSummary(plan: plan, outcome: outcome)
+        let style: Toast.Style = plan.running.isEmpty && plan.withoutFile.isEmpty && outcome.failed.isEmpty
+            ? .info : .warning
+        guard !outcome.moved.isEmpty else {
+            showToast(summary, style: style)
+            return
+        }
+        // As for one video: an index-only undo would bring back records whose
+        // media is in the Trash.
+        discardUndo()
+        suppressedQueueLibraryItemIDs.formUnion(outcome.moved)
+        let unsaved = Set(outcome.moved.filter { isUnsaved($0) })
+        if !unsaved.isEmpty {
+            envelope.items.removeAll { unsaved.contains($0.id) }
+        }
+        let saved = outcome.moved.filter { !unsaved.contains($0) }
+        guard !saved.isEmpty else {
+            showToast(summary, style: style)
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            let removal = await Self.removeRecords(saved, from: store)
+            if removal.error != nil {
+                // The records are still there, so their tasks are saved again
+                // from the next queue change on.
+                suppressedQueueLibraryItemIDs.subtract(saved)
+                queueSynchronizationGate.invalidateAfterFailure()
+                showToast(CoreL10n.t(L.Library.movedToTrashRemoveFailed), style: .warning)
+                return
+            }
+            do {
+                try await reloadLibrary()
+            } catch {
+                libraryOperationFailed(error)
+                return
+            }
+            if let selectedItemID, saved.contains(selectedItemID) {
+                self.selectedItemID = nil
+            }
+            showToast(summary, style: style)
+        }
+    }
+
+    /// The files Move to Trash takes from a video: those of every version
+    /// that are inside the downloads folder and still there.
+    func trashableFileURLs(for itemID: UUID) -> [URL] {
+        guard let item = libraryItem(id: itemID) else { return [] }
+        let urls = Set(item.versions.flatMap(\.artifacts).compactMap(absoluteURL(for:)))
+        return urls
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+            .sorted { $0.path < $1.path }
+    }
+
+    /// Which of several videos can go to the Trash, and why the others cannot.
+    struct TrashPlan: Equatable {
+        struct Target: Equatable {
+            let id: UUID
+            let urls: [URL]
+        }
+
+        var targets: [Target] = []
+        var running: [UUID] = []
+        var withoutFile: [UUID] = []
+    }
+
+    /// What happened to the files of each target.
+    struct TrashOutcome: Equatable {
+        var moved: [UUID] = []
+        /// At least one of its files could not be moved; its record stays.
+        var failed: [UUID] = []
+    }
+
+    nonisolated static func trashPlan(
+        _ itemIDs: [UUID],
+        isRunning: (UUID) -> Bool,
+        files: (UUID) -> [URL]
+    ) -> TrashPlan {
+        var plan = TrashPlan()
+        var seen = Set<UUID>()
+        for id in itemIDs where seen.insert(id).inserted {
+            if isRunning(id) {
+                plan.running.append(id)
+                continue
+            }
+            let urls = files(id)
+            if urls.isEmpty {
+                plan.withoutFile.append(id)
+            } else {
+                plan.targets.append(TrashPlan.Target(id: id, urls: urls))
+            }
+        }
+        return plan
+    }
+
+    /// Moves each target's files with `trash`. A video counts as moved only
+    /// when all of its files went.
+    nonisolated static func trashFiles(
+        of targets: [TrashPlan.Target],
+        trash: (URL) throws -> Void
+    ) -> TrashOutcome {
+        var outcome = TrashOutcome()
+        for target in targets {
+            do {
+                for url in target.urls { try trash(url) }
+                outcome.moved.append(target.id)
+            } catch {
+                outcome.failed.append(target.id)
+            }
+        }
+        return outcome
+    }
+
+    /// One message for the whole confirmation: how many moved, how many were
+    /// skipped and why, how many failed.
+    nonisolated static func trashSummary(plan: TrashPlan, outcome: TrashOutcome) -> String {
+        var parts: [String] = []
+        if !outcome.moved.isEmpty { parts.append(CoreL10n.t(L.Library.trashMovedCount, outcome.moved.count)) }
+        if !plan.withoutFile.isEmpty { parts.append(CoreL10n.t(L.Library.trashSkippedNoFileCount, plan.withoutFile.count)) }
+        if !plan.running.isEmpty { parts.append(CoreL10n.t(L.Library.trashSkippedRunningCount, plan.running.count)) }
+        if !outcome.failed.isEmpty { parts.append(CoreL10n.t(L.Library.trashFailedCount, outcome.failed.count)) }
+        return parts.joined(separator: " · ")
+    }
+
     /// The QueueManager receives a new task/version identity, so this action
     /// cannot overwrite the completed record currently shown in the Inspector.
     /// The caller keeps its Sheet open until the real asynchronous enqueue has

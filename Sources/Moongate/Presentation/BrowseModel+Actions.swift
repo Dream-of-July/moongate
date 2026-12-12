@@ -257,7 +257,9 @@ extension LibraryWorkspaceModel {
             isPinned: { [unowned self] in item(for: $0)?.isPinned == true },
             canRemove: { [unowned self] in canRemoveFromLibrary(itemID: $0) },
             // Files a running task still writes to cannot go to the Trash.
-            canTrash: { [unowned self] in processing(for: $0)?.state.isActive != true }
+            canTrash: { [unowned self] id in
+                processing(for: id)?.state.isActive != true && !trashableFileURLs(for: id).isEmpty
+            }
         )
     }
 }
