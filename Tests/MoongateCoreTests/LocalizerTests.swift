@@ -35,16 +35,18 @@ final class LocalizerTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.string(L.App.title, language: .zhHant), "月之門")
     }
 
-    func testDownloadFirstOnboardingAndNewDownloadStringsAreLocalizedInEverySupportedLanguage() {
+    func testDownloadComponentsAndNewDownloadStringsAreLocalizedInEverySupportedLanguage() {
         let keys = [
-            L.Onboarding.welcomeTitle,
-            L.Onboarding.welcomeSubtitle,
-            L.Onboarding.saveLocation,
-            L.Onboarding.showSaveLocation,
-            L.Onboarding.subtitleFooter,
-            L.Onboarding.componentsMissing,
-            L.Onboarding.componentsSetUp,
-            L.Onboarding.start,
+            L.Components.preparing,
+            L.Components.updating,
+            L.Components.preparationFailed,
+            L.Components.sectionTitle,
+            L.Components.checkNow,
+            L.Components.rollBack,
+            L.Components.sourceManaged,
+            L.Components.sourceHomebrew,
+            L.Components.sourceEnvironment,
+            L.Components.notInstalled,
             L.Download.linkPlaceholder,
             L.Download.multipleLinksHint,
             L.Download.linkCount,
@@ -235,21 +237,27 @@ final class LocalizerTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.string(L.Settings.appleActionOpenLanguageSettingsHelp, language: .zhHans), "打开系统设置，由你在系统里下载语言包；App 不会自动下载")
     }
 
-    func testRestartOnboardingSettingsCopyIsLocalized() {
-        let keys = [
-            "L.Settings.InitialSetupSection",
-            "L.Settings.InitialSetupDetail",
-            "L.Settings.RestartInitialSetup",
-        ]
-
-        for language in ResolvedLanguage.allCases {
-            for key in keys {
-                XCTAssertNotEqual(
-                    LocalizedStrings.string(key, language: language),
-                    key,
-                    "\(key) must be translated for \(language.rawValue)"
-                )
+    /// The welcome page and its "run initial setup again" item are retired, with their copy.
+    func testRetiredWelcomeCopyIsGone() {
+        for key in [
+            "L.Settings.InitialSetupSection", "L.Settings.RestartInitialSetup",
+            "L.Onboarding.WelcomeTitle", "L.Onboarding.Start",
+        ] {
+            for language in ResolvedLanguage.allCases {
+                XCTAssertEqual(LocalizedStrings.string(key, language: language), key, "\(key) should be removed")
             }
+        }
+    }
+
+    /// The agreed term is 下载组件 / 下載元件, and the line the queue fails with when
+    /// preparation fails must still be recognised as "components missing" in every language.
+    func testComponentCopyUsesTheAgreedTermAndKeepsTheMissingMarker() {
+        XCTAssertEqual(LocalizedStrings.string(L.Components.preparing, language: .zhHans), "正在准备下载组件…")
+        XCTAssertEqual(LocalizedStrings.string(L.Components.updating, language: .zhHans), "正在更新下载组件…")
+        XCTAssertEqual(LocalizedStrings.string(L.Components.sectionTitle, language: .zhHant), "下載元件")
+        for language in ResolvedLanguage.allCases {
+            let failure = LocalizedStrings.string(L.Components.preparationFailed, language: language)
+            XCTAssertEqual(LinkFailureClassifier.classify(diagnostic: failure), .componentMissing, failure)
         }
     }
 

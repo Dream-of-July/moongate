@@ -229,9 +229,6 @@ public enum L {
         public static let completionNotifications = "L.Settings.CompletionNotifications"
         public static let completionSound = "L.Settings.CompletionSound"
         public static let notificationsHelp = "L.Settings.NotificationsHelp"
-        public static let initialSetupSection = "L.Settings.InitialSetupSection"
-        public static let initialSetupDetail = "L.Settings.InitialSetupDetail"
-        public static let restartInitialSetup = "L.Settings.RestartInitialSetup"
         public static let localASRSection = "L.Settings.LocalASRSection"
         public static let localASREnabled = "L.Settings.LocalASREnabled"
         public static let subtitleRecognitionMode = "L.Settings.SubtitleRecognitionMode"
@@ -530,18 +527,6 @@ public enum L {
         public static let packageMismatch = "L.Update.PackageMismatch"
         public static let versionMismatch = "L.Update.VersionMismatch"
         public static let mountFailed = "L.Update.MountFailed"
-    }
-
-    public enum Onboarding {
-        public static let start = "L.Onboarding.Start"
-        /// 单屏欢迎页。
-        public static let welcomeTitle = "L.Onboarding.WelcomeTitle"
-        public static let welcomeSubtitle = "L.Onboarding.WelcomeSubtitle"
-        public static let saveLocation = "L.Onboarding.SaveLocation"
-        public static let showSaveLocation = "L.Onboarding.ShowSaveLocation"
-        public static let subtitleFooter = "L.Onboarding.SubtitleFooter"
-        public static let componentsMissing = "L.Onboarding.ComponentsMissing"
-        public static let componentsSetUp = "L.Onboarding.ComponentsSetUp"
     }
 
     /// 下载优先工作台的新建下载 sheet 专用文案。
@@ -918,5 +903,40 @@ public enum L {
         public static let cancelAdd = "L.Add.CancelAdd"
         public static let remove = "L.Add.Remove"
         public static let choiceShortcut = "L.Add.ChoiceShortcut"
+    }
+
+    // MARK: m2
+    /// App-managed download components (yt-dlp, deno) and the ffmpeg row next to them.
+    public enum Components {
+        public static let preparing = "L.Components.Preparing"
+        public static let updating = "L.Components.Updating"
+        public static let preparationFailed = "L.Components.PreparationFailed"
+        public static let repairDidNotHelp = "L.Components.RepairDidNotHelp"
+        public static let sectionTitle = "L.Components.SectionTitle"
+        public static let sheetDescription = "L.Components.SheetDescription"
+        public static let sourceManaged = "L.Components.SourceManaged"
+        public static let sourceHomebrew = "L.Components.SourceHomebrew"
+        public static let sourceEnvironment = "L.Components.SourceEnvironment"
+        public static let sourceOther = "L.Components.SourceOther"
+        public static let notInstalled = "L.Components.NotInstalled"
+        public static let notInstalledYet = "L.Components.NotInstalledYet"
+        public static let versionUnknown = "L.Components.VersionUnknown"
+        public static let checkNow = "L.Components.CheckNow"
+        public static let rollBack = "L.Components.RollBack"
+        public static let rollBackHelp = "L.Components.RollBackHelp"
+        public static let checking = "L.Components.Checking"
+        public static let rollingBack = "L.Components.RollingBack"
+        public static let lastChecked = "L.Components.LastChecked"
+        public static let neverChecked = "L.Components.NeverChecked"
+        public static let resultInstalled = "L.Components.ResultInstalled"
+        public static let resultUpdated = "L.Components.ResultUpdated"
+        public static let resultCurrent = "L.Components.ResultCurrent"
+        public static let resultOverridden = "L.Components.ResultOverridden"
+        public static let resultRolledBack = "L.Components.ResultRolledBack"
+        public static let resultFailed = "L.Components.ResultFailed"
+        public static let resultUnknown = "L.Components.ResultUnknown"
+        public static let manifestUnreadable = "L.Components.ManifestUnreadable"
+        public static let manifestSetAside = "L.Components.ManifestSetAside"
+        public static let ffmpegFooter = "L.Components.FfmpegFooter"
     }
 }

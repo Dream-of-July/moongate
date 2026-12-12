@@ -77,8 +77,8 @@ final class MacOSAppBoundaryTests: XCTestCase {
                        "根视图只有一个 sheet 出口，同一时间只会呈现一张")
         XCTAssertTrue(content.contains(".sheet(item: $presentedSheet, onDismiss: { reconcileSheets() })"),
                       "前一张收起后接着呈现排队中的下一张")
+        XCTAssertFalse(content.contains("Onboarding"), "the welcome sheet is retired")
         for hosted in [
-            "DownloadFirstOnboardingView(model: model)",
             "DependencySetupSheet(model: model)",
             "LoginSheet(",
         ] {

@@ -14,58 +14,73 @@ extension SettingsView {
 
     // MARK: 下载组件
 
-    /// 只说结果：能不能下载。具体缺什么、怎么装，在主窗口的组件面板里处理，
-    /// 而且只有点了安装才会下载。
+    /// yt-dlp and deno: version, where they come from, when they were last checked, and the
+    /// two manual actions. ffmpeg stays from Homebrew; when it is missing the existing
+    /// component sheet explains how to install it. Looking here never installs anything.
     private var componentsSection: some View {
         Section {
-            LabeledContent {
-                Button(localizer.t(componentActionTitleKey)) {
+            if model.components.isEnabled {
+                ManagedComponentRows(service: model.components)
+            }
+            ffmpegRow
+        } header: {
+            Text(localizer.t(L.Components.sectionTitle))
+        } footer: {
+            Text(localizer.t(L.Components.ffmpegFooter))
+        }
+        .task {
+            await model.components.refreshStatuses()
+            await refreshComponentStatus()
+        }
+    }
+
+    private var ffmpegRow: some View {
+        LabeledContent {
+            if componentStatus == .missing(1) || isFfmpegMissing {
+                Button(localizer.t(L.Settings.componentsInstall)) {
                     openComponentSetup()
                 }
-                .disabled(componentStatus == .checking)
-            } label: {
-                componentStatusLabel
             }
-            .task {
-                await refreshComponentStatus()
-            }
-        } header: {
-            Text(localizer.t(L.Settings.componentsSection))
-        } footer: {
-            Text(localizer.t(L.Settings.componentsFooter))
-        }
-    }
-
-    @ViewBuilder
-    private var componentStatusLabel: some View {
-        switch componentStatus {
-        case .unknown, .checking:
-            HStack(spacing: Spacing.md) {
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityLabel(localizer.t(L.Dependency.checkingAccessibility))
-                Text(localizer.t(L.Dependency.summaryChecking))
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(localizer.t(L.Dependency.purposeFfmpeg))
+                    .help("ffmpeg")
+                Text("ffmpeg · " + localizer.t(ffmpegSourceKey))
+                    .font(.callout)
                     .foregroundStyle(.secondary)
             }
-        case .ready:
-            SettingsStatusLabel(text: localizer.t(L.Settings.componentsReady), tone: .positive)
-        case .missing(let count):
-            SettingsStatusLabel(text: localizer.t(L.Settings.componentsMissing, count), tone: .warning)
         }
     }
 
-    private var componentActionTitleKey: String {
-        if case .missing = componentStatus { return L.Settings.componentsInstall }
-        return L.Settings.componentsManage
+    private var ffmpegState: DownloadComponentRowState? {
+        guard model.components.hasLoadedStatuses else { return nil }
+        return DownloadComponentRowState.rows(
+            statuses: model.components.statuses,
+            ffmpeg: model.components.ffmpegLocation
+        ).first { $0.id == "ffmpeg" }
     }
 
-    /// 只在这台 Mac 上看看组件在不在：不联网，也不安装任何东西。
+    private var isFfmpegMissing: Bool {
+        if let ffmpegState { return ffmpegState.source == .missing }
+        return false
+    }
+
+    private var ffmpegSourceKey: String {
+        if let ffmpegState { return ffmpegState.sourceKey }
+        switch componentStatus {
+        case .missing: return L.Components.notInstalled
+        case .ready: return L.Components.sourceHomebrew
+        case .unknown, .checking: return L.Dependency.summaryChecking
+        }
+    }
+
+    /// 只在这台 Mac 上看看能压字幕的 ffmpeg 在不在：不联网，也不安装任何东西。
     private func refreshComponentStatus() async {
         componentStatus = .checking
-        let missingCount: Int = await Task.detached(priority: .userInitiated) {
-            DependencySetup.missingRequired(from: DependencySetup.check()).count
+        let ffmpegMissing: Bool = await Task.detached(priority: .userInitiated) {
+            DependencySetup.check().contains { $0.id == "ffmpeg" && !$0.isInstalled }
         }.value
-        componentStatus = missingCount == 0 ? .ready : .missing(missingCount)
+        componentStatus = ffmpegMissing ? .missing(1) : .ready
     }
 
     /// 组件面板由主窗口呈现：先保存草稿，再把设置收起、把主窗口带到前面。

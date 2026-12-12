@@ -641,6 +641,17 @@ public struct AppSettings: Codable, Sendable, Equatable {
         try save(supportDirectory: Self.supportDirectory, settingsFileURL: Self.settingsFileURL)
     }
 
+    /// Writes settings.json only, never the credential store. For flags written at launch,
+    /// when the settings were loaded without credentials (`load(readCredentials: false)`):
+    /// a full `save()` would read the empty tokens as removals. Tokens are never in the JSON.
+    public func saveExcludingCredentials() throws {
+        try saveExcludingCredentials(supportDirectory: Self.supportDirectory, settingsFileURL: Self.settingsFileURL)
+    }
+
+    func saveExcludingCredentials(supportDirectory dir: URL, settingsFileURL url: URL) throws {
+        try Self.writePersistedJSON(self, supportDirectory: dir, settingsFileURL: url)
+    }
+
     func save(supportDirectory dir: URL, settingsFileURL url: URL) throws {
         // 凭证（SEC-CRED-001）：先写入安全存储，成功后才写不含明文 Token 的 JSON。
         // store 写失败直接抛出、不动 settings.json，旧值不丢。

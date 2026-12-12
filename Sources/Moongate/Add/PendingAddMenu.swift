@@ -33,9 +33,9 @@ struct PendingAddMenu: View {
     }
 }
 
-/// What helps a link that could not be read. Signing in and components open
-/// the same sheets the old flow opened; when the sheet closes and the fix
-/// worked, the cards that waited for it are retried once.
+/// What helps a link that could not be read. Signing in and ffmpeg open the same sheets
+/// the old flow opened; when the sheet closes and the fix worked, the cards that waited for
+/// it are retried once. yt-dlp and deno are updated by the app itself, on the cards.
 @MainActor
 enum PendingAddFix {
     /// What a fix does, decided without touching the view model so it can be
@@ -43,8 +43,10 @@ enum PendingAddFix {
     enum Call: Equatable {
         /// Sign in, then retry these cards if it worked.
         case login(site: String, url: URL?, retrying: [UUID])
-        /// Check or update components, then retry these cards if it worked.
-        case components(purpose: DependencySetupPurpose, retrying: [UUID])
+        /// yt-dlp or deno: update or install them, then retry these cards if anything changed.
+        case repairComponents(DownloadComponentRepair, retrying: [UUID])
+        /// ffmpeg from Homebrew: open the component sheet, then retry these cards if it worked.
+        case componentSheet(retrying: [UUID])
         case translationSettings
         case localRecognition(queueID: UUID)
         case cloudRecognition(queueID: UUID)
@@ -61,19 +63,34 @@ enum PendingAddFix {
         }
     }
 
-    /// The call for a failed card. `entries` are the add queue's entries:
-    /// every failed card waiting for the same sign-in or for components is
-    /// retried with it, and an outdated component anywhere among them makes
-    /// the component sheet an update.
-    static func call(for issue: NewDownloadIssue, entryID: UUID, entries: [AddQueue.Entry]) -> Call {
+    /// The call for a failed card. `entries` are the add queue's entries: every failed card
+    /// waiting for the same sign-in, or for the same kind of component fix, is retried with
+    /// it, with the one repair that covers them all (`DownloadComponentRepair.covering`).
+    static func call(
+        for issue: NewDownloadIssue,
+        entryID: UUID,
+        entries: [AddQueue.Entry],
+        ffmpegMissing: () -> Bool
+    ) -> Call {
         switch issue.recovery {
         case .login(let site, let url):
             let waiting = waitingEntryIDs(for: issue.recovery, entryID: entryID, entries: entries)
             return .login(site: site, url: url, retrying: waiting)
         case .components:
+            let clicked = DownloadComponentRepair.repair(for: issue, ffmpegMissing: ffmpegMissing) ?? .homebrewSheet
             let waiting = waitingEntryIDs(for: issue.recovery, entryID: entryID, entries: entries)
-            let issues = [issue] + entries.filter { waiting.contains($0.id) }.compactMap(\.failure)
-            return .components(purpose: ViewModel.componentSetupPurpose(for: issues), retrying: waiting)
+            var sameKind: [UUID] = []
+            var repairs: [DownloadComponentRepair] = []
+            for id in waiting {
+                let failure = id == entryID ? issue : entries.first { $0.id == id }?.failure
+                guard let failure else { continue }
+                let repair = DownloadComponentRepair.repair(for: failure, ffmpegMissing: ffmpegMissing) ?? .homebrewSheet
+                guard repair.isAutomatic == clicked.isAutomatic else { continue }
+                sameKind.append(id)
+                repairs.append(repair)
+            }
+            guard clicked.isAutomatic else { return .componentSheet(retrying: sameKind) }
+            return .repairComponents(DownloadComponentRepair.covering(repairs) ?? clicked, retrying: sameKind)
         case .translationSettings:
             return .translationSettings
         case .localRecognition(let queueID):
@@ -88,11 +105,30 @@ enum PendingAddFix {
     /// Double-clicking a failed card does the same as its first menu item.
     static func perform(_ issue: NewDownloadIssue, entryID: UUID, adds: AddQueue, model: ViewModel) {
         let retry: @MainActor ([UUID]) -> Void = { [weak adds] ids in adds?.retry(ids) }
-        switch call(for: issue, entryID: entryID, entries: adds.entries) {
+        let ffmpegMissing: () -> Bool = {
+            // Component management off: the sheet is the only fix, so no need to look.
+            guard adds.components != nil else { return true }
+            return model.components.hasLoadedStatuses
+                ? model.components.ffmpegMissing
+                : DependencySetup.missing.contains { $0.id == "ffmpeg" }
+        }
+        var call = call(for: issue, entryID: entryID, entries: adds.entries, ffmpegMissing: ffmpegMissing)
+        if case .repairComponents(_, let ids) = call, adds.components == nil {
+            // Component management is off: the sheet is the only fix left.
+            call = .componentSheet(retrying: ids)
+        }
+        switch call {
         case .login(let site, let url, let ids):
             model.beginAddRecovery(.login(site: site, url: url), entryIDs: ids, retry: retry)
-        case .components(let purpose, let ids):
-            model.beginAddRecovery(.components(purpose: purpose), entryIDs: ids, retry: retry)
+        case .repairComponents(let repair, let ids):
+            Task { @MainActor [weak adds, weak model] in
+                guard let adds else { return }
+                if await !adds.repairComponents(ids, repair: repair) {
+                    model?.enqueueNotice = CoreL10n.t(L.Components.repairDidNotHelp)
+                }
+            }
+        case .componentSheet(let ids):
+            model.beginAddRecovery(.components, entryIDs: ids, retry: retry)
         case .translationSettings:
             model.openSettings(paneID: "aiServices")
         case .localRecognition(let queueID):

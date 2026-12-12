@@ -279,7 +279,7 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
         let source = try settingsFile("SettingsStoragePane.swift")
 
         let refresh = try XCTUnwrap(body(of: "refreshComponentStatus", in: source))
-        XCTAssertTrue(refresh.contains("DependencySetup.missingRequired(from: DependencySetup.check())"))
+        XCTAssertTrue(refresh.contains("DependencySetup.check()"))
         let open = try XCTUnwrap(body(of: "openComponentSetup", in: source))
         XCTAssertTrue(open.contains("model.requestDependencySetup()"))
         XCTAssertEqual(source.components(separatedBy: "openComponentSetup()").count - 1, 2,

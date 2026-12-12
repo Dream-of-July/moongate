@@ -223,6 +223,7 @@ enum LibraryDisplay {
 
     static func liveDetail(_ details: LibraryWorkspaceModel.LiveQueueDetails?, localizer: Localizer) -> String {
         guard let details else { return localizer.t(L.Library.estimating) }
+        if let activity = details.componentActivity { return activity.line(localizer) }
         var parts: [String] = []
         if let speed = details.speedText, !speed.isEmpty { parts.append(speed) }
         if let seconds = details.remainingSeconds {

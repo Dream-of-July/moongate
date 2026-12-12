@@ -196,7 +196,11 @@ final class AddQueue {
     struct Entry: Identifiable, Equatable {
         enum State: Equatable {
             case waiting
+            /// Waiting for yt-dlp and deno to be prepared before the link is read.
+            case preparingComponents
             case resolving
+            /// The read failed in a way an update can fix; the components are being updated.
+            case updatingComponents
             case failed(NewDownloadIssue)
         }
 
@@ -207,6 +211,8 @@ final class AddQueue {
         var state: State
         /// Reads that ended because something else took over the reader.
         var interruptions = 0
+        /// A component repair already ran for this link, so a second failure stays a failure.
+        var componentRepairUsed = false
 
         /// Why the link could not be read, or nil while it waits or is read.
         var failure: NewDownloadIssue? {
@@ -223,6 +229,8 @@ final class AddQueue {
     @ObservationIgnored private let isBusy: @MainActor () -> Bool
     @ObservationIgnored private let cancelCurrent: @MainActor () -> Void
     @ObservationIgnored private var runner: Task<Void, Never>?
+    /// App-managed yt-dlp and deno. nil: links are read without preparing or repairing them.
+    @ObservationIgnored let components: ComponentService?
     /// True while a link is being read. The reader also writes a summary
     /// notice; the window drops it, because the result is shown here.
     @ObservationIgnored private(set) var isReading = false
@@ -237,11 +245,13 @@ final class AddQueue {
     init(
         submit: @escaping Submit,
         isBusy: @escaping @MainActor () -> Bool,
-        cancelCurrent: @escaping @MainActor () -> Void
+        cancelCurrent: @escaping @MainActor () -> Void,
+        components: ComponentService? = nil
     ) {
         self.submit = submit
         self.isBusy = isBusy
         self.cancelCurrent = cancelCurrent
+        self.components = components
     }
 
     convenience init(model: ViewModel) {
@@ -256,7 +266,8 @@ final class AddQueue {
                 return result
             },
             isBusy: { [weak model] in model?.isParsing ?? false },
-            cancelCurrent: { [weak model] in model?.cancelParse() }
+            cancelCurrent: { [weak model] in model?.cancelParse() },
+            components: model.components.isEnabled ? model.components : nil
         )
     }
 
@@ -285,6 +296,33 @@ final class AddQueue {
         entries[index].state = .waiting
         entries[index].interruptions = 0
         startReading()
+    }
+
+    /// The fix action for cards whose download components an update can fix: shows
+    /// 「正在更新下载组件…」 on them, runs the repair, and reads them again if anything was
+    /// installed or updated. Otherwise the cards keep their failure and fix action.
+    /// Returns whether the cards were retried.
+    @discardableResult
+    func repairComponents(_ ids: [UUID], repair: DownloadComponentRepair) async -> Bool {
+        guard let components, repair.isAutomatic else { return false }
+        var failures: [UUID: NewDownloadIssue] = [:]
+        for id in ids {
+            guard let index = entries.firstIndex(where: { $0.id == id }),
+                  case .failed(let issue) = entries[index].state else { continue }
+            failures[id] = issue
+            entries[index].state = .updatingComponents
+            entries[index].componentRepairUsed = true
+        }
+        guard !failures.isEmpty else { return false }
+        let changed = await components.repair(repair)
+        for (id, issue) in failures {
+            guard let index = entries.firstIndex(where: { $0.id == id }),
+                  entries[index].state == .updatingComponents else { continue }
+            entries[index].state = changed ? .waiting : .failed(issue)
+            entries[index].interruptions = 0
+        }
+        if changed { startReading() }
+        return changed
     }
 
     /// Tries these failed links again, for example once the sign-in or the
@@ -323,12 +361,72 @@ final class AddQueue {
             }
             guard let index = entries.firstIndex(where: { $0.id == next.id }),
                   entries[index].state == .waiting else { continue }
+            if let components, !components.isPrepared {
+                entries[index].state = .preparingComponents
+                do {
+                    try await components.prepareForDownload()
+                } catch {
+                    // No managed copy and nothing to fall back on: the existing
+                    // missing-components failure, with its fix action.
+                    if let index = entries.firstIndex(where: { $0.id == next.id }),
+                       entries[index].state == .preparingComponents {
+                        entries[index].state = .failed(Self.componentsMissingIssue(for: next.link))
+                    }
+                    continue
+                }
+                guard let index = entries.firstIndex(where: { $0.id == next.id }),
+                      entries[index].state == .preparingComponents else { continue }
+                entries[index].state = .waiting
+            }
+            guard let index = entries.firstIndex(where: { $0.id == next.id }),
+                  entries[index].state == .waiting else { continue }
             entries[index].state = .resolving
             isReading = true
             let result = await submit(next.link, next.configuration)
             isReading = false
+            if await repairedComponents(for: next.id, after: result) { continue }
             settle(next.id, with: result)
         }
+    }
+
+    /// After a read failed because a download component is outdated or missing: updates the
+    /// components and puts the card back in line if anything changed. Once per card.
+    private func repairedComponents(for id: UUID, after result: NewDownloadResult) async -> Bool {
+        guard let components,
+              !result.wasCancelled,
+              let index = entries.firstIndex(where: { $0.id == id }),
+              !entries[index].componentRepairUsed,
+              let issue = result.issues.first(where: \.keepsLink),
+              let repair = DownloadComponentRepair.repair(for: issue, ffmpegMissing: { components.ffmpegMissing }),
+              repair.isAutomatic else {
+            return false
+        }
+        entries[index].componentRepairUsed = true
+        entries[index].state = .updatingComponents
+        let changed = await components.repair(repair)
+        guard let index = entries.firstIndex(where: { $0.id == id }),
+              entries[index].state == .updatingComponents else {
+            // Removed while the components were updated.
+            return true
+        }
+        guard changed else {
+            entries[index].state = .resolving
+            return false
+        }
+        entries[index].state = .waiting
+        return true
+    }
+
+    /// The existing "components need to be installed" failure.
+    static func componentsMissingIssue(for link: String) -> NewDownloadIssue {
+        NewDownloadIssue(
+            url: link,
+            host: LinkFailureClassifier.displayHost(for: link),
+            reason: CoreL10n.t(L.Download.failureComponentsNeeded),
+            kind: .componentMissing,
+            recovery: .components,
+            keepsLink: true
+        )
     }
 
     private func settle(_ id: UUID, with result: NewDownloadResult) {
@@ -390,6 +488,7 @@ extension AddQueue {
         localizer: Localizer
     ) -> [ItemCard] {
         guard search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        let componentActivity = components?.activity
         return entries.compactMap { entry -> ItemCard? in
             let failed: Bool
             if case .failed = entry.state { failed = true } else { failed = false }
@@ -399,11 +498,15 @@ extension AddQueue {
             case .needsAttention: guard failed else { return nil }
             case .completed, .pinned, .tag: return nil
             }
-            return Self.card(for: entry, localizer: localizer)
+            return Self.card(for: entry, localizer: localizer, componentActivity: componentActivity)
         }
     }
 
-    static func card(for entry: Entry, localizer: Localizer) -> ItemCard {
+    static func card(
+        for entry: Entry,
+        localizer: Localizer,
+        componentActivity: ComponentService.Activity? = nil
+    ) -> ItemCard {
         let status: LibraryStatusLine
         var activity: ItemCard.Activity?
         var failure: Failure?
@@ -413,6 +516,13 @@ extension AddQueue {
         case .resolving:
             status = LibraryStatusLine(text: localizer.t(L.Add.resolving), symbol: "link", tone: .active)
             activity = ItemCard.Activity(progress: nil, isPaused: false, detail: "")
+        case .preparingComponents, .updatingComponents:
+            let purpose: ComponentService.Activity.Purpose = entry.state == .preparingComponents ? .preparing : .updating
+            var shown = ComponentService.Activity(purpose: purpose, component: nil, fraction: nil)
+            if let componentActivity, componentActivity.purpose == purpose { shown = componentActivity }
+            let line = shown.line(localizer)
+            status = LibraryStatusLine(text: line, symbol: "shippingbox", tone: .active)
+            activity = ItemCard.Activity(progress: shown.fraction, isPaused: false, detail: line)
         case .failed(let issue):
             status = LibraryStatusLine(text: issue.reason, symbol: "exclamationmark.triangle.fill", tone: .warning)
             failure = Failure(

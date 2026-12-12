@@ -55,17 +55,14 @@ final class LocalRecognitionCapabilityBoundaryTests: XCTestCase {
         XCTAssertFalse(source.contains("SHA"))
     }
 
-    func testOnboardingDoesNotAutomaticallyOpenTechnicalDependencySetup() throws {
+    func testLaunchDoesNotOpenTechnicalDependencySetupOrAWelcomePage() throws {
         let source = try String(contentsOf: packageRoot()
             .appendingPathComponent("Sources/Moongate/ViewModel.swift"))
 
         let onAppear = try XCTUnwrap(functionBody(named: "onAppear", in: source))
-        let acknowledge = try XCTUnwrap(functionBody(named: "acknowledgeOnboardingKeepingCurrentDefaults", in: source))
-        let commitDefaults = try XCTUnwrap(functionBody(named: "commitOnboardingDefaultEdits", in: source))
 
-        XCTAssertFalse(onAppear.contains("showDependencySetupIfNeededOnStartup"))
-        XCTAssertFalse(acknowledge.contains("showDependencySetupIfNeededOnStartup"))
-        XCTAssertFalse(commitDefaults.contains("showDependencySetupIfNeededOnStartup"))
+        XCTAssertFalse(onAppear.contains("showDependencySetup"))
+        XCTAssertFalse(source.contains("showOnboarding"), "the welcome page is retired")
         XCTAssertTrue(source.contains("func requestDependencySetup()"),
                       "显式请求和真实下载失败后的依赖修复必须保留")
     }
