@@ -521,6 +521,16 @@ public struct ManagedComponentStore: Sendable {
         let hadCurrent = Self.itemExists(destination)
 
         let oldManifest = try loadManifestForUpdate()
+        // Another process may have published this very build while we
+        // downloaded it. Swapping again would push the real previous version
+        // out, so rollback would go from X to X.
+        if hadCurrent,
+           let current = oldManifest.currentRecord(spec.id),
+           current.version == record.version, current.sha256 == record.sha256,
+           (try? ASRModelStore.sha256(of: destination)) == record.sha256 {
+            try? fm.removeItem(at: stagedExecutable)
+            return
+        }
         var manifest = oldManifest
         if hadCurrent {
             // A current file without a record (unreadable manifest) leaves previous unrecorded,

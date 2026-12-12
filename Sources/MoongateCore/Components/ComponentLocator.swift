@@ -193,7 +193,10 @@ public struct ComponentLocator: Sendable {
             if seen.insert(path).inserted { result.append(Location(path: path, source: source)) }
         }
         if let variable = tool.environmentVariable,
-           let custom = environment[variable], !custom.isEmpty {
+           let custom = environment[variable], !custom.isEmpty,
+           // yt-dlp finds deno by name on PATH; an override with another file
+           // name would satisfy the setup check but never reach yt-dlp.
+           tool.name != "deno" || (custom as NSString).lastPathComponent == "deno" {
             add(custom, .environmentOverride)
         }
         if let managed = managedBinDirectory {

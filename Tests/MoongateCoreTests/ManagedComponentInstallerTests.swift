@@ -654,6 +654,21 @@ final class ManagedComponentInstallerTests: XCTestCase {
         }
     }
 
+    func testPublishingTheSameBuildTwiceKeepsTheRealPreviousVersion() throws {
+        let store = self.store!
+        try store.commit(stagedExecutable: try stagedFile(.ytDlp, "old"), spec: .ytDlp,
+                         record: record(.ytDlp, "2026.11.30", "old"))
+        let newRecord = record(.ytDlp, "2026.12.06", "new")
+        try store.commit(stagedExecutable: try stagedFile(.ytDlp, "new"), spec: .ytDlp, record: newRecord)
+        // A second process finished downloading the same build afterwards.
+        let duplicate = try stagedFile(.ytDlp, "new")
+        try store.commit(stagedExecutable: duplicate, spec: .ytDlp, record: newRecord)
+        let manifest = store.loadManifest()
+        XCTAssertEqual(manifest.currentRecord(.ytDlp), newRecord)
+        XCTAssertEqual(manifest.previousRecord(.ytDlp)?.version, "2026.11.30", "rollback still reaches the older build")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: duplicate.path), "the duplicate is discarded")
+    }
+
     func testCommitWaitsForTheCrossProcessFileLock() throws {
         let store = self.store!
         try store.recordUpdateCheck(.deno, at: fixedDate) // creates <root>/.lock

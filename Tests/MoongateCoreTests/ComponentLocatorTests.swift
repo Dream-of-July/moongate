@@ -160,6 +160,15 @@ final class ComponentLocatorTests: XCTestCase {
         XCTAssertEqual(found, .init(path: "/tools/deno", source: .environmentOverride))
     }
 
+    func testDenoOverrideWithAnotherFileNameIsIgnored() {
+        // yt-dlp looks deno up by name, so /tools/deno-2.1 could never reach it.
+        let found = locator(
+            ["MOONGATE_DENO_PATH": "/tools/deno-2.1"],
+            executables: ["/tools/deno-2.1", "/opt/homebrew/bin/deno"]
+        ).locate(.deno)
+        XCTAssertEqual(found, .init(path: "/opt/homebrew/bin/deno", source: .homebrew))
+    }
+
     func testFFmpegEnvOverrideBeatsFFmpegFull() {
         let found = locator(
             ["MOONGATE_FFMPEG_PATH": "/tools/ffmpeg"],
