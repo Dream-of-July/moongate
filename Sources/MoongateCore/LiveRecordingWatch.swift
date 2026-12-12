@@ -7,7 +7,9 @@ public struct LiveRecordingLimits: Sendable, Equatable {
     public var idleLimit: TimeInterval
     /// How often the files are measured.
     public var checkInterval: TimeInterval
-    /// How long the downloader gets to close the file after being asked to stop, before it is killed.
+    /// After being asked to stop, the downloader is killed once it has gone this long without
+    /// writing or printing anything. While it is still working (closing the file, rewriting
+    /// the container) it is left to finish, however long that takes.
     public var stopGrace: TimeInterval
 
     public init(idleLimit: TimeInterval = 180, checkInterval: TimeInterval = 15, stopGrace: TimeInterval = 30) {
@@ -40,6 +42,7 @@ final class LiveRecordingWatch: @unchecked Sendable {
     private var ended = false
     private var lastActivity: Date
     private var lastBytes: Int64 = 0
+    private var outputLines = 0
 
     init(idleLimit: TimeInterval, now: @escaping @Sendable () -> Date = { Date() }) {
         self.idleLimit = idleLimit
@@ -53,10 +56,14 @@ final class LiveRecordingWatch: @unchecked Sendable {
     /// True once `shouldEnd` asked for the recording to be closed.
     var endedRecording: Bool { lock.withLock { ended } }
 
+    /// How many lines the downloader has printed so far.
+    var outputLineCount: Int { lock.withLock { outputLines } }
+
     /// Every line the downloader prints on stdout goes through here.
     func noteOutput(_ line: String) {
         lock.withLock {
             lastActivity = now()
+            outputLines += 1
             if line.hasPrefix(Self.marker) {
                 live = line.dropFirst(Self.marker.count).trimmingCharacters(in: .whitespaces) == "True"
             }
@@ -103,11 +110,15 @@ final class LiveRecordingWatch: @unchecked Sendable {
 
     /// Turns what an ended live recording left behind into finished files and returns them.
     ///
-    /// yt-dlp was interrupted, so the recording is still `<name>.part` (MPEG-TS data under the
-    /// final name's extension). `remux(part, temporary)` rewrites it into the container the
-    /// name promises, as yt-dlp's own fix-up would have; when that fails the part is kept
-    /// as it is under the final name, so the recording is never lost. A file yt-dlp had
-    /// already finished is returned unchanged.
+    /// Asked to stop, yt-dlp normally finishes the file itself; such a file is returned
+    /// unchanged. Two cases are left for this function, both holding MPEG-TS data that the
+    /// name's container does not promise:
+    /// - yt-dlp died before closing the recording, which is still `<name>.part`;
+    /// - yt-dlp was killed in the middle of its container fix-up: the final name exists next
+    ///   to a half-written `<stem>.temp.<ext>`.
+    /// `remux(source, temporary)` rewrites the recording into the right container, as yt-dlp's
+    /// own fix-up would have, and the half-written file is removed. When the remux fails the
+    /// recording is kept as it is under the final name, so it is never lost.
     static func salvage(
         in directory: URL,
         outputNames: [String],
@@ -122,14 +133,23 @@ final class LiveRecordingWatch: @unchecked Sendable {
             let final = directory.appendingPathComponent(name)
             guard !subtitleExtensions.contains(final.pathExtension.lowercased()), !files.contains(final) else { continue }
             let part = directory.appendingPathComponent(name + ".part")
-            if fm.fileExists(atPath: final.path) {
-                if size(final) > 0 { files.append(final) }
-                continue
-            }
-            guard fm.fileExists(atPath: part.path), size(part) > 0 else { continue }
             let stem = final.deletingPathExtension().lastPathComponent
             let ext = final.pathExtension
             let temporary = directory.appendingPathComponent(ext.isEmpty ? "\(stem).temp" : "\(stem).temp.\(ext)")
+            if fm.fileExists(atPath: final.path) {
+                guard size(final) > 0 else { continue }
+                if fm.fileExists(atPath: temporary.path) {
+                    // An interrupted fix-up: start it over from the untouched recording.
+                    try? fm.removeItem(at: temporary)
+                    if await remux(final, temporary), size(temporary) > 0 {
+                        _ = try? fm.replaceItemAt(final, withItemAt: temporary)
+                    }
+                    try? fm.removeItem(at: temporary)
+                }
+                files.append(final)
+                continue
+            }
+            guard fm.fileExists(atPath: part.path), size(part) > 0 else { continue }
             try? fm.removeItem(at: temporary)
             if await remux(part, temporary), size(temporary) > 0,
                (try? fm.moveItem(at: temporary, to: final)) != nil {
@@ -146,9 +166,12 @@ final class LiveRecordingWatch: @unchecked Sendable {
     // MARK: - Monitor
 
     /// Looks at the recording every `limits.checkInterval` until cancelled. When the watch
-    /// says the broadcast ended, `stop(false)` asks the downloader to close the file; if the
-    /// monitor is still running `limits.stopGrace` later (the downloader has not exited),
-    /// `stop(true)` ends it by force. Cancel the returned task when the downloader exits.
+    /// says the broadcast ended, `stop(false)` asks the downloader to close the file. The
+    /// downloader then gets as long as it needs while it is visibly working: closing the file
+    /// and rewriting its container can take minutes for a long recording. Only when the
+    /// monitor is still running (the downloader has not exited) and neither the files' size
+    /// nor the downloader's output has changed for `limits.stopGrace` does `stop(true)` end
+    /// it by force. Cancel the returned task when the downloader exits.
     static func monitor(
         _ watch: LiveRecordingWatch,
         limits: LiveRecordingLimits,
@@ -166,9 +189,21 @@ final class LiveRecordingWatch: @unchecked Sendable {
                 guard !Task.isCancelled, watch.isLive else { continue }
                 guard watch.shouldEnd(recordedBytes: recordedBytes(), isPaused: isPaused()) else { continue }
                 stop(false)
-                await sleep(limits.stopGrace)
-                if !Task.isCancelled { stop(true) }
-                return
+                let step = min(limits.checkInterval, limits.stopGrace / 2)
+                var bytes = recordedBytes()
+                var lines = watch.outputLineCount
+                var lastProgress = Date()
+                while true {
+                    await sleep(step)
+                    if Task.isCancelled { return }
+                    let (newBytes, newLines) = (recordedBytes(), watch.outputLineCount)
+                    if isPaused() || newBytes != bytes || newLines != lines {
+                        (bytes, lines, lastProgress) = (newBytes, newLines, Date())
+                    } else if Date().timeIntervalSince(lastProgress) >= limits.stopGrace {
+                        stop(true)
+                        return
+                    }
+                }
             }
         }
     }

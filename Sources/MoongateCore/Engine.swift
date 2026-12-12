@@ -1581,8 +1581,9 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             break
         }
 
-        // A closed live recording: yt-dlp was interrupted (non-zero exit, nothing printed by
-        // `after_move`), so the recorded part is finished here and the task carries on with it.
+        // A closed live recording. Interrupted, yt-dlp usually finishes the file itself (exit 0);
+        // if it died first or had to be killed, what it left behind is finished here. Either
+        // way the task carries on with the recording.
         var recordedFiles: [URL] = []
         if liveRecordingEnded {
             recordedFiles = await LiveRecordingWatch.salvage(

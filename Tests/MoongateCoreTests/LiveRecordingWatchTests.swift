@@ -186,7 +186,100 @@ final class LiveRecordingWatchTests: XCTestCase {
         XCTAssertTrue(exists("Live [abc].en.vtt.part"))
     }
 
+    /// yt-dlp was killed in the middle of its container fix-up: the final name still holds
+    /// the raw recording and a half-written temporary file sits next to it.
+    func testSalvageRedoesAnInterruptedFixUp() async throws {
+        try write("Live [abc].mp4", "transport-stream")
+        try write("Live [abc].temp.mp4", "half")
+        let files = await LiveRecordingWatch.salvage(in: dir, outputNames: ["Live [abc].mp4"]) { source, temporary in
+            XCTAssertEqual(source.lastPathComponent, "Live [abc].mp4")
+            XCTAssertEqual(temporary.lastPathComponent, "Live [abc].temp.mp4")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: temporary.path), "the half-written file is gone first")
+            return (try? Data("remuxed".utf8).write(to: temporary)) != nil
+        }
+        XCTAssertEqual(files.map(\.lastPathComponent), ["Live [abc].mp4"])
+        XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent("Live [abc].mp4"), encoding: .utf8), "remuxed")
+        XCTAssertFalse(exists("Live [abc].temp.mp4"), "nothing is left in the download folder")
+    }
+
+    func testSalvageKeepsTheRecordingWhenRedoingTheFixUpFails() async throws {
+        try write("Live [abc].mp4", "transport-stream")
+        try write("Live [abc].temp.mp4", "half")
+        let files = await LiveRecordingWatch.salvage(in: dir, outputNames: ["Live [abc].mp4"]) { _, temporary in
+            try? Data("half-again".utf8).write(to: temporary)
+            return false
+        }
+        XCTAssertEqual(files.map(\.lastPathComponent), ["Live [abc].mp4"])
+        XCTAssertEqual(
+            try String(contentsOf: dir.appendingPathComponent("Live [abc].mp4"), encoding: .utf8),
+            "transport-stream"
+        )
+        XCTAssertFalse(exists("Live [abc].temp.mp4"))
+    }
+
     // MARK: - Monitor
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Int64
+        init(_ value: Int64) { stored = value }
+        var value: Int64 { lock.withLock { stored } }
+        func add(_ amount: Int64) { lock.withLock { stored += amount } }
+    }
+
+    /// After the polite stop yt-dlp closes the file and rewrites its container, which takes
+    /// far longer than the grace for a long recording. It is working, so it is not killed.
+    func testMonitorDoesNotForceADownloaderThatIsStillWriting() async {
+        let clock = FakeClock()
+        let watch = liveWatch(clock, idleLimit: 60)
+        _ = watch.shouldEnd(recordedBytes: 500, isPaused: false)
+        clock.advance(60)
+        let stops = Stops()
+        let bytes = Counter(500)
+        let monitor = LiveRecordingWatch.monitor(
+            watch,
+            limits: LiveRecordingLimits(idleLimit: 60, checkInterval: 0.02, stopGrace: 0.3),
+            recordedBytes: { bytes.value },
+            isPaused: { false },
+            stop: { stops.append($0) }
+        )
+        await waitUntil { !stops.values.isEmpty }
+        // The fix-up file grows for five times the grace.
+        let writingUntil = Date().addingTimeInterval(1.5)
+        while Date() < writingUntil {
+            bytes.add(100)
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(stops.values, [false], "still writing: not killed, however long it takes")
+        // It then hangs: nothing written for the grace, so it is ended by force.
+        await waitUntil { stops.values.count == 2 }
+        await monitor.value
+        XCTAssertEqual(stops.values, [false, true])
+    }
+
+    func testDownloaderOutputAfterTheStopHoldsOffTheForce() async {
+        let clock = FakeClock()
+        let watch = liveWatch(clock, idleLimit: 60)
+        _ = watch.shouldEnd(recordedBytes: 500, isPaused: false)
+        clock.advance(60)
+        let stops = Stops()
+        let monitor = LiveRecordingWatch.monitor(
+            watch,
+            limits: LiveRecordingLimits(idleLimit: 60, checkInterval: 0.02, stopGrace: 0.3),
+            recordedBytes: { 500 },
+            isPaused: { false },
+            stop: { stops.append($0) }
+        )
+        await waitUntil { !stops.values.isEmpty }
+        let printingUntil = Date().addingTimeInterval(1.2)
+        while Date() < printingUntil {
+            watch.noteOutput("[FixupM3u8] Fixing MPEG-TS in MP4 container")
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(stops.values, [false])
+        monitor.cancel()
+        await monitor.value
+    }
 
     private final class Stops: @unchecked Sendable {
         private let lock = NSLock()
@@ -337,6 +430,47 @@ final class LiveRecordingWatchTests: XCTestCase {
                 "the downloader is interrupted, not killed, so it can close the file"
             )
             XCTAssertLessThan(Date().timeIntervalSince(started), 15, "ended by the watch, not by the 20 s force stop")
+        }
+    }
+
+    /// Interrupted, the real yt-dlp does not die: it renames the recording to its final name
+    /// and rewrites the container, which outlasts the stop grace for a long recording. The
+    /// engine must let it finish instead of killing it half-way.
+    func testEngineLetsTheDownloaderFinishItsFixUpAfterTheStop() async throws {
+        let folder = dir.appendingPathComponent("out", isDirectory: true)
+        let script = """
+        #!/usr/bin/perl
+        $| = 1;
+        my $dest = ""; for my $i (0..$#ARGV) { $dest = $ARGV[$i + 1] if $ARGV[$i] eq "-P"; }
+        print "MGLIVE|True\\n";
+        print "[download] Destination: $dest/Live [abc].mp4\\n";
+        open(my $f, ">", "$dest/Live [abc].mp4.part"); print $f "recorded"; close($f);
+        my $stop = 0;
+        $SIG{INT} = sub { $stop = 1; };
+        select(undef, undef, undef, 0.1) while !$stop;
+        rename("$dest/Live [abc].mp4.part", "$dest/Live [abc].mp4");
+        for my $i (1..20) {
+            open(my $t, ">>", "$dest/Live [abc].temp.mp4"); print $t "x"; close($t);
+            select(undef, undef, undef, 0.1);
+        }
+        open(my $t, ">", "$dest/Live [abc].temp.mp4"); print $t "fixed-by-downloader"; close($t);
+        rename("$dest/Live [abc].temp.mp4", "$dest/Live [abc].mp4");
+        print "$dest/Live [abc].mp4\\n";
+        exit 0;
+        """
+        try await withStandInTools(downloader: script) {
+            let result = try await engine(LiveRecordingLimits(idleLimit: 0.6, checkInterval: 0.1, stopGrace: 0.5))
+                .download(request(into: folder), control: TaskControlToken()) { _ in }
+
+            XCTAssertEqual(result.files.map(\.lastPathComponent), ["Live [abc].mp4"])
+            XCTAssertEqual(
+                try String(contentsOf: folder.appendingPathComponent("Live [abc].mp4"), encoding: .utf8),
+                "fixed-by-downloader",
+                "the 2 s fix-up outlasts the 0.5 s grace and is still allowed to finish"
+            )
+            XCTAssertFalse(
+                FileManager.default.fileExists(atPath: folder.appendingPathComponent("Live [abc].temp.mp4").path)
+            )
         }
     }
 
