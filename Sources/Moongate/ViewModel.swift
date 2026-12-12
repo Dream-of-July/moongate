@@ -1697,7 +1697,7 @@ final class ViewModel: ObservableObject {
             artifactsToCopy = existingArtifacts.compactMap { artifact, url in
                 switch artifact.role {
                 case .video, .renderedVideo: nil
-                case .sourceSubtitle, .translatedSubtitle, .thumbnail, .other: url
+                case .sourceSubtitle, .translatedSubtitle, .subtitleDocument, .thumbnail, .other: url
                 }
             }
         } else {

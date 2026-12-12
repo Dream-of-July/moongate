@@ -894,5 +894,8 @@ extension LocalizationTables {
         L.Components.ffmpegFooter: "ffmpeg 来自 Homebrew，需要你自己安装和更新。",
         L.Components.ffmpegCannotBurn: "这个 ffmpeg 不能压制字幕，压制字幕需要 ffmpeg-full。",
 
+        // MARK: m3
+        L.Subtitles.documentArtifact: "字幕文稿",
+
     ]
 }

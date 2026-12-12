@@ -114,6 +114,9 @@ public enum LibraryArtifactRole: String, Codable, Sendable, Equatable, CaseItera
     case translatedSubtitle
     case renderedVideo
     case thumbnail
+    /// The aligned subtitle document (`*.subtitles.json`). Builds before M3
+    /// read it as `.other` and keep the stored raw value.
+    case subtitleDocument
     case other
 }
 

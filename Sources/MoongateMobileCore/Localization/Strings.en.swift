@@ -894,5 +894,8 @@ extension LocalizationTables {
         L.Components.ffmpegFooter: "ffmpeg comes from Homebrew; you install and update it yourself.",
         L.Components.ffmpegCannotBurn: "This ffmpeg can't burn in subtitles. Burning in needs ffmpeg-full.",
 
+        // MARK: m3
+        L.Subtitles.documentArtifact: "Subtitle Transcript",
+
     ]
 }

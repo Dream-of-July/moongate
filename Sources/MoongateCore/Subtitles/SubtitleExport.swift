@@ -1,0 +1,121 @@
+import Foundation
+
+/// Subtitle files written from a `SubtitleDocument`.
+public enum SubtitleExport {
+    public enum Format: String, Sendable, CaseIterable {
+        case srt, vtt, txt
+
+        public var fileExtension: String { rawValue }
+    }
+
+    /// Which language goes into the file. Bilingual puts the translation on top,
+    /// as the translator's SRT and the burned picture do.
+    public enum Content: String, Sendable, CaseIterable {
+        case original, translation, bilingual
+    }
+
+    /// The text of each cue for `content`; cues with nothing to show are left out.
+    /// A cue without a translation shows its original, as the translated SRT does.
+    public static func lines(of cue: SubtitleDocument.Cue, content: Content) -> [String] {
+        let original = cue.original.trimmingCharacters(in: .whitespacesAndNewlines)
+        let translation = cue.translation?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text: String
+        switch content {
+        case .original:
+            text = original
+        case .translation:
+            text = translation ?? original
+        case .bilingual:
+            if let translation, !original.isEmpty {
+                text = translation + "\n" + original
+            } else {
+                text = translation ?? original
+            }
+        }
+        return text.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+
+    public static func render(_ document: SubtitleDocument, format: Format, content: Content) -> String {
+        switch format {
+        case .srt: return srt(document, content: content)
+        case .vtt: return vtt(document, content: content)
+        case .txt: return txt(document, content: content)
+        }
+    }
+
+    public static func srt(_ document: SubtitleDocument, content: Content) -> String {
+        var index = 0
+        let cues = document.cues.compactMap { cue -> SubtitleCue? in
+            let text = lines(of: cue, content: content)
+            guard !text.isEmpty else { return nil }
+            index += 1
+            return SubtitleCue(
+                index: index,
+                start: secondsToSRTTime(cue.start),
+                end: secondsToSRTTime(cue.end),
+                text: text.joined(separator: "\n")
+            )
+        }
+        guard !cues.isEmpty else { return "" }
+        return serializeSRT(cues)
+    }
+
+    public static func vtt(_ document: SubtitleDocument, content: Content) -> String {
+        let blocks = document.cues.compactMap { cue -> String? in
+            let text = lines(of: cue, content: content).map(escapeVTT)
+            guard !text.isEmpty else { return nil }
+            return "\(vttTime(cue.start)) --> \(vttTime(cue.end))\n" + text.joined(separator: "\n")
+        }
+        return "WEBVTT\n\n" + blocks.joined(separator: "\n\n") + (blocks.isEmpty ? "" : "\n")
+    }
+
+    /// Plain text: one line per cue; bilingual keeps each pair together and
+    /// separates pairs with a blank line.
+    public static func txt(_ document: SubtitleDocument, content: Content) -> String {
+        let rows: [String] = document.cues.compactMap { cue in
+            switch content {
+            case .original, .translation:
+                let text = lines(of: cue, content: content)
+                return text.isEmpty ? nil : joinedForReading(text)
+            case .bilingual:
+                let translation = cue.translation.map { joinedForReading($0.components(separatedBy: "\n")) }
+                let original = joinedForReading(cue.original.components(separatedBy: "\n"))
+                let pair = [translation, original.isEmpty ? nil : original].compactMap { $0 }
+                    .filter { !$0.isEmpty }
+                return pair.isEmpty ? nil : pair.joined(separator: "\n")
+            }
+        }
+        guard !rows.isEmpty else { return "" }
+        return rows.joined(separator: content == .bilingual ? "\n\n" : "\n") + "\n"
+    }
+
+    /// "00:01:02.500" (WebVTT always writes hours here for simplicity).
+    static func vttTime(_ seconds: Double) -> String {
+        secondsToSRTTime(seconds).replacingOccurrences(of: ",", with: ".")
+    }
+
+    static func escapeVTT(_ line: String) -> String {
+        line.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+    }
+
+    /// Joins the lines of one cue into a sentence: no space between CJK characters,
+    /// one space otherwise.
+    static func joinedForReading(_ lines: [String]) -> String {
+        let parts = lines.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard var result = parts.first else { return "" }
+        for part in parts.dropFirst() {
+            let left = result.unicodeScalars.last.map(isWideScalar) ?? false
+            let right = part.unicodeScalars.first.map(isWideScalar) ?? false
+            result += (left && right) ? part : " " + part
+        }
+        return result
+    }
+
+    private static func isWideScalar(_ scalar: Unicode.Scalar) -> Bool {
+        SubtitleLayout.isCJKScalar(scalar)
+            || (0x3000...0x303F).contains(scalar.value) // CJK punctuation
+            || (0xFF00...0xFFEF).contains(scalar.value) // full-width forms
+    }
+}

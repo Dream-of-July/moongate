@@ -940,4 +940,10 @@ public enum L {
         public static let ffmpegFooter = "L.Components.FfmpegFooter"
         public static let ffmpegCannotBurn = "L.Components.FfmpegCannotBurn"
     }
+
+    // MARK: m3
+    /// Subtitle documents, soft subtitles and subtitle export.
+    public enum Subtitles {
+        public static let documentArtifact = "L.Subtitles.DocumentArtifact"
+    }
 }
