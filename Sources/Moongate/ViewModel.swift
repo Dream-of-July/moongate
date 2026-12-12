@@ -5,30 +5,7 @@ import Foundation
 import MoongateCore
 #endif
 
-/// 字幕处理方式（ready 页「字幕处理」分组的选项）
-enum ChineseSubtitleMode: String, CaseIterable, Codable, Sendable {
-    case off
-    case srtOnly
-    case burnIn
-    case burnOriginal
-
-    var localizationKey: String {
-        switch self {
-        case .off: return L.Ready.subtitleModeOff
-        case .srtOnly: return L.Ready.subtitleModeSrtOnly
-        case .burnIn: return L.Ready.subtitleModeBurnIn
-        case .burnOriginal: return L.Ready.subtitleModeBurnOriginal
-        }
-    }
-
-    var requiresTranslation: Bool {
-        self == .srtOnly || self == .burnIn
-    }
-
-    var requiresBurner: Bool {
-        self == .burnIn || self == .burnOriginal
-    }
-}
+// `ChineseSubtitleMode` lives in MoongateCore (Pipeline/ChineseSubtitleMode.swift).
 
 struct ReadySubtitleState {
     let intent: SubtitleIntent

@@ -255,13 +255,4 @@ struct DownloadDraft: Identifiable, Equatable, Sendable {
     }
 }
 
-/// The immutable runtime boundary created by QueueManager.start(id:). It is
-/// intentionally in-memory: it may contain a credential-bearing AppSettings
-/// snapshot, so it must never be written into LibraryEnvelope/library.json.
-struct ProcessingSnapshot: Sendable {
-    let request: DownloadRequest
-    let mode: ChineseSubtitleMode
-    let settings: AppSettings
-    let skipDownload: Bool
-    let initialFiles: [URL]
-}
+// `ProcessingSnapshot` lives in MoongateCore (Pipeline/ProcessingSnapshot.swift).

@@ -28,100 +28,14 @@ extension ComponentManager: ComponentManaging {}
 
 // MARK: Repair routing
 
-/// Which component problem an add card's failure is, when the code that produced it knows.
-enum ComponentProblem: Equatable, Sendable {
-    /// Burning subtitles needs an ffmpeg that can render them (libass, Homebrew's ffmpeg-full).
-    /// A plain ffmpeg that can only merge does not help.
-    case subtitleRenderer
-    /// The app could not prepare yt-dlp and deno before a read or a download.
-    case preparation
-}
-
-/// What fixes a failure that names a download component. yt-dlp and deno are prepared by
-/// the app; ffmpeg still comes from Homebrew, so only it opens the component sheet.
-enum DownloadComponentRepair: Equatable, Sendable {
-    /// Outdated downloader, or deno missing/too old: update right away (`updateNow`).
-    case update(ComponentFailureKind)
-    /// yt-dlp itself is missing: install the managed copy (`ensureReady`).
-    case install
-    /// ffmpeg is the missing piece: open the existing Homebrew guidance.
-    case homebrewSheet
-
-    /// Whether the app can do this repair itself, without a sheet.
-    var isAutomatic: Bool { self != .homebrewSheet }
-
-    /// One automatic repair that fixes all of these: an outdated downloader's update also
-    /// installs whatever is missing, then installing yt-dlp (which prepares deno too), then
-    /// the runtime alone. nil when none of them is automatic.
-    static func covering(_ repairs: [DownloadComponentRepair]) -> DownloadComponentRepair? {
-        if repairs.contains(.update(.outdatedDownloader)) { return .update(.outdatedDownloader) }
-        if repairs.contains(.install) { return .install }
-        if repairs.contains(.update(.missingScriptRuntime)) { return .update(.missingScriptRuntime) }
-        return nil
-    }
-
-    /// The repair for a typed component problem.
-    static func repair(for problem: ComponentProblem) -> DownloadComponentRepair {
-        switch problem {
-        case .subtitleRenderer: return .homebrewSheet
-        case .preparation: return .install
-        }
-    }
-
-    /// The repair for a classified failure. Only component kinds have one.
-    /// `ffmpegMissing` is asked only when the failure does not say which component.
-    static func repair(for failure: MoongateCore.Failure, ffmpegMissing: () -> Bool) -> DownloadComponentRepair? {
-        switch failure.kind {
-        case .componentOutdated:
-            return .update(.outdatedDownloader)
-        case .componentMissing:
-            switch failure.component {
-            case .preparation?: return repair(for: .preparation)
-            case .subtitleRenderer?: return repair(for: .subtitleRenderer)
-            case .ffmpeg?: return .homebrewSheet
-            case .deno?: return .update(.missingScriptRuntime)
-            case .ytDlp?: return .install
-            case .unrecognized?, nil: return ffmpegMissing() ? .homebrewSheet : .install
-            }
-        default:
-            return nil
-        }
-    }
-
-    /// The repair for a failed download. Every failure an update can fix is classified
-    /// where it happens (the yt-dlp boundary, component preparation, a missing binary), so
-    /// an error without a classified failure has no component repair.
-    static func repair(for error: Error, ffmpegMissing: () -> Bool) -> DownloadComponentRepair? {
-        error.moongateFailure.flatMap { repair(for: $0, ffmpegMissing: ffmpegMissing) }
-    }
-
+// `ComponentProblem`, `DownloadComponentRepair` and `ComponentPreparationFailed` live in
+// MoongateCore (Pipeline/DownloadComponentRepair.swift); only the add card's routing stays here.
+extension DownloadComponentRepair {
     /// For an add card's failure: the typed problem, else the classified failure.
     static func repair(for issue: NewDownloadIssue, ffmpegMissing: () -> Bool) -> DownloadComponentRepair? {
         guard issue.recovery == .components else { return nil }
         if let problem = issue.componentProblem { return repair(for: problem) }
         return issue.failure.flatMap { repair(for: $0, ffmpegMissing: ffmpegMissing) }
-    }
-}
-
-/// Preparing failed and there was no Homebrew/PATH copy to fall back on.
-struct ComponentPreparationFailed: Error, Equatable, Sendable {
-    let reason: String
-
-    /// The sanitized cause, safe to show (no paths, tokens or query strings).
-    var shownReason: String { LinkFailureClassifier.sanitizedReason(reason) }
-
-    /// The queue's failure text: the marker sentence (it keeps the components fix action and
-    /// is recognised as `ComponentProblem.preparation`) followed by the cause.
-    var queueReason: String {
-        let marker = CoreL10n.t(L.Components.preparationFailed)
-        return shownReason.isEmpty ? marker : marker + " " + shownReason
-    }
-
-    /// The same failure, classified where it happened. `Failure` redacts the detail.
-    var classified: MoongateCore.Failure {
-        MoongateCore.Failure(
-            kind: .componentMissing, stage: .prepareComponents, component: .preparation, detail: reason
-        )
     }
 }
 
@@ -221,34 +135,9 @@ private final class CancellableWait<Value: Sendable>: @unchecked Sendable {
 @MainActor
 @Observable
 final class ComponentService {
-    /// What a card or queue item shows while it waits for components.
-    struct Activity: Equatable {
-        enum Purpose: Equatable {
-            case preparing
-            case updating
-        }
-
-        var purpose: Purpose
-        var component: ManagedComponentID?
-        /// 0...1 across all components of this operation; nil before the first report.
-        var fraction: Double?
-
-        /// 「正在准备下载组件…」 or 「正在更新下载组件…」, with the percentage once known.
-        @MainActor
-        func line(_ localizer: Localizer) -> String {
-            Self.line(localizer.t(purpose == .preparing ? L.Components.preparing : L.Components.updating), fraction)
-        }
-
-        /// The same line in the core language (queue status text is written outside views).
-        func line() -> String {
-            Self.line(CoreL10n.t(purpose == .preparing ? L.Components.preparing : L.Components.updating), fraction)
-        }
-
-        private static func line(_ base: String, _ fraction: Double?) -> String {
-            guard let fraction, fraction > 0 else { return base }
-            return base + " \(Int((fraction * 100).rounded()))%"
-        }
-    }
+    /// What a card or queue item shows while it waits for components (MoongateCore's
+    /// `ComponentActivity`).
+    typealias Activity = ComponentActivity
 
     /// A manual check or rollback started from the sheet or Settings.
     struct ManualOperation: Equatable {

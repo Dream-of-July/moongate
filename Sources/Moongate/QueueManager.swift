@@ -6,22 +6,8 @@ import UserNotifications
 import MoongateCore
 #endif
 
-struct QueueCompletionNotification: Equatable {
-    let completedCount: Int
-    let partialFailureCount: Int
-    let failedCount: Int
-    let cancelledCount: Int
-    let titles: [String]
-    /// 已完成任务所属的资料库条目，顺序与 `titles` 一致。
-    let libraryItemIDs: [UUID]
-    /// 第一个完成的视频的封面，和点击通知后打开的条目一致。
-    var coverURL: URL? = nil
-}
-
-@MainActor
-protocol QueueCompletionNotifying: AnyObject {
-    func queueDidComplete(_ notification: QueueCompletionNotification)
-}
+// `QueueCompletionNotification` and `QueueCompletionNotifying` live in MoongateCore
+// (Pipeline/QueueCompletionNotification.swift).
 
 @MainActor
 final class SystemQueueCompletionNotifier: QueueCompletionNotifying {
