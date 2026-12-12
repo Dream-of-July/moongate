@@ -1897,19 +1897,25 @@ final class LibraryWorkspaceModel: ObservableObject {
     private var lastRunJobsHandled = false
 
     /// Tasks a force quit, a crash or a power loss stopped carry on (see
-    /// `PipelineRunner.resume(record:writerLock:)`). Read once per launch, before anything
-    /// may overwrite the records; recording starts right after.
+    /// `PipelineRunner.resume(record:writerLock:)`). Handled once per launch, before
+    /// anything may overwrite the records; recording starts right after. While the library
+    /// cannot be opened the records stay as they are and the next bootstrap tries again.
     private func resumeLastRunJobs() async -> Set<UUID> {
         guard !lastRunJobsHandled else { return resumedVersionIDs }
-        lastRunJobsHandled = true
-        defer { appModel.queue.runner.jobRecorder?.startRecording() }
-        let snapshot = await jobStore.load()
-        guard !snapshot.records.isEmpty, let envelope = try? await store.load() else { return [] }
-        for record in JobResumeSelection.resumable(snapshot.records, in: envelope) {
-            let lock = await jobStore.readLock(for: record.id)
-            if appModel.queue.runner.resume(record: record, writerLock: lock) {
-                resumedVersionIDs.insert(record.libraryVersionID)
-            }
+        let store = store
+        let outcome = await LastRunJobs.resume(
+            jobStore: jobStore,
+            loadLibrary: { try await store.load() },
+            runner: appModel.queue.runner
+        )
+        switch outcome {
+        case .resumed(let versionIDs):
+            lastRunJobsHandled = true
+            resumedVersionIDs = versionIDs
+        case .ownedByAnotherCopy:
+            lastRunJobsHandled = true
+        case .libraryUnavailable:
+            break
         }
         return resumedVersionIDs
     }
@@ -1925,6 +1931,11 @@ final class LibraryWorkspaceModel: ObservableObject {
             }
             // Only a failed read means the library cannot be opened.
             try await reloadLibrary()
+            if !lastRunJobsHandled {
+                // The library opened only now: the records are handled (and recording
+                // starts) from what it says now.
+                _ = await resumeLastRunJobs()
+            }
             accessProblem = nil
             unsavedItemIDs = []
             // Downloads that were only shown from memory are not saved yet.

@@ -18,3 +18,46 @@ public enum JobResumeSelection {
         }
     }
 }
+
+/// The launch step that reads the last run's job records and resumes them.
+public enum LastRunJobs {
+    public enum Outcome: Equatable, Sendable {
+        /// Done: these library versions were put back into the queue, and recording runs.
+        case resumed(Set<UUID>)
+        /// Another running copy of the app owns the jobs file: nothing is resumed or
+        /// recorded, and its records are left alone.
+        case ownedByAnotherCopy
+        /// The library could not be opened, so it is unknown which records still count.
+        /// The records are left as they are (nothing is recorded over them); try again
+        /// once the library opens.
+        case libraryUnavailable
+    }
+
+    /// Claims the jobs file, resumes what still counts (see `JobResumeSelection`), and only
+    /// then lets the runner's recorder write: the records of the last run are never
+    /// overwritten before they were read and acted on.
+    @MainActor
+    public static func resume(
+        jobStore: JobStore,
+        loadLibrary: () async throws -> LibraryEnvelope,
+        runner: PipelineRunner
+    ) async -> Outcome {
+        guard await jobStore.claimOwnership() else {
+            DiagnosticLog.shared.info("jobs.json belongs to another running copy of the app; not resuming", category: "jobs")
+            return .ownedByAnotherCopy
+        }
+        let snapshot = await jobStore.load()
+        var resumed: Set<UUID> = []
+        if !snapshot.records.isEmpty {
+            guard let envelope = try? await loadLibrary() else { return .libraryUnavailable }
+            for record in JobResumeSelection.resumable(snapshot.records, in: envelope) {
+                let lock = await jobStore.readLock(for: record.id)
+                if runner.resume(record: record, writerLock: lock) {
+                    resumed.insert(record.libraryVersionID)
+                }
+            }
+        }
+        runner.jobRecorder?.startRecording()
+        return .resumed(resumed)
+    }
+}

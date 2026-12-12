@@ -173,7 +173,13 @@ final class JobStoreTests: XCTestCase {
     func testTheURLRuleKeepsOnlyWhatSaysWhichVideo() {
         XCTAssertEqual(
             JobURLSanitizer.sanitize("https://www.youtube.com/watch?v=abc&list=PL1&si=x"),
-            .init(url: "https://www.youtube.com/watch?v=abc&list=PL1", isReplayable: false)
+            .init(url: "https://www.youtube.com/watch?v=abc&list=PL1", isReplayable: true),
+            "si only says who shared the link"
+        )
+        XCTAssertEqual(
+            JobURLSanitizer.sanitize("https://www.youtube.com/watch?v=abc&si=x&token=SIGNED"),
+            .init(url: "https://www.youtube.com/watch?v=abc", isReplayable: false),
+            "An unknown item may say which video: not replayed without it"
         )
         XCTAssertEqual(
             JobURLSanitizer.sanitize("https://m.youtube.com/watch?v=abc"),
@@ -185,7 +191,7 @@ final class JobStoreTests: XCTestCase {
         )
         XCTAssertEqual(
             JobURLSanitizer.sanitize("https://www.bilibili.com/video/BV1xx?p=2&spm_id_from=333"),
-            .init(url: "https://www.bilibili.com/video/BV1xx?p=2", isReplayable: false)
+            .init(url: "https://www.bilibili.com/video/BV1xx?p=2", isReplayable: true)
         )
         XCTAssertEqual(
             JobURLSanitizer.sanitize("https://example.com/v/1"),
@@ -197,6 +203,127 @@ final class JobStoreTests: XCTestCase {
             "An unknown host keeps no query: it could hold a token"
         )
         XCTAssertFalse(JobURLSanitizer.sanitize("not a url").isReplayable)
+    }
+
+    /// Links as people paste them: from YouTube's Share button and Bilibili's address bar.
+    func testCommonShareLinksStayReplayable() {
+        XCTAssertEqual(
+            JobURLSanitizer.sanitize("https://youtu.be/dQw4w9WgXcQ?si=AbCdEfGh12345678"),
+            .init(url: "https://youtu.be/dQw4w9WgXcQ", isReplayable: true)
+        )
+        XCTAssertEqual(
+            JobURLSanitizer.sanitize("https://www.youtube.com/watch?v=dQw4w9WgXcQ&pp=ygUEdGVzdA%3D%3D"),
+            .init(url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", isReplayable: true)
+        )
+        XCTAssertEqual(
+            JobURLSanitizer.sanitize(
+                "https://www.bilibili.com/video/BV1GJ411x7h7/?spm_id_from=333.1007.tianma.1-1-1.click&vd_source=0123456789abcdef"
+            ),
+            .init(url: "https://www.bilibili.com/video/BV1GJ411x7h7/", isReplayable: true)
+        )
+        XCTAssertEqual(
+            JobURLSanitizer.sanitize("https://www.bilibili.com/video/BV1GJ411x7h7/?p=3&share_source=copy_web&vd_source=ab"),
+            .init(url: "https://www.bilibili.com/video/BV1GJ411x7h7/?p=3", isReplayable: true)
+        )
+        XCTAssertFalse(
+            JobURLSanitizer.sanitize("https://www.bilibili.com/video/BV1GJ411x7h7/?vd_source=ab&auth_key=SIGNED").isReplayable,
+            "Tracking items never make an unknown item safe to drop"
+        )
+    }
+
+    func testARecordNotesEveryPaidStageTheTaskHadStarted() throws {
+        var item = makeItem(stage: .burning)
+        XCTAssertEqual(try XCTUnwrap(JobRecord(item: item)).paidStagesStarted, [], "Nothing paid was started")
+        item.translatedSubtitle = directory.appendingPathComponent("video.zh.srt")
+        XCTAssertEqual(try XCTUnwrap(JobRecord(item: item)).paidStagesStarted, [.translation],
+                       "A translation that ran counts even when its file goes missing later")
+        item.paidStagesStarted = [.cloudRecognition]
+        XCTAssertEqual(try XCTUnwrap(JobRecord(item: item)).paidStagesStarted, [.cloudRecognition, .translation])
+        XCTAssertEqual(try XCTUnwrap(JobRecord(item: makeItem(stage: .translating))).paidStagesStarted, [.translation])
+    }
+
+    // MARK: - Owner and quit
+
+    func testOnlyOneRunningCopyOfTheAppOwnsTheJobs() async throws {
+        let first = JobStore(directory: directory)
+        let second = JobStore(directory: directory)
+        let firstClaimed = await first.claimOwnership()
+        let secondClaimed = await second.claimOwnership()
+        XCTAssertTrue(firstClaimed)
+        XCTAssertFalse(secondClaimed, "The lock is held by another open file: another copy of the app")
+        let again = await first.claimOwnership()
+        XCTAssertTrue(again, "Claiming twice in one copy is fine")
+
+        await first.releaseOwnership()
+        let afterRelease = await second.claimOwnership()
+        XCTAssertTrue(afterRelease, "The lock goes with its holder (the kernel drops it on a force quit)")
+        let attributes = try FileManager.default.attributesOfItem(atPath: second.ownershipLockURL.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        await second.releaseOwnership()
+    }
+
+    func testAGracefulQuitKeepsOnlyTasksWaitingForContinue() async throws {
+        let store = JobStore(directory: directory)
+        let recorder = PipelineJobRecorder(store: store, debounceSeconds: 60)
+        let running = makeItem(stage: .downloading)
+        var waiting = makeItem(stage: .failed(PipelineRunner.awaitingConfirmationReason(for: .translation)), started: false)
+        waiting.awaitingPaidConfirmation = .translation
+        waiting.translatedSubtitle = nil
+        recorder.observe([running, waiting])
+        await recorder.flush()
+        try await store.writeLock(
+            JobWriterLock(owner: ProcessIdentity.currentProcess, writer: try XCTUnwrap(ProcessIdentity.currentProcess)),
+            for: running.id
+        )
+
+        recorder.discardForGracefulQuit()
+
+        let snapshot = await store.load()
+        XCTAssertEqual(snapshot.records.map(\.id), [waiting.id], "The running task was cancelled: nothing to resume")
+        XCTAssertEqual(snapshot.records.first?.stage, .awaitingConfirmation)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.lockDirectory.path), "No writer is left")
+        let attributes = try FileManager.default.attributesOfItem(atPath: store.fileURL.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
+        recorder.observe([running])
+        await recorder.flush()
+        let later = await store.load()
+        XCTAssertEqual(later.records.map(\.id), [waiting.id], "Later writes are still ignored")
+    }
+
+    func testAGracefulQuitLeavesANewerVersionsFileAlone() async throws {
+        let store = JobStore(directory: directory)
+        let newer = Data(#"{"schemaVersion": 99, "jobs": [{"id": "x"}]}"#.utf8)
+        try newer.write(to: store.fileURL)
+        let recorder = PipelineJobRecorder(store: store, debounceSeconds: 60)
+        recorder.observe([makeItem(stage: .downloading)])
+        await recorder.flush()
+
+        recorder.discardForGracefulQuit()
+        XCTAssertEqual(try Data(contentsOf: store.fileURL), newer)
+    }
+
+    func testARecorderThatNeverStartedLeavesTheFileAloneOnQuit() async throws {
+        let store = JobStore(directory: directory)
+        try await store.replaceAll([try XCTUnwrap(JobRecord(item: makeItem(stage: .downloading)))])
+        let recorder = PipelineJobRecorder(store: store, debounceSeconds: 60, startsRecording: false)
+        recorder.observe([])
+
+        recorder.discardForGracefulQuit()
+        let snapshot = await store.load()
+        XCTAssertEqual(snapshot.records.count, 1, "Another copy of the app owns these records")
+    }
+
+    func testWriterLockFilesArePrivate() async throws {
+        let store = JobStore(directory: directory)
+        let me = try XCTUnwrap(ProcessIdentity.currentProcess)
+        let id = UUID()
+        try await store.writeLock(JobWriterLock(owner: me, writer: me), for: id)
+        try await store.writeLock(JobWriterLock(owner: me, writer: me), for: id)
+        let attributes = try FileManager.default.attributesOfItem(atPath: store.lockURL(for: id).path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        let lock = await store.readLock(for: id)
+        XCTAssertEqual(lock?.writer, me)
     }
 
     func testOnlyStartedUnfinishedTasksAreRecorded() {

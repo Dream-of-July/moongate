@@ -78,10 +78,9 @@ extension JobStore {
     public func writeLock(_ lock: JobWriterLock, for jobID: UUID) throws {
         let data = try Self.encoder().encode(lock)
         let url = lockURL(for: jobID)
-        let folder = lockDirectory
         try gate.ifOpen {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try data.write(to: url, options: .atomic)
+            // Owner-only, like jobs.json.
+            try Self.writeAtomically(data, to: url)
         }
     }
 

@@ -49,11 +49,19 @@ public final class PipelineJobRecorder {
         await writeLatest()
     }
 
-    /// A graceful quit cancels its tasks and keeps today's behaviour: nothing is resumed.
+    /// A graceful quit cancels its tasks and keeps today's behaviour: nothing running is
+    /// resumed. A task that already waits for Continue before a paid stage is not running
+    /// and keeps its record, so the next launch still offers Continue (and reuses what it
+    /// already paid for) instead of a failure that names a Continue it no longer has.
+    /// A copy of the app that never recorded (another copy owns the jobs) touches nothing.
     public func discardForGracefulQuit() {
         pending?.cancel()
         pending = nil
-        store.discardAllNow()
+        guard isRecording else { return }
+        let now = Date()
+        let waiting = latest.compactMap { JobRecord(item: $0, now: now) }
+            .filter { $0.stage == .awaitingConfirmation }
+        store.discardAllNow(keeping: waiting)
     }
 
     private func writeLatest() async {
@@ -72,7 +80,9 @@ public final class PipelineJobRecorder {
         let write = Task {
             await previous?.value
             do {
-                try await store.replaceAll(records)
+                // Not written (a newer version's file, or after a graceful quit): its
+                // locks are not this process's to remove either.
+                guard try await store.replaceAll(records) else { return }
             } catch {
                 DiagnosticLog.shared.error("jobs.json could not be written: \(error.localizedDescription)", category: "jobs")
             }

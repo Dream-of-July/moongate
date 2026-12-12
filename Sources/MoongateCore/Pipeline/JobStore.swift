@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 
 /// The serial owner of `jobs.json`, which sits next to `library.json`. It holds the
 /// started, unfinished pipeline tasks (see `JobRecord`) and changes often, so it is a file
@@ -17,6 +20,10 @@ public actor JobStore {
 
     /// Where a damaged file was moved, if this store moved one.
     public private(set) var damagedFileURL: URL?
+
+    /// The open `jobs.json.lock` this process holds an exclusive `flock` on, or -1. The
+    /// kernel drops the lock when the process ends, even on a force quit or a crash.
+    private var ownershipDescriptor: Int32 = -1
 
     public struct Snapshot: Sendable {
         /// Records this version could decode.
@@ -37,6 +44,54 @@ public actor JobStore {
     public init(directory: URL, fileName: String = "jobs.json") {
         self.directory = directory
         self.fileURL = directory.appendingPathComponent(fileName)
+    }
+
+    deinit {
+        #if canImport(Darwin)
+        if ownershipDescriptor >= 0 { close(ownershipDescriptor) }
+        #endif
+    }
+
+    // MARK: - Ownership
+
+    /// Only one running copy of the app may resume or record jobs: two copies on the same
+    /// library would run the same job twice (two writers on one `.part`, a paid stage
+    /// paid twice) and overwrite each other's records.
+    public nonisolated var ownershipLockURL: URL {
+        directory.appendingPathComponent("jobs.json.lock")
+    }
+
+    /// Takes the jobs file for this process. False while another running copy of the app
+    /// holds it (or the lock cannot be opened): this copy then neither resumes nor records.
+    public func claimOwnership() -> Bool {
+        guard ownershipDescriptor < 0 else { return true }
+        #if canImport(Darwin)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // O_CLOEXEC: a child (yt-dlp, ffmpeg) must not inherit the lock and keep it after
+        // this app has gone.
+        let descriptor = open(ownershipLockURL.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else {
+            DiagnosticLog.shared.error("jobs.json.lock could not be opened (errno \(errno))", category: "jobs")
+            return false
+        }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            close(descriptor)
+            return false
+        }
+        ownershipDescriptor = descriptor
+        return true
+        #else
+        return true
+        #endif
+    }
+
+    /// Gives the jobs file up (tests; the kernel does it when the process ends).
+    public func releaseOwnership() {
+        #if canImport(Darwin)
+        guard ownershipDescriptor >= 0 else { return }
+        close(ownershipDescriptor)
+        ownershipDescriptor = -1
+        #endif
     }
 
     // MARK: - Reading
@@ -90,16 +145,39 @@ public actor JobStore {
         top[Self.schemaKey] = JobRecord.currentSchemaVersion
         top[Self.jobsKey] = jobs
         let data = try JSONSerialization.data(withJSONObject: top, options: [.prettyPrinted, .sortedKeys])
-        return try gate.ifOpen { try writeAtomically(data) }
+        return try gate.ifOpen { try Self.writeAtomically(data, to: fileURL) }
     }
 
-    /// Drops every record and writer lock (a graceful quit cancels its tasks, so there is
-    /// nothing to resume). Synchronous so it can run while the app terminates; later
-    /// writes from this process are ignored.
-    public nonisolated func discardAllNow() {
+    /// A graceful quit: drops every record except `keeping` (tasks that wait for Continue
+    /// before a paid stage; they are not running, so the quit does not cancel them) and
+    /// every writer lock. Synchronous so it can run while the app terminates; later writes
+    /// from this process are ignored. A file a newer version wrote is left alone.
+    public nonisolated func discardAllNow(keeping: [JobRecord] = []) {
         gate.close {
-            try? FileManager.default.removeItem(at: fileURL)
+            if let data = try? Data(contentsOf: fileURL),
+               let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let schema = top[Self.schemaKey] as? Int,
+               schema > JobRecord.currentSchemaVersion {
+                return
+            }
             try? FileManager.default.removeItem(at: lockDirectory)
+            let encoder = Self.encoder()
+            guard !keeping.isEmpty,
+                  let jobs = try? keeping.map({ record -> Any in
+                      try JSONSerialization.jsonObject(with: encoder.encode(record))
+                  }),
+                  let data = try? JSONSerialization.data(
+                      withJSONObject: [Self.schemaKey: JobRecord.currentSchemaVersion, Self.jobsKey: jobs] as [String: Any],
+                      options: [.prettyPrinted, .sortedKeys]
+                  ) else {
+                try? FileManager.default.removeItem(at: fileURL)
+                return
+            }
+            do {
+                try Self.writeAtomically(data, to: fileURL)
+            } catch {
+                try? FileManager.default.removeItem(at: fileURL)
+            }
         }
     }
 
@@ -113,8 +191,8 @@ public actor JobStore {
 
     // MARK: - File
 
-    private static let schemaKey = "schemaVersion"
-    private static let jobsKey = "jobs"
+    private nonisolated static let schemaKey = "schemaVersion"
+    private nonisolated static let jobsKey = "jobs"
 
     private struct Document {
         var top: [String: Any] = [:]
@@ -148,8 +226,10 @@ public actor JobStore {
         }
     }
 
-    private func writeAtomically(_ data: Data) throws {
+    /// Writes `data` to a temporary file beside `fileURL` (owner-only) and moves it into place.
+    nonisolated static func writeAtomically(_ data: Data, to fileURL: URL) throws {
         let fileManager = FileManager.default
+        let directory = fileURL.deletingLastPathComponent()
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         let temporaryURL = directory.appendingPathComponent(".jobs-\(UUID().uuidString).tmp")
         #if os(Windows)

@@ -205,7 +205,9 @@ final class JobResumeTests: XCTestCase {
         let cloud = FakeCloudRecognizer(directory: directory)
         let runner = makeRunner(engine: RecordingEngine(directory: directory), cloud: cloud)
         let video = try writeVideo()
-        let record = try makeRecord(stage: .downloading, mode: .off, artifacts: [video], policy: .cloudASR)
+        // Killed while cloud recognition ran.
+        let record = try makeRecord(stage: .downloading, mode: .off, artifacts: [video], policy: .cloudASR,
+                                    paidStarted: [.cloudRecognition])
 
         XCTAssertTrue(runner.resume(record: record))
         let waiting = try await waitFor(record.id, in: runner) { $0.stage.isFailed }
@@ -234,11 +236,85 @@ final class JobResumeTests: XCTestCase {
         XCTAssertTrue(item.resultFiles.contains(recognized))
     }
 
+    func testAPaidStageThatNeverStartedRunsOnTheConsentFromTheStart() async throws {
+        let translator = CountingTranslator()
+        let engine = RecordingEngine(directory: directory)
+        let runner = makeRunner(engine: engine, translator: translator, local: FakeLocalRecognizer())
+        // Killed mid-download; the LLM translation had not started.
+        let record = try makeRecord(stage: .downloading, mode: .srtOnly, localTrack: true)
+        XCTAssertEqual(record.paidStagesStarted, [])
+        XCTAssertTrue(PipelineRunner.translationCostsMoney(try XCTUnwrap(record.runSettings)))
+
+        XCTAssertTrue(runner.resume(record: record))
+        let item = try await waitFor(record.id, in: runner) { $0.stage == .done || $0.stage.isFailed }
+
+        XCTAssertEqual(item.stage, .done)
+        XCTAssertNil(item.awaitingPaidConfirmation, "Nothing was paid yet, so there is nothing to confirm")
+        XCTAssertEqual(translator.callCount, 1)
+        let downloads = await engine.requests.count
+        XCTAssertEqual(downloads, 1)
+    }
+
+    func testACloudRecognitionThatNeverStartedRunsOnItsOwn() async throws {
+        let cloud = FakeCloudRecognizer(directory: directory)
+        let runner = makeRunner(engine: RecordingEngine(directory: directory), cloud: cloud)
+        let record = try makeRecord(stage: .downloading, mode: .off, policy: .cloudASR)
+
+        XCTAssertTrue(runner.resume(record: record))
+        let item = try await waitFor(record.id, in: runner) { $0.stage == .done || $0.stage.isFailed }
+        XCTAssertEqual(item.stage, .done)
+        XCTAssertEqual(cloud.callCount, 1)
+    }
+
+    func testATranslationThatRanBeforeButLostItsFileAsksAgain() async throws {
+        let translator = CountingTranslator()
+        let burner = CountingBurner()
+        let runner = makeRunner(engine: RecordingEngine(directory: directory), translator: translator, burner: burner)
+        let video = try writeVideo()
+        let subtitle = try writeLocalSubtitle()
+        // Killed while burning; the paid translation it had is gone from the folder.
+        var record = try makeRecord(stage: .burning, mode: .burnIn, artifacts: [video, subtitle], localTrack: true,
+                                    paidStarted: [.translation])
+        record.translatedSubtitle = directory.appendingPathComponent("video.local-asr.en.zh.srt").path
+
+        XCTAssertTrue(runner.resume(record: record))
+        let waiting = try await waitFor(record.id, in: runner) { $0.stage.isFailed || $0.stage == .done }
+        XCTAssertEqual(waiting.awaitingPaidConfirmation, .translation)
+        XCTAssertEqual(translator.callCount, 0)
+        XCTAssertEqual(burner.callCount, 0)
+    }
+
+    /// The record on disk says a paid stage started before its service is called, so a
+    /// force quit at any moment after that leaves a record that asks first.
+    func testAPaidStageIsNotedOnDiskBeforeTheServiceIsCalled() async throws {
+        let store = JobStore(directory: directory)
+        let translator = CountingTranslator()
+        translator.onCall = {
+            guard let data = try? Data(contentsOf: store.fileURL),
+                  let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let jobs = top["jobs"] as? [[String: Any]] else { return false }
+            return jobs.contains { ($0["paidStagesStarted"] as? [String])?.contains("translation") == true }
+        }
+        let runner = makeRunner(engine: RecordingEngine(directory: directory), translator: translator,
+                                local: FakeLocalRecognizer())
+        runner.jobRecorder = PipelineJobRecorder(store: store, debounceSeconds: 60)
+        let record = try makeRecord(stage: .downloading, mode: .srtOnly, localTrack: true)
+
+        XCTAssertTrue(runner.resume(record: record))
+        _ = try await waitFor(record.id, in: runner) { $0.stage == .done }
+        XCTAssertEqual(translator.observations, [true], "jobs.json named the translation when it was called")
+    }
+
     // MARK: - Writer lock
 
-    func testAResumedRunWaitsForAnOrphanedWriterBeforeItStartsItsOwn() async throws {
-        let orphan = try startSleeper()
+    func testAnOrphanedWriterIsStoppedBeforeTheResumedRunStartsItsOwn() async throws {
+        // Ignores the interrupt, like a writer busy cleaning up: only the kill ends it.
+        let orphan = Process()
+        orphan.executableURL = URL(fileURLWithPath: "/bin/sh")
+        orphan.arguments = ["-c", "trap '' INT; while true; do sleep 1; done"]
+        try orphan.run()
         defer { if orphan.isRunning { orphan.terminate() } }
+        try await Task.sleep(nanoseconds: 150_000_000)
         let writer = try XCTUnwrap(ProcessIdentity.current(pid: orphan.processIdentifier))
         let lock = JobWriterLock(owner: ProcessIdentity(pid: 1, startTime: 0, executablePath: "/gone"), writer: writer)
         XCTAssertTrue(lock.hasOrphanedWriter)
@@ -247,18 +323,42 @@ final class JobResumeTests: XCTestCase {
         let engine = RecordingEngine(directory: directory)
         let runner = makeRunner(engine: engine)
         runner.orphanedWriterPollNanoseconds = 20_000_000
+        runner.orphanedWriterKillAfterNanoseconds = 800_000_000
         let record = try makeRecord(stage: .downloading, mode: .off)
 
         XCTAssertTrue(runner.resume(record: record, writerLock: lock))
-        try await Task.sleep(nanoseconds: 400_000_000)
+        try await Task.sleep(nanoseconds: 300_000_000)
         var downloads = await engine.requests.count
         XCTAssertEqual(downloads, 0, "No second writer while the old one runs")
-        XCTAssertNotNil(runner.items.first?.statusText)
+        XCTAssertNotNil(runner.items.first?.statusText, "The waiting line shows")
 
-        orphan.terminate()
-        orphan.waitUntilExit()
         _ = try await waitFor(record.id, in: runner) { $0.stage == .done }
+        XCTAssertFalse(writer.isRunning, "The orphan was ended, not waited for")
         downloads = await engine.requests.count
+        XCTAssertEqual(downloads, 1)
+    }
+
+    /// A paused task's processes are stopped (SIGSTOP). After a force quit nobody would
+    /// ever continue them, so waiting for them would wait for good.
+    func testAPausedOrphanIsContinuedAndStoppedSoTheTaskCanRun() async throws {
+        let orphan = try startSleeper()
+        defer { if orphan.isRunning { orphan.terminate() } }
+        kill(orphan.processIdentifier, SIGSTOP)
+        let writer = try XCTUnwrap(ProcessIdentity.current(pid: orphan.processIdentifier))
+        let lock = JobWriterLock(owner: ProcessIdentity(pid: 1, startTime: 0, executablePath: "/gone"), writer: writer)
+
+        let engine = RecordingEngine(directory: directory)
+        let runner = makeRunner(engine: engine)
+        runner.orphanedWriterPollNanoseconds = 20_000_000
+        var record = try makeRecord(stage: .downloading, mode: .off)
+        record.isPaused = true
+
+        XCTAssertTrue(runner.resume(record: record, writerLock: lock))
+        XCTAssertEqual(runner.items.first?.isPaused, true, "It comes back paused")
+        XCTAssertTrue(runner.resume(record.id), "The person resumes it")
+        _ = try await waitFor(record.id, in: runner, timeout: 8) { $0.stage == .done }
+        XCTAssertFalse(writer.isRunning)
+        let downloads = await engine.requests.count
         XCTAssertEqual(downloads, 1)
     }
 
@@ -336,6 +436,72 @@ final class JobResumeTests: XCTestCase {
         XCTAssertEqual(loaded.items.first { $0.id == healthy.id }?.latestVersion?.processing.state, .downloading)
     }
 
+    func testASecondCopyOfTheAppNeitherResumesNorRecords() async throws {
+        let owner = JobStore(directory: directory)
+        let ownerClaimed = await owner.claimOwnership()
+        XCTAssertTrue(ownerClaimed)
+        // Waiting for a download slot: no child process, so no writer lock either.
+        let item = makeLibraryItem(state: .downloading)
+        var record = try makeRecord(stage: .queued, mode: .off)
+        record.libraryItemID = item.id
+        record.libraryVersionID = try XCTUnwrap(item.latestVersion?.id)
+        try await owner.replaceAll([record])
+        let before = try Data(contentsOf: owner.fileURL)
+
+        let library = LibraryStore(directory: directory)
+        try await library.save(LibraryEnvelope(items: [item]))
+
+        let second = JobStore(directory: directory)
+        let engine = RecordingEngine(directory: directory)
+        let runner = makeRunner(engine: engine)
+        let recorder = PipelineJobRecorder(store: second, debounceSeconds: 0, startsRecording: false)
+        runner.jobRecorder = recorder
+
+        let outcome = await LastRunJobs.resume(jobStore: second, loadLibrary: { try await library.load() }, runner: runner)
+        XCTAssertEqual(outcome, .ownedByAnotherCopy)
+        XCTAssertTrue(runner.items.isEmpty, "The job runs in the other copy only")
+        XCTAssertFalse(recorder.isRecording)
+        recorder.discardForGracefulQuit()
+        XCTAssertEqual(try Data(contentsOf: owner.fileURL), before, "The other copy's records are left alone")
+        let downloads = await engine.requests.count
+        XCTAssertEqual(downloads, 0)
+        await owner.releaseOwnership()
+    }
+
+    func testRecordsSurviveALaunchWhereTheLibraryCannotBeOpened() async throws {
+        let jobs = JobStore(directory: directory)
+        let item = makeLibraryItem(state: .downloading)
+        var record = try makeRecord(stage: .downloading, mode: .off)
+        record.libraryItemID = item.id
+        record.libraryVersionID = try XCTUnwrap(item.latestVersion?.id)
+        try await jobs.replaceAll([record])
+        let runner = makeRunner(engine: RecordingEngine(directory: directory, holdsUntilCancelled: true))
+        let recorder = PipelineJobRecorder(store: jobs, debounceSeconds: 0, startsRecording: false)
+        runner.jobRecorder = recorder
+
+        let failed = await LastRunJobs.resume(
+            jobStore: jobs,
+            loadLibrary: { throw LibraryStoreError.unsupportedSchemaVersion(99) },
+            runner: runner
+        )
+        XCTAssertEqual(failed, .libraryUnavailable)
+        XCTAssertFalse(recorder.isRecording, "Nothing is written over the records")
+        var snapshot = await jobs.load()
+        XCTAssertEqual(snapshot.records.map(\.id), [record.id])
+
+        // The library opens on the next try: the task resumes then.
+        let envelope = LibraryEnvelope(items: [item])
+        let opened = await LastRunJobs.resume(jobStore: jobs, loadLibrary: { envelope }, runner: runner)
+        XCTAssertEqual(opened, .resumed([record.libraryVersionID]))
+        XCTAssertTrue(recorder.isRecording)
+        XCTAssertEqual(runner.items.map(\.id), [record.id])
+        await recorder.flush()
+        snapshot = await jobs.load()
+        XCTAssertEqual(snapshot.records.map(\.id), [record.id])
+        runner.cancel(record.id)
+        await jobs.releaseOwnership()
+    }
+
     func testOnlyTheLatestActiveVersionIsResumed() throws {
         let running = makeLibraryItem(state: .downloading)
         let finished = makeLibraryItem(state: .completed)
@@ -402,7 +568,8 @@ final class JobResumeTests: XCTestCase {
         artifacts: [URL] = [],
         localTrack: Bool = false,
         policy: SubtitleSourcePolicy? = nil,
-        settings: AppSettings = AppSettings()
+        settings: AppSettings = AppSettings(),
+        paidStarted: [JobRecord.PaidStage]? = nil
     ) throws -> JobRecord {
         let track = SubtitleChoice(languageCode: "en", label: "English · Local recognition", sourceKind: .localASR)
         let request = DownloadRequest(
@@ -450,6 +617,8 @@ final class JobResumeTests: XCTestCase {
         item.downloadedVideo = artifacts.first { PipelineRunner.videoExtensions.contains($0.pathExtension) }
         var record = try XCTUnwrap(JobRecord(item: item))
         record.stage = stage
+        // What the recorder notes for a task killed in that stage (see `JobRecord.init`).
+        record.paidStagesStarted = paidStarted ?? (stage == .translating ? [.translation] : [])
         return record
     }
 
@@ -536,7 +705,11 @@ private actor RecordingEngine: DownloadEngine {
 private final class CountingTranslator: SubtitleTranslator, @unchecked Sendable {
     private let lock = NSLock()
     private var calls = 0
+    private var seen: [Bool] = []
     var callCount: Int { lock.withLock { calls } }
+    /// Looked at once per call, before the fake "pays".
+    var onCall: (@Sendable () -> Bool)?
+    var observations: [Bool] { lock.withLock { seen } }
 
     func translate(
         srtFile: URL,
@@ -544,7 +717,11 @@ private final class CountingTranslator: SubtitleTranslator, @unchecked Sendable 
         control: TaskControlToken?,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> URL {
-        lock.withLock { calls += 1 }
+        let observed = onCall?()
+        lock.withLock {
+            calls += 1
+            if let observed { seen.append(observed) }
+        }
         let output = srtFile.deletingPathExtension().appendingPathExtension("zh.srt")
         try "1\n00:00:00,000 --> 00:00:01,000\n你好\n".write(to: output, atomically: true, encoding: .utf8)
         progress(1)

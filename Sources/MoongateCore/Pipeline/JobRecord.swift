@@ -29,7 +29,7 @@ public struct JobRecord: Codable, Equatable, Sendable {
     }
 
     /// A stage that calls a paid service.
-    public enum PaidStage: String, Codable, Sendable, Equatable {
+    public enum PaidStage: String, Codable, Sendable, Equatable, Hashable {
         case cloudRecognition
         case translation
     }
@@ -243,8 +243,10 @@ public struct JobRecord: Codable, Equatable, Sendable {
     public var cloudRecognitionSubtitle: String?
     /// The translated subtitle this task already paid for.
     public var translatedSubtitle: String?
-    /// A paid stage that was running when the record was written.
-    public var paidStageStarted: PaidStage?
+    /// Paid stages this task had started (running, finished or failed) when the record was
+    /// written. A resumed task asks before such a stage only; a paid stage that never
+    /// started runs on the consent the person gave when they started the task.
+    public var paidStagesStarted: [PaidStage]
     /// Set while the task waits for Continue before a paid stage.
     public var awaitingConfirmation: PaidStage?
     public var executedModels: LibraryActualModels
@@ -258,7 +260,7 @@ public struct JobRecord: Codable, Equatable, Sendable {
         case id, libraryItemID, libraryVersionID, kind, title, sourceURLIsReplayable
         case request, info, subtitleMode, settings, stage, phase, isPaused, isConversionPending
         case artifacts, downloadedVideo, cloudRecognitionSubtitle, translatedSubtitle
-        case paidStageStarted, awaitingConfirmation, executedModels, failure, attempt, updatedAt
+        case paidStagesStarted, awaitingConfirmation, executedModels, failure, attempt, updatedAt
     }
 
     /// Settings a resumed run keeps from its own start. Service addresses, models'
@@ -307,15 +309,19 @@ public struct JobRecord: Codable, Equatable, Sendable {
         downloadedVideo = item.downloadedVideo?.path
         cloudRecognitionSubtitle = item.cloudRecognitionSubtitle?.path
         translatedSubtitle = item.translatedSubtitle?.path
+        var started = item.paidStagesStarted
         switch item.stage {
         case .translating:
-            paidStageStarted = .translation
+            started.insert(.translation)
         case .downloading where item.request.subtitleSourcePolicy == .cloudASR
             && item.progressPhase == .speechRecognition:
-            paidStageStarted = .cloudRecognition
+            started.insert(.cloudRecognition)
         default:
-            paidStageStarted = nil
+            break
         }
+        if item.cloudRecognitionSubtitle != nil { started.insert(.cloudRecognition) }
+        if item.translatedSubtitle != nil { started.insert(.translation) }
+        paidStagesStarted = started.sorted { $0.rawValue < $1.rawValue }
         awaitingConfirmation = item.awaitingPaidConfirmation
         executedModels = item.executedModels
         failure = item.failure?.persisted
@@ -398,13 +404,30 @@ public enum JobJSONValue: Codable, Equatable, Sendable {
 /// The URL rule for job records: `user:pass@` is always dropped, and a query survives
 /// only through a per-host allow-list (a query can carry a signed token). Unlike
 /// `LibrarySourceDescriptor`, YouTube's `v` is kept, otherwise `/watch` links could not
-/// be resumed.
+/// be resumed. Known share and tracking items (YouTube's `si`, Bilibili's `spm_id_from`
+/// and `vd_source`, …) are dropped too, but they never say which video to fetch, so the
+/// link stays replayable without them.
 public enum JobURLSanitizer {
     /// Host suffix → query items that only say which video (and part) to fetch.
     public static let allowedQueryItems: [String: Set<String>] = [
         "youtube.com": ["v", "list", "index", "t"],
         "youtu.be": ["list", "index", "t"],
-        "bilibili.com": ["p"],
+        "bilibili.com": ["p", "t"],
+    ]
+
+    /// Host suffix → share and tracking query items. They are dropped, and dropping them
+    /// does not change which video the link fetches.
+    public static let trackingQueryItems: [String: Set<String>] = [
+        "youtube.com": ["si", "pp", "feature", "ab_channel"],
+        "youtu.be": ["si", "feature"],
+        "bilibili.com": bilibiliTracking,
+        "b23.tv": bilibiliTracking,
+    ]
+
+    private static let bilibiliTracking: Set<String> = [
+        "spm_id_from", "vd_source", "from_spmid", "from", "seid", "bbid", "buvid", "unique_k",
+        "share_source", "share_medium", "share_plat", "share_session_id", "share_tag", "share_from",
+        "share_times", "plat_id", "is_story_h5", "up_id", "mid", "ts", "timestamp",
     ]
 
     public struct Result: Equatable, Sendable {
@@ -427,9 +450,12 @@ public enum JobURLSanitizer {
         }
         components.fragment = nil
         if let items = components.queryItems, !items.isEmpty {
-            let allowed = allowedItems(forHost: components.host)
+            let allowed = queryItemNames(in: allowedQueryItems, forHost: components.host)
+            let tracking = queryItemNames(in: trackingQueryItems, forHost: components.host)
             let kept = items.filter { allowed.contains($0.name) }
-            if kept.count != items.count { replayable = false }
+            if items.contains(where: { !allowed.contains($0.name) && !tracking.contains($0.name) }) {
+                replayable = false
+            }
             components.queryItems = kept.isEmpty ? nil : kept
         } else if components.query != nil {
             // A bare "?" or a query that does not parse into items.
@@ -445,9 +471,9 @@ public enum JobURLSanitizer {
         return lowered.hasPrefix("http://") || lowered.hasPrefix("https://")
     }
 
-    private static func allowedItems(forHost host: String?) -> Set<String> {
+    private static func queryItemNames(in table: [String: Set<String>], forHost host: String?) -> Set<String> {
         guard let host = host?.lowercased() else { return [] }
-        for (suffix, items) in allowedQueryItems where host == suffix || host.hasSuffix("." + suffix) {
+        for (suffix, items) in table where host == suffix || host.hasSuffix("." + suffix) {
             return items
         }
         return []

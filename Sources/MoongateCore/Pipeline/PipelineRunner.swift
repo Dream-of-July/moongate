@@ -124,6 +124,9 @@ public final class PipelineRunner {
         /// A task resumed after a force quit that stopped before a paid stage: it waits
         /// for the person to say Continue (the stage is `.failed` with a one-line reason).
         public var awaitingPaidConfirmation: JobRecord.PaidStage? = nil
+        /// Paid stages this task has started, noted on disk before each one starts (see
+        /// `notePaidStageStarting`). A resumed task asks before these again, and only these.
+        public var paidStagesStarted: Set<JobRecord.PaidStage> = []
         /// Set only on a task resumed from its job record after a force quit. nil: a
         /// normal run, which never asks before a paid stage.
         public var resumePlan: PipelineResumePlan? = nil
@@ -1352,6 +1355,8 @@ public final class PipelineRunner {
                     .isEmpty ? nil : configuredModel
                 self.applyProgress(&$0, id: id, generation: generation, phase: .translate, phaseProgress: nil)
             }
+            await notePaidStageStarting(.translation, id: id, generation: generation)
+            guard ensureRunActive(context) else { return }
             let translator = makeTranslator(settings)
             zhSrt = try await translator.translate(
                 srtFile: sourceSubtitle,
@@ -2066,6 +2071,7 @@ public final class PipelineRunner {
             $0.executedModels = .init()
             $0.cloudRecognitionSubtitle = nil
             $0.translatedSubtitle = nil
+            $0.paidStagesStarted = []
             $0.resumePlan = nil
             $0.statusText = skipDownload ? nil : CoreL10n.t(L.Queue.retryDownloadAndProcess)
             if !skipDownload {
@@ -2119,6 +2125,7 @@ public final class PipelineRunner {
             $0.executedModels = .init()
             $0.cloudRecognitionSubtitle = nil
             $0.translatedSubtitle = nil
+            $0.paidStagesStarted = []
             $0.resumePlan = nil
             $0.awaitingPaidConfirmation = nil
             $0.statusText = nil
@@ -2189,8 +2196,15 @@ public final class PipelineRunner {
 
     /// Asks whether the writer an earlier app process left behind still runs. Tests inject it.
     public var writerIsRunning: (ProcessIdentity) -> Bool = { $0.isRunning }
+    /// Sends a signal to that writer and its child processes. Tests inject it.
+    public var signalOrphanedWriter: @Sendable (ProcessIdentity, Int32) -> Void = { writer, signal in
+        PipelineRunner.signalOrphanedWriterTree(writer, signal)
+    }
     /// How often a resumed run looks again whether that writer has stopped.
     public var orphanedWriterPollNanoseconds: UInt64 = 500_000_000
+    /// How long that writer gets to stop on its own (yt-dlp keeps its `.part` on an
+    /// interrupt) before it is killed, like a cancel does.
+    public var orphanedWriterKillAfterNanoseconds: UInt64 = 3_000_000_000
 
     private func paidStageDecision(_ stage: JobRecord.PaidStage, id: UUID, generation: Int) -> PaidStageDecision {
         guard let current = item(id), current.generation == generation,
@@ -2198,8 +2212,21 @@ public final class PipelineRunner {
         let paidFor = stage == .cloudRecognition ? current.cloudRecognitionSubtitle : current.translatedSubtitle
         if let paidFor, FileManager.default.fileExists(atPath: paidFor.path) { return .reuse(paidFor) }
         if plan.paidStagesConfirmed { return .run }
+        // Never started before the force quit: the person's consent from the start holds.
+        guard plan.paidStagesStartedBefore.contains(stage) else { return .run }
         if stage == .translation, !Self.translationCostsMoney(current.settings) { return .run }
         return .needsConfirmation
+    }
+
+    /// Notes that a paid stage starts now and waits until `jobs.json` says so, before the
+    /// service is called. A force quit after this point is seen at the next launch as a
+    /// paid stage that may already have cost money, so the resumed task asks first.
+    private func notePaidStageStarting(_ stage: JobRecord.PaidStage, id: UUID, generation: Int) async {
+        guard item(id)?.generation == generation else { return }
+        if item(id)?.paidStagesStarted.contains(stage) != true {
+            update(id, generation: generation) { $0.paidStagesStarted.insert(stage) }
+        }
+        await jobRecorder?.flush()
     }
 
     /// Apple Translation (and an on-device planner) cost nothing; an LLM service does.
@@ -2209,11 +2236,16 @@ public final class PipelineRunner {
             && settings.effectiveSummaryConfig.engine.requiresCloudConfiguration
     }
 
-    /// Before a resumed run starts any writer: wait while the writer an earlier app process
-    /// left behind still runs (it may still be writing the same `.part`), then remove the
+    /// Before a resumed run starts any writer: stop the writer an earlier app process left
+    /// behind (it may still write the same `.part`, or sit paused for good: a paused task's
+    /// processes are stopped and nobody would ever continue them), then remove the
     /// half-written conversion files next to the video. Local recognition, translation and
     /// burning never leave a half-written file in the folder (they write elsewhere and move
     /// or write atomically), so there is nothing of theirs to remove.
+    ///
+    /// The orphan is the very process the lock named (same pid, start time and executable),
+    /// so no other process is signalled. Nothing it was doing is worth waiting for: this
+    /// app no longer reads its output.
     private func prepareResumedRun(_ plan: PipelineResumePlan, context: RunContext) async {
         if let writer = plan.orphanedWriter, writerIsRunning(writer) {
             let waiting = CoreL10n.text(
@@ -2222,9 +2254,7 @@ public final class PipelineRunner {
                 zhHant: "正在等這個任務上次留下的程序結束…"
             )
             update(context.id, generation: context.generation) { $0.statusText = waiting }
-            while writerIsRunning(writer), ensureRunActive(context) {
-                try? await Task.sleep(nanoseconds: orphanedWriterPollNanoseconds)
-            }
+            await stopOrphanedWriter(writer, context: context)
             update(context.id, generation: context.generation) {
                 if $0.statusText == waiting { $0.statusText = nil }
             }
@@ -2233,6 +2263,42 @@ public final class PipelineRunner {
         for video in context.initialFiles where Self.videoExtensions.contains(video.pathExtension.lowercased()) {
             Self.removeHalfWrittenConversions(of: video)
         }
+    }
+
+    /// Continue (a paused orphan cannot react otherwise), interrupt, and end the process
+    /// tree if it is still there after `orphanedWriterKillAfterNanoseconds`. Returns once it
+    /// is gone or the run was cancelled.
+    private func stopOrphanedWriter(_ writer: ProcessIdentity, context: RunContext) async {
+        let signal = signalOrphanedWriter
+        await Task.detached {
+            signal(writer, SIGCONT)
+            signal(writer, SIGINT)
+        }.value
+        let start = DispatchTime.now().uptimeNanoseconds
+        var forced = false
+        while writerIsRunning(writer), ensureRunActive(context) {
+            if !forced, DispatchTime.now().uptimeNanoseconds - start >= orphanedWriterKillAfterNanoseconds {
+                forced = true
+                // Still the same process: `writerIsRunning` compares pid, start time and path.
+                await Task.detached { signal(writer, SIGKILL) }.value
+            }
+            try? await Task.sleep(nanoseconds: orphanedWriterPollNanoseconds)
+        }
+    }
+
+    /// SIGCONT and SIGKILL go to the whole tree (yt-dlp's ffmpeg was stopped with it);
+    /// SIGINT goes to the writer alone so it can clean up after its children itself.
+    nonisolated static func signalOrphanedWriterTree(_ writer: ProcessIdentity, _ signal: Int32) {
+        guard writer.pid > 0, writer.isRunning else { return }
+        #if os(Windows)
+        TaskControlToken.signalTree(writer.pid, signal)
+        #else
+        if signal == SIGINT {
+            kill(writer.pid, signal)
+        } else {
+            TaskControlToken.signalTree(writer.pid, signal)
+        }
+        #endif
     }
 
     /// The temporary outputs of `Transcoder` (`<name>.transcoding.<id>.<ext>`) beside `video`.
@@ -2313,7 +2379,11 @@ public final class PipelineRunner {
             $0.failure = nil
             $0.statusText = nil
             $0.awaitingPaidConfirmation = nil
-            $0.resumePlan = PipelineResumePlan(paidStagesConfirmed: true, orphanedWriter: nil)
+            $0.resumePlan = PipelineResumePlan(
+                paidStagesConfirmed: true,
+                orphanedWriter: nil,
+                paidStagesStartedBefore: $0.resumePlan?.paidStagesStartedBefore ?? $0.paidStagesStarted
+            )
             $0.skipDownloadWhenStarted = hasVideo
             $0.task = nil
         }
@@ -2386,9 +2456,13 @@ public final class PipelineRunner {
         resumed.cloudRecognitionSubtitle = existing(record.cloudRecognitionSubtitle)
         resumed.translatedSubtitle = existing(record.translatedSubtitle)
         resumed.executedModels = record.executedModels
+        // Kept on the item, so a task killed again before its paid stage still asks.
+        let startedBefore = Set(record.paidStagesStarted)
+        resumed.paidStagesStarted = startedBefore
         resumed.resumePlan = PipelineResumePlan(
             paidStagesConfirmed: false,
-            orphanedWriter: writerLock?.hasOrphanedWriter == true ? writerLock?.writer : nil
+            orphanedWriter: writerLock?.hasOrphanedWriter == true ? writerLock?.writer : nil,
+            paidStagesStartedBefore: startedBefore
         )
         if let video = resumed.downloadedVideo {
             downloadedBy[video.standardizedFileURL, default: []].insert(record.id)
@@ -2716,6 +2790,10 @@ public final class PipelineRunner {
             case .needsConfirmation:
                 throw PaidStageConfirmationRequired(stage: .cloudRecognition)
             case .run:
+                await notePaidStageStarting(.cloudRecognition, id: id, generation: generation)
+                guard isRunActive(id: id, generation: generation, control: control) else {
+                    throw MoongateError.cancelled
+                }
                 escalatedURL = (try? await generateCloudASRSourceSubtitle(
                     videoFile: videoFile,
                     languageCode: language.isEmpty ? "auto" : language,
@@ -2983,6 +3061,10 @@ public final class PipelineRunner {
         }
         let promptMetadata = item(id).map { Self.localASRPromptMetadata(info: $0.info) }
             ?? ASRPromptMetadata(title: request.preferredTitle)
+        await notePaidStageStarting(.cloudRecognition, id: id, generation: generation)
+        guard isRunActive(id: id, generation: generation, control: control) else {
+            throw MoongateError.cancelled
+        }
         let generated = try await generateCloudASRSourceSubtitle(
             videoFile: videoFile,
             languageCode: languageCode,
@@ -3210,12 +3292,19 @@ public typealias PipelineItem = PipelineRunner.PipelineItem
 public struct PipelineResumePlan: Equatable, Sendable {
     /// The person said Continue: paid stages may run again.
     public var paidStagesConfirmed: Bool
-    /// A writer an earlier app process left behind; the run waits until it has stopped.
+    /// A writer an earlier app process left behind; the run stops it before it starts its own.
     public var orphanedWriter: ProcessIdentity?
+    /// Paid stages the task had started before the force quit. Only these ask first.
+    public var paidStagesStartedBefore: Set<JobRecord.PaidStage>
 
-    public init(paidStagesConfirmed: Bool, orphanedWriter: ProcessIdentity?) {
+    public init(
+        paidStagesConfirmed: Bool,
+        orphanedWriter: ProcessIdentity?,
+        paidStagesStartedBefore: Set<JobRecord.PaidStage> = []
+    ) {
         self.paidStagesConfirmed = paidStagesConfirmed
         self.orphanedWriter = orphanedWriter
+        self.paidStagesStartedBefore = paidStagesStartedBefore
     }
 }
 
