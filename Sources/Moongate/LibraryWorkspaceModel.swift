@@ -2643,14 +2643,15 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     /// The task's files plus the exports recorded under the version that
-    /// the task's own file list cannot know about, and the subtitle document
-    /// a correction created afterwards (M3c).
+    /// the task's own file list cannot know about, and the files made
+    /// afterwards: the subtitle document a correction created (M3c) and the
+    /// on-screen text.
     nonisolated static func keepingExports(
         of version: LibraryVersion,
         in artifacts: [LibraryArtifact]
     ) -> [LibraryArtifact] {
         let paths = Set(artifacts.map(\.relativePath))
-        let keptRoles: Set<LibraryArtifactRole> = [.export, .subtitleDocument]
+        let keptRoles: Set<LibraryArtifactRole> = [.export, .subtitleDocument, .screenText]
         return artifacts + version.artifacts.filter { keptRoles.contains($0.role) && !paths.contains($0.relativePath) }
     }
 

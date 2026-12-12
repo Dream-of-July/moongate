@@ -291,12 +291,14 @@ public final class PipelineRunner {
     }
 
     /// Isolated files a source-quality refresh keeps beside the freshly
-    /// downloaded video: subtitles, plus the subtitle-document sidecar the
-    /// refresh copied with its translated SRT (otherwise it would sit in vN's
-    /// folder unrecorded and be left behind when the item is trashed).
+    /// downloaded video: subtitles, plus the sidecars the refresh copied with
+    /// its translated SRT, the subtitle document and the on-screen text
+    /// (otherwise they would sit in vN's folder unrecorded and be left behind
+    /// when the item is trashed).
     public nonisolated static func isRetainedAcrossSourceRefresh(_ file: URL) -> Bool {
         ["srt", "vtt", "ass"].contains(file.pathExtension.lowercased())
             || SubtitleDocument.isSidecarFileName(file.lastPathComponent)
+            || ScreenTextDocument.isSidecarFileName(file.lastPathComponent)
     }
 
     public init(

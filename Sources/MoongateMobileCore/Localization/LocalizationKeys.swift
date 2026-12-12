@@ -855,4 +855,10 @@ public enum L {
         /// Alert title when the file could not be written.
         public static let saveFailed = "L.Diagnostics.SaveFailed"
     }
+
+    /// Translations of on-screen text and term glosses.
+    public enum ScreenText {
+        /// The `*.screen.json` file in an item's file list.
+        public static let artifact = "L.ScreenText.Artifact"
+    }
 }

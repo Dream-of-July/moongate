@@ -788,5 +788,7 @@ extension LocalizationTables {
         L.Diagnostics.valueSet: "已設定",
         L.Diagnostics.valueNotSet: "未設定",
         L.Diagnostics.saveFailed: "無法儲存診斷檔",
+
+        L.ScreenText.artifact: "畫面翻譯",
     ]
 }

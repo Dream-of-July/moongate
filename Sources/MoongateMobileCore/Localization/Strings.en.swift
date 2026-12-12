@@ -787,5 +787,7 @@ extension LocalizationTables {
         L.Diagnostics.valueSet: "set",
         L.Diagnostics.valueNotSet: "not set",
         L.Diagnostics.saveFailed: "The diagnostics file could not be saved",
+
+        L.ScreenText.artifact: "On-Screen Translation",
     ]
 }

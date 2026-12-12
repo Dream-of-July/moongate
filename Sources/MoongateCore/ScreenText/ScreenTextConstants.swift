@@ -1,0 +1,90 @@
+import Foundation
+
+/// Every threshold of on-screen text handling, in one place. Boxes and
+/// distances are fractions of the picture (0–1, top-left origin); font sizes
+/// are ASS script units on the 288-high canvas of `SubtitleLayout`.
+public struct ScreenTextConstants: Sendable, Equatable {
+    // MARK: Tracking
+
+    /// Observations the recogniser is less sure of than this are dropped.
+    public var minimumConfidence = 0.5
+    /// Two lines of one frame are one block when the gap between them is
+    /// smaller than this share of the smaller line's height and they overlap
+    /// horizontally.
+    public var blockLineGapRatio = 0.6
+    /// A block continues a track when its text is at least this similar …
+    public var linkTextSimilarity = 0.8
+    /// … and its box overlaps the track's last box at least this much (IoU).
+    public var linkBoxIoU = 0.5
+    /// A track survives this many seconds without being seen.
+    public var linkMaximumGap = 1.0
+
+    // MARK: Filtering
+
+    public var minimumDuration = 1.2
+    /// Glyph height as a share of the picture height.
+    public var minimumGlyphHeight = 0.025
+    /// Share of digits, punctuation and symbols from which a text is not words.
+    public var nonWordShare = 0.6
+    /// Share of the letters that must be in the target language's script.
+    public var targetScriptShare = 0.5
+    public var speechSimilarity = 0.6
+    /// A speech cue counts when it is within this many seconds of the track.
+    public var speechWindow = 1.0
+    /// Distinct texts following each other at one height that make a band of
+    /// burned-in subtitles.
+    public var subtitleBandTextCount = 30
+    /// How far the vertical centres of one band may be apart.
+    public var subtitleBandTolerance = 0.04
+    /// Texts of a band may overlap this long and still follow each other.
+    public var subtitleBandOverlapSlack = 0.3
+    /// Share of the video a watermark is present for.
+    public var watermarkPresence = 0.4
+    /// How close to an edge the centre of a watermark is.
+    public var watermarkEdgeDistance = 0.12
+    public var watermarkMaximumGlyphHeight = 0.05
+    /// Centre drift, as a share of the picture, from which a text is moving.
+    public var movingCentreDrift = 0.05
+    /// Height change (largest against smallest) from which a text is moving.
+    public var movingHeightChange = 0.3
+    /// Height against width (in pixels) from which a text is vertical.
+    public var verticalAspectRatio = 2.0
+    public var verticalMinimumCharacters = 2
+
+    // MARK: Placement
+
+    public var minimumLabelSize = 9
+    public var maximumLabelSize = 20
+    public var maximumLabelLines = 2
+    /// The label goes to the left first when the box centre is past this.
+    public var leftFirstCentre = 0.55
+    /// Height of the band kept free for subtitles, on the subtitle side.
+    public var subtitleBandHeight = 0.24
+    /// Latin glyphs average about this share of an em (as in `SubtitleLayout`);
+    /// CJK glyphs are one em wide.
+    public var latinGlyphWidth = 0.55
+    /// Line height in ems.
+    public var labelLineHeight = 1.25
+    /// Gap between the source text and its label, in ems.
+    public var labelGap = 0.4
+    public var maximumSimultaneousLabels = 3
+    public var maximumLabelsPerMinute = 8
+
+    // MARK: Burning
+
+    public var labelFadeMilliseconds = 120
+
+    // MARK: Glosses
+
+    public var glossMinimumCueDuration = 1.5
+    public var glossMaximumLines = 2
+    /// A gloss that does not fit moves to the term's next occurrence within
+    /// this many seconds.
+    public var glossDeferralWindow = 60.0
+    public var maximumGlossesPerVideo = 20
+    public var minimumGlossSpacing = 45.0
+
+    public init() {}
+
+    public static let standard = ScreenTextConstants()
+}

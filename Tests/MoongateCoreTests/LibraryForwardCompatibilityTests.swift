@@ -285,6 +285,33 @@ final class LibraryForwardCompatibilityTests: XCTestCase {
         ])
     }
 
+    /// The on-screen text sidecar is a role of its own. A build that does not
+    /// know a role keeps it through the same path, shown here with one that
+    /// is newer than this build.
+    func testScreenTextRoleAndANewerRoleSurviveAStoreRoundTrip() async throws {
+        var screen = artifact(path: "a.zh-Hans.screen.json")
+        screen["role"] = "screenText"
+        screen["glossCount"] = 3
+        var newer = artifact(path: "a.zh-Hans.screen2.json")
+        newer["role"] = "screenTextV2"
+        let original = library(items: [
+            item(id: itemA, versions: [version(artifacts: [artifact(path: "a.mp4"), screen, newer])]),
+        ])
+        try write(original)
+
+        let store = LibraryStore(directory: directory)
+        var loaded = try await store.load()
+        XCTAssertEqual(loaded.items.first?.latestVersion?.artifacts.map(\.role), [.video, .screenText, .other])
+
+        loaded.items[0].title = "Renamed"
+        try await store.save(loaded)
+
+        XCTAssertEqual(try differingPaths(original, read()), ["schemaVersion", "items[0].title"])
+        let artifacts = try XCTUnwrap((items(in: read())[0]["versions"] as? [Object])?.first?["artifacts"] as? [Object])
+        XCTAssertEqual(artifacts.map { $0["role"] as? String }, ["video", "screenText", "screenTextV2"])
+        XCTAssertEqual(artifacts[1]["glossCount"] as? Int, 3)
+    }
+
     func testAssigningTheFallbackValueReplacesTheUnknownOne() async throws {
         try write(library(items: [itemWithUnknownEnumValues()]))
 
