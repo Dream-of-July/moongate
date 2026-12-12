@@ -984,5 +984,10 @@ extension LocalizationTables {
 
         // MARK: m4a
         L.Space.downloadNotEnough: "Not enough disk space to download: about %@ needed, %@ left.",
+        L.Diagnostics.exportMenu: "Export Diagnostics…",
+        L.Diagnostics.savePanelMessage: "The file leaves out tokens, cookie contents and full paths on this Mac.",
+        L.Diagnostics.valueSet: "set",
+        L.Diagnostics.valueNotSet: "not set",
+        L.Diagnostics.saveFailed: "The diagnostics file could not be saved",
     ]
 }
