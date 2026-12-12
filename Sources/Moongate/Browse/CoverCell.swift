@@ -13,7 +13,6 @@ struct CoverCell: View {
     /// The cover is 16:9; below it is room for two lines of title and one of
     /// status.
     static func height(forWidth width: CGFloat) -> CGFloat { (width * 9 / 16).rounded() + 66 }
-    private static let cornerRadius: CGFloat = 12
     @EnvironmentObject private var localizer: Localizer
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -48,16 +47,10 @@ struct CoverCell: View {
             .overlay(alignment: .bottom) { progress }
             .overlay(alignment: .topTrailing) { pin }
             .aspectRatio(16 / 9, contentMode: .fit)
-            .clipShape(.rect(cornerRadius: Self.cornerRadius, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: Self.cornerRadius + 4, style: .continuous)
-                    .strokeBorder(
-                        isEmphasized ? Color.accentColor : Color(nsColor: .unemphasizedSelectedContentBackgroundColor),
-                        lineWidth: 3
-                    )
-                    .padding(-4)
-                    .opacity(isSelected ? 1 : 0)
-            }
+            .modifier(CoverFrame(
+                ring: isEmphasized ? Color.accentColor : Color(nsColor: .unemphasizedSelectedContentBackgroundColor),
+                showsRing: isSelected
+            ))
     }
 
     @ViewBuilder
@@ -105,5 +98,41 @@ struct CoverCell: View {
 
     private var accessibilityValue: String {
         BrowseAccessibility.coverValue(card, localizer: localizer)
+    }
+}
+
+/// Rounds a cover and draws the selection ring around it. The ring's outline
+/// is the container and the cover takes its corners from it, so the two stay
+/// concentric from one number.
+struct CoverFrame: ViewModifier {
+    let ring: Color
+    let showsRing: Bool
+
+    /// The ring's outer corner.
+    static let ringRadius: CGFloat = 16
+    /// From the cover's edge to the ring's outer edge.
+    static let ringGap: CGFloat = 4
+    static let ringWidth: CGFloat = 3
+    /// What the cover's corner comes to; also its floor.
+    static var coverRadius: CGFloat { ringRadius - ringGap }
+
+    func body(content: Content) -> some View {
+        content
+            .clipShape(.rect(corners: .concentric(minimum: .fixed(Self.coverRadius)), isUniform: true))
+            .overlay {
+                // A concentric shape cannot stroke its inside, so the line is
+                // centred half its width in from the ring's outer edge.
+                ConcentricRectangle(
+                    corners: .concentric(minimum: .fixed(Self.ringRadius - Self.ringWidth / 2)), isUniform: true
+                )
+                .stroke(ring, lineWidth: Self.ringWidth)
+                .padding(Self.ringWidth / 2 - Self.ringGap)
+                .opacity(showsRing ? 1 : 0)
+            }
+            // The container is the cover grown by the gap; the padding is
+            // taken back so the layout is the cover's alone.
+            .padding(Self.ringGap)
+            .containerShape(.rect(cornerRadius: Self.ringRadius, style: .continuous))
+            .padding(-Self.ringGap)
     }
 }

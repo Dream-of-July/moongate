@@ -93,6 +93,50 @@ final class GridTests: XCTestCase {
 
     // MARK: Cover size
 
+    // MARK: Cover shape
+
+    /// The cover takes its corner from the selection ring around it: drawn, it
+    /// is the ring's radius less the gap, and the ring keeps its own radius.
+    func testTheCoverIsConcentricWithItsSelectionRing() throws {
+        let margin: CGFloat = 10
+        let scale: CGFloat = 4
+        func drawn(showsRing: Bool) throws -> NSBitmapImageRep {
+            let view = Color.red
+                .frame(width: 208, height: 117)
+                .modifier(CoverFrame(ring: .blue, showsRing: showsRing))
+                .padding(margin)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = scale
+            let data = try XCTUnwrap(renderer.nsImage?.tiffRepresentation)
+            return try XCTUnwrap(NSBitmapImageRep(data: data))
+        }
+        /// How far along the diagonal from `corner` the first drawn point is.
+        /// A corner of radius r is first met at r × (1 − 1/√2).
+        func radius(in bitmap: NSBitmapImageRep, from corner: CGFloat, where drawn: (NSColor) -> Bool) -> CGFloat {
+            let start = Int(corner * scale)
+            for step in 0 ..< 200 {
+                if let color = bitmap.colorAt(x: start + step, y: start + step), drawn(color) {
+                    return CGFloat(step) / scale / (1 - 1 / 2.0.squareRoot())
+                }
+            }
+            return .infinity
+        }
+
+        let cover = try drawn(showsRing: false)
+        XCTAssertEqual(
+            radius(in: cover, from: margin) { $0.alphaComponent > 0.5 }, CoverFrame.coverRadius, accuracy: 1,
+            "The cover's corner is the ring's radius less the gap"
+        )
+        XCTAssertEqual(CoverFrame.coverRadius, 12, "The radius the covers always had")
+        XCTAssertEqual(cover.pixelsWide, Int((208 + 2 * margin) * scale), "The ring's room adds nothing to the layout")
+
+        let selected = try drawn(showsRing: true)
+        XCTAssertEqual(
+            radius(in: selected, from: margin - CoverFrame.ringGap) { $0.alphaComponent > 0.5 && $0.blueComponent > 0.5 },
+            CoverFrame.ringRadius, accuracy: 1, "The ring's outer corner"
+        )
+    }
+
     func testCoverSizeStepsClampAndPersist() throws {
         let suite = "GridTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
