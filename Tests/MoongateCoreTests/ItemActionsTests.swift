@@ -368,7 +368,7 @@ final class FeedbackLookTests: XCTestCase {
         XCTAssertTrue(look.usesGlass)
         XCTAssertTrue(look.morphs)
         XCTAssertFalse(look.showsBorder)
-        XCTAssertNotNil(look.animation)
+        XCTAssertEqual(look.animation, .smooth(duration: 0.3))
     }
 
     func testReduceTransparencyGetsASolidPlateWithAnEdge() {
@@ -381,8 +381,9 @@ final class FeedbackLookTests: XCTestCase {
     func testReduceMotionFadesInsteadOfMorphing() {
         let look = FeedbackLook(reduceMotion: true)
         XCTAssertTrue(look.usesGlass)
-        XCTAssertFalse(look.morphs)
-        XCTAssertNil(look.animation)
+        XCTAssertFalse(look.morphs, "No glass morph")
+        XCTAssertEqual(look.animation, .easeInOut(duration: 0.2), "A short fade still plays")
+        XCTAssertEqual(FeedbackLook(reduceTransparency: true, reduceMotion: true).animation, .easeInOut(duration: 0.2))
     }
 
     func testIncreaseContrastStrengthensTheEdge() {
