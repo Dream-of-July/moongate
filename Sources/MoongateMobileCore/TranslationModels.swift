@@ -42,10 +42,40 @@ public enum TranslationEngine: String, Codable, Sendable, Equatable, CaseIterabl
     case anthropicCompatible
     case openAICompatible
     case appleTranslationLowLatency
-    case appleTranslationHighFidelity
-    case appleFoundationOnDevice
-    case appleFoundationPCC
-    case appleFoundationCloudPro
+
+    /// 以前能选、现在已经移除的引擎在设置文件里留下的旧值。
+    /// 它们都是不需要账号的 Apple 引擎，读入时一律落到还在的系统翻译；
+    /// 文件本身不动，等下次保存设置时才写成新值。
+    private static let retiredStoredValues: Set<String> = [
+        "appleTranslationHighFidelity",
+        "appleFoundationOnDevice",
+        "appleFoundationPCC",
+        "appleFoundationCloudPro",
+    ]
+
+    /// 读设置文件里的引擎值：现有值原样返回，已移除引擎的旧值映射到系统翻译，
+    /// 其余认不出的值返回 nil（由调用方决定兜底）。
+    public init?(storedValue: String) {
+        if let engine = TranslationEngine(rawValue: storedValue) {
+            self = engine
+        } else if Self.retiredStoredValues.contains(storedValue) {
+            self = .appleTranslationLowLatency
+        } else {
+            return nil
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let engine = TranslationEngine(storedValue: raw) else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Cannot initialize TranslationEngine from invalid String value \(raw)"
+            )
+        }
+        self = engine
+    }
 
     public var legacyProvider: TranslationProvider? {
         switch self {
@@ -53,11 +83,7 @@ public enum TranslationEngine: String, Codable, Sendable, Equatable, CaseIterabl
             return .anthropic
         case .openAICompatible:
             return .openai
-        case .appleTranslationLowLatency,
-             .appleTranslationHighFidelity,
-             .appleFoundationOnDevice,
-             .appleFoundationPCC,
-             .appleFoundationCloudPro:
+        case .appleTranslationLowLatency:
             return nil
         }
     }
@@ -66,11 +92,7 @@ public enum TranslationEngine: String, Codable, Sendable, Equatable, CaseIterabl
         switch self {
         case .anthropicCompatible, .openAICompatible:
             return true
-        case .appleTranslationLowLatency,
-             .appleTranslationHighFidelity,
-             .appleFoundationOnDevice,
-             .appleFoundationPCC,
-             .appleFoundationCloudPro:
+        case .appleTranslationLowLatency:
             return false
         }
     }
@@ -92,14 +114,6 @@ public enum TranslationEngine: String, Codable, Sendable, Equatable, CaseIterabl
             return "OpenAI-compatible"
         case .appleTranslationLowLatency:
             return "Apple Translation（低延迟）"
-        case .appleTranslationHighFidelity:
-            return "Apple Translation（高保真）"
-        case .appleFoundationOnDevice:
-            return "Apple Intelligence（本地）"
-        case .appleFoundationPCC:
-            return "Apple Private Cloud Compute（云端）"
-        case .appleFoundationCloudPro:
-            return "Apple Intelligence Cloud Pro（云端 Pro）"
         }
     }
 
@@ -111,14 +125,6 @@ public enum TranslationEngine: String, Codable, Sendable, Equatable, CaseIterabl
             return "openai-compatible"
         case .appleTranslationLowLatency:
             return "apple-translation"
-        case .appleTranslationHighFidelity:
-            return "apple-translation-high-fidelity"
-        case .appleFoundationOnDevice:
-            return "foundation-on-device"
-        case .appleFoundationPCC:
-            return "pcc"
-        case .appleFoundationCloudPro:
-            return "cloud-pro"
         }
     }
 
@@ -140,18 +146,6 @@ public enum TranslationEngine: String, Codable, Sendable, Equatable, CaseIterabl
             self = .appleTranslationLowLatency
             return
         }
-        if normalized == "apple-foundation-on-device" {
-            self = .appleFoundationOnDevice
-            return
-        }
-        if normalized == "apple-foundation-pcc" {
-            self = .appleFoundationPCC
-            return
-        }
-        if normalized == "apple-foundation-cloud-pro" {
-            self = .appleFoundationCloudPro
-            return
-        }
         guard let engine = Self.allCases.first(where: { $0.cliValue == normalized }) else {
             return nil
         }
@@ -164,27 +158,16 @@ public enum TranslationEngine: String, Codable, Sendable, Equatable, CaseIterabl
             return "填写服务地址、API 凭证和模型后即可测试连接。"
         case .appleTranslationLowLatency:
             return "运行前会检测系统翻译能力、语言组合和目标语言包；就绪后可使用系统 Apple Translation。"
-        case .appleTranslationHighFidelity:
-            return "运行前会检测系统翻译能力、高保真路径和语言包；就绪后可使用系统 Apple Translation。"
-        case .appleFoundationOnDevice:
-            return "运行前会检测设备是否支持 Apple Intelligence、本地模型是否可用；就绪后使用本地模型。"
-        case .appleFoundationPCC:
-            return "当前不可运行：Private Cloud Compute 需要公开运行时接口、申请资格、网络和配额。"
-        case .appleFoundationCloudPro:
-            return "当前不可运行：Apple Intelligence Cloud Pro 需要公开运行时接口、申请资格、网络和配额。"
         }
     }
 
-    /// 是否能做「文本生成」（如视频内容总结）。Apple Translation 各档只能逐句翻译、
-    /// 不能生成自由文本，因此总结不可用；云端 API 与本地 Foundation 模型可以。
+    /// 是否能做「文本生成」（如视频内容总结）。Apple Translation 只能逐句翻译、
+    /// 不能生成自由文本，因此总结不可用；API 服务可以。
     public var canGenerateText: Bool {
         switch self {
-        case .anthropicCompatible, .openAICompatible, .appleFoundationOnDevice:
+        case .anthropicCompatible, .openAICompatible:
             return true
-        case .appleTranslationLowLatency,
-             .appleTranslationHighFidelity,
-             .appleFoundationPCC,
-             .appleFoundationCloudPro:
+        case .appleTranslationLowLatency:
             return false
         }
     }
@@ -434,14 +417,8 @@ public struct AppleTranslationSetupGuidance: Codable, Sendable, Equatable {
 
     private static func title(for engine: TranslationEngine) -> String {
         switch engine {
-        case .appleTranslationLowLatency, .appleTranslationHighFidelity:
+        case .appleTranslationLowLatency:
             return "完成 Apple Translation 设置"
-        case .appleFoundationOnDevice:
-            return "完成本地 Apple Intelligence 设置"
-        case .appleFoundationPCC:
-            return "Apple Intelligence 云端暂不可用"
-        case .appleFoundationCloudPro:
-            return "Apple Intelligence Cloud Pro 云端 Pro 暂不可用"
         case .anthropicCompatible, .openAICompatible:
             return "完成翻译设置"
         }
@@ -460,13 +437,8 @@ private struct AppleTranslationSetupGuidanceBuilder {
     ) {
         switch kind {
         case .needsRuntimeVerification:
-            if engine.isUnavailableAppleCloudEngine {
-                addAppleCloudUnavailableStep(for: engine)
-                addAction(.chooseDifferentEngine)
-            } else {
-                addRuntimeVerificationStep(for: engine, fallbackMessage: fallbackMessage)
-                addAction(.refreshReadiness)
-            }
+            addRuntimeVerificationStep(for: engine, fallbackMessage: fallbackMessage)
+            addAction(.refreshReadiness)
         case .needsLanguageDownload:
             addStep("到系统设置下载需要的翻译语言；App 不会自动下载语言包。")
             addAction(.openLanguageSettings)
@@ -488,7 +460,8 @@ private struct AppleTranslationSetupGuidanceBuilder {
             addStep("请先改用其他可运行的翻译引擎。")
             addAction(.chooseDifferentEngine)
         case .pccUnavailable:
-            addAppleCloudUnavailableStep(for: engine)
+            addStep("Private Cloud Compute 暂未提供可用于本 App 的公开运行时接口。")
+            addStep("请先改用 Apple Translation 或 API 兼容引擎。")
             addAction(.chooseDifferentEngine)
         case .needsConfiguration:
             addStep(fallbackMessage)
@@ -510,27 +483,11 @@ private struct AppleTranslationSetupGuidanceBuilder {
         fallbackMessage: String
     ) {
         switch engine {
-        case .appleTranslationLowLatency, .appleTranslationHighFidelity:
+        case .appleTranslationLowLatency:
             addStep("点“重新检测”，确认当前系统支持 Apple Translation。")
-        case .appleFoundationOnDevice:
-            addStep("点“重新检测”，确认本地 Apple Intelligence 运行时已经可用。")
-        case .appleFoundationPCC:
-            addStep("点“重新检测”，确认云端 Apple Intelligence 运行时是否开放。")
-        case .appleFoundationCloudPro:
-            addStep("点“重新检测”，确认 Apple Intelligence Cloud Pro（云端 Pro）运行时是否开放。")
         case .anthropicCompatible, .openAICompatible:
             addStep(fallbackMessage)
         }
-    }
-
-    private mutating func addAppleCloudUnavailableStep(for engine: TranslationEngine) {
-        switch engine {
-        case .appleFoundationCloudPro:
-            addStep("Apple Intelligence Cloud Pro（云端 Pro）暂未提供可用于本 App 的公开运行时接口。")
-        default:
-            addStep("Private Cloud Compute 暂未提供可用于本 App 的公开运行时接口。")
-        }
-        addStep("请先改用 Apple Translation、本地 Apple Intelligence 或 API 兼容引擎。")
     }
 
     private func title(for kind: AppleTranslationSetupActionKind) -> String {
@@ -543,21 +500,6 @@ private struct AppleTranslationSetupGuidanceBuilder {
             return "打开系统设置"
         case .chooseDifferentEngine:
             return "改用 API 兼容引擎"
-        }
-    }
-}
-
-private extension TranslationEngine {
-    var isUnavailableAppleCloudEngine: Bool {
-        switch self {
-        case .appleFoundationPCC, .appleFoundationCloudPro:
-            return true
-        case .anthropicCompatible,
-             .openAICompatible,
-             .appleTranslationLowLatency,
-             .appleTranslationHighFidelity,
-             .appleFoundationOnDevice:
-            return false
         }
     }
 }

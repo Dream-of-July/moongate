@@ -44,11 +44,11 @@ final class CoreRuntimeLocalizationTests: XCTestCase {
 
     func testCoreReadinessMessagesUseRuntimeLanguage() {
         CoreL10n.setLanguage(.en)
-        let cloudPro = AppSettings(aiEngine: .appleFoundationCloudPro)
-            .translationReadiness()
+        let english = AppSettings(aiEngine: .appleTranslationLowLatency)
+            .translationReadiness(context: TranslationContext(sourceLanguage: nil, targetLanguage: "zh-Hans"))
         XCTAssertEqual(
-            cloudPro.issues.first?.message,
-            "Apple Intelligence Cloud Pro is not available yet."
+            english.issues.map(\.message),
+            ["Check system translation capability first.", "Download the matching language first."]
         )
 
         CoreL10n.setLanguage(.zhHant)

@@ -346,14 +346,14 @@ public struct AppSettings: Codable, Sendable, Equatable {
         let inferredProvider = rawProvider.flatMap { TranslationProvider(rawValue: $0) }
             ?? Self.inferProvider(baseURL: translationBaseURL, model: translationModel)
         let rawEngine = try c.decodeIfPresent(String.self, forKey: .translationEngine)
-        translationEngine = rawEngine.flatMap { TranslationEngine(rawValue: $0) }
+        translationEngine = rawEngine.flatMap { TranslationEngine(storedValue: $0) }
             ?? TranslationEngine.compatible(with: inferredProvider)
         translationProvider = translationEngine.legacyProvider ?? inferredProvider
         translationAuthToken = try c.decodeIfPresent(String.self, forKey: .translationAuthToken) ?? ""
 
         // AI 默认配置：旧 settings.json 没有 ai* 字段时用翻译配置播种，保证「跟随默认」行为不变。
         let rawAIEngine = try c.decodeIfPresent(String.self, forKey: .aiEngine)
-        aiEngine = rawAIEngine.flatMap { TranslationEngine(rawValue: $0) } ?? translationEngine
+        aiEngine = rawAIEngine.flatMap { TranslationEngine(storedValue: $0) } ?? translationEngine
         aiBaseURL = Self.normalizedSingleLineField(
             try c.decodeIfPresent(String.self, forKey: .aiBaseURL) ?? translationBaseURL
         )
@@ -366,7 +366,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         // 总结配置：缺省跟随默认；单独覆盖槽缺省用默认 AI 配置播种。
         summaryFollowsDefault = try c.decodeIfPresent(Bool.self, forKey: .summaryFollowsDefault) ?? true
         let rawSummaryEngine = try c.decodeIfPresent(String.self, forKey: .summaryEngine)
-        summaryEngine = rawSummaryEngine.flatMap { TranslationEngine(rawValue: $0) } ?? aiEngine
+        summaryEngine = rawSummaryEngine.flatMap { TranslationEngine(storedValue: $0) } ?? aiEngine
         summaryBaseURL = Self.normalizedSingleLineField(
             try c.decodeIfPresent(String.self, forKey: .summaryBaseURL) ?? aiBaseURL
         )
@@ -893,7 +893,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
             return isTranslationConfigured
                 ? .ready
                 : TranslationReadiness(issues: [CoreL10n.issue(.needsConfiguration)])
-        case .appleTranslationLowLatency, .appleTranslationHighFidelity:
+        case .appleTranslationLowLatency:
             var issues = [CoreL10n.issue(.needsRuntimeVerification)]
             if context.targetLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 issues.append(CoreL10n.issue(.unsupportedLanguagePair))
@@ -901,22 +901,6 @@ public struct AppSettings: Codable, Sendable, Equatable {
                 issues.append(CoreL10n.issue(.needsLanguageDownload))
             }
             return TranslationReadiness(issues: issues)
-        case .appleFoundationOnDevice:
-            return TranslationReadiness(issues: [
-                CoreL10n.issue(.appleIntelligenceUnavailable),
-                CoreL10n.issue(.modelUnavailable)
-            ])
-        case .appleFoundationPCC:
-            return TranslationReadiness(issues: [
-                CoreL10n.issue(.pccUnavailable)
-            ])
-        case .appleFoundationCloudPro:
-            return TranslationReadiness(issues: [
-                TranslationReadinessIssue(
-                    kind: .pccUnavailable,
-                    message: CoreL10n.t(L.Core.readinessCloudProUnavailable)
-                )
-            ])
         }
     }
 
