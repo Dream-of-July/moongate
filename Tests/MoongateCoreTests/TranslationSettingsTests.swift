@@ -1313,6 +1313,79 @@ final class TranslationSettingsTests: XCTestCase {
         XCTAssertEqual(reloaded.aiEngine, .appleTranslationLowLatency)
     }
 
+    /// 0.8.x 的「本机 Apple Intelligence」能生成文字，翻译规划靠它跑。它被移除后，
+    /// 这样的设置文件读进来不能变成「每次翻译都因为规划缺总结模型而失败」。
+    func testRetiredOnDeviceSummaryEngineDoesNotLeaveTranslationPlanningFailing() async throws {
+        let files = [
+            #"{"aiEngine":"appleFoundationOnDevice","smartTranslationPromptsEnabled":true}"#,
+            #"{"translationEngine":"appleFoundationOnDevice","smartTranslationPromptsEnabled":true}"#,
+            #"{"aiEngine":"appleTranslationLowLatency","summaryFollowsDefault":false,"summaryEngine":"appleFoundationOnDevice","smartTranslationPromptsEnabled":true}"#,
+        ]
+        let cues = [SubtitleCue(index: 1, start: "00:00:00,000", end: "00:00:02,000", text: "Hello.")]
+        let context = TranslationContext(sourceLanguage: "en", targetLanguage: "zh-Hans")
+        for file in files {
+            let settings = try decodeSettings(file)
+            XCTAssertFalse(settings.smartTranslationPromptsEnabled, file)
+            let advice = try await ConfiguredTranslator(settings: settings)
+                .makeTranslationPromptAdvice(cues: cues, context: context)
+            XCTAssertNil(advice, file)
+
+            // 任务记录用同一条解码路径恢复设置。
+            var kept = settings
+            kept.smartTranslationPromptsEnabled = true
+            let reencoded = try JSONEncoder().encode(kept)
+            XCTAssertTrue(try JSONDecoder().decode(AppSettings.self, from: reencoded).smartTranslationPromptsEnabled,
+                          "没有旧值的设置不应被改动：\(file)")
+        }
+    }
+
+    func testRetiredSummaryEngineFallsBackToConfiguredDefaultAIService() throws {
+        let settings = try decodeSettings("""
+        {
+          "aiEngine": "openAICompatible",
+          "aiBaseURL": "https://api.openai.com",
+          "aiModel": "gpt-5-mini",
+          "aiAuthToken": "token",
+          "summaryFollowsDefault": false,
+          "summaryEngine": "appleFoundationOnDevice",
+          "summaryBaseURL": "",
+          "summaryModel": "",
+          "smartTranslationPromptsEnabled": true
+        }
+        """)
+
+        XCTAssertTrue(settings.summaryFollowsDefault)
+        XCTAssertEqual(settings.effectiveSummaryConfig.engine, .openAICompatible)
+        XCTAssertEqual(settings.effectiveSummaryConfig.model, "gpt-5-mini")
+        XCTAssertTrue(settings.effectiveSummaryConfig.engine.canGenerateText)
+        XCTAssertTrue(settings.isSummaryConfigured)
+        XCTAssertTrue(settings.smartTranslationPromptsEnabled, "默认服务能生成文字，规划保持开启")
+    }
+
+    /// 兜底只针对已移除的旧值：用户自己把总结设成系统翻译又开着规划，仍按原样读入。
+    func testPlanningToggleIsLeftAloneWhenNoRetiredValueIsInvolved() throws {
+        let settings = try decodeSettings(
+            #"{"aiEngine":"appleTranslationLowLatency","smartTranslationPromptsEnabled":true}"#
+        )
+        XCTAssertTrue(settings.smartTranslationPromptsEnabled)
+
+        let separate = try decodeSettings(
+            #"{"aiEngine":"openAICompatible","summaryFollowsDefault":false,"summaryEngine":"appleTranslationLowLatency","smartTranslationPromptsEnabled":true}"#
+        )
+        XCTAssertFalse(separate.summaryFollowsDefault)
+        XCTAssertEqual(separate.summaryEngine, .appleTranslationLowLatency)
+        XCTAssertTrue(separate.smartTranslationPromptsEnabled)
+    }
+
+    func testRetiredOnDeviceEngineInBothAISlotsDecodesWithoutPlanning() throws {
+        let settings = try decodeSettings(
+            #"{"aiEngine":"appleFoundationOnDevice","summaryEngine":"appleFoundationOnDevice","summaryFollowsDefault":false,"smartTranslationPromptsEnabled":true}"#
+        )
+        XCTAssertEqual(settings.aiEngine, .appleTranslationLowLatency)
+        XCTAssertEqual(settings.summaryEngine, .appleTranslationLowLatency)
+        XCTAssertFalse(settings.smartTranslationPromptsEnabled)
+    }
+
     func testLastDownloadOptionsSurviveCodableRoundTrip() throws {
         var original = AppSettings(translationModel: "")
         original.lastSubtitleMode = "burnIn"

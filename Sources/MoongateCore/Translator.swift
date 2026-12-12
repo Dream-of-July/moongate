@@ -3317,7 +3317,7 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
         return repaired
     }
 
-    private func makeTranslationPromptAdvice(
+    func makeTranslationPromptAdvice(
         cues: [SubtitleCue],
         context: TranslationContext
     ) async throws -> TranslationPromptAdvice? {

@@ -364,9 +364,20 @@ public struct AppSettings: Codable, Sendable, Equatable {
         translationFollowsDefault = try c.decodeIfPresent(Bool.self, forKey: .translationFollowsDefault) ?? true
 
         // 总结配置：缺省跟随默认；单独覆盖槽缺省用默认 AI 配置播种。
-        summaryFollowsDefault = try c.decodeIfPresent(Bool.self, forKey: .summaryFollowsDefault) ?? true
+        // 已移除的引擎里有一个（本机 Apple Intelligence）能生成文字，换成系统翻译后就不能了。
+        // 总结槽位存着已移除的值时，改回跟随默认 AI 配置：默认那套若是可用的 API 服务，
+        // 总结和翻译规划照常工作，而不是落到一个写不了字的引擎上。
+        let storedSummaryFollowsDefault = try c.decodeIfPresent(Bool.self, forKey: .summaryFollowsDefault) ?? true
         let rawSummaryEngine = try c.decodeIfPresent(String.self, forKey: .summaryEngine)
-        summaryEngine = rawSummaryEngine.flatMap { TranslationEngine(storedValue: $0) } ?? aiEngine
+        let summaryEngineWasRetired = rawSummaryEngine.map(TranslationEngine.isRetiredStoredValue) ?? false
+        let aiEngineWasRetired = (rawAIEngine ?? rawEngine).map(TranslationEngine.isRetiredStoredValue) ?? false
+        summaryFollowsDefault = storedSummaryFollowsDefault || summaryEngineWasRetired
+        summaryEngine = summaryEngineWasRetired
+            ? aiEngine
+            : rawSummaryEngine.flatMap { TranslationEngine(storedValue: $0) } ?? aiEngine
+        let effectiveSummaryEngine = summaryFollowsDefault ? aiEngine : summaryEngine
+        let summaryLostTextGeneration = !effectiveSummaryEngine.canGenerateText
+            && (summaryFollowsDefault ? (aiEngineWasRetired || summaryEngineWasRetired) : false)
         summaryBaseURL = Self.normalizedSingleLineField(
             try c.decodeIfPresent(String.self, forKey: .summaryBaseURL) ?? aiBaseURL
         )
@@ -423,7 +434,11 @@ public struct AppSettings: Codable, Sendable, Equatable {
         let rawLocalRecognitionQuality = try c.decodeIfPresent(String.self, forKey: .localRecognitionQuality)
         localRecognitionQuality = rawLocalRecognitionQuality.flatMap(LocalRecognitionQuality.init(rawValue:)) ?? .standard
         onboardingCompleted = try c.decodeIfPresent(Bool.self, forKey: .onboardingCompleted) ?? false
-        smartTranslationPromptsEnabled = try c.decodeIfPresent(Bool.self, forKey: .smartTranslationPromptsEnabled) ?? false
+        // 翻译规划靠总结模型写字；模型随已移除的引擎一起没了时，退回普通翻译，
+        // 不让每次翻译都因为「规划需要总结模型」而失败。
+        smartTranslationPromptsEnabled = summaryLostTextGeneration
+            ? false
+            : try c.decodeIfPresent(Bool.self, forKey: .smartTranslationPromptsEnabled) ?? false
         localASREnabled = try c.decodeIfPresent(Bool.self, forKey: .localASREnabled) ?? false
         localASRRuntimePath = Self.normalizedSingleLineField(
             try c.decodeIfPresent(String.self, forKey: .localASRRuntimePath) ?? ""

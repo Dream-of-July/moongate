@@ -53,6 +53,12 @@ public enum TranslationEngine: String, Codable, Sendable, Equatable, CaseIterabl
         "appleFoundationCloudPro",
     ]
 
+    /// 这个存下来的值是不是已移除的引擎。`init(storedValue:)` 只管把它换成还在的引擎；
+    /// 「总结」这类需要能生成文字的槽位要另外兜底，靠这个判断。
+    public static func isRetiredStoredValue(_ storedValue: String) -> Bool {
+        retiredStoredValues.contains(storedValue)
+    }
+
     /// 读设置文件里的引擎值：现有值原样返回，已移除引擎的旧值映射到系统翻译，
     /// 其余认不出的值返回 nil（由调用方决定兜底）。
     public init?(storedValue: String) {
