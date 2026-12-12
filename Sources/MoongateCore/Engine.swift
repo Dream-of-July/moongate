@@ -390,7 +390,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         return nil
     }
     #else
-    /// macOS/Unix: every lookup goes through `ComponentLocator` (app-managed -> env var ->
+    /// macOS/Unix: every lookup goes through `ComponentLocator` (env var -> app-managed ->
     /// Homebrew incl. opt/ffmpeg-full -> /usr/bin -> PATH), the same order the setup check uses.
     private static func locateBinary(_ tool: ComponentLocator.Tool) -> String? {
         ComponentLocator.standard.locate(tool)?.path
@@ -442,7 +442,8 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
 
     /// 子进程环境。GUI App 从 Finder 启动时 PATH 只有系统目录，而 yt-dlp 解
     /// YouTube 的 n-challenge 必须能找到 deno（JS 运行时），否则所有视频格式都会被跳过
-    /// （"Requested format is not available"）。托管组件目录排最前，yt-dlp 先找到 App 自带的 deno；
+    /// （"Requested format is not available"）。ComponentLocator 选中的 deno 所在目录排最前
+    /// （MOONGATE_DENO_PATH、托管、Homebrew 或 PATH，与设置检查一致），其后是托管组件目录；
     /// Homebrew 目录跟在后面（MOONGATE_IGNORE_HOMEBREW=1 时去掉）。
     static func subprocessEnvironment() -> [String: String] {
         #if os(Windows)
