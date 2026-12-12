@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 import XCTest
 @testable import Moongate
 @testable import MoongateCore
@@ -359,7 +360,7 @@ final class M3bExportImportTests: XCTestCase {
                 ], createdAt: Date(timeIntervalSince1970: 2)),
             ]
         )
-        let list = LibraryFileList.make(item: item, isBusy: false) { $0.size }
+        let list = LibraryFileList.make(item: item, isBusy: false, exists: { _ in true }) { $0.size }
         XCTAssertEqual(list.versions.map(\.id), [current, old], "Current first")
         XCTAssertEqual(list.versions.map(\.isCurrent), [true, false])
         XCTAssertEqual(list.versions[0].totalSize, 510)
@@ -372,7 +373,7 @@ final class M3bExportImportTests: XCTestCase {
         ], "The current version's video can never be removed; its export can")
         XCTAssertEqual(list.versions[1].removal, .version(old))
 
-        let busy = LibraryFileList.make(item: item, isBusy: true) { $0.size }
+        let busy = LibraryFileList.make(item: item, isBusy: true, exists: { _ in true }) { $0.size }
         XCTAssertTrue(busy.versions.allSatisfy { $0.removal == nil && $0.files.allSatisfy { $0.removal == nil } })
 
         let root = directory!
@@ -392,6 +393,59 @@ final class M3bExportImportTests: XCTestCase {
         XCTAssertNil(LibraryFileList.plan(
             .export(versionID: current, artifactID: item.versions[1].artifacts[0].id), in: item, root: root
         ), "Only an export can go on its own")
+    }
+
+    func testAnOlderVersionWithTheOnlyVideoCannotBeRemoved() throws {
+        // v1 finished with the video; a refresh (new quality) copied only the
+        // subtitles into v2 and its download failed, so v2 has no video.
+        let old = UUID()
+        let current = UUID()
+        let root = directory!
+        let oldVideo = try LibraryArtifact(role: .video, relativePath: "Trip/Trip.mp4", size: 100)
+        let oldSubtitle = try LibraryArtifact(role: .sourceSubtitle, relativePath: "Trip/Trip.srt", size: 10)
+        let copiedSubtitle = try LibraryArtifact(role: .sourceSubtitle, relativePath: "Trip v2/Trip.srt", size: 10)
+        var item = MoongateCore.LibraryItem(
+            title: "Trip",
+            versions: [
+                LibraryVersion(id: old, number: 1, processing: completed(), artifacts: [oldVideo, oldSubtitle],
+                               createdAt: Date(timeIntervalSince1970: 1)),
+                LibraryVersion(id: current, number: 2, processing: completed(), artifacts: [copiedSubtitle],
+                               createdAt: Date(timeIntervalSince1970: 2)),
+            ]
+        )
+        for artifact in [oldVideo, oldSubtitle, copiedSubtitle] {
+            let url = root.appendingPathComponent(artifact.relativePath)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: url)
+        }
+        XCTAssertEqual(item.latestVersion?.id, current)
+
+        let list = LibraryFileList.make(item: item, isBusy: false, exists: { _ in true }) { $0.size }
+        XCTAssertNil(list.versions.first { $0.id == old }?.removal, "v1 holds the item's only video")
+        XCTAssertTrue(LibraryFileList.removalLosesVideo(old, in: item, exists: { _ in true }))
+        XCTAssertNil(LibraryFileList.plan(.version(old), in: item, root: root), "Refused on disk too")
+
+        // A burned-only video is still the only picture the item has.
+        let burned = try LibraryArtifact(role: .renderedVideo, relativePath: "Trip/Trip（字幕版）.mp4", size: 100)
+        var burnedOnly = item
+        burnedOnly.versions[0].artifacts = [burned, oldSubtitle]
+        XCTAssertTrue(LibraryFileList.removalLosesVideo(old, in: burnedOnly, exists: { _ in true }))
+
+        // v2 lists a video, but its file is gone: v1's is still the only one.
+        let missing = try LibraryArtifact(role: .video, relativePath: "Trip v2/Trip.mp4", size: 200)
+        item.versions[1].artifacts.append(missing)
+        XCTAssertNil(LibraryFileList.plan(.version(old), in: item, root: root))
+        let onDisk = LibraryFileList.make(item: item, isBusy: false, exists: {
+            FileManager.default.fileExists(atPath: root.appendingPathComponent($0.relativePath).path)
+        }) { $0.size }
+        XCTAssertNil(onDisk.versions.first { $0.id == old }?.removal)
+
+        // Once v2's video is on disk, v1 can go.
+        try Data("x".utf8).write(to: root.appendingPathComponent(missing.relativePath))
+        let plan = try XCTUnwrap(LibraryFileList.plan(.version(old), in: item, root: root))
+        XCTAssertEqual(plan.item.versions.map(\.id), [current])
+        XCTAssertEqual(LibraryFileList.make(item: item, isBusy: false, exists: { _ in true }) { $0.size }
+            .versions.first { $0.id == old }?.removal, .version(old))
     }
 
     // MARK: - Local videos
@@ -440,6 +494,59 @@ final class M3bExportImportTests: XCTestCase {
         }
         XCTAssertEqual(cloudConfiguration.subtitleSourcePolicy, .cloudASR)
         XCTAssertEqual(cloudConfiguration.subtitleMode, .burnOriginal)
+    }
+
+    func testThePopoverForLocalVideosSaysImportAndHidesQuality() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "m3b-\(UUID().uuidString)"))
+        let settings = AppSettings()
+        let files = AddPopoverModel(
+            files: [directory.appendingPathComponent("Clip.mp4")], recognition: .localASR,
+            settings: settings, defaults: defaults
+        )
+        XCTAssertEqual(files.titleKey(for: .videoOnly), L.Import.videoOnly)
+        XCTAssertEqual(files.titleKey(for: .subtitleFile), L.Add.subtitleFile)
+        XCTAssertEqual(files.titleKey(for: .burnIn), L.Add.burnIn)
+        XCTAssertFalse(files.showsQualityPicker, "Quality does nothing for a local file")
+
+        let links = AddPopoverModel(links: ["https://example.com/v"], settings: settings, defaults: defaults)
+        XCTAssertEqual(links.titleKey(for: .videoOnly), L.Add.videoOnly)
+        XCTAssertTrue(links.showsQualityPicker)
+
+        XCTAssertEqual(LocalizedStrings.string(L.Import.videoOnly, language: .zhHans), "只导入视频")
+        XCTAssertEqual(LocalizedStrings.string(L.Import.dropToImport, language: .zhHant), "放開即可匯入影片")
+        XCTAssertEqual(LocalizedStrings.string(L.Import.dropToImport, language: .en), "Drop to Import Videos")
+    }
+
+    func testDroppingFilesPromisesAnImportNotADownload() {
+        XCTAssertNil(DropHint.current(isLinkTargeted: false, isFileTargeted: false))
+        XCTAssertEqual(DropHint.current(isLinkTargeted: true, isFileTargeted: false), .download)
+        XCTAssertEqual(DropHint.current(isLinkTargeted: false, isFileTargeted: true), .importVideos)
+        XCTAssertEqual(DropHint.current(isLinkTargeted: true, isFileTargeted: true), .importVideos)
+        XCTAssertEqual(DropHint.download.titleKey, L.Library.dropToDownload)
+        XCTAssertEqual(DropHint.importVideos.titleKey, L.Import.dropToImport)
+    }
+
+    func testTheImportPanelOffersOnlyVideosTheImportAccepts() throws {
+        let types = LocalVideoImport.openPanelTypes
+        XCTAssertFalse(types.isEmpty)
+        for ext in ["mp3", "m4a", "wav", "pdf"] {
+            let type = try XCTUnwrap(UTType(filenameExtension: ext))
+            XCTAssertFalse(types.contains { type.conforms(to: $0) }, "\(ext) must not be offered")
+        }
+        for ext in ["mp4", "mov", "mkv", "m4v"] {
+            let type = try XCTUnwrap(UTType(filenameExtension: ext))
+            XCTAssertTrue(types.contains { type.conforms(to: $0) }, "\(ext) must be offered")
+        }
+    }
+
+    func testTheSavePanelStartsWithTheTitleAndKeepsAnEditedName() {
+        // A fresh NSSavePanel says "Untitled": the first name is the title.
+        XCTAssertEqual(SubtitleFileExport.panelFileName(edited: nil, title: "Lecture", format: .srt), "Lecture.srt")
+        XCTAssertEqual(SubtitleFileExport.panelFileName(edited: "Lecture.srt", title: "Lecture", format: .vtt),
+                       "Lecture.vtt")
+        XCTAssertEqual(SubtitleFileExport.panelFileName(edited: "My notes.vtt", title: "Lecture", format: .txt),
+                       "My notes.txt")
+        XCTAssertEqual(SubtitleFileExport.panelFileName(edited: "", title: "Lecture", format: .srt), "Lecture.srt")
     }
 
     func testAVideoOnlyImportClonesIntoTheLibraryAndLeavesTheOriginalAlone() async throws {

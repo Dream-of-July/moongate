@@ -978,6 +978,8 @@ public enum L {
         public static let failed = "L.Import.Failed"
         public static let imported = "L.Import.Imported"
         public static let importedCount = "L.Import.ImportedCount"
+        public static let videoOnly = "L.Import.VideoOnly"
+        public static let dropToImport = "L.Import.DropToImport"
     }
     public enum Export {
         public static let menu = "L.Export.Menu"

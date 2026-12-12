@@ -927,6 +927,8 @@ extension LocalizationTables {
         L.Import.failed: "“%@” couldn’t be imported: %@",
         L.Import.imported: "Imported “%@”",
         L.Import.importedCount: "Imported %d videos",
+        L.Import.videoOnly: "Import Video Only",
+        L.Import.dropToImport: "Drop to Import Videos",
         L.Export.menu: "Export",
         L.Export.subtitleFile: "Subtitle File…",
         L.Export.burnedVideo: "Video with Burned-In Subtitles",

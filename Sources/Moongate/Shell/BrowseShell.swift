@@ -12,6 +12,8 @@ struct BrowseShell: View {
     /// The videos whose files wait for the Trash confirmation.
     @State private var trashItemIDs: [UUID] = []
     @State private var isDropTargeted = false
+    /// Files from Finder are over the window; they are imported, not downloaded.
+    @State private var isFileDropTargeted = false
     /// Links being added, shown as cards before the library's own.
     @State private var adds: AddQueue
     /// The open add popover; a fresh one each time, so nothing is preselected.
@@ -53,7 +55,7 @@ struct BrowseShell: View {
             }
         }
         // Video files from Finder; links and text go to the drop below.
-        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+        .onDrop(of: [.fileURL], isTargeted: $isFileDropTargeted) { providers in
             receiveDroppedFiles(providers)
         }
         .searchable(
@@ -63,7 +65,10 @@ struct BrowseShell: View {
             prompt: Text(localizer.t(L.Library.searchVideos))
         )
         .overlay(alignment: .bottom) {
-            FeedbackGlass(workspace: workspace, isDropTargeted: isDropTargeted)
+            FeedbackGlass(
+                workspace: workspace,
+                dropHint: DropHint.current(isLinkTargeted: isDropTargeted, isFileTargeted: isFileDropTargeted)
+            )
         }
         .dropDestination(for: String.self) { items, _ in
             let text = items.joined(separator: "\n")
@@ -102,7 +107,7 @@ struct BrowseShell: View {
         panel.prompt = localizer.t(L.Import.panelPrompt)
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.movie, .video, .audiovisualContent]
+        panel.allowedContentTypes = LocalVideoImport.openPanelTypes
         let handler: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK else { return }
             presentImport(panel.urls)

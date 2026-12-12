@@ -1,12 +1,40 @@
 import MoongateCore
 import SwiftUI
 
+/// What dropping on the window does: links start a download, files from
+/// Finder are imported. Files win when both are dragged, because the file
+/// drop is the one that takes them.
+enum DropHint: Equatable {
+    case download
+    case importVideos
+
+    static func current(isLinkTargeted: Bool, isFileTargeted: Bool) -> DropHint? {
+        if isFileTargeted { return .importVideos }
+        return isLinkTargeted ? .download : nil
+    }
+
+    var titleKey: String {
+        switch self {
+        case .download: L.Library.dropToDownload
+        case .importVideos: L.Import.dropToImport
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .download: "arrow.down.circle"
+        case .importVideos: "square.and.arrow.down"
+        }
+    }
+}
+
 /// The only custom glass in the app: the short message above the bottom edge
 /// and the hint while a link is dragged over the window. They share one
 /// container, so one turns into the other.
 struct FeedbackGlass: View {
     @ObservedObject var workspace: LibraryWorkspaceModel
-    let isDropTargeted: Bool
+    /// What a drop over the window would do, or nil when nothing is dragged.
+    let dropHint: DropHint?
     @Namespace private var namespace
     @EnvironmentObject private var localizer: Localizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -19,8 +47,8 @@ struct FeedbackGlass: View {
 
     var body: some View {
         GlassEffectContainer(spacing: Spacing.xl) {
-            if isDropTargeted {
-                Label(localizer.t(L.Library.dropToDownload), systemImage: "arrow.down.circle")
+            if let dropHint {
+                Label(localizer.t(dropHint.titleKey), systemImage: dropHint.symbol)
                     .font(.title3.weight(.semibold))
                     .padding(.horizontal, 22)
                     .padding(.vertical, 14)
@@ -37,7 +65,7 @@ struct FeedbackGlass: View {
         }
         .padding(Spacing.xxl)
         .animation(look.animation, value: workspace.toast)
-        .animation(look.animation, value: isDropTargeted)
+        .animation(look.animation, value: dropHint)
     }
 
     private func message(_ toast: LibraryWorkspaceModel.Toast) -> some View {

@@ -179,6 +179,15 @@ final class AddPopoverModel {
 
     var isImportingFiles: Bool { !files.isEmpty }
 
+    /// A local video is imported, not downloaded, so the first choice says so.
+    func titleKey(for choice: AddChoice) -> String {
+        isImportingFiles && choice == .videoOnly ? L.Import.videoOnly : choice.titleKey
+    }
+
+    /// Quality only applies to a download: an import keeps the file as it is,
+    /// and changing it here would quietly change later downloads.
+    var showsQualityPicker: Bool { !isImportingFiles }
+
     var links: [String] { ViewModel.extractURLs(from: linkText) }
 
     /// Links pasted or dropped while the popover is open join the others.

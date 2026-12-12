@@ -123,7 +123,7 @@ struct AddPopover: View {
                     .font(.title2)
                     .frame(height: 28)
                     .accessibilityHidden(true)
-                Text(localizer.t(choice.titleKey))
+                Text(localizer.t(popover.titleKey(for: choice)))
                     .font(.callout.weight(.medium))
                 Text(localizer.t(choice.detailKey))
                     .font(.caption)
@@ -219,12 +219,14 @@ struct AddPopover: View {
                 Text(localizer.t(L.Add.noTranslation)).tag(String?.none)
             }
             .fixedSize()
-            Picker(localizer.t(L.Download.quality), selection: $popover.options.resolution) {
-                ForEach(DownloadResolution.allCases) { resolution in
-                    Text(localizer.t(resolution.localizationKey)).tag(resolution)
+            if popover.showsQualityPicker {
+                Picker(localizer.t(L.Download.quality), selection: $popover.options.resolution) {
+                    ForEach(DownloadResolution.allCases) { resolution in
+                        Text(localizer.t(resolution.localizationKey)).tag(resolution)
+                    }
                 }
+                .fixedSize()
             }
-            .fixedSize()
             Spacer(minLength: 0)
         }
         .controlSize(.small)

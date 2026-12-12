@@ -136,7 +136,10 @@ extension LibraryWorkspaceModel {
     func fileList(for itemID: UUID) -> LibraryFileList? {
         guard let item = libraryItem(id: itemID) else { return nil }
         let busy = processing(for: itemID)?.state.isActive == true || exportJob(for: itemID) != nil
-        return LibraryFileList.make(item: item, isBusy: busy) { [weak self] artifact in
+        return LibraryFileList.make(item: item, isBusy: busy, exists: { [weak self] artifact in
+            guard let url = self?.absoluteURL(for: artifact) else { return false }
+            return FileManager.default.fileExists(atPath: url.path)
+        }) { [weak self] artifact in
             if let size = artifact.size { return size }
             guard let url = self?.absoluteURL(for: artifact),
                   let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return nil }
@@ -305,13 +308,16 @@ enum SubtitleExportPanel {
             formatPopUp.action = #selector(formatChanged)
         }
 
+        /// False until the title has been put in the name field; a fresh
+        /// panel starts with "Untitled", so the field cannot tell.
+        private var hasNamed = false
+
         func apply() {
             panel.allowedContentTypes = [Self.contentType(for: format)]
-            let current = panel.nameFieldStringValue
-            let stem = current.isEmpty
-                ? (SubtitleFileExport.defaultFileName(title: title, format: format) as NSString).deletingPathExtension
-                : (current as NSString).deletingPathExtension
-            panel.nameFieldStringValue = stem + "." + format.fileExtension
+            panel.nameFieldStringValue = SubtitleFileExport.panelFileName(
+                edited: hasNamed ? panel.nameFieldStringValue : nil, title: title, format: format
+            )
+            hasNamed = true
         }
 
         @objc private func formatChanged() { apply() }

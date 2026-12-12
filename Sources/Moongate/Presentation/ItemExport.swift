@@ -1,5 +1,6 @@
 import Foundation
 import MoongateCore
+import UniformTypeIdentifiers
 
 // MARK: - What an item can export
 
@@ -66,6 +67,15 @@ enum SubtitleFileExport {
         return (name.isEmpty ? "Subtitles" : name) + "." + format.fileExtension
     }
 
+    /// The save panel's name after a format is chosen. The first time
+    /// (`edited == nil`) it is the item's title, whatever the panel started
+    /// with ("Untitled"); after that the person's name is kept and only the
+    /// extension follows the format.
+    static func panelFileName(edited: String?, title: String, format: SubtitleExport.Format) -> String {
+        guard let edited, !edited.isEmpty else { return defaultFileName(title: title, format: format) }
+        return (edited as NSString).deletingPathExtension + "." + format.fileExtension
+    }
+
     enum WriteError: Error, Equatable {
         /// Nothing to write for this content.
         case empty
@@ -120,10 +130,31 @@ struct LibraryFileList: Equatable {
     let versions: [Version]
     let totalSize: Int64
 
+    /// Whether taking `versionID` away would leave the item without a video
+    /// it has now: its clean original when no other version keeps one on
+    /// disk, or its only video of any kind. The newest version can lack a
+    /// video (a refresh whose download failed), so "older" alone is not safe.
+    static func removalLosesVideo(
+        _ versionID: UUID,
+        in item: MoongateCore.LibraryItem,
+        exists: (LibraryArtifact) -> Bool
+    ) -> Bool {
+        guard let version = item.versions.first(where: { $0.id == versionID }) else { return false }
+        let removed = version.artifacts.filter(exists)
+        let remaining = item.versions.filter { $0.id != versionID }.flatMap(\.artifacts).filter(exists)
+        let keepsOriginal = remaining.contains { $0.role == .video }
+        let keepsAnyVideo = remaining.contains { $0.role == .video || $0.role == .renderedVideo }
+        if removed.contains(where: { $0.role == .video }), !keepsOriginal { return true }
+        if removed.contains(where: { $0.role == .renderedVideo }), !keepsAnyVideo { return true }
+        return false
+    }
+
     /// `isBusy`: a task or an export works on the item, so nothing can go.
+    /// `exists`: the artifact's file is on disk.
     static func make(
         item: MoongateCore.LibraryItem,
         isBusy: Bool,
+        exists: (LibraryArtifact) -> Bool,
         size: (LibraryArtifact) -> Int64?
     ) -> LibraryFileList {
         let current = item.latestVersion?.id
@@ -151,7 +182,8 @@ struct LibraryFileList: Equatable {
                 isCurrent: isCurrent,
                 files: files,
                 totalSize: files.reduce(0) { $0 + max($1.size ?? 0, 0) },
-                removal: !isBusy && !isCurrent && !version.artifacts.isEmpty ? .version(version.id) : nil
+                removal: !isBusy && !isCurrent && !version.artifacts.isEmpty
+                    && !removalLosesVideo(version.id, in: item, exists: exists) ? .version(version.id) : nil
             )
         }
         return LibraryFileList(versions: versions, totalSize: versions.reduce(0) { $0 + $1.totalSize })
@@ -160,11 +192,17 @@ struct LibraryFileList: Equatable {
     /// What a removal takes: the record without those files, and the files
     /// to move to the Trash. A file another remaining version still lists
     /// stays on disk. Nil for a removal the rules above do not allow.
+    /// `exists` defaults to the file being on disk under `root`.
     static func plan(
         _ removal: Removal,
         in item: MoongateCore.LibraryItem,
-        root: URL
+        root: URL,
+        exists: ((LibraryArtifact) -> Bool)? = nil
     ) -> (item: MoongateCore.LibraryItem, files: [URL])? {
+        let exists = exists ?? { artifact in
+            LibraryFileLocation.url(for: artifact, root: root)
+                .map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        }
         guard let current = item.latestVersion?.id else { return nil }
         var updated = item
         let removed: [LibraryArtifact]
@@ -177,6 +215,7 @@ struct LibraryFileList: Equatable {
             removed = [artifact]
         case .version(let versionID):
             guard versionID != current,
+                  !removalLosesVideo(versionID, in: item, exists: exists),
                   let index = updated.versions.firstIndex(where: { $0.id == versionID }) else { return nil }
             removed = updated.versions[index].artifacts
             updated.versions.remove(at: index)
@@ -197,6 +236,15 @@ struct LibraryFileList: Equatable {
 /// or changed; the clone becomes the item's video.
 @MainActor
 enum LocalVideoImport {
+    /// What File > Import Videos lets you pick: exactly the extensions an
+    /// import accepts, so an audio file is never offered and then refused.
+    static var openPanelTypes: [UTType] {
+        var seen = Set<String>()
+        return QueueManager.videoExtensions.sorted()
+            .compactMap { UTType(filenameExtension: $0) }
+            .filter { seen.insert($0.identifier).inserted }
+    }
+
     static func isVideo(_ url: URL) -> Bool {
         url.isFileURL && QueueManager.videoExtensions.contains(url.pathExtension.lowercased())
     }

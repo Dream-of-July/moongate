@@ -927,6 +927,8 @@ extension LocalizationTables {
         L.Import.failed: "“%@”没能导入：%@",
         L.Import.imported: "已导入“%@”",
         L.Import.importedCount: "已导入 %d 个视频",
+        L.Import.videoOnly: "只导入视频",
+        L.Import.dropToImport: "松开即可导入视频",
         L.Export.menu: "导出",
         L.Export.subtitleFile: "字幕文件…",
         L.Export.burnedVideo: "压好字幕的视频",
