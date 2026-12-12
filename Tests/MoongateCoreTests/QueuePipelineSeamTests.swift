@@ -1,0 +1,290 @@
+import Foundation
+import XCTest
+@testable import Moongate
+@testable import MoongateCore
+
+/// Behaviour of the translate and burn stages through the injected translator and burner
+/// (M4b S2). Every run reuses a video and a local-recognition subtitle already on disk, so
+/// nothing is downloaded, recognised, translated or encoded for real.
+@MainActor
+final class QueuePipelineSeamTests: XCTestCase {
+    private var directory: URL!
+
+    override func setUp() async throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("queue-seams-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    func testTranslationFailureSettlesAsPartialSuccessKeepingTheVideo() async throws {
+        let translator = FakeTranslator(fails: true)
+        let burner = FakeBurner()
+        let queue = makeQueue(translator: translator, burner: burner)
+        let (id, video) = try enqueue(in: queue, mode: .burnIn)
+
+        XCTAssertTrue(queue.start(id: id))
+        let item = try await waitFor(id, in: queue) { $0.stage == .done }
+
+        XCTAssertTrue(item.partialFailure, "A failed translation keeps the download as a partial success")
+        XCTAssertTrue(item.resultFiles.contains(video))
+        XCTAssertEqual(translator.callCount, 1)
+        XCTAssertEqual(burner.callCount, 0, "Nothing to burn without a translation")
+    }
+
+    func testEachRunTranslatesOnceAndBurnsTheTranslation() async throws {
+        let translator = FakeTranslator(fails: false)
+        let burner = FakeBurner()
+        let queue = makeQueue(translator: translator, burner: burner)
+        let (id, video) = try enqueue(in: queue, mode: .burnIn)
+
+        XCTAssertTrue(queue.start(id: id))
+        let item = try await waitFor(id, in: queue) { $0.stage == .done }
+
+        XCTAssertFalse(item.partialFailure)
+        XCTAssertEqual(translator.callCount, 1)
+        XCTAssertEqual(burner.callCount, 1)
+        XCTAssertEqual(burner.subtitles.first?.lastPathComponent, translator.outputs.first?.lastPathComponent,
+                       "The burn uses the translated subtitle")
+        XCTAssertEqual(burner.videos.first, video)
+        XCTAssertEqual(item.resultFiles.first?.lastPathComponent, burner.outputs.first?.lastPathComponent,
+                       "The burned video comes first")
+        XCTAssertTrue(item.resultFiles.contains { $0.lastPathComponent == translator.outputs.first?.lastPathComponent })
+
+        // A second run of the same item translates once more, not twice.
+        queue.retry(id)
+        _ = try await waitFor(id, in: queue) { $0.stage == .done && $0.task == nil }
+        XCTAssertEqual(translator.callCount, 2)
+    }
+
+    func testCancellingABurnReleasesItsSlotForTheNextTask() async throws {
+        let translator = FakeTranslator(fails: false)
+        let burner = FakeBurner(suspendFirstCallUntilCancelled: true)
+        let queue = makeQueue(translator: translator, burner: burner)
+        var oneBurn = AppSettings()
+        oneBurn.maxConcurrentBurns = 1
+        oneBurn.encodeBackend = .software
+        queue.syncConcurrency(from: oneBurn)
+
+        let (first, _) = try enqueue(in: queue, mode: .burnIn, name: "first")
+        let (second, _) = try enqueue(in: queue, mode: .burnIn, name: "second")
+
+        XCTAssertTrue(queue.start(id: first))
+        _ = try await waitFor(first, in: queue) { $0.stage == .burning }
+        try await waitUntil { burner.callCount == 1 }
+
+        XCTAssertTrue(queue.start(id: second))
+        // The only burn slot is taken: the second task waits after its translation.
+        try await waitUntil { translator.callCount == 2 }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(burner.callCount, 1, "The second burn must wait for the slot")
+        XCTAssertNotEqual(queue.items.first { $0.id == second }?.stage, .done)
+
+        queue.cancel(first)
+        _ = try await waitFor(first, in: queue) { $0.stage == .cancelled }
+        let finished = try await waitFor(second, in: queue) { $0.stage == .done }
+
+        XCTAssertEqual(burner.callCount, 2, "The cancelled burn gave its slot back")
+        XCTAssertFalse(finished.partialFailure)
+    }
+
+    // MARK: - Fixtures
+
+    private func makeQueue(translator: FakeTranslator, burner: FakeBurner) -> QueueManager {
+        QueueManager(
+            engine: NoDownloadEngine(),
+            makeTranslator: { _ in translator },
+            makeBurner: { burner },
+            needsHEVCRelabel: { _ in false }
+        )
+    }
+
+    private func enqueue(
+        in queue: QueueManager,
+        mode: ChineseSubtitleMode,
+        name: String = "video"
+    ) throws -> (UUID, URL) {
+        let video = directory.appendingPathComponent("\(name).mp4")
+        try Data().write(to: video)
+        let subtitle = directory.appendingPathComponent("\(name).local-asr.en.srt")
+        try englishSubtitle().write(to: subtitle, atomically: true, encoding: .utf8)
+        let track = SubtitleChoice(languageCode: "en", label: "English · Local recognition", sourceKind: .localASR)
+        let request = DownloadRequest(
+            url: "https://example.com/\(name)",
+            videoID: "seam-\(name)",
+            formatID: "best",
+            subtitleLangs: [],
+            autoSubtitleLangs: [],
+            subtitleTracks: [track],
+            primarySubtitleTrackID: track.id,
+            preferredSubtitleLanguageCode: "en",
+            subtitleSourcePolicy: .forceLocalASR,
+            destinationDirectory: directory
+        )
+        var settings = AppSettings(localASREnabled: true)
+        settings.translationTargetLanguage = "zh-Hans"
+        let id = queue.enqueueReprocess(
+            info: VideoInfo(
+                sourceURL: request.url, videoID: request.videoID, title: name, durationText: nil,
+                thumbnailURL: nil, uploader: nil, formats: [FormatChoice(id: "best", label: "Best")], subtitles: []
+            ),
+            request: request,
+            chineseMode: mode,
+            settings: settings,
+            existingFiles: [video, subtitle],
+            libraryItemID: UUID(),
+            libraryVersionID: UUID(),
+            reuseExistingArtifacts: true,
+            startImmediately: false
+        )
+        return (id, video)
+    }
+
+    @discardableResult
+    private func waitFor(
+        _ id: UUID,
+        in queue: QueueManager,
+        timeout: TimeInterval = 10,
+        _ condition: (QueueManager.QueueItem) -> Bool
+    ) async throws -> QueueManager.QueueItem {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let item = queue.items.first(where: { $0.id == id }), condition(item) { return item }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let item = queue.items.first { $0.id == id }
+        XCTFail("Timed out; stage \(String(describing: item?.stage)), status \(String(describing: item?.statusText))")
+        throw CancellationError()
+    }
+
+    private func waitUntil(timeout: TimeInterval = 10, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("Timed out waiting for a condition")
+        throw CancellationError()
+    }
+}
+
+private final class FakeTranslator: SubtitleTranslator, @unchecked Sendable {
+    private let fails: Bool
+    private let lock = NSLock()
+    private var calls = 0
+    private var written: [URL] = []
+
+    init(fails: Bool) { self.fails = fails }
+
+    var callCount: Int { lock.withLock { calls } }
+    var outputs: [URL] { lock.withLock { written } }
+
+    func translate(
+        srtFile: URL,
+        style: SubtitleStyle,
+        control: TaskControlToken?,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
+        lock.withLock { calls += 1 }
+        if fails { throw MoongateError.translateFailed("fake translation failure") }
+        let output = srtFile.deletingPathExtension().appendingPathExtension("zh.srt")
+        try "1\n00:00:00,000 --> 00:00:01,000\n你好\n".write(to: output, atomically: true, encoding: .utf8)
+        lock.withLock { written.append(output) }
+        progress(1)
+        return output
+    }
+}
+
+private final class FakeBurner: SubtitleBurner, @unchecked Sendable {
+    private let suspendFirstCallUntilCancelled: Bool
+    private let lock = NSLock()
+    private var calls = 0
+    private var burnedVideos: [URL] = []
+    private var burnedSubtitles: [URL] = []
+    private var written: [URL] = []
+
+    init(suspendFirstCallUntilCancelled: Bool = false) {
+        self.suspendFirstCallUntilCancelled = suspendFirstCallUntilCancelled
+    }
+
+    var callCount: Int { lock.withLock { calls } }
+    var videos: [URL] { lock.withLock { burnedVideos } }
+    var subtitles: [URL] { lock.withLock { burnedSubtitles } }
+    var outputs: [URL] { lock.withLock { written } }
+
+    func burn(
+        video: URL,
+        subtitle: URL,
+        maxHeight: Int?,
+        backend: EncodeBackend,
+        alwaysH264: Bool,
+        control: TaskControlToken?,
+        outputTag: String?,
+        subtitleFontScale: Double,
+        subtitleAlignment: Int,
+        subtitleColorBGRHex: String,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
+        let call: Int = lock.withLock {
+            calls += 1
+            burnedVideos.append(video)
+            burnedSubtitles.append(subtitle)
+            return calls
+        }
+        if suspendFirstCallUntilCancelled, call == 1 {
+            while !(control?.isCancelled ?? true) {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            throw MoongateError.cancelled
+        }
+        let output = video.deletingPathExtension().appendingPathExtension("burned.mp4")
+        try Data().write(to: output)
+        lock.withLock { written.append(output) }
+        progress(1)
+        return output
+    }
+}
+
+/// Every test run reuses files already on disk; a download would be a bug.
+private struct NoDownloadEngine: DownloadEngine {
+    func resolveCandidates(for input: String) async throws -> [VideoCandidate] { [] }
+    func analyze(url: String) async throws -> VideoInfo {
+        throw MoongateError.analyzeFailed("not used")
+    }
+    func download(
+        _ request: DownloadRequest,
+        control: TaskControlToken?,
+        progress: @escaping @Sendable (DownloadProgress) -> Void
+    ) async throws -> DownloadResult {
+        XCTFail("A reprocess that reuses its files must not download")
+        throw MoongateError.downloadFailed("not used")
+    }
+    func fetchSubtitleText(url: String, preferredLanguages: [String], control: TaskControlToken?) async throws -> String? { nil }
+    func invalidateInfoCache(for url: String) {}
+}
+
+private func englishSubtitle() -> String {
+    let lines = [
+        "The meeting starts with a short introduction from the host.",
+        "Everyone shares the main thing they want to finish today.",
+        "We compare the results carefully before making a decision.",
+        "The next section explains how the video will be processed.",
+        "Please keep the original captions when they are already available.",
+        "A local transcript can be reused without downloading it again.",
+        "The review finishes with a clear list of follow-up actions.",
+        "We leave enough time to answer questions from the audience.",
+        "The final version keeps the source file and its subtitles together.",
+        "Thank you for watching and see you in the next update.",
+    ]
+    return lines.enumerated().map { index, text in
+        let start = index * 2
+        return """
+        \(index + 1)
+        00:00:\(String(format: "%02d", start)),000 --> 00:00:\(String(format: "%02d", start + 1)),500
+        \(text)
+        """
+    }.joined(separator: "\n\n")
+}

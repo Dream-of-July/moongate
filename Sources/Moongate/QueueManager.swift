@@ -6,22 +6,8 @@ import UserNotifications
 import MoongateCore
 #endif
 
-struct QueueCompletionNotification: Equatable {
-    let completedCount: Int
-    let partialFailureCount: Int
-    let failedCount: Int
-    let cancelledCount: Int
-    let titles: [String]
-    /// 已完成任务所属的资料库条目，顺序与 `titles` 一致。
-    let libraryItemIDs: [UUID]
-    /// 第一个完成的视频的封面，和点击通知后打开的条目一致。
-    var coverURL: URL? = nil
-}
-
-@MainActor
-protocol QueueCompletionNotifying: AnyObject {
-    func queueDidComplete(_ notification: QueueCompletionNotification)
-}
+// `QueueCompletionNotification` and `QueueCompletionNotifying` live in MoongateCore
+// (Pipeline/QueueCompletionNotification.swift).
 
 @MainActor
 final class SystemQueueCompletionNotifier: QueueCompletionNotifying {
@@ -389,6 +375,12 @@ final class QueueManager: ObservableObject {
     private let localASRRunProvider: ((AppSettings) -> (any LocalASRSubtitleGenerator)?)?
     private let cloudASRRunProvider: ((AppSettings, (any LocalASRSubtitleGenerator)?) -> (any CloudASRSubtitleGenerator)?)?
     private let completionNotifier: (any QueueCompletionNotifying)?
+    /// The translator of one run (Core's `makeTranslator(settings:)` unless a test injects one).
+    private let makeTranslator: (AppSettings) -> any SubtitleTranslator
+    /// The burner of one pipeline burn (Core's `makeBurner()` unless a test injects one).
+    private let makeBurner: () -> any SubtitleBurner
+    /// Whether a downloaded H.265 file needs relabelling for the system player.
+    private let needsHEVCRelabel: (URL) async -> Bool
     private var notifiedTerminalIDs = Set<UUID>()
 
     /// 视频文件后缀（用于在产物里识别可烧录的视频）
@@ -423,9 +415,15 @@ final class QueueManager: ObservableObject {
         cloudASRGenerator: (any CloudASRSubtitleGenerator)? = nil,
         localASRRunProvider: ((AppSettings) -> (any LocalASRSubtitleGenerator)?)? = nil,
         cloudASRRunProvider: ((AppSettings, (any LocalASRSubtitleGenerator)?) -> (any CloudASRSubtitleGenerator)?)? = nil,
-        completionNotifier: (any QueueCompletionNotifying)? = nil
+        completionNotifier: (any QueueCompletionNotifying)? = nil,
+        makeTranslator: @escaping (AppSettings) -> any SubtitleTranslator = { MoongateCore.makeTranslator(settings: $0) },
+        makeBurner: @escaping () -> any SubtitleBurner = { MoongateCore.makeBurner() },
+        needsHEVCRelabel: @escaping (URL) async -> Bool = { await EmbeddedPlayback.needsHEVCRelabel($0) }
     ) {
         self.engine = engine
+        self.makeTranslator = makeTranslator
+        self.makeBurner = makeBurner
+        self.needsHEVCRelabel = needsHEVCRelabel
         self.localASRGenerator = localASRGenerator
         self.cloudASRGenerator = cloudASRGenerator
         self.localASRRunProvider = localASRRunProvider
@@ -439,7 +437,7 @@ final class QueueManager: ObservableObject {
 
     /// App-managed yt-dlp and deno. nil: the queue neither prepares nor repairs components
     /// (tests that do not exercise them).
-    var components: ComponentService?
+    var components: (any DownloadComponentPreparing)?
     /// Free space of the disk holding a folder, for the download preflight. Tests inject it.
     var availableCapacity: (URL) -> Int64? = BurnSpaceCheck.availableCapacity
     /// Repairs a person asked for with a failed item's fix action. They run on the item
@@ -837,7 +835,7 @@ final class QueueManager: ObservableObject {
     @Published private(set) var exportJobs: [ExportJob] = []
     private var exportControls: [UUID: TaskControlToken] = [:]
     /// The burner exports use. Tests put a fake here.
-    var makeExportBurner: () -> any SubtitleBurner = { makeBurner() }
+    var makeExportBurner: () -> any SubtitleBurner = { MoongateCore.makeBurner() }
 
     func exportJob(forLibraryItem itemID: UUID) -> ExportJob? {
         exportJobs.first { $0.libraryItemID == itemID }
@@ -1424,7 +1422,7 @@ final class QueueManager: ObservableObject {
                     .isEmpty ? nil : configuredModel
                 self.applyProgress(&$0, id: id, generation: generation, phase: .translate, phaseProgress: nil)
             }
-            let translator = makeTranslator(settings: settings)
+            let translator = makeTranslator(settings)
             zhSrt = try await translator.translate(
                 srtFile: sourceSubtitle,
                 style: settings.subtitleStyle,
@@ -1700,7 +1698,7 @@ final class QueueManager: ObservableObject {
 
     private func runComponentRepair(
         _ repair: DownloadComponentRepair,
-        components: ComponentService,
+        components: any DownloadComponentPreparing,
         context: RunContext
     ) async -> ComponentRepairOutcome {
         showComponentActivity(
@@ -1764,7 +1762,7 @@ final class QueueManager: ObservableObject {
     /// re-encoded and the file keeps its name. On failure the download stays as
     /// it is: other players open it.
     private func relabelHEVCIfNeeded(_ files: [URL], control: TaskControlToken) async {
-        for file in files where await EmbeddedPlayback.needsHEVCRelabel(file) {
+        for file in files where await needsHEVCRelabel(file) {
             try? await Transcoder().relabelHEVC(file: file, control: control)
         }
     }
