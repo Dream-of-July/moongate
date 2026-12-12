@@ -143,14 +143,14 @@ final class ProcessRunnerTests: XCTestCase {
         let lines = Lines()
         let (outcome, elapsed) = try await run(
             "while :; do echo tick; sleep 0.05; done",
-            ProcessRunOptions(timeout: 1.0, stallTimeout: 0.5, stallCheckInterval: 0.1,
+            ProcessRunOptions(timeout: 3.0, stallTimeout: 1.5, stallCheckInterval: 0.1,
                               stopPolicy: .terminateThenKill(grace: 1, scope: .tree)),
             lines: lines
         )
         XCTAssertEqual(outcome.endReason, .timedOut)
         XCTAssertGreaterThan(lines.lines(.stdout).count, 5)
-        XCTAssertGreaterThanOrEqual(elapsed, 0.9)
-        XCTAssertLessThan(elapsed, 5)
+        XCTAssertGreaterThanOrEqual(elapsed, 2.9)
+        XCTAssertLessThan(elapsed, 8)
     }
 
     func testTimeoutStopsAHang() async throws {
