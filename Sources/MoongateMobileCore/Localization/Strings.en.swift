@@ -894,5 +894,26 @@ extension LocalizationTables {
         L.Components.ffmpegFooter: "ffmpeg comes from Homebrew; you install and update it yourself.",
         L.Components.ffmpegCannotBurn: "This ffmpeg can't burn in subtitles. Burning in needs ffmpeg-full.",
 
+        // MARK: m3
+        L.Subtitles.documentArtifact: "Subtitle Transcript",
+        L.Subtitles.modePicker: "Subtitles",
+        L.Subtitles.modeOriginal: "Original",
+        L.Subtitles.modeTranslation: "Translation",
+        L.Subtitles.modeBilingual: "Bilingual",
+        L.Subtitles.modeOff: "Off",
+        L.Subtitles.modePickerHelp: "Choose the subtitles shown on the video",
+        L.Subtitles.burnedVideoHelp: "Subtitles are already burned into this video, so they start off here",
+        L.Subtitles.noSubtitleHelp: "This video has no subtitles",
+        L.Subtitles.inspectorPicker: "Inspector Content",
+        L.Subtitles.transcriptTab: "Transcript",
+        L.Subtitles.infoTab: "Info",
+        L.Subtitles.searchTranscript: "Search Subtitles",
+        L.Subtitles.clearSearch: "Clear Search",
+        L.Subtitles.loadingTranscript: "Reading subtitles",
+        L.Subtitles.backToCurrent: "Back to Current",
+        L.Subtitles.copyCue: "Copy",
+        L.Subtitles.copyAllCues: "Copy All Subtitles in List",
+        L.Subtitles.nowPlaying: "Now playing",
+
     ]
 }

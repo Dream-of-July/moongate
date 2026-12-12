@@ -391,6 +391,25 @@ final class QueueManager: ObservableObject {
         "mp4", "mov", "mkv", "webm", "m4v", "avi", "flv", "ts",
     ]
 
+    /// The subtitle document the translator wrote beside `translatedSubtitle`,
+    /// when it exists (it is best effort, so it may not).
+    nonisolated static func subtitleDocumentSidecar(
+        forTranslatedSubtitle translatedSubtitle: URL,
+        fileManager: FileManager = .default
+    ) -> URL? {
+        let sidecar = SubtitleDocument.sidecarURL(forTranslatedSubtitle: translatedSubtitle)
+        return fileManager.fileExists(atPath: sidecar.path) ? sidecar : nil
+    }
+
+    /// Isolated files a source-quality refresh keeps beside the freshly
+    /// downloaded video: subtitles, plus the subtitle-document sidecar the
+    /// refresh copied with its translated SRT (otherwise it would sit in vN's
+    /// folder unrecorded and be left behind when the item is trashed).
+    nonisolated static func isRetainedAcrossSourceRefresh(_ file: URL) -> Bool {
+        ["srt", "vtt", "ass"].contains(file.pathExtension.lowercased())
+            || SubtitleDocument.isSidecarFileName(file.lastPathComponent)
+    }
+
     init(
         engine: any DownloadEngine = makeDefaultEngine(),
         localASRGenerator: (any LocalASRSubtitleGenerator)? = nil,
@@ -973,9 +992,7 @@ final class QueueManager: ObservableObject {
                 // v1 subtitle artifacts. Keep those alongside the freshly
                 // downloaded video; otherwise mode == .off would complete
                 // and silently drop them from the vN library projection.
-                let retainedSubtitleFiles = context.initialFiles.filter { file in
-                    ["srt", "vtt", "ass"].contains(file.pathExtension.lowercased())
-                }
+                let retainedSubtitleFiles = context.initialFiles.filter(Self.isRetainedAcrossSourceRefresh)
                 for subtitle in retainedSubtitleFiles where !downloadFiles.contains(subtitle) {
                     downloadFiles.append(subtitle)
                 }
@@ -1299,6 +1316,10 @@ final class QueueManager: ObservableObject {
             update(id, generation: generation) {
                 $0.clearProgress()
                 if !$0.resultFiles.contains(zhSrt) { $0.resultFiles.append(zhSrt) }
+                if let sidecar = Self.subtitleDocumentSidecar(forTranslatedSubtitle: zhSrt),
+                   !$0.resultFiles.contains(sidecar) {
+                    $0.resultFiles.append(sidecar)
+                }
             }
         } catch {
             guard runMatches(context) else { return }

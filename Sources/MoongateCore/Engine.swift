@@ -1867,14 +1867,18 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
 
     private static let subtitleExtensions: Set<String> = ["srt", "vtt", "ass", "ssa", "lrc", "ttml"]
 
-    private static func collectOutputFiles(in directory: URL, videoID: String) -> [URL] {
+    static func collectOutputFiles(in directory: URL, videoID: String) -> [URL] {
         let marker = "[\(videoID)]"
         let tempExts: Set<String> = ["part", "ytdl", "temp"]
         guard let contents = try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: nil
         ) else { return [] }
+        // The subtitle-document sidecar (`… [id].<target>.subtitles.json`) is
+        // written by translation, never by yt-dlp. Left over from an earlier
+        // run it would otherwise sort ahead of the video in the media group.
         let matched = contents.filter {
             $0.lastPathComponent.contains(marker) && !tempExts.contains($0.pathExtension.lowercased())
+                && !SubtitleDocument.isSidecarFileName($0.lastPathComponent)
         }
         let videos = matched.filter { !subtitleExtensions.contains($0.pathExtension.lowercased()) }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }

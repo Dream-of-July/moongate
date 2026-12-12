@@ -895,5 +895,26 @@ extension LocalizationTables {
         L.Components.ffmpegFooter: "ffmpeg 來自 Homebrew，需要你自己安裝和更新。",
         L.Components.ffmpegCannotBurn: "這個 ffmpeg 不能壓製字幕，壓製字幕需要 ffmpeg-full。",
 
+        // MARK: m3
+        L.Subtitles.documentArtifact: "字幕文稿",
+        L.Subtitles.modePicker: "字幕",
+        L.Subtitles.modeOriginal: "原文",
+        L.Subtitles.modeTranslation: "譯文",
+        L.Subtitles.modeBilingual: "雙語",
+        L.Subtitles.modeOff: "關閉",
+        L.Subtitles.modePickerHelp: "選擇畫面上顯示的字幕",
+        L.Subtitles.burnedVideoHelp: "這支影片的字幕已壓進畫面，所以這裡預設不再疊加字幕",
+        L.Subtitles.noSubtitleHelp: "這支影片沒有字幕",
+        L.Subtitles.inspectorPicker: "檢查器內容",
+        L.Subtitles.transcriptTab: "字幕稿",
+        L.Subtitles.infoTab: "資訊",
+        L.Subtitles.searchTranscript: "搜尋字幕",
+        L.Subtitles.clearSearch: "清除搜尋",
+        L.Subtitles.loadingTranscript: "正在讀取字幕",
+        L.Subtitles.backToCurrent: "回到目前",
+        L.Subtitles.copyCue: "複製",
+        L.Subtitles.copyAllCues: "複製列表中的全部字幕",
+        L.Subtitles.nowPlaying: "正在播放",
+
     ]
 }

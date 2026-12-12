@@ -1,12 +1,15 @@
 import AVKit
-import Combine
 import SwiftUI
 
-/// AVKit's player with the system controls. It stops when the view goes
-/// away or the main window is hidden, and an explicit Play request starts
-/// playback exactly once.
+/// AVKit's player with the system controls, showing the session's player and
+/// its soft subtitle. It stops when the view goes away, and an explicit Play
+/// request starts playback exactly once. The session pauses it when the main
+/// window is hidden.
 struct NativeVideoPlayer: NSViewRepresentable {
-    let url: URL
+    let session: PlaybackSession
+    /// The session's player, passed in so a new one updates the view.
+    let player: AVPlayer
+    let appearance: SubtitleOverlayAppearance
     let playbackRequestID: UUID?
     let onPlaybackRequestHandled: (UUID) -> Void
 
@@ -16,61 +19,57 @@ struct NativeVideoPlayer: NSViewRepresentable {
         let playerView = AVPlayerView()
         playerView.controlsStyle = .floating
         playerView.videoGravity = .resizeAspect
-        context.coordinator.load(
-            url,
-            into: playerView,
-            playbackRequestID: playbackRequestID,
-            onPlaybackRequestHandled: onPlaybackRequestHandled
+        playerView.player = player
+
+        let session = session
+        let host = SubtitleOverlayHost(
+            playerView: playerView,
+            root: SubtitleOverlayView(session: session, appearance: appearance),
+            videoSize: { [weak session] in session?.videoSize }
         )
+        if let overlay = playerView.contentOverlayView {
+            host.frame = overlay.bounds
+            overlay.addSubview(host)
+        }
+        session.onVideoSizeChange = { [weak host] in host?.needsLayout = true }
+        session.attachView()
+        context.coordinator.session = session
+        context.coordinator.overlay = host
+        context.coordinator.handle(playbackRequestID, in: playerView, onHandled: onPlaybackRequestHandled)
         return playerView
     }
 
     func updateNSView(_ playerView: AVPlayerView, context: Context) {
-        context.coordinator.load(
-            url,
-            into: playerView,
-            playbackRequestID: playbackRequestID,
-            onPlaybackRequestHandled: onPlaybackRequestHandled
-        )
+        if playerView.player !== player {
+            playerView.player = player
+            session.attachView()
+        }
+        if let overlay = context.coordinator.overlay, overlay.rootView.appearance != appearance {
+            overlay.rootView = SubtitleOverlayView(session: session, appearance: appearance)
+        }
+        context.coordinator.handle(playbackRequestID, in: playerView, onHandled: onPlaybackRequestHandled)
     }
 
     static func dismantleNSView(_ playerView: AVPlayerView, coordinator: Coordinator) {
-        playerView.player?.pause()
+        coordinator.session?.detachView()
+        coordinator.session?.onVideoSizeChange = nil
         playerView.player = nil
-        coordinator.unload()
+        coordinator.session = nil
+        coordinator.overlay = nil
     }
 
+    @MainActor
     final class Coordinator {
-        private var loadedURL: URL?
+        weak var session: PlaybackSession?
+        weak var overlay: SubtitleOverlayHost?
         private var handledPlaybackRequestID: UUID?
-        private var pauseWhenHidden: AnyCancellable?
 
-        func load(
-            _ url: URL,
-            into playerView: AVPlayerView,
-            playbackRequestID: UUID?,
-            onPlaybackRequestHandled: (UUID) -> Void
-        ) {
-            if loadedURL != url {
-                loadedURL = url
-                let player = AVPlayer(url: url)
-                playerView.player = player
-                // Hiding the window keeps this view alive, so it has to stop the
-                // sound itself. Playback stays paused when the window returns.
-                pauseWhenHidden = NotificationCenter.default
-                    .publisher(for: MainWindowPresenter.didHide)
-                    .sink { [weak player] _ in player?.pause() }
-            }
-            if let playbackRequestID, handledPlaybackRequestID != playbackRequestID {
-                handledPlaybackRequestID = playbackRequestID
-                playerView.player?.play()
-                onPlaybackRequestHandled(playbackRequestID)
-            }
-        }
-
-        func unload() {
-            loadedURL = nil
-            pauseWhenHidden = nil
+        func handle(_ playbackRequestID: UUID?, in playerView: AVPlayerView, onHandled: (UUID) -> Void) {
+            guard let playbackRequestID, handledPlaybackRequestID != playbackRequestID,
+                  let player = playerView.player else { return }
+            handledPlaybackRequestID = playbackRequestID
+            player.play()
+            onHandled(playbackRequestID)
         }
     }
 }

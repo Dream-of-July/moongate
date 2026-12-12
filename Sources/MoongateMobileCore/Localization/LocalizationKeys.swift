@@ -940,4 +940,28 @@ public enum L {
         public static let ffmpegFooter = "L.Components.FfmpegFooter"
         public static let ffmpegCannotBurn = "L.Components.FfmpegCannotBurn"
     }
+
+    // MARK: m3
+    /// Subtitle documents, soft subtitles and subtitle export.
+    public enum Subtitles {
+        public static let documentArtifact = "L.Subtitles.DocumentArtifact"
+        public static let modePicker = "L.Subtitles.ModePicker"
+        public static let modeOriginal = "L.Subtitles.ModeOriginal"
+        public static let modeTranslation = "L.Subtitles.ModeTranslation"
+        public static let modeBilingual = "L.Subtitles.ModeBilingual"
+        public static let modeOff = "L.Subtitles.ModeOff"
+        public static let modePickerHelp = "L.Subtitles.ModePickerHelp"
+        public static let burnedVideoHelp = "L.Subtitles.BurnedVideoHelp"
+        public static let noSubtitleHelp = "L.Subtitles.NoSubtitleHelp"
+        public static let inspectorPicker = "L.Subtitles.InspectorPicker"
+        public static let transcriptTab = "L.Subtitles.TranscriptTab"
+        public static let infoTab = "L.Subtitles.InfoTab"
+        public static let searchTranscript = "L.Subtitles.SearchTranscript"
+        public static let clearSearch = "L.Subtitles.ClearSearch"
+        public static let loadingTranscript = "L.Subtitles.LoadingTranscript"
+        public static let backToCurrent = "L.Subtitles.BackToCurrent"
+        public static let copyCue = "L.Subtitles.CopyCue"
+        public static let copyAllCues = "L.Subtitles.CopyAllCues"
+        public static let nowPlaying = "L.Subtitles.NowPlaying"
+    }
 }

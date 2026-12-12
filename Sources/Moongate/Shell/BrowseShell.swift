@@ -38,12 +38,15 @@ struct BrowseShell: View {
                     .inspector(isPresented: $workspace.showInspector) { inspectorContent }
                     .navigationDestination(for: PlayerRoute.self) { _ in
                         if let id = browse.playerItemID {
-                            PlayerPage(itemID: id, browse: browse, workspace: workspace)
+                            // An inspector outside the stack stays hidden on a
+                            // pushed page, so the player page has its own, with
+                            // the transcript beside the video's information.
+                            PlayerPage(
+                                itemID: id, browse: browse, workspace: workspace,
+                                appearance: SubtitleOverlayAppearance(settings: model.settings)
+                            ) { inspectorPage }
                                 .id(id)
                                 .toolbar { itemTools }
-                                // An inspector outside the stack stays hidden
-                                // on a pushed page, so each page has its own.
-                                .inspector(isPresented: $workspace.showInspector) { inspectorContent }
                         }
                     }
             }

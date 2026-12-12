@@ -42,6 +42,43 @@ public enum ReprocessWorkspace {
         return result
     }
 
+    /// The video to play for a version. Soft subtitles are drawn over the clean
+    /// original, chosen by the same rules a re-burn uses (including v1 records
+    /// that stored both videos as `.video`). When no clean video is available
+    /// on disk, the burned one is returned with `hasBurnedSubtitles` so the
+    /// player can turn its own subtitles off instead of stacking two layers.
+    /// `exists` is injectable for tests; with no video on disk at all the
+    /// preferred choice is still returned so the caller can say it moved.
+    public static func playbackVideo(
+        from version: LibraryVersion,
+        exists: (LibraryArtifact) -> Bool = { _ in true }
+    ) -> PlaybackVideoChoice? {
+        let candidates = playbackVideoCandidates(from: version)
+        return candidates.first { exists($0.artifact) } ?? candidates.first
+    }
+
+    /// Every video of a version in playback preference: the clean original
+    /// first, then the rest in record order. A caller that finds the first
+    /// one unplayable (an AV1/VP9 original, say) can fall back to the next.
+    public static func playbackVideoCandidates(from version: LibraryVersion) -> [PlaybackVideoChoice] {
+        let mode = version.processing.configuration.subtitleMode
+        let priorBurnedSubtitles = mode == "burnIn" || mode == "burnOriginal"
+        let clean = localReprocessArtifacts(from: version, requiresCleanVideo: true)
+            .first { $0.role == .video || $0.role == .renderedVideo }
+        var candidates: [PlaybackVideoChoice] = []
+        if let clean {
+            candidates.append(PlaybackVideoChoice(artifact: clean, hasBurnedSubtitles: false))
+        }
+        let videos = version.artifacts.filter { $0.role == .video || $0.role == .renderedVideo }
+        for video in videos where video.id != clean?.id {
+            // Without a clean choice, any remaining video of a burned version
+            // may carry the captions (v1 did not tell them apart).
+            let burned = video.role == .renderedVideo || priorBurnedSubtitles
+            candidates.append(PlaybackVideoChoice(artifact: video, hasBurnedSubtitles: burned))
+        }
+        return candidates
+    }
+
     public static func createVersionDirectory(
         beside sourceDirectory: URL,
         versionNumber: Int,
@@ -86,5 +123,17 @@ public enum ReprocessWorkspace {
         }
 
         return copied
+    }
+}
+
+/// The file the built-in player opens for a version.
+public struct PlaybackVideoChoice: Sendable, Equatable {
+    public let artifact: LibraryArtifact
+    /// The picture already carries subtitles; soft subtitles should stay off.
+    public let hasBurnedSubtitles: Bool
+
+    public init(artifact: LibraryArtifact, hasBurnedSubtitles: Bool) {
+        self.artifact = artifact
+        self.hasBurnedSubtitles = hasBurnedSubtitles
     }
 }

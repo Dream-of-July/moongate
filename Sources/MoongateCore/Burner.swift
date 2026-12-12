@@ -128,13 +128,7 @@ public struct FFmpegBurner: SubtitleBurner {
     #endif
 
     /// 平台中文字体：macOS 苹方，Windows 微软雅黑。
-    static var chineseFontName: String {
-        #if os(Windows)
-        return "Microsoft YaHei"
-        #else
-        return "PingFang SC"
-        #endif
-    }
+    static var chineseFontName: String { SubtitleLayout.fontName }
 
     public func burn(
         video: URL,
@@ -870,69 +864,14 @@ public struct FFmpegBurner: SubtitleBurner {
 
     // MARK: ASS 生成（双语两级字号，按视频长宽比自适应）
 
-    private static let chineseFontSize = 13
-    /// 原文字号相对译文字号的比例（不分语言，永远 80%）。
-    private static let originalSizeRatio = 0.8
-    /// 原文不透明度（80%）对应的 ASS alpha 十六进制（00=不透明，FF=全透明）。
-    /// round((1-0.8)*255)=51=0x33。作用于 PrimaryColour 与描边/阴影（\alpha 整体变淡）。
-    static let originalAlphaHex = "33"
-    /// 中文译文不透明度（96%）对应的 ASS alpha 十六进制。round((1-0.96)*255)=10=0x0A。
-    /// 只作用于译文字体填充（PrimaryColour）；黑色描边保持不透明以保可读性。
-    static let chineseAlphaHex = "0A"
+    /// 原文不透明度（80%）对应的 ASS alpha，见 `SubtitleLayout.originalAlphaHex`。
+    static let originalAlphaHex = SubtitleLayout.originalAlphaHex
+    /// 中文译文填充不透明度（96%）对应的 ASS alpha，见 `SubtitleLayout.translationAlphaHex`。
+    static let chineseAlphaHex = SubtitleLayout.translationAlphaHex
 
-    /// 按视频长宽比推导的 ASS 布局参数。
-    /// 字号按「高度的固定比例」调校（横屏 16:9 下译文 13/288≈4.5% 视频高，原文为其 80%）。
-    /// 换行采用自动布局：左右只留最小边距（约画面 2.5%），只有真的放不下才换行。
-    struct ASSLayout: Equatable {
-        let playResX: Int
-        let playResY = 288
-        let chineseSize: Int
-        let originalSize: Int
-        let marginH: Int
-        let marginV: Int
-        /// 中文行预换行容量（字符数）；nil 表示不预换行（交给 libass）。
-        let cjkWrapCapacity: Int?
-        /// 原文若为 CJK 文字（日/韩）的按字预换行容量（按更小的 originalSize 算）；nil 表示不预换行。
-        let originalCJKWrapCapacity: Int?
-        /// 原文（英文等拉丁文字）行按词预换行容量（字符数）；nil 表示不预换行。
-        let latinWrapCapacity: Int?
-
-        init(aspect: Double, fontScale: Double = 1.0) {
-            let safeAspect = aspect.isFinite && aspect > 0.1 ? min(aspect, 4.0) : 16.0 / 9.0
-            // 脚本坐标系与视频同比例（取偶数），横向边距/字号的单位才不会被拉伸
-            playResX = max(120, Int((288.0 * safeAspect / 2).rounded()) * 2)
-            let baseChineseSize: Int
-            if safeAspect >= 1 {
-                baseChineseSize = Self.baseChinese
-            } else {
-                let scale = (safeAspect / (16.0 / 9.0)).squareRoot()
-                baseChineseSize = max(8, Int((Double(Self.baseChinese) * scale).rounded()))
-            }
-            // 用户档位字号缩放：与 aspect 自适应缩放相乘，再做下限保护（至少 8pt）。
-            let safeFontScale = fontScale.isFinite && fontScale > 0 ? fontScale : 1.0
-            chineseSize = max(8, Int((Double(baseChineseSize) * safeFontScale).rounded()))
-            // 原文字号永远是译文的 80%（不分语言）。
-            originalSize = max(6, Int((Double(chineseSize) * Self.originalSizeRatio).rounded()))
-            // 自动布局：左右只留一个最小边距（约画面 2.5%），不再按「舒适阅读宽度」强行收窄。
-            // 只有真的放不下时才换行（容量按可用宽度 / 字宽推算）。
-            marginV = 20
-            marginH = max(5, Int((Double(playResX) * 0.025).rounded()))
-            let usableWidth = Double(playResX - marginH * 2)
-            // 中文（含日韩等 CJK 文字）按字宽≈1em：容量 = 可用宽度 / 字号。
-            let cjkCapacity = Int(usableWidth / Double(max(chineseSize, 1)))
-            cjkWrapCapacity = cjkCapacity >= 6 ? cjkCapacity : nil
-            // 原文若是 CJK 文字（日/韩），按 originalSize 的字宽算容量（字更小、容得更多）。
-            let originalCJK = Int(usableWidth / Double(max(originalSize, 1)))
-            originalCJKWrapCapacity = originalCJK >= 6 ? originalCJK : nil
-            // 原文（拉丁）按词换行容量：拉丁字形平均宽约为字号的 0.55em（含大写/空格的保守上界）。
-            // WrapStyle:2 下没有 libass 兜底换行，容量保守以防整行溢出画面。
-            let latinCapacity = Int(usableWidth / (Double(originalSize) * 0.55))
-            latinWrapCapacity = latinCapacity >= 12 ? latinCapacity : nil
-        }
-
-        private static let baseChinese = FFmpegBurner.chineseFontSize
-        private static let originalSizeRatio = FFmpegBurner.originalSizeRatio
-    }
+    /// 按视频长宽比推导的 ASS 布局参数。排版规则统一放在 `SubtitleLayout`，
+    /// 播放器的软字幕与压制共用同一份，保证两者一致。
+    typealias ASSLayout = SubtitleLayout
 
     /// SRT 解析不出 cue 时的兜底 ffmpeg 字幕滤镜（`subtitles=subs.srt:force_style=...`）。
     /// 把用户的字幕外观设置带上——字号按倍率缩放（基准 15，下限 8，非有限/非正回落 1.0）、
@@ -950,7 +889,7 @@ public struct FFmpegBurner: SubtitleBurner {
     /// 把 SRT 字幕转成 ASS：双语条目（首行含中日韩文字、其余行不含）首行用正常字号，
     /// 其余行（原文）用更小字号；普通条目整条统一字号。aspect = 视频宽/高。
     static func makeASS(cues: [SubtitleCue], aspect: Double = 16.0 / 9.0, fontScale: Double = 1.0, alignment: Int = 2, primaryColorBGRHex: String = "FFFFFF") -> String {
-        let layout = ASSLayout(aspect: aspect, fontScale: fontScale)
+        let layout = ASSLayout(aspect: aspect, fontScale: fontScale, alignment: alignment, primaryColorBGRHex: primaryColorBGRHex)
         var dialogues: [String] = []
         for cue in cues {
             guard let start = assTimestamp(cue.start), let end = assTimestamp(cue.end) else {
@@ -963,19 +902,11 @@ public struct FFmpegBurner: SubtitleBurner {
             guard !lines.isEmpty else { continue }
 
             // 双语条目：简体中文译文排上面（正常字号），原文排下面（80% 字号 + 80% 不透明度）。
-            // 判据是「简体中文」而非「含 CJK」：日文（假名）、韩文（谚文）也含 CJK 区字符，
-            // 若按含 CJK 归类会把日韩原文误判成译文、用满字号且不缩小。
-            // 简体中文 = 含汉字且不含假名/谚文。
+            // 判据是「简体中文」而非「含 CJK」（见 `SubtitleLayout.burnedLines`）。
+            let laidOut = layout.burnedLines(lines)
+            let zhLines = laidOut.filter { $0.role == .translation }.map(\.text)
+            let otherLines = laidOut.filter { $0.role == .original }.map(\.text)
             let text: String
-            let zhLines = lines.filter(Self.isSimplifiedChineseLine)
-                .flatMap { line -> [String] in
-                    guard let capacity = layout.cjkWrapCapacity else { return [line] }
-                    return wrapCJKLine(line, capacity: capacity)
-                }
-            // 原文行（非简体中文）：可能是拉丁文字（按词折行）或 CJK 文字（日韩，按字折行）。
-            // 源 SRT 常把一句拆成多碎行，先合并再按目标容量重排。
-            let rawOtherLines = lines.filter { !Self.isSimplifiedChineseLine($0) }
-            let otherLines = Self.wrapOriginalLines(rawOtherLines, layout: layout)
             if !zhLines.isEmpty, !otherLines.isEmpty {
                 // 原文整体（字+描边）淡到 80% 不透明：\alpha 同时作用于 Primary/Outline/Back。
                 text = zhLines.joined(separator: "\\N")
@@ -1000,7 +931,7 @@ public struct FFmpegBurner: SubtitleBurner {
 
         [V4+ Styles]
         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-        Style: ZH,\(chineseFontName),\(layout.chineseSize),&H\(chineseAlphaHex)\(primaryColorBGRHex),&H00FFFFFF,&H00000000,&H7F000000,0,0,0,0,100,100,0,0,1,1,0,\(alignment),\(layout.marginH),\(layout.marginH),\(layout.marginV),1
+        Style: ZH,\(chineseFontName),\(layout.chineseSize),&H\(chineseAlphaHex)\(layout.primaryColorBGRHex),&H00FFFFFF,&H00000000,&H7F000000,0,0,0,0,100,100,0,0,1,1,0,\(layout.alignment),\(layout.marginH),\(layout.marginH),\(layout.marginV),1
 
         [Events]
         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -1008,84 +939,12 @@ public struct FFmpegBurner: SubtitleBurner {
         return header + "\n" + dialogues.joined(separator: "\n") + "\n"
     }
 
-    /// 超过容量的中文行均衡预换行：行数取最少、各行长度尽量接近；
-    /// 切点优先标点之后 > 空格处 > 任意中日韩字界（绝不切进英文单词/数字中间）。
     static func wrapCJKLine(_ line: String, capacity: Int) -> [String] {
-        let chars = Array(line)
-        guard capacity >= 6, chars.count > capacity else { return [line] }
-        let lineCount = Int((Double(chars.count) / Double(capacity)).rounded(.up))
-        let target = Int((Double(chars.count) / Double(lineCount)).rounded(.up))
-        var result: [String] = []
-        var start = 0
-        while chars.count - start > capacity {
-            let idealEnd = min(start + target, chars.count - 1)
-            // 在理想切点前后各 6 个字符内找切点（切点 = 新行的起点下标），
-            // 上限不超过容量保证本行装得下；同级里取离理想点最近的。
-            let low = max(start + 1, idealEnd - 6)
-            let high = min(start + capacity, min(idealEnd + 6, chars.count - 1))
-            var bestPunct: Int?
-            var bestSpace: Int?
-            var bestCJKBoundary: Int?
-            func better(_ current: Int?, _ candidate: Int) -> Int {
-                guard let current else { return candidate }
-                return abs(candidate - idealEnd) < abs(current - idealEnd) ? candidate : current
-            }
-            for i in low...high {
-                let prev = chars[i - 1]
-                if Self.cjkBreakAfter.contains(prev) {
-                    bestPunct = better(bestPunct, i)
-                } else if prev == " " || chars[i] == " " {
-                    bestSpace = better(bestSpace, i)
-                } else if isCJKChar(prev) || isCJKChar(chars[i]) {
-                    bestCJKBoundary = better(bestCJKBoundary, i)
-                }
-            }
-            let cut = bestPunct ?? bestSpace ?? bestCJKBoundary ?? idealEnd
-            let piece = String(chars[start..<cut]).trimmingCharacters(in: .whitespaces)
-            if !piece.isEmpty { result.append(piece) }
-            start = cut
-            // 跳过切点处的空格，避免新行以空格开头
-            while start < chars.count, chars[start] == " " { start += 1 }
-        }
-        let last = String(chars[start...]).trimmingCharacters(in: .whitespaces)
-        if !last.isEmpty { result.append(last) }
-        return result.isEmpty ? [line] : result
+        SubtitleLayout.wrapCJKLine(line, capacity: capacity)
     }
 
-    /// 切行时允许出现在行尾的标点（其后断行不破坏语感）。
-    private static let cjkBreakAfter: Set<Character> = [
-        "，", "。", "！", "？", "、", "；", "：", "…", ",", ".", "!", "?", ";", ":",
-    ]
-
-    /// 原文（拉丁文字）按词折行：超过容量才折，按空格断词（绝不切进单词中间），
-    /// 行数取最少、并均衡各行长度，避免末行只剩一两个词的难看断行。
     static func wrapLatinLine(_ line: String, capacity: Int) -> [String] {
-        let collapsed = line.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" })
-            .map(String.init)
-        guard capacity >= 12, !collapsed.isEmpty else { return [line] }
-        let fullText = collapsed.joined(separator: " ")
-        guard fullText.count > capacity else { return [fullText] }
-        // 目标行数：按容量向上取整；均衡目标行宽，行宽上限仍是 capacity。
-        let lineCount = max(1, Int((Double(fullText.count) / Double(capacity)).rounded(.up)))
-        let target = min(capacity, Int((Double(fullText.count) / Double(lineCount)).rounded(.up)))
-        var result: [String] = []
-        var current = ""
-        for word in collapsed {
-            if current.isEmpty {
-                current = word
-                continue
-            }
-            let candidate = current + " " + word
-            // 已达到均衡目标且仍有余下单词时换行；硬上限为 capacity（单词本身超长则独占一行）。
-            if candidate.count > capacity || (candidate.count > target && result.count < lineCount - 1) {
-                result.append(current)
-                current = word
-            } else {
-                current = candidate
-            }
-        }
-        if !current.isEmpty { result.append(current) }
-        return result.isEmpty ? [fullText] : result
+        SubtitleLayout.wrapLatinLine(line, capacity: capacity)
     }
 
     /// "00:01:02,500" → "0:01:02.50"（ASS 用厘秒）
@@ -1102,62 +961,13 @@ public struct FFmpegBurner: SubtitleBurner {
         return String(format: "%d:%02d:%02d.%02d", h, m, s, ms / 10)
     }
 
-    private static func containsCJK(_ text: String) -> Bool {
-        text.unicodeScalars.contains(where: isCJKScalar)
-    }
-
-    private static func isCJKChar(_ character: Character) -> Bool {
-        character.unicodeScalars.contains(where: isCJKScalar)
-    }
-
-    private static func isCJKScalar(_ scalar: Unicode.Scalar) -> Bool {
-        (0x4E00...0x9FFF).contains(scalar.value)        // CJK 统一表意
-            || (0x3400...0x4DBF).contains(scalar.value) // 扩展 A
-            || (0x3040...0x30FF).contains(scalar.value) // 日文假名
-            || (0xAC00...0xD7AF).contains(scalar.value) // 谚文
-    }
-
-    /// 日文假名（平假名/片假名）。
-    private static func hasKana(_ text: String) -> Bool {
-        text.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) }
-    }
-
-    /// 朝鲜文谚文音节/字母。
-    private static func hasHangul(_ text: String) -> Bool {
-        text.unicodeScalars.contains {
-            (0xAC00...0xD7AF).contains($0.value) || (0x1100...0x11FF).contains($0.value)
-        }
-    }
-
-    /// 汉字（CJK 统一表意，含扩展 A）。
-    private static func hasHan(_ text: String) -> Bool {
-        text.unicodeScalars.contains {
-            (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value)
-        }
-    }
-
-    /// 是否「简体中文译文行」：含汉字且不含假名/谚文。
-    /// 译文恒为简体中文（含汉字、无假名/谚文）；日文必含假名、韩文必含谚文，据此与原文区分，
-    /// 避免日韩原文（也落在 CJK 区）被误判成译文而用满字号、不缩小。
+    /// 是否「简体中文译文行」，见 `SubtitleLayout.isSimplifiedChineseLine`。
     static func isSimplifiedChineseLine(_ text: String) -> Bool {
-        hasHan(text) && !hasKana(text) && !hasHangul(text)
+        SubtitleLayout.isSimplifiedChineseLine(text)
     }
 
-    /// 折行原文（非简体中文）：CJK 文字（日/韩）按字折行，拉丁文字按词折行。
-    /// 先把源 SRT 的碎行合并，再按对应容量重排；无可用容量时原样返回（交给 libass）。
     static func wrapOriginalLines(_ rawLines: [String], layout: ASSLayout) -> [String] {
-        guard !rawLines.isEmpty else { return [] }
-        let isCJKText = rawLines.contains { hasKana($0) || hasHangul($0) || hasHan($0) }
-        if isCJKText {
-            // 日韩等无空格 CJK 原文：合并后按字折行（容量按更小的原文字号算）。
-            let joined = rawLines.joined()
-            guard let capacity = layout.originalCJKWrapCapacity else { return [joined] }
-            return wrapCJKLine(joined, capacity: capacity)
-        }
-        // 拉丁原文：合并后按词折行。
-        let joined = rawLines.joined(separator: " ")
-        guard let capacity = layout.latinWrapCapacity else { return [joined] }
-        return wrapLatinLine(joined, capacity: capacity)
+        layout.wrapOriginalLines(rawLines)
     }
 
     /// ASS 文本里 {} 是样式覆盖块定界符，替换为全角避免被解析

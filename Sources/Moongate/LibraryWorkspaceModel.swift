@@ -187,9 +187,13 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// when the selection or the durable record changes, never while a task
     /// merely reports progress.
     struct FileStatus: Equatable {
-        /// Where the main video is expected, whether or not it is still there.
+        /// The video the built-in player opens, whether or not it is still
+        /// there: the clean original when there is one (see
+        /// `ReprocessWorkspace.playbackVideo`), else the burned result.
         var videoURL: URL?
         var videoExists = false
+        /// The played picture already carries subtitles, so soft subtitles stay off.
+        var videoHasBurnedSubtitles = false
         var embeddedPlayback = EmbeddedPlayback.unavailable
         /// Apps offered when the built-in player cannot show the picture.
         var externalPlayers: [ExternalPlayer] = []
@@ -387,10 +391,17 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// queue state once the durable envelope is ready.
     private var bootstrapFinished = false
     private var restoredExplicitSelection = false
+    /// Subtitle text for search, read per item version.
+    private let subtitleSearch = SubtitleSearchIndex()
 
     init(model: ViewModel, store: LibraryStore = LibraryStore()) {
         self.appModel = model
         self.store = store
+        subtitleSearch.onChange = { [weak self] in
+            guard let self, !self.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            self.rebuildProjectionCache()
+            self.clearSelectionIfHiddenByProjection()
+        }
 
         queueSubscription = model.queue.$items
             .sink { [weak self] items in
@@ -728,7 +739,10 @@ final class LibraryWorkspaceModel: ObservableObject {
                 await examinePlayback(of: url)
                 // The person may have moved on; a file that keeps changing is
                 // not worth chasing either.
-                guard selectedItemID == itemID, selectedFiles.embeddedPlayback != .checking else { return }
+                guard selectedItemID == itemID else { return }
+                // Still checking is fine only when the file changed: the clean
+                // original could not play here and the next video is examined.
+                if selectedFiles.embeddedPlayback == .checking, selectedFiles.videoURL == url { return }
                 play(itemID: itemID, explainsInPlace: explainsInPlace)
             }
         case .unavailable:
@@ -781,15 +795,40 @@ final class LibraryWorkspaceModel: ObservableObject {
         await examination.value
     }
 
+    /// The file the built-in player opens: the clean original, so soft
+    /// subtitles never sit on top of burned ones. A clean file this Mac cannot
+    /// play here (checked once per file) gives way to the next video; when none
+    /// plays here, the item's main result is used, as before, so another app
+    /// opens the copy that carries the subtitles.
+    private func playbackChoice(for version: LibraryVersion) -> (PlaybackVideoChoice, URL)? {
+        let candidates = ReprocessWorkspace.playbackVideoCandidates(from: version)
+            .compactMap { choice in absoluteURL(for: choice.artifact).map { (choice, $0) } }
+        guard !candidates.isEmpty else { return nil }
+        let onDisk = candidates.filter { FileManager.default.fileExists(atPath: $0.1.path) }
+        guard !onDisk.isEmpty else { return candidates.first }
+        if let playable = onDisk.first(where: { _, url in
+            switch examinedPlayback[PlaybackFileIdentity(url)] {
+            case .unavailable?, .undecodable?: return false
+            case .supported?, .checking?, nil: return true
+            }
+        }) {
+            return playable
+        }
+        let mainResult = version.artifacts.first { $0.role == .video || $0.role == .renderedVideo }
+        return onDisk.first { $0.0.artifact.id == mainResult?.id } ?? onDisk.first
+    }
+
     private func computeFileStatus(for itemID: UUID) -> FileStatus {
         var status = FileStatus()
-        let artifacts = libraryItem(id: itemID)?.latestVersion?.artifacts ?? []
-        guard !artifacts.isEmpty else { return status }
+        guard let version = libraryItem(id: itemID)?.latestVersion, !version.artifacts.isEmpty else {
+            return status
+        }
+        let artifacts = version.artifacts
 
-        if let video = artifacts.first(where: { $0.role == .video || $0.role == .renderedVideo }),
-           let url = absoluteURL(for: video) {
+        if let (choice, url) = playbackChoice(for: version) {
             status.videoURL = url
             status.videoExists = FileManager.default.fileExists(atPath: url.path)
+            status.videoHasBurnedSubtitles = choice.hasBurnedSubtitles
             // The file decides, not its extension (see `EmbeddedPlayback.examine`).
             if status.videoExists {
                 status.embeddedPlayback = examinedPlayback[PlaybackFileIdentity(url)] ?? .checking
@@ -798,8 +837,12 @@ final class LibraryWorkspaceModel: ObservableObject {
                 status.externalPlayers = ExternalPlayer.available(for: url)
             }
         }
-        if status.videoExists {
-            status.revealURL = status.videoURL
+        // Reveal and drag keep pointing at the item's main result (the burned
+        // video when there is one), as before playback chose the clean file.
+        if let result = artifacts.first(where: { $0.role == .video || $0.role == .renderedVideo }),
+           let url = absoluteURL(for: result),
+           FileManager.default.fileExists(atPath: url.path) {
+            status.revealURL = url
         }
         for artifact in artifacts {
             guard let url = absoluteURL(for: artifact),
@@ -1493,11 +1536,12 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     func absoluteURL(for artifact: LibraryArtifact) -> URL? {
-        let root = ViewModel.appDownloadsDirectory.standardizedFileURL
-        let candidate = root.appendingPathComponent(artifact.relativePath).standardizedFileURL
-        let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        guard candidate.path.hasPrefix(rootPrefix) else { return nil }
-        return candidate
+        LibraryFileLocation.url(for: artifact, root: ViewModel.appDownloadsDirectory)
+    }
+
+    /// Where the player and search read this item's subtitle from.
+    func subtitleSource(for itemID: UUID) -> SubtitleSource? {
+        libraryItem(id: itemID).flatMap { SubtitleSource(item: $0, root: ViewModel.appDownloadsDirectory) }
     }
 
     /// The destructive operation is intentionally separate from index removal
@@ -2083,11 +2127,21 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     private func rebuildProjectionCache() {
         durableMembershipSignatures = LibraryProjection.membershipSignatures(in: envelope)
+        // Subtitles are read only once someone searches, and both reading and
+        // matching run off the main thread: only the matching ids come back,
+        // and items whose hit arrives later appear when it does.
+        let isSearching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if isSearching {
+            let root = ViewModel.appDownloadsDirectory
+            subtitleSearch.prepare(envelope.items.compactMap { SubtitleSource(item: $0, root: root) })
+        }
+        subtitleSearch.search(searchText)
         projectedItems = LibraryProjection.items(
             in: envelope,
             filter: sidebarDestination.libraryFilter,
             searchQuery: searchText,
-            liveProcessing: liveProcessing
+            liveProcessing: liveProcessing,
+            subtitleMatches: isSearching ? subtitleSearch.matches(for: searchText) : []
         )
         sidebarCounts = LibraryProjection.sidebarCounts(
             in: envelope,
@@ -2565,15 +2619,7 @@ private struct QueueLibrarySnapshot: Sendable {
             let standardized = fileURL.standardizedFileURL
             guard standardized.path.hasPrefix(rootPrefix) else { return nil }
             let relativePath = String(standardized.path.dropFirst(rootPrefix.count))
-            let role: LibraryArtifactRole
-            switch standardized.pathExtension.lowercased() {
-            case "mp4", "mov", "m4v", "mkv", "webm", "avi", "flv", "ts":
-                role = standardized == renderedVideo ? .renderedVideo : .video
-            case "srt", "vtt", "ass":
-                role = TranslationLanguage.isTranslatedSubtitleFileName(standardized.lastPathComponent)
-                    ? .translatedSubtitle : .sourceSubtitle
-            default: role = .other
-            }
+            let role = LibraryArtifactRole.recorded(forFinishedFile: standardized, renderedVideo: renderedVideo)
             let values = try? standardized.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
             return try? LibraryArtifact(
                 role: role,

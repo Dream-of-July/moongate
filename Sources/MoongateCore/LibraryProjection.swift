@@ -83,7 +83,8 @@ public enum LibraryProjection {
         in envelope: LibraryEnvelope,
         filter: LibraryFilter = .all,
         searchQuery: String = "",
-        liveProcessing: [UUID: ProcessingSummary] = [:]
+        liveProcessing: [UUID: ProcessingSummary] = [:],
+        subtitleMatches: Set<UUID> = []
     ) -> [LibraryProjectedItem] {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let projections = envelope.items.map { item in
@@ -95,7 +96,7 @@ public enum LibraryProjection {
 
         return projections
             .filter { matches($0, filter: filter) }
-            .filter { matches($0, searchQuery: query) }
+            .filter { matches($0, searchQuery: query) || (!query.isEmpty && subtitleMatches.contains($0.item.id)) }
             .sorted(by: sort)
     }
 
@@ -124,6 +125,28 @@ public enum LibraryProjection {
         return searchable.contains {
             $0.range(of: searchQuery, options: [.caseInsensitive, .diacriticInsensitive]) != nil
         }
+    }
+
+    // MARK: Subtitle search
+
+    /// Text folded once for subtitle search: case and diacritics removed,
+    /// so each query is a plain literal scan instead of a folding compare.
+    public static func foldedForSearch(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
+
+    /// The items whose folded subtitle text contains the query. Meant to run
+    /// off the main thread; it stops early (returning what it has) once the
+    /// surrounding task is cancelled, because a newer query replaces it.
+    public static func subtitleMatches(query: String, in foldedTexts: [UUID: String]) -> Set<UUID> {
+        let needle = foldedForSearch(query.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !needle.isEmpty else { return [] }
+        var found = Set<UUID>()
+        for (id, text) in foldedTexts {
+            if Task.isCancelled { break }
+            if text.range(of: needle, options: .literal) != nil { found.insert(id) }
+        }
+        return found
     }
 
     private static func sort(_ lhs: LibraryProjectedItem, _ rhs: LibraryProjectedItem) -> Bool {
