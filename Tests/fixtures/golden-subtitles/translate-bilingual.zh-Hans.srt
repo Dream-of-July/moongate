@@ -20,15 +20,15 @@ It runs on a single battery,
 and it can walk.
 
 5
-00:00:12,250 --> 00:00:13,000
+00:00:12,250 --> 00:00:13,150
 NASA
 NASA
 
 6
-00:00:13,500 --> 00:00:15,000
+00:00:13,500 --> 00:00:15,120
 See you next time, friends.
 See you next time, friends.
 
 7
-00:00:15,200 --> 00:00:16,000
+00:00:15,200 --> 00:00:16,200
 Ignition sequence start.

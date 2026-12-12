@@ -112,6 +112,7 @@ final class SubtitleDocumentTests: XCTestCase {
         XCTAssertEqual(document.cues[3].original, "It runs on a single battery,\nand it can walk.")
         XCTAssertEqual(document.cues[3].end, 12.25, accuracy: 0.0001, "times come from the cleaned cues, as in the SRT")
         XCTAssertEqual(document.cues[4].translation, "NASA", "a repaired line keeps the model's text")
+        XCTAssertEqual(document.cues[4].end, 13.15, accuracy: 0.0001, "the readability pass's times reach the sidecar, as in the SRT")
         XCTAssertNil(document.cues[6].translation, "a cue that fell back to its original has no translation")
         XCTAssertEqual(document.cues[6].original, "Ignition sequence start.")
 

@@ -30,6 +30,8 @@ let usageText = """
 [--subs en,zh] [--auto-subs en] [--dest 路径]
   moongate-cli translate <srt路径> [--style bilingual|zh] [--provider anthropic|openai] [--engine 引擎] [--base 服务地址] [--model 模型] [--token 凭证]
   moongate-cli clean-srt <srt路径>          （只清洗不翻译，输出 <名>.clean.srt，便于检查清洗效果）
+  moongate-cli readability-report <srt路径> [--bilingual]          （离线统计闪现短条、单字条、纯标点条和读不完的条，输出 JSON）
+  moongate-cli readability-pass <srt路径> --target <语言> [--bilingual] [--lyrics] -o <输出srt>   （对已有译文字幕跑一遍可读性整理，不调用任何服务）
   moongate-cli local-asr-srt --asr-words <json> --language <lang> --out <srt路径> [--file-name <原视频名>] [--timing-profile speech|lyrics|japaneseLyrics|anime] [--silencedetect-log <ffmpeg日志>]
   moongate-cli burn <视频> <srt> [--max-height N | --keep-resolution]
   moongate-cli ping-llm [--provider anthropic|openai] [--engine 引擎] [--base 服务地址] [--model 模型] [--token 凭证]
@@ -51,6 +53,7 @@ run 说明：
   --engine 支持 \(TranslationEngine.supportedCLIValues.joined(separator: " / "))。
   公司 Claude 网关通常用 --provider anthropic --base "$ANTHROPIC_BASE_URL" --token "$ANTHROPIC_AUTH_TOKEN"。
   burn 默认保持源分辨率；--max-height N 可显式限制高度，--keep-resolution 强制保持源分辨率。
+  readability-report / readability-pass 的 --bilingual 表示每条第一行是译文、其余行是原文；--lyrics 表示歌词（不合并相邻条）。
   local-asr-srt 的 --asr-words 支持 Moongate words JSON，也支持 whisper.cpp 原始 JSON。
 """
 
@@ -510,6 +513,75 @@ do {
         let result = try cleanSRTFile(at: srtURL)
         print("解析 \(result.parsed) 条 → 清洗后 \(result.cleaned) 条")
         print("输出：\(result.output.path)")
+
+    case "readability-report":
+        var bilingual = false
+        var path: String?
+        for argument in cliArguments.dropFirst() {
+            if argument == "--bilingual" {
+                bilingual = true
+            } else if argument.hasPrefix("-") {
+                printErr("未知选项：\(argument)\n" + usageText)
+                exit(1)
+            } else if path == nil {
+                path = argument
+            }
+        }
+        guard let path else {
+            printErr("缺少 srt 文件路径。\n" + usageText)
+            exit(1)
+        }
+        let raw = try String(contentsOf: URL(fileURLWithPath: (path as NSString).expandingTildeInPath), encoding: .utf8)
+        print(SubtitleReadabilityReport.summarize(srt: raw, bilingual: bilingual).jsonString())
+
+    case "readability-pass":
+        var bilingual = false
+        var lyrics = false
+        var path: String?
+        var target: String?
+        var outputPath: String?
+        var index = 1
+        while index < cliArguments.count {
+            let argument = cliArguments[index]
+            switch argument {
+            case "--bilingual":
+                bilingual = true
+            case "--lyrics":
+                lyrics = true
+            case "--target", "-o", "--out":
+                guard index + 1 < cliArguments.count else {
+                    printErr("选项 \(argument) 缺少取值。")
+                    exit(1)
+                }
+                if argument == "--target" {
+                    target = cliArguments[index + 1]
+                } else {
+                    outputPath = cliArguments[index + 1]
+                }
+                index += 1
+            default:
+                if argument.hasPrefix("-") {
+                    printErr("未知选项：\(argument)\n" + usageText)
+                    exit(1)
+                }
+                if path == nil { path = argument }
+            }
+            index += 1
+        }
+        guard let path, let target, let outputPath else {
+            printErr("readability-pass 需要 srt 路径、--target 与 -o。\n" + usageText)
+            exit(1)
+        }
+        let raw = try String(contentsOf: URL(fileURLWithPath: (path as NSString).expandingTildeInPath), encoding: .utf8)
+        let result = SubtitleReadabilityReport.applyPass(
+            toSRT: raw,
+            targetLanguage: target,
+            bilingual: bilingual,
+            keepsLineStructure: lyrics
+        )
+        let outputURL = URL(fileURLWithPath: (outputPath as NSString).expandingTildeInPath)
+        try result.write(to: outputURL, atomically: true, encoding: .utf8)
+        print("输出：\(outputURL.path)")
 
     case "local-asr-srt":
         var wordsURL: URL?

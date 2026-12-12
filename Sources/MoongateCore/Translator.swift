@@ -865,26 +865,59 @@ func cleanCues(_ input: [SubtitleCue]) -> [SubtitleCue] {
     }
 
     func splitSentencePieces(_ text: String) -> [String] {
+        // A piece must carry at least one letter or digit. Closers that directly follow a
+        // sentence ender (`.”`, `?)`, `!」`) stay with the sentence they close, and a run
+        // that is punctuation only ("...", "?!") is attached to its neighbour instead of
+        // becoming a cue of its own.
+        func hasSpokenContent(_ piece: String) -> Bool {
+            piece.contains { $0.isLetter || $0.isNumber }
+        }
         var pieces: [String] = []
         var current = ""
+        var afterEnder = false
         let chars = Array(text)
         for index in chars.indices {
             let char = chars[index]
             current.append(char)
-            guard sentenceEnders.contains(char) else { continue }
-            if char == ".",
-               index > chars.startIndex,
-               index < chars.index(before: chars.endIndex),
-               chars[chars.index(before: index)].isNumber,
-               chars[chars.index(after: index)].isNumber {
+            if sentenceEnders.contains(char) {
+                if char == ".",
+                   index > chars.startIndex,
+                   index < chars.index(before: chars.endIndex),
+                   chars[chars.index(before: index)].isNumber,
+                   chars[chars.index(after: index)].isNumber {
+                    continue
+                }
+                afterEnder = true
+            } else if !(afterEnder && trailingAllowed.contains(char)) {
                 continue
             }
+            if index + 1 < chars.count, trailingAllowed.contains(chars[index + 1]) {
+                // The closer is appended by the next iteration; cut after the last one.
+                continue
+            }
+            afterEnder = false
             let piece = collapseSubtitleWhitespace(current)
-            if !piece.isEmpty { pieces.append(piece) }
-            current = ""
+            guard !piece.isEmpty else {
+                current = ""
+                continue
+            }
+            if hasSpokenContent(piece) {
+                pieces.append(piece)
+                current = ""
+            } else if !pieces.isEmpty {
+                pieces[pieces.count - 1] += piece
+                current = ""
+            }
+            // Otherwise (leading punctuation, nothing before it) keep accumulating.
         }
         let tail = collapseSubtitleWhitespace(current)
-        if !tail.isEmpty { pieces.append(tail) }
+        if !tail.isEmpty {
+            if hasSpokenContent(tail) || pieces.isEmpty {
+                pieces.append(tail)
+            } else {
+                pieces[pieces.count - 1] += tail
+            }
+        }
         return pieces
     }
 
@@ -3087,7 +3120,6 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
             cues = reseg
         }
 
-        var output = cues
         func translateAllCues(advice passAdvice: TranslationPromptAdvice?) async throws -> [(text: String, usedSourceFallback: Bool)] {
             // 分块并行请求（最多 3 个在途）：编号用全局序号（1 起），回贴与完成顺序无关。
             // 每调度一个新块前过一次 gate（暂停挂起 / 取消抛出）；在途块自然跑完。
@@ -3163,6 +3195,24 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
             )
         }
 
+        // Readability pass: now that the translated length is known, give short cues
+        // time to be read and fold stray fragments. It runs once here, before the
+        // texts are assembled, so the SRT and the subtitle document are written from
+        // the same cues. Song lyrics keep their line structure (no merging): either the
+        // planner chose the lyrics preset, or a local-ASR source was timed with a lyric
+        // profile (same detector as the ASR planner).
+        let keepsLineStructure = advice?.preset == .songLyrics
+            || (isLocalASRSource && Self.looksLikeLocalASRLyrics(fileName: srtFile.lastPathComponent, cues: cues))
+        let readable = SubtitleReadabilityPass.apply(
+            cues: cues,
+            translatedLines: translatedLines,
+            targetLanguage: context.targetLanguage,
+            keepsLineStructure: keepsLineStructure
+        )
+        cues = readable.cues
+        translatedLines = readable.translatedLines
+
+        var output = cues
         for cueIndex in 0..<cues.count {
             let sourceText = cues[cueIndex].text
             let translated = translatedLines[cueIndex]

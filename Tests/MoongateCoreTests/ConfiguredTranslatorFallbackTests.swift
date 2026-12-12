@@ -49,7 +49,7 @@ final class ConfiguredTranslatorFallbackTests: XCTestCase {
 
     func testPunctuationOnlyTranslationFallsBackToSourceWithoutFailingWholeTranslation() async throws {
         let source = try writeSRT("punctuation.en.srt", [
-            SubtitleCue(index: 1, start: "00:00:01,000", end: "00:00:02,000", text: "."),
+            SubtitleCue(index: 1, start: "00:00:02,000", end: "00:00:02,800", text: "."),
             SubtitleCue(index: 2, start: "00:00:03,000", end: "00:00:04,000", text: "Ignition.")
         ])
         let translator = ConfiguredTranslator(
@@ -69,7 +69,13 @@ final class ConfiguredTranslatorFallbackTests: XCTestCase {
         )
 
         let result = parseSRT(try String(contentsOf: output, encoding: .utf8))
-        XCTAssertEqual(result.map(\.text), [".", "点火"])
+        // The translation still succeeds. The punctuation-only cue is no longer shown on its
+        // own: the readability pass folds it into its neighbour (here the next cue, since it
+        // is the first and ends 0.2 s before it), keeping the text and the neighbour's start.
+        // A punctuation-only cue far from any line would stay its own cue.
+        XCTAssertEqual(result.map(\.text), [".点火"])
+        XCTAssertEqual(result.map(\.start), ["00:00:03,000"])
+        XCTAssertEqual(result.map(\.index), [1])
     }
 
     /// 输出超限时递归对半拆分：整块（30 条）触发 reachedOutputLimit，两个 15 条半块成功。
