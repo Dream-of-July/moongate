@@ -1,0 +1,4 @@
+[generic] Extracting URL: https://videos.example.org/watch/1234
+[generic] 1234: Downloading webpage
+WARNING: [generic] Falling back on generic information extractor
+ERROR: [generic] Unable to download webpage: HTTP Error 403: Forbidden (caused by <HTTPError 403: Forbidden>)

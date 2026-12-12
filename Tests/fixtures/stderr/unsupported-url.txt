@@ -1,0 +1,4 @@
+[generic] Extracting URL: https://example.com/about
+[generic] about: Downloading webpage
+[generic] about: Extracting information
+ERROR: Unsupported URL: https://example.com/about

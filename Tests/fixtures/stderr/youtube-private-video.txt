@@ -1,0 +1,3 @@
+[youtube] Extracting URL: https://www.youtube.com/watch?v=aqz-KE-bpKQ
+[youtube] aqz-KE-bpKQ: Downloading webpage
+ERROR: [youtube] aqz-KE-bpKQ: Private video. Sign in if you've been granted access to this video. Use --cookies-from-browser or --cookies for the authentication.

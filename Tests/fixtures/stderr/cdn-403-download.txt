@@ -1,0 +1,4 @@
+[generic] Extracting URL: https://media.example.net/clips/intro.mp4
+[info] intro: Downloading 1 format(s): mp4
+[download] Destination: intro [intro].mp4
+ERROR: unable to download video data: HTTP Error 403: Forbidden

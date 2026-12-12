@@ -1,0 +1,5 @@
+[youtube] Extracting URL: https://www.youtube.com/watch?v=dQw4w9WgXcQ
+[info] dQw4w9WgXcQ: Downloading 1 format(s): 137+140
+[download] Destination: Sample [dQw4w9WgXcQ].f137.mp4
+[download]  63.0% of   80.12MiB at    9.80MiB/s ETA 00:03
+ERROR: unable to write data: [Errno 28] No space left on device

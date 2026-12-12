@@ -1,0 +1,5 @@
+[BiliBili] Extracting URL: https://www.bilibili.com/video/BV1GJ411x7h7
+[BiliBili] 1GJ411x7h7: Downloading webpage
+[BiliBili] BV1GJ411x7h7: Extracting videos in anthology
+[BiliBili] 80433022: Downloading video formats for cid 137649199
+ERROR: [BiliBili] 1GJ411x7h7: 87007: 该视频为充电专属视频
