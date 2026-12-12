@@ -11,13 +11,10 @@ enum DownloadSubtitleOutcome: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
+    /// The same label the inspector and the options sheet show for this
+    /// outcome, so Settings, onboarding and the library use one wording.
     var localizationKey: String {
-        switch self {
-        case .none: L.Download.subtitleResultNone
-        case .original: L.Download.subtitleResultOriginal
-        case .translatedFile: L.Download.subtitleResultTranslated
-        case .embeddedTranslation: L.Download.subtitleResultEmbedded
-        }
+        BrowseWording.subtitleOutcomeKey(subtitleMode)
     }
 
     /// The one mapping from a subtitle outcome to the processing mode the

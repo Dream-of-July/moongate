@@ -263,14 +263,27 @@ final class WordingTests: XCTestCase {
             L.Library.burning, L.Library.reprocessBurn, L.Library.enableLocalRecognition,
             L.Library.setUpLocalRecognition, L.Library.setUpCloudRecognition, L.Library.configureCloudRecognition,
             L.Library.cloudRecognitionUnavailable, L.Library.cloudRecognitionUnavailableDetail,
+            L.Library.localRecognitionUnavailable, L.Library.localRecognitionUnavailableDetail,
             L.Download.actionCheckComponents, L.Library.artifactRenderedVideo,
             L.Library.artifactSourceSubtitle, L.Library.artifactTranslatedSubtitle,
+            // A partly failed task's card reads "视频已下载，字幕压进画面失败：…".
+            L.Queue.partialSubtitleFailed, L.Queue.phaseBurn,
         ] + ChineseSubtitleMode.allCases.map(BrowseWording.subtitleOutcomeKey)
         for key in keys {
             for old in ["嵌入", "烧录", "本地识别", "字幕识别", "检查组件"] {
                 XCTAssertFalse(hans(key).contains(old), "\(key): \(hans(key))")
             }
         }
+        let partial = LocalizedStrings.format(
+            L.Queue.partialSubtitleFailed, language: .zhHans, [hans(L.Queue.phaseBurn), "超时"]
+        )
+        XCTAssertEqual(partial, "视频已下载，字幕压进画面失败：超时")
+        let traditional = LocalizedStrings.format(
+            L.Queue.partialSubtitleFailed, language: .zhHant,
+            [LocalizedStrings.string(L.Queue.phaseBurn, language: .zhHant), "逾時"]
+        )
+        XCTAssertFalse(traditional.contains("燒錄"), traditional)
+        XCTAssertTrue(traditional.contains("壓進畫面"), traditional)
     }
 
     func testTraditionalChineseAndEnglishFollow() {
