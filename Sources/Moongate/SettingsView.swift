@@ -122,7 +122,8 @@ struct SettingsView: View {
             ForEach(SettingsPane.allCases) { pane in
                 Tab(value: pane) {
                     settingsPaneForm(pane)
-                        .safeAreaInset(edge: .bottom) {
+                        // 提示条是一条「栏」：系统在它后面给表单加滚动边缘效果，不用自己铺底色。
+                        .safeAreaBar(edge: .bottom) {
                             settingsNoticeBar
                         }
                 } label: {
@@ -401,7 +402,6 @@ struct SettingsView: View {
             }
             .padding(.horizontal, Spacing.xl)
             .padding(.vertical, Spacing.md)
-            .background(.bar)
         }
     }
 }

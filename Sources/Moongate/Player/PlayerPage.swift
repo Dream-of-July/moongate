@@ -37,7 +37,7 @@ struct PlayerPage<Info: View>: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { Color.black.ignoresSafeArea() }
+        .background { backdrop }
         .navigationTitle(item?.title ?? "")
         .navigationSubtitle(item.flatMap(LibraryDisplay.sourceSite) ?? "")
         .onExitCommand { browse.path = [] }
@@ -51,6 +51,23 @@ struct PlayerPage<Info: View>: View {
         .onChange(of: files) { syncSession() }
         .onChange(of: subtitleKey) { syncSession() }
         .onDisappear { session.close() }
+    }
+
+    // MARK: Backdrop
+
+    /// Black behind everything. While a video plays, its picture alone
+    /// continues under the sidebar, the inspector and the toolbar; the player
+    /// with its controls and subtitles stays inside the safe area on top.
+    private var backdrop: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if isPlayable, let player = session.player {
+                PlayerBackdrop(player: player)
+                    .backgroundExtensionEffect()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 
     // MARK: Session

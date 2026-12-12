@@ -78,6 +78,10 @@ final class MacOSAppBoundaryTests: XCTestCase {
         XCTAssertTrue(content.contains(".sheet(item: $presentedSheet, onDismiss: { reconcileSheets() })"),
                       "前一张收起后接着呈现排队中的下一张")
         XCTAssertFalse(content.contains("Onboarding"), "the welcome sheet is retired")
+        // 组件窗的进度区出现 / 收起时 sheet 要跟着变高：系统默认尺寸会这样做，
+        // 而 .presentationSizing(.fitted) 只改上下限、窗口不动（macOS 26 实测）。
+        XCTAssertFalse(content.contains(".presentationSizing("), "根 sheet 用系统默认尺寸")
+        XCTAssertFalse(content.contains("sheetFollowsContentHeight"), "macOS 26 起不再需要自己改 sheet 高度")
         for hosted in [
             "DependencySetupSheet(model: model)",
             "LoginSheet(",
