@@ -1,0 +1,5 @@
+[youtube] Extracting URL: https://www.youtube.com/watch?v=dQw4w9WgXcQ
+[info] dQw4w9WgXcQ: Downloading 1 format(s): 137+140
+[download] Destination: Sample [dQw4w9WgXcQ].f137.mp4
+[download] 100% of   80.12MiB in 00:01:12 at 1.11MiB/s
+ERROR: Unable to rename file: [Errno 2] No such file or directory: 'Sample [dQw4w9WgXcQ].f137.mp4.part' -> 'Sample [dQw4w9WgXcQ].f137.mp4'

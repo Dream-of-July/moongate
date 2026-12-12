@@ -102,6 +102,12 @@ struct MoongateApp: App {
             // 显示：系统标准的显示/隐藏边栏（⌃⌘S）；主窗口自带的显示菜单项（含检查器 ⌥⌘I）和「视频」菜单。
             SidebarCommands()
             BrowseCommands(localizer: localizer)
+            // 帮助：导出诊断…（一个脱敏后的文本文件，存到用户选的位置）
+            CommandGroup(after: .help) {
+                Button(localizer.t(L.Diagnostics.exportMenu)) {
+                    DiagnosticsExporter.run(model: model)
+                }
+            }
         }
 
         // 设置是独立窗口，设置项即时生效，没有「完成」按钮。

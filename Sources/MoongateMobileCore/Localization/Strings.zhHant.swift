@@ -985,5 +985,10 @@ extension LocalizationTables {
 
         // MARK: m4a
         L.Space.downloadNotEnough: "磁碟空間不夠下載：大約需要 %@，只剩 %@。",
+        L.Diagnostics.exportMenu: "匯出診斷…",
+        L.Diagnostics.savePanelMessage: "診斷檔不含 Token、Cookie 內容和本機完整路徑。",
+        L.Diagnostics.valueSet: "已設定",
+        L.Diagnostics.valueNotSet: "未設定",
+        L.Diagnostics.saveFailed: "無法儲存診斷檔",
     ]
 }

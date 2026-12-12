@@ -32,7 +32,12 @@ public final class DiagnosticLog: @unchecked Sendable {
     private let maxBytes: Int
     private let keptFiles: Int
     private let now: @Sendable () -> Date
+    private let knownSecrets: @Sendable () -> [String]
     private let subsystem: String
+    /// The last lines logged in this process, for the diagnostics export when
+    /// there is no log file (tests, CLI). Touched only on `queue`.
+    private var recent: [String] = []
+    public static let recentLimit = 200
     // Touched only on `queue`.
     private var directory: URL?
     private var handle: FileHandle?
@@ -43,6 +48,7 @@ public final class DiagnosticLog: @unchecked Sendable {
         maxBytes: Int = defaultMaxBytes,
         keptFiles: Int = defaultKeptFiles,
         redactor: DiagnosticRedactor = DiagnosticRedactor(),
+        knownSecrets: @escaping @Sendable () -> [String] = { DiagnosticSecrets.shared.current },
         now: @escaping @Sendable () -> Date = Date.init
     ) {
         self.directory = directory
@@ -50,6 +56,7 @@ public final class DiagnosticLog: @unchecked Sendable {
         self.keptFiles = max(1, keptFiles)
         self.redactor = redactor
         self.now = now
+        self.knownSecrets = knownSecrets
         self.subsystem = Bundle.main.bundleIdentifier ?? "Moongate"
     }
 
@@ -71,7 +78,8 @@ public final class DiagnosticLog: @unchecked Sendable {
     }
 
     public func log(_ message: String, category: String, level: Level) {
-        let redacted = redactor.redact(message)
+        // The credentials held at this moment are masked too; they are only compared, never kept.
+        let redacted = redactor.addingKnownSecrets(knownSecrets()).redact(message)
         let date = now()
         #if canImport(os)
         let logger = Logger(subsystem: subsystem, category: category)
@@ -82,8 +90,35 @@ public final class DiagnosticLog: @unchecked Sendable {
         }
         #endif
         queue.async {
-            self.append(Self.format(redacted, category: category, level: level, date: date))
+            let entry = Self.format(redacted, category: category, level: level, date: date)
+            self.remember(entry)
+            self.append(entry)
         }
+    }
+
+    /// The most recent log lines, oldest first: from the log files when file
+    /// logging is on (earlier sessions included), else from this process.
+    /// Every line was redacted when it was written.
+    public func recentLines(limit: Int = DiagnosticLog.recentLimit) -> [String] {
+        queue.sync {
+            let lines: [String]
+            if let directory {
+                try? handle?.synchronize()
+                lines = (0 ..< keptFiles).reversed().flatMap { index -> [String] in
+                    guard let data = try? Data(contentsOf: fileURL(in: directory, index: index)),
+                          let text = String(data: data, encoding: .utf8) else { return [] }
+                    return text.components(separatedBy: "\n").filter { !$0.isEmpty }
+                }
+            } else {
+                lines = recent.flatMap { $0.components(separatedBy: "\n").filter { !$0.isEmpty } }
+            }
+            return Array(lines.suffix(max(0, limit)))
+        }
+    }
+
+    private func remember(_ entry: String) {
+        recent.append(entry)
+        if recent.count > Self.recentLimit { recent.removeFirst(recent.count - Self.recentLimit) }
     }
 
     /// Waits until every line logged so far has been written. For tests and shutdown.

@@ -12,7 +12,10 @@ import MoongateMobileCore
 ///   or outdated → "Requested format is not available" → network → the text
 ///   rules of `LinkFailureClassifier` on the last ERROR line.
 /// - download: sign-in → DRM → missing runtime or outdated → 403 → network →
-///   disk full → folder not writable → the same text rules.
+///   disk full → folder not writable → the same text rules. A 403, disk or
+///   permission marker yields to whatever the last ERROR line names; a network
+///   marker yields only to an unsupported or missing-component last line, as
+///   the shown text always did.
 ///
 /// Pure: no disk, no settings, no clock except `occurredAt`.
 public enum FailureClassifier {
@@ -61,12 +64,26 @@ public enum FailureClassifier {
                 : make(.componentMissing, component: .deno)
         }
         if isDownload {
+            // These four markers are searched in all of stderr, but the shown text is the
+            // sentence plus the last ERROR line, and that is what the kind always came from.
+            // The 403, disk-full and not-writable sentences carry no marker of their own, so
+            // a marker on the last line decides. The network sentence is itself a network
+            // marker, which only the unsupported and missing-component markers outrank.
+            let lastLine = LinkFailureClassifier.classify(diagnostic: detail)
             if stderr.contains("HTTP Error 403") || stderr.contains("403 Forbidden") {
-                return make(.accessDenied)
+                return lastLine == .other ? make(.accessDenied) : fallback(detail: detail, make: make)
             }
-            if YtDlpEngine.isLikelyNetworkError(stderr) { return make(.network) }
-            if YtDlpEngine.isLikelyDiskFullError(stderr) { return make(.diskFull) }
-            if YtDlpEngine.isLikelyWritePermissionError(stderr) { return make(.folderNotWritable) }
+            if YtDlpEngine.isLikelyNetworkError(stderr) {
+                return lastLine == .unsupported || lastLine == .componentMissing
+                    ? fallback(detail: detail, make: make)
+                    : make(.network)
+            }
+            if YtDlpEngine.isLikelyDiskFullError(stderr) {
+                return lastLine == .other ? make(.diskFull) : fallback(detail: detail, make: make)
+            }
+            if YtDlpEngine.isLikelyWritePermissionError(stderr) {
+                return lastLine == .other ? make(.folderNotWritable) : fallback(detail: detail, make: make)
+            }
         } else {
             if stderr.contains("Requested format is not available") { return make(.rateLimited) }
             if YtDlpEngine.isLikelyNetworkError(stderr) { return make(.network) }
@@ -99,10 +116,14 @@ public enum FailureClassifier {
         }
     }
 
-    private static func component(mentionedIn line: String) -> FailureComponent? {
+    /// The component a free-form line names, checked in the order the component
+    /// repair has always read the text: ffmpeg, then the script runtime, then yt-dlp.
+    static func component(mentionedIn line: String) -> FailureComponent? {
         let lower = line.lowercased()
-        if lower.contains("javascript runtime") || lower.contains("js runtime") { return .deno }
         if lower.contains("ffmpeg") || lower.contains("ffprobe") { return .ffmpeg }
+        let runtimeMarkers = ["deno", "javascript runtime", "js runtime", "script runtime"]
+        if runtimeMarkers.contains(where: lower.contains) { return .deno }
+        if lower.contains("yt-dlp") { return .ytDlp }
         return nil
     }
 }

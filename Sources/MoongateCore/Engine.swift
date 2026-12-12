@@ -404,7 +404,10 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         let path = Self.locateBinary(.ytDlp)
         #endif
         guard let path else {
-            throw MoongateError.binaryNotFound("yt-dlp")
+            throw ClassifiedError(
+                failure: Failure(kind: .componentMissing, component: .ytDlp),
+                legacy: .binaryNotFound("yt-dlp")
+            )
         }
         return path
     }
@@ -417,7 +420,10 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         let path = Self.locateBinary(.ffmpeg)
         #endif
         guard let path else {
-            throw MoongateError.binaryNotFound("ffmpeg")
+            throw ClassifiedError(
+                failure: Failure(kind: .componentMissing, component: .ffmpeg),
+                legacy: .binaryNotFound("ffmpeg")
+            )
         }
         return (path as NSString).deletingLastPathComponent
     }
@@ -560,6 +566,67 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         let host = CookieSites.host(ofURLString: urlString) ?? ""
         guard let match = loginMatch(stderr: stderr, host: host, hasCookies: hasCookies) else { return nil }
         return .siteCookieRequired(site: match.site, url: urlString, reason: match.reason)
+    }
+
+    /// A failed yt-dlp run, decided once from its raw stderr: today's error (same case,
+    /// same sentence) wrapped with the typed `Failure`. nil only for a sniff whose link
+    /// is not a native extractor host, which falls back to reading the page.
+    ///
+    /// The order is the one the three call sites always had:
+    /// - sniff / analyze: sign-in → risk control (412) → the analyze sentence
+    ///   (a sniff of another host returns nil after the risk check);
+    /// - download: sign-in → the download sentence.
+    ///
+    /// `denoInstalled` is asked only when the stderr names a script-runtime or
+    /// outdated-downloader cause, as the sentences always did.
+    static func classifiedFailure(
+        stderr: String,
+        url urlString: String,
+        stage: FailureStage,
+        hasCookies: Bool,
+        denoInstalled: () -> Bool,
+        log: DiagnosticLog = .shared,
+        recent: RecentFailures = .shared
+    ) -> ClassifiedError? {
+        let deno = FailureClassifier.componentCause(stderr: stderr) == nil ? true : denoInstalled()
+        let rawHost = URL(string: urlString)?.host ?? ""
+        let legacy: MoongateError
+        if let loginError = detectLoginRequired(stderr: stderr, url: urlString, hasCookies: hasCookies) {
+            legacy = loginError
+        } else if stage == .download {
+            legacy = .downloadFailed(friendlyDownloadReason(stderrTail: stderr, denoInstalled: deno))
+        } else if let riskMessage = riskControlMessage(stderr: stderr, host: rawHost) {
+            legacy = .analyzeFailed(riskMessage)
+        } else if stage == .sniff, !isNativeExtractorHost(rawHost) {
+            return nil
+        } else {
+            legacy = .analyzeFailed(friendlyAnalyzeMessage(stderr, denoInstalled: deno))
+        }
+        let failure = FailureClassifier.classify(
+            stderr: stderr,
+            host: CookieSites.host(ofURLString: urlString) ?? "",
+            hasCookies: hasCookies,
+            denoInstalled: deno,
+            stage: stage
+        )
+        recent.record(failure)
+        log.error(failureLogMessage(failure, stderr: stderr), category: "failures")
+        return ClassifiedError(failure: failure, legacy: legacy)
+    }
+
+    /// The last lines of stderr kept in a failure's log entry. The log redacts them.
+    static let failureLogTailLines = 12
+
+    /// One log entry for a classified failure: kind, stage, site and the stderr tail.
+    static func failureLogMessage(_ failure: Failure, stderr: String) -> String {
+        var head = "yt-dlp failed: kind=\(failure.kind.rawValue) stage=\(failure.stage?.rawValue ?? "-")"
+        if let site = failure.site { head += " site=\(site)" }
+        if let variant = failure.loginVariant { head += " login=\(variant.rawValue)" }
+        if let component = failure.component { head += " component=\(component.rawValue)" }
+        let tail = stderr.split(separator: "\n", omittingEmptySubsequences: true)
+            .suffix(failureLogTailLines)
+            .joined(separator: "\n")
+        return tail.isEmpty ? head : head + "\n" + String(tail.suffix(4_096))
     }
 
     /// A sign-in failure found in yt-dlp's stderr: the login site, why, and the localized reason.
@@ -834,17 +901,16 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             return [VideoCandidate(url: trimmed, kind: .supported, title: title, detail: detail)]
 
         case .failure(let stderr):
-            if let loginError = Self.detectLoginRequired(stderr: stderr, url: trimmed) {
-                throw loginError
-            }
-            let host = url.host ?? ""
-            // 风控（如 bilibili 412）：直接给诚实原因，不要回退嗅探显示「页面加载失败」。
-            if let riskMessage = Self.riskControlMessage(stderr: stderr, host: host) {
-                throw MoongateError.analyzeFailed(riskMessage)
-            }
-            // yt-dlp 原生支持的站点（YouTube/bilibili 等）解析失败，回退嗅探没有意义，直接给原因。
-            if Self.isNativeExtractorHost(host) {
-                throw MoongateError.analyzeFailed(Self.friendlyAnalyzeMessage(stderr))
+            // 登录 → 风控（如 bilibili 412：直接给诚实原因，不回退嗅探显示「页面加载失败」）→
+            // yt-dlp 原生支持的站点（YouTube/bilibili 等）直接给原因；其它站点回退嗅探。
+            if let failure = Self.classifiedFailure(
+                stderr: stderr,
+                url: trimmed,
+                stage: .sniff,
+                hasCookies: Self.hasCookies(for: trimmed),
+                denoInstalled: Self.isScriptRuntimeInstalled
+            ) {
+                throw failure
             }
             let candidates: [VideoCandidate]
             do {
@@ -882,13 +948,14 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                 setCachedInfo(dict, for: trimmed)
                 json = dict
             case .failure(let stderr):
-                if let loginError = Self.detectLoginRequired(stderr: stderr, url: trimmed) {
-                    throw loginError
-                }
-                if let riskMessage = Self.riskControlMessage(stderr: stderr, host: URL(string: trimmed)?.host ?? "") {
-                    throw MoongateError.analyzeFailed(riskMessage)
-                }
-                throw MoongateError.analyzeFailed(Self.friendlyAnalyzeMessage(stderr))
+                // The analyze stage always yields an error; only a sniff falls back to the page.
+                throw Self.classifiedFailure(
+                    stderr: stderr,
+                    url: trimmed,
+                    stage: .analyze,
+                    hasCookies: Self.hasCookies(for: trimmed),
+                    denoInstalled: Self.isScriptRuntimeInstalled
+                ) ?? MoongateError.analyzeFailed(Self.friendlyAnalyzeMessage(stderr))
             }
         }
         return await buildVideoInfo(sourceURL: trimmed, json: json)
@@ -1590,10 +1657,13 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         }
 
         guard status == 0 else {
-            if let loginError = Self.detectLoginRequired(stderr: stderrTail, url: request.url) {
-                throw loginError
-            }
-            throw MoongateError.downloadFailed(Self.friendlyDownloadReason(stderrTail: stderrTail))
+            throw Self.classifiedFailure(
+                stderr: stderrTail,
+                url: request.url,
+                stage: .download,
+                hasCookies: Self.hasCookies(for: request.url),
+                denoInstalled: Self.isScriptRuntimeInstalled
+            ) ?? MoongateError.downloadFailed(Self.friendlyDownloadReason(stderrTail: stderrTail))
         }
         // 注意：HLS 字幕兜底还在后面，.finished 留到全部产物就绪后再报，
         // 避免 UI 显示完成后任务还在后台拉字幕（源停摆时像卡死在 100%）。

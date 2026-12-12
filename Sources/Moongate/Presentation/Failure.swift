@@ -24,16 +24,20 @@ struct Failure: Equatable {
     let action: LibraryWorkspaceModel.ItemAction?
 
     /// nil for an item that is fine, still working, or was cancelled.
+    ///
+    /// `failure` is the classified cause, when the code that failed knew it; it is read
+    /// before `linkFailure`, which is the text classification used without one.
     static func kind(
         state: LibraryItemState?,
         attention: ProcessingAttentionKind?,
-        linkFailure: LinkFailureKind?
+        linkFailure: LinkFailureKind?,
+        failure: FailureKind? = nil
     ) -> Kind? {
         switch state {
         case .needsAttention, .failed, .partialSuccess, .interrupted: break
         default: return nil
         }
-        switch linkFailure {
+        switch failure?.linkFailureKind ?? linkFailure {
         case .loginRequired: return .signInRequired
         case .componentMissing: return .componentMissing
         case .componentOutdated: return .componentOutdated

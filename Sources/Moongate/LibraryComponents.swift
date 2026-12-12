@@ -140,7 +140,7 @@ enum LibraryDisplay {
     // MARK: Attention
 
     private static func attentionSymbol(_ attention: ProcessingAttention) -> String {
-        switch attention.kind {
+        switch attention.resolvedKind {
         case .loginRequired: return "person.crop.circle.badge.exclamationmark"
         case .fileMissing: return "questionmark.folder"
         case .capabilityUnavailable, .interrupted, .processingFailed, .needsReview:
@@ -149,13 +149,13 @@ enum LibraryDisplay {
     }
 
     private static func attentionLabel(_ attention: ProcessingAttention, localizer: Localizer) -> String {
-        switch attention.kind {
+        switch attention.resolvedKind {
         case .loginRequired:
             return localizer.t(L.Library.loginRequiredGeneric)
         case .fileMissing:
             return localizer.t(L.Library.videoMoved)
         case .capabilityUnavailable:
-            return attention.primaryAction == .configureCloudRecognition
+            return attention.resolvedPrimaryAction == .configureCloudRecognition
                 ? localizer.t(L.Library.cloudRecognitionUnavailable)
                 : localizer.t(L.Library.localRecognitionUnavailable)
         case .interrupted:
@@ -168,13 +168,13 @@ enum LibraryDisplay {
     }
 
     private static func attentionDetail(_ attention: ProcessingAttention, localizer: Localizer) -> String {
-        switch attention.kind {
+        switch attention.resolvedKind {
         case .loginRequired:
             return localizer.t(L.Library.loginRequiredDetail)
         case .fileMissing:
             return localizer.t(L.Library.videoMovedDetail)
         case .capabilityUnavailable:
-            return attention.primaryAction == .configureCloudRecognition
+            return attention.resolvedPrimaryAction == .configureCloudRecognition
                 ? localizer.t(L.Library.cloudRecognitionUnavailableDetail)
                 : localizer.t(L.Library.localRecognitionUnavailableDetail)
         case .interrupted:
@@ -203,7 +203,7 @@ enum LibraryDisplay {
         }
         guard let processing, processing.state.needsAttention else { return nil }
         if let attention = processing.attention {
-            switch attention.kind {
+            switch attention.resolvedKind {
             case .processingFailed, .needsReview:
                 break
             case .loginRequired, .fileMissing, .capabilityUnavailable, .interrupted:

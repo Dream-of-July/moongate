@@ -74,7 +74,19 @@ final class FailureClassifierTests: XCTestCase {
         // Disk and folder
         Case(file: "no-space-left.txt", url: youtube, stage: .download, kind: .diskFull),
         Case(file: "permission-denied.txt", url: youtube, stage: .download, kind: .folderNotWritable),
+        // Download retry noise, then a last ERROR line that names another cause: the
+        // shown text (sentence + last line) has always been classified by that line.
+        Case(file: "download-timeout-retries-then-ffmpeg-missing.txt", url: youtube, stage: .download,
+             kind: .componentMissing, component: .ffmpeg),
+        Case(file: "download-403-retries-then-player-extract.txt", url: youtube, stage: .download,
+             kind: .componentOutdated, component: .ytDlp),
+        Case(file: "download-403-retries-then-timeout.txt", url: youtube, stage: .download, kind: .network),
+        Case(file: "download-timeout-retries-then-no-formats.txt", url: "https://media.example.net/clips/intro",
+             stage: .download, kind: .unsupported),
+        Case(file: "download-no-space-then-unsupported.txt", url: "https://media.example.net/clips/intro",
+             stage: .download, kind: .unsupported),
         // Everything else
+        Case(file: "download-rename-no-such-file.txt", url: youtube, stage: .download, kind: .other),
         Case(file: "video-unavailable.txt", url: "https://www.youtube.com/watch?v=aaaaaaaaaaa", stage: .analyze,
              kind: .other),
         Case(file: "youtube-requested-format-unavailable.txt", url: youtube, stage: .download, kind: .other),

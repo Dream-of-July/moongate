@@ -1,0 +1,5 @@
+[youtube] Extracting URL: https://www.youtube.com/watch?v=dQw4w9WgXcQ
+[info] dQw4w9WgXcQ: Downloading 1 format(s): 137+140
+[download] Destination: Sample [dQw4w9WgXcQ].f137.mp4
+[download] Got error: HTTP Error 403: Forbidden. Retrying fragment 3 (1/10)...
+ERROR: [download] Got error: The read operation timed out. Giving up after 10 retries

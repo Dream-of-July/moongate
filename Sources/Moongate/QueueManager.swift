@@ -171,6 +171,11 @@ final class QueueManager: ObservableObject {
         case done
         case failed(String)
         case cancelled
+
+        var isFailed: Bool {
+            if case .failed = self { return true }
+            return false
+        }
     }
 
     enum PostDownloadProcessingKind: Equatable {
@@ -185,11 +190,12 @@ final class QueueManager: ObservableObject {
     }
 
     /// 从错误中提取登录提示：仅登录类错误（siteCookieRequired / loginRequired）返回非 nil。
+    /// 引擎在子进程边界抛出的是 `ClassifiedError`，它带着原来的 MoongateError，先解包。
     static func loginPrompt(from error: Error) -> QueueLoginPrompt? {
-        switch error {
-        case MoongateError.siteCookieRequired(let site, let url, _):
+        switch error.legacyMoongateError {
+        case .siteCookieRequired(let site, let url, _)?:
             return QueueLoginPrompt(site: site, loginURL: URL(string: url))
-        case MoongateError.loginRequired(let site):
+        case .loginRequired(let site)?:
             return QueueLoginPrompt(site: site, loginURL: nil)
         default:
             return nil
@@ -261,6 +267,9 @@ final class QueueManager: ObservableObject {
         /// The typed component problem behind this item's failure, when known (a failed
         /// preparation), so its fix installs yt-dlp/deno instead of guessing from the text.
         var componentProblem: ComponentProblem? = nil
+        /// The classified cause of the last failure, when the code that failed knew it.
+        /// In memory only; read before the failure text, and only while the stage is `.failed`.
+        var failure: MoongateCore.Failure? = nil
         /// 本项流水线的控制令牌；retry 时换新的（旧的已 cancel）。
         var control: TaskControlToken
         /// 流水线代际：每次 enqueue/retry 递增；@MainActor 写回前校验，作废陈旧回调。
@@ -437,7 +446,9 @@ final class QueueManager: ObservableObject {
     var availableCapacity: (URL) -> Int64? = BurnSpaceCheck.availableCapacity
     /// Repairs a person asked for with a failed item's fix action. They run on the item
     /// itself, right before its retried download, so it shows 「正在更新下载组件…」.
-    private var pendingComponentRepairs: [UUID: (repair: DownloadComponentRepair, reason: String, problem: ComponentProblem?)] = [:]
+    private var pendingComponentRepairs: [UUID: (
+        repair: DownloadComponentRepair, reason: String, problem: ComponentProblem?, failure: MoongateCore.Failure?
+    )] = [:]
 
     /// Called right before a finished/failed task runs again. The owner uses
     /// it to bring the task's frozen settings snapshot up to date with the
@@ -1612,7 +1623,11 @@ final class QueueManager: ObservableObject {
                     if let problem = pending.problem {
                         update(id, generation: generation) { $0.componentProblem = problem }
                     }
-                    throw MoongateError.downloadFailed(pending.reason)
+                    let legacy = MoongateError.downloadFailed(pending.reason)
+                    if let failure = pending.failure {
+                        throw ClassifiedError(failure: failure, legacy: legacy)
+                    }
+                    throw legacy
                 }
             }
             do {
@@ -1625,7 +1640,10 @@ final class QueueManager: ObservableObject {
                 guard ensureRunActive(context), !(error is CancellationError) else { return nil }
                 let failure = error as? ComponentPreparationFailed ?? ComponentPreparationFailed(reason: "")
                 update(id, generation: generation) { $0.componentProblem = .preparation }
-                throw MoongateError.downloadFailed(failure.queueReason)
+                throw ClassifiedError(
+                    failure: failure.classified,
+                    legacy: .downloadFailed(failure.queueReason)
+                )
             }
             guard ensureRunActive(context) else { return nil }
         }
@@ -1671,7 +1689,10 @@ final class QueueManager: ObservableObject {
             destinationDirectory: context.request.destinationDirectory,
             available: availableCapacity
         ) {
-            throw MoongateError.downloadFailed(DownloadSpaceCheck.message(for: shortfall))
+            throw ClassifiedError(
+                failure: MoongateCore.Failure(kind: .diskFull, stage: .download),
+                legacy: .downloadFailed(DownloadSpaceCheck.message(for: shortfall))
+            )
         }
     }
 
@@ -1726,7 +1747,7 @@ final class QueueManager: ObservableObject {
     func retryRepairingComponents(_ id: UUID, repair: DownloadComponentRepair) -> Bool {
         guard components != nil, repair.isAutomatic,
               let current = item(id), case .failed(let reason) = current.stage else { return false }
-        pendingComponentRepairs[id] = (repair, reason, current.componentProblem)
+        pendingComponentRepairs[id] = (repair, reason, current.componentProblem, current.failure)
         retry(id)
         if item(id)?.task == nil {
             // Not started (for example recognition is not ready): do not leave a stale repair.
@@ -1736,9 +1757,17 @@ final class QueueManager: ObservableObject {
     }
 
     /// The repair a failed item's fix action should run, or nil when it is not a component
-    /// problem. A typed problem (a failed preparation) comes first, then the text.
+    /// problem. The classified failure comes first; without one, a typed problem (a failed
+    /// preparation), then the text.
     func componentRepair(for id: UUID) -> DownloadComponentRepair? {
         guard let current = item(id), case .failed(let reason) = current.stage else { return nil }
+        let ffmpegMissing = {
+            self.components?.isMergingFFmpegMissing()
+                ?? (ComponentLocator.standard.locate(.ffmpeg) == nil)
+        }
+        if let failure = current.failure {
+            return DownloadComponentRepair.repair(for: failure, ffmpegMissing: ffmpegMissing)
+        }
         let kind = LinkFailureClassifier.classify(diagnostic: reason)
         if let problem = current.componentProblem, kind == .componentMissing {
             return DownloadComponentRepair.repair(for: problem)
@@ -1768,6 +1797,7 @@ final class QueueManager: ObservableObject {
         if !isCancellation(error) {
             update(id, generation: generation) {
                 $0.stage = .failed(Self.shortReason(of: error))
+                $0.failure = error.moongateFailure
                 $0.isPaused = false
                 $0.clearProgress()
                 $0.statusText = CoreL10n.t(L.Queue.failedWithReason, Self.shortReason(of: error))
@@ -1922,6 +1952,7 @@ final class QueueManager: ObservableObject {
         if !files.isEmpty {
             update(id, generation: generation) {
                 $0.stage = .done
+                $0.failure = nil
                 $0.isPaused = false
                 $0.completeProgress()
                 $0.partialFailure = true
@@ -1934,6 +1965,7 @@ final class QueueManager: ObservableObject {
         } else {
             update(id, generation: generation) {
                 $0.stage = .failed(reason)
+                $0.failure = error.moongateFailure
                 $0.isPaused = false
                 $0.clearProgress()
                 $0.statusText = CoreL10n.t(L.Queue.failedWithReason, reason)
@@ -2115,6 +2147,7 @@ final class QueueManager: ObservableObject {
             $0.partialFailure = false
             $0.needsLogin = nil
             $0.componentProblem = nil
+            $0.failure = nil
             $0.executedModels = .init()
             $0.statusText = skipDownload ? nil : CoreL10n.t(L.Queue.retryDownloadAndProcess)
             if !skipDownload {
@@ -2906,8 +2939,8 @@ final class QueueManager: ObservableObject {
     }
 
     private static func shortReason(of error: Error) -> String {
-        switch error {
-        case MoongateError.translateFailed(let r), MoongateError.burnFailed(let r), MoongateError.downloadFailed(let r):
+        switch error.legacyMoongateError {
+        case .translateFailed(let r)?, .burnFailed(let r)?, .downloadFailed(let r)?:
             return r
         default:
             return error.localizedDescription

@@ -41,6 +41,9 @@ struct NewDownloadIssue: Identifiable, Equatable, Sendable {
     /// Which component problem this is, when the code that wrote it knows; the fix action
     /// routes by it before reading the text.
     let componentProblem: ComponentProblem?
+    /// The classified failure behind this issue, when the engine classified it. The fix
+    /// action reads it before the text.
+    let failure: MoongateCore.Failure?
 
     init(
         id: UUID = UUID(),
@@ -52,9 +55,11 @@ struct NewDownloadIssue: Identifiable, Equatable, Sendable {
         kind: LinkFailureKind? = nil,
         recovery: Recovery,
         keepsLink: Bool,
-        componentProblem: ComponentProblem? = nil
+        componentProblem: ComponentProblem? = nil,
+        failure: MoongateCore.Failure? = nil
     ) {
         self.componentProblem = componentProblem
+        self.failure = failure
         self.id = id
         self.url = url
         self.host = host

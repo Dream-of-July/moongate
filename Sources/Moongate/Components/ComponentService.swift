@@ -112,9 +112,33 @@ enum DownloadComponentRepair: Equatable, Sendable {
         }
     }
 
-    /// The repair for a failed download: typed "binary not found" first, then the text.
+    /// The repair for a classified failure. Only component kinds have one.
+    /// `ffmpegMissing` is asked only when the failure does not say which component.
+    static func repair(for failure: MoongateCore.Failure, ffmpegMissing: () -> Bool) -> DownloadComponentRepair? {
+        switch failure.kind {
+        case .componentOutdated:
+            return .update(.outdatedDownloader)
+        case .componentMissing:
+            switch failure.component {
+            case .preparation?: return repair(for: .preparation)
+            case .subtitleRenderer?: return repair(for: .subtitleRenderer)
+            case .ffmpeg?: return .homebrewSheet
+            case .deno?: return .update(.missingScriptRuntime)
+            case .ytDlp?: return .install
+            case .unrecognized?, nil: return ffmpegMissing() ? .homebrewSheet : .install
+            }
+        default:
+            return nil
+        }
+    }
+
+    /// The repair for a failed download: the classified failure first, then typed
+    /// "binary not found", then the text.
     static func repair(for error: Error, reason: String, ffmpegMissing: () -> Bool) -> DownloadComponentRepair? {
-        if case MoongateError.binaryNotFound(let name) = error {
+        if let failure = error.moongateFailure {
+            return repair(for: failure, ffmpegMissing: ffmpegMissing)
+        }
+        if case .binaryNotFound(let name)? = error.legacyMoongateError {
             return name == "yt-dlp" ? .install : .homebrewSheet
         }
         return repair(
@@ -128,6 +152,7 @@ enum DownloadComponentRepair: Equatable, Sendable {
     static func repair(for issue: NewDownloadIssue, ffmpegMissing: () -> Bool) -> DownloadComponentRepair? {
         guard issue.recovery == .components else { return nil }
         if let problem = issue.componentProblem { return repair(for: problem) }
+        if let failure = issue.failure { return repair(for: failure, ffmpegMissing: ffmpegMissing) }
         return repair(
             kind: issue.kind,
             text: [issue.reason, issue.detail ?? ""].joined(separator: " "),
@@ -148,6 +173,13 @@ struct ComponentPreparationFailed: Error, Equatable, Sendable {
     var queueReason: String {
         let marker = CoreL10n.t(L.Components.preparationFailed)
         return shownReason.isEmpty ? marker : marker + " " + shownReason
+    }
+
+    /// The same failure, classified where it happened. `Failure` redacts the detail.
+    var classified: MoongateCore.Failure {
+        MoongateCore.Failure(
+            kind: .componentMissing, stage: .prepareComponents, component: .preparation, detail: reason
+        )
     }
 }
 

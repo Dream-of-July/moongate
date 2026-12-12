@@ -143,6 +143,8 @@ final class LibraryWorkspaceModel: ObservableObject {
         /// only and never contains query strings, credentials or full paths.
         let failureReason: String?
         let failureKind: LinkFailureKind?
+        /// The classified cause, when the code that failed knew it. Read before `failureKind`.
+        var classifiedFailure: MoongateCore.Failure? = nil
         /// Queue diagnostics remain private to the queue implementation. The
         /// workspace only needs this typed recovery state to show a stable,
         /// localized explanation for a queued item that cannot start yet.
@@ -254,6 +256,9 @@ final class LibraryWorkspaceModel: ObservableObject {
             let summary: String
             let primaryAction: ProcessingAttentionAction
             let stage: LibraryProcessingStage
+            /// The classified cause without its time, so a new cause is saved
+            /// and a repeated one is not.
+            let failureCause: MoongateCore.Failure?
 
             init?(_ attention: ProcessingAttention?) {
                 guard let attention else { return nil }
@@ -262,6 +267,7 @@ final class LibraryWorkspaceModel: ObservableObject {
                 summary = attention.summary
                 primaryAction = attention.primaryAction
                 stage = attention.stage
+                failureCause = attention.failure?.cause
             }
         }
 
@@ -583,7 +589,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         // A saved video whose subtitles did not finish is still a video:
         // playing it comes first, and Reprocess stays in the menu.
         if let saved = processing(for: itemID), saved.state == .partialSuccess,
-           saved.attention == nil || saved.attention?.primaryAction == .retry,
+           saved.attention == nil || saved.attention?.resolvedPrimaryAction == .retry,
            fileStatus(for: itemID).videoExists {
             return .play
         }
@@ -606,6 +612,14 @@ final class LibraryWorkspaceModel: ObservableObject {
         processing(for: itemID)?.state == .queued && queueItem(for: itemID) == nil
     }
 
+    /// The kind a live task's failure shows: sign-in when the queue asks for it, else the
+    /// classified failure, and only without one the text of the reason.
+    static func liveFailureKind(raw: String, needsLogin: Bool, failure: MoongateCore.Failure?) -> LinkFailureKind {
+        if needsLogin { return .loginRequired }
+        if let failure { return failure.kind.linkFailureKind }
+        return LinkFailureClassifier.classify(diagnostic: raw)
+    }
+
     private func failedTaskAction(for itemID: UUID, queueItem: QueueManager.QueueItem) -> ItemAction {
         if queueItem.needsLogin != nil {
             return .login
@@ -623,7 +637,7 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     private func attentionAction(for itemID: UUID, hasLiveTask: Bool) -> ItemAction? {
         guard let attention = processing(for: itemID)?.attention else { return nil }
-        switch attention.primaryAction {
+        switch attention.resolvedPrimaryAction {
         case .login:
             // A saved record has no task waiting for the sign-in. Opening New
             // Download with its link lets that flow sign in and continue.
@@ -1823,10 +1837,12 @@ final class LibraryWorkspaceModel: ObservableObject {
                 plan: plan
             )
             return .success
-        } catch MoongateError.analyzeFailed(let reason) {
-            // These reasons are already short, localized and free of paths.
-            return .failure(reason)
         } catch {
+            // An analyze failure's reason is already short, localized and free of paths.
+            // The engine may wrap it in a ClassifiedError; look through it.
+            if case .analyzeFailed(let reason)? = error.legacyMoongateError {
+                return .failure(reason)
+            }
             return .failure(CoreL10n.t(L.Library.cannotCreateReprocess))
         }
     }
@@ -2244,6 +2260,7 @@ final class LibraryWorkspaceModel: ObservableObject {
                     isWaitingForSlot: snapshot.isWaitingForSlot,
                     failureReason: snapshot.failureReason,
                     failureKind: snapshot.failureKind,
+                    classifiedFailure: snapshot.classifiedFailure,
                     queuedReadiness: snapshot.queuedReadiness,
                     componentActivity: snapshot.componentActivity
                 )
@@ -2417,6 +2434,7 @@ final class LibraryWorkspaceModel: ObservableObject {
                         || previous.processing.attention?.summary != snapshot.processing.attention?.summary
                         || previous.processing.attention?.primaryAction != snapshot.processing.attention?.primaryAction
                         || previous.processing.attention?.stage != snapshot.processing.attention?.stage
+                        || previous.processing.attention?.failure?.cause != snapshot.processing.attention?.failure?.cause
                     let configurationChanged = previous.processing.actualModels != snapshot.processing.actualModels
                         || previous.processing.configuration != snapshot.processing.configuration
                         || attentionChanged
@@ -2496,6 +2514,7 @@ private struct QueueLibrarySnapshot: Sendable {
     let isWaitingForSlot: Bool
     let failureReason: String?
     let failureKind: LinkFailureKind?
+    let classifiedFailure: MoongateCore.Failure?
     let queuedReadiness: LibraryWorkspaceModel.QueuedReadinessRecovery?
     let componentActivity: ComponentService.Activity?
     let createdAt: Date
@@ -2518,9 +2537,10 @@ private struct QueueLibrarySnapshot: Sendable {
         isEstimatingRemaining = item.isEstimatingRemaining
         isPaused = item.isPaused && item.stage != .cancelling
         isWaitingForSlot = item.stage == .queued && !item.isDeferredDraft && !item.isPaused
-        let failure = Self.failure(for: item)
-        failureReason = failure?.reason
-        failureKind = failure?.kind
+        let shownFailure = Self.failure(for: item)
+        failureReason = shownFailure?.reason
+        failureKind = shownFailure?.kind
+        classifiedFailure = item.stage.isFailed ? item.failure : nil
         queuedReadiness = LibraryWorkspaceModel.queuedReadiness(for: item)
         componentActivity = item.componentActivity
         createdAt = now
@@ -2543,9 +2563,11 @@ private struct QueueLibrarySnapshot: Sendable {
         }
         let reason = LinkFailureClassifier.sanitizedReason(raw)
         guard !reason.isEmpty else { return nil }
-        let kind: LinkFailureKind = item.needsLogin == nil
-            ? LinkFailureClassifier.classify(diagnostic: raw)
-            : .loginRequired
+        let kind = LibraryWorkspaceModel.liveFailureKind(
+            raw: raw,
+            needsLogin: item.needsLogin != nil,
+            failure: item.stage.isFailed ? item.failure : nil
+        )
         return (reason, kind)
     }
 
@@ -2623,7 +2645,8 @@ private struct QueueLibrarySnapshot: Sendable {
             loginSite: item.needsLogin?.site,
             usesLocalRecognition: usesLocalRecognition,
             usesCloudRecognition: usesCloudRecognition,
-            occurredAt: updatedAt
+            occurredAt: updatedAt,
+            failure: item.stage.isFailed ? item.failure : nil
         )
         return ProcessingSummary(
             state: state,

@@ -1045,4 +1045,17 @@ public enum L {
         /// Download preflight: the destination disk is short. Args: needed, available (formatted sizes).
         public static let downloadNotEnough = "L.Space.DownloadNotEnough"
     }
+
+    public enum Diagnostics {
+        /// Help menu item that saves a diagnostics text file.
+        public static let exportMenu = "L.Diagnostics.ExportMenu"
+        /// Save panel message: what the file leaves out.
+        public static let savePanelMessage = "L.Diagnostics.SavePanelMessage"
+        /// A credential in the diagnostics file: it exists.
+        public static let valueSet = "L.Diagnostics.ValueSet"
+        /// A credential in the diagnostics file: it does not exist.
+        public static let valueNotSet = "L.Diagnostics.ValueNotSet"
+        /// Alert title when the file could not be written.
+        public static let saveFailed = "L.Diagnostics.SaveFailed"
+    }
 }
