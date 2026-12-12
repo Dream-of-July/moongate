@@ -124,6 +124,14 @@ public struct ProcessOutcome: Sendable, Equatable {
 public struct ProcessLaunchError: Error, Sendable {
     public let executable: String
     public let underlying: String
+    /// The error `Process.run()` threw, for callers that report it as before.
+    public let cause: any Error
+
+    public init(executable: String, underlying: String, cause: any Error) {
+        self.executable = executable
+        self.underlying = underlying
+        self.cause = cause
+    }
 }
 
 public protocol ProcessRunning: Sendable {
@@ -242,7 +250,11 @@ private final class ProcessRunState: @unchecked Sendable {
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
             finish(continuation) {
-                throw ProcessLaunchError(executable: spec.executable.lastPathComponent, underlying: error.localizedDescription)
+                throw ProcessLaunchError(
+                    executable: spec.executable.lastPathComponent,
+                    underlying: error.localizedDescription,
+                    cause: error
+                )
             }
             return
         }

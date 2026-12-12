@@ -159,6 +159,10 @@ public protocol ComponentProcessRunner: Sendable {
 
 #if os(macOS)
 public struct FoundationComponentProcessRunner: ComponentProcessRunner {
+    /// After the process exits, how long to wait for its pipes to close. A grandchild that
+    /// keeps a pipe open used to hold the run forever.
+    static let eofGrace: TimeInterval = 10
+
     public init() {}
 
     public func run(
@@ -166,73 +170,31 @@ public struct FoundationComponentProcessRunner: ComponentProcessRunner {
         arguments: [String],
         timeout: TimeInterval
     ) async throws -> ComponentProcessResult {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                process.executableURL = executable
-                process.arguments = arguments
-                process.standardInput = FileHandle.nullDevice
-                let out = Pipe()
-                let err = Pipe()
-                process.standardOutput = out
-                process.standardError = err
-                do {
-                    try process.run()
-                } catch {
-                    continuation.resume(throwing: error)
-                    return
-                }
-
-                let state = TimeoutState()
-                let pid = process.processIdentifier
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                    guard process.isRunning else { return }
-                    state.markTimedOut()
-                    process.terminate()
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
-                        if process.isRunning { kill(pid, SIGKILL) }
-                    }
-                }
-
-                let group = DispatchGroup()
-                let collected = CollectedOutput()
-                group.enter()
-                DispatchQueue.global().async {
-                    collected.setOut(out.fileHandleForReading.readDataToEndOfFile())
-                    group.leave()
-                }
-                group.enter()
-                DispatchQueue.global().async {
-                    collected.setErr(err.fileHandleForReading.readDataToEndOfFile())
-                    group.leave()
-                }
-                process.waitUntilExit()
-                group.wait()
-                continuation.resume(returning: ComponentProcessResult(
-                    exitCode: process.terminationStatus,
-                    standardOutput: String(decoding: collected.out, as: UTF8.self),
-                    standardError: String(decoding: collected.err, as: UTF8.self),
-                    timedOut: state.timedOut
-                ))
-            }
+        let spec = ProcessSpec(executable: executable, arguments: arguments)
+        let options = ProcessRunOptions(
+            lineStreams: [],
+            collectStdout: true,
+            stderrTailBytes: .max,
+            timeout: timeout,
+            stopPolicy: .terminateThenKill(grace: 2, scope: .processOnly),
+            eofGrace: Self.eofGrace
+        )
+        let outcome: ProcessOutcome
+        do {
+            // Cancelling the calling task has never stopped a started run: the installer
+            // checks for cancellation between its steps. The detached task keeps it that way.
+            outcome = try await Task.detached {
+                try await ProcessRunner().run(spec, options: options)
+            }.value
+        } catch let error as ProcessLaunchError {
+            throw error.cause
         }
-    }
-
-    private final class TimeoutState: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value = false
-        var timedOut: Bool { lock.withLock { value } }
-        func markTimedOut() { lock.withLock { value = true } }
-    }
-
-    private final class CollectedOutput: @unchecked Sendable {
-        private let lock = NSLock()
-        private var outData = Data()
-        private var errData = Data()
-        var out: Data { lock.withLock { outData } }
-        var err: Data { lock.withLock { errData } }
-        func setOut(_ data: Data) { lock.withLock { outData = data } }
-        func setErr(_ data: Data) { lock.withLock { errData = data } }
+        return ComponentProcessResult(
+            exitCode: outcome.status,
+            standardOutput: String(decoding: outcome.stdout ?? Data(), as: UTF8.self),
+            standardError: outcome.stderrTail,
+            timedOut: outcome.endReason == .timedOut
+        )
     }
 }
 #endif
