@@ -6,29 +6,55 @@ import MoongateMobileCore
 final class DownloadSpaceCheckTests: XCTestCase {
     private let folder = URL(fileURLWithPath: "/nonexistent/moongate-space-check")
 
+    private let tier = YtDlpEngine.videoTierFormatSelector(height: 1080)
+
     func testRequiredIsTheEstimateTimesTheFactor() {
-        XCTAssertEqual(DownloadSpaceCheck.requiredFactor, 2.2)
-        XCTAssertEqual(DownloadSpaceCheck.requiredBytes(estimatedBytes: 1_000), 2_200)
-        XCTAssertEqual(DownloadSpaceCheck.requiredBytes(estimatedBytes: 0), 0)
-        XCTAssertEqual(DownloadSpaceCheck.requiredBytes(estimatedBytes: .max), .max)
+        XCTAssertEqual(DownloadSpaceCheck.mergedFactor, 2.2)
+        XCTAssertEqual(DownloadSpaceCheck.singleFileFactor, 1.1)
+        XCTAssertEqual(DownloadSpaceCheck.requiredBytes(estimatedBytes: 1_000, factor: 2.2), 2_200)
+        XCTAssertEqual(DownloadSpaceCheck.requiredBytes(estimatedBytes: 1_000, factor: 1.1), 1_100)
+        XCTAssertEqual(DownloadSpaceCheck.requiredBytes(estimatedBytes: 0, factor: 2.2), 0)
+        XCTAssertEqual(DownloadSpaceCheck.requiredBytes(estimatedBytes: .max, factor: 2.2), .max)
+    }
+
+    func testMergedFormatsNeedRoomForBothPartsAndSingleFilesOnlyForThemselves() {
+        XCTAssertEqual(DownloadSpaceCheck.requiredFactor(formatID: tier), 2.2, "a quality tier merges video and audio")
+        XCTAssertEqual(DownloadSpaceCheck.requiredFactor(formatID: "137+140"), 2.2, "an exact merged pair")
+        XCTAssertEqual(DownloadSpaceCheck.requiredFactor(formatID: "best"), 1.1, "a direct link's original file")
+        XCTAssertEqual(DownloadSpaceCheck.requiredFactor(formatID: "18"), 1.1, "an exact single format")
+    }
+
+    func testADirectFileThatFitsIsNotBlocked() {
+        // 4 GB original file with 8 GB free: the old merged factor would have asked for 8.8 GB.
+        XCTAssertNil(DownloadSpaceCheck.shortfall(
+            estimatedBytes: 4_000_000_000, formatID: "best", destinationDirectory: folder
+        ) { _ in 8_000_000_000 })
+        XCTAssertEqual(
+            DownloadSpaceCheck.shortfall(estimatedBytes: 4_000_000_000, formatID: "best", destinationDirectory: folder) { _ in 4_000_000_000 },
+            DownloadSpaceCheck.Shortfall(required: 4_400_000_000, available: 4_000_000_000)
+        )
+        XCTAssertEqual(
+            DownloadSpaceCheck.shortfall(estimatedBytes: 4_000_000_000, formatID: tier, destinationDirectory: folder) { _ in 8_000_000_000 },
+            DownloadSpaceCheck.Shortfall(required: 8_800_000_000, available: 8_000_000_000)
+        )
     }
 
     func testShortfallOnlyWhenBothNumbersAreKnownAndTooSmall() {
         XCTAssertEqual(
-            DownloadSpaceCheck.shortfall(estimatedBytes: 1_000, destinationDirectory: folder) { _ in 2_199 },
+            DownloadSpaceCheck.shortfall(estimatedBytes: 1_000, formatID: tier, destinationDirectory: folder) { _ in 2_199 },
             DownloadSpaceCheck.Shortfall(required: 2_200, available: 2_199)
         )
-        XCTAssertNil(DownloadSpaceCheck.shortfall(estimatedBytes: 1_000, destinationDirectory: folder) { _ in 2_200 })
-        XCTAssertNil(DownloadSpaceCheck.shortfall(estimatedBytes: nil, destinationDirectory: folder) { _ in 0 },
+        XCTAssertNil(DownloadSpaceCheck.shortfall(estimatedBytes: 1_000, formatID: tier, destinationDirectory: folder) { _ in 2_200 })
+        XCTAssertNil(DownloadSpaceCheck.shortfall(estimatedBytes: nil, formatID: tier, destinationDirectory: folder) { _ in 0 },
                      "unknown size: no check")
-        XCTAssertNil(DownloadSpaceCheck.shortfall(estimatedBytes: 0, destinationDirectory: folder) { _ in 0 })
-        XCTAssertNil(DownloadSpaceCheck.shortfall(estimatedBytes: 1_000, destinationDirectory: folder) { _ in nil },
+        XCTAssertNil(DownloadSpaceCheck.shortfall(estimatedBytes: 0, formatID: tier, destinationDirectory: folder) { _ in 0 })
+        XCTAssertNil(DownloadSpaceCheck.shortfall(estimatedBytes: 1_000, formatID: tier, destinationDirectory: folder) { _ in nil },
                      "a disk that does not say: no check")
     }
 
     func testTheCheckAsksAboutTheDestinationFolder() {
         var asked: [URL] = []
-        _ = DownloadSpaceCheck.shortfall(estimatedBytes: 10, destinationDirectory: folder) { url in
+        _ = DownloadSpaceCheck.shortfall(estimatedBytes: 10, formatID: tier, destinationDirectory: folder) { url in
             asked.append(url)
             return 1
         }
@@ -100,21 +126,23 @@ final class DownloadSpacePreflightQueueTests: XCTestCase {
     private let link = "https://www.youtube.com/watch?v=space-preflight"
     private let destination = URL(fileURLWithPath: "/nonexistent/moongate-space-preflight")
 
-    private func info(estimatedBytes: Int64?) -> VideoInfo {
+    private let tier = YtDlpEngine.videoTierFormatSelector(height: 1080)
+
+    private func info(estimatedBytes: Int64?, formatID: String? = nil) -> VideoInfo {
         VideoInfo(
             sourceURL: link, videoID: "space-preflight", title: "Space preflight",
             durationText: nil, thumbnailURL: nil, uploader: nil,
             formats: [
-                FormatChoice(id: "tier-1080", label: "1080p", detail: "≈ 1000 MB", estimatedBytes: estimatedBytes),
+                FormatChoice(id: formatID ?? tier, label: "1080p", detail: "≈ 1000 MB", estimatedBytes: estimatedBytes),
                 FormatChoice(id: "audio", label: "Audio", isAudioOnly: true),
             ],
             subtitles: []
         )
     }
 
-    private func request() -> DownloadRequest {
+    private func request(formatID: String? = nil) -> DownloadRequest {
         DownloadRequest(
-            url: link, videoID: "space-preflight", formatID: "tier-1080",
+            url: link, videoID: "space-preflight", formatID: formatID ?? tier,
             subtitleLangs: [], autoSubtitleLangs: [], destinationDirectory: destination
         )
     }
@@ -153,7 +181,21 @@ final class DownloadSpacePreflightQueueTests: XCTestCase {
         XCTAssertEqual(asked, [destination])
         let downloads = await engine.downloads
         XCTAssertEqual(downloads, 0, "no download starts")
-        XCTAssertEqual(queue.items.first(where: { $0.id == id })?.request.formatID, "tier-1080", "format unchanged")
+        XCTAssertEqual(queue.items.first(where: { $0.id == id })?.request.formatID, tier, "format unchanged")
+    }
+
+    func testADirectFileWithRoomForItselfDownloads() async throws {
+        // 1 GB original file, 1.5 GB free: enough for a single file, though not for a merge.
+        let engine = CountingEngine()
+        let queue = QueueManager(engine: engine)
+        queue.availableCapacity = { _ in 1_500_000_000 }
+        let id = queue.enqueue(
+            info: info(estimatedBytes: 1_000_000_000, formatID: "best"), request: request(formatID: "best"),
+            chineseMode: .off, settings: AppSettings()
+        )
+        _ = try await waitForEnd(of: id, in: queue)
+        let downloads = await engine.downloads
+        XCTAssertEqual(downloads, 1)
     }
 
     func testEnoughSpaceOrUnknownSizeDownloadsAsBefore() async throws {

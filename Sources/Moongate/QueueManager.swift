@@ -1667,6 +1667,7 @@ final class QueueManager: ObservableObject {
         let estimate = item.info.formats.first(where: { $0.id == context.request.formatID })?.estimatedBytes
         if let shortfall = DownloadSpaceCheck.shortfall(
             estimatedBytes: estimate,
+            formatID: context.request.formatID,
             destinationDirectory: context.request.destinationDirectory,
             available: availableCapacity
         ) {
