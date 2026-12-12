@@ -6,7 +6,7 @@ import XCTest
 /// stdout lines, a 16 KB stderr tail, the subprocess PATH, SIGINT then a 3 s kill of the
 /// direct children and the process on cancel, an immediate kill on a stall that pausing
 /// suspends, a 5 s wait for the pipes, and the errors each ending maps to.
-class StreamingProcessContractTests: XCTestCase {
+final class StreamingProcessContractTests: XCTestCase {
     struct Call {
         var executable = "/bin/sh"
         var arguments: [String]
@@ -30,18 +30,29 @@ class StreamingProcessContractTests: XCTestCase {
         var all: [Int32] { lock.lock(); defer { lock.unlock() }; return items }
     }
 
-    /// The implementation under test.
+    /// The options every ffmpeg and yt-dlp streaming call site passes to `ProcessRunner`.
     func runStreaming(
         _ call: Call,
         onLine: @escaping @Sendable (String) -> Void
     ) async throws -> (status: Int32, stderrTail: String) {
-        try await YtDlpEngine.runStreamingProcess(
-            executable: call.executable,
-            arguments: call.arguments,
-            currentDirectory: call.currentDirectory,
-            stallTimeout: call.stallTimeout,
-            isSuspended: call.isSuspended,
-            onStart: call.onStart,
+        try await YtDlpEngine.runStreaming(
+            ProcessSpec(
+                executable: URL(fileURLWithPath: call.executable),
+                arguments: call.arguments,
+                environment: YtDlpEngine.subprocessEnvironment(),
+                currentDirectory: call.currentDirectory
+            ),
+            options: ProcessRunOptions(
+                lineStreams: [.stdout],
+                stderrTailBytes: 16 * 1024,
+                stallTimeout: call.stallTimeout,
+                isSuspended: call.isSuspended,
+                stopPolicy: .interruptThenKill(grace: 3, scope: .directChildren),
+                stallStopPolicy: .kill(scope: .directChildren),
+                trimsUnterminatedLastLine: true,
+                eofGrace: 5,
+                onStart: call.onStart
+            ),
             onLine: onLine
         )
     }
@@ -220,35 +231,6 @@ class StreamingProcessContractTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(elapsed, 4.5)
         XCTAssertLessThan(elapsed, 9)
         if let pid = lines.all.first.flatMap({ Int32($0) }) { kill(pid, SIGKILL) }
-    }
-}
-/// The same contract, run through `YtDlpEngine.runStreaming` with the options every ffmpeg
-/// and yt-dlp call site passes to `ProcessRunner`.
-final class RunnerStreamingProcessContractTests: StreamingProcessContractTests {
-    override func runStreaming(
-        _ call: Call,
-        onLine: @escaping @Sendable (String) -> Void
-    ) async throws -> (status: Int32, stderrTail: String) {
-        try await YtDlpEngine.runStreaming(
-            ProcessSpec(
-                executable: URL(fileURLWithPath: call.executable),
-                arguments: call.arguments,
-                environment: YtDlpEngine.subprocessEnvironment(),
-                currentDirectory: call.currentDirectory
-            ),
-            options: ProcessRunOptions(
-                lineStreams: [.stdout],
-                stderrTailBytes: 16 * 1024,
-                stallTimeout: call.stallTimeout,
-                isSuspended: call.isSuspended,
-                stopPolicy: .interruptThenKill(grace: 3, scope: .directChildren),
-                stallStopPolicy: .kill(scope: .directChildren),
-                trimsUnterminatedLastLine: true,
-                eofGrace: 5,
-                onStart: call.onStart
-            ),
-            onLine: onLine
-        )
     }
 }
 #endif
