@@ -1,0 +1,300 @@
+import Foundation
+
+/// Everything `moongate-cli run` keeps lives under `--state-dir`: its settings (optional,
+/// read only), the job records, the managed components and the files it makes. Nothing is
+/// written anywhere else, so the app's own support directory is only touched when the
+/// state directory points there.
+public struct CLIStateLayout: Equatable, Sendable {
+    public let root: URL
+
+    public init(root: URL) {
+        self.root = root.standardizedFileURL
+    }
+
+    /// Optional; the app's settings format. Read, never written.
+    public var settingsFile: URL { root.appendingPathComponent("settings.json") }
+    /// The job records (`JobStore`), as the app keeps them beside its library.
+    public var jobsFile: URL { root.appendingPathComponent("jobs.json") }
+    /// yt-dlp and deno, installed here when a link needs them.
+    public var componentsDirectory: URL { root.appendingPathComponent("components", isDirectory: true) }
+    /// One folder per video.
+    public var outputDirectory: URL { root.appendingPathComponent("downloads", isDirectory: true) }
+
+    /// The folder of one video, named after its title like the app's download folders.
+    public func folder(forTitle title: String) -> URL {
+        outputDirectory.appendingPathComponent(Self.folderName(title), isDirectory: true)
+    }
+
+    static func folderName(_ title: String) -> String {
+        var name = title
+            .components(separatedBy: CharacterSet(charactersIn: "/\\:\0").union(.newlines))
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.count > 80 {
+            name = String(name.prefix(80)).trimmingCharacters(in: .whitespaces)
+        }
+        while name.hasSuffix(".") { name.removeLast() }
+        return name.isEmpty ? "video" : name
+    }
+}
+
+extension AppSettings {
+    /// The settings of a CLI state directory: `settings.json` there when it exists, else the
+    /// defaults. Read only: nothing is migrated, backed up or rewritten, and credentials are
+    /// never taken from the file (see `withStoredCredentials()`).
+    public static func cliRunSettings(in layout: CLIStateLayout) throws -> AppSettings {
+        let url = layout.settingsFile
+        guard FileManager.default.fileExists(atPath: url.path) else { return AppSettings() }
+        let data = try Data(contentsOf: url)
+        do {
+            return try JSONDecoder().decode(AppSettings.self, from: data).withClearedTokens()
+        } catch {
+            throw CLIRunOptions.UsageError("状态目录里的 settings.json 无法读取：\(url.path)。修好它或换一个 --state-dir。")
+        }
+    }
+
+    /// These settings with the four API tokens from the credential store (the Keychain in
+    /// the CLI). Nothing is written: a token is only read.
+    public func withStoredCredentials(_ store: CredentialStore = AppSettings.credentialStore) -> AppSettings {
+        var copy = self
+        copy.translationAuthToken = store.get(Self.translationTokenKey) ?? ""
+        copy.aiAuthToken = store.get(Self.aiTokenKey) ?? ""
+        copy.summaryAuthToken = store.get(Self.summaryTokenKey) ?? ""
+        copy.cloudASRAuthToken = store.get(Self.cloudASRTokenKey) ?? ""
+        return copy
+    }
+}
+
+/// What a run will do, worked out before anything runs. `--dry-run` prints it; a real run
+/// stops here when `blocker` is set.
+public struct CLIRunPlan: Codable, Equatable, Sendable {
+    public enum Blocker: String, Codable, Sendable {
+        /// A paid stage is needed and `--allow-paid` was not given.
+        case paidStageNotAllowed
+        /// The video needs subtitles and neither local nor cloud recognition is set up.
+        case recognitionUnavailable
+    }
+
+    public var command: String
+    public var sourceKind: String?
+    /// The link without `user:pass@`, fragment or unknown query items; or the file path.
+    public var source: String?
+    public var jobID: String?
+    public var choice: CLIRunChoice?
+    public var subtitleMode: String?
+    public var translateTo: String?
+    /// How the subtitles are found: `none`, `platformOrLocal`, `local`, `cloud`.
+    public var recognition: String
+    public var steps: [String]
+    /// The paid stages this run needs.
+    public var paidStages: [String]
+    public var allowPaid: Bool
+    public var blocker: Blocker?
+    public var blockerMessage: String?
+    public var stateDirectory: String
+    public var jobsFile: String
+    public var outputDirectory: String
+    public var componentsDirectory: String?
+
+    public var isBlocked: Bool { blocker != nil }
+}
+
+extension CLIRunChoice {
+    /// The subtitle mode of the pipeline, and whether an off-mode run still keeps the
+    /// source subtitle as its result (the app's "subtitle file, no translation").
+    func pipelineMode(translating: Bool) -> (mode: ChineseSubtitleMode, keepsSourceSubtitle: Bool) {
+        switch (self, translating) {
+        case (.video, _): return (.off, false)
+        case (.subtitles, true): return (.srtOnly, false)
+        case (.subtitles, false): return (.off, true)
+        case (.burn, true): return (.burnIn, false)
+        case (.burn, false): return (.burnOriginal, false)
+        }
+    }
+
+    var needsSubtitles: Bool { self != .video }
+}
+
+extension SubtitleRecognitionMode {
+    /// The source policy of a new task, as the app derives it from Settings.
+    var sourcePolicy: SubtitleSourcePolicy {
+        switch self {
+        case .alwaysLocal: return .forceLocalASR
+        case .platformOnly: return .forcePlatform
+        case .automatic: return .autoBest
+        }
+    }
+}
+
+/// Works out the plan. Pure apart from the recognition probes the caller passes in.
+public enum CLIRunPlanner {
+    /// - Parameters:
+    ///   - localRecognitionReady: local whisper is set up in these settings.
+    ///   - cloudRecognitionConfigured: cloud recognition is switched on and agreed to in these
+    ///     settings (its token is not checked: it is only read for a paid run).
+    public static func plan(
+        options: CLIRunOptions,
+        settings: AppSettings,
+        localRecognitionReady: Bool,
+        cloudRecognitionConfigured: Bool,
+        resumedRecord: JobRecord? = nil
+    ) -> CLIRunPlan {
+        let layout = CLIStateLayout(root: options.stateDirectory)
+        var plan = CLIRunPlan(
+            command: options.resumeJobID == nil ? "run" : "resume",
+            sourceKind: nil,
+            source: nil,
+            jobID: options.resumeJobID?.uuidString,
+            choice: options.resumeJobID == nil ? options.choice : nil,
+            subtitleMode: nil,
+            translateTo: nil,
+            recognition: "none",
+            steps: [],
+            paidStages: [],
+            allowPaid: options.allowPaid,
+            blocker: nil,
+            blockerMessage: nil,
+            stateDirectory: layout.root.path,
+            jobsFile: layout.jobsFile.path,
+            outputDirectory: layout.outputDirectory.path,
+            componentsDirectory: nil
+        )
+        if options.resumeJobID != nil {
+            planResume(&plan, record: resumedRecord, settings: settings, layout: layout, allowPaid: options.allowPaid)
+        } else {
+            planNewRun(
+                &plan,
+                options: options,
+                settings: settings,
+                layout: layout,
+                localRecognitionReady: localRecognitionReady,
+                cloudRecognitionConfigured: cloudRecognitionConfigured
+            )
+        }
+        if !plan.paidStages.isEmpty, !options.allowPaid, plan.blocker == nil {
+            plan.blocker = .paidStageNotAllowed
+            plan.blockerMessage = "这次需要付费服务（\(plan.paidStages.joined(separator: "、"))），没有加 --allow-paid，所以不运行。"
+        }
+        return plan
+    }
+
+    /// The target language of a new run, nil when it does not translate.
+    public static func targetLanguage(options: CLIRunOptions, settings: AppSettings) -> String? {
+        guard options.choice.needsSubtitles else { return nil }
+        switch options.translation {
+        case .none: return nil
+        case .target(let language): return language
+        case .settingsDefault:
+            let language = settings.translationTargetLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
+            return language.isEmpty ? nil : language
+        }
+    }
+
+    private static func planNewRun(
+        _ plan: inout CLIRunPlan,
+        options: CLIRunOptions,
+        settings: AppSettings,
+        layout: CLIStateLayout,
+        localRecognitionReady: Bool,
+        cloudRecognitionConfigured: Bool
+    ) {
+        let target = targetLanguage(options: options, settings: settings)
+        let (mode, _) = options.choice.pipelineMode(translating: target != nil)
+        plan.subtitleMode = mode.rawValue
+        plan.translateTo = target
+        var runSettings = settings
+        if let target { runSettings.translationTargetLanguage = target }
+
+        switch options.source {
+        case .link(let link)?:
+            plan.sourceKind = "link"
+            plan.source = JobURLSanitizer.sanitize(link).url
+            plan.componentsDirectory = layout.componentsDirectory.path
+            plan.steps.append("prepare yt-dlp and deno in \(layout.componentsDirectory.path)")
+            plan.steps.append("read the link")
+            plan.steps.append("download into \(layout.outputDirectory.path)/<title>")
+            if options.choice.needsSubtitles {
+                // Platform subtitles first, else local recognition; cloud recognition only
+                // when it is allowed to cost money.
+                plan.recognition = "platformOrLocal"
+                plan.steps.append(
+                    "pick the subtitle source (platform subtitles\(localRecognitionReady ? " or local recognition" : "")"
+                        + "\(options.allowPaid && cloudRecognitionConfigured ? " or cloud recognition" : ""))"
+                )
+            }
+        case .localFile(let file)?:
+            plan.sourceKind = "localFile"
+            plan.source = file.path
+            plan.steps.append("copy the file into \(layout.outputDirectory.path)/<title>")
+            if options.choice.needsSubtitles {
+                // Like the app's import: on this Mac first, else in the cloud.
+                if localRecognitionReady {
+                    plan.recognition = "local"
+                    plan.steps.append("recognize speech on this Mac")
+                } else if cloudRecognitionConfigured {
+                    plan.recognition = "cloud"
+                    plan.paidStages.append(JobRecord.PaidStage.cloudRecognition.rawValue)
+                    plan.steps.append("recognize speech in the cloud (paid)")
+                } else {
+                    plan.blocker = .recognitionUnavailable
+                    plan.blockerMessage = "本地视频要字幕得先识别语音，但这个状态目录的设置里既没有可用的本机识别，也没有开启云端识别。"
+                }
+            }
+        case nil:
+            break
+        }
+
+        if mode.requiresTranslation, let target {
+            let paid = PipelineRunner.translationCostsMoney(runSettings)
+            let engine = runSettings.effectiveTranslationConfig.engine
+            plan.steps.append("translate into \(target) with \(engine.cliValue)\(paid ? " (paid)" : "")")
+            if paid { plan.paidStages.append(JobRecord.PaidStage.translation.rawValue) }
+        }
+        if mode.requiresBurner {
+            plan.steps.append("burn the subtitles into the video")
+        }
+        plan.steps.append("write a summary")
+    }
+
+    private static func planResume(
+        _ plan: inout CLIRunPlan,
+        record: JobRecord?,
+        settings: AppSettings,
+        layout: CLIStateLayout,
+        allowPaid: Bool
+    ) {
+        guard let record else { return }
+        plan.sourceKind = record.kind == .download ? "link" : "localFile"
+        plan.source = record.request.url
+        plan.subtitleMode = record.subtitleMode.rawValue
+        let runSettings = record.runSettings ?? settings
+        plan.translateTo = record.subtitleMode.requiresTranslation ? runSettings.translationTargetLanguage : nil
+        let request = record.request.downloadRequest
+        let hasVideo = record.artifacts.contains {
+            PipelineRunner.videoExtensions.contains(URL(fileURLWithPath: $0.path).pathExtension.lowercased())
+                && FileManager.default.fileExists(atPath: $0.path)
+        }
+        if !hasVideo, record.kind == .download {
+            plan.componentsDirectory = layout.componentsDirectory.path
+            plan.steps.append("prepare yt-dlp and deno in \(layout.componentsDirectory.path)")
+            plan.steps.append("continue the download")
+        }
+        func exists(_ path: String?) -> Bool { path.map { FileManager.default.fileExists(atPath: $0) } ?? false }
+        if request.subtitleSourcePolicy == .cloudASR, !exists(record.cloudRecognitionSubtitle) {
+            plan.recognition = "cloud"
+            plan.paidStages.append(JobRecord.PaidStage.cloudRecognition.rawValue)
+            plan.steps.append("recognize speech in the cloud (paid)")
+        } else if request.primarySubtitleTrack?.sourceKind == .localASR {
+            plan.recognition = "local"
+        } else if request.primarySubtitleTrack != nil {
+            plan.recognition = "platformOrLocal"
+        }
+        if record.subtitleMode.requiresTranslation, !exists(record.translatedSubtitle) {
+            let paid = PipelineRunner.translationCostsMoney(runSettings)
+            plan.steps.append("translate\(paid ? " (paid)" : "")")
+            if paid { plan.paidStages.append(JobRecord.PaidStage.translation.rawValue) }
+        }
+        if record.subtitleMode.requiresBurner { plan.steps.append("burn the subtitles into the video") }
+        plan.steps.append("write a summary")
+    }
+}

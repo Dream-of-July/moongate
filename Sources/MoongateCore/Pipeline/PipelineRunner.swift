@@ -308,7 +308,8 @@ public final class PipelineRunner {
         completionNotifier: (any QueueCompletionNotifying)? = nil,
         makeTranslator: @escaping (AppSettings) -> any SubtitleTranslator = { MoongateCore.makeTranslator(settings: $0) },
         makeBurner: @escaping () -> any SubtitleBurner = { MoongateCore.makeBurner() },
-        needsHEVCRelabel: @escaping (URL) async -> Bool
+        needsHEVCRelabel: @escaping (URL) async -> Bool,
+        concurrencySettings: AppSettings? = nil
     ) {
         self.engine = engine
         self.makeTranslator = makeTranslator
@@ -319,7 +320,9 @@ public final class PipelineRunner {
         self.localASRRunProvider = localASRRunProvider
         self.cloudASRRunProvider = cloudASRRunProvider
         self.completionNotifier = completionNotifier
-        let settings = AppSettings.load(readCredentials: false)
+        // The CLI passes the settings of its own state directory, so a run never reads the
+        // app's settings file; the app reads its own here, as before.
+        let settings = concurrencySettings ?? AppSettings.load(readCredentials: false)
         self.maxConcurrentDownloads = settings.maxConcurrentDownloads
         self.maxConcurrentBurns = settings.maxConcurrentBurns
         self.effectiveBurnCapacity = settings.effectiveMaxConcurrentBurns
