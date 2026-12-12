@@ -7,19 +7,6 @@ import MoongateCore
 
 // `ChineseSubtitleMode` lives in MoongateCore (Pipeline/ChineseSubtitleMode.swift).
 
-struct ReadySubtitleState {
-    let intent: SubtitleIntent
-    let sourcePolicy: SubtitleSourcePolicy
-    let selectedTrack: SubtitleChoice?
-    let sourceDecision: SubtitleSourceDecisionReport?
-    let translationRequired: Bool
-    let translationReady: Bool
-    let localASRRequiredButUnavailable: Bool
-    let cloudASRRequiredButUnavailable: Bool
-
-    var needsSubtitleSource: Bool { intent.needsSubtitleSource }
-}
-
 struct SourceLanguagePreferenceOption: Identifiable, Hashable {
     let code: String
     var id: String { code }
@@ -238,8 +225,6 @@ final class ViewModel: ObservableObject {
     private var pendingLoginSite: String?
     /// 队列中登录类失败项触发的登录：登录成功后据此重试该站点全部失败项。nil 表示非队列触发。
     private var pendingQueueLoginSite: String?
-    /// Ready 页字幕提示触发的登录：登录成功后据此清缓存并重新解析该 URL，以拿到平台字幕。
-    private var pendingReadyReanalyzeURL: String?
     /// 设置窗里点了「配置依赖」：先收起设置 sheet，再由其 onDismiss 弹出依赖配置窗
     private var pendingDependencySetup = false
     /// 代际令牌：reset / 取消后，旧解析任务的回调全部作废
@@ -319,8 +304,6 @@ final class ViewModel: ObservableObject {
         }
     }
 
-    var canReturnToList: Bool { candidates.count > 1 }
-
     // MARK: - 行为
 
     func onAppear() {
@@ -338,60 +321,6 @@ final class ViewModel: ObservableObject {
 
     func dismissSheetsForUpdateUI() {
         showSettings = false
-    }
-
-    func parse() {
-        let input = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !input.isEmpty, !isParsing else { return }
-        // 用户开始处理任务即补齐凭证：ready 页的「翻译/总结是否已配置」判断需要 Token，
-        // 且此时弹一次 Keychain 授权（仅当有旧凭证项）比首次启动就弹更合理。
-        hydrateCredentials()
-
-        // 一次粘贴多条链接：逐个解析并按默认选项（最高画质）自动加入队列
-        let urls = Self.extractURLs(from: input)
-        if urls.count > 1 {
-            processBatch(urls)
-            return
-        }
-
-        // 单链接也用提取结果（容忍尾随标点/前后杂字），提不出再退回原始输入
-        let target = urls.first ?? input
-        guard let url = URL(string: target),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              url.host != nil else {
-            session += 1
-            retryAction = nil
-            failedNeedsLogin = nil
-            failedNeedsDependency = false
-            stage = .failed(CoreL10n.t(L.Main.invalidURL))
-            return
-        }
-        session += 1
-        let token = session
-        retryAction = nil
-        failedNeedsLogin = nil
-        failedNeedsDependency = false
-        enqueueNotice = nil
-        stage = .resolving
-        chosenCandidate = nil
-        parseTask?.cancel()
-        parseTask = Task {
-            do {
-                let found = try await self.engine.resolveCandidates(for: target)
-                guard token == self.session else { return }
-                guard !found.isEmpty else { throw MoongateError.sniffFailed("") }
-                self.candidates = found
-                if found.count == 1 {
-                    self.choose(found[0])
-                } else {
-                    self.stage = .choosing(found)
-                }
-            } catch {
-                guard token == self.session else { return }
-                self.fail(error) { [weak self] in self?.parse() }
-            }
-        }
     }
 
     /// App 管理的下载根目录。设置页的存储清理只允许操作这个目录，不能扫描整个 Downloads。
@@ -1437,135 +1366,6 @@ final class ViewModel: ObservableObject {
         }
     }
 
-    func choose(_ candidate: VideoCandidate) {
-        session += 1
-        let token = session
-        retryAction = nil
-        failedNeedsLogin = nil
-        failedNeedsDependency = false
-        chosenCandidate = candidate
-        stage = .analyzing
-        parseTask?.cancel()
-        parseTask = Task {
-            do {
-                var info = try await self.engine.analyze(url: candidate.url)
-                // 直链/页面主视频的 yt-dlp 标题往往是 CDN 文件名，换成嗅探到的页面标题
-                if candidate.kind == .pageMain || candidate.kind == .directFile,
-                   !candidate.title.isEmpty, candidate.title != info.title {
-                    info = VideoInfo(
-                        sourceURL: info.sourceURL, videoID: info.videoID, title: candidate.title,
-                        durationText: info.durationText, thumbnailURL: info.thumbnailURL,
-                        uploader: info.uploader, detectedLanguageCode: info.detectedLanguageCode,
-                        description: info.description,
-                        formats: info.formats, subtitles: info.subtitles,
-                        platformSubtitleHint: info.platformSubtitleHint
-                    )
-                }
-                guard token == self.session else { return }
-                self.selectedFormatID = info.formats.first?.id
-                self.restoreDownloadOptions(for: info)
-                self.stage = .ready(info)
-            } catch {
-                guard token == self.session else { return }
-                self.fail(error) { [weak self] in self?.choose(candidate) }
-            }
-        }
-    }
-
-    /// ready 页「加入队列」：构造 DownloadRequest 入队，然后清空回可输入态以便继续添加下一条。
-    func startDownload() async {
-        guard case .ready(let info) = stage else { return }
-        hydrateCredentials()
-        let startSession = session
-        let mode = chineseMode
-        let selectedFormatIDSnapshot = selectedFormatID
-        let selectedSubtitleIDsSnapshot = selectedSubtitleIDs
-        let primarySubtitleTrackIDSnapshot = primarySubtitleTrackID
-        let subtitleSourcePolicySnapshot = subtitleSourcePolicy
-        let importedSubtitleFileURLSnapshot = importedSubtitleFileURL
-        let preferHDRSnapshot = preferHDR
-        let outputFormatSnapshot = selectedOutputFormat
-        let currentSettings = settings
-        let selectedCandidate = chosenCandidate
-
-        if let primaryTrack = primarySubtitleTrack(in: info),
-           primaryTrack.sourceKind == .localASR,
-           !localASRReadyForDownload {
-            openLocalASRSettings()
-            return
-        }
-        if subtitleSourcePolicySnapshot == .cloudASR,
-           !queue.hasCloudASRGenerator {
-            openCloudASRSettings()
-            return
-        }
-        guard dependenciesReady(for: mode) else { return }
-        if shouldRequireTranslationReadiness(for: mode, info: info) {
-            let translationContext = currentSettings.makeTranslationContext(
-                sourceLanguage: translationSourceSubtitle(in: info)?.languageCode
-            )
-            guard await blockIfTranslationNotReady(
-                for: mode,
-                settings: currentSettings,
-                context: translationContext
-            ) else { return }
-            guard startSession == session else { return }
-            guard case .ready(let currentInfo) = stage,
-                  currentInfo.sourceURL == info.sourceURL,
-                  currentInfo.videoID == info.videoID else { return }
-        }
-        guard let formatID = selectedFormatIDSnapshot ?? info.formats.first?.id else { return }
-        let selectedFormat = info.formats.first { $0.id == formatID }
-        let requestPreferHDR = preferHDRSnapshot && (selectedFormat?.hdrAvailable ?? false)
-        // 去重：队列里已有同源未完成任务时不再起新任务，只给一行提示。
-        if queue.hasOpenDuplicate(videoID: info.videoID, sourceURL: info.sourceURL, formatID: formatID) {
-            enqueueNotice = CoreL10n.t(L.Main.videoAlreadyQueued)
-            return
-        }
-        let chosen = availableSubtitleChoices(for: info).filter { selectedSubtitleIDsSnapshot.contains($0.id) }
-        // 会产出多个文件（字幕 / 翻译 / 烧录件）时在 App 下载目录下按视频建独立文件夹。
-        let multiFile = !chosen.isEmpty || mode != .off
-        let request = DownloadRequest(
-            url: info.sourceURL,
-            videoID: info.videoID,
-            formatID: formatID,
-            subtitleLangs: chosen.filter { !$0.isAuto }.map(\.languageCode),
-            autoSubtitleLangs: chosen.filter { $0.isAuto }.map(\.languageCode),
-            subtitleTracks: chosen,
-            primarySubtitleTrackID: primarySubtitleTrackIDSnapshot,
-            preferredSubtitleLanguageCode: primarySubtitleTrackIDSnapshot.map(normalizedLang),
-            sourceLanguageIntent: readySourceLanguageIntent,
-            subtitleSourcePolicy: subtitleSourcePolicySnapshot,
-            importedSubtitleFileURL: importedSubtitleFileURLSnapshot,
-            destinationDirectory: Self.destinationDirectory(forTitle: info.title, multiFile: multiFile),
-            preferredTitle: {
-                guard let kind = selectedCandidate?.kind, kind == .pageMain || kind == .directFile else { return nil }
-                return info.title
-            }(),
-            preferHDR: requestPreferHDR,
-            outputFormat: outputFormatSnapshot
-        )
-        queue.enqueue(info: info, request: request, chineseMode: mode, settings: currentSettings)
-
-        // 回到可输入态，方便粘贴下一条。先切到 idle 再清空选项，避免清空触发 didSet 把
-        // 已记住的「上次选项」误清（持久化只在 stage == .ready 时发生）。
-        stage = .idle
-        session += 1
-        parseTask?.cancel()
-        parseTask = nil
-        urlText = ""
-        selectedFormatID = nil
-        self.primarySubtitleTrackID = nil
-        importedSubtitleFileURL = nil
-        chineseMode = .off
-        candidates = []
-        chosenCandidate = nil
-        retryAction = nil
-        failedNeedsLogin = nil
-        failedNeedsDependency = false
-        enqueueNotice = CoreL10n.t(L.Main.enqueuedTitle, info.title)
-    }
-
     /// Creates a distinct QueueItem for a completed library version. Each
     /// reprocess gets an isolated output folder, and only a source-quality
     /// refresh is allowed to call the network engine again.
@@ -1960,33 +1760,6 @@ final class ViewModel: ObservableObject {
         return SubtitleLanguageRecommender.inferredLocalASRLanguageCode(title: info.title) ?? "auto"
     }
 
-    func importSubtitleFile(_ url: URL, for info: VideoInfo) {
-        let supportedExtensions: Set<String> = ["srt", "vtt"]
-        guard supportedExtensions.contains(url.pathExtension.lowercased()) else {
-            enqueueNotice = CoreL10n.t(L.Ready.importedSubtitleUnsupported)
-            return
-        }
-        importedSubtitleFileURL = url
-        subtitleSourcePolicy = .importedFile
-        ensureSubtitleSourceSelected(for: info)
-        if let imported = importedSubtitleChoice(for: info) {
-            primarySubtitleTrackID = imported.id
-        }
-        if subtitleIntent == .none {
-            setSubtitleIntent(.sourceSRT, for: info)
-        }
-    }
-
-    func clearImportedSubtitleFile(for info: VideoInfo) {
-        let selectedImported = primarySubtitleTrack(in: info)?.sourceKind == .importedFile
-        importedSubtitleFileURL = nil
-        if selectedImported {
-            subtitleSourcePolicy = .autoBest
-            primarySubtitleTrackID = nil
-            ensureSubtitleSourceSelected(for: info)
-        }
-    }
-
     func effectiveSourceLanguagePreference(for info: VideoInfo) -> String {
         let preferred = readySourceLanguagePreference.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auto"
             ? "auto"
@@ -2025,70 +1798,6 @@ final class ViewModel: ObservableObject {
 
     // MARK: - Language-first ready page
 
-    var subtitleIntent: SubtitleIntent {
-        if primarySubtitleTrackID == nil && chineseMode == .off {
-            return .none
-        }
-        switch chineseMode {
-        case .off:
-            return .sourceSRT
-        case .srtOnly:
-            return .translatedSRT
-        case .burnIn:
-            return .burnTranslated
-        case .burnOriginal:
-            return .burnSource
-        }
-    }
-
-    func setSubtitleIntent(_ intent: SubtitleIntent, for info: VideoInfo) {
-        switch intent {
-        case .none:
-            primarySubtitleTrackID = nil
-            chineseMode = .off
-        case .sourceSRT:
-            ensureSubtitleSourceSelected(for: info)
-            chineseMode = .off
-        case .translatedSRT:
-            ensureSubtitleSourceSelected(for: info)
-            chineseMode = .srtOnly
-        case .burnTranslated:
-            ensureSubtitleSourceSelected(for: info)
-            chineseMode = .burnIn
-        case .burnSource:
-            ensureSubtitleSourceSelected(for: info)
-            chineseMode = .burnOriginal
-        }
-    }
-
-    func readySubtitleState(for info: VideoInfo) -> ReadySubtitleState {
-        let intent = subtitleIntent
-        let sourceDecision = intent.needsSubtitleSource ? subtitleSourceDecision(for: info) : nil
-        let selectedTrack = primarySubtitleTrack(in: info) ?? sourceDecision?.selectedTrack
-        let translationRequired = intent.requiresTranslation && !translationSourceMatchesTarget(in: info)
-        let translationReady = !translationRequired || translationReadinessForCurrentSettings().isReady
-        let localASRRequiredButUnavailable = selectedTrack?.sourceKind == .localASR && !localASRReadyForDownload
-        let cloudASRRequiredButUnavailable = subtitleSourcePolicy == .cloudASR && !queue.hasCloudASRGenerator
-        return ReadySubtitleState(
-            intent: intent,
-            sourcePolicy: subtitleSourcePolicy,
-            selectedTrack: selectedTrack,
-            sourceDecision: sourceDecision,
-            translationRequired: translationRequired,
-            translationReady: translationReady,
-            localASRRequiredButUnavailable: localASRRequiredButUnavailable,
-            cloudASRRequiredButUnavailable: cloudASRRequiredButUnavailable
-        )
-    }
-
-    func setSubtitleSourcePolicy(_ policy: SubtitleSourcePolicy, for info: VideoInfo) {
-        subtitleSourcePolicy = policy
-        guard subtitleIntent.needsSubtitleSource else { return }
-        if let track = trackMatching(policy: policy, for: info) {
-            primarySubtitleTrackID = track.id
-        }
-    }
-
     private func applySubtitleRecognitionMode(_ mode: SubtitleRecognitionMode) {
         switch mode {
         case .automatic:
@@ -2100,30 +1809,6 @@ final class ViewModel: ObservableObject {
         case .platformOnly:
             subtitleSourcePolicy = .forcePlatform
         }
-    }
-
-    private func ensureSubtitleSourceSelected(for info: VideoInfo) {
-        if primarySubtitleTrack(in: info) != nil { return }
-        if let policyTrack = trackMatching(policy: subtitleSourcePolicy, for: info) {
-            primarySubtitleTrackID = policyTrack.id
-            return
-        }
-        if let recommended = recommendedLanguage(for: info) {
-            selectLanguage(recommended)
-        }
-    }
-
-    private func trackMatching(policy: SubtitleSourcePolicy, for info: VideoInfo) -> SubtitleChoice? {
-        let currentLanguage = primarySubtitleTrack(in: info)?.languageCode
-        return subtitleSourceDecision(
-            for: info,
-            sourcePolicy: policy,
-            preferredSourceLanguageCode: currentLanguage ?? readySourceLanguagePreference
-        ).selectedTrack
-    }
-
-    private func isPlatformTrack(_ track: SubtitleChoice) -> Bool {
-        track.sourceKind == .manual || track.sourceKind == .platformAuto || track.sourceKind == .hlsManifest
     }
 
     static let sourceLanguagePreferenceOptions: [SourceLanguagePreferenceOption] = [
@@ -2148,79 +1833,6 @@ final class ViewModel: ObservableObject {
             return "auto"
         case .language(let code):
             return LanguageCatalog.normalize(code)
-        }
-    }
-
-    /// Language groups for the ready page (manual / auto / localASR collapsed per language).
-    func availableLanguageChoices(for info: VideoInfo) -> [SubtitleLanguageChoice] {
-        SubtitleLanguageRecommender.aggregate(availableSubtitleChoices(for: info))
-    }
-
-    /// Deterministic recommendation (recommended language + the rest), driven by title + tracks.
-    func languageRecommendation(for info: VideoInfo) -> SubtitleLanguageRecommender.Result {
-        SubtitleLanguageRecommender.recommend(
-            title: info.title,
-            languages: availableLanguageChoices(for: info),
-            targetLanguage: settings.translationTargetLanguage,
-            preferredSourceLanguage: effectiveSourceLanguagePreference(for: info)
-        )
-    }
-
-    func sourceLanguageRecommendation(for info: VideoInfo) -> SubtitleLanguageRecommender.SourceLanguageRecommendation {
-        SubtitleLanguageRecommender.sourceRecommendation(
-            title: info.title,
-            languages: availableLanguageChoices(for: info),
-            targetLanguage: settings.translationTargetLanguage,
-            preferredSourceLanguage: effectiveSourceLanguagePreference(for: info)
-        )
-    }
-
-    /// The single language shown by default in the ready page main area.
-    func recommendedLanguage(for info: VideoInfo) -> SubtitleLanguageChoice? {
-        let languages = availableLanguageChoices(for: info)
-        if let selected = subtitleSourceDecision(for: info).selectedTrack,
-           let match = languages.first(where: { language in
-            language.tracks.contains { $0.id == selected.id }
-           }) {
-            return match
-        }
-        return languageRecommendation(for: info).recommended
-    }
-
-    /// Other languages for the disclosure area (everything except the recommended one).
-    func otherLanguages(for info: VideoInfo) -> [SubtitleLanguageChoice] {
-        languageRecommendation(for: info).others
-    }
-
-    /// True when this language group is the currently selected source (by its preferred track).
-    func isLanguageSelected(_ language: SubtitleLanguageChoice) -> Bool {
-        guard let primarySubtitleTrackID else { return false }
-        return language.tracks.contains { $0.id == primarySubtitleTrackID }
-    }
-
-    /// Selects a language: picks its preferred track (manual > auto > localASR) as the primary source.
-    /// localASR-only groups still select when the generator isn't ready — the row shows a configure
-    /// entry point, but the user's language intent is recorded.
-    func selectLanguage(_ language: SubtitleLanguageChoice) {
-        guard let track = language.preferredTrack else { return }
-        primarySubtitleTrackID = track.id
-    }
-
-    func setReadySourceLanguagePreference(_ code: String, for info: VideoInfo) {
-        readySourceLanguagePreference = code
-        let normalized = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auto"
-            ? "auto"
-            : LanguageCatalog.normalize(code)
-        if normalized == "auto" {
-            if let recommended = recommendedLanguage(for: info) {
-                selectLanguage(recommended)
-            }
-            return
-        }
-        if let selected = availableLanguageChoices(for: info).first(where: { $0.languageCode == normalized }) {
-            selectLanguage(selected)
-        } else {
-            ensureSubtitleSourceSelected(for: info)
         }
     }
 
@@ -2253,52 +1865,6 @@ final class ViewModel: ObservableObject {
         cloudRecognitionConfigurationRequestQueueID = queueID
         cloudRecognitionConfigurationRequested = true
         openSettings(paneID: "servicesAccounts")
-    }
-
-    /// 选档页恢复上次的下载选项：输出格式 / HDR 直接套用；字幕按语言代码在本视频可用字幕里匹配
-    /// （真实字幕优先于自动字幕）；字幕处理方式在字幕恢复之后再设，避免 selectedSubtitleIDs 的
-    /// didSet 把它打回 .off。本方法在 analyzing 阶段调用，期间不会触发 persist（持久化只认 .ready）。
-    private func restoreDownloadOptions(for info: VideoInfo) {
-        readySourceLanguagePreference = settings.preferredSourceLanguage
-        preferHDR = settings.lastPreferHDR
-        selectedOutputFormat = settings.lastOutputFormat ?? .original
-
-        let available = availableSubtitleChoices(for: info)
-        var matchedPrimaryID: String?
-        if let lastPrimarySubtitleTrackID = settings.lastPrimarySubtitleTrackID,
-           let exact = available.first(where: { $0.id == lastPrimarySubtitleTrackID }),
-           exact.sourceKind != .localASR || localASRReadyForDownload {
-            matchedPrimaryID = exact.id
-        } else {
-            let wantedLangs = Set(settings.lastSubtitleLangs.map { normalizedLang($0) })
-            for lang in wantedLangs {
-                let group = available.filter {
-                    normalizedLang($0.languageCode) == lang && $0.sourceKind != .localASR
-                }
-                if let best = group.first(where: { !$0.isAuto }) ?? group.first,
-                   best.sourceKind != .localASR {
-                    matchedPrimaryID = best.id
-                    break
-                }
-            }
-        }
-        // 没有命中上次手选/语言 → 用语言优先推荐器选一个推荐语言（确定性，随视频内容变化）。
-        if matchedPrimaryID == nil {
-            if let recommended = recommendedLanguage(for: info)?.preferredTrack,
-               recommended.sourceKind != .localASR || localASRReadyForDownload {
-                matchedPrimaryID = recommended.id
-            }
-        }
-        languageSectionExpanded = false
-        primarySubtitleTrackID = matchedPrimaryID
-
-        // 仅当字幕成功恢复、且记录的处理方式不是「不需要」时才恢复 mode（否则保持 didSet 设好的 .off）。
-        if matchedPrimaryID != nil,
-           let raw = settings.lastSubtitleMode,
-           let mode = ChineseSubtitleMode(rawValue: raw),
-           mode != .off {
-            chineseMode = mode
-        }
     }
 
     func primarySubtitleTrack(in info: VideoInfo) -> SubtitleChoice? {
@@ -2345,44 +1911,6 @@ final class ViewModel: ObservableObject {
         guard let sourceID else { return false }
         guard info.subtitles.contains(where: { $0.languageCode == sourceID }) else { return false }
         return TranslationLanguage.matches(source: sourceID, target: settings.translationTargetLanguage)
-    }
-
-    func backToList() {
-        guard candidates.count > 1 else { return }
-        session += 1
-        parseTask?.cancel()
-        parseTask = nil
-        retryAction = nil
-        failedNeedsLogin = nil
-        failedNeedsDependency = false
-        stage = .choosing(candidates)
-    }
-
-    func retry() {
-        guard case .failed = stage else { return }
-        if let action = retryAction {
-            action()
-        } else {
-            reset()
-        }
-    }
-
-    func reset() {
-        session += 1
-        parseTask?.cancel()
-        parseTask = nil
-        urlText = ""
-        stage = .idle
-        selectedFormatID = nil
-        primarySubtitleTrackID = nil
-        importedSubtitleFileURL = nil
-        chineseMode = .off
-        candidates = []
-        chosenCandidate = nil
-        retryAction = nil
-        failedNeedsLogin = nil
-        failedNeedsDependency = false
-        enqueueNotice = nil
     }
 
     /// 嵌入字幕需要的视频处理组件是否缺失。只做判断，不弹任何窗口。
@@ -2667,19 +2195,7 @@ final class ViewModel: ObservableObject {
     func completeDependencySetup() {
         showDependencySetup = false
         settingsNotice = nil
-        let shouldRetry = failedNeedsDependency
         failedNeedsDependency = false
-        if shouldRetry {
-            retry()
-        }
-    }
-
-    /// failed 页点「登录」：打开失败页面所属站点的登录窗。
-    /// 站点标识统一用 CookieSites 的规范值（youtu.be → youtube.com），保证写入的 jar 就是下载时读取的那个。
-    func openLoginForFailure() {
-        guard let site = failedNeedsLogin else { return }
-        loginStartURL = failedLoginURL
-        loginSite = CookieSites.loginSiteIdentifier(site: site, failedURL: failedLoginURL)
     }
 
     /// 队列中某个登录类失败项点「登录」：打开对应站点登录窗，登录成功后自动重试该站点全部失败项。
@@ -2687,15 +2203,6 @@ final class ViewModel: ObservableObject {
         pendingQueueLoginSite = site
         loginStartURL = loginURL
         loginSite = CookieSites.loginSiteIdentifier(site: site, failedURL: loginURL)
-    }
-
-    /// Ready 页字幕提示点「登录」：打开该站点登录窗，登录成功后清缓存并重新解析以拿到平台字幕。
-    func openLoginForPlatformSubtitleHint(_ hint: PlatformSubtitleHint) {
-        guard case .ready(let info) = stage else { return }
-        pendingReadyReanalyzeURL = info.sourceURL
-        let sourceURL = URL(string: info.sourceURL)
-        loginStartURL = sourceURL
-        loginSite = CookieSites.loginSiteIdentifier(site: hint.loginSite, failedURL: sourceURL)
     }
 
     /// 登录窗导出 cookies 成功后调用：关窗并自动重试所有在等这次登录的操作。
@@ -2713,66 +2220,11 @@ final class ViewModel: ObservableObject {
             queue.retryFailedNeedingLogin(site: site)
         }
         pendingQueueLoginSite = nil
-        // Ready 页字幕提示登录：清缓存 + 重新解析，拿到登录后才可见的平台字幕。
-        if let url = pendingReadyReanalyzeURL {
-            pendingReadyReanalyzeURL = nil
-            reanalyzeCurrentReady(url: url)
-        }
-        if case .failed = stage, let action = retryAction {
-            action()
-        }
-    }
-
-    /// 登录后重新解析当前 Ready 页视频：先失效缓存，再重跑 analyze 刷新字幕列表。
-    private func reanalyzeCurrentReady(url: String) {
-        guard case .ready = stage else { return }
-        session += 1
-        let token = session
-        stage = .analyzing
-        parseTask?.cancel()
-        parseTask = Task {
-            self.engine.invalidateInfoCache(for: url)
-            do {
-                let info = try await self.engine.analyze(url: url)
-                guard token == self.session else { return }
-                self.selectedFormatID = info.formats.first?.id
-                self.restoreDownloadOptions(for: info)
-                self.stage = .ready(info)
-            } catch {
-                guard token == self.session else { return }
-                self.fail(error) { [weak self] in self?.reanalyzeCurrentReady(url: url) }
-            }
-        }
     }
 
     func cancelLogin() {
         loginSite = nil
         loginStartURL = nil
         pendingQueueLoginSite = nil
-        pendingReadyReanalyzeURL = nil
-    }
-
-    // MARK: - 私有
-
-    private func fail(_ error: Error, retry: @escaping @MainActor () -> Void) {
-        retryAction = retry
-        let moongateError = error.legacyMoongateError
-        if case .loginRequired(let site)? = moongateError {
-            failedNeedsLogin = site
-            failedLoginURL = nil
-        } else if case .siteCookieRequired(let site, let url, _)? = moongateError {
-            failedNeedsLogin = site
-            failedLoginURL = URL(string: url)
-        } else {
-            failedNeedsLogin = nil
-            failedLoginURL = nil
-            failedNeedsDependency = false
-        }
-        if case .binaryNotFound? = moongateError {
-            failedNeedsDependency = true
-        } else {
-            failedNeedsDependency = false
-        }
-        stage = .failed(error.localizedDescription)
     }
 }
