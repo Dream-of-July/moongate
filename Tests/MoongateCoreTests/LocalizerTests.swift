@@ -385,14 +385,6 @@ final class LocalizerTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.string(L.Update.updateAvailableStatus, language: .en), "Update available")
         XCTAssertEqual(LocalizedStrings.string(L.Update.updateAvailableStatus, language: .zhHans), "有可用更新")
         XCTAssertEqual(LocalizedStrings.string(L.Update.updateAvailableStatus, language: .zhHant), "有可用更新")
-        XCTAssertEqual(
-            LocalizedStrings.format(L.Update.downloadingPercent, language: .zhHant, [42]),
-            "正在下載更新…42%"
-        )
-        XCTAssertEqual(
-            LocalizedStrings.format(L.Update.installDirectoryNotWritable, language: .en, ["/Applications"]),
-            "Moongate cannot write to /Applications, so automatic installation cannot continue. Run as an administrator or download manually from GitHub."
-        )
     }
 
     func testAutoResolvesByPreferredLanguage() {

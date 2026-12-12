@@ -3,35 +3,23 @@ import XCTest
 
 final class UpdateCheckerTests: XCTestCase {
 
-    func testSemVerParsingAndComparison() {
-        XCTAssertEqual(SemVer("v0.4.0"), SemVer(major: 0, minor: 4, patch: 0))
-        XCTAssertEqual(SemVer("0.4"), SemVer(major: 0, minor: 4, patch: 0))
-        XCTAssertEqual(SemVer("1.2.3-beta"), SemVer(major: 1, minor: 2, patch: 3))
-        XCTAssertNil(SemVer("not-a-version"))
-        XCTAssertTrue(SemVer("0.4.0")! > SemVer("0.3.9")!)
-        XCTAssertTrue(SemVer("v1.0.0")! > SemVer("0.99.99")!)
-        XCTAssertFalse(SemVer("0.4.0")! > SemVer("0.4.0")!)
-    }
-
-    func testUpdateErrorsUseUpdateSpecificCopy() throws {
-        let error = MoongateError.updateFailed("更新检查过于频繁（GitHub 限流），请稍后再试。")
-        XCTAssertEqual(error.errorDescription, "检查更新失败：更新检查过于频繁（GitHub 限流），请稍后再试。")
-        XCTAssertFalse(error.errorDescription?.contains("解析视频信息失败") == true)
-
-        let source = try read("Sources", "MoongateCore", "Models.swift")
-        XCTAssertFalse(source.contains("MoongateError.analyzeFailed"))
-        XCTAssertTrue(source.contains("case updateFailed"))
-    }
-
-    func testSwiftUpdateCheckerNoLongerOwnsMacInstallFlow() throws {
-        let source = try read("Sources", "MoongateCore", "UpdateChecker.swift")
-
-        XCTAssertTrue(source.contains("public struct SemVer"))
-        XCTAssertTrue(source.contains("macOS App 内更新从 0.7 起交给 Sparkle"))
-        XCTAssertFalse(source.contains("latestMacUpdate"))
-        XCTAssertFalse(source.contains("isTrustedPackageURL"))
-        XCTAssertFalse(source.contains("browser_download_url"))
-        XCTAssertFalse(source.contains(".pkg"))
+    /// The pre-Sparkle self-installer (GitHub release lookup, .pkg install, its error case)
+    /// must not come back in the macOS sources. Component downloads are a separate path.
+    func testNoSelfManagedMacInstallFlowRemains() throws {
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: packageRoot().appendingPathComponent("Sources/MoongateCore/UpdateChecker.swift").path
+        ))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: packageRoot().appendingPathComponent("make-pkg.sh").path))
+        let models = try read("Sources", "MoongateCore", "Models.swift")
+        XCTAssertFalse(models.contains("case updateFailed"))
+        for parts in [["Sources", "Moongate", "UpdateService.swift"], ["Sources", "Moongate", "UpdateBadgeState.swift"],
+                      ["Sources", "Moongate", "UpdateTaskBlock.swift"]] {
+            let source = try parts.reduce(packageRoot()) { $0.appendingPathComponent($1) }
+            let text = try String(contentsOf: source)
+            for marker in ["latestMacUpdate", "isTrustedPackageURL", "browser_download_url", ".pkg", "productbuild"] {
+                XCTAssertFalse(text.contains(marker), "\(parts.last!) still mentions \(marker)")
+            }
+        }
     }
 
     func testMacUpdaterUsesSparkleInsteadOfSelfManagedInstaller() throws {
@@ -79,7 +67,6 @@ final class UpdateCheckerTests: XCTestCase {
         let zipScript = try read("make-sparkle-zip.sh")
         let appcastScript = try read("make-appcast.sh")
         let dmgScript = try read("make-dmg.sh")
-        let pkgScript = try read("make-pkg.sh")
 
         XCTAssertTrue(zipScript.contains("ditto -c -k --sequesterRsrc --keepParent"))
         XCTAssertTrue(zipScript.contains("MOONGATE_BUILD_NUMBER"))
@@ -90,7 +77,6 @@ final class UpdateCheckerTests: XCTestCase {
         XCTAssertTrue(appcastScript.contains("sparkle:shortVersionString"))
         XCTAssertTrue(appcastScript.contains("docs/appcast.xml"))
         XCTAssertTrue(dmgScript.contains("make-sparkle-zip.sh"))
-        XCTAssertTrue(pkgScript.contains("当前免 Developer ID 更新请使用 Sparkle ZIP"))
     }
 
     private func read(_ parts: String...) throws -> String {

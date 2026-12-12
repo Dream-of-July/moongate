@@ -18,12 +18,11 @@ echo "==> git diff --check"
 git diff --check
 
 echo "==> shell syntax"
-# Equivalent summary: zsh -n build.sh build-windows.sh make-dmg.sh make-pkg.sh make-sparkle-zip.sh make-appcast.sh tools/local_asr_smoke/run-local-asr-smoke.sh
+# Equivalent summary: zsh -n build.sh build-windows.sh make-dmg.sh make-sparkle-zip.sh make-appcast.sh tools/local_asr_smoke/run-local-asr-smoke.sh
 shell_scripts=(
     build.sh
     build-windows.sh
     make-dmg.sh
-    make-pkg.sh
     make-sparkle-zip.sh
     make-appcast.sh
     tools/local_asr_smoke/run-local-asr-smoke.sh

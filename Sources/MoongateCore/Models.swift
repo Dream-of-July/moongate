@@ -7,7 +7,6 @@ public enum MoongateError: LocalizedError, Sendable {
     case binaryNotFound(String)
     case sniffFailed(String)
     case analyzeFailed(String)
-    case updateFailed(String)
     case downloadFailed(String)
     /// 站点风控/会员限制，需要用户在 App 内登录该站点后重试。关联值为站点 host（如 "youtube.com"）。
     case loginRequired(String)
@@ -25,8 +24,6 @@ public enum MoongateError: LocalizedError, Sendable {
             return CoreL10n.t(L.Core.errorSniffFailed, reason)
         case .analyzeFailed(let reason):
             return CoreL10n.t(L.Core.errorAnalyzeFailed, reason)
-        case .updateFailed(let reason):
-            return CoreL10n.t(L.Core.errorUpdateFailed, reason)
         case .downloadFailed(let reason):
             return CoreL10n.t(L.Core.errorDownloadFailed, reason)
         case .loginRequired(let site):
