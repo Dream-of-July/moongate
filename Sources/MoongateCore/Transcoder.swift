@@ -188,18 +188,29 @@ public struct Transcoder: Sendable {
             control?.setActivePID(0)
             try? FileManager.default.removeItem(at: temporary)
         }
-        let (status, tail) = try await YtDlpEngine.runStreamingProcess(
-            executable: ffmpeg,
-            arguments: Self.relabelHEVCArguments(inputPath: file.path, outputPath: temporary.path),
-            stallTimeout: 180,
-            isSuspended: { control?.isPaused ?? false },
-            onStart: { pid in
-                if control?.isCancelled == true {
-                    TaskControlToken.signalTree(pid, SIGKILL)
-                } else {
-                    control?.setActivePID(pid)
+        let (status, tail) = try await YtDlpEngine.runStreaming(
+            ProcessSpec(
+                executable: URL(fileURLWithPath: ffmpeg),
+                arguments: Self.relabelHEVCArguments(inputPath: file.path, outputPath: temporary.path),
+                environment: YtDlpEngine.subprocessEnvironment()
+            ),
+            options: ProcessRunOptions(
+                lineStreams: [.stdout],
+                stderrTailBytes: 16 * 1024,
+                stallTimeout: 180,
+                isSuspended: { control?.isPaused ?? false },
+                stopPolicy: .interruptThenKill(grace: 3, scope: .directChildren),
+                stallStopPolicy: .kill(scope: .directChildren),
+                trimsUnterminatedLastLine: true,
+                eofGrace: 5,
+                onStart: { pid in
+                    if control?.isCancelled == true {
+                        TaskControlToken.signalTree(pid, SIGKILL)
+                    } else {
+                        control?.setActivePID(pid)
+                    }
                 }
-            }
+            )
         ) { _ in }
         if control?.isCancelled == true { throw MoongateError.cancelled }
         guard status == 0 else { throw MoongateError.burnFailed(String(tail.suffix(200))) }
@@ -283,7 +294,7 @@ public struct Transcoder: Sendable {
         // ffmpeg 写临时文件；占位的最后一个参数已是 tmpOutput.path，无需再改。
         // 进度：plan() 的参数不含 -progress（保持其纯净、可被单测精确断言），
         // 这里在输出文件名前插入 `-progress pipe:1 -nostats`，让 ffmpeg 把 out_time_us=
-        // 写到 stdout，runStreamingProcess 的行回调据此换算完成比例、驱动进度条。
+        // 写到 stdout，runStreaming 的行回调据此换算完成比例、驱动进度条。
         var args = p.ffmpegArgs
         if !p.isRemux, let outIndex = args.lastIndex(of: tmpOutput.path) {
             // 转码（重编码）才有意义；remux 是 -c copy 秒级完成，不插进度参数。
@@ -294,18 +305,29 @@ public struct Transcoder: Sendable {
         let duration = await FFmpegBurner.probeDurationSeconds(file: inputFile)
         do {
             defer { control?.setActivePID(0) }
-            let (status, tail) = try await YtDlpEngine.runStreamingProcess(
-                executable: ffmpeg,
-                arguments: args,
-                stallTimeout: 180,
-                isSuspended: { control?.isPaused ?? false },
-                onStart: { pid in
-                    if control?.isCancelled == true {
-                        TaskControlToken.signalTree(pid, SIGKILL)
-                    } else {
-                        control?.setActivePID(pid)
+            let (status, tail) = try await YtDlpEngine.runStreaming(
+                ProcessSpec(
+                    executable: URL(fileURLWithPath: ffmpeg),
+                    arguments: args,
+                    environment: YtDlpEngine.subprocessEnvironment()
+                ),
+                options: ProcessRunOptions(
+                    lineStreams: [.stdout],
+                    stderrTailBytes: 16 * 1024,
+                    stallTimeout: 180,
+                    isSuspended: { control?.isPaused ?? false },
+                    stopPolicy: .interruptThenKill(grace: 3, scope: .directChildren),
+                    stallStopPolicy: .kill(scope: .directChildren),
+                    trimsUnterminatedLastLine: true,
+                    eofGrace: 5,
+                    onStart: { pid in
+                        if control?.isCancelled == true {
+                            TaskControlToken.signalTree(pid, SIGKILL)
+                        } else {
+                            control?.setActivePID(pid)
+                        }
                     }
-                }
+                )
             ) { line in
                 if let frac = FFmpegBurner.parseProgressFraction(line: line, totalSeconds: duration) {
                     progress(frac)

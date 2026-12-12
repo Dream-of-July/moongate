@@ -47,6 +47,8 @@ public enum ProcessStopPolicy: Sendable, Equatable {
     case terminateThenKill(grace: TimeInterval, scope: ProcessKillScope)
     /// SIGKILL to the whole tree at once.
     case killTree
+    /// SIGKILL to `scope` at once (the streaming runner's stall kill: direct children, then the process).
+    case kill(scope: ProcessKillScope)
 }
 
 public struct ProcessRunOptions: Sendable {
@@ -68,6 +70,11 @@ public struct ProcessRunOptions: Sendable {
     /// clock does not run.
     public var isSuspended: (@Sendable () -> Bool)?
     public var stopPolicy: ProcessStopPolicy
+    /// How a stall is stopped, when it differs from `stopPolicy`. nil: `stopPolicy`.
+    public var stallStopPolicy: ProcessStopPolicy?
+    /// Trim spaces and newlines from a streamed pipe's last line when it has no line
+    /// break, as the old streaming runner did. Other lines only lose a trailing CR.
+    public var trimsUnterminatedLastLine: Bool
     /// After the process exits, how long to wait for both pipes to reach EOF.
     /// A grandchild that keeps a pipe open cannot hold the run longer than this.
     public var eofGrace: TimeInterval
@@ -83,6 +90,8 @@ public struct ProcessRunOptions: Sendable {
         stallCheckInterval: TimeInterval? = nil,
         isSuspended: (@Sendable () -> Bool)? = nil,
         stopPolicy: ProcessStopPolicy,
+        stallStopPolicy: ProcessStopPolicy? = nil,
+        trimsUnterminatedLastLine: Bool = false,
         eofGrace: TimeInterval = 5,
         onStart: (@Sendable (Int32) -> Void)? = nil
     ) {
@@ -94,6 +103,8 @@ public struct ProcessRunOptions: Sendable {
         self.stallCheckInterval = stallCheckInterval
         self.isSuspended = isSuspended
         self.stopPolicy = stopPolicy
+        self.stallStopPolicy = stallStopPolicy
+        self.trimsUnterminatedLastLine = trimsUnterminatedLastLine
         self.eofGrace = eofGrace
         self.onStart = onStart
     }
@@ -306,9 +317,12 @@ private final class ProcessRunState: @unchecked Sendable {
             exitingAtSignal = exitingAfter
             lock.unlock()
         }
-        switch options.stopPolicy {
+        let policy = reason == .stalled ? options.stallStopPolicy ?? options.stopPolicy : options.stopPolicy
+        switch policy {
         case .killTree:
             Self.signal(pid, SIGKILL, scope: .tree)
+        case .kill(let scope):
+            Self.signal(pid, SIGKILL, scope: scope)
         case .interruptThenKill(let grace, let scope):
             kill(pid, SIGINT)
             escalate(process, after: grace, scope: scope)
@@ -472,7 +486,8 @@ private final class ProcessRunState: @unchecked Sendable {
         var result: [(ProcessStream, String)] = []
         for stream in [ProcessStream.stdout, .stderr] {
             guard let buffer = buffers[stream], !buffer.isEmpty else { continue }
-            let line = Self.line(from: buffer[...])
+            var line = Self.line(from: buffer[...])
+            if options.trimsUnterminatedLastLine { line = line.trimmingCharacters(in: .whitespacesAndNewlines) }
             if !line.isEmpty { result.append((stream, line)) }
         }
         buffers = [:]

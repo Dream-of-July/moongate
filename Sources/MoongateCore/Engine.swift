@@ -118,6 +118,14 @@ private final class ProcessBox: @unchecked Sendable {
     }
 }
 
+/// Set once by a task cancellation handler, read from process callbacks.
+private final class CancellationFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
+}
+
 /// 流式下载进程的共享状态：stdout 行缓冲（半行拼接）、stderr 尾部、单次 resume 保护。
 /// 进程停滞（看门狗超时无任何输出被强杀）。调用方据此映射为各自的友好错误。
 struct ProcessStalledError: Error {}
@@ -2185,6 +2193,41 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         }
         if state.isCancelled { throw MoongateError.cancelled }
         return (status, state.stderrTail)
+    }
+
+    /// Runs `spec` on `ProcessRunner` with the limits the call site states, delivers stdout
+    /// lines, and maps the end the way `runStreamingProcess` always has: a cancel throws
+    /// `MoongateError.cancelled` (it wins over a stall), a stall throws `ProcessStalledError`,
+    /// a launch failure throws `.downloadFailed`. `onStart` is skipped when the task was
+    /// cancelled before the launch.
+    static func runStreaming(
+        _ spec: ProcessSpec,
+        options: ProcessRunOptions,
+        runner: any ProcessRunning = ProcessRunner(),
+        onLine: @escaping @Sendable (String) -> Void
+    ) async throws -> (status: Int32, stderrTail: String) {
+        let cancelled = CancellationFlag()
+        var options = options
+        if let onStart = options.onStart {
+            options.onStart = { pid in
+                if !cancelled.isSet { onStart(pid) }
+            }
+        }
+        let outcome: ProcessOutcome
+        do {
+            outcome = try await withTaskCancellationHandler {
+                try await runner.run(spec, options: options) { stream, line in
+                    if stream == .stdout { onLine(line) }
+                }
+            } onCancel: {
+                cancelled.set()
+            }
+        } catch let error as ProcessLaunchError {
+            throw MoongateError.downloadFailed("\(CoreL10n.text(en: "Could not start yt-dlp", zhHans: "无法启动 yt-dlp", zhHant: "無法啟動 yt-dlp"))：\(error.underlying)")
+        }
+        if cancelled.isSet || outcome.endReason == .cancelled { throw MoongateError.cancelled }
+        if outcome.endReason == .stalled { throw ProcessStalledError() }
+        return (outcome.status, outcome.stderrTail)
     }
 
     // MARK: - 杂项

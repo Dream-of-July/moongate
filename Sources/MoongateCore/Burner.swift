@@ -275,21 +275,32 @@ public struct FFmpegBurner: SubtitleBurner {
         func run(_ arguments: [String]) async throws -> (status: Int32, stderrTail: String) {
             do {
                 defer { control?.setActivePID(0) }
-                return try await YtDlpEngine.runStreamingProcess(
-                    executable: ffmpeg,
-                    arguments: arguments,
-                    currentDirectory: tempDir,
-                    // ffmpeg 的 -progress 每约 0.5s 必有输出；2 分钟静默 = 真挂死。
-                    stallTimeout: 120,
-                    isSuspended: { control?.isPaused ?? false },
-                    onStart: { pid in
-                        if control?.isCancelled == true {
-                            // 启动瞬间已取消：立即终止进程树。
-                            TaskControlToken.signalTree(pid, SIGKILL)
-                        } else {
-                            control?.setActivePID(pid)
+                return try await YtDlpEngine.runStreaming(
+                    ProcessSpec(
+                        executable: URL(fileURLWithPath: ffmpeg),
+                        arguments: arguments,
+                        environment: YtDlpEngine.subprocessEnvironment(),
+                        currentDirectory: tempDir
+                    ),
+                    options: ProcessRunOptions(
+                        lineStreams: [.stdout],
+                        stderrTailBytes: 16 * 1024,
+                        // ffmpeg 的 -progress 每约 0.5s 必有输出；2 分钟静默 = 真挂死。
+                        stallTimeout: 120,
+                        isSuspended: { control?.isPaused ?? false },
+                        stopPolicy: .interruptThenKill(grace: 3, scope: .directChildren),
+                        stallStopPolicy: .kill(scope: .directChildren),
+                        trimsUnterminatedLastLine: true,
+                        eofGrace: 5,
+                        onStart: { pid in
+                            if control?.isCancelled == true {
+                                // 启动瞬间已取消：立即终止进程树。
+                                TaskControlToken.signalTree(pid, SIGKILL)
+                            } else {
+                                control?.setActivePID(pid)
+                            }
                         }
-                    }
+                    )
                 ) { line in
                     if let fraction = Self.parseProgress(line: line, totalSeconds: totalSeconds) {
                         progress(fraction)
@@ -412,9 +423,20 @@ public struct FFmpegBurner: SubtitleBurner {
     private static func probe(video: URL) async -> ProbeResult {
         guard let ffprobe = locate("ffprobe") else { return ProbeResult() }
         let sink = LineSink()
-        guard let (status, _) = try? await YtDlpEngine.runStreamingProcess(
-            executable: ffprobe,
-            arguments: ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", video.path],
+        guard let (status, _) = try? await YtDlpEngine.runStreaming(
+            ProcessSpec(
+                executable: URL(fileURLWithPath: ffprobe),
+                arguments: ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", video.path],
+                environment: YtDlpEngine.subprocessEnvironment()
+            ),
+            // No stall watchdog and no timeout, as before.
+            options: ProcessRunOptions(
+                lineStreams: [.stdout],
+                stderrTailBytes: 16 * 1024,
+                stopPolicy: .interruptThenKill(grace: 3, scope: .directChildren),
+                trimsUnterminatedLastLine: true,
+                eofGrace: 5
+            ),
             onLine: { sink.append($0) }
         ), status == 0,
         let object = try? JSONSerialization.jsonObject(with: Data(sink.text.utf8)),
