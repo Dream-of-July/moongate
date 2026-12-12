@@ -19,43 +19,87 @@ public class ReleaseSurfaceTests
 
     private static string Read(params string[] parts) => File.ReadAllText(Path.Combine([RepoRoot(), .. parts]));
 
-    // Single source of truth for the release version surfaces. Bumping a release means changing
-    // these two constants and running this test — every packaging/doc surface is asserted against
-    // them, so a missed file fails loudly instead of shipping a split version (as 0.8.1 did).
-    private const string ReleaseVersion = "0.8.2";
-    private const string BuildNumber = "8201";
+    // The release version and build number are written once, in VERSION and BUILD_NUMBER at the
+    // repository root. Every script reads them from there; docs that name a versioned file must
+    // agree with them. Bumping a release means editing those two files and running this test.
+    private static string ReleaseVersion => Read("VERSION").Trim();
+    private static string BuildNumber => Read("BUILD_NUMBER").Trim();
+
+    private const string ReadsVersionFile = "$(<\"$PROJ_DIR/VERSION\")";
+    private const string ReadsBuildNumberFile = "$(<\"$PROJ_DIR/BUILD_NUMBER\")";
+
+    // Every file that used to carry its own copy of the version or build number.
+    private static readonly string[][] VersionedReleaseFiles =
+    [
+        ["build.sh"],
+        ["build-windows.sh"],
+        ["make-dmg.sh"],
+        ["make-sparkle-zip.sh"],
+        ["make-appcast.sh"],
+        ["tools", "release_candidate", "run-preflight.sh"],
+        ["windows", "installer", "installer.nsi"],
+        [".github", "workflows", "windows-release.yml"],
+    ];
+
+    [Fact]
+    public void VersionFilesHoldOneWellFormedVersionAndBuildNumber()
+    {
+        Assert.Matches(@"^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9]+)*$", ReleaseVersion);
+        Assert.Matches(@"^[0-9]+$", BuildNumber);
+        Assert.Single(Read("VERSION").Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        Assert.Single(Read("BUILD_NUMBER").Split('\n', StringSplitOptions.RemoveEmptyEntries));
+    }
 
     [Fact]
     public void ReleaseVersionSurfacesAreConsistentAcrossMacAndWindows()
     {
-        Assert.Contains($"VERSION=\"${{MOONGATE_VERSION:-{ReleaseVersion}}}\"", Read("build-windows.sh"));
-        Assert.Contains($"VERSION=\"${{MOONGATE_VERSION:-{ReleaseVersion}}}\"", Read("make-dmg.sh"));
-        Assert.Contains($"APP_VERSION=\"${{MOONGATE_VERSION:-{ReleaseVersion}}}\"", Read("build.sh"));
-        Assert.Contains($"APP_BUILD_NUMBER=\"${{MOONGATE_BUILD_NUMBER:-{BuildNumber}}}\"", Read("build.sh"));
+        Assert.Contains($"VERSION=\"${{MOONGATE_VERSION:-{ReadsVersionFile}}}\"", Read("build-windows.sh"));
+        Assert.Contains($"VERSION=\"${{MOONGATE_VERSION:-{ReadsVersionFile}}}\"", Read("make-dmg.sh"));
+        Assert.Contains($"APP_VERSION=\"${{MOONGATE_VERSION:-{ReadsVersionFile}}}\"", Read("build.sh"));
+        Assert.Contains($"APP_BUILD_NUMBER=\"${{MOONGATE_BUILD_NUMBER:-{ReadsBuildNumberFile}}}\"", Read("build.sh"));
         Assert.Contains("<string>$APP_VERSION</string>", Read("build.sh"));
         Assert.Contains("<string>$APP_BUILD_NUMBER</string>", Read("build.sh"));
-        Assert.Contains($"VERSION=\"${{MOONGATE_VERSION:-{ReleaseVersion}}}\"", Read("make-sparkle-zip.sh"));
-        Assert.Contains($"BUILD_NUMBER=\"${{MOONGATE_BUILD_NUMBER:-{BuildNumber}}}\"", Read("make-sparkle-zip.sh"));
-        Assert.Contains($"VERSION=\"${{MOONGATE_VERSION:-{ReleaseVersion}}}\"", Read("make-appcast.sh"));
-        Assert.Contains($"BUILD_NUMBER=\"${{MOONGATE_BUILD_NUMBER:-{BuildNumber}}}\"", Read("make-appcast.sh"));
+        Assert.Contains($"VERSION=\"${{MOONGATE_VERSION:-{ReadsVersionFile}}}\"", Read("make-sparkle-zip.sh"));
+        Assert.Contains($"BUILD_NUMBER=\"${{MOONGATE_BUILD_NUMBER:-{ReadsBuildNumberFile}}}\"", Read("make-sparkle-zip.sh"));
+        Assert.Contains($"VERSION=\"${{MOONGATE_VERSION:-{ReadsVersionFile}}}\"", Read("make-appcast.sh"));
+        Assert.Contains($"BUILD_NUMBER=\"${{MOONGATE_BUILD_NUMBER:-{ReadsBuildNumberFile}}}\"", Read("make-appcast.sh"));
         Assert.Contains("INSTALL_DIR=\"${INSTALL_DIR:-/Applications}\"", Read("build.sh"));
         Assert.Contains($"Moongate-macOS-v{ReleaseVersion}.zip", Read("README.md"));
 
         var workflow = Read(".github", "workflows", "windows-release.yml");
-        Assert.Contains($"default: v{ReleaseVersion}", workflow);
-        Assert.Contains($"default: {ReleaseVersion}", workflow);
+        Assert.DoesNotContain("default:", workflow);
         Assert.Contains("$expectedTag = \"v${{ inputs.version }}\"", workflow);
         Assert.Contains("Release tag/version mismatch", workflow);
+        Assert.Contains("(Get-Content -Raw VERSION).Trim()", workflow);
+        Assert.Contains("Release version mismatch: VERSION file says", workflow);
 
-        Assert.Contains($"!define APPVERSION \"{ReleaseVersion}\"", Read("windows", "installer", "installer.nsi"));
-
-        // Prevent the 0.8.1-style split: the Sparkle build number must agree with build.sh.
-        Assert.Contains($"BUILD_NUMBER=\"${{MOONGATE_BUILD_NUMBER:-{BuildNumber}}}\"", Read("make-sparkle-zip.sh"));
-        Assert.Contains($"APP_BUILD_NUMBER=\"${{MOONGATE_BUILD_NUMBER:-{BuildNumber}}}\"", Read("build.sh"));
+        // The installer has no fallback version: it must be told one (build-windows.sh and the
+        // workflow both pass /DAPPVERSION), so a stale default can never ship.
+        var installer = Read("windows", "installer", "installer.nsi");
+        Assert.Contains("!ifndef APPVERSION\n  !error", installer.Replace("\r\n", "\n"));
+        Assert.DoesNotContain("!define APPVERSION", installer);
+        Assert.Contains("-DAPPVERSION=\"$VERSION\"", Read("build-windows.sh"));
 
         // README badge + CHANGELOG section must track the release too.
         Assert.Contains($"version-{ReleaseVersion}-", Read("README.md"));
         Assert.Contains($"## {ReleaseVersion}", Read("CHANGELOG.md"));
+    }
+
+    [Fact]
+    public void NoReleaseFileCarriesASecondHardCodedVersion()
+    {
+        var hardCodedDefault = new System.Text.RegularExpressions.Regex(
+            @"MOONGATE_[A-Z_]*(VERSION|BUILD_NUMBER):-[0-9]");
+        foreach (var parts in VersionedReleaseFiles)
+        {
+            var text = Read(parts);
+            var name = string.Join("/", parts);
+            Assert.False(hardCodedDefault.IsMatch(text), $"{name} hard-codes a version default; read VERSION/BUILD_NUMBER instead.");
+            Assert.False(text.Contains(ReleaseVersion, StringComparison.Ordinal), $"{name} contains a literal copy of the version {ReleaseVersion}.");
+            Assert.False(
+                System.Text.RegularExpressions.Regex.IsMatch(text, $@"(?<![0-9]){BuildNumber}(?![0-9])"),
+                $"{name} contains a literal copy of the build number {BuildNumber}.");
+        }
     }
 
     [Fact]
@@ -388,7 +432,7 @@ public class ReleaseSurfaceTests
         var preflight = File.ReadAllText(preflightPath);
         var vmPreflight = File.ReadAllText(vmPreflightPath);
 
-        Assert.Contains(ReleaseVersion, preflight);
+        Assert.Contains("RC_VERSION=\"${MOONGATE_RC_VERSION:-$(<\"$PROJ_DIR/VERSION\")}\"", preflight);
         Assert.Contains("PROJ_DIR=\"${0:a:h:h:h}\"", preflight);
         Assert.Contains("git diff --check", preflight);
         Assert.Contains("python3 -m unittest discover -s tools/subtitle_timing_eval/tests", preflight);

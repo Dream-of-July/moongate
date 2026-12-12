@@ -4,6 +4,61 @@
 
 This project follows semantic versioning (major.minor.patch).
 
+## Unreleased
+
+The macOS app gets a new interface and task handling. Recognition, segmentation, translation, and subtitle timing algorithms are unchanged. On Windows this round only fixes one misreported error.
+
+### Requires macOS 26
+
+- The minimum system is now macOS 26. On macOS 14 or 15, stay on 0.8.2.
+
+### New main window
+
+- Downloaded videos appear in a cover grid, or a list; multi-select, sorting, Quick Look with Space, and drag to Finder.
+- Adding a video: press ⌘V in the window, drag a link in, or click ＋. Three choices (Video Only, Subtitle File, Burn In Subtitles) start with 1, 2, or 3, without covering the window. Translation language and quality remember your last choice.
+- Tasks in progress show progress on their cover and under Activity in the toolbar; the Dock icon shows overall progress.
+- The old three-pane window, the new-download sheet, and the welcome screen are gone.
+
+### Playback and subtitles
+
+- Open a video to play it full-window with subtitles over the picture; switch between original, translation, bilingual, or off at any time.
+- The transcript on the right can be searched and clicked to jump; double-click a line to fix a typo, and revert it any time.
+- Library search also matches subtitle text.
+- Any video can later export a subtitle file (SRT, VTT, TXT) or produce a copy with subtitles burned in.
+- Import videos from your Mac (drag them in, or File › Import Videos…) to recognise, translate, or burn subtitles.
+
+### Download components
+
+- yt-dlp and deno are now downloaded and updated by the app, no Homebrew needed; it checks at most once a day and, on a "component too old" failure, updates and retries once.
+- ffmpeg still needs to be installed with Homebrew.
+
+### Tasks aren't lost
+
+- Closing the main window doesn't stop tasks; click the Dock icon or a completion notification to come back.
+- The Mac doesn't fall asleep while downloading.
+- After a force quit, crash, or power loss, the next launch picks tasks back up, continuing partial downloads. Steps that would cost money again (cloud recognition, LLM translation) ask first. A normal quit (⌘Q) still stops and cleans up running tasks.
+
+### When something fails
+
+- Each failure is one sentence with one button that fixes it, such as sign in, update components, or retry; it survives a restart.
+- "Component too old" and "missing runtime component" used to be reported as network or rate-limit problems; they are now reported as what they are (also fixed on Windows).
+- Free disk space is checked before downloading.
+- New Help › Export Diagnostics…: a text file without cookies or keys for someone helping you debug.
+
+### Library
+
+- Opens libraries from earlier versions; if it can't, it says why and offers Restore from Backup….
+- New File › Find Videos on Disk… brings back videos in the downloads folder that aren't in the library.
+- Settings no longer offers moving the whole downloads folder to the Trash.
+
+### Command line
+
+- New `moongate-cli run`: processes a link or local video through the same pipeline as the app, keeping everything in the `--state-dir` directory; paid steps don't run without `--allow-paid`; continue after a force kill with `--resume`.
+
+### Internal
+
+- The version and build number are written once, in `VERSION` and `BUILD_NUMBER` at the repository root. Packaging scripts, the installer, and the release workflow read them from there, and a test blocks any second hard-coded copy.
+
 ## 0.8.2
 
 A subtitle-quality and release-hygiene follow-up to 0.8.1.

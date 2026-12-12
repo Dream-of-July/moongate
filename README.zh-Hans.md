@@ -8,26 +8,39 @@
 ![version](https://img.shields.io/badge/version-0.8.2-1f1f1f?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-1f1f1f?style=flat-square)
 
-粘贴视频链接，选好清晰度和字幕，下载即可——可选在存入本地前用 AI 总结、翻译或烧录字幕。macOS 与 Windows 原生 App。
+粘贴视频链接，选一种字幕形态就开始下载；下好的视频放在封面网格里，点开整页播放，字幕浮在画面上。macOS 与 Windows 原生 App。
 
 > 本产品自 0.4 版正式定名为「月之门」（Moongate）。Bundle 标识 `com.moongate.app`，安装为 `月之门.app`。
 
-## 工作方式
+## 系统要求
 
-1. **解析链接** — yt-dlp 原生支持的链接（YouTube、Vimeo、B 站、直链 mp4 等）直接解析；其他网页会自动嗅探内嵌视频（`og:video`、`<video>` 标签、YouTube/Vimeo iframe、`data-videoid`），列出候选。
-2. **选择** — 清晰度按档位列出，带估算大小和 HDR 标记；字幕区分真实字幕与自动生成字幕。可保持源容器或转码到 MP4/MKV。
-3. **AI 总结**（可选）— 下载前先让 AI 概述视频内容，避免下错。
-4. **下载** — yt-dlp 与 ffmpeg 完成下载、合并、可选的字幕翻译与烧录，以及转码。
+- macOS 26 或更新版本（下文的 macOS 功能都以此为准）。
+- 下载视频要用 ffmpeg，需要先用 Homebrew 安装：`brew install ffmpeg`。
+
+## 怎么用（macOS）
+
+1. **添加** — 在窗口任意位置按 ⌘V，或把链接拖进窗口，也可以点工具栏的 ＋（⌘N）。浮层里有三个选项，没有预选：
+   - **只下载视频**
+   - **字幕文件** — 视频不改动，播放时字幕可开关，可切原文、译文、双语
+   - **字幕压进画面** — 另存一份带字幕的视频，任何播放器都能看
+
+   按 1、2、3 选中就开始。下方可以选翻译成哪种语言（含"不翻译"）和画质，这两项记住上次的值。
+2. **看进度** — 条目立刻出现在网格里，封面上显示进度；所有进行中的任务汇总在工具栏的"活动"里，Dock 图标也显示总进度。
+3. **播放** — 点开条目整页播放。字幕浮在画面上，原文、译文、双语、关闭随时切；右侧的字幕稿可以搜索、点句跳转、双击改错字。
+4. **导出** — 任何条目事后都能导出字幕文件（SRT、VTT、TXT），或生成一份压好字幕的视频。
 
 ## 主要功能
 
-- **AI 视频总结** — 选片页一键概述内容（优先字幕，无字幕时用简介）。
-- **HDR / 杜比视界** — 识别 HDR 片源；可开 HDR 开关，默认 mkv 封装保真。
-- **转码** — 把结果 remux 或转码到 MP4（H.264/H.265）或 MKV。HDR→H.265 保留 10-bit HDR；HDR→H.264 会 tonemap 成 SDR 并提示。
-- **HDR 保真烧字幕** — 在 HDR 画面上烧录字幕（libx265 10-bit + HDR10 元数据透传）。
-- **字幕翻译** — Anthropic / OpenAI 兼容 API，或本地 Apple 引擎。
-- **统一 AI 设置** — 翻译与总结共享一份默认配置，各自可跟随默认或单独配置。
-- **按需登录** — 站点需要登录时，失败任务提供「去登录」，打开站点保存 cookies 后重试。
+- **资料库** — 封面网格，可切列表；多选、排序、空格预览、拖到访达。搜索也会搜字幕内容。
+- **本地视频** — 把视频文件拖进窗口，或用「文件 › 导入视频…」（⇧⌘I），也能识别、翻译、压字幕。
+- **字幕来源** — 优先用平台字幕；没有时在本机识别，也可以开启云端识别（要你手动开启并同意上传）。
+- **字幕翻译** — Apple 翻译，或 Anthropic / OpenAI 兼容的服务。
+- **HDR / 杜比视界** — 识别 HDR 片源；HDR→H.265 保留 10-bit HDR，HDR→H.264 会转成 SDR 并提示。
+- **下载组件自己管** — yt-dlp 和 deno 由 App 下载、校验、每天检查一次更新，遇到"组件过旧"会自动更新后重试。ffmpeg 仍来自 Homebrew。
+- **不丢活** — 关掉主窗口任务照常进行；下载时阻止电脑休眠。App 被强制退出、崩溃或断电后，下次打开会接着做。正常退出（⌘Q）会停止并清理正在进行的任务。要重新花钱的步骤（云端识别、大模型翻译）会先问你。
+- **出错给出路** — 每个失败只说一句话，配一个能解决问题的按钮（去登录、更新组件、重试等），重启后仍在。
+- **按需登录** — 站点需要登录时，在 App 里打开站点登录，保存 cookies 后重试。
+- **导出诊断** — 「帮助 › 导出诊断…」生成一份文本文件，不含 cookie 和密钥，方便别人帮你排查。
 - **自助更新** — macOS 用 Sparkle（appcast + GitHub Releases）；Windows 走独立安装器。
 
 ## 安装
@@ -40,10 +53,7 @@
 
 构建产物放在 `~/Library/Caches/vdl-build`——本仓库位于 iCloud 同步的 `~/Documents` 下，产物留在项目内会破坏代码签名。App 安装到 `/Applications/月之门.app`。
 
-运行时媒体工具来自 Homebrew：
-
-- `yt-dlp`（建议 ≥ 2026.06.09，旧版会被 YouTube 风控拦截）
-- `ffmpeg` / `ffprobe`
+版本号和构建号只写在仓库根目录的 `VERSION` 和 `BUILD_NUMBER` 里，所有打包脚本都从这里读；临时覆盖可以设 `MOONGATE_VERSION`、`MOONGATE_BUILD_NUMBER`。
 
 App 自身仅通过 SwiftPM 引入 Sparkle 2，用于 macOS 自更新。
 
@@ -57,28 +67,33 @@ App 自身仅通过 SwiftPM 引入 Sparkle 2，用于 macOS 自更新。
 
 产出 `Moongate-Windows-Setup-v0.8.2.exe`（附 `.sha256`）。双击安装、无需管理员权限，首次启动自动下载 yt-dlp / ffmpeg / deno。详见 [docs/WINDOWS.zh-Hans.md](docs/WINDOWS.zh-Hans.md)。
 
-## AI 设置
+## 翻译服务
 
-设置页把翻译与总结统一为「AI 设置」：先配置一份默认引擎，二者默认跟随，也可各自单独配置。
+在设置里选一种：
 
-**云端 API** — 模型名可先留空，填好地址和凭证后点「拉取模型」从服务端 `/v1/models` 取真实列表：
+- **Apple 翻译**（仅 macOS）— 系统翻译框架，无需地址和凭证；设置里显示它是否可用，缺语言包时可以直接打开系统设置去下载。
+- **Anthropic 兼容** — Anthropic 官方 API、公司 Claude 网关，或把 Anthropic 协议映射到其他模型的网关。
+- **OpenAI 兼容** — 地址填 `https://api.openai.com`，凭证填 OpenAI API key。
 
-- **Anthropic 兼容** — Anthropic 官方 API、公司 Claude 网关，或把 Anthropic 协议映射到 DeepSeek 等模型的网关。
-- **OpenAI 兼容** — OpenAI Responses API。地址填 `https://api.openai.com`，凭证填 OpenAI API key。
-
-**Apple 引擎**（仅 macOS，运行时检测，无需地址/凭证）：
-
-- **Apple Translation** — 系统翻译框架，仅翻译。
-- **Apple Intelligence** — 本地 Foundation 模型，可翻译也可总结。
-- **Apple PCC / Cloud Pro** — 受系统版本与资格限制，不可用时如实说明原因，不假装可用。
-
-> 总结需要「文本生成」能力：仅 Apple Translation 的引擎不能总结，设置里会提示而非静默失败。
+API 服务填地址、模型名和凭证；凭证存在钥匙串里。
 
 ## 命令行
 
 发布命令名是 `moongate-cli`；SwiftPM target 源码位于 `Sources/moongate-cli/`。
 
-不开 GUI 也能跑完整流程：
+`run` 走和 App 相同的流程（下载 → 识别或选字幕 → 翻译 → 压字幕），设置、任务记录、下载组件和产出都放在 `--state-dir` 指定的目录里，不碰 App 自己的资料：
+
+```sh
+swift run --scratch-path ~/Library/Caches/vdl-build moongate-cli run <链接或本地视频> \
+    --state-dir <目录> [--choice video|subtitles|burn] [--translate <语言>|--no-translate] [--allow-paid] [--dry-run]
+swift run --scratch-path ~/Library/Caches/vdl-build moongate-cli run --resume <任务ID> --state-dir <目录>
+```
+
+- 会产生费用的步骤（云端识别、大模型翻译）不加 `--allow-paid` 不运行。
+- 链接只用 `--state-dir/cookies/<站点>.txt` 里的登录信息。
+- 按 Ctrl-C 会取消任务并停掉它启动的子进程；被强制结束后用 `--resume` 接着做。
+
+单步命令仍可用：
 
 ```sh
 swift run --scratch-path ~/Library/Caches/vdl-build moongate-cli resolve <url>
@@ -87,11 +102,7 @@ swift run --scratch-path ~/Library/Caches/vdl-build moongate-cli download <url> 
     --video-id <id> --format <formatID> [--subs en] [--auto-subs zh-Hans] [--dest <路径>]
 ```
 
-## 性能与队列
-
-- 并发上限（设置 → 性能）：默认同时下载 3、同时烧录 2。超出的任务显示「排队中」；**暂停一个会把空位让给下一个**。
-- 字幕翻译单任务内 3 路并发请求。
-- 停滞看门狗会中止卡住的下载 / 烧录 / HLS 字幕步骤（10 / 2 / 1 分钟）并允许重试。
+完整用法见 `moongate-cli` 不带参数时的输出。
 
 ## 平台支持
 
@@ -99,9 +110,10 @@ macOS 与 Windows 是发布中的原生 App。iOS 与 Android 仍是开发中的
 
 ## 已知限制
 
+- 没装 Homebrew 的 Mac 要先装 ffmpeg 才能下载。
 - macOS 首次写入 `~/Downloads` 会弹一次系统授权，允许即可。
 - 仅下载你有权访问的公开视频；不绕过任何 DRM 或付费墙。
-- 构建为 ad-hoc 签名（无 Apple Developer Program / 公证），首次启动可能需要手动确认。
+- 没有 Apple Developer Program 签名和公证：本机 `./build.sh` 安装时用这台 Mac 上的 Apple Development 证书签名（没有证书就用临时签名），打包给别人的 ZIP / DMG 是临时签名，首次启动可能需要手动确认。
 
 ## 许可
 
