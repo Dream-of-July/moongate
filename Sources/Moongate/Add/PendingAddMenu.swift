@@ -43,7 +43,8 @@ enum PendingAddFix {
     enum Call: Equatable {
         /// Sign in, then retry these cards if it worked.
         case login(site: String, url: URL?, retrying: [UUID])
-        /// yt-dlp or deno: update or install them, then retry these cards if anything changed.
+        /// yt-dlp or deno: update or install them, then retry these cards once unless the
+        /// repair failed or the environment overrides the component.
         case repairComponents(DownloadComponentRepair, retrying: [UUID])
         /// ffmpeg from Homebrew: open the component sheet, then retry these cards if it worked.
         case componentSheet(retrying: [UUID])
@@ -105,12 +106,12 @@ enum PendingAddFix {
     /// Double-clicking a failed card does the same as its first menu item.
     static func perform(_ issue: NewDownloadIssue, entryID: UUID, adds: AddQueue, model: ViewModel) {
         let retry: @MainActor ([UUID]) -> Void = { [weak adds] ids in adds?.retry(ids) }
+        // Only asked for a failure that names no component and has no type: then no ffmpeg at
+        // all (nothing can merge) means the sheet. Burning subtitles is typed and routed apart.
         let ffmpegMissing: () -> Bool = {
             // Component management off: the sheet is the only fix, so no need to look.
             guard adds.components != nil else { return true }
-            return model.components.hasLoadedStatuses
-                ? model.components.ffmpegMissing
-                : DependencySetup.missing.contains { $0.id == "ffmpeg" }
+            return model.components.isMergingFFmpegMissing()
         }
         var call = call(for: issue, entryID: entryID, entries: adds.entries, ffmpegMissing: ffmpegMissing)
         if case .repairComponents(_, let ids) = call, adds.components == nil {

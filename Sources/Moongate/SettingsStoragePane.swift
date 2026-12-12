@@ -29,14 +29,26 @@ extension SettingsView {
             Text(localizer.t(L.Components.ffmpegFooter))
         }
         .task {
-            await model.components.refreshStatuses()
             await refreshComponentStatus()
         }
     }
 
+    /// 只在这台 Mac 上看看：不联网，也不安装任何东西。ffmpeg 的两个问题（有没有、能不能压字幕）
+    /// 由同一个服务回答；能压字幕的那个与 DependencySetup、压制器同一口径（见 ComponentService.standard）。
+    private func refreshComponentStatus() async {
+        if model.components.isEnabled {
+            await model.components.refreshStatuses()
+        } else {
+            await model.components.refreshFFmpeg()
+        }
+    }
+
+    /// One check for both questions (is there an ffmpeg, can it burn subtitles), so the row
+    /// shows 「来自 Homebrew」 only when one is there and says when burning needs ffmpeg-full.
     private var ffmpegRow: some View {
-        LabeledContent {
-            if componentStatus == .missing(1) || isFfmpegMissing {
+        let state = model.components.ffmpegRowState
+        return LabeledContent {
+            if state.offersInstall {
                 Button(localizer.t(L.Settings.componentsInstall)) {
                     openComponentSetup()
                 }
@@ -45,42 +57,16 @@ extension SettingsView {
             VStack(alignment: .leading, spacing: 2) {
                 Text(localizer.t(L.Dependency.purposeFfmpeg))
                     .help("ffmpeg")
-                Text("ffmpeg · " + localizer.t(ffmpegSourceKey))
+                Text("ffmpeg · " + localizer.t(state.sourceKey))
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                if state.needsFullForBurning {
+                    Text(localizer.t(L.Components.ffmpegCannotBurn))
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                }
             }
         }
-    }
-
-    private var ffmpegState: DownloadComponentRowState? {
-        guard model.components.hasLoadedStatuses else { return nil }
-        return DownloadComponentRowState.rows(
-            statuses: model.components.statuses,
-            ffmpeg: model.components.ffmpegLocation
-        ).first { $0.id == "ffmpeg" }
-    }
-
-    private var isFfmpegMissing: Bool {
-        if let ffmpegState { return ffmpegState.source == .missing }
-        return false
-    }
-
-    private var ffmpegSourceKey: String {
-        if let ffmpegState { return ffmpegState.sourceKey }
-        switch componentStatus {
-        case .missing: return L.Components.notInstalled
-        case .ready: return L.Components.sourceHomebrew
-        case .unknown, .checking: return L.Dependency.summaryChecking
-        }
-    }
-
-    /// 只在这台 Mac 上看看能压字幕的 ffmpeg 在不在：不联网，也不安装任何东西。
-    private func refreshComponentStatus() async {
-        componentStatus = .checking
-        let ffmpegMissing: Bool = await Task.detached(priority: .userInitiated) {
-            DependencySetup.check().contains { $0.id == "ffmpeg" && !$0.isInstalled }
-        }.value
-        componentStatus = ffmpegMissing ? .missing(1) : .ready
     }
 
     /// 组件面板由主窗口呈现：先保存草稿，再把设置收起、把主窗口带到前面。

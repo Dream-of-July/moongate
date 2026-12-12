@@ -28,6 +28,16 @@ extension ComponentManager: ComponentManaging {}
 
 // MARK: Repair routing
 
+/// Which component problem a failure is, when the code that produced it knows. Routing by
+/// this type comes before reading the failure text.
+enum ComponentProblem: Equatable, Sendable {
+    /// Burning subtitles needs an ffmpeg that can render them (libass, Homebrew's ffmpeg-full).
+    /// A plain ffmpeg that can only merge does not help.
+    case subtitleRenderer
+    /// The app could not prepare yt-dlp and deno before a read or a download.
+    case preparation
+}
+
 /// What fixes a failure that names a download component. yt-dlp and deno are prepared by
 /// the app; ffmpeg still comes from Homebrew, so only it opens the component sheet.
 enum DownloadComponentRepair: Equatable, Sendable {
@@ -56,9 +66,32 @@ enum DownloadComponentRepair: Equatable, Sendable {
         "deno", "javascript runtime", "js runtime", "script runtime",
     ]
 
-    /// The repair for a classified failure. `text` is the shown reason plus its detail;
-    /// `ffmpegMissing` is asked only when the text names no component (for example the
-    /// generic "burning in subtitles needs the video processing component").
+    /// The repair for a typed component problem.
+    static func repair(for problem: ComponentProblem) -> DownloadComponentRepair {
+        switch problem {
+        case .subtitleRenderer: return .homebrewSheet
+        case .preparation: return .install
+        }
+    }
+
+    /// A problem recognisable from text the app wrote itself, in any of its languages
+    /// (queue failures are kept as text only).
+    static func problem(in text: String) -> ComponentProblem? {
+        let lower = text.lowercased()
+        func mentions(_ key: String) -> Bool {
+            ResolvedLanguage.allCases.contains { language in
+                lower.contains(LocalizedStrings.string(key, language: language).lowercased())
+            }
+        }
+        if mentions(L.Download.failureSubtitleComponentMissing) { return .subtitleRenderer }
+        if mentions(L.Components.preparationFailed) { return .preparation }
+        return nil
+    }
+
+    /// The repair for a classified failure. `text` is the shown reason plus its detail.
+    /// `ffmpegMissing` means "no ffmpeg at all, so nothing can merge": it is asked only when
+    /// the text names no component. Burning subtitles needs more than that (an ffmpeg with
+    /// libass); that failure is routed by `ComponentProblem.subtitleRenderer` instead.
     static func repair(
         kind: LinkFailureKind?,
         text: String,
@@ -68,6 +101,7 @@ enum DownloadComponentRepair: Equatable, Sendable {
         case .componentOutdated:
             return .update(.outdatedDownloader)
         case .componentMissing:
+            if let problem = problem(in: text) { return repair(for: problem) }
             let lower = text.lowercased()
             if ffmpegMarkers.contains(where: lower.contains) { return .homebrewSheet }
             if runtimeMarkers.contains(where: lower.contains) { return .update(.missingScriptRuntime) }
@@ -93,6 +127,7 @@ enum DownloadComponentRepair: Equatable, Sendable {
     /// For an add card's failure.
     static func repair(for issue: NewDownloadIssue, ffmpegMissing: () -> Bool) -> DownloadComponentRepair? {
         guard issue.recovery == .components else { return nil }
+        if let problem = issue.componentProblem { return repair(for: problem) }
         return repair(
             kind: issue.kind,
             text: [issue.reason, issue.detail ?? ""].joined(separator: " "),
@@ -102,8 +137,103 @@ enum DownloadComponentRepair: Equatable, Sendable {
 }
 
 /// Preparing failed and there was no Homebrew/PATH copy to fall back on.
-struct ComponentPreparationFailed: Error, Equatable {
+struct ComponentPreparationFailed: Error, Equatable, Sendable {
     let reason: String
+
+    /// The sanitized cause, safe to show (no paths, tokens or query strings).
+    var shownReason: String { LinkFailureClassifier.sanitizedReason(reason) }
+
+    /// The queue's failure text: the marker sentence (it keeps the components fix action and
+    /// is recognised as `ComponentProblem.preparation`) followed by the cause.
+    var queueReason: String {
+        let marker = CoreL10n.t(L.Components.preparationFailed)
+        return shownReason.isEmpty ? marker : marker + " " + shownReason
+    }
+}
+
+/// What a repair did, as far as retrying is concerned.
+enum ComponentRepairOutcome: Equatable, Sendable {
+    /// Something was installed or updated.
+    case changed
+    /// Already the latest: nothing changed now, though it may have changed meanwhile.
+    case unchanged
+    /// The update failed, or every component is an environment override the app never replaces.
+    case failed
+    /// The caller stopped waiting (its task was cancelled). The repair itself goes on.
+    case cancelled
+
+    /// The person asked for this repair: try once more unless it could not have helped.
+    var allowsRequestedRetry: Bool { self == .changed || self == .unchanged }
+
+    static func of(_ outcomes: [ComponentUpdateOutcome]) -> ComponentRepairOutcome {
+        var sawChange = false
+        var sawFailure = false
+        var allOverridden = !outcomes.isEmpty
+        for outcome in outcomes {
+            switch outcome {
+            case .installed, .updated:
+                sawChange = true
+                allOverridden = false
+            case .failed:
+                sawFailure = true
+                allOverridden = false
+            case .overriddenByEnvironment:
+                break
+            case .alreadyCurrent, .notDue:
+                allOverridden = false
+            }
+        }
+        if sawChange { return .changed }
+        if sawFailure || allOverridden { return .failed }
+        return .unchanged
+    }
+}
+
+/// Waits for a shared task's value but gives up as soon as the waiting task is cancelled; the
+/// shared task keeps running for everyone else.
+private final class CancellableWait<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value?, Never>?
+    private var early: Value??
+    private var finished = false
+
+    static func value(of task: Task<Value, Never>) async -> Value? {
+        let wait = CancellableWait<Value>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                wait.install(continuation)
+                Task { wait.resume(await task.value) }
+            }
+        } onCancel: {
+            wait.resume(nil)
+        }
+    }
+
+    private func install(_ continuation: CheckedContinuation<Value?, Never>) {
+        lock.lock()
+        if let early {
+            finished = true
+            lock.unlock()
+            continuation.resume(returning: early)
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    private func resume(_ value: Value?) {
+        lock.lock()
+        guard !finished else { lock.unlock(); return }
+        guard let continuation else {
+            if early == nil { early = .some(value) }
+            lock.unlock()
+            return
+        }
+        finished = true
+        self.continuation = nil
+        lock.unlock()
+        continuation.resume(returning: value)
+    }
 }
 
 // MARK: Service
@@ -169,9 +299,15 @@ final class ComponentService {
     }
 
     private(set) var statuses: [ManagedComponentStatus] = []
-    /// Where ffmpeg (from Homebrew) is, or nil when it is missing.
+    /// Where any ffmpeg (from Homebrew) is, or nil when there is none. Enough to merge
+    /// downloaded streams; not necessarily able to burn subtitles.
     private(set) var ffmpegLocation: ComponentLocator.Location?
+    /// The ffmpeg able to burn subtitles (libass), found the same way as `DependencySetup` and
+    /// the burner; nil when there is none.
+    private(set) var subtitleRendererFFmpegPath: String?
     private(set) var hasLoadedStatuses = false
+    /// Both ffmpeg lookups ran at least once.
+    private(set) var hasProbedFFmpeg = false
     /// A first-use preparation or a failure-driven update that cards and queue items wait on.
     private(set) var activity: Activity?
     private(set) var manualOperation: ManualOperation?
@@ -181,10 +317,14 @@ final class ComponentService {
 
     @ObservationIgnored private let manager: (any ComponentManaging)?
     @ObservationIgnored private let ffmpegProbe: @Sendable () -> ComponentLocator.Location?
-    @ObservationIgnored private var preparation: Task<Result<Void, ComponentPreparationFailed>, Never>?
-    @ObservationIgnored private var recovery: (repair: DownloadComponentRepair, task: Task<Bool, Never>)?
+    @ObservationIgnored private let subtitleRendererProbe: @Sendable () -> String?
+    @ObservationIgnored private var preparation: (token: UUID, task: Task<Result<Void, ComponentPreparationFailed>, Never>)?
+    @ObservationIgnored private var recovery: (repair: DownloadComponentRepair, token: UUID, task: Task<ComponentRepairOutcome, Never>)?
     @ObservationIgnored private var observers: [UUID: @MainActor (Activity) -> Void] = [:]
     @ObservationIgnored private var dailyCheck: Task<Bool, Never>?
+    @ObservationIgnored private var dailyRepeat: Task<Void, Never>?
+    /// Daily checks that ran in this launch.
+    @ObservationIgnored private(set) var dailyCheckRuns = 0
     /// Set once yt-dlp and deno were made usable in this session (managed, overridden, or the
     /// Homebrew fallback after a failed install), so later downloads do not try again.
     @ObservationIgnored private(set) var isPrepared = false
@@ -193,18 +333,28 @@ final class ComponentService {
     /// operation is then a no-op and the UI hides the managed rows.
     init(
         manager: (any ComponentManaging)?,
-        ffmpegProbe: @escaping @Sendable () -> ComponentLocator.Location? = { nil }
+        ffmpegProbe: @escaping @Sendable () -> ComponentLocator.Location? = { nil },
+        subtitleRendererProbe: @escaping @Sendable () -> String? = { nil }
     ) {
         self.manager = manager
         self.ffmpegProbe = ffmpegProbe
+        self.subtitleRendererProbe = subtitleRendererProbe
     }
 
-    /// The real machine: `<support>/components`, GitHub releases, ffmpeg from Homebrew.
+    /// The real machine: `<support>/components`, GitHub releases, ffmpeg from Homebrew. The
+    /// subtitle-capable ffmpeg is looked up exactly as `DependencySetup.check()` does.
     static func standard() -> ComponentService {
         ComponentService(
             manager: ComponentManager.standard(),
-            ffmpegProbe: { ComponentLocator.standard.locate(.ffmpeg) }
+            ffmpegProbe: { ComponentLocator.standard.locate(.ffmpeg) },
+            subtitleRendererProbe: { Self.subtitleRendererPath(in: DependencySetup.check()) }
         )
+    }
+
+    /// The burn-capable ffmpeg in a `DependencySetup` check, or nil.
+    nonisolated static func subtitleRendererPath(in components: [DependencySetup.Component]) -> String? {
+        guard let ffmpeg = components.first(where: { $0.id == "ffmpeg" }), ffmpeg.isInstalled else { return nil }
+        return ffmpeg.installPath ?? ""
     }
 
     /// Off: nothing is prepared or updated.
@@ -214,17 +364,50 @@ final class ComponentService {
         statuses.first { $0.component == id }
     }
 
-    var ffmpegMissing: Bool { hasLoadedStatuses && ffmpegLocation == nil }
+    /// No ffmpeg at all, so downloaded streams cannot be merged. Known only once probed.
+    var ffmpegMissing: Bool { hasProbedFFmpeg && ffmpegLocation == nil }
+
+    /// No ffmpeg able to burn subtitles (a plain Homebrew ffmpeg does not count).
+    var subtitleRendererMissing: Bool { hasProbedFFmpeg && subtitleRendererFFmpegPath == nil }
+
+    /// `ffmpegMissing`, looking right now when nothing was probed yet.
+    func isMergingFFmpegMissing() -> Bool {
+        hasProbedFFmpeg ? ffmpegLocation == nil : ffmpegProbe() == nil
+    }
+
+    /// What the version of each managed component is right now, as far as the statuses know.
+    /// Compared before and after a failure to see whether a component changed meanwhile.
+    var versionStamp: [ManagedComponentID: String] {
+        var stamp: [ManagedComponentID: String] = [:]
+        for status in statuses {
+            switch status.availability {
+            case .managed(let version, let path): stamp[status.component] = "managed:\(version ?? "?"):\(path)"
+            case .external(let path, _): stamp[status.component] = "external:\(path)"
+            case .missing: stamp[status.component] = "missing"
+            }
+        }
+        return stamp
+    }
 
     // MARK: Status
 
     func refreshStatuses() async {
         guard let manager else { return }
-        let probe = ffmpegProbe
-        async let ffmpeg = Task.detached(priority: .utility) { probe() }.value
+        async let ffmpeg: Void = refreshFFmpeg()
         statuses = await manager.statuses()
-        ffmpegLocation = await ffmpeg
+        await ffmpeg
         hasLoadedStatuses = true
+    }
+
+    /// Looks for both ffmpegs (any, and one able to burn subtitles). Never installs anything.
+    func refreshFFmpeg() async {
+        let probe = ffmpegProbe
+        let rendererProbe = subtitleRendererProbe
+        async let merging = Task.detached(priority: .utility) { probe() }.value
+        async let renderer = Task.detached(priority: .utility) { rendererProbe() }.value
+        ffmpegLocation = await merging
+        subtitleRendererFFmpegPath = await renderer
+        hasProbedFFmpeg = true
     }
 
     // MARK: First use
@@ -232,7 +415,9 @@ final class ComponentService {
     /// Makes sure yt-dlp and deno are usable before a link is read or a download starts.
     /// Returns at once when that was already done in this session. While an install runs,
     /// `onActivity` receives progress; concurrent callers wait on the same preparation.
-    /// Throws `ComponentPreparationFailed` only when there is no copy at all to fall back on.
+    /// Throws `ComponentPreparationFailed` only when there is no copy at all to fall back on,
+    /// and `CancellationError` when the calling task is cancelled while it waits: the shared
+    /// preparation keeps running for everyone else.
     func prepareForDownload(onActivity: (@MainActor (Activity) -> Void)? = nil) async throws {
         guard let manager, !isPrepared else { return }
         let observer = UUID()
@@ -244,39 +429,56 @@ final class ComponentService {
 
         let task: Task<Result<Void, ComponentPreparationFailed>, Never>
         if let preparation {
-            task = preparation
+            task = preparation.task
         } else {
             let order = ManagedComponentID.allCases
             let relay = progressRelay(purpose: .preparing, order: order)
-            task = Task {
+            let token = UUID()
+            task = Task { [weak self] in
+                let result: Result<Void, ComponentPreparationFailed>
                 do {
                     _ = try await manager.ensureReady(components: order, progress: relay)
-                    return .success(())
+                    result = .success(())
                 } catch {
-                    return .failure(ComponentPreparationFailed(reason: Self.describe(error)))
+                    result = .failure(ComponentPreparationFailed(reason: Self.describe(error)))
                 }
+                await self?.finishPreparation(token, result: result)
+                return result
             }
-            preparation = task
+            preparation = (token, task)
         }
-        let result = await task.value
-        if preparation == task {
-            preparation = nil
-            if activity?.purpose == .preparing { activity = nil }
-            if case .success = result { isPrepared = true }
-            await refreshStatuses()
-        }
+        guard let result = await CancellableWait.value(of: task) else { throw CancellationError() }
         if case .failure(let failure) = result { throw failure }
+    }
+
+    /// Runs inside the shared preparation, so it happens once whoever is still waiting.
+    private func finishPreparation(_ token: UUID, result: Result<Void, ComponentPreparationFailed>) async {
+        guard preparation?.token == token else { return }
+        preparation = nil
+        if activity?.purpose == .preparing { activity = nil }
+        if case .success = result { isPrepared = true }
+        await refreshStatuses()
     }
 
     // MARK: After a failure
 
     /// Runs the repair for a failed read or download. Returns true when something was actually
-    /// installed or updated, so the caller retries once; false when nothing changed (already
-    /// latest, an environment override, or the update failed). `.homebrewSheet` is never run
-    /// here. Concurrent requests for the same repair share one run.
+    /// installed or updated. `.homebrewSheet` is never run here. See `repairOutcome`.
     @discardableResult
     func repair(_ repair: DownloadComponentRepair, onActivity: (@MainActor (Activity) -> Void)? = nil) async -> Bool {
-        guard let manager, repair.isAutomatic else { return false }
+        await repairOutcome(repair, onActivity: onActivity) == .changed
+    }
+
+    /// Runs the repair for a failed read or download and says what it did, so the caller can
+    /// decide whether to retry: the automatic repair retries only on `.changed`, a repair the
+    /// person asked for also on `.unchanged` (`allowsRequestedRetry`). `.homebrewSheet` is never
+    /// run here. Concurrent requests for the same repair share one run; a caller whose task is
+    /// cancelled stops waiting (`.cancelled`) while the shared run goes on.
+    func repairOutcome(
+        _ repair: DownloadComponentRepair,
+        onActivity: (@MainActor (Activity) -> Void)? = nil
+    ) async -> ComponentRepairOutcome {
+        guard let manager, repair.isAutomatic else { return .failed }
         let observer = UUID()
         if let onActivity {
             observers[observer] = onActivity
@@ -284,18 +486,21 @@ final class ComponentService {
         }
         defer { observers[observer] = nil }
 
-        let task: Task<Bool, Never>
+        let task: Task<ComponentRepairOutcome, Never>
         if let recovery, recovery.repair == repair {
             task = recovery.task
         } else {
+            let token = UUID()
             switch repair {
             case .update(let kind):
                 let order = ComponentUpdatePolicy.componentsToUpdateNow(for: kind)
                 let relay = progressRelay(purpose: .updating, order: order)
                 activity = Activity(purpose: .updating, component: order.first, fraction: nil)
-                task = Task {
+                task = Task { [weak self] in
                     let outcomes = await manager.updateNow(after: kind, progress: relay)
-                    return outcomes.values.contains(where: Self.changedSomething)
+                    let outcome = ComponentRepairOutcome.of(Array(outcomes.values))
+                    await self?.finishRepair(token, repair: repair, outcome: outcome)
+                    return outcome
                 }
             case .install:
                 // A missing yt-dlp: forget an earlier preparation and install again.
@@ -303,34 +508,32 @@ final class ComponentService {
                 let order = ManagedComponentID.allCases
                 let relay = progressRelay(purpose: .updating, order: order)
                 activity = Activity(purpose: .updating, component: order.first, fraction: nil)
-                task = Task {
+                task = Task { [weak self] in
+                    let outcome: ComponentRepairOutcome
                     do {
                         let ready = try await manager.ensureReady(components: order, progress: relay)
-                        return ready[.ytDlp] != nil
+                        outcome = ready[.ytDlp] != nil ? .changed : .failed
                     } catch {
-                        return false
+                        outcome = .failed
                     }
+                    await self?.finishRepair(token, repair: repair, outcome: outcome)
+                    return outcome
                 }
             case .homebrewSheet:
-                return false
+                return .failed
             }
-            recovery = (repair, task)
+            recovery = (repair, token, task)
         }
-        let changed = await task.value
-        if recovery?.task == task {
-            recovery = nil
-            if activity?.purpose == .updating { activity = nil }
-            if repair == .install, changed { isPrepared = true }
-            await refreshStatuses()
-        }
-        return changed
+        return await CancellableWait.value(of: task) ?? .cancelled
     }
 
-    private static func changedSomething(_ outcome: ComponentUpdateOutcome) -> Bool {
-        switch outcome {
-        case .installed, .updated: return true
-        case .alreadyCurrent, .notDue, .overriddenByEnvironment, .failed: return false
-        }
+    /// Runs inside the shared repair, so it happens once whoever is still waiting.
+    private func finishRepair(_ token: UUID, repair: DownloadComponentRepair, outcome: ComponentRepairOutcome) async {
+        guard recovery?.token == token else { return }
+        recovery = nil
+        if activity?.purpose == .updating { activity = nil }
+        if repair == .install, outcome == .changed { isPrepared = true }
+        await refreshStatuses()
     }
 
     // MARK: Daily freshness
@@ -338,35 +541,55 @@ final class ComponentService {
     /// Some time after launch, and only once nothing is running, checks managed components
     /// for a new release (at most once per 24 h each, enforced by the manager). Never
     /// interrupts a task: while `isIdle` is false it waits and asks again. Silent: results
-    /// only refresh the statuses. Returns true when the check ran.
+    /// only refresh the statuses. The app keeps running without windows, so after each check
+    /// it waits `interval` (about a day), then for idle again, and checks again.
+    /// The returned task finishes after the first check: true when it ran.
     @discardableResult
     func scheduleDailyCheck(
         after delay: Duration = .seconds(20),
         pollInterval: Duration = .seconds(30),
+        repeatEvery interval: Duration = .seconds(24 * 60 * 60),
         isIdle: @escaping @MainActor () -> Bool
     ) -> Task<Bool, Never> {
         if let dailyCheck { return dailyCheck }
-        let task = Task { [weak self] () -> Bool in
-            try? await Task.sleep(for: delay)
-            while !Task.isCancelled {
-                guard let self else { return false }
-                if isIdle(), self.preparation == nil, self.recovery == nil, self.manualOperation == nil {
-                    break
-                }
-                try? await Task.sleep(for: pollInterval)
-            }
-            guard !Task.isCancelled, let self, let manager = self.manager else { return false }
-            _ = await manager.updateIfDue(progress: { _ in })
-            await self.refreshStatuses()
-            return true
+        let first = Task { [weak self] () -> Bool in
+            guard let self else { return false }
+            return await self.runDailyCheck(after: delay, pollInterval: pollInterval, isIdle: isIdle)
         }
-        dailyCheck = task
-        return task
+        dailyCheck = first
+        dailyRepeat = Task { [weak self] in
+            guard await first.value else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled, let self else { return }
+                guard await self.runDailyCheck(after: .zero, pollInterval: pollInterval, isIdle: isIdle) else { return }
+            }
+        }
+        return first
+    }
+
+    private func runDailyCheck(
+        after delay: Duration,
+        pollInterval: Duration,
+        isIdle: @MainActor () -> Bool
+    ) async -> Bool {
+        if delay > .zero { try? await Task.sleep(for: delay) }
+        while !Task.isCancelled {
+            if isIdle(), preparation == nil, recovery == nil, manualOperation == nil { break }
+            try? await Task.sleep(for: pollInterval)
+        }
+        guard !Task.isCancelled, let manager else { return false }
+        _ = await manager.updateIfDue(progress: { _ in })
+        dailyCheckRuns += 1
+        await refreshStatuses()
+        return true
     }
 
     func cancelDailyCheck() {
         dailyCheck?.cancel()
+        dailyRepeat?.cancel()
         dailyCheck = nil
+        dailyRepeat = nil
     }
 
     // MARK: Manual

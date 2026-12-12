@@ -938,5 +938,6 @@ public enum L {
         public static let manifestUnreadable = "L.Components.ManifestUnreadable"
         public static let manifestSetAside = "L.Components.ManifestSetAside"
         public static let ffmpegFooter = "L.Components.FfmpegFooter"
+        public static let ffmpegCannotBurn = "L.Components.FfmpegCannotBurn"
     }
 }

@@ -258,6 +258,9 @@ final class QueueManager: ObservableObject {
         var needsLogin: QueueLoginPrompt? = nil
         /// Set while the item waits for download components to be prepared or updated.
         var componentActivity: ComponentService.Activity? = nil
+        /// The typed component problem behind this item's failure, when known (a failed
+        /// preparation), so its fix installs yt-dlp/deno instead of guessing from the text.
+        var componentProblem: ComponentProblem? = nil
         /// 本项流水线的控制令牌；retry 时换新的（旧的已 cancel）。
         var control: TaskControlToken
         /// 流水线代际：每次 enqueue/retry 递增；@MainActor 写回前校验，作废陈旧回调。
@@ -413,7 +416,7 @@ final class QueueManager: ObservableObject {
     var components: ComponentService?
     /// Repairs a person asked for with a failed item's fix action. They run on the item
     /// itself, right before its retried download, so it shows 「正在更新下载组件…」.
-    private var pendingComponentRepairs: [UUID: (repair: DownloadComponentRepair, reason: String)] = [:]
+    private var pendingComponentRepairs: [UUID: (repair: DownloadComponentRepair, reason: String, problem: ComponentProblem?)] = [:]
 
     /// Called right before a finished/failed task runs again. The owner uses
     /// it to bring the task's frozen settings snapshot up to date with the
@@ -1447,33 +1450,46 @@ final class QueueManager: ObservableObject {
     // MARK: - 下载组件
 
     /// Downloads with yt-dlp and deno made ready first. A failure that an update can fix
-    /// (outdated downloader, missing runtime, missing yt-dlp) updates the components and, if
-    /// anything was actually installed or updated, downloads once more. Never loops: one
-    /// repair per run, and a repair the fix action asked for counts as that one. Returns nil
-    /// when the run was cancelled or replaced meanwhile.
+    /// (outdated downloader, missing runtime, missing yt-dlp) updates the components and
+    /// downloads once more if anything was actually installed or updated, or if a component's
+    /// version differs from the one the failed download used (updated meanwhile). Never loops:
+    /// one repair per run, and a repair the fix action asked for counts as that one. Returns
+    /// nil when the run was cancelled or replaced meanwhile; waiting for a shared preparation
+    /// or repair stops as soon as the run is cancelled, so the item does not hold its slot.
     private func downloadPreparingComponents(_ context: RunContext) async throws -> DownloadResult? {
         let id = context.id
         let generation = context.generation
         var repairUsed = false
         if let components {
+            update(id, generation: generation) { $0.componentProblem = nil }
             if let pending = pendingComponentRepairs.removeValue(forKey: id) {
                 repairUsed = true
-                let changed = await runComponentRepair(pending.repair, components: components, context: context)
-                guard ensureRunActive(context) else { return nil }
-                // Nothing changed: keep today's failure and its fix action, without a pointless download.
-                guard changed else { throw MoongateError.downloadFailed(pending.reason) }
+                let outcome = await runComponentRepair(pending.repair, components: components, context: context)
+                guard ensureRunActive(context), outcome != .cancelled else { return nil }
+                // The person asked for it: download once more unless the repair could not have
+                // helped. Then keep today's failure and its fix action, without a pointless download.
+                guard outcome.allowsRequestedRetry else {
+                    if let problem = pending.problem {
+                        update(id, generation: generation) { $0.componentProblem = problem }
+                    }
+                    throw MoongateError.downloadFailed(pending.reason)
+                }
             }
             do {
                 try await components.prepareForDownload { [weak self] activity in
-                    self?.showComponentActivity(activity, id: id, generation: generation)
+                    self?.showComponentActivity(activity, context: context)
                 }
                 clearComponentActivity(id: id, generation: generation)
             } catch {
                 clearComponentActivity(id: id, generation: generation)
-                throw MoongateError.downloadFailed(CoreL10n.t(L.Components.preparationFailed))
+                guard ensureRunActive(context), !(error is CancellationError) else { return nil }
+                let failure = error as? ComponentPreparationFailed ?? ComponentPreparationFailed(reason: "")
+                update(id, generation: generation) { $0.componentProblem = .preparation }
+                throw MoongateError.downloadFailed(failure.queueReason)
             }
             guard ensureRunActive(context) else { return nil }
         }
+        let downloadedWith = components?.versionStamp ?? [:]
         do {
             return try await engineDownload(context)
         } catch {
@@ -1484,14 +1500,17 @@ final class QueueManager: ObservableObject {
                   let repair = DownloadComponentRepair.repair(
                       for: error,
                       reason: Self.shortReason(of: error),
-                      ffmpegMissing: { components.ffmpegMissing }
+                      ffmpegMissing: { components.isMergingFFmpegMissing() }
                   ),
                   repair.isAutomatic else {
                 throw error
             }
-            let changed = await runComponentRepair(repair, components: components, context: context)
-            guard ensureRunActive(context) else { return nil }
-            guard changed else { throw error }
+            let outcome = await runComponentRepair(repair, components: components, context: context)
+            guard ensureRunActive(context), outcome != .cancelled else { return nil }
+            let changedMeanwhile = outcome == .unchanged
+                && !downloadedWith.isEmpty
+                && downloadedWith != components.versionStamp
+            guard outcome == .changed || changedMeanwhile else { throw error }
             update(id, generation: generation) {
                 $0.clearProgress()
                 self.applyProgress(&$0, id: id, generation: generation, phase: .download, phaseProgress: nil)
@@ -1514,23 +1533,23 @@ final class QueueManager: ObservableObject {
         _ repair: DownloadComponentRepair,
         components: ComponentService,
         context: RunContext
-    ) async -> Bool {
-        let id = context.id
-        let generation = context.generation
+    ) async -> ComponentRepairOutcome {
         showComponentActivity(
             ComponentService.Activity(purpose: .updating, component: nil, fraction: nil),
-            id: id,
-            generation: generation
+            context: context
         )
-        let changed = await components.repair(repair) { [weak self] activity in
-            self?.showComponentActivity(activity, id: id, generation: generation)
+        let outcome = await components.repairOutcome(repair) { [weak self] activity in
+            self?.showComponentActivity(activity, context: context)
         }
-        clearComponentActivity(id: id, generation: generation)
-        return changed
+        clearComponentActivity(id: context.id, generation: context.generation)
+        return outcome
     }
 
-    private func showComponentActivity(_ activity: ComponentService.Activity, id: UUID, generation: Int) {
-        update(id, generation: generation) {
+    /// Only while the run is still active: a cancelled or replaced run must not overwrite
+    /// 「正在取消…」 or a newer attempt with component progress.
+    private func showComponentActivity(_ activity: ComponentService.Activity, context: RunContext) {
+        guard ensureRunActive(context) else { return }
+        update(context.id, generation: context.generation) {
             $0.componentActivity = activity
             $0.progress = activity.fraction
         }
@@ -1544,14 +1563,14 @@ final class QueueManager: ObservableObject {
         }
     }
 
-    /// The fix action of a failed item whose download components an update can fix: retries
-    /// it, and the retried run updates the components first (see `downloadPreparingComponents`).
+    /// The fix action of a failed item whose download components the app can fix: retries
+    /// it, and the retried run repairs the components first (see `downloadPreparingComponents`).
     /// Returns false when the item cannot be retried or the repair is not the app's to do.
     @discardableResult
     func retryRepairingComponents(_ id: UUID, repair: DownloadComponentRepair) -> Bool {
         guard components != nil, repair.isAutomatic,
               let current = item(id), case .failed(let reason) = current.stage else { return false }
-        pendingComponentRepairs[id] = (repair, reason)
+        pendingComponentRepairs[id] = (repair, reason, current.componentProblem)
         retry(id)
         if item(id)?.task == nil {
             // Not started (for example recognition is not ready): do not leave a stale repair.
@@ -1560,13 +1579,21 @@ final class QueueManager: ObservableObject {
         return true
     }
 
-    /// The repair a failed item's fix action should run, or nil when it is not a component problem.
+    /// The repair a failed item's fix action should run, or nil when it is not a component
+    /// problem. A typed problem (a failed preparation) comes first, then the text.
     func componentRepair(for id: UUID) -> DownloadComponentRepair? {
         guard let current = item(id), case .failed(let reason) = current.stage else { return nil }
+        let kind = LinkFailureClassifier.classify(diagnostic: reason)
+        if let problem = current.componentProblem, kind == .componentMissing {
+            return DownloadComponentRepair.repair(for: problem)
+        }
         return DownloadComponentRepair.repair(
-            kind: LinkFailureClassifier.classify(diagnostic: reason),
+            kind: kind,
             text: reason,
-            ffmpegMissing: { components?.ffmpegMissing ?? DependencySetup.missing.contains { $0.id == "ffmpeg" } }
+            ffmpegMissing: {
+                components?.isMergingFFmpegMissing()
+                    ?? (ComponentLocator.standard.locate(.ffmpeg) == nil)
+            }
         )
     }
 
@@ -1854,6 +1881,7 @@ final class QueueManager: ObservableObject {
             )
             $0.isPostDownloadProcessing = false
             $0.postDownloadProcessingKind = nil
+            $0.componentActivity = nil
         }
         resumePool.removeValue(forKey: id)
         clearProgressTracking(id)

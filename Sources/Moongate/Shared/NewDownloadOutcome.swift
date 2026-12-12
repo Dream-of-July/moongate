@@ -38,6 +38,9 @@ struct NewDownloadIssue: Identifiable, Equatable, Sendable {
     let recovery: Recovery
     /// `true` when nothing was added for this link, so it stays in the input.
     let keepsLink: Bool
+    /// Which component problem this is, when the code that wrote it knows; the fix action
+    /// routes by it before reading the text.
+    let componentProblem: ComponentProblem?
 
     init(
         id: UUID = UUID(),
@@ -48,8 +51,10 @@ struct NewDownloadIssue: Identifiable, Equatable, Sendable {
         detail: String? = nil,
         kind: LinkFailureKind? = nil,
         recovery: Recovery,
-        keepsLink: Bool
+        keepsLink: Bool,
+        componentProblem: ComponentProblem? = nil
     ) {
+        self.componentProblem = componentProblem
         self.id = id
         self.url = url
         self.host = host

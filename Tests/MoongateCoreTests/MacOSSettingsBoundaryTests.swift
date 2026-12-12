@@ -278,8 +278,15 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
     func testComponentStatusIsLocalAndInstallNeedsAnExplicitClick() throws {
         let source = try settingsFile("SettingsStoragePane.swift")
 
+        // One check answers both ffmpeg questions: the pane refreshes the shared service, whose
+        // burn-capable lookup is DependencySetup.check() (the burner's own口径).
         let refresh = try XCTUnwrap(body(of: "refreshComponentStatus", in: source))
-        XCTAssertTrue(refresh.contains("DependencySetup.check()"))
+        XCTAssertTrue(refresh.contains("model.components.refreshStatuses()"))
+        XCTAssertTrue(refresh.contains("model.components.refreshFFmpeg()"))
+        let service = try settingsFile("Components/ComponentService.swift")
+        let standard = try XCTUnwrap(body(of: "standard", in: service))
+        XCTAssertTrue(standard.contains("DependencySetup.check()"))
+        XCTAssertFalse(source.contains("componentStatus =="), "No second, separate ffmpeg check in the pane")
         let open = try XCTUnwrap(body(of: "openComponentSetup", in: source))
         XCTAssertTrue(open.contains("model.requestDependencySetup()"))
         XCTAssertEqual(source.components(separatedBy: "openComponentSetup()").count - 1, 2,

@@ -348,18 +348,82 @@ final class ComponentWiringTests: XCTestCase {
             .appendingPathComponent("moongate-welcome-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("settings.json")
+        let previousStore = AppSettings.credentialStore
+        let store = InMemoryCredentialStore()
+        try store.set(AppSettings.aiTokenKey, "stored-ai-token")
+        try store.set(AppSettings.translationTokenKey, "stored-translation-token")
+        AppSettings.credentialStore = store
+        defer { AppSettings.credentialStore = previousStore }
+
+        // As at launch: loaded without credentials, so every token is empty.
         var settings = AppSettings()
         settings.onboardingCompleted = true
         settings.translationTargetLanguage = "ja"
-        settings.aiAuthToken = "should-not-be-written"
+        XCTAssertTrue(settings.aiAuthToken.isEmpty)
+        XCTAssertTrue(settings.translationAuthToken.isEmpty)
 
         try settings.saveExcludingCredentials(supportDirectory: directory, settingsFileURL: file)
 
+        XCTAssertEqual(store.get(AppSettings.aiTokenKey), "stored-ai-token", "Empty launch tokens are not removals")
+        XCTAssertEqual(store.get(AppSettings.translationTokenKey), "stored-translation-token")
         let text = try String(contentsOf: file, encoding: .utf8)
-        XCTAssertFalse(text.contains("should-not-be-written"))
+        XCTAssertFalse(text.contains("stored-ai-token"))
+        XCTAssertFalse(text.contains("stored-translation-token"))
         let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(text.utf8))
         XCTAssertTrue(decoded.onboardingCompleted)
         XCTAssertEqual(decoded.translationTargetLanguage, "ja")
+
+        // The launch path's own writer behaves the same way: the store keeps both tokens.
+        let secondFile = directory.appendingPathComponent("launch.json")
+        try ViewModel.writeLaunchSettings(AppSettings(), supportDirectory: directory, settingsFileURL: secondFile)
+        XCTAssertEqual(store.get(AppSettings.aiTokenKey), "stored-ai-token")
+        XCTAssertEqual(store.get(AppSettings.translationTokenKey), "stored-translation-token")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: secondFile.path))
+    }
+
+    func testTheLaunchPathWritesThroughTheCredentialFreeWriter() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moongate-launch-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("settings.json")
+        let previousStore = AppSettings.credentialStore
+        let store = InMemoryCredentialStore()
+        try store.set(AppSettings.aiTokenKey, "stored-ai-token")
+        try store.set(AppSettings.translationTokenKey, "stored-translation-token")
+        AppSettings.credentialStore = store
+        defer { AppSettings.credentialStore = previousStore }
+
+        let language = CoreL10n.language
+        defer { CoreL10n.setLanguage(language) }
+        let model = ViewModel(updater: UpdateService(startsUpdater: false))
+        var written: [AppSettings] = []
+        model.persistLaunchSettings = { settings in
+            written.append(settings)
+            try ViewModel.writeLaunchSettings(settings, supportDirectory: directory, settingsFileURL: file)
+        }
+        model.settings = AppSettings()
+        model.markWelcomeCompletedIfNeeded()
+
+        XCTAssertEqual(written.count, 1)
+        XCTAssertTrue(model.settings.onboardingCompleted)
+        XCTAssertEqual(store.get(AppSettings.aiTokenKey), "stored-ai-token")
+        XCTAssertEqual(store.get(AppSettings.translationTokenKey), "stored-translation-token")
+        model.markWelcomeCompletedIfNeeded()
+        XCTAssertEqual(written.count, 1, "Written once")
+
+        // The default writer is the credential-free one, never a full save().
+        let source = try String(
+            contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().appendingPathComponent("Sources/Moongate/ViewModel.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(source.contains(
+            "var persistLaunchSettings: (AppSettings) throws -> Void = { try ViewModel.writeLaunchSettings($0) }"
+        ))
+        let writer = try XCTUnwrap(source.range(of: "nonisolated static func writeLaunchSettings("))
+        let writerBody = source[writer.upperBound...].prefix(400)
+        XCTAssertTrue(writerBody.contains("saveExcludingCredentials(supportDirectory:"))
+        XCTAssertFalse(writerBody.contains(".save("))
     }
 
     // MARK: Settings rows
@@ -453,6 +517,349 @@ final class ComponentWiringTests: XCTestCase {
         XCTAssertFalse(service.isPrepared)
     }
 
+    // MARK: Review fixes: ffmpeg routing
+
+    func testABurnInFailureWithPlainFfmpegOpensTheFullSheetAndNeverFakesARepair() async throws {
+        let manager = FakeComponentManager()
+        // Plain Homebrew ffmpeg: merges, cannot burn subtitles.
+        let service = ComponentService(manager: manager, ffmpegProbe: { Self.ffmpeg }, subtitleRendererProbe: { nil })
+        await service.refreshStatuses()
+        XCTAssertFalse(service.ffmpegMissing)
+        XCTAssertTrue(service.subtitleRendererMissing)
+        let model = ViewModel(updater: UpdateService(startsUpdater: false), components: service)
+        var reads = 0
+        let adds = AddQueue(
+            submit: { link, _ in
+                reads += 1
+                return NewDownloadResult(issues: [self.issue(
+                    link, .componentMissing,
+                    reason: CoreL10n.t(L.Download.failureSubtitleComponentMissing),
+                    problem: .subtitleRenderer
+                )])
+            },
+            isBusy: { false }, cancelCurrent: {}, components: service
+        )
+        adds.add([link], configuration: QueuedProcessingConfiguration())
+        await adds.waitUntilIdle()
+        let entry = try XCTUnwrap(adds.entries.first)
+
+        XCTAssertEqual(reads, 1, "No automatic retry")
+        XCTAssertEqual(manager.ensureReadyCount, 1, "Only the first-use preparation, no install posing as a fix")
+        XCTAssertTrue(manager.updateNowKinds.isEmpty)
+        XCTAssertEqual(DownloadComponentRepair.repair(for: try XCTUnwrap(entry.failure), ffmpegMissing: { false }), .homebrewSheet)
+
+        PendingAddFix.perform(try XCTUnwrap(entry.failure), entryID: entry.id, adds: adds, model: model)
+        XCTAssertTrue(model.showDependencySetup, "The ffmpeg-full sheet opens")
+        for _ in 0..<5 { await Task.yield() }
+        XCTAssertEqual(manager.ensureReadyCount, 1)
+        XCTAssertNotEqual(adds.entries.first?.state, .updatingComponents, "Never 「正在更新下载组件…」 for ffmpeg")
+    }
+
+    func testTheSubtitleRendererTextRoutesToTheSheetInEveryLanguage() {
+        for language in ResolvedLanguage.allCases {
+            let text = LocalizedStrings.string(L.Download.failureSubtitleComponentMissing, language: language)
+            XCTAssertEqual(
+                DownloadComponentRepair.repair(kind: .componentMissing, text: text, ffmpegMissing: { false }),
+                .homebrewSheet, language.rawValue
+            )
+        }
+        // A generic missing component with an ffmpeg that can merge is the app's install.
+        XCTAssertEqual(DownloadComponentRepair.repair(kind: .componentMissing, text: "r", ffmpegMissing: { false }), .install)
+    }
+
+    func testTheSettingsFfmpegRowUsesOneConsistentCheck() async {
+        XCTAssertEqual(FFmpegRowState.make(probed: false, merging: Self.ffmpeg, subtitleRendererPath: nil), .checking)
+
+        let none = FFmpegRowState.make(probed: true, merging: nil, subtitleRendererPath: nil)
+        XCTAssertEqual(none.sourceKey, L.Components.notInstalled)
+        XCTAssertTrue(none.offersInstall)
+        XCTAssertFalse(none.needsFullForBurning)
+
+        let plain = FFmpegRowState.make(probed: true, merging: Self.ffmpeg, subtitleRendererPath: nil)
+        XCTAssertEqual(plain.sourceKey, L.Components.sourceHomebrew, "Present, so 「来自 Homebrew」")
+        XCTAssertTrue(plain.needsFullForBurning, "…and says burning needs ffmpeg-full")
+        XCTAssertTrue(plain.offersInstall)
+
+        let full = FFmpegRowState.make(
+            probed: true, merging: Self.ffmpeg, subtitleRendererPath: "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg"
+        )
+        XCTAssertEqual(full.sourceKey, L.Components.sourceHomebrew)
+        XCTAssertFalse(full.needsFullForBurning)
+        XCTAssertFalse(full.offersInstall)
+
+        // The row reads the service, which answers both questions from one refresh.
+        let service = ComponentService(manager: nil, ffmpegProbe: { Self.ffmpeg }, subtitleRendererProbe: { nil })
+        XCTAssertEqual(service.ffmpegRowState, .checking)
+        await service.refreshFFmpeg()
+        XCTAssertEqual(service.ffmpegRowState, plain)
+        XCTAssertTrue(LocalizedStrings.string(L.Components.ffmpegCannotBurn, language: .zhHans).contains("ffmpeg-full"))
+    }
+
+    // MARK: Review fixes: preparation failure
+
+    func testAFailedPreparationCarriesItsCauseAndItsFixInstallsThenRetriesWithoutFfmpeg() async throws {
+        let manager = FakeComponentManager()
+        manager.ensureReadyError = MoongateError.downloadFailed("no network")
+        let service = ComponentService(manager: manager, ffmpegProbe: { nil })
+        await service.refreshStatuses()
+        XCTAssertTrue(service.ffmpegMissing, "ffmpeg is absent, which a plain download does not need")
+        var reads = 0
+        let adds = AddQueue(
+            submit: { _, _ in reads += 1; return NewDownloadResult(startedCount: 1) },
+            isBusy: { false }, cancelCurrent: {}, components: service
+        )
+        adds.add([link], configuration: QueuedProcessingConfiguration())
+        await adds.waitUntilIdle()
+
+        let entry = try XCTUnwrap(adds.entries.first)
+        let failure = try XCTUnwrap(entry.failure)
+        XCTAssertEqual(failure.reason, CoreL10n.t(L.Download.failureComponentsNeeded))
+        XCTAssertTrue(failure.detail?.contains("no network") == true, "The cause is kept: \(failure.detail ?? "nil")")
+        XCTAssertEqual(failure.componentProblem, .preparation)
+        XCTAssertEqual(
+            PendingAddFix.call(for: failure, entryID: entry.id, entries: adds.entries, ffmpegMissing: { true }),
+            .repairComponents(.install, retrying: [entry.id]),
+            "Retries the yt-dlp/deno install, not the ffmpeg sheet"
+        )
+
+        manager.ensureReadyError = nil
+        let retried = await adds.repairComponents([entry.id], repair: .install)
+        await adds.waitUntilIdle()
+        XCTAssertTrue(retried)
+        XCTAssertEqual(reads, 1, "Read once the install worked, ffmpeg or not")
+        XCTAssertTrue(adds.entries.isEmpty)
+        XCTAssertTrue(service.isPrepared)
+    }
+
+    func testAQueuedPreparationFailureKeepsItsCauseAndItsFixInstalls() async throws {
+        let manager = FakeComponentManager()
+        manager.ensureReadyError = MoongateError.downloadFailed("offline-cause")
+        let engine = ScriptedDownloadEngine(results: [.success])
+        let queue = QueueManager(engine: engine)
+        let service = ComponentService(manager: manager, ffmpegProbe: { nil })
+        await service.refreshStatuses()
+        queue.components = service
+
+        let id = queue.enqueue(info: videoInfo(), request: request(), chineseMode: .off, settings: AppSettings())
+        let reason = try await failureReason(of: id, in: queue)
+        XCTAssertTrue(reason.contains(CoreL10n.t(L.Components.preparationFailed)), "The marker phrase stays")
+        XCTAssertTrue(reason.contains("offline-cause"), "The cause is kept: \(reason)")
+        XCTAssertEqual(LinkFailureClassifier.classify(diagnostic: reason), .componentMissing)
+        XCTAssertEqual(queue.items.first { $0.id == id }?.componentProblem, .preparation)
+        XCTAssertEqual(queue.componentRepair(for: id), .install, "Not the ffmpeg sheet, though ffmpeg is absent")
+        XCTAssertEqual(DownloadComponentRepair.problem(in: reason), .preparation)
+
+        manager.ensureReadyError = nil
+        XCTAssertTrue(queue.retryRepairingComponents(id, repair: .install))
+        for _ in 0..<100 {
+            if case .done? = queue.items.first(where: { $0.id == id })?.stage { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let downloads = await engine.callCount
+        XCTAssertEqual(downloads, 1, "Installed, then downloaded")
+    }
+
+    func testSeveralWaitingLinksFailTogetherAfterOneFailedPreparation() async throws {
+        let manager = FakeComponentManager()
+        manager.ensureReadyError = MoongateError.downloadFailed("no network")
+        let service = ComponentService(manager: manager)
+        var reads = 0
+        let adds = AddQueue(
+            submit: { _, _ in reads += 1; return NewDownloadResult(startedCount: 1) },
+            isBusy: { false }, cancelCurrent: {}, components: service
+        )
+        let links = (1...3).map { "https://www.youtube.com/watch?v=multi\($0)" }
+        adds.add(links, configuration: QueuedProcessingConfiguration())
+        await adds.waitUntilIdle()
+
+        XCTAssertEqual(manager.ensureReadyCount, 1, "One preparation, not one per link")
+        XCTAssertEqual(adds.entries.count, 3)
+        for entry in adds.entries {
+            XCTAssertEqual(entry.failure?.componentProblem, .preparation, entry.link)
+            XCTAssertTrue(entry.failure?.detail?.contains("no network") == true)
+        }
+        XCTAssertEqual(reads, 0)
+    }
+
+    // MARK: Review fixes: cancellation
+
+    func testCancellingWhilePreparingSettlesAtOnceAndThePreparationGoesOn() async throws {
+        let manager = FakeComponentManager()
+        manager.holdsEnsureReady = true
+        let engine = ScriptedDownloadEngine(results: [.success])
+        let queue = QueueManager(engine: engine)
+        let service = ComponentService(manager: manager)
+        queue.components = service
+
+        let id = queue.enqueue(info: videoInfo(), request: request(), chineseMode: .off, settings: AppSettings())
+        try await waitUntil { manager.heldEnsureReadyCount == 1 }
+        let other = Task { try await service.prepareForDownload() }
+        for _ in 0..<5 { await Task.yield() }
+
+        queue.cancel(id)
+        try await waitUntil(timeout: 1) {
+            if case .cancelled? = queue.items.first(where: { $0.id == id })?.stage { return true }
+            return false
+        }
+        XCTAssertNil(queue.items.first { $0.id == id }?.componentActivity)
+        XCTAssertNil(queue.items.first { $0.id == id }?.task, "The run ended, so its slot is free")
+
+        manager.releaseEnsureReady()
+        try await other.value
+        XCTAssertTrue(service.isPrepared, "The shared preparation finished for the other waiter")
+        let downloads = await engine.callCount
+        XCTAssertEqual(downloads, 0)
+    }
+
+    func testACancelledRepairWaiterReturnsAtOnceWhileOthersGetTheResult() async throws {
+        let manager = FakeComponentManager()
+        manager.holdsUpdateNow = true
+        manager.updateNowOutcome = [.ytDlp: .updated(from: "a", to: "b")]
+        let service = ComponentService(manager: manager)
+
+        let cancelled = Task { await service.repairOutcome(.update(.outdatedDownloader)) }
+        let waiting = Task { await service.repairOutcome(.update(.outdatedDownloader)) }
+        try await waitUntil { manager.heldUpdateNowCount == 1 }
+        cancelled.cancel()
+        let first = await cancelled.value
+        XCTAssertEqual(first, .cancelled)
+
+        manager.releaseUpdateNow()
+        let second = await waiting.value
+        XCTAssertEqual(second, .changed)
+        XCTAssertEqual(manager.updateNowKinds.count, 1, "One shared update")
+        XCTAssertNil(service.activity)
+    }
+
+    // MARK: Review fixes: stale outdated failure
+
+    func testTheFixActionRetriesWhenAlreadyCurrentButNotWhenTheUpdateFailed() async throws {
+        let manager = FakeComponentManager()
+        manager.updateNowOutcome = [.ytDlp: .alreadyCurrent(version: "b"), .deno: .alreadyCurrent(version: "2")]
+        let service = ComponentService(manager: manager)
+        var outdated = true
+        var reads = 0
+        let adds = AddQueue(
+            submit: { link, _ in
+                reads += 1
+                return outdated ? NewDownloadResult(issues: [self.issue(link, .componentOutdated)]) : NewDownloadResult(startedCount: 1)
+            },
+            isBusy: { false }, cancelCurrent: {}, components: service
+        )
+        adds.add([link], configuration: QueuedProcessingConfiguration())
+        await adds.waitUntilIdle()
+        XCTAssertEqual(reads, 1, "The automatic repair changed nothing: no retry")
+        let id = try XCTUnwrap(adds.entries.first?.id)
+
+        // The person asks: a failed update keeps the failure.
+        manager.updateNowOutcome = [.ytDlp: .failed("offline")]
+        let failedRetry = await adds.repairComponents([id], repair: .update(.outdatedDownloader))
+        XCTAssertFalse(failedRetry)
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(adds.entries.first?.failure?.kind, .componentOutdated)
+
+        // Every component overridden by the environment: nothing the app could change.
+        manager.updateNowOutcome = [.ytDlp: .overriddenByEnvironment(path: "/x"), .deno: .overriddenByEnvironment(path: "/y")]
+        let overriddenRetry = await adds.repairComponents([id], repair: .update(.outdatedDownloader))
+        XCTAssertFalse(overriddenRetry)
+        XCTAssertEqual(reads, 1)
+
+        // Already the latest (it may have been updated after the failed read): retried once.
+        manager.updateNowOutcome = [.ytDlp: .alreadyCurrent(version: "c")]
+        outdated = false
+        let retried = await adds.repairComponents([id], repair: .update(.outdatedDownloader))
+        await adds.waitUntilIdle()
+        XCTAssertTrue(retried)
+        XCTAssertEqual(reads, 2)
+        XCTAssertTrue(adds.entries.isEmpty)
+    }
+
+    func testTheAutomaticRepairRetriesWhenTheVersionChangedMeanwhile() async throws {
+        let manager = FakeComponentManager()
+        manager.updateNowOutcome = [.ytDlp: .alreadyCurrent(version: "2"), .deno: .alreadyCurrent(version: "2")]
+        let service = ComponentService(manager: manager)
+        var reads = 0
+        let adds = AddQueue(
+            submit: { link, _ in
+                reads += 1
+                if reads == 1 {
+                    // The daily check updated yt-dlp while this read ran on the old copy.
+                    manager.statusVersion = "2"
+                    return NewDownloadResult(issues: [self.issue(link, .componentOutdated)])
+                }
+                return NewDownloadResult(startedCount: 1)
+            },
+            isBusy: { false }, cancelCurrent: {}, components: service
+        )
+        adds.add([link], configuration: QueuedProcessingConfiguration())
+        await adds.waitUntilIdle()
+
+        XCTAssertEqual(manager.updateNowKinds, [.outdatedDownloader])
+        XCTAssertEqual(reads, 2, "alreadyCurrent, but newer than what the failed read used")
+        XCTAssertTrue(adds.entries.isEmpty)
+    }
+
+    func testAQueuedFixActionRetriesWhenAlreadyCurrentAndTheAutomaticOneSeesAVersionChange() async throws {
+        let manager = FakeComponentManager()
+        manager.updateNowOutcome = [.ytDlp: .alreadyCurrent(version: "2")]
+        let engine = ScriptedDownloadEngine(results: [.failure(outdatedReason), .success]) { call in
+            if call == 1 { manager.statusVersion = "2" }
+        }
+        let queue = QueueManager(engine: engine)
+        queue.components = ComponentService(manager: manager)
+
+        let id = queue.enqueue(info: videoInfo(), request: request(), chineseMode: .off, settings: AppSettings())
+        for _ in 0..<200 {
+            if case .done? = queue.items.first(where: { $0.id == id })?.stage { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        var downloads = await engine.callCount
+        XCTAssertEqual(downloads, 2, "Downloaded again: the version changed during the failed download")
+
+        // A stale failure and the fix action: alreadyCurrent still retries once.
+        let staleEngine = ScriptedDownloadEngine(results: [.failure(outdatedReason), .failure(outdatedReason), .success])
+        let staleQueue = QueueManager(engine: staleEngine)
+        let staleManager = FakeComponentManager()
+        staleManager.updateNowOutcome = [.ytDlp: .alreadyCurrent(version: "1")]
+        staleQueue.components = ComponentService(manager: staleManager)
+        let staleID = staleQueue.enqueue(info: videoInfo(), request: request(), chineseMode: .off, settings: AppSettings())
+        _ = try await failureReason(of: staleID, in: staleQueue)
+        downloads = await staleEngine.callCount
+        XCTAssertEqual(downloads, 1)
+        XCTAssertTrue(staleQueue.retryRepairingComponents(staleID, repair: .update(.outdatedDownloader)))
+        for _ in 0..<100 {
+            downloads = await staleEngine.callCount
+            if downloads == 2 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(downloads, 2, "The person asked: one more download although nothing changed")
+        XCTAssertEqual(staleManager.updateNowKinds.count, 2)
+    }
+
+    // MARK: Review fixes: daily check repeats
+
+    func testTheDailyCheckRepeatsAfterTheIntervalAndWaitsForIdleEachTime() async throws {
+        let manager = FakeComponentManager()
+        let service = ComponentService(manager: manager)
+        defer { service.cancelDailyCheck() }
+        var idle = true
+
+        let first = service.scheduleDailyCheck(after: .zero, pollInterval: .milliseconds(5), repeatEvery: .milliseconds(40)) { idle }
+        let ran = await first.value
+        XCTAssertTrue(ran)
+        try await waitUntil { manager.updateIfDueCount >= 2 }
+
+        idle = false
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let whileBusy = manager.updateIfDueCount
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(manager.updateIfDueCount, whileBusy, "Never while a task runs")
+
+        idle = true
+        try await waitUntil { manager.updateIfDueCount > whileBusy }
+        XCTAssertEqual(service.dailyCheckRuns, manager.updateIfDueCount)
+    }
+
     // MARK: Helpers
 
     nonisolated private static let ffmpeg = ComponentLocator.Location(path: "/opt/homebrew/bin/ffmpeg", source: .homebrew)
@@ -461,10 +868,11 @@ final class ComponentWiringTests: XCTestCase {
         _ link: String,
         _ kind: LinkFailureKind,
         reason: String = "r",
-        detail: String? = nil
+        detail: String? = nil,
+        problem: ComponentProblem? = nil
     ) -> NewDownloadIssue {
         NewDownloadIssue(url: link, host: "youtube.com", reason: reason, detail: detail,
-                         kind: kind, recovery: .components, keepsLink: true)
+                         kind: kind, recovery: .components, keepsLink: true, componentProblem: problem)
     }
 
     private func waitUntil(
@@ -524,9 +932,16 @@ final class FakeComponentManager: ComponentManaging, @unchecked Sendable {
     private var updateWaiters: [CheckedContinuation<Void, Never>] = []
     private var progressHandlers: [ComponentManager.ProgressHandler] = []
 
+    private var _statusVersion = "1"
+
     var holdsEnsureReady = false
     var holdsUpdateNow = false
     var ensureReadyError: Error?
+    /// The managed version `statuses()` reports, e.g. changed by a daily check meanwhile.
+    var statusVersion: String {
+        get { lock.withLock { _statusVersion } }
+        set { lock.withLock { _statusVersion = newValue } }
+    }
     var updateNowOutcome: [ManagedComponentID: ComponentUpdateOutcome] = [:]
     var forceUpdateOutcome: ComponentUpdateOutcome = .alreadyCurrent(version: "1")
     var rollbackError: Error?
@@ -562,8 +977,9 @@ final class FakeComponentManager: ComponentManaging, @unchecked Sendable {
     }
 
     func statuses() async -> [ManagedComponentStatus] {
-        ManagedComponentID.allCases.map {
-            ManagedComponentStatus(component: $0, availability: .managed(version: "1", path: "/c/bin/\($0.rawValue)"),
+        let version = statusVersion
+        return ManagedComponentID.allCases.map {
+            ManagedComponentStatus(component: $0, availability: .managed(version: version, path: "/c/bin/\($0.rawValue)"),
                                    previousVersion: nil, lastCheckedAt: nil)
         }
     }
@@ -634,9 +1050,13 @@ private actor ScriptedDownloadEngine: DownloadEngine {
     }
 
     private let results: [Step]
+    private let onCall: @Sendable (Int) -> Void
     private(set) var callCount = 0
 
-    init(results: [Step]) { self.results = results }
+    init(results: [Step], onCall: @escaping @Sendable (Int) -> Void = { _ in }) {
+        self.results = results
+        self.onCall = onCall
+    }
 
     func resolveCandidates(for input: String) async throws -> [VideoCandidate] { [] }
 
@@ -651,6 +1071,7 @@ private actor ScriptedDownloadEngine: DownloadEngine {
     ) async throws -> DownloadResult {
         let step = results[min(callCount, results.count - 1)]
         callCount += 1
+        onCall(callCount)
         switch step {
         case .success:
             return DownloadResult(files: [

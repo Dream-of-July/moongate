@@ -116,6 +116,58 @@ struct DownloadComponentRowState: Equatable, Identifiable {
     }
 }
 
+/// The ffmpeg row in Settings > 存储, from the service's two ffmpeg lookups only: any ffmpeg
+/// (merging) and one able to burn subtitles (the same lookup as `DependencySetup`). One check,
+/// so the row never says 「来自 Homebrew」 and 「未安装」 for the same Mac.
+struct FFmpegRowState: Equatable {
+    /// Where the ffmpeg in use is from, 「未安装」, or 「正在检查…」 before the first lookup.
+    let sourceKey: String
+    /// An ffmpeg is there but cannot burn subtitles: the row says burning needs ffmpeg-full.
+    let needsFullForBurning: Bool
+    /// The Homebrew sheet helps: no ffmpeg at all, or none that can burn subtitles.
+    let offersInstall: Bool
+
+    static let checking = FFmpegRowState(sourceKey: L.Dependency.summaryChecking, needsFullForBurning: false, offersInstall: false)
+
+    static func make(
+        probed: Bool,
+        merging: ComponentLocator.Location?,
+        subtitleRendererPath: String?
+    ) -> FFmpegRowState {
+        guard probed else { return .checking }
+        if let subtitleRendererPath {
+            return FFmpegRowState(
+                sourceKey: sourceKey(rendererPath: subtitleRendererPath, merging: merging),
+                needsFullForBurning: false,
+                offersInstall: false
+            )
+        }
+        guard let merging else {
+            return FFmpegRowState(sourceKey: L.Components.notInstalled, needsFullForBurning: false, offersInstall: true)
+        }
+        return FFmpegRowState(
+            sourceKey: DownloadComponentRowState.rows(statuses: [], ffmpeg: merging).last?.sourceKey ?? L.Components.sourceOther,
+            needsFullForBurning: true,
+            offersInstall: true
+        )
+    }
+
+    private static func sourceKey(rendererPath: String, merging: ComponentLocator.Location?) -> String {
+        let homebrewPrefixes = ["/opt/homebrew/", "/usr/local/"]
+        if homebrewPrefixes.contains(where: rendererPath.hasPrefix) { return L.Components.sourceHomebrew }
+        if rendererPath.isEmpty, let merging {
+            return DownloadComponentRowState.rows(statuses: [], ffmpeg: merging).last?.sourceKey ?? L.Components.sourceOther
+        }
+        return L.Components.sourceOther
+    }
+}
+
+extension ComponentService {
+    var ffmpegRowState: FFmpegRowState {
+        FFmpegRowState.make(probed: hasProbedFFmpeg, merging: ffmpegLocation, subtitleRendererPath: subtitleRendererFFmpegPath)
+    }
+}
+
 extension ComponentService.ManualResult {
     @MainActor
     func line(_ localizer: Localizer) -> String {
