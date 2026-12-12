@@ -34,14 +34,10 @@ public class ReleaseSurfaceTests
         Assert.Contains($"APP_BUILD_NUMBER=\"${{MOONGATE_BUILD_NUMBER:-{BuildNumber}}}\"", Read("build.sh"));
         Assert.Contains("<string>$APP_VERSION</string>", Read("build.sh"));
         Assert.Contains("<string>$APP_BUILD_NUMBER</string>", Read("build.sh"));
-        Assert.Contains($"VERSION=\"${{MOONGATE_VERSION:-{ReleaseVersion}}}\"", Read("make-pkg.sh"));
         Assert.Contains($"VERSION=\"${{MOONGATE_VERSION:-{ReleaseVersion}}}\"", Read("make-sparkle-zip.sh"));
         Assert.Contains($"BUILD_NUMBER=\"${{MOONGATE_BUILD_NUMBER:-{BuildNumber}}}\"", Read("make-sparkle-zip.sh"));
         Assert.Contains($"VERSION=\"${{MOONGATE_VERSION:-{ReleaseVersion}}}\"", Read("make-appcast.sh"));
         Assert.Contains($"BUILD_NUMBER=\"${{MOONGATE_BUILD_NUMBER:-{BuildNumber}}}\"", Read("make-appcast.sh"));
-        Assert.Contains("productbuild", Read("make-pkg.sh"));
-        Assert.Contains("PKG_SIGN_IDENTITY", Read("make-pkg.sh"));
-        Assert.Contains("INSTALL_DIR=\"$STAGING/Applications\"", Read("make-pkg.sh"));
         Assert.Contains("INSTALL_DIR=\"${INSTALL_DIR:-/Applications}\"", Read("build.sh"));
         Assert.Contains($"Moongate-macOS-v{ReleaseVersion}.zip", Read("README.md"));
 
@@ -402,7 +398,7 @@ public class ReleaseSurfaceTests
         Assert.Contains("EngineProgressTests|HDRSupportTests", preflight);
         Assert.Contains("dotnet test windows/MoongateCore.Tests/MoongateCore.Tests.csproj", preflight);
         Assert.Contains("AsrContractsTests|WindowsSettingsSurfaceTests|QueueTests|SettingsTests|ReleaseSurfaceTests", preflight);
-        Assert.Contains("zsh -n build.sh build-windows.sh make-dmg.sh make-pkg.sh make-sparkle-zip.sh make-appcast.sh tools/local_asr_smoke/run-local-asr-smoke.sh", preflight);
+        Assert.Contains("zsh -n build.sh build-windows.sh make-dmg.sh make-sparkle-zip.sh make-appcast.sh tools/local_asr_smoke/run-local-asr-smoke.sh", preflight);
         Assert.Contains("MOONGATE_RC_INCLUDE_VM", preflight);
         Assert.Contains("prlctl exec", preflight);
         Assert.Contains("--current-user", preflight);

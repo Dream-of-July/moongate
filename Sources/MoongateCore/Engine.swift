@@ -153,7 +153,26 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         return false
     }
 
-    public init() {}
+    /// Where the per-site sign-in cookie jars are read from.
+    public enum CookieJars: Sendable, Equatable {
+        /// The app's own jars under the support directory (the app, as before).
+        case appSupport
+        /// Jars in this directory only (`moongate-cli run` passes `<state>/cookies`).
+        case directory(URL)
+
+        var directory: URL {
+            switch self {
+            case .appSupport: return AppSettings.cookieDirectory
+            case .directory(let url): return url
+            }
+        }
+    }
+
+    private let cookieJars: CookieJars
+
+    public init(cookieJars: CookieJars = .appSupport) {
+        self.cookieJars = cookieJars
+    }
 
     // MARK: 二进制定位
 
@@ -301,8 +320,8 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     /// yt-dlp 的 --cookies 是「读取并在退出时**写回**」语义：并发任务共用同一文件
     /// 会互相覆写甚至损坏，写回还会把 0600 权限放宽。因此每次启动子进程都发一份
     /// 任务私有临时副本（写回只落在副本上），用后由 cleanup 删除。
-    private static func makeCookieArguments(for urlString: String) -> (args: [String], cleanup: @Sendable () -> Void) {
-        guard let master = cookieFile(for: urlString),
+    private static func makeCookieArguments(for urlString: String, jars: CookieJars) -> (args: [String], cleanup: @Sendable () -> Void) {
+        guard let master = cookieFile(for: urlString, jars: jars),
               FileManager.default.fileExists(atPath: master.path) else { return ([], {}) }
         let temp = FileManager.default.temporaryDirectory
             .appendingPathComponent("moongate-cookies-\(UUID().uuidString).txt")
@@ -318,17 +337,17 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     }
 
     /// 按 URL host 解析对应站点的 cookie 文件；未注册站点使用动态 host jar。
-    private static func cookieFile(for urlString: String) -> URL? {
+    private static func cookieFile(for urlString: String, jars: CookieJars) -> URL? {
         // 与登录检测用同一套 host 解析：无 scheme 的链接也能选中对应站点的 jar。
         guard let host = CookieSites.host(ofURLString: urlString) else { return nil }
         if let site = CookieSites.forHost(host) {
-            return AppSettings.siteCookieFileURL(site.key)
+            return jars.directory.appendingPathComponent(site.key + ".txt")
         }
         let normalized = CookieSites.normalizedHost(host)
         let fallbackHost = normalized.hasPrefix("www.") ? String(normalized.dropFirst(4)) : nil
         let candidates = ([normalized] + [fallbackHost].compactMap { $0 })
             .compactMap(CookieSites.dynamicKey(forHost:))
-            .map(AppSettings.siteCookieFileURL)
+            .map { jars.directory.appendingPathComponent($0 + ".txt") }
         if let existing = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
             return existing
         }
@@ -336,14 +355,14 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     }
 
     /// 该 URL 对应站点是否已有导出的登录 cookie 文件。
-    private static func hasCookies(for urlString: String) -> Bool {
-        guard let file = cookieFile(for: urlString) else { return false }
+    private static func hasCookies(for urlString: String, jars: CookieJars) -> Bool {
+        guard let file = cookieFile(for: urlString, jars: jars) else { return false }
         return FileManager.default.fileExists(atPath: file.path)
     }
 
     /// 识别"需要登录"类错误。命中返回 loginRequired（或已登录时的过期文案），否则返回 nil 走常规文案。
     private static func detectLoginRequired(stderr: String, url urlString: String) -> MoongateError? {
-        return detectLoginRequired(stderr: stderr, url: urlString, hasCookies: hasCookies(for: urlString))
+        return detectLoginRequired(stderr: stderr, url: urlString, hasCookies: hasCookies(for: urlString, jars: .appSupport))
     }
 
     private static func detectLoginRequired(stderr: String, url urlString: String, hasCookies: Bool) -> MoongateError? {
@@ -580,8 +599,12 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         detectLoginRequired(stderr: stderr, url: url, hasCookies: hasCookies)
     }
 
-    static func _testCookieFile(for url: String) -> URL? {
-        cookieFile(for: url)
+    static func _testCookieFile(for url: String, jars: CookieJars = .appSupport) -> URL? {
+        cookieFile(for: url, jars: jars)
+    }
+
+    func _testCookieArguments(for url: String) -> (args: [String], cleanup: @Sendable () -> Void) {
+        Self.makeCookieArguments(for: url, jars: cookieJars)
     }
 
     static func _testRiskControlMessage(stderr: String, host: String) -> String? {
@@ -691,14 +714,14 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                 stderr: stderr,
                 url: trimmed,
                 stage: .sniff,
-                hasCookies: Self.hasCookies(for: trimmed),
+                hasCookies: Self.hasCookies(for: trimmed, jars: cookieJars),
                 denoInstalled: Self.isScriptRuntimeInstalled
             ) {
                 throw failure
             }
             let candidates: [VideoCandidate]
             do {
-                candidates = try await PageSniffer(cookieFileURL: Self.cookieFile(for: trimmed)).sniff(pageURL: url)
+                candidates = try await PageSniffer(cookieFileURL: Self.cookieFile(for: trimmed, jars: cookieJars)).sniff(pageURL: url)
             } catch let error as MoongateError {
                 throw error
             } catch {
@@ -737,7 +760,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                     stderr: stderr,
                     url: trimmed,
                     stage: .analyze,
-                    hasCookies: Self.hasCookies(for: trimmed),
+                    hasCookies: Self.hasCookies(for: trimmed, jars: cookieJars),
                     denoInstalled: Self.isScriptRuntimeInstalled
                 ) ?? MoongateError.analyzeFailed(Self.friendlyAnalyzeMessage(stderr))
             }
@@ -766,7 +789,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     private func runYtDlpJSON(for url: String) async throws -> YtDlpJSONResult {
         let ytdlp = try ytDlpPath()
         let ffmpegDir = try ffmpegDirectory()
-        let cookie = Self.makeCookieArguments(for: url)
+        let cookie = Self.makeCookieArguments(for: url, jars: cookieJars)
         defer { cookie.cleanup() }
         var lastStderr = ""
         for attempt in 0..<2 {
@@ -834,7 +857,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             .filter { !$0.isEmpty }
         let langArg = langs.isEmpty ? "all" : (langs.joined(separator: ",") + ",all")
 
-        let cookie = Self.makeCookieArguments(for: url)
+        let cookie = Self.makeCookieArguments(for: url, jars: cookieJars)
         defer { cookie.cleanup() }
         var args = [
             "--skip-download", "--no-playlist", "--ffmpeg-location", ffmpegDir,
@@ -1013,7 +1036,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         if subtitles.isEmpty,
            let host = URL(string: sourceURL)?.host.map({ $0.lowercased() }),
            Self.isBilibiliHost(host),
-           !Self.hasCookies(for: sourceURL),
+           !Self.hasCookies(for: sourceURL, jars: cookieJars),
            let probed = await BilibiliSubtitleProbe.probe(urlString: sourceURL) {
             platformSubtitleHint = PlatformSubtitleHint(
                 loginSite: "bilibili.com",
@@ -1382,7 +1405,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             "--retries", "10",
             "--fragment-retries", "10",
         ]
-        let cookie = Self.makeCookieArguments(for: request.url)
+        let cookie = Self.makeCookieArguments(for: request.url, jars: cookieJars)
         defer { cookie.cleanup() }
         args += Self.systemProxyArguments()
         args += cookie.args
@@ -1506,7 +1529,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                 stderr: stderrTail,
                 url: request.url,
                 stage: .download,
-                hasCookies: Self.hasCookies(for: request.url),
+                hasCookies: Self.hasCookies(for: request.url, jars: cookieJars),
                 denoInstalled: Self.isScriptRuntimeInstalled
             ) ?? MoongateError.downloadFailed(Self.friendlyDownloadReason(stderrTail: stderrTail))
         }

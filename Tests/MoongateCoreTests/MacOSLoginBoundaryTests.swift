@@ -117,11 +117,9 @@ final class MacOSLoginBoundaryTests: XCTestCase {
         let viewModel = try source(named: "ViewModel.swift")
         let cancelBody = try XCTUnwrap(functionBody(prefix: "func cancelLogin()", in: viewModel))
         XCTAssertTrue(cancelBody.contains("pendingQueueLoginSite = nil"))
-        XCTAssertTrue(cancelBody.contains("pendingReadyReanalyzeURL = nil"))
 
         let completedBody = try XCTUnwrap(functionBody(prefix: "func loginCompleted()", in: viewModel))
         XCTAssertTrue(completedBody.contains("queue.retryFailedNeedingLogin(site: site)"))
-        XCTAssertTrue(completedBody.contains("reanalyzeCurrentReady(url: url)"))
         XCTAssertTrue(viewModel.contains("CookieSites.loginSiteIdentifier(site: site, failedURL: loginURL)"),
                       "队列项登录要把站点规范化（youtu.be → youtube.com），写入的 jar 才是下载时读取的那个")
     }

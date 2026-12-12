@@ -30,6 +30,14 @@ public final class PipelineJobRecorder {
         observe(latest)
     }
 
+    /// Stops writing (a pending write is dropped) until `startRecording()` again; changes
+    /// meanwhile are only remembered. What `jobs.json` holds stays as it is.
+    public func stopRecording() {
+        pending?.cancel()
+        pending = nil
+        isRecording = false
+    }
+
     public func observe(_ items: [PipelineItem]) {
         latest = items
         guard isRecording else { return }

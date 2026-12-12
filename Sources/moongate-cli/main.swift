@@ -2,6 +2,9 @@
 import MoongateCore
 #endif
 import Foundation
+#if canImport(AVFoundation)
+import AVFoundation
+#endif
 
 #if canImport(Security)
 AppSettings.credentialStore = KeychainCredentialStore()
@@ -12,6 +15,11 @@ AppSettings.credentialStore = KeychainCredentialStore()
 func printErr(_ message: String) {
     FileHandle.standardError.write(Data((message + "\n").utf8))
 }
+
+/// Kept alive for the whole run: a released source stops delivering its signal.
+#if !os(Windows)
+var cliSignalSources: [DispatchSourceSignal] = []
+#endif
 
 let usageText = """
 用法：
@@ -25,6 +33,18 @@ let usageText = """
   moongate-cli local-asr-srt --asr-words <json> --language <lang> --out <srt路径> [--file-name <原视频名>] [--timing-profile speech|lyrics|japaneseLyrics|anime] [--silencedetect-log <ffmpeg日志>]
   moongate-cli burn <视频> <srt> [--max-height N | --keep-resolution]
   moongate-cli ping-llm [--provider anthropic|openai] [--engine 引擎] [--base 服务地址] [--model 模型] [--token 凭证]
+  moongate-cli run <链接或本地视频> --state-dir <目录> [--choice video|subtitles|burn] [--translate <语言>|--no-translate] [--allow-paid] [--dry-run]
+  moongate-cli run --resume <任务ID> --state-dir <目录> [--allow-paid] [--dry-run]
+
+run 说明：
+  走和 App 相同的处理流程（下载 → 识别 / 选字幕 → 翻译 → 烧录）。设置（可选，只读）、任务记录 jobs.json、
+  下载组件和产出都放在 --state-dir 里，不写 App 自己的资料目录（除非 --state-dir 就指向它）。
+  链接只用 --state-dir/cookies/<站点>.txt 里的登录信息，不会用 App 里保存的登录。
+  --choice 默认 video；字幕默认翻译成设置里的目标语言，--no-translate 保留原文。
+  云端识别和大模型翻译会产生费用，不加 --allow-paid 一律不运行；凭证只从钥匙串读取，不会打印。
+  --dry-run 只打印计划，不运行。进度逐行写到标准错误，结束时在标准输出打印一份 JSON 摘要。
+  中途被强制结束时，用 --resume <任务ID> 从记录继续。按 Ctrl-C 会取消任务并停掉它启动的子进程。
+  退出码：0 有产出，1 失败，2 参数错误，3 需要 --allow-paid，130 被 Ctrl-C 取消。
 
 说明：
   --provider/--engine/--base/--model/--token 缺省读 App 设置；--token 仅供本机调试，输出时只显示前 6 位。
@@ -277,6 +297,23 @@ final class ProgressPrinter: @unchecked Sendable {
         }
         lastPhase = p.phase
     }
+}
+
+// MARK: - run
+
+/// Whether a downloaded MP4 labels H.265 as hev1, which the system player rejects. The same
+/// check as the app's (`EmbeddedPlayback.needsHEVCRelabel`), so `run` relabels the same files.
+func needsHEVCRelabel(_ url: URL) async -> Bool {
+    #if canImport(AVFoundation)
+    guard url.pathExtension.lowercased() == "mp4",
+          let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
+          let formats = try? await track.load(.formatDescriptions) else {
+        return false
+    }
+    return formats.contains { CMFormatDescriptionGetMediaSubType($0) == 0x6865_7631 } // hev1
+    #else
+    return false
+    #endif
 }
 
 // MARK: - 组件
@@ -589,6 +626,36 @@ do {
 
     case "components":
         try await runComponents(Array(cliArguments.dropFirst()))
+
+    case "run":
+        let options: CLIRunOptions
+        do {
+            options = try CLIRunOptions.parse(Array(cliArguments.dropFirst()))
+        } catch {
+            printErr("\(error.localizedDescription)\n" + usageText)
+            exit(2)
+        }
+        let environment = CLIRunEnvironment(
+            needsHEVCRelabel: { await needsHEVCRelabel($0) },
+            progress: { printErr($0) },
+            installInterruptHandler: { action in
+                // Children (yt-dlp, ffmpeg, whisper) run in their own process groups, so
+                // Ctrl-C reaches only this process: catch it and cancel the task, which
+                // stops them, instead of dying and leaving them running.
+                #if !os(Windows)
+                for sig in [SIGINT, SIGTERM] {
+                    signal(sig, SIG_IGN)
+                    let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+                    source.setEventHandler { MainActor.assumeIsolated { action() } }
+                    source.resume()
+                    cliSignalSources.append(source)
+                }
+                #endif
+            }
+        )
+        let outcome = await CLIRunCommand.execute(options, environment: environment)
+        print(outcome.json)
+        exit(outcome.exitCode)
 
     default:
         printErr("未知命令：\(command)\n" + usageText)

@@ -20,70 +20,6 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         XCTAssertTrue(dismissBody.contains("showSettings = false"))
     }
 
-    func testStartDownloadSkipsTranslationReadinessGateForChineseSourceSubtitles() throws {
-        let source = try viewModelSource()
-        let startDownloadBody = try XCTUnwrap(functionBody(prefix: "func startDownload", in: source))
-
-        XCTAssertTrue(source.contains("shouldRequireTranslationReadiness(for mode: ChineseSubtitleMode, info: VideoInfo) -> Bool"))
-        XCTAssertTrue(source.contains("mode.requiresTranslation && !translationSourceMatchesTarget(in: info)"))
-        XCTAssertTrue(startDownloadBody.contains("shouldRequireTranslationReadiness(for: mode, info: info)"))
-        XCTAssertFalse(startDownloadBody.contains("if chineseMode.requiresTranslation"))
-
-        let readinessGate = try XCTUnwrap(
-            startDownloadBody.range(of: "shouldRequireTranslationReadiness(for: mode, info: info)")
-        )
-        let contextConstruction = try XCTUnwrap(startDownloadBody.range(of: "TranslationContext("))
-        let contextAwareBlock = try XCTUnwrap(
-            startDownloadBody.range(of: "await blockIfTranslationNotReady(")
-        )
-
-        XCTAssertLessThan(readinessGate.upperBound, contextConstruction.lowerBound)
-        XCTAssertLessThan(contextConstruction.upperBound, contextAwareBlock.lowerBound)
-    }
-
-    func testStartDownloadAwaitsRuntimeReadinessForNonChineseSourceSubtitles() throws {
-        let source = try viewModelSource()
-        let startDownloadBody = try XCTUnwrap(functionBody(prefix: "func startDownload", in: source))
-        let compactStartDownloadBody = compactWhitespace(startDownloadBody)
-
-        XCTAssertTrue(source.contains("func startDownload() async"))
-        XCTAssertTrue(startDownloadBody.contains("let startSession = session"))
-        XCTAssertTrue(startDownloadBody.contains("let mode = chineseMode"))
-        XCTAssertTrue(startDownloadBody.contains("let selectedFormatIDSnapshot = selectedFormatID"))
-        XCTAssertTrue(startDownloadBody.contains("let selectedSubtitleIDsSnapshot = selectedSubtitleIDs"))
-        XCTAssertTrue(startDownloadBody.contains("let primarySubtitleTrackIDSnapshot = primarySubtitleTrackID"))
-        XCTAssertTrue(startDownloadBody.contains("let currentSettings = settings"))
-        XCTAssertTrue(startDownloadBody.contains("shouldRequireTranslationReadiness(for: mode, info: info)"))
-        XCTAssertTrue(startDownloadBody.contains("currentSettings.makeTranslationContext("))
-        XCTAssertTrue(startDownloadBody.contains("sourceLanguage: translationSourceSubtitle(in: info)?.languageCode"))
-        XCTAssertTrue(startDownloadBody.contains("await blockIfTranslationNotReady("))
-        XCTAssertTrue(startDownloadBody.contains("settings: currentSettings"))
-        XCTAssertTrue(startDownloadBody.contains("guard startSession == session else { return }"))
-        XCTAssertTrue(startDownloadBody.contains("guard case .ready(let currentInfo) = stage"))
-        XCTAssertTrue(startDownloadBody.contains("currentInfo.sourceURL == info.sourceURL"))
-        XCTAssertTrue(startDownloadBody.contains("currentInfo.videoID == info.videoID"))
-        XCTAssertTrue(startDownloadBody.contains("guard let formatID = selectedFormatIDSnapshot ?? info.formats.first?.id else { return }"))
-        XCTAssertTrue(startDownloadBody.contains("selectedSubtitleIDsSnapshot.contains($0.id)"))
-        XCTAssertTrue(startDownloadBody.contains("primarySubtitleTrackID: primarySubtitleTrackIDSnapshot"))
-        XCTAssertTrue(startDownloadBody.contains("queue.enqueue(info: info, request: request, chineseMode: mode, settings: currentSettings)"))
-        XCTAssertFalse(compactStartDownloadBody.contains(
-            "guard blockIfTranslationNotReady(for: chineseMode) else { return }"
-        ))
-        XCTAssertTrue(source.contains("translationRuntimeReadiness("))
-        XCTAssertTrue(source.contains("context: translationContext"))
-        XCTAssertTrue(source.contains("evaluator: runtimeReadinessEvaluator"))
-    }
-
-    func testStartDownloadScopesPreferHDRToSelectedFormatAvailability() throws {
-        let source = try viewModelSource()
-        let startDownloadBody = try XCTUnwrap(functionBody(prefix: "func startDownload", in: source))
-
-        XCTAssertTrue(startDownloadBody.contains("let selectedFormat = info.formats.first { $0.id == formatID }"))
-        XCTAssertTrue(startDownloadBody.contains("let requestPreferHDR = preferHDRSnapshot && (selectedFormat?.hdrAvailable ?? false)"))
-        XCTAssertTrue(startDownloadBody.contains("preferHDR: requestPreferHDR"))
-        XCTAssertFalse(startDownloadBody.contains("preferHDR: preferHDRSnapshot"))
-    }
-
     func testBatchChecksTranslationReadinessAfterAutoSelectingSubtitleSourceWithoutBlockingTheDownload() throws {
         let source = try viewModelSource()
         let processBatchBody = try XCTUnwrap(functionBody(prefix: "private func processBatch", in: source))
@@ -91,7 +27,7 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         let compactBatchBody = compactWhitespace(batchBody)
 
         XCTAssertTrue(compactWhitespace(processBatchBody).contains(
-            "let mode = queuedConfiguration?.subtitleMode ?? chineseMode guard dependenciesReady(for: mode) else { return }"
+            "let mode = queuedConfiguration.subtitleMode guard dependenciesReady(for: mode) else { return }"
         ), "从资料库重新开始等没有 Sheet 的入口仍在缺依赖时给出修复入口")
 
         let subtitleSelection = try XCTUnwrap(batchBody.range(of: "autoSubtitleLangs = [sub.languageCode]"))
@@ -115,9 +51,8 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         XCTAssertTrue(reason.contains("translationRuntimeReadiness("))
         XCTAssertTrue(reason.contains("evaluator: runtimeReadinessEvaluator"))
         XCTAssertFalse(reason.contains("openSettings("), "只回答原因，不替用户打开设置")
-        XCTAssertTrue(source.contains(
-            "private func blockIfTranslationNotReady("
-        ))
+        XCTAssertFalse(source.contains("blockIfTranslationNotReady("),
+                       "没有入口会因为翻译未就绪拦下下载")
         XCTAssertTrue(source.contains("settings: AppSettings"))
         XCTAssertTrue(source.contains("context: context"))
     }
@@ -132,35 +67,13 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         XCTAssertFalse(processBatchBody.contains("info.subtitles.first(where: { !$0.isAuto }) ?? info.subtitles.first"))
     }
 
-    func testSummaryAvailabilityUsesSummaryRuntimeReadiness() throws {
-        let source = try viewModelSource()
-        let refreshBody = try XCTUnwrap(functionBody(prefix: "func refreshSummaryRuntimeReadiness", in: source))
-        let unavailableBody = try XCTUnwrap(functionBody(prefix: "var summaryUnavailableReason", in: source))
-
-        XCTAssertTrue(source.contains("@Published private(set) var runtimeSummaryReadiness"))
-        XCTAssertTrue(source.contains("private var runtimeSummaryReadinessContext"))
-        XCTAssertTrue(source.contains("private var summaryReadinessTask"))
-        XCTAssertTrue(refreshBody.contains("settings.applyingTranslationConfig(settings.effectiveSummaryConfig)"))
-        XCTAssertTrue(refreshBody.contains("summaryReadinessContext()"))
-        XCTAssertTrue(refreshBody.contains("translationRuntimeReadiness("))
-        XCTAssertTrue(refreshBody.contains("runtimeSummaryReadiness = readiness"))
-
-        XCTAssertTrue(unavailableBody.contains("let config = settings.effectiveSummaryConfig"))
-        XCTAssertTrue(unavailableBody.contains("let summarySettings = settings.applyingTranslationConfig(config)"))
-        XCTAssertTrue(unavailableBody.contains("runtimeSummaryReadinessContext == context"))
-        XCTAssertTrue(unavailableBody.contains("runtimeSummaryReadiness ?? summarySettings.translationReadiness(context: context)"))
-        XCTAssertFalse(unavailableBody.contains("settings.translationReadiness(context: context)"))
-    }
-
-    func testSummaryRuntimeReadinessRefreshesOnAppearAndSettingsChange() throws {
+    func testTranslationRuntimeReadinessRefreshesOnAppearAndSettingsChange() throws {
         let source = try viewModelSource()
         let onAppearBody = try XCTUnwrap(functionBody(prefix: "func onAppear", in: source))
         let settingsBody = try XCTUnwrap(publishedSettingsBody(in: source))
 
         XCTAssertTrue(onAppearBody.contains("refreshTranslationRuntimeReadiness()"))
-        XCTAssertTrue(onAppearBody.contains("refreshSummaryRuntimeReadiness()"))
         XCTAssertTrue(settingsBody.contains("refreshTranslationRuntimeReadiness()"))
-        XCTAssertTrue(settingsBody.contains("refreshSummaryRuntimeReadiness()"))
     }
 
     func testDefaultQueueReceivesLocalASRGeneratorThroughSettingsFactory() throws {
@@ -202,11 +115,11 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         let hydrateBody = try XCTUnwrap(functionBody(prefix: "func hydrateCredentials", in: source))
         XCTAssertTrue(hydrateBody.contains("guard !credentialsHydrated"))
         XCTAssertTrue(hydrateBody.contains("AppSettings.load(readCredentials: true)"))
-        // 首次处理任务 / 开始下载时补齐凭证
-        let parseBody = try XCTUnwrap(functionBody(prefix: "func parse(", in: source))
-        XCTAssertTrue(parseBody.contains("hydrateCredentials()"))
-        let startBody = try XCTUnwrap(functionBody(prefix: "func startDownload", in: source))
+        // 首次开始下载时补齐凭证（新建下载与重新开始都走这里）
+        let startBody = try XCTUnwrap(functionBody(prefix: "func startNewDownloads", in: source))
         XCTAssertTrue(startBody.contains("hydrateCredentials()"))
+        let restartBody = try XCTUnwrap(functionBody(prefix: "func restartInterruptedLibraryItem", in: source))
+        XCTAssertTrue(restartBody.contains("hydrateCredentials()"))
     }
 
     // The welcome page and its default-writing helpers are retired; what replaced them
@@ -242,11 +155,9 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         XCTAssertTrue(hydrateIndex < saveIndex)
     }
 
-    func testReadySelectionAlwaysIncludesLocalASRTracksAndGatesDownloadOnReadiness() throws {
+    func testSubtitleChoicesAlwaysIncludeLocalASRTracks() throws {
         let source = try viewModelSource()
         let availableBody = try XCTUnwrap(functionBody(prefix: "func availableSubtitleChoices", in: source))
-        let startDownloadBody = try XCTUnwrap(functionBody(prefix: "func startDownload", in: source))
-        let translationSourceBody = try XCTUnwrap(functionBody(prefix: "func translationSourceSubtitle", in: source))
         let settingsBody = try XCTUnwrap(publishedSettingsBody(in: source))
 
         XCTAssertFalse(availableBody.contains("guard queue.hasLocalASRGenerator else { return choices }"))
@@ -259,41 +170,12 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         XCTAssertTrue(source.contains("func openLocalASRSettings()"))
         XCTAssertTrue(source.contains("pendingSettingsPaneID"))
         XCTAssertTrue(settingsBody.contains("queue.syncLocalASRGenerator(from: settings)"))
-        XCTAssertTrue(settingsBody.contains("applySubtitleRecognitionMode(settings.subtitleRecognitionMode)"))
-        let modeBody = try XCTUnwrap(functionBody(prefix: "private func applySubtitleRecognitionMode", in: source))
-        XCTAssertTrue(modeBody.contains("case .automatic:"))
-        XCTAssertTrue(modeBody.contains("subtitleSourcePolicy = .autoBest"))
-        XCTAssertTrue(modeBody.contains("case .alwaysLocal:"))
-        XCTAssertTrue(modeBody.contains("subtitleSourcePolicy = .forceLocalASR"))
-        XCTAssertTrue(modeBody.contains("case .platformOnly:"))
-        XCTAssertTrue(modeBody.contains("subtitleSourcePolicy = .forcePlatform"))
-        XCTAssertTrue(startDownloadBody.contains("availableSubtitleChoices(for: info)"))
-        XCTAssertTrue(startDownloadBody.contains("primaryTrack.sourceKind == .localASR"))
-        XCTAssertTrue(startDownloadBody.contains("!localASRReadyForDownload"))
-        XCTAssertTrue(startDownloadBody.contains("openLocalASRSettings()"))
-        XCTAssertTrue(startDownloadBody.contains("selectedSubtitleIDsSnapshot.contains($0.id)"))
-        XCTAssertTrue(source.contains("@Published var primarySubtitleTrackID: String?"))
-        XCTAssertTrue(source.contains("selectedSubtitleIDs = primarySubtitleTrackID.map { [$0] } ?? []"))
-        XCTAssertTrue(translationSourceBody.contains("primarySubtitleTrack(in: info)"))
-        let primaryTrackBody = try XCTUnwrap(functionBody(prefix: "func primarySubtitleTrack", in: source))
-        XCTAssertTrue(primaryTrackBody.contains("availableSubtitleChoices(for: info)"))
+        // The recognition-mode → source-policy mapping now lives only in
+        // QueuedProcessingConfiguration.defaults (behaviour-tested there).
+        XCTAssertFalse(source.contains("applySubtitleRecognitionMode"))
     }
 
-    func testReadySelectionPersistsStablePrimarySubtitleTrackID() throws {
-        let source = try viewModelSource()
-        let restoreBody = try XCTUnwrap(functionBody(prefix: "private func restoreDownloadOptions", in: source))
-        let persistBody = try XCTUnwrap(functionBody(prefix: "private func persistCurrentDownloadOptions", in: source))
-        let startDownloadBody = try XCTUnwrap(functionBody(prefix: "func startDownload", in: source))
-
-        XCTAssertTrue(restoreBody.contains("settings.lastPrimarySubtitleTrackID"))
-        XCTAssertTrue(restoreBody.contains("available.first(where: { $0.id == lastPrimarySubtitleTrackID })"))
-        XCTAssertTrue(restoreBody.contains("exact.sourceKind != .localASR || localASRReadyForDownload"))
-        XCTAssertTrue(restoreBody.contains("best.sourceKind != .localASR"))
-        XCTAssertTrue(persistBody.contains("lastPrimarySubtitleTrackID = primarySubtitleTrackID"))
-        XCTAssertTrue(startDownloadBody.contains("primarySubtitleTrackIDSnapshot"))
-    }
-
-    func testReadySelectionIncludesAutoLocalASRWhenNoPlatformSubtitles() throws {
+    func testSubtitleChoicesIncludeAutoLocalASRWhenNoPlatformSubtitles() throws {
         let source = try viewModelSource()
         let availableBody = try XCTUnwrap(functionBody(prefix: "func availableSubtitleChoices", in: source))
         let effectiveBody = try XCTUnwrap(functionBody(prefix: "func effectiveSourceLanguagePreference", in: source))
@@ -306,11 +188,9 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         XCTAssertTrue(source.contains("variant: \"local\""))
     }
 
-    func testReadySelectionAddsPreferredSourceLanguageLocalASRWhenPlatformLacksIt() throws {
+    func testSubtitleChoicesAddPreferredSourceLanguageLocalASRWhenPlatformLacksIt() throws {
         let source = try viewModelSource()
         let availableBody = try XCTUnwrap(functionBody(prefix: "func availableSubtitleChoices", in: source))
-        let recommendationBody = try XCTUnwrap(functionBody(prefix: "func languageRecommendation", in: source))
-        let restoreBody = try XCTUnwrap(functionBody(prefix: "private func restoreDownloadOptions", in: source))
 
         XCTAssertTrue(source.contains("@Published var readySourceLanguagePreference"))
         XCTAssertTrue(source.contains("var readySourceLanguageIntent: SourceLanguageIntent"))
@@ -319,83 +199,22 @@ final class MacOSViewModelBoundaryTests: XCTestCase {
         XCTAssertTrue(availableBody.contains("effectiveSourceLanguagePreference(for: info)"))
         XCTAssertTrue(availableBody.contains("appendLocalASRChoice"))
         XCTAssertTrue(source.contains("TranslationLanguage.sourceDisplayName(for: languageCode)"))
-        XCTAssertTrue(recommendationBody.contains("preferredSourceLanguage: effectiveSourceLanguagePreference(for: info)"))
-        XCTAssertTrue(restoreBody.contains("readySourceLanguagePreference = settings.preferredSourceLanguage"))
+        XCTAssertTrue(source.contains("self.readySourceLanguagePreference = initialSettings.preferredSourceLanguage"))
     }
 
-    func testReadyPageUsesLanguageFirstRecommendationAndThreadsPreferredLanguage() throws {
+    func testBatchSourceComesFromSubtitleSourceDecisionAndThreadsSourceLanguageIntent() throws {
         let source = try viewModelSource()
+        let batchBody = try XCTUnwrap(functionBody(prefix: "private func resolveAndStart", in: source))
 
-        // 语言优先 UI 仍保留，但默认字幕来源由 SubtitleSourceDecision 统一决定。
-        XCTAssertTrue(source.contains("func recommendedLanguage(for info: VideoInfo) -> SubtitleLanguageChoice?"))
-        XCTAssertTrue(source.contains("func otherLanguages(for info: VideoInfo) -> [SubtitleLanguageChoice]"))
         XCTAssertTrue(source.contains("func subtitleSourceDecision("))
         XCTAssertTrue(source.contains("SubtitleSourceDecision.decide("))
-        XCTAssertTrue(source.contains("SubtitleLanguageRecommender.recommend("))
-        XCTAssertTrue(source.contains("func selectLanguage(_ language: SubtitleLanguageChoice)"))
-        XCTAssertTrue(source.contains("primarySubtitleTrackID = track.id"))
-        XCTAssertTrue(source.contains("@Published var languageSectionExpanded: Bool = false"))
-
-        // 恢复优先级：上次手选/语言未命中时，回退到推荐语言。
-        let restoreBody = try XCTUnwrap(functionBody(prefix: "private func restoreDownloadOptions", in: source))
-        XCTAssertTrue(restoreBody.contains("recommendedLanguage(for: info)?.preferredTrack"))
-        XCTAssertTrue(restoreBody.contains("languageSectionExpanded = false"))
-
-        // 构造请求填 preferredSubtitleLanguageCode（语言优先选择）。
-        XCTAssertTrue(source.contains("preferredSubtitleLanguageCode: primarySubtitleTrackIDSnapshot.map(normalizedLang)"))
-        XCTAssertTrue(source.contains("sourceLanguageIntent: readySourceLanguageIntent"))
+        XCTAssertTrue(batchBody.contains("preferredSubtitleLanguageCode: primarySubtitleTrackID.map(normalizedLang)"))
+        XCTAssertTrue(batchBody.contains("sourceLanguageIntent: readySourceLanguageIntent"))
     }
 
-    func testReadySubtitleIntentCompatibilityLayerDoesNotReplaceRequestContract() throws {
+    func testCloudRecognitionRecoveryAndGeneratorChangeDetectionStayWired() throws {
         let source = try viewModelSource()
-        let setIntentBody = try XCTUnwrap(functionBody(prefix: "func setSubtitleIntent", in: source))
-        let ensureSourceBody = try XCTUnwrap(functionBody(prefix: "private func ensureSubtitleSourceSelected", in: source))
-        let stateBody = try XCTUnwrap(functionBody(prefix: "func readySubtitleState", in: source))
-        let policyBody = try XCTUnwrap(functionBody(prefix: "func setSubtitleSourcePolicy", in: source))
-        let trackPolicyBody = try XCTUnwrap(functionBody(prefix: "private func trackMatching", in: source))
-        let startDownloadBody = try XCTUnwrap(functionBody(prefix: "func startDownload", in: source))
 
-        XCTAssertTrue(source.contains("struct ReadySubtitleState"))
-        XCTAssertTrue(source.contains("var subtitleIntent: SubtitleIntent"))
-        XCTAssertTrue(source.contains("@Published var subtitleSourcePolicy: SubtitleSourcePolicy = .autoBest"))
-        XCTAssertTrue(source.contains("@Published var importedSubtitleFileURL: URL?"))
-        XCTAssertTrue(setIntentBody.contains("case .none"))
-        XCTAssertTrue(setIntentBody.contains("primarySubtitleTrackID = nil"))
-        XCTAssertTrue(setIntentBody.contains("case .sourceSRT"))
-        XCTAssertTrue(setIntentBody.contains("chineseMode = .off"))
-        XCTAssertTrue(setIntentBody.contains("case .translatedSRT"))
-        XCTAssertTrue(setIntentBody.contains("chineseMode = .srtOnly"))
-        XCTAssertTrue(setIntentBody.contains("case .burnTranslated"))
-        XCTAssertTrue(setIntentBody.contains("chineseMode = .burnIn"))
-        XCTAssertTrue(setIntentBody.contains("case .burnSource"))
-        XCTAssertTrue(setIntentBody.contains("chineseMode = .burnOriginal"))
-        XCTAssertTrue(ensureSourceBody.contains("trackMatching(policy: subtitleSourcePolicy, for: info)"))
-        XCTAssertTrue(ensureSourceBody.contains("primarySubtitleTrackID = policyTrack.id"))
-        XCTAssertTrue(stateBody.contains("translationReadinessForCurrentSettings().isReady"))
-        XCTAssertTrue(stateBody.contains("localASRRequiredButUnavailable"))
-        XCTAssertTrue(stateBody.contains("cloudASRRequiredButUnavailable"))
-        XCTAssertTrue(stateBody.contains("subtitleSourcePolicy == .cloudASR && !queue.hasCloudASRGenerator"))
-        XCTAssertTrue(policyBody.contains("trackMatching(policy: policy, for: info)"))
-        XCTAssertTrue(trackPolicyBody.contains("subtitleSourceDecision("))
-        XCTAssertTrue(trackPolicyBody.contains("sourcePolicy: policy"))
-        XCTAssertTrue(trackPolicyBody.contains("preferredSourceLanguageCode: currentLanguage ?? readySourceLanguagePreference"))
-        XCTAssertTrue(source.contains("func importSubtitleFile(_ url: URL, for info: VideoInfo)"))
-        XCTAssertTrue(source.contains("func clearImportedSubtitleFile(for info: VideoInfo)"))
-        XCTAssertTrue(source.contains("sourceKind: .importedFile"))
-        XCTAssertTrue(source.contains("metadata: [\"path\": url.path]"))
-
-        // The queue contract remains stable while Ready UI moves to intent-first state.
-        XCTAssertTrue(startDownloadBody.contains("primarySubtitleTrackIDSnapshot"))
-        XCTAssertTrue(startDownloadBody.contains("let subtitleSourcePolicySnapshot = subtitleSourcePolicy"))
-        XCTAssertTrue(startDownloadBody.contains("let importedSubtitleFileURLSnapshot = importedSubtitleFileURL"))
-        XCTAssertTrue(startDownloadBody.contains("subtitleSourcePolicySnapshot == .cloudASR"))
-        XCTAssertTrue(startDownloadBody.contains("!queue.hasCloudASRGenerator"))
-        XCTAssertTrue(startDownloadBody.contains("openCloudASRSettings()"))
-        XCTAssertTrue(startDownloadBody.contains("subtitleSourcePolicy: subtitleSourcePolicySnapshot"))
-        XCTAssertTrue(startDownloadBody.contains("importedSubtitleFileURL: importedSubtitleFileURLSnapshot"))
-        XCTAssertTrue(startDownloadBody.contains("selectedSubtitleIDsSnapshot.contains($0.id)"))
-        XCTAssertTrue(startDownloadBody.contains("subtitleLangs: chosen.filter { !$0.isAuto }.map(\\.languageCode)"))
-        XCTAssertTrue(startDownloadBody.contains("autoSubtitleLangs: chosen.filter { $0.isAuto }.map(\\.languageCode)"))
         XCTAssertTrue(source.contains("func openCloudASRSettings()"))
         XCTAssertTrue(source.contains("queue.syncCloudASRGenerator(from: settings)"))
         XCTAssertTrue(source.contains("old.localASRPreciseModeEnabled != new.localASRPreciseModeEnabled"))
