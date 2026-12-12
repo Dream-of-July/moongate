@@ -101,8 +101,8 @@ final class MacOSQueueBoundaryTests: XCTestCase {
         let pauseBody = try XCTUnwrap(functionBody(named: "pause", in: source))
         let resumeBody = try XCTUnwrap(functionBody(named: "resume", in: source))
 
-        XCTAssertTrue(source.contains("@discardableResult\n    func pause(_ id: UUID) -> Bool"))
-        XCTAssertTrue(source.contains("@discardableResult\n    func resume(_ id: UUID) -> Bool"))
+        XCTAssertTrue(source.contains("@discardableResult\n    public func pause(_ id: UUID) -> Bool"))
+        XCTAssertTrue(source.contains("@discardableResult\n    public func resume(_ id: UUID) -> Bool"))
         XCTAssertTrue(pauseBody.contains("guard target.control.pause() else { return false }"))
         XCTAssertLessThan(
             try XCTUnwrap(pauseBody.range(of: "target.control.pause()")).lowerBound,
@@ -301,8 +301,9 @@ final class MacOSQueueBoundaryTests: XCTestCase {
     private func queueManagerSource() throws -> String {
         try String(contentsOf: packageRoot()
             .appendingPathComponent("Sources")
-            .appendingPathComponent("Moongate")
-            .appendingPathComponent("QueueManager.swift"))
+            .appendingPathComponent("MoongateCore")
+            .appendingPathComponent("Pipeline")
+            .appendingPathComponent("PipelineRunner.swift"))
     }
 
     private func workspaceModelSource() throws -> String {

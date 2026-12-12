@@ -313,8 +313,9 @@ final class MacOSAppBoundaryTests: XCTestCase {
     private func queueManagerSource() throws -> String {
         try String(contentsOf: packageRoot()
             .appendingPathComponent("Sources")
-            .appendingPathComponent("Moongate")
-            .appendingPathComponent("QueueManager.swift"))
+            .appendingPathComponent("MoongateCore")
+            .appendingPathComponent("Pipeline")
+            .appendingPathComponent("PipelineRunner.swift"))
     }
 
     private func packageRoot() -> URL {
