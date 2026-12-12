@@ -414,7 +414,8 @@ final class LibraryWorkspaceModel: ObservableObject {
         self.store = store
         let jobStore = jobStore ?? JobStore(directory: store.fileURL.deletingLastPathComponent())
         self.jobStore = jobStore
-        model.queue.runner.jobRecorder = PipelineJobRecorder(store: jobStore)
+        // Writes start once bootstrap has read (and resumed) the last run's records.
+        model.queue.runner.jobRecorder = PipelineJobRecorder(store: jobStore, startsRecording: false)
         subtitleSearch.onChange = { [weak self] in
             guard let self, !self.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             self.rebuildProjectionCache()
@@ -626,6 +627,10 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     private func failedTaskAction(for itemID: UUID, queueItem: QueueManager.QueueItem) -> ItemAction {
+        // Resumed after a force quit and stopped before a paid stage: Continue says yes.
+        if queueItem.awaitingPaidConfirmation != nil {
+            return .resume
+        }
         if queueItem.needsLogin != nil {
             return .login
         }
@@ -1886,11 +1891,35 @@ final class LibraryWorkspaceModel: ObservableObject {
         appModel.restartInterruptedLibraryItem(item)
     }
 
+    /// Versions put back into the queue from `jobs.json` at launch. A later bootstrap
+    /// (after the library could not be opened) leaves them running too.
+    private var resumedVersionIDs: Set<UUID> = []
+    private var lastRunJobsHandled = false
+
+    /// Tasks a force quit, a crash or a power loss stopped carry on (see
+    /// `PipelineRunner.resume(record:writerLock:)`). Read once per launch, before anything
+    /// may overwrite the records; recording starts right after.
+    private func resumeLastRunJobs() async -> Set<UUID> {
+        guard !lastRunJobsHandled else { return resumedVersionIDs }
+        lastRunJobsHandled = true
+        defer { appModel.queue.runner.jobRecorder?.startRecording() }
+        let snapshot = await jobStore.load()
+        guard !snapshot.records.isEmpty, let envelope = try? await store.load() else { return [] }
+        for record in JobResumeSelection.resumable(snapshot.records, in: envelope) {
+            let lock = await jobStore.readLock(for: record.id)
+            if appModel.queue.runner.resume(record: record, writerLock: lock) {
+                resumedVersionIDs.insert(record.libraryVersionID)
+            }
+        }
+        return resumedVersionIDs
+    }
+
     private func bootstrap() async {
         do {
             var interruptionError: Error?
+            let resumed = await resumeLastRunJobs()
             do {
-                _ = try await store.markActiveItemsInterrupted()
+                _ = try await store.markActiveItemsInterrupted(excludingVersionIDs: resumed)
             } catch {
                 interruptionError = error
             }
