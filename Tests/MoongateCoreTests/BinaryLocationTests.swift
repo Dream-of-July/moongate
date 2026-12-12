@@ -3,9 +3,15 @@ import XCTest
 
 #if !os(Windows)
 /// Phase 3：支持自定义 Homebrew prefix / 非标准安装位置的二进制搜索目录（纯函数）。
+/// The directories now come from `ComponentLocator`, shared by the engine and the setup check.
 final class BinaryLocationTests: XCTestCase {
+    private func dirs(_ env: [String: String], tool: ComponentLocator.Tool = .ytDlp) -> [String] {
+        ComponentLocator(environment: env, managedBinDirectory: nil, isExecutable: { _ in false })
+            .searchDirectories(for: tool)
+    }
+
     func testIncludesCustomHomebrewPrefixFirstThenStandardThenPath() {
-        let dirs = YtDlpEngine.binarySearchDirectories(environment: [
+        let dirs = dirs([
             "HOMEBREW_PREFIX": "/Users/x/homebrew",
             "PATH": "/custom/bin:/opt/homebrew/bin",
         ])
@@ -22,12 +28,11 @@ final class BinaryLocationTests: XCTestCase {
     }
 
     func testDefaultsWhenNoCustomEnvironment() {
-        let dirs = YtDlpEngine.binarySearchDirectories(environment: [:])
-        XCTAssertEqual(dirs, ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"])
+        XCTAssertEqual(dirs([:]), ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"])
     }
 
     func testEmptyHomebrewPrefixIgnored() {
-        let dirs = YtDlpEngine.binarySearchDirectories(environment: ["HOMEBREW_PREFIX": ""])
+        let dirs = dirs(["HOMEBREW_PREFIX": ""])
         XCTAssertFalse(dirs.contains("/bin"))
         XCTAssertEqual(dirs.first, "/opt/homebrew/bin")
     }

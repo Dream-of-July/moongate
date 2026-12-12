@@ -34,26 +34,25 @@ public struct FFmpegBurner: SubtitleBurner {
     #else
     // 烧录需要带 libass 的 ffmpeg（subtitles 滤镜）。Homebrew 镜像的 ffmpeg 可能是
     // 无 libass 的精简版，因此优先找 keg-only 的 ffmpeg-full，并在选择时验证能力。
-    private static let searchPaths = [
-        "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg",
-        "/usr/local/opt/ffmpeg-full/bin/ffmpeg",
-        "/opt/homebrew/bin/ffmpeg",
-        "/usr/local/bin/ffmpeg",
-    ]
+    // 候选顺序来自 ComponentLocator（托管 → Homebrew 的 ffmpeg-full → Homebrew bin → /usr/bin → PATH）；
+    // MOONGATE_BURN_FFMPEG_PATH 在下面单独优先处理，所以这里不含环境变量那一项。
+    private static func searchPaths(
+        locator: ComponentLocator = .standard
+    ) -> [String] {
+        locator.candidates(for: .subtitleRendererFFmpeg)
+            .filter { $0.source != .environmentOverride }
+            .map(\.path)
+    }
 
     private static func locate(_ name: String) -> String? {
         if name == "ffmpeg" {
             return locateSubtitleRendererFFmpeg()
         }
-        for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
-            let path = dir + "/" + name
-            if FileManager.default.isExecutableFile(atPath: path) { return path }
-        }
-        return nil
+        return ComponentLocator.standard.locate(.named(name))?.path
     }
 
     internal static func locateSubtitleRendererFFmpeg(
-        candidates: [String] = searchPaths,
+        candidates: [String] = searchPaths(),
         environment: [String: String] = ProcessInfo.processInfo.environment,
         fileIsExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) },
         supportsSubtitleRendering: (String) -> Bool = ffmpegSupportsSubtitleRendering

@@ -390,47 +390,33 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         return nil
     }
     #else
-    /// 二进制搜索目录（macOS/Unix）：自定义 HOMEBREW_PREFIX/bin → 标准 Homebrew 前缀 → /usr/bin → PATH。
-    /// 纯函数（按环境字典计算），便于测试自定义 Homebrew prefix / 非标准安装位置（MAC-DEP-001 关联项）。
-    static func binarySearchDirectories(environment env: [String: String]) -> [String] {
-        var dirs: [String] = []
-        if let prefix = env["HOMEBREW_PREFIX"], !prefix.isEmpty {
-            dirs.append(prefix + "/bin")
-        }
-        dirs.append(contentsOf: ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"])
-        if let path = env["PATH"], !path.isEmpty {
-            for dir in path.split(separator: ":") where !dir.isEmpty {
-                dirs.append(String(dir))
-            }
-        }
-        var seen = Set<String>()
-        return dirs.filter { seen.insert($0).inserted }
-    }
-
-    private static func locateBinary(named name: String, envVar: String) -> String? {
-        let fm = FileManager.default
-        let env = ProcessInfo.processInfo.environment
-        if let custom = env[envVar],
-           !custom.isEmpty, fm.isExecutableFile(atPath: custom) {
-            return custom
-        }
-        for dir in binarySearchDirectories(environment: env) {
-            let path = dir + "/" + name
-            if fm.isExecutableFile(atPath: path) { return path }
-        }
-        return nil
+    /// macOS/Unix: every lookup goes through `ComponentLocator` (app-managed -> env var ->
+    /// Homebrew incl. opt/ffmpeg-full -> /usr/bin -> PATH), the same order the setup check uses.
+    private static func locateBinary(_ tool: ComponentLocator.Tool) -> String? {
+        ComponentLocator.standard.locate(tool)?.path
     }
     #endif
 
     private func ytDlpPath() throws -> String {
-        guard let path = Self.locateBinary(named: "yt-dlp", envVar: "MOONGATE_YTDLP_PATH") else {
+        #if os(Windows)
+        let path = Self.locateBinary(named: "yt-dlp", envVar: "MOONGATE_YTDLP_PATH")
+        #else
+        let path = Self.locateBinary(.ytDlp)
+        #endif
+        guard let path else {
             throw MoongateError.binaryNotFound("yt-dlp")
         }
         return path
     }
 
     private func ffmpegDirectory() throws -> String {
-        guard let path = Self.locateBinary(named: "ffmpeg", envVar: "MOONGATE_FFMPEG_PATH") else {
+        #if os(Windows)
+        let path = Self.locateBinary(named: "ffmpeg", envVar: "MOONGATE_FFMPEG_PATH")
+        #else
+        // Plain Homebrew ffmpeg first; an ffmpeg-full-only install is found as a fallback.
+        let path = Self.locateBinary(.ffmpeg)
+        #endif
+        guard let path else {
             throw MoongateError.binaryNotFound("ffmpeg")
         }
         return (path as NSString).deletingLastPathComponent
@@ -439,40 +425,41 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     /// HLS 字幕转 srt 用的 ffmpeg：与 Burner 一致优先 ffmpeg-full，其次 Homebrew ffmpeg。
     /// （转 srt 不需要 libass，但统一定位逻辑、避免精简版边角问题。）
     private static func locateSubtitleFFmpeg() -> String? {
-        let fm = FileManager.default
-        var candidates: [String] = []
-        if let prefix = ProcessInfo.processInfo.environment["HOMEBREW_PREFIX"], !prefix.isEmpty {
-            candidates.append(prefix + "/opt/ffmpeg-full/bin/ffmpeg")
-        }
-        candidates.append(contentsOf: [
-            "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg",
-            "/usr/local/opt/ffmpeg-full/bin/ffmpeg",
-        ])
-        for path in candidates where fm.isExecutableFile(atPath: path) { return path }
+        #if os(Windows)
         return locateBinary(named: "ffmpeg", envVar: "MOONGATE_FFMPEG_PATH")
+        #else
+        return locateBinary(.ffmpegPreferringFull)
+        #endif
     }
 
     private func ffprobePath() -> String? {
-        Self.locateBinary(named: "ffprobe", envVar: "MOONGATE_FFPROBE_PATH")
+        #if os(Windows)
+        return Self.locateBinary(named: "ffprobe", envVar: "MOONGATE_FFPROBE_PATH")
+        #else
+        return Self.locateBinary(.ffprobe)
+        #endif
     }
 
     /// 子进程环境。GUI App 从 Finder 启动时 PATH 只有系统目录，而 yt-dlp 解
-    /// YouTube 的 n-challenge 必须能找到 Homebrew 里的 deno/node（JS 运行时），
-    /// 否则所有视频格式都会被跳过（"Requested format is not available"）。
+    /// YouTube 的 n-challenge 必须能找到 deno（JS 运行时），否则所有视频格式都会被跳过
+    /// （"Requested format is not available"）。托管组件目录排最前，yt-dlp 先找到 App 自带的 deno；
+    /// Homebrew 目录跟在后面（MOONGATE_IGNORE_HOMEBREW=1 时去掉）。
     static func subprocessEnvironment() -> [String: String] {
         #if os(Windows)
         // Windows：PATH 原样透传（deno/node/yt-dlp/ffmpeg 需用户装在 PATH 里）。
         return ProcessInfo.processInfo.environment
         #else
-        var env = ProcessInfo.processInfo.environment
-        var parts = (env["PATH"] ?? "/usr/bin:/bin").components(separatedBy: ":")
-        for dir in ["/usr/local/bin", "/opt/homebrew/bin"] where !parts.contains(dir) {
-            parts.insert(dir, at: 0)
-        }
-        env["PATH"] = parts.joined(separator: ":")
-        return env
+        return subprocessEnvironment(locator: .standard)
         #endif
     }
+
+    #if !os(Windows)
+    static func subprocessEnvironment(locator: ComponentLocator) -> [String: String] {
+        var env = locator.environment
+        env["PATH"] = locator.subprocessPath()
+        return env
+    }
+    #endif
 
     // MARK: 系统代理（中国大陆 VPN/代理跟随）
 
@@ -2232,6 +2219,16 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         #else
         return DependencySetup.isScriptRuntimeInstalled()
         #endif
+    }
+
+    /// Component-related cause of a yt-dlp failure, using the same stderr rules as the user-facing
+    /// message (DRM first, then missing runtime, then outdated). The update policy uses it to
+    /// decide "update now". Pure: does not look at the disk.
+    public static func componentFailureKind(stderr: String) -> ComponentFailureKind? {
+        if isDRMProtectedFailure(stderr) { return nil }
+        if isMissingScriptRuntimeFailure(stderr) { return .missingScriptRuntime }
+        if isOutdatedDownloaderFailure(stderr) { return .outdatedDownloader }
+        return nil
     }
 
     /// DRM 视频：yt-dlp 保留 DRM 格式再过滤掉，只剩缩略图，最后同样报 "Requested format is not available"。

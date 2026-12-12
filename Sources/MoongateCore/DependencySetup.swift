@@ -117,12 +117,14 @@ public enum DependencySetup {
             .first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
+    /// Same search order as the download engine (`ComponentLocator`): app-managed -> env var ->
+    /// Homebrew -> /usr/bin -> PATH, so the check and the engine never disagree.
     private static func find(_ name: String) -> String? {
-        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
-            let path = dir + "/" + name
-            if FileManager.default.isExecutableFile(atPath: path) { return path }
-        }
-        return nil
+        find(name, locator: .standard)
+    }
+
+    internal static func find(_ name: String, locator: ComponentLocator) -> String? {
+        locator.locate(.named(name))?.path
     }
 
     // MARK: - 更新（只在用户点击「更新组件」后运行）

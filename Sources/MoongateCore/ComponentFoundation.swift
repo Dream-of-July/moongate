@@ -601,47 +601,17 @@ public struct ASRRuntimeDownloadAsset: Codable, Equatable, Sendable {
         return trimmed
     }
 
+    /// Shared GitHub Release rule; owner/repository stay case-insensitive as before.
+    private static let trustedReleaseRule = GitHubReleaseAssetURLRule(
+        owner: trustedReleaseOwner,
+        repository: trustedReleaseRepository,
+        allowedAssetNames: nil,
+        isCaseSensitive: false
+    )
+
     private static func validateTrustedReleaseURL(_ url: URL) throws {
-        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              components.scheme?.caseInsensitiveCompare("https") == .orderedSame,
-              components.host?.caseInsensitiveCompare(trustedReleaseHost) == .orderedSame,
-              components.port == nil,
-              components.user == nil,
-              components.password == nil,
-              components.query == nil,
-              components.fragment == nil else {
+        guard trustedReleaseRule.accepts(url) else {
             throw ASRRuntimeDownloadManifestError.untrustedDownloadURL(url.absoluteString)
-        }
-
-        let path = components.percentEncodedPath
-        guard path.hasPrefix("/") else {
-            throw ASRRuntimeDownloadManifestError.untrustedDownloadURL(url.absoluteString)
-        }
-        let parts = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count == 6,
-              parts.allSatisfy({ Self.isSafeReleasePathSegment($0) }),
-              String(parts[0]).caseInsensitiveCompare(trustedReleaseOwner) == .orderedSame,
-              String(parts[1]).caseInsensitiveCompare(trustedReleaseRepository) == .orderedSame,
-              parts[2].caseInsensitiveCompare("releases") == .orderedSame,
-              parts[3].caseInsensitiveCompare("download") == .orderedSame else {
-            throw ASRRuntimeDownloadManifestError.untrustedDownloadURL(url.absoluteString)
-        }
-    }
-
-    /// Release tags and project-owned asset names intentionally use a narrow,
-    /// canonical ASCII subset. Rejecting all percent encodings avoids a server or
-    /// intermediary normalizing `%2e%2e` / double-encoded traversal after this
-    /// allowlist has accepted the URL.
-    private static func isSafeReleasePathSegment(_ segment: Substring) -> Bool {
-        guard !segment.isEmpty, segment != ".", segment != ".." else { return false }
-        return segment.utf8.allSatisfy { byte in
-            (48...57).contains(byte)       // 0-9
-                || (65...90).contains(byte) // A-Z
-                || (97...122).contains(byte) // a-z
-                || byte == 45               // -
-                || byte == 46               // .
-                || byte == 95               // _
-                || byte == 43               // +
         }
     }
 
@@ -780,7 +750,7 @@ public struct ASRRuntimeDownloadInstaller: Sendable {
         fileManager: FileManager
     ) throws -> ASRRuntimeInfo {
         let executable = runtime.executableURL(relativeTo: stagingDirectory)
-        guard !containsSymbolicLink(
+        guard !StagingPathGuard.containsSymbolicLink(
             from: stagingDirectory,
             relativePath: runtime.executableRelativePath,
             fileManager: fileManager
@@ -790,42 +760,10 @@ public struct ASRRuntimeDownloadInstaller: Sendable {
 
         let resolvedStagingDirectory = stagingDirectory.resolvingSymlinksInPath().standardizedFileURL
         let resolvedExecutable = executable.resolvingSymlinksInPath().standardizedFileURL
-        guard isLocated(resolvedExecutable, inside: resolvedStagingDirectory) else {
+        guard StagingPathGuard.isLocated(resolvedExecutable, inside: resolvedStagingDirectory) else {
             throw ASRRuntimeDownloadInstallerError.unsafeStagedExecutable(runtime.executableRelativePath)
         }
         return try runtime.verifiedRuntimeInfo(relativeTo: stagingDirectory)
-    }
-
-    private static func containsSymbolicLink(
-        from root: URL,
-        relativePath: String,
-        fileManager: FileManager
-    ) -> Bool {
-        if (try? fileManager.destinationOfSymbolicLink(atPath: root.path)) != nil {
-            return true
-        }
-        var candidate = root
-        for component in relativePath.split(separator: "/") {
-            candidate.appendPathComponent(String(component), isDirectory: false)
-            if (try? fileManager.destinationOfSymbolicLink(atPath: candidate.path)) != nil {
-                return true
-            }
-        }
-        return false
-    }
-
-    private static func isLocated(_ url: URL, inside root: URL) -> Bool {
-        let path = normalizedPath(url)
-        let rootPath = normalizedPath(root)
-        return path.hasPrefix(rootPath + "/")
-    }
-
-    private static func normalizedPath(_ url: URL) -> String {
-        var path = url.standardizedFileURL.path
-        while path.count > 1 && path.hasSuffix("/") {
-            path.removeLast()
-        }
-        return path
     }
 }
 
