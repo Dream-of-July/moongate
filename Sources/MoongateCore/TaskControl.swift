@@ -31,6 +31,9 @@ public final class TaskControlToken: @unchecked Sendable {
 
     public var isPaused: Bool { lock.lock(); defer { lock.unlock() }; return paused }
     public var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+    /// The child process the current stage runs, or 0. The job record notes it, so a
+    /// resumed run can tell an orphan left by a force quit from a dead process.
+    public var currentPID: Int32 { lock.lock(); defer { lock.unlock() }; return activePID }
 
     /// 子进程启动后登记其 pid；阶段结束传 0 注销。
     public func setActivePID(_ pid: Int32) {

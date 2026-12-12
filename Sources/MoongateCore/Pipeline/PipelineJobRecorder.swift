@@ -13,13 +13,27 @@ public final class PipelineJobRecorder {
     private var writeChain: Task<Void, Never>?
     private var lastWritten: [JobRecord]?
 
-    public init(store: JobStore, debounceSeconds: Double = 0.5) {
+    /// False until `startRecording()`: at launch the records of the last run must be read
+    /// (and resumed) before anything may overwrite them.
+    public private(set) var isRecording: Bool
+
+    public init(store: JobStore, debounceSeconds: Double = 0.5, startsRecording: Bool = true) {
         self.store = store
         self.debounceNanoseconds = UInt64(max(0, debounceSeconds) * 1_000_000_000)
+        self.isRecording = startsRecording
+    }
+
+    /// Begins writing, from the items the runner holds now.
+    public func startRecording() {
+        guard !isRecording else { return }
+        isRecording = true
+        observe(latest)
     }
 
     public func observe(_ items: [PipelineItem]) {
         latest = items
+        guard isRecording else { return }
+        observeWriters(items)
         guard pending == nil else { return }
         let delay = debounceNanoseconds
         pending = Task { [weak self] in
@@ -30,6 +44,7 @@ public final class PipelineJobRecorder {
 
     /// Writes what the runner holds now, without waiting for the debounce.
     public func flush() async {
+        guard isRecording else { return }
         pending?.cancel()
         await writeLatest()
     }
@@ -53,6 +68,7 @@ public final class PipelineJobRecorder {
         lastWritten = comparable
         let previous = writeChain
         let store = store
+        let ids = Set(records.map(\.id))
         let write = Task {
             await previous?.value
             do {
@@ -60,6 +76,7 @@ public final class PipelineJobRecorder {
             } catch {
                 DiagnosticLog.shared.error("jobs.json could not be written: \(error.localizedDescription)", category: "jobs")
             }
+            await store.removeLocks(except: ids)
         }
         writeChain = write
         await write.value
@@ -69,5 +86,31 @@ public final class PipelineJobRecorder {
         var copy = record
         copy.updatedAt = Date(timeIntervalSince1970: 0)
         return copy
+    }
+
+    // MARK: - Writer locks
+
+    private var writerPIDs: [UUID: Int32] = [:]
+
+    /// Notes which process writes a job's files as soon as it starts, without the
+    /// debounce: an orphan left by a force quit is found through this lock.
+    private func observeWriters(_ items: [PipelineItem]) {
+        var seen = Set<UUID>()
+        for item in items where JobRecord.recordedStage(of: item) != nil {
+            seen.insert(item.id)
+            let pid = item.control.currentPID
+            guard pid != 0, writerPIDs[item.id] != pid else { continue }
+            writerPIDs[item.id] = pid
+            guard let writer = ProcessIdentity.current(pid: pid) else { continue }
+            let lock = JobWriterLock(owner: ProcessIdentity.currentProcess, writer: writer)
+            let store = store
+            let id = item.id
+            let previous = writeChain
+            writeChain = Task {
+                await previous?.value
+                try? await store.writeLock(lock, for: id)
+            }
+        }
+        writerPIDs = writerPIDs.filter { seen.contains($0.key) }
     }
 }
