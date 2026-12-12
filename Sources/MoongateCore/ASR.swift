@@ -4381,8 +4381,10 @@ public struct SidecarLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
                     finalOutputURL = correctedURL
                     finalLanguageCode = correctedLanguage
                 } catch {
-                    NSLog("[LocalASR] 语言后缀校正重命名失败(%@ -> %@)，回落用原名: %@",
-                          languageCode, correctedLanguage, error.localizedDescription)
+                    DiagnosticLog.shared.error(
+                        "语言后缀校正重命名失败(\(languageCode) -> \(correctedLanguage))，回落用原名: \(error.localizedDescription)",
+                        category: "local-asr"
+                    )
                 }
             }
         }

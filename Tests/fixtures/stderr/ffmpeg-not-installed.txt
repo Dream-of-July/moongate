@@ -1,0 +1,3 @@
+[youtube] Extracting URL: https://www.youtube.com/watch?v=dQw4w9WgXcQ
+[info] dQw4w9WgXcQ: Downloading 1 format(s): 137+140
+ERROR: You have requested merging of multiple formats but ffmpeg is not installed. Aborting due to --abort-on-error

@@ -1,0 +1,6 @@
+[youtube] Extracting URL: https://www.youtube.com/watch?v=dQw4w9WgXcQ
+[youtube] dQw4w9WgXcQ: Downloading webpage
+[info] dQw4w9WgXcQ: Downloading 1 format(s): 137+140
+[download] Destination: Sample [dQw4w9WgXcQ].f137.mp4
+[download]   0.0% of   80.12MiB at  Unknown B/s ETA Unknown
+ERROR: unable to download video data: HTTP Error 403: Forbidden

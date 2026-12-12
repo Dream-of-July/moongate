@@ -981,5 +981,8 @@ extension LocalizationTables {
         L.Revisions.restoreAllTitle: "Revert all %@ edits?",
         L.Revisions.restoreAllMessage: "The subtitles go back to what was recognized and translated. This can’t be undone.",
         L.Revisions.restoreAllConfirm: "Revert All",
+
+        // MARK: m4a
+        L.Space.downloadNotEnough: "Not enough disk space to download: about %@ needed, %@ left.",
     ]
 }

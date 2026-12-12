@@ -318,7 +318,7 @@ final class WordingTests: XCTestCase {
 @MainActor
 final class BrowseAccessibilityTests: XCTestCase {
     private func card(
-        activity: ItemCard.Activity? = nil, failure: Failure? = nil, pinned: Bool = false
+        activity: ItemCard.Activity? = nil, failure: Moongate.Failure? = nil, pinned: Bool = false
     ) -> ItemCard {
         ItemCard(
             id: UUID(), title: "A Video", coverURL: nil,

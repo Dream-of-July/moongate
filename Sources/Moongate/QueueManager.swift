@@ -70,7 +70,7 @@ final class SystemQueueCompletionNotifier: QueueCompletionNotifying {
             try await UNUserNotificationCenter.current().add(request)
             return true
         } catch {
-            NSLog("Moongate: completion notification could not be posted: \(error.localizedDescription)")
+            DiagnosticLog.shared.error("completion notification could not be posted: \(error.localizedDescription)", category: "notifications")
             return false
         }
     }
@@ -433,6 +433,8 @@ final class QueueManager: ObservableObject {
     /// App-managed yt-dlp and deno. nil: the queue neither prepares nor repairs components
     /// (tests that do not exercise them).
     var components: ComponentService?
+    /// Free space of the disk holding a folder, for the download preflight. Tests inject it.
+    var availableCapacity: (URL) -> Int64? = BurnSpaceCheck.availableCapacity
     /// Repairs a person asked for with a failed item's fix action. They run on the item
     /// itself, right before its retried download, so it shows 「正在更新下载组件…」.
     private var pendingComponentRepairs: [UUID: (repair: DownloadComponentRepair, reason: String, problem: ComponentProblem?)] = [:]
@@ -1596,6 +1598,7 @@ final class QueueManager: ObservableObject {
     private func downloadPreparingComponents(_ context: RunContext) async throws -> DownloadResult? {
         let id = context.id
         let generation = context.generation
+        try checkDownloadSpace(context)
         var repairUsed = false
         if let components {
             update(id, generation: generation) { $0.componentProblem = nil }
@@ -1653,6 +1656,22 @@ final class QueueManager: ObservableObject {
                 self.applyProgress(&$0, id: id, generation: generation, phase: .download, phaseProgress: nil)
             }
             return try await engineDownload(context)
+        }
+    }
+
+    /// Fails the item before anything is fetched when the destination disk is clearly too
+    /// small for the chosen tier. Unknown size or unknown free space: no check. The format
+    /// and the subtitle source stay exactly as chosen.
+    private func checkDownloadSpace(_ context: RunContext) throws {
+        guard let item = item(context.id) else { return }
+        let estimate = item.info.formats.first(where: { $0.id == context.request.formatID })?.estimatedBytes
+        if let shortfall = DownloadSpaceCheck.shortfall(
+            estimatedBytes: estimate,
+            formatID: context.request.formatID,
+            destinationDirectory: context.request.destinationDirectory,
+            available: availableCapacity
+        ) {
+            throw MoongateError.downloadFailed(DownloadSpaceCheck.message(for: shortfall))
         }
     }
 

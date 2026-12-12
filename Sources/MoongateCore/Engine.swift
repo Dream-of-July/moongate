@@ -557,10 +557,24 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     }
 
     private static func detectLoginRequired(stderr: String, url urlString: String, hasCookies: Bool) -> MoongateError? {
-        func siteCookieRequired(site: String, reason: String) -> MoongateError {
-            .siteCookieRequired(site: site, url: urlString, reason: reason)
-        }
         let host = CookieSites.host(ofURLString: urlString) ?? ""
+        guard let match = loginMatch(stderr: stderr, host: host, hasCookies: hasCookies) else { return nil }
+        return .siteCookieRequired(site: match.site, url: urlString, reason: match.reason)
+    }
+
+    /// A sign-in failure found in yt-dlp's stderr: the login site, why, and the localized reason.
+    struct LoginMatch: Equatable, Sendable {
+        let site: String
+        let variant: LoginVariant
+        let reason: String
+    }
+
+    /// The sign-in rules behind `detectLoginRequired`, in their order. Pure: `host` is the
+    /// lowercased link host (empty when unknown) and `hasCookies` the saved-sign-in state.
+    static func loginMatch(stderr: String, host: String, hasCookies: Bool) -> LoginMatch? {
+        func siteCookieRequired(site: String, reason: String, variant: LoginVariant = .signIn) -> LoginMatch {
+            LoginMatch(site: site, variant: variant, reason: reason)
+        }
         if stderr.contains("Sign in to confirm") {
             let reason = hasCookies
                 ? CoreL10n.text(
@@ -576,7 +590,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             // 站点从 URL host 推导（youtu.be / youtube-nocookie.com 都归到 youtube.com）；
             // 取不到 host 时这条提示本身就是 YouTube 的，回落到 youtube.com。
             let site = host.isEmpty ? CookieSites.youtube.loginSite : loginSite(forHost: host)
-            return siteCookieRequired(site: site, reason: reason)
+            return siteCookieRequired(site: site, reason: reason, variant: hasCookies ? .expired : .signIn)
         }
         let lowerStderr = stderr.lowercased()
         if !host.isEmpty,
@@ -617,7 +631,8 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                     en: "This Bilibili video is exclusive to the creator's chargers or premium members. Sign in with an account that has access, then retry.",
                     zhHans: "该视频是 UP 主的充电专属或大会员内容。请登录有观看权限的账号后重试。",
                     zhHant: "該影片是 UP 主的充電專屬或大會員內容。請登入有觀看權限的帳號後重試。"
-                )
+                ),
+                variant: .membersOnly
             )
         }
         // Bilibili 的 403 在未登录时多为需要会话（SESSDATA）才能取流；已登录则多为防盗链/地区限制。
@@ -648,7 +663,9 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                     zhHans: "YouTube 拒绝了请求（403），需要先登录。",
                     zhHant: "YouTube 拒絕了請求（403），需要先登入。"
                 )
-            return siteCookieRequired(site: CookieSites.youtube.loginSite, reason: reason)
+            return siteCookieRequired(
+                site: CookieSites.youtube.loginSite, reason: reason, variant: hasCookies ? .expired : .signIn
+            )
         }
         if stderr.range(of: loginRequiredPattern, options: [.regularExpression, .caseInsensitive]) != nil {
             var site = loginSite(forHost: host)
@@ -989,6 +1006,11 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         return text.isEmpty ? nil : text
     }
 
+    /// 测试用：从 yt-dlp -J 的 JSON 直接建 VideoInfo，验证格式档位的大小与预检估计同源。
+    func _testBuildVideoInfo(sourceURL: String, json: [String: Any]) async -> VideoInfo {
+        await buildVideoInfo(sourceURL: sourceURL, json: json)
+    }
+
     private func buildVideoInfo(sourceURL: String, json: [String: Any]) async -> VideoInfo {
         let videoID = (json["id"] as? String) ?? (json["display_id"] as? String) ?? "video"
         let title = (json["title"] as? String) ?? sourceURL
@@ -1008,7 +1030,8 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                 .sorted(by: >)
             let audioBytes = Self.bestAudioSizeBytes(in: rawFormats)
 
-            func tierDetail(_ height: Int) -> String? {
+            // 该档估计字节数（视频 + 最佳音频）：同时用于 "≈ 42 MB" 文案和下载前磁盘预检。
+            func tierBytes(_ height: Int) -> Double? {
                 let tier = videoFormats.filter { Self.intValue($0["height"]) == height }
                 let best = tier.max {
                     (Self.doubleValue($0["tbr"]) ?? 0) < (Self.doubleValue($1["tbr"]) ?? 0)
@@ -1019,7 +1042,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                     Self.doubleValue($0["filesize"]) ?? Self.doubleValue($0["filesize_approx"])
                 }.max()
                 guard let videoBytes else { return nil }
-                return Self.sizeText(bytes: videoBytes + (audioBytes ?? 0))
+                return videoBytes + (audioBytes ?? 0)
             }
 
             // 每个可见档位先精确绑定高度，再回退到不高于该档位的可用格式。
@@ -1041,13 +1064,15 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                 if hdrAvailable {
                     label += CoreL10n.text(en: " · HDR available", zhHans: " · 可选 HDR", zhHant: " · 可選 HDR")
                 }
+                let bytes = tierBytes(height)
                 formats.append(FormatChoice(
                     id: formatID,
                     label: label,
-                    detail: tierDetail(height),
+                    detail: bytes.map { Self.sizeText(bytes: $0) },
                     hdrAvailable: hdrAvailable,
                     sourceVCodec: vcodec,
-                    sourceContainer: container
+                    sourceContainer: container,
+                    estimatedBytes: bytes.flatMap(Self.estimatedByteCount)
                 ))
             }
         } else {
@@ -1055,10 +1080,10 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             let urlExt = URL(string: sourceURL)?.pathExtension ?? ""
             let ext = (json["ext"] as? String) ?? (urlExt.isEmpty ? "mp4" : urlExt)
             var label = "\(CoreL10n.text(en: "Original file", zhHans: "原始文件", zhHant: "原始檔")) · \(ext)"
-            var sizeDetail: String?
+            var sizeBytes: Double?
             if let first = rawFormats.first,
                let bytes = Self.doubleValue(first["filesize"]) ?? Self.doubleValue(first["filesize_approx"]) {
-                sizeDetail = Self.sizeText(bytes: bytes)
+                sizeBytes = bytes
             }
             let mediaURL = (json["url"] as? String)
                 ?? rawFormats.first.flatMap { $0["url"] as? String }
@@ -1068,14 +1093,19 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                 if durationText == nil, let seconds = probe.duration {
                     durationText = Self.formatDuration(seconds)
                 }
-                if sizeDetail == nil, let bytes = probe.sizeBytes {
-                    sizeDetail = Self.sizeText(bytes: bytes)
+                if sizeBytes == nil, let bytes = probe.sizeBytes {
+                    sizeBytes = bytes
                 }
             }
-            if sizeDetail == nil, let bytes = await headContentLength(of: mediaURL) {
-                sizeDetail = Self.sizeText(bytes: bytes)
+            if sizeBytes == nil, let bytes = await headContentLength(of: mediaURL) {
+                sizeBytes = bytes
             }
-            formats.append(FormatChoice(id: "best", label: label, detail: sizeDetail))
+            formats.append(FormatChoice(
+                id: "best",
+                label: label,
+                detail: sizeBytes.map { Self.sizeText(bytes: $0) },
+                estimatedBytes: sizeBytes.flatMap(Self.estimatedByteCount)
+            ))
         }
 
         formats.append(FormatChoice(
@@ -1830,7 +1860,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     }
 
     /// 识别磁盘空间不足（yt-dlp/ffmpeg 写盘失败）——真实用户环境边界的高频场景。
-    private static func isLikelyDiskFullError(_ stderr: String) -> Bool {
+    static func isLikelyDiskFullError(_ stderr: String) -> Bool {
         let lower = stderr.lowercased()
         let markers = [
             "no space left on device", "errno 28", "enospc",
@@ -1842,7 +1872,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     /// 识别输出目录不可写 / 权限拒绝 / 只读卷（含 iCloud 优化存储、锁定卷等）。
     /// 注意：排在网络/磁盘判断之后，避免与网络类错误误撞（网络错误先被 isLikelyNetworkError 拦截）。
     /// 只保留明确的文件系统写入标志，不用裸 "errno 1"（EPERM 过宽，会误伤无关子进程错误）。
-    private static func isLikelyWritePermissionError(_ stderr: String) -> Bool {
+    static func isLikelyWritePermissionError(_ stderr: String) -> Bool {
         let lower = stderr.lowercased()
         let markers = [
             "permission denied", "errno 13", "eacces",
@@ -1853,7 +1883,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     }
 
     /// 识别与网络/代理相关的子进程错误（用于给中国大陆用户更有针对性的提示）。
-    private static func isLikelyNetworkError(_ stderr: String) -> Bool {
+    static func isLikelyNetworkError(_ stderr: String) -> Bool {
         let lower = stderr.lowercased()
         let markers = [
             "timed out", "timeout", "connection reset", "connection refused",
@@ -2130,7 +2160,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     }
 
     /// 站点风控/限流（如 bilibili HTTP 412）：给出诚实可操作的提示，而不是当成普通失败。
-    private static func riskControlMessage(stderr: String, host: String) -> String? {
+    static func riskControlMessage(stderr: String, host: String) -> String? {
         let summary = summarizeStderr(stderr)
         let lower = summary.lowercased()
         let is412 = lower.contains("412") || lower.contains("precondition failed")
@@ -2156,7 +2186,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     /// 所以这行警告本身不能当证据：私享视频、地区限制、断网时它同样出现。
     /// 只有失败本身表现为「格式被跳光」才算：最后一条 ERROR 是 "Requested format is not available"，
     /// 或没有 ERROR 行但有 challenge 失败 / 只剩缩略图的警告。
-    private static func isMissingScriptRuntimeFailure(_ stderr: String) -> Bool {
+    static func isMissingScriptRuntimeFailure(_ stderr: String) -> Bool {
         let lower = stderr.lowercased()
         guard lower.contains("no supported javascript runtime")
             || lower.contains("runtime could not be found") else { return false }
@@ -2181,7 +2211,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
 
     /// 下载器过旧：解不开站点当前的播放器校验（n challenge / 签名），于是只剩缩略图可用。
     /// 缺脚本运行时也会让校验失败，但那是「安装组件」而不是「更新组件」，这里排除。
-    private static func isOutdatedDownloaderFailure(_ stderr: String) -> Bool {
+    static func isOutdatedDownloaderFailure(_ stderr: String) -> Bool {
         let lower = stderr.lowercased()
         let runtimeMissing = lower.contains("no supported javascript runtime")
             || lower.contains("runtime could not be found")
@@ -2228,16 +2258,14 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
 
     /// Component-related cause of a yt-dlp failure, using the same stderr rules as the user-facing
     /// message (DRM first, then missing runtime, then outdated). The update policy uses it to
-    /// decide "update now". Pure: does not look at the disk.
+    /// decide "update now". Pure: does not look at the disk. Kept as a wrapper of
+    /// `FailureClassifier.componentCause`, which holds the rule.
     public static func componentFailureKind(stderr: String) -> ComponentFailureKind? {
-        if isDRMProtectedFailure(stderr) { return nil }
-        if isMissingScriptRuntimeFailure(stderr) { return .missingScriptRuntime }
-        if isOutdatedDownloaderFailure(stderr) { return .outdatedDownloader }
-        return nil
+        FailureClassifier.componentCause(stderr: stderr)
     }
 
     /// DRM 视频：yt-dlp 保留 DRM 格式再过滤掉，只剩缩略图，最后同样报 "Requested format is not available"。
-    private static func isDRMProtectedFailure(_ stderr: String) -> Bool {
+    static func isDRMProtectedFailure(_ stderr: String) -> Bool {
         // 要整句匹配：能下载的视频也会有 "Some … formats have been skipped as they are DRM protected" 警告。
         stderr.lowercased().contains("this video is drm protected")
     }
@@ -2290,7 +2318,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         return summarizeStderr(stderr)
     }
 
-    private static func summarizeStderr(_ text: String) -> String {
+    static func summarizeStderr(_ text: String) -> String {
         let lines = text.split(separator: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
@@ -2356,6 +2384,12 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     private static func sizeText(bytes: Double) -> String {
         let mb = bytes / 1_048_576
         return "≈ \(max(1, Int(mb.rounded()))) MB"
+    }
+
+    /// yt-dlp's size as a byte count for the disk preflight; nil when it is not a usable number.
+    static func estimatedByteCount(_ bytes: Double) -> Int64? {
+        guard bytes.isFinite, bytes > 0, bytes < Double(Int64.max) else { return nil }
+        return Int64(bytes.rounded(.up))
     }
 
     private static func formatDuration(_ seconds: Double) -> String {

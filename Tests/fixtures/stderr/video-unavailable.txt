@@ -1,0 +1,3 @@
+[youtube] Extracting URL: https://www.youtube.com/watch?v=aaaaaaaaaaa
+[youtube] aaaaaaaaaaa: Downloading webpage
+ERROR: [youtube] aaaaaaaaaaa: Video unavailable. This video has been removed by the uploader

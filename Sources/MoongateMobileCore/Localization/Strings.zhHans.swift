@@ -981,5 +981,8 @@ extension LocalizationTables {
         L.Revisions.restoreAllTitle: "还原全部 %@ 处修改？",
         L.Revisions.restoreAllMessage: "字幕会回到识别和翻译的原样，这一步无法撤销。",
         L.Revisions.restoreAllConfirm: "还原全部",
+
+        // MARK: m4a
+        L.Space.downloadNotEnough: "磁盘空间不够下载：大约需要 %@，只剩 %@。",
     ]
 }

@@ -142,6 +142,9 @@ public struct FormatChoice: Identifiable, Hashable, Sendable {
     public let sourceVCodec: String?
     /// 源容器扩展名（如 "webm"/"mp4"）；未知为 nil。
     public let sourceContainer: String?
+    /// 估计下载字节数（视频 + 最佳音频），与 `detail` 里的 "≈ 42 MB" 同源；未知为 nil。
+    /// 只用于下载前的磁盘预检，不影响选哪个格式。
+    public let estimatedBytes: Int64?
 
     public init(
         id: String,
@@ -150,7 +153,8 @@ public struct FormatChoice: Identifiable, Hashable, Sendable {
         isAudioOnly: Bool = false,
         hdrAvailable: Bool = false,
         sourceVCodec: String? = nil,
-        sourceContainer: String? = nil
+        sourceContainer: String? = nil,
+        estimatedBytes: Int64? = nil
     ) {
         self.id = id
         self.label = label
@@ -159,6 +163,7 @@ public struct FormatChoice: Identifiable, Hashable, Sendable {
         self.hdrAvailable = hdrAvailable
         self.sourceVCodec = sourceVCodec
         self.sourceContainer = sourceContainer
+        self.estimatedBytes = estimatedBytes
     }
 }
 
