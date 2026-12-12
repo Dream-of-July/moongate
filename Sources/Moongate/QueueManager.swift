@@ -70,7 +70,7 @@ final class SystemQueueCompletionNotifier: QueueCompletionNotifying {
             try await UNUserNotificationCenter.current().add(request)
             return true
         } catch {
-            NSLog("Moongate: completion notification could not be posted: \(error.localizedDescription)")
+            DiagnosticLog.shared.error("completion notification could not be posted: \(error.localizedDescription)", category: "notifications")
             return false
         }
     }

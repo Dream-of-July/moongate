@@ -14,6 +14,10 @@ struct MoongateApp: App {
         // SEC-CRED-001：在任何 AppSettings.load()（ViewModel/Localizer 初始化即会触发）之前注入
         // Keychain 凭证存储，旧版 settings.json 里的明文 Token 会在首次加载时迁移进 Keychain 并从磁盘抹除。
         AppSettings.credentialStore = KeychainCredentialStore()
+        // Only the running app writes the log file; tests and the CLI log to the system log alone.
+        DiagnosticLog.shared.enableFileLogging(
+            in: AppSettings.supportDirectory.appendingPathComponent("logs", isDirectory: true)
+        )
         _model = StateObject(wrappedValue: ViewModel(components: .standard()))
         _localizer = StateObject(wrappedValue: Localizer(
             language: AppLanguage(rawValue: ViewModel.persistedAppLanguage) ?? .auto))
@@ -345,9 +349,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard Bundle.main.bundleIdentifier != nil else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
             if let error {
-                NSLog("Moongate: notification permission request failed: \(error.localizedDescription)")
+                DiagnosticLog.shared.error("notification permission request failed: \(error.localizedDescription)", category: "notifications")
             } else if !granted {
-                NSLog("Moongate: completion notifications are not allowed; only the in-app sound will play.")
+                DiagnosticLog.shared.info("completion notifications are not allowed; only the in-app sound will play.", category: "notifications")
             }
         }
     }
