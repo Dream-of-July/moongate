@@ -190,3 +190,85 @@ public enum ReprocessPlanner {
         return ReprocessPlan(sourceVersionID: request.sourceVersionID, steps: steps)
     }
 }
+
+/// Finishing a version whose video was saved but whose subtitle steps were not:
+/// the steps still missing, and the options to run them with.
+public struct PartialRetry: Sendable, Equatable {
+    public let plan: ReprocessPlan
+    /// The version's recorded options. Only the subtitle source differs, when
+    /// recognition already left its subtitle file: that file is used as it is
+    /// instead of recognizing (and, in the cloud, paying) a second time.
+    public let configuration: LibraryProcessingConfiguration
+
+    public init(plan: ReprocessPlan, configuration: LibraryProcessingConfiguration) {
+        self.plan = plan
+        self.configuration = configuration
+    }
+}
+
+extension ReprocessPlanner {
+    /// The retry of a partly finished version from the files it still has, or nil
+    /// when that cannot be done locally: the version did not end as a partial
+    /// result, its clean video is gone, nothing is missing, or its subtitles came
+    /// from the site and are no longer on disk. The plan never downloads.
+    /// `exists` says whether an artifact's file is still on disk.
+    public static func partialRetry(
+        of version: LibraryVersion,
+        exists: (LibraryArtifact) -> Bool
+    ) -> PartialRetry? {
+        guard version.processing.state == .partialSuccess else { return nil }
+        let configuration = version.processing.configuration
+        guard let mode = SubtitleModeSemantics(rawValue: configuration.subtitleMode), mode != .off else {
+            return nil
+        }
+        func isVideo(_ artifact: LibraryArtifact) -> Bool {
+            artifact.role == .video || artifact.role == .renderedVideo
+        }
+        guard let inputVideo = ReprocessWorkspace.localReprocessArtifacts(
+            from: version,
+            requiresCleanVideo: mode.needsBurn
+        ).first(where: isVideo), exists(inputVideo) else {
+            return nil
+        }
+
+        // The reprocess path reads .srt and .vtt subtitles.
+        func isReadableSubtitle(_ artifact: LibraryArtifact) -> Bool {
+            ["srt", "vtt"].contains((artifact.relativePath as NSString).pathExtension.lowercased())
+                && exists(artifact)
+        }
+        let hasSourceSubtitle = version.artifacts.contains { $0.role == .sourceSubtitle && isReadableSubtitle($0) }
+        let hasTranslation = version.artifacts.contains { $0.role == .translatedSubtitle && isReadableSubtitle($0) }
+        // The burned result: recorded as such, or (older records) a second video.
+        let hasBurnedVideo = version.artifacts.contains { isVideo($0) && $0.id != inputVideo.id && exists($0) }
+
+        let recognizes: Bool
+        switch configuration.subtitleSource.flatMap(SubtitleSourceKind.init(rawValue:)) {
+        case .localASR?, .cloudASR?: recognizes = true
+        default: recognizes = false
+        }
+        var steps: [ReprocessStep] = []
+        var retryConfiguration = configuration
+        // A finished translation is all a translated mode still needs to read.
+        let needsSourceText = mode.needsTranslation ? !hasTranslation : true
+        if needsSourceText {
+            if !hasSourceSubtitle {
+                // A subtitle from the site cannot be fetched again without the network.
+                guard recognizes else { return nil }
+                steps.append(.transcribe)
+            } else if recognizes, mode.needsTranslation {
+                retryConfiguration.subtitleSource = SubtitleSourceKind.importedFile.rawValue
+            }
+            if mode.needsTranslation {
+                steps.append(.translate)
+            }
+        }
+        if mode.needsBurn, !steps.isEmpty || !hasBurnedVideo {
+            steps.append(.burn)
+        }
+        guard !steps.isEmpty else { return nil }
+        return PartialRetry(
+            plan: ReprocessPlan(sourceVersionID: version.id, steps: steps),
+            configuration: retryConfiguration
+        )
+    }
+}

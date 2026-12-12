@@ -673,11 +673,34 @@ final class LibraryWorkspaceModel: ObservableObject {
             return .configureCloudRecognition
         case .restart:
             return libraryItem(id: itemID)?.source?.supportsRestart == true ? .restart : .downloadAgain
-        case .retry:
-            return hasLiveTask ? .retry : .downloadAgain
-        case .review:
-            return hasLiveTask ? .retry : .downloadAgain
+        case .retry, .review:
+            if hasLiveTask { return .retry }
+            return Self.savedRetryAction(canRedoMissingSteps: savedPartialRetry(for: itemID) != nil)
         }
+    }
+
+    /// What Retry means for a saved record whose task is gone. A video that
+    /// is still on disk only needs its missing subtitle steps run again;
+    /// otherwise the link is opened in New Download.
+    nonisolated static func savedRetryAction(canRedoMissingSteps: Bool) -> ItemAction {
+        canRedoMissingSteps ? .retry : .downloadAgain
+    }
+
+    /// The retry of a partly finished item from its own files (see
+    /// `ReprocessPlanner.partialRetry`). A live task retries itself.
+    func savedPartialRetry(for itemID: UUID) -> PartialRetry? {
+        guard queueItem(for: itemID) == nil, let item = libraryItem(id: itemID) else { return nil }
+        return Self.savedPartialRetry(for: item) { [self] artifact in
+            absoluteURL(for: artifact).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        }
+    }
+
+    nonisolated static func savedPartialRetry(
+        for item: MoongateCore.LibraryItem,
+        exists: (LibraryArtifact) -> Bool
+    ) -> PartialRetry? {
+        guard let version = item.latestVersion else { return nil }
+        return ReprocessPlanner.partialRetry(of: version, exists: exists)
     }
 
     private func fileAction(for itemID: UUID) -> ItemAction? {
@@ -1125,10 +1148,14 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     /// A failed task whose primary action is a fix (components, recognition,
     /// a missing file) still needs a plain Retry once the fix is done.
+    ///
+    /// A saved video whose subtitles did not finish plays first (or asks for a
+    /// fix first); Retry then runs the missing steps on the video it has.
     func offersSecondaryRetry(for itemID: UUID) -> Bool {
-        guard let queueItem = queueItem(for: itemID),
-              case .failed = queueItem.stage,
-              queueItem.needsLogin == nil else {
+        guard let queueItem = queueItem(for: itemID) else {
+            return savedPartialRetry(for: itemID) != nil && primaryAction(for: itemID) != .retry
+        }
+        guard case .failed = queueItem.stage, queueItem.needsLogin == nil else {
             return false
         }
         return primaryAction(for: itemID) != .retry
@@ -1143,7 +1170,10 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     func recoverQueueTask(for itemID: UUID) {
-        guard let queueItem = queueItem(for: itemID) else { return }
+        guard let queueItem = queueItem(for: itemID) else {
+            retryMissingSteps(for: itemID)
+            return
+        }
         switch queueItem.stage {
         case .queued:
             guard queueItem.isDeferredDraft else { return }
@@ -1883,12 +1913,47 @@ final class LibraryWorkspaceModel: ObservableObject {
             )
             return .success
         } catch {
-            // An analyze failure's reason is already short, localized and free of paths.
-            // The engine may wrap it in a ClassifiedError; look through it.
-            if case .analyzeFailed(let reason)? = error.legacyMoongateError {
-                return .failure(reason)
+            return .failure(Self.reprocessFailureReason(error))
+        }
+    }
+
+    /// An analyze failure's reason is already short, localized and free of paths.
+    /// The engine may wrap it in a ClassifiedError; look through it.
+    private static func reprocessFailureReason(_ error: Error) -> String {
+        if case .analyzeFailed(let reason)? = error.legacyMoongateError {
+            return reason
+        }
+        return CoreL10n.t(L.Library.cannotCreateReprocess)
+    }
+
+    /// Retry for a saved item whose video downloaded but whose subtitle steps
+    /// failed, once its task is gone (after a restart). It goes through the
+    /// reprocess path with the recorded options: the video on disk is reused
+    /// and only the missing steps run. As with the retry of a live task, the
+    /// click itself is the go-ahead for those steps.
+    private func retryMissingSteps(for itemID: UUID) {
+        guard !startingPartialRetries.contains(itemID),
+              let item = libraryItem(id: itemID),
+              let retry = savedPartialRetry(for: itemID) else {
+            return
+        }
+        if reprocessNeedsMissingBurner(configuration: retry.configuration, plan: retry.plan) {
+            offerComponentSetupAfterClosingProcessingSheet()
+            return
+        }
+        startingPartialRetries.insert(itemID)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.startingPartialRetries.remove(itemID) }
+            do {
+                _ = try await self.appModel.enqueueLibraryReprocess(
+                    item: item,
+                    configuration: retry.configuration,
+                    plan: retry.plan
+                )
+            } catch {
+                self.showToast(Self.reprocessFailureReason(error), style: .warning)
             }
-            return .failure(CoreL10n.t(L.Library.cannotCreateReprocess))
         }
     }
 
@@ -1930,6 +1995,8 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// (after the library could not be opened) leaves them running too.
     private var resumedVersionIDs: Set<UUID> = []
     private var lastRunJobsHandled = false
+    /// Items whose retry is being put into the queue, so a second click adds nothing.
+    private var startingPartialRetries: Set<UUID> = []
 
     /// Tasks a force quit, a crash or a power loss stopped carry on (see
     /// `PipelineRunner.resume(record:writerLock:)`). Handled once per launch, before
