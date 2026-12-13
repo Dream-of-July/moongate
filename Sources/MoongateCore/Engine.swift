@@ -1401,7 +1401,10 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                 // may belong to another library item.
                 guard request.outputFormat == .original else { return false }
                 let shape = await FFmpegBurner.probeVideoShape(file: file)
-                return choice.matches(codec: shape.codec, width: shape.width, height: shape.height)
+                return ExistingDownload.holdsAutomaticChoice(
+                    choice, outputFormat: request.outputFormat, formatID: request.formatID,
+                    codec: shape.codec, width: shape.width, height: shape.height
+                )
             }
         )
         return number.map { numberedTemplate(template, $0) } ?? template

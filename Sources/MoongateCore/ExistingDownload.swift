@@ -52,6 +52,37 @@ struct ExistingDownload {
         }
     }
 
+    /// Whether a file on disk can stand for this download of the site's own
+    /// file. A 2K/4K "Automatic" download in a codec this Mac cannot decode is
+    /// converted to H.265 in place, so: a file still in that codec is never
+    /// reused (the conversion would replace a file that may belong to another
+    /// library item), and an H.265 file of the same size is what the conversion
+    /// would have produced.
+    static func holdsAutomaticChoice(
+        _ choice: Choice,
+        outputFormat: OutputFormat,
+        formatID: String,
+        codec: String?,
+        width: Int?,
+        height: Int?,
+        hardwareDecodes: (String) -> Bool = PlaybackConversion.hardwareDecodes
+    ) -> Bool {
+        if PlaybackConversion.needsConversion(
+            outputFormat: outputFormat, formatID: formatID,
+            codec: codec, width: width, height: height, hardwareDecodes: hardwareDecodes
+        ) {
+            return false
+        }
+        if PlaybackConversion.needsConversion(
+            outputFormat: outputFormat, formatID: formatID,
+            codec: choice.codec, width: choice.width, height: choice.height, hardwareDecodes: hardwareDecodes
+        ) {
+            return Choice(path: choice.path, codec: "hevc", width: choice.width, height: choice.height)
+                .matches(codec: codec, width: width, height: height)
+        }
+        return choice.matches(codec: codec, width: width, height: height)
+    }
+
     /// The number to add to the file name: nil keeps the plain name, either
     /// because it is free or because the file there is what was asked for.
     static func suffix(

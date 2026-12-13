@@ -101,6 +101,73 @@ final class DownloadDefaultsTests: XCTestCase {
         XCTAssertEqual(codec(.best, [.av1, .hevc, .h264]), "av01.0")
     }
 
+    /// Owner's decision 2026-12-13: 4K prefers H.265. From a short side of 1440,
+    /// "Automatic" takes H.265 ahead of AV1 even on a Mac that decodes AV1; below
+    /// that the order is what it was.
+    func testAutomaticPrefersH265At2KAnd4KEvenWhenThisMacDecodesAV1() {
+        let av1Mac = DownloadFormatChoice.playableCodecs(decodesAV1: true)
+        XCTAssertEqual(av1Mac, [.av1, .hevc, .h264])
+        func offer(_ sizes: [(Int, Int)], _ codecs: [String]) -> [Video] {
+            sizes.flatMap { size in codecs.map { Video(width: size.0, height: size.1, codec: $0) } }
+        }
+        let landscape = offer([(3840, 2160), (2560, 1440)], ["vp9", "av01.0", "hev1.1"])
+            + offer([(1920, 1080), (1280, 720)], ["vp9", "av01.0", "hev1.1", "avc1.64"])
+        func pick(_ resolution: DownloadResolution, _ videos: [Video]) -> Video? {
+            Video.choose(resolution.selector(preferring: av1Mac), from: videos)
+        }
+        for resolution in [DownloadResolution.best, .upTo2160p] {
+            XCTAssertEqual(pick(resolution, landscape)?.codec, "hev1.1", "\(resolution)")
+            XCTAssertEqual(pick(resolution, landscape)?.height, 2160, "\(resolution)")
+        }
+        XCTAssertEqual(pick(.upTo1440p, landscape)?.codec, "hev1.1")
+        XCTAssertEqual(pick(.upTo1440p, landscape)?.height, 1440)
+        XCTAssertEqual(pick(.upTo1080p, landscape)?.codec, "av01.0", "below 1440 nothing changes")
+        XCTAssertEqual(pick(.upTo720p, landscape)?.codec, "av01.0", "below 1440 nothing changes")
+
+        // Portrait: the short side decides, not the height.
+        let portrait4K = offer([(2160, 3840), (1080, 1920)], ["av01.0", "hev1.1"])
+        XCTAssertEqual(pick(.best, portrait4K)?.codec, "hev1.1")
+        XCTAssertEqual(pick(.best, portrait4K)?.width, 2160)
+        let portrait1080 = offer([(1080, 1920), (720, 1280)], ["av01.0", "hev1.1"])
+        XCTAssertEqual(pick(.best, portrait1080)?.codec, "av01.0", "a 1080 × 1920 video is 1080p")
+
+        // No H.265 at 4K (YouTube): still 4K, in the first preferred codec offered.
+        let youtube4K = offer([(3840, 2160)], ["vp9", "av01.0"]) + offer([(1920, 1080)], ["av01.0", "avc1.64"])
+        XCTAssertEqual(pick(.best, youtube4K)?.codec, "av01.0")
+        XCTAssertEqual(pick(.best, youtube4K)?.height, 2160)
+        let noAV1Mac = DownloadFormatChoice.playableCodecs(decodesAV1: false)
+        XCTAssertEqual(Video.choose(DownloadResolution.best.selector(preferring: noAV1Mac), from: youtube4K)?.height, 2160)
+    }
+
+    func testTheH265FirstBranchIsAddedOnlyWhereItCanChangeTheChoice() {
+        let av1Mac = DownloadFormatChoice.playableCodecs(decodesAV1: true)
+        let marker = "[width>1439][height>1439]"
+        for resolution in [DownloadResolution.best, .upTo2160p, .upTo1440p] {
+            XCTAssertTrue(resolution.selector(preferring: av1Mac).contains(marker), "\(resolution)")
+        }
+        for resolution in [DownloadResolution.upTo1080p, .upTo720p] {
+            XCTAssertFalse(resolution.selector(preferring: av1Mac).contains(marker), "\(resolution)")
+        }
+        // H.265 already first, or not preferred at all: the selector is as before.
+        for resolution in DownloadResolution.allCases {
+            for codecs in [DownloadFormatChoice.playableCodecs(decodesAV1: false), [.h264], [.hevc], []] {
+                XCTAssertFalse(resolution.selector(preferring: codecs).contains(marker), "\(resolution) \(codecs)")
+            }
+        }
+        // The stored choice does not change: saved tasks and library entries read back the same.
+        XCTAssertEqual(DownloadResolution.best.identifier(preferring: av1Mac), "best[av1,hevc,h264]")
+        XCTAssertEqual(DownloadResolution(identifier: "2160p[av1,hevc,h264]"), .upTo2160p)
+        XCTAssertEqual(DownloadResolution.preferredCodecs(in: "2160p[hevc,h264]"), [.hevc, .h264])
+    }
+
+    func testAnExactTierStandsForTheLimitThatHoldsIt() {
+        XCTAssertEqual(DownloadResolution.limit(forExactFormat: YtDlpEngine.videoTierFormatSelector(height: 2160)), .upTo2160p)
+        XCTAssertEqual(DownloadResolution.limit(forExactFormat: YtDlpEngine.videoTierFormatSelector(height: 804)), .upTo1080p)
+        XCTAssertEqual(DownloadResolution.limit(forExactFormat: YtDlpEngine.videoTierFormatSelector(height: 4320)), .best)
+        XCTAssertNil(DownloadResolution.limit(forExactFormat: "best"))
+        XCTAssertNil(DownloadResolution.limit(forExactFormat: "audio"))
+    }
+
     private struct Video {
         let width: Int
         let height: Int

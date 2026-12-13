@@ -13,6 +13,15 @@ public enum VideoCodecFamily: String, Sendable, Equatable, CaseIterable {
         case .h264: "[vcodec~='^(avc|h264)']"
         }
     }
+
+    /// Codecs the system player shows on a Mac, smallest files first. "Automatic"
+    /// asks for these, in this order, within one resolution.
+    public static func playable(decodesAV1: Bool) -> [VideoCodecFamily] {
+        decodesAV1 ? [.av1, .hevc, .h264] : [.hevc, .h264]
+    }
+
+    /// `playable(decodesAV1:)` for this Mac.
+    public static let playableOnThisMac = playable(decodesAV1: Transcoder.hardwareDecodes("av1"))
 }
 
 /// The highest resolution to download.
@@ -45,11 +54,23 @@ public enum DownloadResolution: String, Codable, Sendable, Equatable, CaseIterab
     /// lower one: the selector walks the common sizes from the top, and at each
     /// one tries the codecs in order, then any other codec. Two sizes between
     /// the same steps would be treated as one, so the steps are close together.
+    ///
+    /// At 2K and 4K (short side of at least 1440) H.265 comes first whenever it
+    /// is preferred at all, even ahead of AV1: there H.265 is what plays well
+    /// everywhere, and a 2K/4K file this Mac cannot decode is converted to H.265
+    /// after downloading anyway (see `PlaybackConversion`).
     func selector(preferring codecs: [VideoCodecFamily] = []) -> String {
         guard !codecs.isEmpty else { return plainSelector }
         var branches: [String] = []
-        func add(_ range: String) {
-            for filter in codecs.map(\.selectorFilter) + [""] {
+        // `upper`: the most the band allows of the side that can be the short
+        // one; nil when unbounded.
+        func add(_ range: String, upper: Int?) {
+            var filters = codecs.map(\.selectorFilter) + [""]
+            if codecs.first != .hevc, codecs.contains(.hevc),
+               (upper ?? .max) >= PlaybackConversion.minimumShortSide {
+                filters.insert(Self.largeShortSide + VideoCodecFamily.hevc.selectorFilter, at: 0)
+            }
+            for filter in filters {
                 branches.append(Self.branch(range + filter))
             }
         }
@@ -58,18 +79,18 @@ public enum DownloadResolution: String, Codable, Sendable, Equatable, CaseIterab
             // met below by height.
             var widest = limit
             for narrower in Self.steps where narrower < limit {
-                add("[width<=\(widest)][width>\(narrower)][height>\(limit)]")
+                add("[width<=\(widest)][width>\(narrower)][height>\(limit)]", upper: widest)
                 widest = narrower
             }
-            add("[width<=\(widest)][height>\(limit)]")
+            add("[width<=\(widest)][height>\(limit)]", upper: widest)
         }
         let steps = Self.steps.filter { $0 < maximumHeight ?? .max }
         var upper = maximumHeight
         for lower in steps {
-            add((upper.map { "[height<=\($0)]" } ?? "") + "[height>\(lower)]")
+            add((upper.map { "[height<=\($0)]" } ?? "") + "[height>\(lower)]", upper: upper)
             upper = lower
         }
-        add("[height<=\(upper ?? 0)]")
+        add("[height<=\(upper ?? 0)]", upper: upper ?? 0)
         branches.append(plainSelector)
         return branches.joined(separator: "/")
     }
@@ -128,6 +149,18 @@ public enum DownloadResolution: String, Codable, Sendable, Equatable, CaseIterab
             // Only larger versions exist: the smallest of them beats failing.
             "wv*+ba/w",
         ].joined(separator: "/")
+    }
+
+    /// Both sides at least 1440 (yt-dlp compares whole pixels): 2K and up,
+    /// landscape or portrait.
+    private static let largeShortSide = "[width>\(PlaybackConversion.minimumShortSide - 1)][height>\(PlaybackConversion.minimumShortSide - 1)]"
+
+    /// The limit that stands for one exact tier ("…[height=2160]…"), so a task
+    /// that asked for one size is not turned into a larger download. nil when
+    /// the format names no height.
+    public static func limit(forExactFormat formatID: String) -> DownloadResolution? {
+        guard let height = formatID.firstMatch(of: #/\[height=(\d+)\]/#).flatMap({ Int($0.1) }) else { return nil }
+        return allCases.reversed().first { $0.maximumHeight ?? .max >= height } ?? .best
     }
 
     private static func branch(_ filters: String) -> String {

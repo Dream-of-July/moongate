@@ -463,9 +463,10 @@ final class CLIRunSession {
                 platformSubtitleHint: info.platformSubtitleHint
             )
         }
-        guard let formatID = info.formats.first?.id else {
+        guard let topFormatID = info.formats.first?.id else {
             throw MoongateError.analyzeFailed(CoreL10n.t(L.Main.noAvailableFormat))
         }
+        let formatID = CLIRunPlanner.downloadFormatID(forTopFormat: topFormatID, settings: settings)
         let target = CLIRunPlanner.targetLanguage(options: options, settings: settings)
         var runSettings = settings
         if let target { runSettings.translationTargetLanguage = target }

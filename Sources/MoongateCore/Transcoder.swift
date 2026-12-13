@@ -356,10 +356,13 @@ public struct Transcoder: Sendable {
                 zhHant: "轉碼程序長時間沒有輸出，已中止（可重試）。"
             ))
         }
-        // 落地：就地替换或覆盖已存在的目标文件，再把临时文件移到最终名。
-        try? FileManager.default.removeItem(at: output)
+        // 落地：已有目标文件（就地替换原文件）时原子替换，替换失败原文件仍在；否则移到最终名。
         do {
-            try FileManager.default.moveItem(at: tmpOutput, to: output)
+            if FileManager.default.fileExists(atPath: output.path) {
+                _ = try FileManager.default.replaceItemAt(output, withItemAt: tmpOutput)
+            } else {
+                try FileManager.default.moveItem(at: tmpOutput, to: output)
+            }
         } catch {
             try? FileManager.default.removeItem(at: tmpOutput)
             throw MoongateError.burnFailed("\(CoreL10n.text(en: "Transcoding finished but the output file could not be saved", zhHans: "转码完成但无法保存输出文件", zhHant: "轉碼完成但無法儲存輸出檔"))：\(error.localizedDescription)")

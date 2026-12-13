@@ -52,6 +52,7 @@ extension LocalizationTables {
         L.Queue.subtitleSourceLowConfidenceLocalASR: "AI-enhanced subtitle confidence is low; use as reference",
         L.Queue.subtitleSourceCompareLocalASRUnavailable: "Local recognition is not configured, so Moongate could not compare sources. Platform subtitles were kept.",
         L.Queue.waitingForDownloadSlot: "Queued: waiting for a download slot",
+        L.Queue.playbackConversionKeptOriginal: "Couldn't convert to H.265, kept the original file",
         L.Queue.waitingForBurnSlot: "Queued: waiting for a burn-in slot",
         L.Queue.waitingForTranslationSlot: "Queued: waiting for a translation slot",
         L.Queue.cancelledSaved: "Cancelled, video saved",

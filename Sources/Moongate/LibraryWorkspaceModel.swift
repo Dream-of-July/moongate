@@ -2807,11 +2807,14 @@ private struct QueueLibrarySnapshot: Sendable {
         return line.isEmpty ? nil : line
     }
 
-    /// The note the on-screen text step left on a task that otherwise finished fine.
-    /// A partly finished task already carries it in its failure reason.
+    /// The note the on-screen text step left on a task that otherwise finished fine,
+    /// after the one a failed 2K/4K playback conversion left (the original was kept).
+    /// A partly finished task already carries them in its failure reason.
     @MainActor
     private static func screenTextNote(for item: QueueManager.QueueItem) -> String? {
-        guard item.stage == .done, !item.partialFailure, let note = item.screenTextNote else { return nil }
+        guard item.stage == .done, !item.partialFailure,
+              let note = PipelineRunner.statusText(item.playbackConversionNote, withNote: item.screenTextNote)
+        else { return nil }
         let line = LinkFailureClassifier.sanitizedReason(note)
         return line.isEmpty ? nil : line
     }
