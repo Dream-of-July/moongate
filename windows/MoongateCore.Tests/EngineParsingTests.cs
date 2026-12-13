@@ -783,6 +783,29 @@ public class DownloadRetryTests
     }
 
     [Fact]
+    public void HdrPreference_GroupsLongSelectorsSoYtDlpCanReadThem()
+    {
+        // 205 video+muxed pairs: 410 flat alternatives once HDR doubles the video ones,
+        // as the macOS 4K "Automatic" selector does.
+        var pairs = Enumerable.Range(0, 205).Select(i => $"bv*[height>{1000 + i}]+ba/b[height>{1000 + i}]");
+        var baseSelector = string.Join("/", pairs) + "/wv*+ba/w";
+        var flat = baseSelector.Split('/').SelectMany(branch =>
+        {
+            var hdr = branch.Replace("bv*", "bv*[dynamic_range!=SDR]");
+            return hdr == branch ? new[] { branch } : new[] { hdr, branch };
+        }).ToArray();
+
+        var selector = YtDlpEngine.ApplyHdrPreference(baseSelector, preferHdr: true);
+
+        Assert.StartsWith("(bv*[dynamic_range!=SDR][height>1000]+ba/", selector);
+        Assert.EndsWith("/wv*+ba/w)", selector);
+        var groups = selector[1..^1].Split(")/(");
+        Assert.Equal((flat.Length + 63) / 64, groups.Length);
+        Assert.All(groups, group => Assert.True(group.Split('/').Length <= 64));
+        Assert.Equal(flat, selector.Replace("(", "").Replace(")", "").Split('/'));
+    }
+
+    [Fact]
     public async Task DownloadWith4KSelector_PassesExactHeightFirstFormatToYtDlp()
     {
         var destDir = Path.Combine(Path.GetTempPath(), $"mg-dl-4k-selector-{Guid.NewGuid():N}");

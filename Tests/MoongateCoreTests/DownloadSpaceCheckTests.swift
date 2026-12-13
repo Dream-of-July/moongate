@@ -24,6 +24,54 @@ final class DownloadSpaceCheckTests: XCTestCase {
         XCTAssertEqual(DownloadSpaceCheck.requiredFactor(formatID: "18"), 1.1, "an exact single format")
     }
 
+    func testStoredResolutionChoicesMergeLikeTheTiersTheyStandFor() {
+        for identifier in ["2160p[hevc,h264]", "1440p[av1,hevc,h264]", "2160p", "1080p[h264]", "best[hevc,h264]"] {
+            XCTAssertEqual(DownloadSpaceCheck.requiredFactor(formatID: identifier), 2.2, identifier)
+        }
+        XCTAssertEqual(DownloadSpaceCheck.requiredFactor(formatID: "best"), 1.1, "still a direct link's file")
+    }
+
+    func testTheCommandLinesAutomaticChoiceCarriesTheTopTiersEstimate() throws {
+        let tier = YtDlpEngine.videoTierFormatSelector(height: 2160)
+        let probed = [
+            FormatChoice(id: tier, label: "2160p", detail: "≈ 954 MB", hdrAvailable: true,
+                         sourceVCodec: "av1", sourceContainer: "mp4", estimatedBytes: 1_000_000_000),
+            FormatChoice(id: YtDlpEngine.videoTierFormatSelector(height: 1080), label: "1080p", estimatedBytes: 300_000_000),
+            FormatChoice(id: "audio", label: "Audio", isAudioOnly: true),
+        ]
+        let automatic = "2160p[hevc,h264]"
+
+        let formats = CLIRunPlanner.formats(probed, downloading: automatic)
+
+        XCTAssertEqual(Array(formats.prefix(probed.count)), probed, "the probed list is unchanged")
+        let added = try XCTUnwrap(formats.last)
+        XCTAssertEqual(formats.count, probed.count + 1)
+        XCTAssertEqual(added.id, automatic)
+        XCTAssertEqual(added.estimatedBytes, 1_000_000_000)
+        XCTAssertEqual(added.label, "2160p")
+        XCTAssertTrue(added.hdrAvailable)
+        XCTAssertNil(added.sourceVCodec, "the automatic choice may pick another codec")
+        // Same threshold the exact tier was checked with.
+        XCTAssertEqual(
+            DownloadSpaceCheck.shortfall(estimatedBytes: added.estimatedBytes, formatID: added.id,
+                                         destinationDirectory: folder) { _ in 2_000_000_000 },
+            DownloadSpaceCheck.shortfall(estimatedBytes: probed[0].estimatedBytes, formatID: tier,
+                                         destinationDirectory: folder) { _ in 2_000_000_000 }
+        )
+
+        // The job record keeps the chosen format's size, so a resumed run checks again.
+        let video = VideoInfo(sourceURL: "https://example.com/v", videoID: "v", title: "v",
+                              durationText: nil, thumbnailURL: nil, uploader: nil,
+                              formats: formats, subtitles: [])
+        XCTAssertEqual(JobRecord.Info(video, formatID: automatic).format?.estimatedBytes, 1_000_000_000)
+
+        XCTAssertEqual(CLIRunPlanner.formats(probed, downloading: tier), probed, "the exact tier: nothing to add")
+        XCTAssertEqual(CLIRunPlanner.formats([], downloading: automatic), [])
+        let unsized = [FormatChoice(id: tier, label: "2160p")]
+        XCTAssertNil(CLIRunPlanner.formats(unsized, downloading: automatic).last?.estimatedBytes,
+                     "no size, no check, as before")
+    }
+
     func testADirectFileThatFitsIsNotBlocked() {
         // 4 GB original file with 8 GB free: the old merged factor would have asked for 8.8 GB.
         XCTAssertNil(DownloadSpaceCheck.shortfall(
@@ -182,6 +230,36 @@ final class DownloadSpacePreflightQueueTests: XCTestCase {
         let downloads = await engine.downloads
         XCTAssertEqual(downloads, 0, "no download starts")
         XCTAssertEqual(queue.items.first(where: { $0.id == id })?.request.formatID, tier, "format unchanged")
+    }
+
+    /// `moongate-cli run` downloads the automatic choice instead of the exact top tier;
+    /// it fails just as the exact tier did, with the same line.
+    func testTheCommandLinesAutomaticChoiceIsCheckedLikeTheExactTier() async throws {
+        let automatic = "2160p[hevc,h264]"
+        let probed = info(estimatedBytes: 1_000_000_000)
+        let withChoice = VideoInfo(
+            sourceURL: probed.sourceURL, videoID: probed.videoID, title: probed.title,
+            durationText: nil, thumbnailURL: nil, uploader: nil,
+            formats: CLIRunPlanner.formats(probed.formats, downloading: automatic),
+            subtitles: []
+        )
+        let engine = CountingEngine()
+        let queue = QueueManager(engine: engine)
+        queue.availableCapacity = { _ in 1_000_000_000 }
+        let id = queue.enqueue(
+            info: withChoice, request: request(formatID: automatic), chineseMode: .off, settings: AppSettings()
+        )
+        let stage = try await waitForEnd(of: id, in: queue)
+        let expected = DownloadSpaceCheck.message(
+            for: DownloadSpaceCheck.Shortfall(required: 2_200_000_000, available: 1_000_000_000)
+        )
+        guard case .failed(let reason)? = stage else {
+            return XCTFail("expected a failure, got \(String(describing: stage))")
+        }
+        XCTAssertEqual(reason, expected)
+        let downloads = await engine.downloads
+        XCTAssertEqual(downloads, 0, "no download starts")
+        XCTAssertEqual(queue.items.first(where: { $0.id == id })?.request.formatID, automatic, "format unchanged")
     }
 
     func testADirectFileWithRoomForItselfDownloads() async throws {

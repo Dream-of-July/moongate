@@ -2287,15 +2287,37 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     /// 这样 2160p 档会按「2160 HDR → 2160 普通 → <=2160 HDR → <=2160 普通」回退，
     /// 不会为了 HDR 静默跳到低一档。
     /// preferHDR=false 时原样返回。
+    ///
+    /// Doubling the video branches can take a long "Automatic" 2K/4K selector past
+    /// what yt-dlp can read: it reads "a/b/c/…" recursively, one level per "/", and
+    /// gives up at about 330 levels. A result that long is split into parenthesised
+    /// groups of the same alternatives in the same order, "(a/…)/(…)/…", which
+    /// yt-dlp tries exactly as it would the flat list, at a fraction of the depth.
+    /// Shorter results stay flat, unchanged.
     static func applyHDRPreference(to selector: String, preferHDR: Bool) -> String {
         guard preferHDR else { return selector }
         let branches = selector.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        return branches.flatMap { branch -> [String] in
+        let alternatives = branches.flatMap { branch -> [String] in
             let hdrVariant = branch.replacingOccurrences(of: "bv*", with: "bv*[dynamic_range!=SDR]")
             guard hdrVariant != branch else { return [branch] }
             return [hdrVariant, branch]
+        }
+        guard alternatives.count >= maximumFlatAlternatives else {
+            return alternatives.joined(separator: "/")
+        }
+        return stride(from: 0, to: alternatives.count, by: hdrAlternativesPerGroup).map { start in
+            "(" + alternatives[start..<min(start + hdrAlternativesPerGroup, alternatives.count)]
+                .joined(separator: "/") + ")"
         }.joined(separator: "/")
     }
+
+    /// Flat "a/b/…" selectors stay below this many alternatives, the same bound
+    /// the resolution selectors keep, well short of yt-dlp's limit of about 330.
+    static let maximumFlatAlternatives = 290
+
+    /// Group size once an HDR selector has to be grouped: a group and the list of
+    /// groups both stay short (a 4K "Automatic" selector of 410 makes 7 groups).
+    static let hdrAlternativesPerGroup = 64
     private static func doubleValue(_ any: Any?) -> Double? {
         if let number = any as? NSNumber { return number.doubleValue }
         if let string = any as? String { return Double(string) }

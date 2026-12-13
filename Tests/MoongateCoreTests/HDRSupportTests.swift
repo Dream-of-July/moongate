@@ -34,6 +34,96 @@ final class HDRSupportTests: XCTestCase {
         ])
     }
 
+    /// yt-dlp reads "a/b/…" one recursion level per "/" and fails at about 330
+    /// (RecursionError) once it has to walk far down. 4K "Automatic" with HDR used
+    /// to produce 410 flat alternatives.
+    func testHDRPreferenceKeepsEveryAutomaticSelectorReadableByTheDownloader() throws {
+        let codecPreferences: [[VideoCodecFamily]] = [
+            [], [.h264], [.hevc],
+            VideoCodecFamily.playable(decodesAV1: true),
+            VideoCodecFamily.playable(decodesAV1: false),
+        ]
+        for resolution in DownloadResolution.allCases {
+            for codecs in codecPreferences {
+                let base = resolution.selector(preferring: codecs)
+                let hdr = YtDlpEngine.applyHDRPreference(to: base, preferHDR: true)
+                let label = resolution.identifier(preferring: codecs)
+                XCTAssertLessThan(Self.longestChain(in: hdr), 290, label)
+                // Same alternatives, same order, whether grouped or not.
+                XCTAssertEqual(Self.ungrouped(hdr), Self.flatHDR(base), label)
+            }
+        }
+    }
+
+    func testHDR4KAutomaticSelectorIsGroupedIntoShortChains() throws {
+        let base = DownloadResolution.ytDlpSelector(for: "2160p[av1,hevc,h264]")
+        let hdr = YtDlpEngine.applyHDRPreference(to: base, preferHDR: true)
+        let flat = Self.flatHDR(base)
+
+        XCTAssertGreaterThanOrEqual(flat.count, 400, "the case that broke yt-dlp")
+        XCTAssertTrue(hdr.hasPrefix("(bv*[dynamic_range!=SDR]"))
+        XCTAssertTrue(hdr.hasSuffix("wv*+ba/w)"))
+        let groups = hdr.dropFirst().dropLast().components(separatedBy: ")/(")
+        XCTAssertEqual(groups.count, (flat.count + 63) / 64)
+        XCTAssertTrue(groups.allSatisfy { $0.components(separatedBy: "/").count <= 64 })
+        XCTAssertLessThan(Self.longestChain(in: hdr), 80)
+    }
+
+    func testHDRPreferenceLeavesShortSelectorsFlat() {
+        let base = DownloadResolution.ytDlpSelector(for: "1080p[hevc]")
+        let hdr = YtDlpEngine.applyHDRPreference(to: base, preferHDR: true)
+        XCTAssertFalse(hdr.contains("(bv*"))
+        XCTAssertEqual(hdr.components(separatedBy: "/"), Self.flatHDR(base))
+    }
+
+    /// What `applyHDRPreference` means: every video branch tried as HDR first.
+    private static func flatHDR(_ selector: String) -> [String] {
+        selector.components(separatedBy: "/").flatMap { branch -> [String] in
+            let hdr = branch.replacingOccurrences(of: "bv*", with: "bv*[dynamic_range!=SDR]")
+            return hdr == branch ? [branch] : [hdr, branch]
+        }
+    }
+
+    /// Alternatives with group parentheses removed (parentheses inside "[…]"
+    /// filters, such as codec patterns, are kept).
+    private static func ungrouped(_ selector: String) -> [String] {
+        var text = ""
+        var bracketDepth = 0
+        for character in selector {
+            if character == "[" { bracketDepth += 1 }
+            if character == "]" { bracketDepth -= 1 }
+            if bracketDepth == 0, character == "(" || character == ")" { continue }
+            text.append(character)
+        }
+        return text.components(separatedBy: "/")
+    }
+
+    /// The longest run of "/" alternatives yt-dlp has to nest through: the
+    /// alternatives at the top level plus the longest run inside one group.
+    private static func longestChain(in selector: String) -> Int {
+        var bracketDepth = 0
+        var groupDepth = 0
+        var topLevel = 1
+        var inGroup = 1
+        var longestInGroup = 0
+        for character in selector {
+            switch character {
+            case "[": bracketDepth += 1
+            case "]": bracketDepth -= 1
+            case "(" where bracketDepth == 0:
+                groupDepth += 1
+                inGroup = 1
+            case ")" where bracketDepth == 0:
+                groupDepth -= 1
+                longestInGroup = max(longestInGroup, inGroup)
+            case "/" where bracketDepth == 0:
+                if groupDepth == 0 { topLevel += 1 } else { inGroup += 1 }
+            default: break
+            }
+        }
+        return topLevel + longestInGroup
+    }
+
     func testHDRPreferenceOffReturnsSelectorUnchanged() {
         let base = "bv*+ba/b"
         XCTAssertEqual(YtDlpEngine.applyHDRPreference(to: base, preferHDR: false), base)
