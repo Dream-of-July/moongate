@@ -233,6 +233,11 @@ final class ViewModel: ObservableObject {
             self.hydrateCredentials()
             return self.refreshingServiceSettings(of: taskSettings)
         }
+        // A task already running or waiting froze its settings when it was added;
+        // switching to text only afterwards still has to stop its screenshots.
+        self.queue.screenshotUploadAllowed = { [weak self] in
+            self?.settings.effectiveScreenTextJudgement == .textWithScreenshots
+        }
     }
 
     /// 首次真正需要 API 凭证（打开设置 / 开始下载翻译 / 总结）时，从 Keychain 补齐 Token。

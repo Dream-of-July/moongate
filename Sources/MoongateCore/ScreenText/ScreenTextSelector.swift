@@ -47,6 +47,10 @@ struct ScreenTextSelector: Sendable {
     typealias CropProvider = @Sendable (Candidate) async -> Data?
 
     static let batchSize = 20
+    /// The lowest importance that is drawn. The model rates 1 as "could go either
+    /// way" (shop names, incidental labels): those stay hidden, so only texts that
+    /// help understanding sit beside the picture.
+    static let minimumShownImportance = 2
     /// More texts than this in one video are not sent: the longest shown are kept.
     static let maximumCandidates = 240
     static let maximumTranslationLength = 60

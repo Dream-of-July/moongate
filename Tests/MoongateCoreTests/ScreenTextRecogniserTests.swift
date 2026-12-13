@@ -322,6 +322,56 @@ final class ScreenTextRecogniserTests: XCTestCase {
         }
     }
 
+    // MARK: A stream that ends is not a video that ends
+
+    func testAStreamThatEndsWithFFmpegFailingIsAnErrorNotAShortVideo() async throws {
+        let reader = try ScreenTextFFmpegFrameReader(
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/false"), video: directory.appendingPathComponent("v.webm"),
+            settings: .standard, control: nil, runner: TwoFramesThenExit(status: 1)
+        )
+        defer { reader.close() }
+        let first = try await reader.next()
+        let second = try await reader.next()
+        XCTAssertNotNil(first)
+        XCTAssertNotNil(second)
+        do {
+            let third = try await reader.next()
+            XCTFail("ffmpeg died after two frames; got \(String(describing: third)) as if the video were over")
+        } catch let error as ScreenTextRecognitionError {
+            guard case .cannotReadFrames = error else { return XCTFail("\(error)") }
+        }
+    }
+
+    func testAStreamThatEndsWithFFmpegKilledIsAnError() async throws {
+        let reader = try ScreenTextFFmpegFrameReader(
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/false"), video: directory.appendingPathComponent("v.webm"),
+            settings: .standard, control: nil, runner: TwoFramesThenExit(status: 9, signaled: true)
+        )
+        defer { reader.close() }
+        _ = try await reader.next()
+        _ = try await reader.next()
+        do {
+            _ = try await reader.next()
+            XCTFail("Expected an error")
+        } catch let error as ScreenTextRecognitionError {
+            guard case .cannotReadFrames = error else { return XCTFail("\(error)") }
+        }
+    }
+
+    func testAStreamThatEndsWithFFmpegDoneIsTheEndOfTheVideo() async throws {
+        let reader = try ScreenTextFFmpegFrameReader(
+            ffmpeg: URL(fileURLWithPath: "/usr/bin/false"), video: directory.appendingPathComponent("v.webm"),
+            settings: .standard, control: nil, runner: TwoFramesThenExit(status: 0)
+        )
+        defer { reader.close() }
+        let first = try await reader.next()
+        let second = try await reader.next()
+        let third = try await reader.next()
+        XCTAssertEqual(first?.time, 0)
+        XCTAssertEqual(second?.time, ScreenTextRecognitionSettings.standard.sampleInterval)
+        XCTAssertNil(third)
+    }
+
     // MARK: Fixtures
 
     /// No ffmpeg anywhere.
@@ -460,4 +510,31 @@ private final class EventLog: @unchecked Sendable {
     private var events: [ScreenTextRecognitionEvent] = []
     var all: [ScreenTextRecognitionEvent] { lock.withLock { events } }
     func add(_ event: ScreenTextRecognitionEvent) { lock.withLock { events.append(event) } }
+}
+
+/// Stands in for ffmpeg: writes a two-frame gray stream into the pipe it was told to
+/// write to, then ends with the given status.
+private struct TwoFramesThenExit: ProcessRunning {
+    var status: Int32
+    var signaled = false
+
+    func run(
+        _ spec: ProcessSpec,
+        options: ProcessRunOptions,
+        onLine: @escaping @Sendable (ProcessStream, String) -> Void
+    ) async throws -> ProcessOutcome {
+        let pipe = try XCTUnwrap(spec.arguments.last)
+        let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: pipe))
+        var stream = Data("YUV4MPEG2 W32 H18 F2:1 Ip A1:1 Cmono\n".utf8)
+        for _ in 0..<2 {
+            stream.append(Data("FRAME\n".utf8))
+            stream.append(Data(repeating: 0x40, count: 32 * 18))
+        }
+        try handle.write(contentsOf: stream)
+        try handle.close()
+        onLine(.stderr, "Error while decoding stream #0:0")
+        return ProcessOutcome(
+            status: status, signaled: signaled, endReason: .exited, stdout: nil, stderrTail: "", pipesLeftOpen: false
+        )
+    }
 }

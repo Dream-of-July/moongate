@@ -155,18 +155,42 @@ final class ScreenTextOptionsTests: XCTestCase {
         )
     }
 
-    func testRefreshingTheServiceKeepsTheTasksChoice() {
+    func testRefreshingTheServiceKeepsWhetherTheTaskTranslatesOnScreenText() {
         var task = AppSettings()
         task.screenTextEnabled = true
-        task.screenTextJudgement = .textOnly
         var current = AppSettings()
         current.screenTextEnabled = false
-        current.screenTextJudgement = .textWithScreenshots
-        current.screenTextScreenshotConsentAccepted = true
 
-        let refreshed = QueuedProcessingConfiguration.refreshingServiceSettings(of: task, from: current)
+        XCTAssertTrue(
+            QueuedProcessingConfiguration.refreshingServiceSettings(of: task, from: current).screenTextEnabled
+        )
+        task.screenTextEnabled = false
+        current.screenTextEnabled = true
+        XCTAssertFalse(
+            QueuedProcessingConfiguration.refreshingServiceSettings(of: task, from: current).screenTextEnabled
+        )
+    }
+
+    /// The task was added while screenshots were allowed; the person then switched to text
+    /// only (or the consent is gone). A task that starts or is retried afterwards must not
+    /// upload screenshots on the strength of its old snapshot.
+    func testSwitchingToTextOnlyAfterATaskWasAddedReachesTheTask() {
+        var task = AppSettings()
+        task.screenTextEnabled = true
+        task.screenTextJudgement = .textWithScreenshots
+        task.screenTextScreenshotConsentAccepted = true
+        XCTAssertEqual(task.effectiveScreenTextJudgement, .textWithScreenshots)
+
+        var textOnly = AppSettings()
+        textOnly.screenTextJudgement = .textOnly
+        textOnly.screenTextScreenshotConsentAccepted = true
+        var refreshed = QueuedProcessingConfiguration.refreshingServiceSettings(of: task, from: textOnly)
+        XCTAssertEqual(refreshed.effectiveScreenTextJudgement, .textOnly)
         XCTAssertTrue(refreshed.screenTextEnabled)
-        XCTAssertEqual(refreshed.screenTextJudgement, .textOnly)
+
+        let noConsent = AppSettings()
+        refreshed = QueuedProcessingConfiguration.refreshingServiceSettings(of: task, from: noConsent)
+        XCTAssertEqual(refreshed.effectiveScreenTextJudgement, .textOnly)
         XCTAssertFalse(refreshed.screenTextScreenshotConsentAccepted)
     }
 

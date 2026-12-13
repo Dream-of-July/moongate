@@ -45,7 +45,9 @@ extension SettingsView {
 
     private var screenTextJudgementBinding: Binding<ScreenTextJudgement> {
         Binding(
-            get: { draft.screenTextJudgement },
+            // What is actually sent: until the person has agreed to screenshots, only
+            // text is, so that is what shows. Picking screenshots then asks first.
+            get: { draft.effectiveScreenTextJudgement },
             set: { judgement in
                 if judgement == .textWithScreenshots, !draft.screenTextScreenshotConsentAccepted {
                     // 先问清楚：确认后才改过去，同时记下已同意。

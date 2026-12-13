@@ -20,6 +20,11 @@ public struct CLIStateLayout: Equatable, Sendable {
     /// Site sign-ins for links (`<site>.txt`, the app's cookie-jar format), read only from
     /// here: a run never uses the app's own saved sign-ins.
     public var cookiesDirectory: URL { root.appendingPathComponent("cookies", isDirectory: true) }
+    /// What `--screen-text` read off each video's picture, so another language does not
+    /// read it again. Kept here, not in the user's caches folder.
+    public var screenTextCacheDirectory: URL {
+        root.appendingPathComponent("cache", isDirectory: true).appendingPathComponent("ScreenText", isDirectory: true)
+    }
     /// One folder per video.
     public var outputDirectory: URL { root.appendingPathComponent("downloads", isDirectory: true) }
 

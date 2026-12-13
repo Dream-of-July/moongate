@@ -285,6 +285,11 @@ public final class PipelineRunner {
     /// again on its own. The CLI sets this for `--resume --allow-paid`, which is the
     /// person's consent to pay.
     public var confirmsScreenTextOnResume = false
+    /// Asked right before the on-screen texts go to the model: may screenshots be
+    /// uploaded *now*? A task froze its settings when it was added, and the person may
+    /// have switched to text only (or never agreed) since. Screenshots are sent only when
+    /// the task's settings and this both allow it. nil: only the task's settings count.
+    public var screenshotUploadAllowed: (@MainActor () -> Bool)?
 
     /// 视频文件后缀（用于在产物里识别可烧录的视频）
     /// 可播放/可本地重识别判定共用的视频扩展名集合。非 private 以便同 target 的三栏预览
@@ -1518,7 +1523,12 @@ public final class PipelineRunner {
                         &$0, id: id, generation: generation, phase: .screenText, phaseProgress: recognitionShare
                     )
                 }
-                output = try await stage.selectAndWrite(recognition, input: input, control: context.control) {
+                // The stricter of the task's frozen settings and the person's current answer.
+                var selectionInput = input
+                if screenshotUploadAllowed?() == false {
+                    selectionInput.settings.screenTextJudgement = .textOnly
+                }
+                output = try await stage.selectAndWrite(recognition, input: selectionInput, control: context.control) {
                     [weak self] fraction in
                     Task { @MainActor in
                         self?.update(id, generation: generation) {
@@ -2098,8 +2108,10 @@ public final class PipelineRunner {
         guard target.control.pause() else { return false }
         // 让出占用的下载/压制槽位给其它任务；恢复时重新排队领取。
         // 翻译请求不是本地可挂起进程，暂停后仍可能有分块请求在飞行中，不能释放翻译并发位。
+        // 画面识别在进程内跑，只在下一帧的检查点停；最后一个检查点之后它会带着“已让位”
+        // 的登记走进下一步，恢复时再领回的槽位就没人还了。它和翻译一样暂停时不让位。
         if let holding = holdingPool[id], holding.generation == target.generation {
-            if holding.pool !== translatePool {
+            if holding.pool !== translatePool, holding.pool !== screenTextPool {
                 holdingPool.removeValue(forKey: id)
                 holding.pool.release()
                 resumePool[id] = holding

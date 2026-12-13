@@ -91,6 +91,56 @@ final class ScreenTextPipelineTests: XCTestCase {
         }
     }
 
+    func testATextTheModelCallsOptionalIsKeptButNotDrawn() async throws {
+        XCTAssertEqual(ScreenTextSelector.minimumShownImportance, 2)
+        let sender = ScreenTextFakeSender { _ in "t1|1|仅限出口\nt2|2|每周销售报告" }
+        let stage = ScreenTextStage(
+            recognise: { _, _, _, _ in Self.recognition() }, cachedRecognition: { _, _ in nil }, sender: sender.send
+        )
+        let input = ScreenTextStage.Input(
+            video: directory.appendingPathComponent("clip.mp4"),
+            translatedSubtitle: directory.appendingPathComponent("optional.zh-Hans.srt"), sourceSubtitle: nil,
+            settings: Self.settings(), sourceLanguage: "en", title: nil
+        )
+
+        let output = try await stage.selectAndWrite(Self.recognition(), input: input, control: nil) { _ in }
+
+        XCTAssertEqual(output.shownCount, 1)
+        let document = try XCTUnwrap(ScreenTextDocument.load(from: output.sidecar))
+        let optional = try XCTUnwrap(document.items.first { $0.id == "t1" })
+        XCTAssertEqual(optional.decision, .hidden, "“Could go either way” is not drawn beside the picture")
+        XCTAssertEqual(optional.reason, .decorative)
+        XCTAssertEqual(optional.importance, 1)
+        XCTAssertEqual(optional.translation, "仅限出口", "What the model gave is kept")
+        XCTAssertNil(optional.placement)
+        let helpful = try XCTUnwrap(document.items.first { $0.id == "t2" })
+        XCTAssertEqual(helpful.decision, .shown)
+    }
+
+    #if canImport(Vision) && canImport(AVFoundation)
+    func testTheStageReadsItsCacheFromTheFolderItWasGiven() throws {
+        let video = directory.appendingPathComponent("cached.mp4")
+        try Data("video".utf8).write(to: video)
+        let mine = directory.appendingPathComponent("state/cache/ScreenText", isDirectory: true)
+        let key = try XCTUnwrap(ScreenTextRecognitionCache.key(for: video, sourceLanguage: "en"))
+        ScreenTextRecognitionCache(directory: mine).store(Self.recognition(), key: key)
+        let input = ScreenTextStage.Input(
+            video: video, translatedSubtitle: directory.appendingPathComponent("cached.zh-Hans.srt"),
+            sourceSubtitle: nil, settings: Self.settings(), sourceLanguage: "en", title: nil
+        )
+
+        XCTAssertTrue(ScreenTextStage(cacheDirectory: mine).hasCachedRecognition(input))
+        let other = directory.appendingPathComponent("other-state/cache/ScreenText", isDirectory: true)
+        XCTAssertFalse(
+            ScreenTextStage(cacheDirectory: other).hasCachedRecognition(input),
+            "A run with another state directory never sees this one's readings"
+        )
+
+        let layout = CLIStateLayout(root: directory.appendingPathComponent("state", isDirectory: true))
+        XCTAssertEqual(layout.screenTextCacheDirectory.standardizedFileURL, mine.standardizedFileURL)
+    }
+    #endif
+
     func testNothingToAskMeansNoModelCallAndAFinishedSidecar() async throws {
         let sender = ScreenTextFakeSender { _ in
             XCTFail("Nothing to ask")
@@ -308,6 +358,101 @@ final class ScreenTextPipelineTests: XCTestCase {
         _ = try await waitFor(second, in: runner) { $0.stage == .cancelled }
     }
 
+    // MARK: Screenshots only on the person's current word
+
+    func testATaskAddedWithConsentSendsNoPictureOnceThePersonSwitchedToTextOnly() async throws {
+        for allowedNow in [true, false] {
+            let fake = FakeScreenText(withCrops: true)
+            let runner = makeRunner(stage: fake.stage)
+            runner.screenshotUploadAllowed = { allowedNow }
+            var settings = Self.settings()
+            settings.screenTextJudgement = .textWithScreenshots
+            settings.screenTextScreenshotConsentAccepted = true
+            let (id, _) = try enqueue(
+                in: runner, mode: .srtOnly, screenText: true, settings: settings, name: "consent-\(allowedNow)"
+            )
+
+            XCTAssertTrue(runner.start(id: id))
+            let item = try await waitFor(id, in: runner) { $0.stage == .done }
+
+            XCTAssertNil(item.screenTextNote)
+            XCTAssertEqual(fake.sender.calls.count, 1)
+            XCTAssertEqual(
+                try XCTUnwrap(fake.sender.calls.first).contains(where: \.isImage), allowedNow,
+                "The task froze its settings with consent; what counts is the answer when it runs"
+            )
+        }
+    }
+
+    func testTheCurrentAnswerNeverAddsPicturesToATaskThatSendsTextOnly() async throws {
+        let fake = FakeScreenText(withCrops: true)
+        let runner = makeRunner(stage: fake.stage)
+        runner.screenshotUploadAllowed = { true }
+        var settings = Self.settings()
+        settings.screenTextJudgement = .textOnly
+        let (id, _) = try enqueue(in: runner, mode: .srtOnly, screenText: true, settings: settings)
+
+        XCTAssertTrue(runner.start(id: id))
+        _ = try await waitFor(id, in: runner) { $0.stage == .done }
+
+        XCTAssertFalse(try XCTUnwrap(fake.sender.calls.first).contains(where: \.isImage))
+    }
+
+    func testAResumedRunSendsNoPictureOnItsRecordsWord() async throws {
+        let fake = FakeScreenText(hasCache: false, withCrops: true)
+        let runner = makeRunner(stage: fake.stage)
+        var settings = Self.settings()
+        settings.screenTextEnabled = true
+        settings.screenTextJudgement = .textWithScreenshots
+        settings.screenTextScreenshotConsentAccepted = true
+        let record = try interruptedRecord(settings: settings)
+
+        XCTAssertTrue(runner.resume(record: record))
+        let item = try await waitFor(record.id, in: runner) { $0.stage == .done || $0.stage.isFailed }
+
+        XCTAssertEqual(item.stage, .done)
+        XCTAssertEqual(fake.sender.calls.count, 1)
+        XCTAssertFalse(try XCTUnwrap(fake.sender.calls.first).contains(where: \.isImage))
+    }
+
+    // MARK: Pausing
+
+    /// Reading the picture runs in this process and only stops at its next check. A pause
+    /// that lands after the last one must not leave the single reading slot taken for good.
+    func testAPauseThatLandsAsThePictureFinishesLeavesTheSlotFree() async throws {
+        let gate = ScreenTextLatch()
+        let recognitions = ScreenTextCounter()
+        let sender = ScreenTextFakeSender { _ in "t1|3|仅限出口" }
+        let stage = ScreenTextStage(
+            recognise: { _, _, _, _ in
+                recognitions.increment()
+                // Past its last pause check: it finishes whatever the token says.
+                if recognitions.value == 1 { await gate.wait() }
+                return ScreenTextPipelineTests.recognition()
+            },
+            cachedRecognition: { _, _ in nil },
+            sender: sender.send
+        )
+        let runner = makeRunner(stage: stage)
+        let (first, _) = try enqueue(in: runner, mode: .srtOnly, screenText: true, name: "first")
+        let (second, _) = try enqueue(in: runner, mode: .srtOnly, screenText: true, name: "second")
+
+        XCTAssertTrue(runner.start(id: first))
+        _ = try await waitFor(first, in: runner) { _ in recognitions.value == 1 }
+        XCTAssertTrue(runner.pause(first))
+        await gate.open()
+        // Give the step time to come back from reading while still paused.
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertTrue(runner.resume(first))
+        _ = try await waitFor(first, in: runner) { $0.stage == .done }
+
+        XCTAssertTrue(runner.start(id: second))
+        let item = try await waitFor(second, in: runner) { $0.stage == .done }
+        XCTAssertNil(item.screenTextNote)
+        XCTAssertEqual(recognitions.value, 2)
+        XCTAssertEqual(sender.calls.count, 2)
+    }
+
     // MARK: After a force quit
 
     func testAResumedRunDoesNotAskTheModelAgainOnItsOwn() async throws {
@@ -371,18 +516,20 @@ final class ScreenTextPipelineTests: XCTestCase {
     // MARK: What a task remembers
 
     func testTheTasksOwnChoiceIsKeptInItsJobRecord() throws {
-        for key in ["screenTextEnabled", "screenTextJudgement", "screenTextScreenshotConsentAccepted"] {
-            XCTAssertTrue(JobRecord.keptSettingsKeys.contains(key), key)
-        }
+        XCTAssertTrue(JobRecord.keptSettingsKeys.contains("screenTextEnabled"))
+        // Whether screenshots may be uploaded is never the record's to say: a resumed
+        // run takes the person's current answer.
+        XCTAssertFalse(JobRecord.keptSettingsKeys.contains("screenTextJudgement"))
+        XCTAssertFalse(JobRecord.keptSettingsKeys.contains("screenTextScreenshotConsentAccepted"))
         var settings = Self.settings()
         settings.screenTextEnabled = true
-        settings.screenTextJudgement = .textOnly
+        settings.screenTextJudgement = .textWithScreenshots
         settings.screenTextScreenshotConsentAccepted = true
         let record = try interruptedRecord(settings: settings)
         let restored = try XCTUnwrap(record.runSettings)
         XCTAssertTrue(restored.screenTextEnabled)
-        XCTAssertEqual(restored.screenTextJudgement, .textOnly)
-        XCTAssertTrue(restored.screenTextScreenshotConsentAccepted)
+        XCTAssertFalse(restored.screenTextScreenshotConsentAccepted)
+        XCTAssertEqual(restored.effectiveScreenTextJudgement, .textOnly, "Nothing is uploaded on an old record's word")
 
         // No new stage names: a build from before this feature reads the whole record.
         XCTAssertNil(JobRecord.PaidStage(rawValue: "screenText"))
@@ -588,6 +735,23 @@ final class ScreenTextPipelineTests: XCTestCase {
 }
 
 // MARK: - Fakes
+
+/// Holds callers until it is opened.
+private actor ScreenTextLatch {
+    private var isOpen = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        waiting.forEach { $0.resume() }
+        waiting.removeAll()
+    }
+}
 
 /// A stage whose picture reading and model are both made up.
 private final class FakeScreenText: @unchecked Sendable {

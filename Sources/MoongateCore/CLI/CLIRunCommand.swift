@@ -96,7 +96,8 @@ public struct CLIRunEnvironment {
     public var makeTranslator: (AppSettings) -> any SubtitleTranslator
     public var makeBurner: () -> any SubtitleBurner
     /// The on-screen text step for `--screen-text` (tests pass one built from fakes).
-    public var screenTextStage: ScreenTextStage
+    /// nil: the real one, keeping what it read under the state directory.
+    public var screenTextStage: ScreenTextStage?
     /// One progress line (stderr in the CLI).
     public var progress: @Sendable (String) -> Void
     /// How often the run looks at its task.
@@ -119,7 +120,7 @@ public struct CLIRunEnvironment {
         },
         makeTranslator: @escaping (AppSettings) -> any SubtitleTranslator = { MoongateCore.makeTranslator(settings: $0) },
         makeBurner: @escaping () -> any SubtitleBurner = { MoongateCore.makeBurner() },
-        screenTextStage: ScreenTextStage = ScreenTextStage(),
+        screenTextStage: ScreenTextStage? = nil,
         progress: @escaping @Sendable (String) -> Void,
         pollNanoseconds: UInt64 = 100_000_000,
         installInterruptHandler: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void = { _ in }
@@ -393,7 +394,10 @@ final class CLIRunSession {
             needsHEVCRelabel: environment.needsHEVCRelabel,
             concurrencySettings: settings
         )
+        // What was read off a video's picture stays inside the state directory, like
+        // everything else a run writes.
         runner.screenTextStage = environment.screenTextStage
+            ?? ScreenTextStage(cacheDirectory: layout.screenTextCacheDirectory)
         // `--resume --allow-paid` is the consent to pay for the on-screen text again.
         runner.confirmsScreenTextOnResume = allowPaid
         // A resumed job keeps its own choices but takes the current service setup (the
@@ -409,6 +413,9 @@ final class CLIRunSession {
             refreshed.aiAuthToken = current.aiAuthToken
             refreshed.summaryAuthToken = current.summaryAuthToken
             refreshed.cloudASRAuthToken = current.cloudASRAuthToken
+            // Whether screenshots may be uploaded is today's answer, not the record's.
+            refreshed.screenTextJudgement = current.screenTextJudgement
+            refreshed.screenTextScreenshotConsentAccepted = current.screenTextScreenshotConsentAccepted
             return refreshed
         }
         runner.syncLocalASRGenerator(from: settings)

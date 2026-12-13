@@ -248,6 +248,74 @@ final class CLIRunCommandTests: XCTestCase {
         XCTAssertEqual(engine.calls, 0)
     }
 
+    /// The only case where the on-screen text is the sole paid step: the translation is on
+    /// disk, the on-screen text never finished.
+    func testResumingWithOnlyTheOnScreenTextLeftStillNeedsAllowPaid() async throws {
+        let (record, translated) = try await writeRecordWithTranslationDone(screenText: true)
+        let options = try CLIRunOptions.parse(["--resume", record.id.uuidString, "--state-dir", stateDirectory.path])
+
+        let plan = CLIRunPlanner.plan(
+            options: options, settings: llmTranslationSettings(token: ""),
+            localRecognitionReady: false, cloudRecognitionConfigured: false, resumedRecord: record
+        )
+        XCTAssertEqual(plan.paidStages, [CLIRunPlanner.screenTextPaidStage])
+        XCTAssertEqual(plan.blocker, .paidStageNotAllowed)
+        XCTAssertTrue(plan.steps.contains { $0.contains("text in the picture") }, "\(plan.steps)")
+
+        // And the command refuses it, running nothing.
+        let fake = ScreenTextFakeSender { _ in "t1|3|仅限出口" }
+        var refusing = environment()
+        refusing.screenTextStage = Self.screenTextStage(sender: fake, hasCache: true)
+        let outcome = await CLIRunCommand.execute(options, environment: refusing)
+        guard case .summary(let summary) = outcome else { return XCTFail("expected a summary") }
+        XCTAssertEqual(summary.status, .refused)
+        XCTAssertEqual(summary.paidStages, [CLIRunPlanner.screenTextPaidStage])
+        XCTAssertEqual(outcome.exitCode, 3)
+        XCTAssertEqual(fake.calls.count, 0)
+
+        // Once the on-screen text is finished, nothing paid is left.
+        var document = ScreenTextDocument(targetLanguage: "zh-Hans")
+        document.stages.selected = .init(completedAt: Date())
+        try document.write(to: ScreenTextDocument.sidecarURL(forTranslatedSubtitle: translated))
+        let finished = CLIRunPlanner.plan(
+            options: options, settings: llmTranslationSettings(token: ""),
+            localRecognitionReady: false, cloudRecognitionConfigured: false, resumedRecord: record
+        )
+        XCTAssertEqual(finished.paidStages, [])
+        XCTAssertNil(finished.blocker)
+        XCTAssertFalse(finished.steps.contains { $0.contains("text in the picture") })
+    }
+
+    func testAResumeWithoutTheOptionNeverPlansTheOnScreenText() async throws {
+        let (record, _) = try await writeRecordWithTranslationDone(screenText: false)
+        let options = try CLIRunOptions.parse(["--resume", record.id.uuidString, "--state-dir", stateDirectory.path])
+        let plan = CLIRunPlanner.plan(
+            options: options, settings: llmTranslationSettings(token: ""),
+            localRecognitionReady: false, cloudRecognitionConfigured: false, resumedRecord: record
+        )
+        XCTAssertEqual(plan.paidStages, [])
+        XCTAssertNil(plan.blocker)
+    }
+
+    /// `--resume --allow-paid` is the person's word that the model may be asked again,
+    /// even though the picture was read before the force quit.
+    func testResumeWithAllowPaidAsksTheModelAboutTheOnScreenTextAgain() async throws {
+        let (record, translated) = try await writeRecordWithTranslationDone(screenText: true)
+        let options = try CLIRunOptions.parse([
+            "--resume", record.id.uuidString, "--state-dir", stateDirectory.path, "--allow-paid",
+        ])
+        let fake = ScreenTextFakeSender { _ in "t1|3|仅限出口" }
+        var allowing = environment()
+        allowing.screenTextStage = Self.screenTextStage(sender: fake, hasCache: true)
+
+        let outcome = try await executeWithin(options, environment: allowing)
+
+        guard case .summary(let summary) = outcome else { return XCTFail("expected a summary") }
+        XCTAssertEqual(summary.status, .done, summary.message ?? "")
+        XCTAssertEqual(fake.calls.count, 1)
+        XCTAssertNotNil(ScreenTextStage.completedSidecar(forTranslatedSubtitle: translated))
+    }
+
     // MARK: - Paid stages
 
     func testLLMTranslationIsRefusedWithoutAllowPaid() async throws {
@@ -625,6 +693,63 @@ final class CLIRunCommandTests: XCTestCase {
         let deadline = Date().addingTimeInterval(seconds)
         while box.value == nil, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
         return try XCTUnwrap(box.value, "the run did not end within \(seconds) s")
+    }
+
+    /// A local video force-quit after its (paid) translation was written.
+    private func writeRecordWithTranslationDone(screenText: Bool) async throws -> (JobRecord, URL) {
+        let folder = stateDirectory.appendingPathComponent("downloads/talk", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let video = folder.appendingPathComponent("talk.mp4")
+        try Data("video bytes".utf8).write(to: video)
+        let subtitle = folder.appendingPathComponent("talk.local-asr.en.srt")
+        try ScreenTextPipelineTests.englishSubtitle.write(to: subtitle, atomically: true, encoding: .utf8)
+        let translated = folder.appendingPathComponent("talk.local-asr.en.zh.srt")
+        try "1\n00:00:00,000 --> 00:00:01,000\n你好\n".write(to: translated, atomically: true, encoding: .utf8)
+
+        let source = "moongate-library://\(UUID().uuidString)"
+        let track = SubtitleChoice(languageCode: "en", label: "English · Local recognition", sourceKind: .localASR)
+        let request = DownloadRequest(
+            url: source, videoID: "library-3", formatID: "best",
+            subtitleLangs: [], autoSubtitleLangs: [],
+            subtitleTracks: [track], primarySubtitleTrackID: track.id,
+            preferredSubtitleLanguageCode: "en",
+            subtitleSourcePolicy: .forceLocalASR,
+            destinationDirectory: folder, preferredTitle: "talk", outputFormat: .original
+        )
+        let info = VideoInfo(sourceURL: source, videoID: "library-3", title: "talk", durationText: nil,
+                             thumbnailURL: nil, uploader: nil,
+                             formats: [FormatChoice(id: "best", label: "Best")], subtitles: [])
+        var settings = llmTranslationSettings(token: "")
+        settings.localASREnabled = true
+        settings.translationTargetLanguage = "zh-Hans"
+        settings.screenTextEnabled = screenText
+        let plan = QueueProgressPlan(shouldTranscode: false, shouldTranslate: true, shouldBurn: false)
+        var item = PipelineItem(
+            id: UUID(), libraryItemID: UUID(), libraryVersionID: UUID(),
+            title: "talk", thumbnailURL: nil, info: info, request: request,
+            chineseMode: .srtOnly, settings: settings,
+            stage: .translating, progress: nil, overallProgress: nil, speedText: nil,
+            remainingSeconds: nil, progressPhase: nil,
+            progressPlan: plan, workPlan: TaskWorkPlan(queuePlan: plan),
+            statusText: nil, resultFiles: [video, subtitle, translated], isPaused: false,
+            control: TaskControlToken(), skipDownloadWhenStarted: true, task: Task {}
+        )
+        item.downloadedVideo = video
+        var record = try XCTUnwrap(JobRecord(item: item))
+        record.stage = .translating
+        record.paidStagesStarted = [.translation]
+        record.translatedSubtitle = translated.path
+        let written = try await JobStore(directory: stateDirectory).replaceAll([record])
+        XCTAssertTrue(written)
+        return (record, translated)
+    }
+
+    private static func screenTextStage(sender: ScreenTextFakeSender, hasCache: Bool) -> ScreenTextStage {
+        ScreenTextStage(
+            recognise: { _, _, _, _ in ScreenTextPipelineTests.recognition() },
+            cachedRecognition: { _, _ in hasCache ? ScreenTextPipelineTests.recognition() : nil },
+            sender: sender.send
+        )
     }
 
     /// A download that was force-quit halfway: burned translated subtitles through an LLM.

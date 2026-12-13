@@ -529,6 +529,8 @@ final class ScreenTextFFmpegFrameReader: ScreenTextFrameReading, @unchecked Send
     private var sawData = false
     private var frameSize: (width: Int, height: Int)?
     private var index = 0
+    /// `index`, readable off the reading queue.
+    private var deliveredFrames = 0
 
     var duration: Double? { lock.withLock { reportedDuration } }
     var failureReason: String? { lock.withLock { lastErrorLine } }
@@ -612,7 +614,7 @@ final class ScreenTextFFmpegFrameReader: ScreenTextFrameReading, @unchecked Send
     }
 
     func next() async throws -> ScreenTextFrame? {
-        try await withTaskCancellationHandler {
+        let frame = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ScreenTextFrame?, Error>) in
                 queue.async { [self] in
                     continuation.resume(with: Result { try readFrame() })
@@ -620,6 +622,26 @@ final class ScreenTextFFmpegFrameReader: ScreenTextFrameReading, @unchecked Send
             }
         } onCancel: {
             self.close()
+        }
+        if frame == nil { try await checkStreamEndedCleanly() }
+        return frame
+    }
+
+    /// The stream ending is not the video ending: ffmpeg may have died partway
+    /// (a damaged segment, out of memory, killed from outside). Frames read up
+    /// to then would pass for the whole video and be cached as such, so a
+    /// stream that ends with ffmpeg failing is an error, not a short video.
+    ///
+    /// Before the first frame nothing is claimed either way: the caller reports
+    /// "no frame came" with ffmpeg's own last line.
+    private func checkStreamEndedCleanly() async throws {
+        let (framesRead, isClosed) = lock.withLock { (deliveredFrames, closed) }
+        guard framesRead > 0, !isClosed, control?.isCancelled != true, !Task.isCancelled else { return }
+        let outcome = await processTask?.value
+        // Cancelled or closed while waiting: the caller's own cancellation check speaks.
+        if lock.withLock({ closed }) || control?.isCancelled == true || Task.isCancelled { return }
+        guard let outcome, outcome.endReason == .exited, !outcome.signaled, outcome.status == 0 else {
+            throw ScreenTextRecognitionError.cannotReadFrames(failureReason)
         }
     }
 
@@ -678,6 +700,7 @@ final class ScreenTextFFmpegFrameReader: ScreenTextFrameReading, @unchecked Send
               ) else { return nil }
         let time = Double(index) * settings.sampleInterval
         index += 1
+        lock.withLock { deliveredFrames = index }
         return ScreenTextFrame(time: time, image: image)
     }
 

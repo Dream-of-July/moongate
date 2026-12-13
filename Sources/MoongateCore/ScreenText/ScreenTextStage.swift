@@ -74,12 +74,20 @@ public struct ScreenTextStage: Sendable {
     }
 
     /// The stage the app runs: Vision on this Mac, the configured translation service.
-    public init() {
+    ///
+    /// `cacheDirectory` is where the readings of a video are kept; nil is the app's
+    /// own caches folder. The command line passes a folder inside its state directory,
+    /// so a run leaves nothing of a video's on-screen text outside it.
+    public init(cacheDirectory: URL? = nil) {
         let sender: MultimodalModelSender = { settings, system, parts, maxTokens in
             try await sendMultimodalModelMessage(settings: settings, system: system, parts: parts, maxTokens: maxTokens)
         }
         #if canImport(Vision) && canImport(AVFoundation) && !os(Windows)
-        let recogniser = ScreenTextRecogniser()
+        let recogniser = ScreenTextRecogniser(
+            cache: ScreenTextRecognitionCache(
+                directory: cacheDirectory ?? ScreenTextRecognitionCache.defaultDirectory()
+            )
+        )
         self.init(
             recognise: { video, language, control, onEvent in
                 try await recogniser.recognise(video: video, sourceLanguage: language, control: control, onEvent: onEvent)
@@ -203,8 +211,10 @@ public struct ScreenTextStage: Sendable {
                 item.reason = .capExceeded
             } else if let verdict = outcome.verdicts[entry.id] {
                 item.importance = verdict.importance
-                if verdict.importance > 0, !verdict.translation.isEmpty {
-                    item.translation = verdict.translation
+                // The translation the model gave is kept either way (it was paid for);
+                // only texts that help understanding are drawn.
+                if !verdict.translation.isEmpty { item.translation = verdict.translation }
+                if verdict.importance >= ScreenTextSelector.minimumShownImportance, !verdict.translation.isEmpty {
                     item.decision = .shown
                     item.reason = .important
                 } else {

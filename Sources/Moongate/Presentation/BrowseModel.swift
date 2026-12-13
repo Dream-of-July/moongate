@@ -19,6 +19,9 @@ struct ItemCard: Identifiable, Equatable {
     /// The downloaded video, whether or not it is still there; a cover is
     /// taken from it when there is no picture.
     var videoFileURL: URL? = nil
+    /// One line a finished video still has to say (its on-screen text was not
+    /// translated, or only text was sent). Shown in place of site and date.
+    var note: String? = nil
 
     struct Activity: Equatable {
         let progress: Double?
@@ -174,8 +177,34 @@ final class BrowseModel: ObservableObject {
 
     private func card(for projected: LibraryProjectedItem) -> ItemCard {
         let item = projected.item
-        let processing = projected.processing
-        let details = workspace.queueDetails(for: item.id)
+        let exporting = workspace.exportJob(for: item.id).map { job in
+            ItemCard.Activity(
+                progress: job.progress,
+                isPaused: false,
+                detail: localizer.t(job.isWaitingForSlot ? L.Export.waitingForSlot : L.Export.burning)
+            )
+        }
+        return Self.card(
+            for: item,
+            processing: projected.processing,
+            details: workspace.queueDetails(for: item.id),
+            exporting: exporting,
+            action: workspace.primaryAction(for: item.id),
+            videoFileURL: Self.coverVideoURL(for: item, in: workspace),
+            localizer: localizer
+        )
+    }
+
+    /// One video as the grid shows it, from what the library and the queue know.
+    static func card(
+        for item: MoongateCore.LibraryItem,
+        processing: ProcessingSummary?,
+        details: LibraryWorkspaceModel.LiveQueueDetails?,
+        exporting: ItemCard.Activity? = nil,
+        action: LibraryWorkspaceModel.ItemAction? = nil,
+        videoFileURL: URL? = nil,
+        localizer: Localizer
+    ) -> ItemCard {
         var activity: ItemCard.Activity?
         if let processing, LibraryDisplay.showsProgress(processing) {
             let isPaused = details?.isPaused == true
@@ -184,12 +213,8 @@ final class BrowseModel: ObservableObject {
                 isPaused: isPaused,
                 detail: isPaused ? "" : LibraryDisplay.liveDetail(details, localizer: localizer)
             )
-        } else if let job = workspace.exportJob(for: item.id) {
-            activity = ItemCard.Activity(
-                progress: job.progress,
-                isPaused: false,
-                detail: localizer.t(job.isWaitingForSlot ? L.Export.waitingForSlot : L.Export.burning)
-            )
+        } else if let exporting {
+            activity = exporting
         }
         let failure = Failure.kind(
             state: processing?.state,
@@ -201,7 +226,7 @@ final class BrowseModel: ObservableObject {
                 kind: kind,
                 message: LibraryDisplay.problemDetail(processing, details: details, localizer: localizer)
                     ?? LibraryDisplay.stageLabel(processing, localizer: localizer),
-                action: workspace.primaryAction(for: item.id)
+                action: action
             )
         }
         return ItemCard(
@@ -214,7 +239,8 @@ final class BrowseModel: ObservableObject {
             isPinned: item.isPinned,
             site: LibraryDisplay.sourceSite(item) ?? "",
             addedAt: item.createdAt,
-            videoFileURL: Self.coverVideoURL(for: item, in: workspace)
+            videoFileURL: videoFileURL,
+            note: LibraryDisplay.finishedNote(processing, details: details)
         )
     }
 

@@ -170,6 +170,13 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
         refreshed.cloudASRModel = current.cloudASRModel
         refreshed.cloudASRAuthToken = current.cloudASRAuthToken
 
+        // Whether screenshots may be uploaded is the person's current answer, never
+        // the one frozen with the task: switching to text only (or a consent that is
+        // no longer there) has to reach every task that has not run yet. Whether the
+        // task translates on-screen text at all stays its own.
+        refreshed.screenTextJudgement = current.screenTextJudgement
+        refreshed.screenTextScreenshotConsentAccepted = current.screenTextScreenshotConsentAccepted
+
         let previous = task.effectiveTranslationConfig
         let now = current.effectiveTranslationConfig
         if previous.isCloudConfigurationComplete,
