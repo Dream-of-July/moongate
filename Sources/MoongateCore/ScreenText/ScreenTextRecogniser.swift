@@ -554,7 +554,7 @@ final class ScreenTextFFmpegFrameReader: ScreenTextFrameReading, @unchecked Send
             try? FileManager.default.removeItem(at: directory)
             throw ScreenTextRecognitionError.cannotReadFrames(String(cString: strerror(errno)))
         }
-        // Non-blocking, so opening does not wait for ffmpeg and a read can be given up.
+        // Non-blocking, so opening does not wait for ffmpeg (it may never open the pipe).
         descriptor = open(pipe.path, O_RDONLY | O_NONBLOCK)
         guard descriptor >= 0 else {
             try? FileManager.default.removeItem(at: directory)
@@ -632,7 +632,7 @@ final class ScreenTextFFmpegFrameReader: ScreenTextFrameReading, @unchecked Send
         guard !alreadyClosed else { return }
         processTask?.cancel()
         control?.setActivePID(0)
-        // After any read in flight: it notices `closed` within one poll.
+        // After any read in flight: it ends when ffmpeg, stopped above, closes the pipe.
         queue.async { [descriptor, directory] in
             Darwin.close(descriptor)
             try? FileManager.default.removeItem(at: directory)
@@ -693,29 +693,34 @@ final class ScreenTextFFmpegFrameReader: ScreenTextFrameReading, @unchecked Send
     }
 
     /// Exactly `count` bytes, or nil when the stream ended first.
+    ///
+    /// Until ffmpeg has written something the pipe is looked at without waiting (ffmpeg
+    /// may never open it). From then on a read waits for ffmpeg: waiting with `poll`
+    /// misses most wake-ups of a named pipe on macOS and made a frame take seconds.
+    /// A waiting read ends when ffmpeg does, which is how cancelling and `close` end it.
     private func read(count: Int) throws -> Data? {
         var data = Data(capacity: count)
         var buffer = [UInt8](repeating: 0, count: min(count, 1 << 16))
         while data.count < count {
             let (isClosed, finished) = lock.withLock { (closed, processFinished) }
             if isClosed || control?.isCancelled == true { throw MoongateError.cancelled }
-            var descriptorState = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-            let ready = poll(&descriptorState, 1, 200)
-            if ready < 0 {
-                if errno == EINTR { continue }
-                throw ScreenTextRecognitionError.cannotReadFrames(String(cString: strerror(errno)))
-            }
-            if ready == 0, !finished { continue }
             let wanted = min(count - data.count, buffer.count)
             let got = buffer.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, wanted) }
             if got > 0 {
                 data.append(contentsOf: buffer[0..<got])
-                sawData = true
+                if !sawData {
+                    sawData = true
+                    let flags = fcntl(descriptor, F_GETFL)
+                    if flags >= 0 { _ = fcntl(descriptor, F_SETFL, flags & ~O_NONBLOCK) }
+                }
             } else if got == 0 {
-                // No writer: ffmpeg has not opened the pipe yet, or it is done.
+                // No writer: ffmpeg is done, or it has not opened the pipe yet.
                 if finished || sawData { return nil }
                 usleep(20_000)
-            } else if errno != EAGAIN, errno != EINTR {
+            } else if errno == EAGAIN {
+                // Opened by ffmpeg, nothing written yet.
+                usleep(5_000)
+            } else if errno != EINTR {
                 throw ScreenTextRecognitionError.cannotReadFrames(String(cString: strerror(errno)))
             }
         }

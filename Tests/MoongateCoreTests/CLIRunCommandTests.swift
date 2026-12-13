@@ -168,6 +168,86 @@ final class CLIRunCommandTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: stateDirectory.path))
     }
 
+    // MARK: - On-screen text
+
+    func testScreenTextIsOffUnlessAsked() throws {
+        let link = "https://example.com/v"
+        XCTAssertFalse(try CLIRunOptions.parse([link, "--state-dir", "/s", "--choice", "subtitles"]).screenText)
+        XCTAssertTrue(try CLIRunOptions.parse([link, "--state-dir", "/s", "--choice", "burn", "--screen-text"]).screenText)
+    }
+
+    func testScreenTextNeedsATranslation() throws {
+        let link = "https://example.com/v"
+        let mistakes: [[String]] = [
+            [link, "--state-dir", "/s", "--screen-text"],
+            [link, "--state-dir", "/s", "--choice", "video", "--screen-text"],
+            [link, "--state-dir", "/s", "--choice", "subtitles", "--no-translate", "--screen-text"],
+            ["--resume", UUID().uuidString, "--state-dir", "/s", "--screen-text"],
+        ]
+        for arguments in mistakes {
+            XCTAssertThrowsError(try CLIRunOptions.parse(arguments), "\(arguments)") { error in
+                XCTAssertTrue(error is CLIRunOptions.UsageError, "\(error)")
+            }
+        }
+    }
+
+    func testScreenTextWithAnLLMIsAPaidStageOfItsOwn() throws {
+        var options = CLIRunOptions(source: .link("https://a.com/v"), stateDirectory: stateDirectory,
+                                    choice: .burn, translation: .target("zh-Hans"), screenText: true)
+        let refused = CLIRunPlanner.plan(options: options, settings: llmTranslationSettings(token: ""),
+                                         localRecognitionReady: false, cloudRecognitionConfigured: false)
+        XCTAssertEqual(refused.paidStages, ["translation", "screenText"])
+        XCTAssertEqual(refused.blocker, .paidStageNotAllowed)
+        let step = try XCTUnwrap(refused.steps.firstIndex { $0.contains("text in the picture") })
+        XCTAssertTrue(refused.steps[step].hasSuffix("(paid)"))
+        XCTAssertGreaterThan(step, try XCTUnwrap(refused.steps.firstIndex { $0.hasPrefix("translate into") }))
+        XCTAssertLessThan(step, try XCTUnwrap(refused.steps.firstIndex(of: "burn the subtitles into the video")))
+
+        options.allowPaid = true
+        let allowed = CLIRunPlanner.plan(options: options, settings: llmTranslationSettings(token: ""),
+                                         localRecognitionReady: false, cloudRecognitionConfigured: false)
+        XCTAssertEqual(allowed.paidStages, ["translation", "screenText"])
+        XCTAssertNil(allowed.blocker)
+
+        options.screenText = false
+        let without = CLIRunPlanner.plan(options: options, settings: llmTranslationSettings(token: ""),
+                                         localRecognitionReady: false, cloudRecognitionConfigured: false)
+        XCTAssertEqual(without.paidStages, ["translation"])
+        XCTAssertFalse(without.steps.contains { $0.contains("text in the picture") })
+    }
+
+    func testDryRunShowsTheScreenTextStepAndRunsNothing() async throws {
+        try writeStateSettings(llmTranslationSettings(token: "sk-plaintext-in-file"))
+        let options = try CLIRunOptions.parse([
+            "https://example.com/v", "--state-dir", stateDirectory.path, "--choice", "subtitles",
+            "--translate", "zh-Hans", "--screen-text", "--dry-run",
+        ])
+        let engine = CountingEngine()
+        let outcome = await CLIRunCommand.execute(options, environment: environment(engine: engine))
+
+        guard case .plan(let plan) = outcome else { return XCTFail("expected a plan, got \(outcome)") }
+        XCTAssertTrue(plan.steps.contains { $0.contains("text in the picture") }, "\(plan.steps)")
+        XCTAssertTrue(plan.paidStages.contains(CLIRunPlanner.screenTextPaidStage))
+        XCTAssertTrue(outcome.json.contains("screenText"))
+        XCTAssertEqual(engine.calls, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stateDirectory.appendingPathComponent("jobs.json").path))
+    }
+
+    func testScreenTextIsRefusedWithoutAllowPaid() async throws {
+        try writeStateSettings(llmTranslationSettings(token: "sk-plaintext-in-file"))
+        let options = try CLIRunOptions.parse([
+            "https://example.com/v", "--state-dir", stateDirectory.path, "--choice", "subtitles",
+            "--translate", "zh-Hans", "--screen-text",
+        ])
+        let engine = CountingEngine()
+        let outcome = await CLIRunCommand.execute(options, environment: environment(engine: engine))
+
+        guard case .summary(let summary) = outcome else { return XCTFail("expected a summary") }
+        XCTAssertEqual(summary.status, .refused)
+        XCTAssertEqual(summary.paidStages, ["translation", "screenText"])
+        XCTAssertEqual(engine.calls, 0)
+    }
+
     // MARK: - Paid stages
 
     func testLLMTranslationIsRefusedWithoutAllowPaid() async throws {

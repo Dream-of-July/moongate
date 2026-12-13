@@ -562,7 +562,7 @@ public final class PipelineRunner {
     private static func workPlan(
         for request: DownloadRequest,
         mode: ChineseSubtitleMode,
-        settings: AppSettings
+        settings: AppSettings? = nil
     ) -> TaskWorkPlan {
         let needsLocalASR = shouldPrepareLocalASRSource(for: request)
         // Weights approximate real wall-clock so the bar tracks time: download, transcription,
@@ -576,7 +576,7 @@ public final class PipelineRunner {
             shouldSegmentSubtitles: needsLocalASR,
             shouldTranscode: Transcoder.needsProcessing(request.outputFormat),
             shouldTranslate: mode.requiresTranslation,
-            shouldTranslateScreenText: mode.requiresTranslation && settings.screenTextEnabled,
+            shouldTranslateScreenText: mode.requiresTranslation && settings?.screenTextEnabled == true,
             shouldBurn: mode.requiresBurner,
             downloadUnits: 2,
             audioExtractUnits: 1,
@@ -2291,7 +2291,10 @@ public final class PipelineRunner {
             $0.chineseMode = retryMode
             $0.settings = refreshedSettings
             $0.progressPlan = Self.progressPlan(for: request, mode: retryMode)
-            $0.workPlan = Self.workPlan(for: request, mode: retryMode, settings: refreshedSettings)
+            $0.workPlan = Self.workPlan(for: request, mode: retryMode)
+            if refreshedSettings.screenTextEnabled {
+                $0.workPlan = Self.workPlan(for: request, mode: retryMode, settings: refreshedSettings)
+            }
             $0.control = newControl
             $0.generation += 1
             $0.stage = .queued
