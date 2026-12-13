@@ -103,6 +103,43 @@ final class GlossInjectorTests: XCTestCase {
         XCTAssertEqual(inject(gloss(" ", "OpenAI CEO"), text), .deferred(.notInjectable))
     }
 
+    func testAGlossOfMoreThanOneLineIsNeverInjected() {
+        let text = "山姆·奥特曼今天宣布了新计划"
+        for broken in ["Open\rAI CEO", "Open\nAI CEO", "Open\u{2028}AI", "Open\u{2029}AI", "Open\u{85}AI", "Open\u{0}AI"] {
+            XCTAssertEqual(inject(gloss("山姆·奥特曼", broken), text), .deferred(.notInjectable), broken.debugDescription)
+        }
+        XCTAssertEqual(inject(gloss("山姆\r·奥特曼", "CEO"), "山姆\r·奥特曼来了"), .deferred(.notInjectable))
+        // Space around it is only trimmed, as before.
+        XCTAssertEqual(inject(gloss("山姆·奥特曼", " OpenAI CEO\r\n"), text), .injected("山姆·奥特曼（OpenAI CEO）今天宣布了新计划"))
+
+        let plan = GlossInjector.plan(
+            cues: [.init(key: Key(index: 0, start: 0), start: 0, end: 3, translation: text)],
+            glosses: [gloss("山姆·奥特曼", "Open\rAI CEO")], layout: layout
+        )
+        XCTAssertTrue(plan.assignments.isEmpty)
+        XCTAssertEqual(plan.unplaced, ["g": .notInjectable])
+    }
+
+    /// A burned bilingual cue tells its lines apart by script: a Chinese line
+    /// that gains kana or hangul would be drawn as a line of the original.
+    func testAGlossMayNotTurnAChineseLineIntoAnotherScript() {
+        let nintendo = gloss("任天堂", "にんてんどう，游戏公司")
+        XCTAssertEqual(inject(nintendo, "他在任天堂工作"), .deferred(.changesScript))
+        XCTAssertEqual(inject(gloss("三星", "삼성，韩国公司"), "他在三星工作"), .deferred(.changesScript))
+        XCTAssertEqual(inject(nintendo, "他在任天堂工作\n已经十年了"), .deferred(.changesScript))
+        // Without kana the same gloss goes in.
+        XCTAssertEqual(inject(gloss("任天堂", "游戏公司"), "他在任天堂工作"), .injected("他在任天堂（游戏公司）工作"))
+        // A translation that is not Chinese has no such role to lose.
+        XCTAssertEqual(
+            inject(gloss("Nintendo", "任天堂"), "He works at Nintendo"),
+            .injected("He works at Nintendo (任天堂)")
+        )
+        XCTAssertEqual(
+            inject(gloss("任天堂", "ゲーム会社"), "彼は任天堂で働いています"),
+            .injected("彼は任天堂（ゲーム会社）で働いています")
+        )
+    }
+
     func testTheCueHasToSayTheTermAndLastLongEnough() {
         XCTAssertEqual(inject(gloss(), "今天宣布了新计划"), .deferred(.termNotFound))
         XCTAssertEqual(inject(gloss(), "山姆·奥特曼来了", duration: 1.49), .deferred(.tooBrief))

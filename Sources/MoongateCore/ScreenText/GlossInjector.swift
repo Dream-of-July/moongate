@@ -23,6 +23,9 @@ public enum GlossInjector {
         case cueNotFound
         /// Another gloss already explains the same term.
         case duplicateTerm
+        /// With the gloss a Chinese line would hold kana or hangul, and be
+        /// taken for a line of the original where lines are told apart by script.
+        case changesScript
     }
 
     public enum Outcome: Sendable, Equatable {
@@ -48,7 +51,8 @@ public enum GlossInjector {
     ) -> Outcome {
         let term = gloss.term.trimmingCharacters(in: .whitespacesAndNewlines)
         let explanation = gloss.gloss.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard gloss.isInjectable, !term.isEmpty, !explanation.isEmpty else { return .deferred(.notInjectable) }
+        guard gloss.isInjectable, !term.isEmpty, !explanation.isEmpty,
+              isSingleLine(term), isSingleLine(explanation) else { return .deferred(.notInjectable) }
         guard let found = occurrence(of: term, in: translation) else { return .deferred(.termNotFound) }
         if let next = translation[found.upperBound...].first(where: { !$0.isWhitespace }), next == "（" || next == "(" {
             return .deferred(.alreadyAnnotated)
@@ -68,17 +72,21 @@ public enum GlossInjector {
             return lines.count <= constants.glossMaximumLines && lines.contains { $0.text.contains(visible) }
         }
 
+        // Where lines are told apart by their script (a burned bilingual cue),
+        // every line must still read as the translation: a reading in kana or
+        // hangul inside a Chinese line would make it count as the original.
+        let roleBound = SubtitleLayout.splitLines(translation).allSatisfy(SubtitleLayout.isSimplifiedChineseLine)
+        let keepsRole = { (text: String) -> Bool in
+            !roleBound || SubtitleLayout.splitLines(text).allSatisfy(SubtitleLayout.isSimplifiedChineseLine)
+        }
+
         let plain = before + bracketed + after
+        guard keepsRole(plain) else { return .deferred(.changesScript) }
         if fits(plain) { return .injected(plain) }
 
         // A single line that wraps inside the brackets: break it ourselves,
-        // after the brackets or before the term. Both halves must still read as
-        // the translation where lines are told apart by their script.
+        // after the brackets or before the term.
         guard !translation.contains("\n") else { return .deferred(.doesNotFit) }
-        let keepsRole = { (text: String) -> Bool in
-            !SubtitleLayout.isSimplifiedChineseLine(translation)
-                || SubtitleLayout.splitLines(text).allSatisfy(SubtitleLayout.isSimplifiedChineseLine)
-        }
         let broken = [
             before + bracketed + "\n" + after,
             termStart + "\n" + String(translation[found.lowerBound..<found.upperBound]) + bracketed + after,
@@ -111,6 +119,18 @@ public enum GlossInjector {
             }
         }
         return nil
+    }
+
+    /// No line break or control character: what goes in brackets comes from a
+    /// model and must stay inside the line it is put in, on screen, in the
+    /// burned ASS and in an exported subtitle file.
+    static func isSingleLine(_ text: String) -> Bool {
+        !text.unicodeScalars.contains { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .lineSeparator, .paragraphSeparator: return true
+            default: return false
+            }
+        }
     }
 
     /// A letter or digit of a script whose words are set apart by spaces.
@@ -203,7 +223,8 @@ public enum GlossInjector {
         var plan = Plan(assignments: [:], unplaced: [:])
         var anchored: [(gloss: ScreenTextDocument.Gloss, cue: Int)] = []
         for gloss in glosses {
-            guard gloss.isInjectable, !gloss.term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            guard gloss.isInjectable, !gloss.term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  isSingleLine(gloss.term.trimmingCharacters(in: .whitespacesAndNewlines)) else {
                 plan.unplaced[gloss.id] = .notInjectable
                 continue
             }

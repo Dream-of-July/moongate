@@ -45,8 +45,10 @@ public struct BurnOverlay: Sendable, Equatable {
     ) -> BurnOverlay? {
         guard let document else { return nil }
         var overlay = BurnOverlay()
-        if includeScreenText, document.items.contains(where: isDrawable) {
-            overlay.screenItems = document.items
+        if includeScreenText {
+            // A box far outside the picture is a damaged file, not a text.
+            let items = document.items.filter(isPlaceable)
+            if items.contains(where: isDrawable) { overlay.screenItems = items }
         }
         if includeGlosses {
             let glosses = document.glosses.filter(isUsable)
@@ -94,12 +96,22 @@ public struct BurnOverlay: Sendable, Equatable {
         return !(item.translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// Checked, with a source to show for it, and not removed by the person.
+    /// A box the placement can work with: every value near the picture
+    /// (recognition gives 0...1; the file may say anything).
+    private static func isPlaceable(_ item: ScreenTextDocument.Item) -> Bool {
+        [item.box.x, item.box.y, item.box.width, item.box.height].allSatisfy { $0.isFinite && (-1...2).contains($0) }
+    }
+
+    /// Checked, with a source to show for it, not removed by the person, and
+    /// plain text of one line: a gloss is written by a model, and a line break
+    /// or control character in it would end the subtitle line it is put in.
     private static func isUsable(_ gloss: ScreenTextDocument.Gloss) -> Bool {
-        gloss.isInjectable
+        let term = gloss.term.trimmingCharacters(in: .whitespacesAndNewlines)
+        let explanation = gloss.gloss.trimmingCharacters(in: .whitespacesAndNewlines)
+        return gloss.isInjectable
             && gloss.sources.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            && !gloss.term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !gloss.gloss.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !term.isEmpty && !explanation.isEmpty
+            && GlossInjector.isSingleLine(term) && GlossInjector.isSingleLine(explanation)
     }
 
     // MARK: Resolving

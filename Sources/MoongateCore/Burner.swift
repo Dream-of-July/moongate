@@ -1130,5 +1130,7 @@ public struct FFmpegBurner: SubtitleBurner {
             .replacingOccurrences(of: "{", with: "｛")
             .replacingOccurrences(of: "}", with: "｝")
             .replacingOccurrences(of: "\\", with: "＼")
+            // 行内回车会让 libass 提前结束这一行（parseSRT 出来的字幕没有回车，纯防御）
+            .replacingOccurrences(of: "\r", with: "")
     }
 }

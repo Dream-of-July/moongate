@@ -247,6 +247,112 @@ final class ScreenTextBurnExportTests: XCTestCase {
         XCTAssertTrue(lines[2].hasSuffix(#"\fad(120,120)}｛＼pos(0,0)＼fs99｝打折＼N"#))
     }
 
+    /// A reading in the source script is a natural thing to find in a gloss.
+    /// In a burned bilingual cue it would make the Chinese line count as the
+    /// original: small, and glued to the line below.
+    func testAGlossInTheSourceScriptLeavesTheBurnedCueAsItIs() throws {
+        let cues = [SubtitleCue(
+            index: 1, start: "00:00:01,000", end: "00:00:04,000", text: "他在任天堂工作\n彼は任天堂で働いています"
+        )]
+        let document = SubtitleDocument(targetLanguage: "zh-Hans", style: .bilingual, cues: [
+            .init(start: 1, end: 4, original: "彼は任天堂で働いています", translation: "他在任天堂工作"),
+        ])
+        func nintendo(_ text: String) -> ScreenTextDocument {
+            screenText(items: [], glosses: [ScreenTextDocument.Gloss(
+                id: "g1", term: "任天堂", gloss: text, sources: ["https://example.com"],
+                cueKey: SubtitleDocument.CueKey(index: 0, start: 1), verified: true
+            )])
+        }
+        func burned(_ text: String) throws -> String {
+            let overlay = try XCTUnwrap(BurnOverlay.make(
+                document: nintendo(text), cues: BurnOverlay.cues(of: document),
+                includeScreenText: false, includeGlosses: true
+            ))
+            return FFmpegBurner.makeASS(cues: cues, overlay: overlay)
+        }
+        let plain = FFmpegBurner.makeASS(cues: cues)
+        XCTAssertTrue(plain.contains(#"他在任天堂工作\N{\fs10\alpha&H33&}彼は任天堂で働いています"#))
+
+        XCTAssertEqual(try burned("にんてんどう，游戏公司"), plain)
+        XCTAssertEqual(try burned("닌텐도，游戏公司"), plain)
+        XCTAssertNil(SubtitleExport.glossed(document, screenText: nintendo("にんてんどう，游戏公司")))
+
+        // The same gloss without the reading goes in, and both lines keep their look.
+        XCTAssertEqual(
+            try burned("游戏公司"),
+            plain.replacingOccurrences(of: "他在任天堂工作", with: "他在任天堂（游戏公司）工作")
+        )
+    }
+
+    /// A line break inside a gloss would end the Dialogue line (and could
+    /// start one of the model's own), and break an exported subtitle file.
+    func testAGlossWithALineBreakInsideIsNotUsed() throws {
+        let plain = FFmpegBurner.makeASS(cues: fileCues)
+        for text in [
+            "Open\rAI CEO", "Open\nAI CEO", "Open\u{2028}AI CEO", "Open\u{85}AI CEO",
+            "A\rDialogue: 0,0:00:00.00,9:00:00.00,ZH,,0,0,0,,X",
+        ] {
+            let broken = screenText(glosses: [ScreenTextDocument.Gloss(
+                id: "g1", term: "山姆·奥特曼", gloss: text, sources: ["https://example.com"],
+                cueKey: SubtitleDocument.CueKey(index: 0, start: 1), verified: true
+            )])
+            XCTAssertNil(overlay(broken, screenText: false), text.debugDescription)
+            XCTAssertNil(SubtitleExport.glossed(subtitles, screenText: broken), text.debugDescription)
+            // Also on a wide picture, where a long gloss fits.
+            let withSign = try XCTUnwrap(overlay(broken))
+            XCTAssertFalse(withSign.hasGlosses)
+            let ass = FFmpegBurner.makeASS(cues: fileCues, aspect: 3.5, overlay: withSign)
+            XCTAssertFalse(ass.contains("\r"))
+            XCTAssertEqual(ass.components(separatedBy: "Dialogue: ").count - 1, 3)
+        }
+        XCTAssertFalse(plain.contains("\r"))
+
+        // An overlay built by hand does not get it past the injector either.
+        let direct = BurnOverlay(
+            glosses: [ScreenTextDocument.Gloss(
+                id: "g1", term: "山姆·奥特曼", gloss: "Open\rAI CEO", sources: ["https://example.com"],
+                cueKey: SubtitleDocument.CueKey(index: 0, start: 1), verified: true
+            )],
+            cues: BurnOverlay.cues(of: subtitles)
+        )
+        XCTAssertEqual(FFmpegBurner.makeASS(cues: fileCues, overlay: direct), plain)
+
+        // A carriage return never reaches a Dialogue line.
+        XCTAssertEqual(FFmpegBurner.escapeASSText(" a\rb{c} "), "ab｛c｝")
+    }
+
+    /// The sidecar is a file: a box far outside the picture must not bring
+    /// the burn down.
+    func testABoxFarOutsideThePictureIsLeftOut() throws {
+        func item(_ id: String, _ box: ScreenTextBox) -> ScreenTextDocument.Item {
+            ScreenTextDocument.Item(
+                id: id, start: 2, end: 5, box: box,
+                original: "OPEN", translation: "营业中", decision: .shown, reason: .important, importance: 3
+            )
+        }
+        let huge = item("huge", ScreenTextBox(x: 0.2, y: 0.3, width: 0.2, height: 1e30))
+        let far = item("far", ScreenTextBox(x: -4, y: 0.3, width: 0.2, height: 0.05))
+        let written = ScreenTextDocument(targetLanguage: "zh-Hans", items: [huge], glosses: [])
+        let read = try XCTUnwrap(ScreenTextDocument.decode(try written.encodedData()))
+        XCTAssertNil(BurnOverlay.make(
+            document: read, cues: BurnOverlay.cues(of: subtitles), includeScreenText: true, includeGlosses: false
+        ))
+
+        let mixed = try XCTUnwrap(overlay(screenText(items: [huge, sign(), far], glosses: [])))
+        XCTAssertEqual(mixed.screenItems.map(\.id), ["sign"])
+        XCTAssertEqual(
+            FFmpegBurner.makeASS(cues: fileCues, overlay: mixed),
+            FFmpegBurner.makeASS(cues: fileCues, overlay: try XCTUnwrap(overlay(screenText(glosses: []))))
+        )
+
+        // The placement itself does not trap on such a box either.
+        let layout = SubtitleLayout(aspect: 16.0 / 9.0)
+        XCTAssertEqual(ScreenTextPlacement.fontSize(for: huge, layout: layout, constants: .standard), 20)
+        XCTAssertNotNil(ScreenTextPlacement.plan(items: [huge], layout: layout))
+        let direct = BurnOverlay(screenItems: [huge])
+        XCTAssertFalse(FFmpegBurner.makeASS(cues: fileCues, overlay: direct).isEmpty)
+    }
+
     func testAGlossOnlyGoesIntoTheCueTheFileReallyHas() throws {
         let overlay = try XCTUnwrap(overlay(screenText: false))
         let plan = overlay.resolved(layout: SubtitleLayout(aspect: 16.0 / 9.0)).glossPlan
