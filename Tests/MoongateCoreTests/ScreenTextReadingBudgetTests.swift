@@ -1,4 +1,5 @@
 import XCTest
+@testable import Moongate
 @testable import MoongateCore
 
 final class ScreenTextReadingBudgetTests: XCTestCase {
@@ -187,12 +188,51 @@ final class ScreenTextReadingBudgetTests: XCTestCase {
     }
 
     func testAnEditedShorterTranslationIsMeasuredAgain() {
-        // Too long for 1.5 s, then shortened by the person: shown.
+        // Too long for 1.5 s, then shortened by the person in the list's
+        // editor. The row has a translation, so Return saves it without the
+        // "show" the editor adds only for rows that had none.
         let plan = ScreenTextPlacement.plan(items: [item("a", String(repeating: "长", count: 20), start: 0, end: 1.5)], layout: layout)
         XCTAssertEqual(plan.items[0].reason, .tooShort)
         let document = ScreenTextDocument(targetLanguage: "zh-Hans", items: plan.items)
-        let edited = ScreenTextEdit.setItemTranslation(id: "a", text: "短译文", show: true).applied(to: document)
-        XCTAssertEqual(ScreenTextPlacement.plan(items: edited?.items ?? [], layout: layout).labels.map(\.itemID), ["a"])
+        let draft = ScreenTextEditDraft(row: .item(0), itemID: "a", translation: plan.items[0].translation ?? "")
+        XCTAssertFalse(draft.showsAfterSave)
+        let edit = ScreenTextEditorEnd.submit.edit(for: draft, text: "短译文")
+        XCTAssertEqual(edit, .setItemTranslation(id: "a", text: "短译文", show: false))
+        guard let edited = edit?.applied(to: document) else { return XCTFail("the edit changes the document") }
+        XCTAssertTrue(edited.items[0].userEdited)
+        XCTAssertTrue(ScreenTextPlacement.isWanted(edited.items[0]), "still the placement's to decide")
+        let list = ScreenTextList.make(document: edited, showsAll: false)
+        XCTAssertEqual(list.items.map(\.isOn), [true], "the row's switch stays on")
+
+        let again = ScreenTextPlacement.plan(items: edited.items, layout: layout)
+        XCTAssertEqual(again.labels.map(\.itemID), ["a"])
+        XCTAssertEqual(again.items[0].decision, .shown)
+        let replanned = ScreenTextList.make(document: edited, planned: again.items, showsAll: false)
+        XCTAssertEqual(replanned.items.map(\.isDrawn), [true])
+        XCTAssertEqual(replanned.items.map(\.whyKey), [nil])
+
+        // Edited, it is the person's: shown even when still too long.
+        let stillLong = ScreenTextEditorEnd.submit.edit(for: draft, text: String(repeating: "改", count: 20))?
+            .applied(to: document)
+        XCTAssertEqual(ScreenTextPlacement.plan(items: stillLong?.items ?? [], layout: layout).labels.map(\.itemID), ["a"])
+
+        // Typed for a row that had no translation, which also shows it.
+        let shown = ScreenTextEdit.setItemTranslation(id: "a", text: "短译文", show: true).applied(to: document)
+        XCTAssertEqual(ScreenTextPlacement.plan(items: shown?.items ?? [], layout: layout).labels.map(\.itemID), ["a"])
+    }
+
+    func testOnlyHeldBackLabelsAreConsideredAgainNotTextsTheFilterFoundTooShort() {
+        // Held back by the budget: the model judged it (it has an importance).
+        let held = ScreenTextPlacement.plan(items: [item("a", String(repeating: "长", count: 20), start: 0, end: 1.5)], layout: layout).items[0]
+        XCTAssertNotNil(held.importance)
+        XCTAssertTrue(ScreenTextReadingBudget.wasHeldBack(held))
+        var edited = held
+        edited.userEdited = true
+        XCTAssertTrue(ScreenTextReadingBudget.wasHeldBack(edited))
+        // Hidden by the filter before the model was asked: no importance.
+        var filtered = held
+        filtered.importance = nil
+        XCTAssertFalse(ScreenTextReadingBudget.wasHeldBack(filtered))
     }
 
     // MARK: Within budget
@@ -211,7 +251,7 @@ final class ScreenTextReadingBudgetTests: XCTestCase {
         XCTAssertEqual(plan.labels.count, 4)
     }
 
-    func testOverlapsInAChainAreOneGroupOverTheirWholeTime() {
+    func testLabelsInAChainFitWhenEachCanBeReadInTurnInItsOwnTime() {
         let items = [
             item("a", "一", start: 0, end: 2),
             item("b", "二", start: 1.5, end: 3.5),
@@ -219,7 +259,9 @@ final class ScreenTextReadingBudgetTests: XCTestCase {
             item("d", "四", start: 5, end: 6),
         ]
         XCTAssertEqual(ScreenTextReadingBudget.groups(of: [3, 2, 1, 0], items: items), [[0, 1, 2], [3]])
-        // 0–5 s is 60 units: 3 × 19 = 57 fits, 3 × 21 = 63 does not.
+        // 19 units each, 1.58 s of reading: a in 0–1.58, b in 1.58–3.17,
+        // c in 3.17–4.75, each while it is on screen. Every stretch fits:
+        // 0–3.5 holds 38 of 42, 0–5 holds 57 of 60.
         let fitting = items.prefix(3).map { var i = $0; i.translation = String(repeating: "长", count: 19); return i }
         XCTAssertTrue(ScreenTextReadingBudget.overBudget(items: fitting, candidates: [0, 1, 2]).isEmpty)
         let crowded = items.prefix(3).enumerated().map { index, base -> Item in
@@ -228,9 +270,96 @@ final class ScreenTextReadingBudgetTests: XCTestCase {
             i.importance = index == 1 ? 3 : 2
             return i
         }
-        // Each fits its own 2 s (24 units); together they do not. Of the two of
-        // importance 2, equally long, the later goes.
+        // 21 each: 0–3.5 and 1.5–5 hold 42 of 42, but 0–5 holds 63 of 60.
+        // Of the two of importance 2, equally long, the later goes.
         XCTAssertEqual(ScreenTextReadingBudget.overBudget(items: crowded, candidates: [0, 1, 2]), [2])
+    }
+
+    func testALongLabelDoesNotLendItsTimeToTheShortOnesBesideIt() {
+        // A running heading from 16 to 40 s over the whole montage: its 24 s
+        // are 288 units against about 101 in all, yet the moment at 29.5–31
+        // still has only 1.5 s for what appears in it.
+        var items = montage
+        items.append(item("heading", "正在演示", start: 16, end: 40, importance: 2,
+                          box: Box(x: 0.05, y: 0.02, width: 0.3, height: 0.05)))
+        let hidden = ScreenTextReadingBudget.overBudget(items: items, candidates: Array(items.indices))
+        XCTAssertEqual(Set(hidden.map { items[$0].id }), ["t23", "t55", "t57", "t66"])
+
+        // Read in its first 1.5 s or between the moments, the heading itself fits.
+        let plan = ScreenTextPlacement.plan(items: items, layout: layout, subtitles: [])
+        XCTAssertEqual(Set(plan.labels.map(\.itemID)), ["t22", "t56", "t65", "heading"])
+
+        // A heading as long as a moment's whole budget, on screen only for it.
+        items[7].translation = String(repeating: "长", count: 18)
+        items[7].end = 17.5
+        // Of importance 2 both, the heading (18) goes before the answer (14);
+        // the answer and the question (31) are still too much, and neither
+        // fits again beside the question.
+        let crowded = ScreenTextReadingBudget.overBudget(items: items, candidates: Array(items.indices))
+        XCTAssertEqual(Set(crowded.map { items[$0].id }), ["heading", "t23", "t55", "t57", "t66"])
+    }
+
+    func testTheBudgetMatchesTakingOutOneAtATimeFromTheShortestStretchOver() {
+        // The budget finds each stretch over once; this takes out one label at
+        // a time, looking again at every stretch after each, as the rule reads.
+        var seed: UInt64 = 0x5EED
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        for round in 0..<200 {
+            let count = 2 + next(10)
+            let items = (0..<count).map { index -> Item in
+                let start = Double(next(16)) / 2
+                var made = item(
+                    "r\(index)", String(repeating: "字", count: 1 + next(16)),
+                    start: start, end: start + Double(1 + next(8)) / 2, importance: 1 + next(3)
+                )
+                if next(6) == 0 { made.userEdited = true }
+                return made
+            }
+            XCTAssertEqual(
+                ScreenTextReadingBudget.overBudget(items: items, candidates: Array(items.indices)),
+                referenceOverBudget(items), "round \(round)"
+            )
+        }
+    }
+
+    private func referenceOverBudget(_ items: [Item]) -> Set<Int> {
+        let loads = items.map { load($0.translation ?? "") }
+        let isKept = { (index: Int) in items[index].userEdited || items[index].reason == .userShown }
+        let fits = { (load: Double, seconds: Double) in load <= seconds * 12 + 1e-9 }
+        let first = { (a: Int, b: Int) -> Bool in
+            let (x, y) = (items[a].importance ?? 0, items[b].importance ?? 0)
+            if x != y { return x < y }
+            if loads[a] != loads[b] { return loads[a] > loads[b] }
+            if items[a].start != items[b].start { return items[a].start > items[b].start }
+            return a > b
+        }
+        func over(_ hidden: Set<Int>) -> [(start: Double, end: Double, members: [Int])] {
+            let shown = items.indices.filter { !hidden.contains($0) }
+            var found: [(start: Double, end: Double, members: [Int])] = []
+            for from in shown { for to in shown where items[to].end > items[from].start {
+                let (start, end) = (items[from].start, items[to].end)
+                let members = shown.filter { items[$0].start >= start && items[$0].end <= end }
+                if !fits(members.reduce(0) { $0 + loads[$1] }, end - start) { found.append((start, end, members)) }
+            } }
+            return found
+        }
+        var hidden = Set(items.indices.filter { !isKept($0) && !fits(loads[$0], items[$0].duration) })
+        var takenOut: [Int] = []
+        while let stretch = over(hidden)
+            .filter({ $0.members.contains { !isKept($0) } })
+            .min(by: { ($0.end - $0.start, $0.start) < ($1.end - $1.start, $1.start) }),
+            let next = stretch.members.filter({ !isKept($0) }).min(by: first) {
+            hidden.insert(next)
+            takenOut.append(next)
+        }
+        for index in takenOut.sorted(by: { first($1, $0) }) {
+            hidden.remove(index)
+            if over(hidden).contains(where: { $0.members.contains(index) }) { hidden.insert(index) }
+        }
+        return hidden
     }
 
     func testTextsTheFilterFoundTooShortAreNotConsidered() {
