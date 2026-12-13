@@ -93,6 +93,18 @@ final class ScreenTextSelectorTests: XCTestCase {
         }
     }
 
+    func testTheShowsOwnNameAndSponsorsAreDecorative() {
+        // A real check translated a talk show's own title card ("HUGE* CONVERSATIONS").
+        let prompt = ScreenTextSelector.systemPrompt(targetLanguageDisplayName: "简体中文")
+        let skip = prompt.components(separatedBy: "\n").first { $0.hasPrefix("2)") } ?? ""
+        for expected in ["节目名", "频道名", "品牌名", "赞助商标志", "节目名标题卡"] {
+            XCTAssertTrue(skip.contains(expected), expected)
+        }
+        // Title cards about the content still count.
+        let translate = prompt.components(separatedBy: "\n").first { $0.hasPrefix("1)") } ?? ""
+        XCTAssertTrue(translate.contains("讲内容的标题卡"))
+    }
+
     // MARK: Selecting
 
     func testCandidatesGoOutInBatchesOfTwentyAndUnknownIdsAreDropped() async throws {

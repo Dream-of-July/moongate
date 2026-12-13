@@ -67,6 +67,7 @@ public enum ScreenTextFilter {
     ) -> [ScreenTextCandidate] {
         let inSubtitleBand = subtitleBandMembers(tracks, constants: constants)
         let watermarks = watermarkMembers(tracks, context: context, constants: constants)
+            .union(brandingMembers(tracks, context: context, constants: constants))
         let speech = context.speech.map { (cue: $0, text: ScreenTextMetrics.normalized($0.text)) }
 
         return tracks.enumerated().map { index, track in
@@ -190,6 +191,69 @@ public enum ScreenTextFilter {
             if presence >= constants.watermarkPresence * context.videoDuration { members.insert(index) }
         }
         return members
+    }
+
+    /// A show's or channel's own mark: a short text that comes back in the
+    /// same place again and again over the video ("HUGE*" in a corner for most
+    /// of a talk show), whatever its size. A text that is that mark plus a
+    /// word ("HUGE* CONVERSATIONS" on the title card) is the show's name, but
+    /// only while the mark itself is away: a title card replaces the corner
+    /// mark, while a text that only starts with it ("LIVE RESULTS" under a
+    /// "LIVE" bug) shows beside it. Both are hidden as a logo; nothing is
+    /// asked about them.
+    static func brandingMembers(
+        _ tracks: [ScreenTextTrack],
+        context: Context,
+        constants: ScreenTextConstants
+    ) -> Set<Int> {
+        guard context.videoDuration.isFinite, context.videoDuration > 0 else { return [] }
+        let words = tracks.map { brandWords($0.text) }
+        let short = tracks.indices.filter { index in
+            let letters = words[index].joined().count
+            return !words[index].isEmpty && words[index].count <= constants.brandingMaximumWords
+                && letters >= constants.brandingMinimumCharacters && letters <= constants.brandingMaximumCharacters
+        }
+        var members = Set<Int>()
+        // Each mark with the times it is on screen.
+        var brands: [(words: [String], shown: [(start: Double, end: Double)])] = []
+        for index in short {
+            var appearances = 0
+            var presence = 0.0
+            for other in short
+            where other == index
+                || (tracks[index].box.intersectionOverUnion(tracks[other].box) >= constants.linkBoxIoU
+                    && ScreenTextMetrics.similarity(tracks[index].text, tracks[other].text) >= constants.linkTextSimilarity) {
+                appearances += 1
+                presence += tracks[other].duration
+            }
+            guard appearances >= constants.brandingMinimumAppearances,
+                  presence >= constants.brandingPresence * context.videoDuration else { continue }
+            members.insert(index)
+            let shown = (start: tracks[index].start, end: tracks[index].end)
+            if let known = brands.firstIndex(where: { $0.words == words[index] }) {
+                brands[known].shown.append(shown)
+            } else {
+                brands.append((words[index], [shown]))
+            }
+        }
+        guard !brands.isEmpty else { return members }
+        for index in tracks.indices where !members.contains(index) {
+            let text = words[index]
+            let track = tracks[index]
+            if brands.contains(where: { brand in
+                text.count > brand.words.count && text.count <= brand.words.count + constants.brandingExtraWords
+                    && Array(text.prefix(brand.words.count)) == brand.words
+                    && !brand.shown.contains { $0.start < track.end && track.start < $0.end }
+            }) {
+                members.insert(index)
+            }
+        }
+        return members
+    }
+
+    /// The words of a text in lower case, lines joined.
+    private static func brandWords(_ text: String) -> [String] {
+        text.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
     }
 
     // MARK: Content

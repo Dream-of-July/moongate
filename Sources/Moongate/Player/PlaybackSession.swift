@@ -80,6 +80,8 @@ final class PlaybackSession {
     @ObservationIgnored private var appearance = SubtitleOverlayAppearance()
     /// The layout the labels and glosses were last planned for.
     @ObservationIgnored private var plannedLayout: SubtitleLayout?
+    /// The subtitles the labels were last planned around.
+    @ObservationIgnored private var plannedSubtitles: [ScreenTextPlacement.Subtitle] = []
     /// How often the labels and the glosses were planned (tests).
     @ObservationIgnored private(set) var screenPlanCount = 0
     @ObservationIgnored private(set) var glossPlanCount = 0
@@ -90,8 +92,10 @@ final class PlaybackSession {
     /// every label with every text on screen beside it.
     static let backgroundPlanThreshold = 200
     /// Places the labels; tests pass their own to see where it runs.
-    @ObservationIgnored var screenPlanner: @Sendable ([ScreenTextDocument.Item], SubtitleLayout) -> ScreenTextPlacement.Plan = {
-        ScreenTextPlacement.plan(items: $0, layout: $1)
+    @ObservationIgnored var screenPlanner: @Sendable (
+        [ScreenTextDocument.Item], SubtitleLayout, [ScreenTextPlacement.Subtitle]
+    ) -> ScreenTextPlacement.Plan = {
+        ScreenTextPlacement.plan(items: $0, layout: $1, subtitles: $2)
     }
 
     /// The person's edits of the screen text on their way to the file.
@@ -298,7 +302,8 @@ final class PlaybackSession {
 
     func setDocument(_ document: SubtitleDocument?) {
         applyDocument(document)
-        // A corrected cue may gain or lose its gloss; the labels stay.
+        // A corrected cue may gain or lose its gloss; the labels only move
+        // when the subtitle lines they keep clear of changed.
         planLayers(glosses: true)
     }
 
@@ -337,11 +342,33 @@ final class PlaybackSession {
         let layout = appearance.layout(videoSize: videoSize)
         let layoutChanged = layout != plannedLayout
         plannedLayout = layout
-        if screen || layoutChanged { planScreenLabels(layout) }
+        // Glosses first: labels keep clear of the subtitle lines with them.
         if glosses || layoutChanged { planGlosses(layout) }
+        let subtitles = screenSubtitles()
+        let subtitlesChanged = subtitles != plannedSubtitles
+        plannedSubtitles = subtitles
+        if screen || layoutChanged || subtitlesChanged { planScreenLabels(layout, subtitles: subtitles) }
     }
 
-    private func planScreenLabels(_ layout: SubtitleLayout) {
+    /// Every cue in each way it can be shown (the person may switch the mode
+    /// while the labels stay), glosses included.
+    private func screenSubtitles() -> [ScreenTextPlacement.Subtitle] {
+        guard let document, screenText?.items.isEmpty == false else { return [] }
+        return document.cues.enumerated().flatMap { index, cue -> [ScreenTextPlacement.Subtitle] in
+            let glossed = document.key(at: index).flatMap { glossTexts[$0] }
+            return [SubtitleDisplayMode.original, .translation, .bilingual].compactMap { mode in
+                var text = mode.text(for: cue)
+                if let glossed, mode.showsGlosses, text.translation != nil { text.translation = glossed }
+                guard text.translation != nil || text.original != nil else { return nil }
+                return ScreenTextPlacement.Subtitle(
+                    start: cue.start, end: cue.end,
+                    text: .roles(translation: text.translation, original: text.original)
+                )
+            }
+        }
+    }
+
+    private func planScreenLabels(_ layout: SubtitleLayout, subtitles: [ScreenTextPlacement.Subtitle]) {
         // Whatever was being placed is for an older document or layout.
         screenPlanGeneration += 1
         screenPlanTask?.cancel()
@@ -349,14 +376,14 @@ final class PlaybackSession {
         guard let items = screenText?.items, !items.isEmpty else { return applyScreenPlan(nil) }
         screenPlanCount += 1
         guard items.count > Self.backgroundPlanThreshold else {
-            return applyScreenPlan(screenPlanner(items, layout))
+            return applyScreenPlan(screenPlanner(items, layout, subtitles))
         }
         // The labels drawn now stay until the new ones are placed.
         let generation = screenPlanGeneration
         screenPlanTask = Task { [weak self] in
             let planner = self?.screenPlanner
             let plan = await Task.detached(priority: .userInitiated) {
-                planner?(items, layout)
+                planner?(items, layout, subtitles)
             }.value
             guard let self, generation == self.screenPlanGeneration else { return }
             self.screenPlanTask = nil

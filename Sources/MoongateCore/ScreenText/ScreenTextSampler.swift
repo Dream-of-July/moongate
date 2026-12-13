@@ -5,10 +5,17 @@ import Foundation
 /// every frame that is sampled is compared cheaply, and only some are read.
 public struct ScreenTextRecognitionSettings: Sendable, Equatable {
     /// Part of the cache key: bump it when the same video would give other tracks.
-    public static let recogniserVersion = 1
+    /// 2: a track lasts until the frame after the last one it was seen in.
+    public static let recogniserVersion = 2
 
     /// Seconds between sampled frames (2 a second).
     public var sampleInterval = 0.5
+    /// Frames read at the same time, with the same result. Vision leaves most
+    /// of the machine idle while it reads one frame. Measured back to back on
+    /// an M1 Max, 240 s of 1080p, 157 readings: one at a time 30 s, two 17 s,
+    /// three 12 s; with twelve busy processes beside it (load 26 to 80) one
+    /// 32 s, three 15 s. More gains little: decoding then takes as long.
+    public var concurrentRecognitions = 3
     /// Text is read at most this often, and only when the picture changed.
     public var recognitionInterval = 1.5
     /// While the last reading found text, it is read again at least this often.
@@ -87,11 +94,43 @@ public struct ScreenTextSampler: Sendable {
     /// grid, row by row from the top.
     public func shouldRecognise(time: Double, grid: [UInt8]) -> Bool {
         guard let last else { return true }
-        let elapsed = time - last.time
-        guard elapsed + 1e-6 >= settings.recognitionInterval else { return false }
-        if Self.changed(grid, last.grid, settings: settings) { return true }
-        if !last.lines.isEmpty, elapsed + 1e-6 >= settings.forcedIntervalWithText { return true }
-        return elapsed + 1e-6 >= settings.forcedIntervalIdle
+        return Self.decision(
+            time: time, grid: grid, lastTime: last.time, lastGrid: last.grid, settings: settings
+        ).resolve(lastHadText: !last.lines.isEmpty)
+    }
+
+    /// Whether a frame is read, given the last frame that was read.
+    public enum Decision: Sendable, Equatable {
+        case read
+        case skip
+        /// Read only when the last reading found text: the caller needs that
+        /// reading's result first.
+        case readIfLastHadText
+
+        public func resolve(lastHadText: Bool) -> Bool {
+            switch self {
+            case .read: return true
+            case .skip: return false
+            case .readIfLastHadText: return lastHadText
+            }
+        }
+    }
+
+    /// The rule of `shouldRecognise`, without waiting for the last reading's
+    /// lines: readings can then run while later frames are compared, and the
+    /// result is the same as reading one frame after the other.
+    public static func decision(
+        time: Double,
+        grid: [UInt8],
+        lastTime: Double,
+        lastGrid: [UInt8],
+        settings: ScreenTextRecognitionSettings
+    ) -> Decision {
+        let elapsed = time - lastTime
+        guard elapsed + 1e-6 >= settings.recognitionInterval else { return .skip }
+        if changed(grid, lastGrid, settings: settings) { return .read }
+        if elapsed + 1e-6 >= settings.forcedIntervalIdle { return .read }
+        return elapsed + 1e-6 >= settings.forcedIntervalWithText ? .readIfLastHadText : .skip
     }
 
     /// Adds a sampled frame; `lines` is nil for a frame that was not read.

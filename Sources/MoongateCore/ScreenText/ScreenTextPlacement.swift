@@ -48,6 +48,27 @@ public struct ScreenTextLabel: Sendable, Equatable {
 /// Decides where each translation goes, and which ones are left out so the
 /// picture is not covered: the player and the burner draw the same labels.
 public enum ScreenTextPlacement {
+    /// A subtitle cue, which labels keep clear of while it is on screen.
+    public struct Subtitle: Sendable, Equatable {
+        public enum Text: Sendable, Equatable {
+            /// The text of a subtitle file as it is burned: simplified-Chinese
+            /// lines are the translation, the others the original.
+            case burned(String)
+            /// Known roles; nil (or empty) for a language that is not shown.
+            case roles(translation: String?, original: String?)
+        }
+
+        public var start: Double
+        public var end: Double
+        public var text: Text
+
+        public init(start: Double, end: Double, text: Text) {
+            self.start = start
+            self.end = end
+            self.text = text
+        }
+    }
+
     public struct Plan: Sendable, Equatable {
         /// The items as given, with the decision, reason and side of every item
         /// that was considered.
@@ -66,12 +87,23 @@ public enum ScreenTextPlacement {
     /// `noRoom`, one over the limits hidden with `capExceeded`. Items an
     /// earlier plan hid for those two reasons are considered again, so planning
     /// twice gives the same result.
+    ///
+    /// Labels keep clear of the `subtitles` on screen with them, line by line,
+    /// so a caption in a corner beside short subtitle lines gets a label and
+    /// one beside long lines does not. With nil (subtitles not known) the
+    /// whole width of the subtitle side is kept free.
     public static func plan(
         items: [ScreenTextDocument.Item],
         layout: SubtitleLayout,
+        subtitles: [Subtitle]? = nil,
         constants: ScreenTextConstants = .standard
     ) -> Plan {
         var items = items
+        let subtitleRooms = subtitles.map { subtitles in
+            subtitles.filter { $0.start.isFinite && $0.end.isFinite && $0.end > $0.start }.map {
+                (start: $0.start, end: $0.end, boxes: subtitleBoxes($0.text, layout: layout, constants: constants))
+            }
+        }
         let considered = items.indices.filter { index in
             let item = items[index]
             guard item.isShown || item.reason == .noRoom || item.reason == .capExceeded else { return false }
@@ -90,12 +122,20 @@ public enum ScreenTextPlacement {
         for index in ranked {
             let item = items[index]
             let overlapsInTime = { (start: Double, end: Double) in start < item.end && item.start < end }
-            let obstacles = items.enumerated()
+            let others = items.enumerated()
                 .filter { $0.offset != index && $0.element.box.isUsable && overlapsInTime($0.element.start, $0.element.end) }
                 .map(\.element.box)
+            let pieces = others.filter { isPiece($0, of: item.box) }
+            let obstacles = others.filter { !isPiece($0, of: item.box) }
                 + labels.filter { overlapsInTime($0.start, $0.end) }.map(\.frame)
 
-            guard let label = label(for: item, obstacles: obstacles, layout: layout, constants: constants) else {
+            let subtitleRoom = subtitleRooms.map { rooms in
+                rooms.filter { overlapsInTime($0.start, $0.end) }.flatMap(\.boxes)
+            }
+            guard let label = label(
+                for: item, obstacles: obstacles, pieces: pieces, layout: layout,
+                subtitleRoom: subtitleRoom, constants: constants
+            ) else {
                 items[index].decision = .hidden
                 items[index].reason = .noRoom
                 items[index].placement = nil
@@ -121,10 +161,19 @@ public enum ScreenTextPlacement {
     /// The label of one item, clear of `obstacles` (every other text on screen
     /// while the item is, and the labels already placed), or nil when there is
     /// no place for it even at the smallest size.
+    ///
+    /// `pieces` are other texts on the same line that touch the item: pieces
+    /// of the same text read apart ("THE ECO" and "IOMIS"). The label goes
+    /// beside all of them, not between them.
+    ///
+    /// `subtitleRoom` is the room of the subtitle lines on screen with the
+    /// item (`subtitleBoxes`); nil keeps the whole subtitle band free.
     public static func label(
         for item: ScreenTextDocument.Item,
         obstacles: [ScreenTextBox],
+        pieces: [ScreenTextBox] = [],
         layout: SubtitleLayout,
+        subtitleRoom: [ScreenTextBox]? = nil,
         constants: ScreenTextConstants = .standard
     ) -> ScreenTextLabel? {
         let lines = translationLines(item.translation)
@@ -134,10 +183,16 @@ public enum ScreenTextPlacement {
             arrangements.append(wrapped)
         }
 
-        let box = item.box
+        let box = pieces.reduce(item.box) { $0.union($1) }
         let sides: [ScreenTextDocument.Placement] = box.midX > constants.leftFirstCentre
             ? [.left, .right, .below, .above]
             : [.right, .left, .below, .above]
+        // Above and below, the label is centred on the text. Only when no side
+        // has room that way is it lined up with the text's outer edge: a
+        // caption in a corner then keeps its label in that corner.
+        let outerEdge: HorizontalEdge = box.midX < 0.5 ? .left : .right
+        let spots: [(side: ScreenTextDocument.Placement, edge: HorizontalEdge?)] = sides.map { ($0, nil) }
+            + sides.filter { $0 == .below || $0 == .above }.map { ($0, outerEdge) }
         let width = Double(layout.playResX)
         let height = Double(layout.playResY)
         let largest = fontSize(for: item, layout: layout, constants: constants)
@@ -145,7 +200,7 @@ public enum ScreenTextPlacement {
         for size in stride(from: largest, through: constants.minimumLabelSize, by: -1) {
             let gapX = constants.labelGap * Double(size) / width
             let gapY = constants.labelGap * Double(size) / height
-            for side in sides {
+            for (side, edge) in spots {
                 for arrangement in arrangements {
                     let outline = 2 * SubtitleLayout.outlineWidth
                     let labelWidth = ((arrangement.map { textWidth($0, constants: constants) }.max() ?? 0) * Double(size) + outline) / width
@@ -166,18 +221,26 @@ public enum ScreenTextPlacement {
                         alignment = item.vertical ? 9 : 6
                         origin = (anchorX - labelWidth, item.vertical ? anchorY : anchorY - labelHeight / 2)
                     case .below:
-                        anchorX = box.midX
                         anchorY = box.maxY + gapY
-                        alignment = 8
-                        origin = (anchorX - labelWidth / 2, anchorY)
+                        switch edge {
+                        case nil: (anchorX, alignment) = (box.midX, 8)
+                        case .left: (anchorX, alignment) = (box.x, 7)
+                        case .right: (anchorX, alignment) = (box.maxX, 9)
+                        }
+                        origin = (Self.left(of: anchorX, width: labelWidth, edge: edge), anchorY)
                     case .above:
-                        anchorX = box.midX
                         anchorY = box.y - gapY
-                        alignment = 2
-                        origin = (anchorX - labelWidth / 2, anchorY - labelHeight)
+                        switch edge {
+                        case nil: (anchorX, alignment) = (box.midX, 2)
+                        case .left: (anchorX, alignment) = (box.x, 1)
+                        case .right: (anchorX, alignment) = (box.maxX, 3)
+                        }
+                        origin = (Self.left(of: anchorX, width: labelWidth, edge: edge), anchorY - labelHeight)
                     }
                     let frame = ScreenTextBox(x: origin.x, y: origin.y, width: labelWidth, height: labelHeight)
-                    guard isFree(frame, obstacles: obstacles, layout: layout, constants: constants) else { continue }
+                    guard isFree(
+                        frame, obstacles: obstacles, layout: layout, subtitleRoom: subtitleRoom, constants: constants
+                    ) else { continue }
                     return ScreenTextLabel(
                         itemID: item.id,
                         start: item.start,
@@ -194,6 +257,29 @@ public enum ScreenTextPlacement {
             }
         }
         return nil
+    }
+
+    enum HorizontalEdge {
+        case left, right
+    }
+
+    /// The left side of a label hung on `anchorX`: centred, or with the given
+    /// edge on the anchor.
+    private static func left(of anchorX: Double, width: Double, edge: HorizontalEdge?) -> Double {
+        switch edge {
+        case nil: return anchorX - width / 2
+        case .left: return anchorX
+        case .right: return anchorX - width
+        }
+    }
+
+    /// A box no taller than `box`, on its line and next to it, or nearly: a
+    /// piece of the same text that was read on its own.
+    static func isPiece(_ other: ScreenTextBox, of box: ScreenTextBox) -> Bool {
+        guard box.height > 0, other.height > 0, other.height <= box.height * 1.25,
+              box.verticalOverlap(other) >= 0.5 * other.height else { return false }
+        let gap = max(other.x - box.maxX, box.x - other.maxX)
+        return gap <= 0.5 * box.height
     }
 
     // MARK: Size
@@ -263,18 +349,71 @@ public enum ScreenTextPlacement {
         _ frame: ScreenTextBox,
         obstacles: [ScreenTextBox],
         layout: SubtitleLayout,
+        subtitleRoom: [ScreenTextBox]? = nil,
         constants: ScreenTextConstants
     ) -> Bool {
         let tolerance = ScreenTextBox.touchTolerance
         guard frame.x >= -tolerance, frame.y >= -tolerance,
               frame.maxX <= 1 + tolerance, frame.maxY <= 1 + tolerance else { return false }
-        // Subtitles own a band on their side of the picture.
-        if layout.alignment == SubtitleLayout.topAlignment {
-            guard frame.y >= constants.subtitleBandHeight - tolerance else { return false }
+        if let subtitleRoom {
+            guard !subtitleRoom.contains(where: frame.intersects) else { return false }
         } else {
-            guard frame.maxY <= 1 - constants.subtitleBandHeight + tolerance else { return false }
+            guard !frame.intersects(subtitleBand(layout: layout, constants: constants)) else { return false }
         }
         return !obstacles.contains(where: frame.intersects)
+    }
+
+    /// The room subtitles own on their side of the picture when it is not
+    /// known what they say: the whole width.
+    static func subtitleBand(layout: SubtitleLayout, constants: ScreenTextConstants) -> ScreenTextBox {
+        let height = min(1, max(0, constants.subtitleBandHeight))
+        return ScreenTextBox(
+            x: 0,
+            y: layout.alignment == SubtitleLayout.topAlignment ? 0 : 1 - height,
+            width: 1,
+            height: height
+        )
+    }
+
+    /// The room each line of a subtitle takes, as `SubtitleLayout` lays it
+    /// out: wrapped, centred, stacked from the margin on the subtitle side,
+    /// with `subtitleClearance` around it. Widths are the estimate subtitles
+    /// are wrapped with.
+    public static func subtitleBoxes(
+        _ text: Subtitle.Text,
+        layout: SubtitleLayout,
+        constants: ScreenTextConstants = .standard
+    ) -> [ScreenTextBox] {
+        let lines: [SubtitleLayout.Line]
+        switch text {
+        case .burned(let text):
+            lines = layout.burnedLines(SubtitleLayout.splitLines(text.replacingOccurrences(of: "\r", with: "\n")))
+        case .roles(let translation, let original):
+            lines = layout.lines(translation: translation, original: original)
+        }
+        let width = Double(layout.playResX)
+        let height = Double(layout.playResY)
+        let outline = 2 * SubtitleLayout.outlineWidth
+        let fromTop = layout.alignment == SubtitleLayout.topAlignment
+        // The edge of the line nearest the margin, moving away from it.
+        var edge = Double(layout.marginV)
+        var boxes: [ScreenTextBox] = []
+        for line in fromTop ? lines : lines.reversed() {
+            let size = Double(line.size)
+            let clearance = constants.subtitleClearance * size
+            let lineWidth = textWidth(line.text, constants: constants) * size + outline + 2 * clearance
+            let lineHeight = size * constants.subtitleLineHeight + outline
+            let top = fromTop ? edge : height - edge - lineHeight
+            let boxWidth = min(width, lineWidth) / width
+            boxes.append(ScreenTextBox(
+                x: 0.5 - boxWidth / 2,
+                y: (top - clearance) / height,
+                width: boxWidth,
+                height: (lineHeight + 2 * clearance) / height
+            ))
+            edge += lineHeight
+        }
+        return boxes
     }
 
     // MARK: Limits

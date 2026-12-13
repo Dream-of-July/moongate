@@ -43,6 +43,18 @@ public struct ScreenTextConstants: Sendable, Equatable {
     /// How close to an edge the centre of a watermark is.
     public var watermarkEdgeDistance = 0.12
     public var watermarkMaximumGlyphHeight = 0.05
+    /// A show's own mark: a text of at most this many words and letters …
+    public var brandingMaximumWords = 3
+    public var brandingMaximumCharacters = 20
+    /// A single letter is no mark.
+    public var brandingMinimumCharacters = 2
+    /// … seen in the same place at least this many separate times …
+    public var brandingMinimumAppearances = 2
+    /// … for at least this share of the video, at any size and anywhere.
+    public var brandingPresence = 0.25
+    /// The mark with up to this many more words, while the mark is away, is
+    /// the show's name.
+    public var brandingExtraWords = 1
     /// Centre drift, as a share of the picture, from which a text is moving.
     public var movingCentreDrift = 0.05
     /// Height change (largest against smallest) from which a text is moving.
@@ -58,8 +70,15 @@ public struct ScreenTextConstants: Sendable, Equatable {
     public var maximumLabelLines = 2
     /// The label goes to the left first when the box centre is past this.
     public var leftFirstCentre = 0.55
-    /// Height of the band kept free for subtitles, on the subtitle side.
+    /// Height of the band kept free for subtitles, on the subtitle side,
+    /// across the whole width: used when the subtitles are not known.
     public var subtitleBandHeight = 0.24
+    /// When they are, each subtitle line on screen while a label is keeps its
+    /// own room: lines as tall as their font size (libass reads a size as
+    /// the height of a line), widths estimated as for wrapping, and this
+    /// share of the size more room around each.
+    public var subtitleLineHeight = 1.0
+    public var subtitleClearance = 0.3
     /// Latin glyphs average about this share of an em (as in `SubtitleLayout`);
     /// CJK glyphs are one em wide.
     public var latinGlyphWidth = 0.55

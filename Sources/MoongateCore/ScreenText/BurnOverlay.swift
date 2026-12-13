@@ -124,15 +124,43 @@ public struct BurnOverlay: Sendable, Equatable {
         public var glossPlan: GlossInjector.Plan
     }
 
-    public func resolved(layout: SubtitleLayout, constants: ScreenTextConstants = .standard) -> Resolved {
+    /// `subtitles` are the cues burned with the labels (nil when not known:
+    /// the labels then keep off the whole subtitle band).
+    public func resolved(
+        layout: SubtitleLayout,
+        subtitles: [ScreenTextPlacement.Subtitle]? = nil,
+        constants: ScreenTextConstants = .standard
+    ) -> Resolved {
         Resolved(
-            labels: hasScreenText
-                ? ScreenTextPlacement.plan(items: screenItems, layout: layout, constants: constants).labels
-                : [],
-            glossPlan: hasGlosses
-                ? GlossInjector.plan(cues: cues, glosses: glosses, layout: layout, constants: constants)
-                : GlossInjector.Plan(assignments: [:], unplaced: [:])
+            labels: labels(layout: layout, subtitles: subtitles, constants: constants),
+            glossPlan: glossPlan(layout: layout, constants: constants)
         )
+    }
+
+    public func labels(
+        layout: SubtitleLayout,
+        subtitles: [ScreenTextPlacement.Subtitle]?,
+        constants: ScreenTextConstants = .standard
+    ) -> [ScreenTextLabel] {
+        guard hasScreenText else { return [] }
+        return ScreenTextPlacement.plan(items: screenItems, layout: layout, subtitles: subtitles, constants: constants).labels
+    }
+
+    public func glossPlan(layout: SubtitleLayout, constants: ScreenTextConstants = .standard) -> GlossInjector.Plan {
+        hasGlosses
+            ? GlossInjector.plan(cues: cues, glosses: glosses, layout: layout, constants: constants)
+            : GlossInjector.Plan(assignments: [:], unplaced: [:])
+    }
+
+    /// The cues of a subtitle file as labels keep clear of them; cues whose
+    /// times cannot be read are left out.
+    public static func subtitles(of cues: [SubtitleCue]) -> [ScreenTextPlacement.Subtitle] {
+        cues.compactMap { cue in
+            guard let start = srtTimeToSeconds(cue.start), let end = srtTimeToSeconds(cue.end), end > start else {
+                return nil
+            }
+            return ScreenTextPlacement.Subtitle(start: start, end: end, text: .burned(cue.text))
+        }
     }
 
     /// `cues` (of the subtitle file being burned) with the planned glosses in

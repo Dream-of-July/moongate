@@ -231,6 +231,30 @@ final class ScreenTextBurnExportTests: XCTestCase {
         XCTAssertFalse(glossesOnly.contains("Screen"), "No style without a positioned line")
     }
 
+    func testABurnedLabelKeepsClearOfTheSubtitleLinesBurnedWithIt() throws {
+        // A source caption in the lower-left corner, as in a real talk show.
+        let caption = ScreenTextDocument.Item(
+            id: "source", start: 1, end: 4,
+            box: ScreenTextBox(x: 0.05, y: 0.925, width: 0.08, height: 0.03),
+            original: "SOURCE: META", translation: "来源：Meta", decision: .shown, reason: .important, importance: 2
+        )
+        let overlay = try XCTUnwrap(BurnOverlay.make(
+            document: screenText(items: [caption], glosses: []), cues: [],
+            includeScreenText: true, includeGlosses: false
+        ))
+        func burned(_ text: String) -> String {
+            FFmpegBurner.makeASS(
+                cues: [SubtitleCue(index: 1, start: "00:00:01,000", end: "00:00:04,000", text: text)],
+                overlay: overlay
+            )
+        }
+        XCTAssertTrue(burned("山姆·奥特曼来了\nSam Altman is here").contains(",Screen,,"), "short lines leave the corner free")
+        let long = burned("我们一次又一次地问同一个问题\nand that is the reason why we keep asking the same question over and over again today")
+        XCTAssertFalse(long.contains(",Screen,,"), "a line reaching the corner is not drawn over")
+        // Without cues the burner does not know the lines: the whole band stays free.
+        XCTAssertFalse(FFmpegBurner.makeASS(cues: [], overlay: overlay).contains(",Screen,,"))
+    }
+
     func testTextFromRecognitionAndTheModelCannotOpenAnOverrideBlock() throws {
         let hostile = screenText(
             items: [sign(translation: #"{\pos(0,0)\fs99}打折\N"#)],

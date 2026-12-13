@@ -1037,9 +1037,11 @@ public struct FFmpegBurner: SubtitleBurner {
         var cues = cues
         var screenLines: [String] = []
         if let overlay, !overlay.isEmpty {
-            let resolved = overlay.resolved(layout: layout)
-            cues = overlay.applyingGlosses(resolved.glossPlan, to: cues)
-            screenLines = screenTextLines(resolved, layout: layout)
+            cues = overlay.applyingGlosses(overlay.glossPlan(layout: layout), to: cues)
+            // Labels keep clear of the subtitle lines as burned, glosses included.
+            // Without cues (a file burned as it is, or none) the whole band stays free.
+            let labels = overlay.labels(layout: layout, subtitles: cues.isEmpty ? nil : BurnOverlay.subtitles(of: cues))
+            screenLines = ScreenTextASS.dialogueLines(for: labels, layout: layout)
         }
         // 只在有定位行时才多写一条样式。
         let screenStyle = screenLines.isEmpty ? "" : "\n" + ScreenTextASS.styleLine(layout: layout)

@@ -950,9 +950,9 @@ final class ScreenTextEditTests: XCTestCase {
 
     private func watchPlans(of session: PlaybackSession) -> PlanThreads {
         let threads = PlanThreads()
-        session.screenPlanner = { items, layout in
+        session.screenPlanner = { items, layout, subtitles in
             threads.note()
-            return ScreenTextPlacement.plan(items: items, layout: layout)
+            return ScreenTextPlacement.plan(items: items, layout: layout, subtitles: subtitles)
         }
         return threads
     }
