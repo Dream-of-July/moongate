@@ -43,7 +43,9 @@ struct PlayerPage<Info: View>: View {
         .onExitCommand { browse.path = [] }
         .toolbar { subtitleTools }
         .inspector(isPresented: $workspace.showInspector) {
-            PlayerInspector(session: session, editing: transcriptEditing, info: info)
+            PlayerInspector(
+                session: session, editing: transcriptEditing, screenTextEditing: screenTextEditing, info: info
+            )
                 .inspectorColumnWidth(min: 260, ideal: 320, max: 420)
         }
         .focusedSceneValue(\.playbackSession, session)
@@ -75,6 +77,17 @@ struct PlayerPage<Info: View>: View {
         return TranscriptEditing(canEdit: workspace.canEditSubtitles(itemID: itemID)) { [workspace, itemID] change in
             workspace.reviseSubtitles(change, itemID: itemID) { document in
                 if let document { session.setDocument(document) }
+            }
+        }
+    }
+
+    /// Edits of the on-screen translations and the glosses show at once and
+    /// are saved through the library in the background.
+    private var screenTextEditing: ScreenTextEditing {
+        let session = session
+        return ScreenTextEditing(canEdit: workspace.canEditScreenText(itemID: itemID)) { [workspace, itemID] edit in
+            session.editScreenText(edit) { document in
+                await workspace.saveScreenText(document, itemID: itemID)
             }
         }
     }
