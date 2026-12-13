@@ -110,6 +110,45 @@ final class PlaybackConversionNotePersistenceTests: XCTestCase {
         XCTAssertEqual(library.items.first?.latestVersion?.playbackConversionKeptOriginal, true)
     }
 
+    /// A reprocess that reuses v1's video becomes v2 with the note, so the card, which
+    /// reads the latest version, keeps saying the original was kept.
+    func testAReprocessVersionThatReusesTheVideoKeepsTheNote() {
+        var first = makeItem()
+        first.stage = .done
+        first.playbackConversionNote = CoreL10n.t(L.Queue.playbackConversionKeptOriginal)
+        var library = LibraryEnvelope()
+        LibraryWorkspaceModel.record([first], into: &library)
+
+        let runner = PipelineRunner(engine: UnusedEngine(), needsHEVCRelabel: { _ in false }, concurrencySettings: AppSettings())
+        let reprocessID = runner.enqueueReprocess(
+            info: first.info, request: first.request, chineseMode: .srtOnly, settings: AppSettings(),
+            existingFiles: [], libraryItemID: first.libraryItemID, libraryVersionID: UUID(),
+            reuseExistingArtifacts: true, playbackConversionKeptOriginal: true, startImmediately: false
+        )
+        var second = runner.items.first { $0.id == reprocessID }!
+        second.stage = .done
+        LibraryWorkspaceModel.record([first, second], into: &library)
+
+        XCTAssertEqual(library.items.count, 1)
+        XCTAssertEqual(library.items.first?.versions.count, 2)
+        XCTAssertEqual(library.items.first?.latestVersion?.id, second.libraryVersionID)
+        XCTAssertEqual(library.items.first?.latestVersion?.playbackConversionKeptOriginal, true)
+    }
+
+    /// The library reprocess hands the source version's note to the new task only when
+    /// the new version reuses that video.
+    func testTheLibraryReprocessPassesTheNoteOnlyWhenItReusesTheVideo() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("Sources/Moongate/ViewModel.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(source.range(of: "func enqueueLibraryReprocess"))
+        let body = source[start.lowerBound...]
+        let call = try XCTUnwrap(body.range(of: "queue.enqueueReprocess("))
+        let tail = body[call.lowerBound...].prefix(800)
+        XCTAssertTrue(tail.contains("playbackConversionKeptOriginal: reuseExistingArtifacts"))
+        XCTAssertTrue(tail.contains("sourceVersion.playbackConversionKeptOriginal == true"))
+    }
+
     func testATaskWithoutTheNoteLeavesTheVersionAsBefore() {
         var item = makeItem()
         item.stage = .done
@@ -241,4 +280,18 @@ final class PlaybackConversionNotePersistenceTests: XCTestCase {
             skipDownloadWhenStarted: false
         )
     }
+}
+
+private struct UnusedEngine: DownloadEngine {
+    func resolveCandidates(for input: String) async throws -> [VideoCandidate] { [] }
+    func analyze(url: String) async throws -> VideoInfo { throw MoongateError.analyzeFailed("not used") }
+    func download(
+        _ request: DownloadRequest,
+        control: TaskControlToken?,
+        progress: @escaping @Sendable (DownloadProgress) -> Void
+    ) async throws -> DownloadResult {
+        throw MoongateError.analyzeFailed("not used")
+    }
+    func fetchSubtitleText(url: String, preferredLanguages: [String], control: TaskControlToken?) async throws -> String? { nil }
+    func invalidateInfoCache(for url: String) {}
 }

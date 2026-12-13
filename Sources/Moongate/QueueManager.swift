@@ -333,6 +333,7 @@ final class QueueManager: ObservableObject {
         libraryItemID: UUID,
         libraryVersionID: UUID,
         reuseExistingArtifacts: Bool,
+        playbackConversionKeptOriginal: Bool = false,
         startImmediately: Bool = true
     ) -> UUID {
         runner.enqueueReprocess(
@@ -344,6 +345,7 @@ final class QueueManager: ObservableObject {
             libraryItemID: libraryItemID,
             libraryVersionID: libraryVersionID,
             reuseExistingArtifacts: reuseExistingArtifacts,
+            playbackConversionKeptOriginal: playbackConversionKeptOriginal,
             startImmediately: startImmediately
         )
     }
