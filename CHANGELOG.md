@@ -4,6 +4,27 @@
 
 This project follows semantic versioning (major.minor.patch).
 
+## 0.9.5
+
+The macOS app can now translate text in the picture and explain unfamiliar names. Both are off by default and only apply to downloads with translated subtitles. Windows is unchanged.
+
+### On-screen text translation
+
+- Turn on On-Screen Translation when adding a download. The app reads the text in the picture on your Mac, the translation service picks the text that matters for following the video (signs, title cards, labels, chat messages) and translates it; decoration, logos, watermarks and text that repeats the speech are skipped.
+- The translation appears beside the original text in the player, and is burned into the video when you burn subtitles or export a burned copy.
+- Settings › Subtitles & Translation chooses how the service judges the text: from the text alone, or with small screenshots (better judgement; screenshots are uploaded to your translation service, and you are asked once before that happens).
+- At most 3 translations on screen at once and 8 a minute.
+
+### Term notes
+
+- Turn on Term Notes when adding a download. Names, organisations and events a viewer may not know get a short note the first time they appear, for example "Sam Altman (OpenAI CEO)". Notes are checked with DeepSeek's web search; a note without a source is never shown. This needs DeepSeek's official service.
+- Export subtitle files with or without the notes.
+
+### Reviewing and editing
+
+- The player's side panel has a Screen Text page: hide or show each translation, edit it, remove a note, or open its source. Changes show at once; a burned copy made earlier is marked as missing the latest changes.
+- If either step fails, the video and subtitles still finish normally, with a short note on the item.
+
 ## 0.9.0
 
 The macOS app gets a new interface and task handling. Recognition, segmentation, and translation are unchanged; the finished subtitles get one new readability step (see Playback and subtitles), on Windows too. Otherwise Windows only gets one fix for a misreported error.
