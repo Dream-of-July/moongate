@@ -10,6 +10,10 @@ struct BurnedExportPlan: Equatable {
     /// The SRT to burn in place of `subtitle` when the version has
     /// corrections the file does not carry (M3c); nil burns the file itself.
     var subtitleText: String? = nil
+    /// The translations of on-screen text and the term glosses to burn with
+    /// the subtitles, as the player's two switches have them; nil for a video
+    /// without any, which burns exactly as before.
+    var overlay: BurnOverlay? = nil
 
     enum Refusal: Error, Equatable {
         /// No clean original or no subtitle on disk.
@@ -27,7 +31,10 @@ struct BurnedExportPlan: Equatable {
         },
         available: (URL) -> Int64? = BurnSpaceCheck.availableCapacity,
         volume: (URL) -> String? = BurnSpaceCheck.volumeIdentifier,
-        read: (URL) -> String? = SubtitleDocument.readText
+        read: (URL) -> String? = SubtitleDocument.readText,
+        loadScreenText: (URL) -> ScreenTextDocument? = ScreenTextDocument.load,
+        includeScreenText: Bool = ScreenTextPreferences.showsScreenText(),
+        includeGlosses: Bool = ScreenTextPreferences.showsGlosses()
     ) -> Result<BurnedExportPlan, Refusal> {
         guard let version = item.latestVersion else { return .failure(.unavailable) }
         // `root` is the default folder; the version's own folder wins.
@@ -48,31 +55,73 @@ struct BurnedExportPlan: Equatable {
         ) {
             return .failure(.notEnoughSpace(shortfall))
         }
+        let document = SubtitleRevisionFiles.load(for: version, resolve: resolve, read: read)?.document
         return .success(BurnedExportPlan(
             versionID: version.id,
             video: video,
             subtitle: subtitle,
-            subtitleText: correctedText(version: version, subtitle: subtitle, resolve: resolve, read: read)
+            subtitleText: correctedText(
+                document: document, version: version, subtitle: subtitle, resolve: resolve, read: read
+            ),
+            overlay: overlay(
+                document: document,
+                version: version,
+                subtitle: subtitle,
+                resolve: resolve,
+                loadScreenText: loadScreenText,
+                includeScreenText: includeScreenText,
+                includeGlosses: includeGlosses
+            )
         ))
+    }
+
+    /// What is burned besides the subtitles. Only a translated subtitle has
+    /// on-screen text and glosses, in the file beside it.
+    static func overlay(
+        document: SubtitleDocument?,
+        version: LibraryVersion,
+        subtitle: URL,
+        resolve: (LibraryArtifact) -> URL?,
+        loadScreenText: (URL) -> ScreenTextDocument?,
+        includeScreenText: Bool,
+        includeGlosses: Bool
+    ) -> BurnOverlay? {
+        guard includeScreenText || includeGlosses,
+              isTranslated(subtitle, in: version, resolve: resolve) else { return nil }
+        return BurnOverlay.make(
+            document: BurnOverlay.screenTextDocument(
+                in: version, subtitle: subtitle, resolve: resolve, load: loadScreenText
+            ),
+            cues: document.map(BurnOverlay.cues(of:)) ?? [],
+            includeScreenText: includeScreenText,
+            includeGlosses: includeGlosses
+        )
+    }
+
+    private static func isTranslated(
+        _ subtitle: URL,
+        in version: LibraryVersion,
+        resolve: (LibraryArtifact) -> URL?
+    ) -> Bool {
+        version.artifacts.contains {
+            $0.role == .translatedSubtitle && resolve($0)?.standardizedFileURL == subtitle.standardizedFileURL
+        }
     }
 
     /// The corrections the burn must carry, when `subtitle` lacks them: the
     /// picture then matches the player, and the inspector's stale line is
     /// only cleared by a video that really has them.
     static func correctedText(
+        document: SubtitleDocument?,
         version: LibraryVersion,
         subtitle: URL,
         resolve: (LibraryArtifact) -> URL?,
         read: (URL) -> String?
     ) -> String? {
-        guard let document = SubtitleRevisionFiles.load(for: version, resolve: resolve, read: read)?.document,
-              document.hasRevisions else { return nil }
-        let isTranslated = version.artifacts.contains {
-            $0.role == .translatedSubtitle && resolve($0)?.standardizedFileURL == subtitle.standardizedFileURL
-        }
-        return SubtitleRevisionFiles.burnText(
-            for: document, subtitle: subtitle, kind: isTranslated ? .translated : .source, read: read
-        )
+        guard let document, document.hasRevisions else { return nil }
+        let kind: SubtitleRevisionFiles.Kind = isTranslated(subtitle, in: version, resolve: resolve)
+            ? .translated : .source
+        return SubtitleRevisionFiles.burnText(for: document, subtitle: subtitle, kind: kind, read: read)
     }
 
     /// The one line shown when the export cannot start.

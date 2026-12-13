@@ -169,6 +169,33 @@ public struct FFmpegBurner: SubtitleBurner {
         subtitleColorBGRHex: String = "FFFFFF",
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> URL {
+        try await burn(
+            video: video, subtitle: subtitle,
+            maxHeight: maxHeight, backend: backend, alwaysH264: alwaysH264,
+            control: control, outputTag: outputTag,
+            subtitleFontScale: subtitleFontScale,
+            subtitleAlignment: subtitleAlignment,
+            subtitleColorBGRHex: subtitleColorBGRHex,
+            overlay: nil,
+            progress: progress
+        )
+    }
+
+    /// `overlay` 非空时，画面译文（定位行）与名词注释随字幕一起压进画面；nil 时与旧方法逐字节一致。
+    public func burn(
+        video: URL,
+        subtitle: URL,
+        maxHeight: Int?,
+        backend: EncodeBackend,
+        alwaysH264: Bool,
+        control: TaskControlToken?,
+        outputTag: String?,
+        subtitleFontScale: Double,
+        subtitleAlignment: Int,
+        subtitleColorBGRHex: String,
+        overlay: BurnOverlay?,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
         guard let ffmpeg = Self.locate("ffmpeg") else {
             throw MoongateError.burnFailed(Self.libassMissingMessage)
         }
@@ -232,31 +259,32 @@ public struct FFmpegBurner: SubtitleBurner {
         do {
             try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
             let srtText = try String(contentsOf: subtitle, encoding: .utf8)
-            let cues = parseSRT(srtText)
-            let subtitleFilter: String
-            if cues.isEmpty {
+            // 字幕坐标系/字号按视频长宽比自适应（缩放不改变比例，用源尺寸即可）
+            let aspect: Double = {
+                guard let w = probe.width, let h = probe.height, w > 0, h > 0 else {
+                    return 16.0 / 9.0
+                }
+                return Double(w) / Double(h)
+            }()
+            let render = Self.subtitleRender(
+                srtText: srtText,
+                aspect: aspect,
+                fontScale: subtitleFontScale,
+                alignment: subtitleAlignment,
+                primaryColorBGRHex: subtitleColorBGRHex,
+                overlay: overlay
+            )
+            if render.copiesSRT {
                 // 解析不出来就按原样走 SRT + force_style 的老路。外观设置也带上（见 srtForceStyleFilter）。
-                try fm.copyItem(at: subtitle, to: tempDir.appendingPathComponent("subs.srt"))
-                subtitleFilter = Self.srtForceStyleFilter(
-                    fontScale: subtitleFontScale,
-                    alignment: subtitleAlignment,
-                    primaryColorBGRHex: subtitleColorBGRHex
-                )
-            } else {
-                // 字幕坐标系/字号按视频长宽比自适应（缩放不改变比例，用源尺寸即可）
-                let aspect: Double = {
-                    guard let w = probe.width, let h = probe.height, w > 0, h > 0 else {
-                        return 16.0 / 9.0
-                    }
-                    return Double(w) / Double(h)
-                }()
-                let ass = Self.makeASS(cues: cues, aspect: aspect, fontScale: subtitleFontScale, alignment: subtitleAlignment, primaryColorBGRHex: subtitleColorBGRHex)
+                try fm.copyItem(at: subtitle, to: tempDir.appendingPathComponent(Self.srtFileName))
+            }
+            if let ass = render.ass {
                 try ass.write(
-                    to: tempDir.appendingPathComponent("subs.ass"),
+                    to: tempDir.appendingPathComponent(Self.assFileName),
                     atomically: true, encoding: .utf8
                 )
-                subtitleFilter = "subtitles=subs.ass"
             }
+            let subtitleFilter = render.filter
             // 先缩放再烧字幕：字幕按目标分辨率渲染，清晰度与位置都正确。
             // 同一条 -vf filterchain 用逗号连接。
             if let scaleFilter {
@@ -936,10 +964,85 @@ public struct FFmpegBurner: SubtitleBurner {
             + "Outline=1,Shadow=0,MarginV=20'"
     }
 
+    static let srtFileName = "subs.srt"
+    static let assFileName = "subs.ass"
+
+    /// 一次压制要写进临时目录的字幕文件，以及对应的 ffmpeg 滤镜。
+    struct SubtitleRender: Equatable {
+        /// `subs.ass` 的内容；nil 表示不写。
+        var ass: String?
+        /// 是否把原 SRT 原样拷成 `subs.srt`。
+        var copiesSRT: Bool
+        var filter: String
+    }
+
+    /// 决定字幕怎么进画面。`overlay` 为 nil（或没有可画的内容）时与旧逻辑完全一致：
+    /// 解析得出 cue 走 ASS，解析不出走 SRT + force_style。
+    /// 解析不出 cue 但有画面译文时，定位行只能靠 ASS：单独写一份只含定位行的 ASS；
+    /// 原 SRT 不是空文件就照旧交给 libass（两个 subtitles 滤镜串联），不丢它本来能渲染的内容。
+    static func subtitleRender(
+        srtText: String,
+        aspect: Double,
+        fontScale: Double,
+        alignment: Int,
+        primaryColorBGRHex: String,
+        overlay: BurnOverlay?
+    ) -> SubtitleRender {
+        let cues = parseSRT(srtText)
+        let assFilter = "subtitles=\(assFileName)"
+        guard cues.isEmpty else {
+            let ass = makeASS(
+                cues: cues, aspect: aspect, fontScale: fontScale, alignment: alignment,
+                primaryColorBGRHex: primaryColorBGRHex, overlay: overlay
+            )
+            return SubtitleRender(ass: ass, copiesSRT: false, filter: assFilter)
+        }
+        let fallback = srtForceStyleFilter(
+            fontScale: fontScale, alignment: alignment, primaryColorBGRHex: primaryColorBGRHex
+        )
+        let layout = ASSLayout(aspect: aspect, fontScale: fontScale, alignment: alignment, primaryColorBGRHex: primaryColorBGRHex)
+        guard let overlay, !screenTextLines(overlay.resolved(layout: layout), layout: layout).isEmpty else {
+            return SubtitleRender(ass: nil, copiesSRT: true, filter: fallback)
+        }
+        let ass = makeASS(
+            cues: [], aspect: aspect, fontScale: fontScale, alignment: alignment,
+            primaryColorBGRHex: primaryColorBGRHex, overlay: overlay
+        )
+        if srtText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return SubtitleRender(ass: ass, copiesSRT: false, filter: assFilter)
+        }
+        return SubtitleRender(ass: ass, copiesSRT: true, filter: fallback + "," + assFilter)
+    }
+
+    /// 画面译文的定位行（见 `ScreenTextASS`）。
+    private static func screenTextLines(_ resolved: BurnOverlay.Resolved, layout: ASSLayout) -> [String] {
+        ScreenTextASS.dialogueLines(for: resolved.labels, layout: layout)
+    }
+
     /// 把 SRT 字幕转成 ASS：双语条目（首行含中日韩文字、其余行不含）首行用正常字号，
     /// 其余行（原文）用更小字号；普通条目整条统一字号。aspect = 视频宽/高。
-    static func makeASS(cues: [SubtitleCue], aspect: Double = 16.0 / 9.0, fontScale: Double = 1.0, alignment: Int = 2, primaryColorBGRHex: String = "FFFFFF") -> String {
+    ///
+    /// `overlay` 为 nil 时输出与加入画面翻译之前逐字节相同。非空时：名词注释先拼进对应 cue 的译文
+    /// 再排版（`GlossInjector`）；画面译文作为定位行追加在字幕之后（第 1 层，压在字幕之上），
+    /// 并多一条 `Screen` 样式。没有任何可画内容时同样逐字节不变。
+    static func makeASS(
+        cues: [SubtitleCue],
+        aspect: Double = 16.0 / 9.0,
+        fontScale: Double = 1.0,
+        alignment: Int = 2,
+        primaryColorBGRHex: String = "FFFFFF",
+        overlay: BurnOverlay? = nil
+    ) -> String {
         let layout = ASSLayout(aspect: aspect, fontScale: fontScale, alignment: alignment, primaryColorBGRHex: primaryColorBGRHex)
+        var cues = cues
+        var screenLines: [String] = []
+        if let overlay, !overlay.isEmpty {
+            let resolved = overlay.resolved(layout: layout)
+            cues = overlay.applyingGlosses(resolved.glossPlan, to: cues)
+            screenLines = screenTextLines(resolved, layout: layout)
+        }
+        // 只在有定位行时才多写一条样式。
+        let screenStyle = screenLines.isEmpty ? "" : "\n" + ScreenTextASS.styleLine(layout: layout)
         var dialogues: [String] = []
         for cue in cues {
             guard let start = assTimestamp(cue.start), let end = assTimestamp(cue.end) else {
@@ -981,12 +1084,12 @@ public struct FFmpegBurner: SubtitleBurner {
 
         [V4+ Styles]
         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-        Style: ZH,\(chineseFontName),\(layout.chineseSize),&H\(chineseAlphaHex)\(layout.primaryColorBGRHex),&H00FFFFFF,&H00000000,&H7F000000,0,0,0,0,100,100,0,0,1,1,0,\(layout.alignment),\(layout.marginH),\(layout.marginH),\(layout.marginV),1
+        Style: ZH,\(chineseFontName),\(layout.chineseSize),&H\(chineseAlphaHex)\(layout.primaryColorBGRHex),&H00FFFFFF,&H00000000,&H7F000000,0,0,0,0,100,100,0,0,1,1,0,\(layout.alignment),\(layout.marginH),\(layout.marginH),\(layout.marginV),1\(screenStyle)
 
         [Events]
         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         """
-        return header + "\n" + dialogues.joined(separator: "\n") + "\n"
+        return header + "\n" + (dialogues + screenLines).joined(separator: "\n") + "\n"
     }
 
     static func wrapCJKLine(_ line: String, capacity: Int) -> [String] {
@@ -1027,5 +1130,7 @@ public struct FFmpegBurner: SubtitleBurner {
             .replacingOccurrences(of: "{", with: "｛")
             .replacingOccurrences(of: "}", with: "｝")
             .replacingOccurrences(of: "\\", with: "＼")
+            // 行内回车会让 libass 提前结束这一行（parseSRT 出来的字幕没有回车，纯防御）
+            .replacingOccurrences(of: "\r", with: "")
     }
 }

@@ -281,6 +281,21 @@ public enum SubtitleRevisionMark {
         return burn < revised
     }
 
+    /// `item` after the on-screen text or the glosses of version `versionID`
+    /// were edited at `now`: a burned video made before that no longer shows
+    /// what the player shows, so it is marked the way a corrected subtitle
+    /// marks it. The date never moves back. Nil when the version is gone.
+    public static func recordingScreenTextEdit(
+        in item: LibraryItem,
+        versionID: UUID,
+        at now: Date = Date()
+    ) -> LibraryItem? {
+        guard let index = item.versions.firstIndex(where: { $0.id == versionID }) else { return nil }
+        var updated = item
+        updated.versions[index].subtitlesRevisedAt = max(item.versions[index].subtitlesRevisedAt ?? now, now)
+        return updated
+    }
+
     /// The version's `subtitlesRevisedAt` after a save at `now`. With every
     /// cue back to what was produced, a burned video made before the first
     /// correction matches again, so the mark goes.

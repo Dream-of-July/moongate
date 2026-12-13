@@ -780,6 +780,7 @@ public final class PipelineRunner {
     /// written next to `video` only when it is complete (the burner works in
     /// a temporary folder); a failure or a cancel leaves nothing behind.
     /// One export per item at a time: nil when one is already running.
+    /// `overlay` adds the translations of on-screen text and the term glosses.
     @discardableResult
     public func startExport(
         libraryItemID: UUID,
@@ -787,6 +788,7 @@ public final class PipelineRunner {
         video: URL,
         subtitle: URL,
         subtitleText: String? = nil,
+        overlay: BurnOverlay? = nil,
         settings: AppSettings,
         completion: @escaping @MainActor (Result<URL, Error>) -> Void
     ) -> UUID? {
@@ -833,7 +835,8 @@ public final class PipelineRunner {
                     outputTag: CoreL10n.t(L.Queue.subtitleVersionTag),
                     subtitleFontScale: settings.subtitleFontScale.multiplier,
                     subtitleAlignment: settings.subtitlePosition.assAlignment,
-                    subtitleColorBGRHex: settings.subtitleColor.assBGRHex
+                    subtitleColorBGRHex: settings.subtitleColor.assBGRHex,
+                    overlay: overlay
                 ) { [weak self] fraction in
                     Task { @MainActor in
                         self?.updateExport(id) { $0.progress = min(max(fraction, 0), 1) }

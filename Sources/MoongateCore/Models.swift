@@ -776,9 +776,51 @@ public protocol SubtitleBurner: Sendable {
         subtitleColorBGRHex: String,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> URL
+
+    /// 同上，另把 `overlay`（画面译文与名词注释，见 `BurnOverlay`）一起压进画面；nil 时与上面的方法等价。
+    /// 有默认实现（丢掉 overlay、转给上面的方法），所以只实现旧方法的烧录器不用改。
+    func burn(
+        video: URL,
+        subtitle: URL,
+        maxHeight: Int?,
+        backend: EncodeBackend,
+        alwaysH264: Bool,
+        control: TaskControlToken?,
+        outputTag: String?,
+        subtitleFontScale: Double,
+        subtitleAlignment: Int,
+        subtitleColorBGRHex: String,
+        overlay: BurnOverlay?,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL
 }
 
 public extension SubtitleBurner {
+    func burn(
+        video: URL,
+        subtitle: URL,
+        maxHeight: Int?,
+        backend: EncodeBackend,
+        alwaysH264: Bool,
+        control: TaskControlToken?,
+        outputTag: String?,
+        subtitleFontScale: Double,
+        subtitleAlignment: Int,
+        subtitleColorBGRHex: String,
+        overlay: BurnOverlay?,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
+        try await burn(
+            video: video, subtitle: subtitle,
+            maxHeight: maxHeight, backend: backend, alwaysH264: alwaysH264,
+            control: control, outputTag: outputTag,
+            subtitleFontScale: subtitleFontScale,
+            subtitleAlignment: subtitleAlignment,
+            subtitleColorBGRHex: subtitleColorBGRHex,
+            progress: progress
+        )
+    }
+
     func burn(
         video: URL,
         subtitle: URL,

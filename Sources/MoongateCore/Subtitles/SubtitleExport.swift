@@ -36,6 +36,46 @@ public enum SubtitleExport {
         return text.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
     }
 
+    /// `document` with the term glosses of `screenText` in its translations,
+    /// each term explained once by the plan the player and the burner use
+    /// (`BurnOverlay`). Nil when no gloss can be shown, so the caller can tell
+    /// there is nothing to offer. Only the returned copy carries the glosses:
+    /// the document and the subtitle files stay as they are, and on-screen
+    /// text is never part of a subtitle file.
+    ///
+    /// Whether a gloss fits is a matter of line length, so a layout is needed;
+    /// a file has no picture and takes the usual 16:9 one.
+    public static func glossed(
+        _ document: SubtitleDocument,
+        screenText: ScreenTextDocument?,
+        layout: SubtitleLayout = SubtitleLayout(aspect: 16.0 / 9.0)
+    ) -> SubtitleDocument? {
+        guard let overlay = BurnOverlay.make(
+            document: screenText,
+            cues: BurnOverlay.cues(of: document),
+            includeScreenText: false,
+            includeGlosses: true
+        ) else { return nil }
+        let plan = overlay.resolved(layout: layout).glossPlan
+        guard !plan.assignments.isEmpty else { return nil }
+        var cues = document.cues
+        for index in cues.indices {
+            let key = SubtitleDocument.CueKey(index: index, start: cues[index].start)
+            guard let text = plan.text(for: key) else { continue }
+            if cues[index].revision?.translation != nil {
+                cues[index].revision?.translation = text
+            } else {
+                cues[index].translation = text
+            }
+        }
+        return SubtitleDocument(
+            targetLanguage: document.targetLanguage,
+            style: document.style,
+            cues: cues,
+            schemaVersion: document.schemaVersion
+        )
+    }
+
     public static func render(_ document: SubtitleDocument, format: Format, content: Content) -> String {
         switch format {
         case .srt: return srt(document, content: content)

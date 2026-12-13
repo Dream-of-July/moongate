@@ -210,7 +210,10 @@ public enum ScreenTextPlacement {
             ? item.box.width * Double(layout.playResX) / lines
             : item.box.height * Double(layout.playResY) / lines
         guard units.isFinite else { return constants.minimumLabelSize }
-        return min(constants.maximumLabelSize, max(constants.minimumLabelSize, Int(units.rounded())))
+        // Limited before the conversion: a box from a damaged file can be
+        // larger than any Int.
+        let limited = min(Double(constants.maximumLabelSize), max(Double(constants.minimumLabelSize), units))
+        return Int(limited.rounded())
     }
 
     /// Width of a line in ems.
