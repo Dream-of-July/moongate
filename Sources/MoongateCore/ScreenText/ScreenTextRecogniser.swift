@@ -36,9 +36,12 @@ public enum ScreenTextRecognitionError: Error, LocalizedError, Equatable {
 }
 
 public enum ScreenTextRecognitionEvent: Sendable, Equatable {
-    /// Before the first frame was read: the first reading after an install or
-    /// system update prepares the recognition model, which can take most of a
-    /// minute.
+    /// Before the first frame was read: the first reading by an app the system
+    /// has not seen before (a new install or build, or after a system update)
+    /// waits while the system prepares the recognition model. Measured on an M1
+    /// Max: about a minute before the first reading, and the next readings stay
+    /// slow for about another minute (a 240 s clip took 138 s instead of 10 s);
+    /// longer on a busy Mac.
     case preparing
     /// 0–1 of the video.
     case progress(Double)
@@ -711,7 +714,7 @@ final class ScreenTextFFmpegFrameReader: ScreenTextFrameReading, @unchecked Send
         let spec = ProcessSpec(executable: ffmpeg, arguments: arguments)
         // No stall watchdog: ffmpeg is silent by design while the reader is
         // busy (the pipe is full during the one-time recognition model
-        // preparation, which can take most of a minute, and while paused).
+        // preparation, which can take a minute or two, and while paused).
         let options = ProcessRunOptions(
             lineStreams: [.stderr],
             stopPolicy: .terminateThenKill(grace: 2, scope: .tree),
