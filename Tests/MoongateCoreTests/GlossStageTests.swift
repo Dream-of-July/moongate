@@ -76,7 +76,7 @@ final class GlossStageTests: XCTestCase {
         settings.translationAuthToken = "Bearer test-token"
         let request = try makeDeepSeekWebSearchRequest(settings: settings, system: "S", input: "U", maxTokens: 321)
 
-        XCTAssertEqual(request.url?.absoluteString, "https://api.deepseek.com/v1/chat/completions")
+        XCTAssertEqual(request.url?.absoluteString, "https://api.deepseek.com/chat/completions", "The documented path: under /v1 the search ran only sometimes")
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
@@ -148,7 +148,7 @@ final class GlossStageTests: XCTestCase {
         XCTAssertEqual(reply.citations, [WebSearchCitation(url: "https://example.org/nvidia", title: "N", range: 0..<10)])
         let sent = GlossSearchURLProtocol.received
         XCTAssertEqual(sent.count, 1)
-        XCTAssertEqual(sent.first?.url, "https://\(GlossSearchURLProtocol.host)/v1/chat/completions")
+        XCTAssertEqual(sent.first?.url, "https://\(GlossSearchURLProtocol.host)/chat/completions")
         XCTAssertEqual(sent.first?.authorization, "Bearer test-token")
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(sent.first?.body)) as? [String: Any])
         XCTAssertEqual(body["model"] as? String, "deepseek-flash")
@@ -322,23 +322,23 @@ final class GlossStageTests: XCTestCase {
         ])
     }
 
-    func testThePromptAsksForTheLinksTheCrossCheckReads() {
-        // Without positions on the citations, the links the model names per line are the
-        // only thing that ties a source to a term: the prompt has to ask for them.
+    func testThePromptAndTheParserAgreeOnTermAndExplanationOnly() {
+        // Sources come from the service, never from what the model writes: the prompt asks
+        // for no links, and a third field is not read.
         let prompt = GlossVerifier.systemPrompt(targetLanguage: "zh-Hans")
-        XCTAssertTrue(prompt.contains("词|说明|来源链接"), prompt)
-        XCTAssertFalse(prompt.contains("不要写链接"), prompt)
-        // What a model following it writes, with citations that carry no positions.
+        XCTAssertTrue(prompt.contains("逐行 词|说明，"), prompt)
+        XCTAssertFalse(prompt.contains("来源链接"), prompt)
+        XCTAssertTrue(prompt.contains("先联网搜索"), prompt)
         let reply = WebSearchModelReply(
-            text: "山姆·奥特曼|OpenAI CEO|https://example.org/altman\n英伟达|美国芯片公司|https://example.org/nvidia https://made-up.example/x",
+            text: "山姆·奥特曼|OpenAI CEO|https://example.org/altman\n英伟达|美国芯片公司|https://example.org/nvidia",
             citations: [
                 WebSearchCitation(url: "https://example.org/altman", title: nil, range: nil),
                 WebSearchCitation(url: "https://example.org/nvidia", title: nil, range: nil),
             ]
         )
         let findings = GlossVerifier.parseReply(reply, asked: GlossFixtures.queries(["山姆·奥特曼", "英伟达"]), targetLanguage: "zh-Hans")
-        XCTAssertEqual(findings.map(\.sources), [["https://example.org/altman"], ["https://example.org/nvidia"]])
         XCTAssertEqual(findings.map(\.gloss), ["OpenAI CEO", "美国芯片公司"], "The links never end up in the explanation")
+        XCTAssertEqual(findings.map(\.sources), [[], []], "A citation with neither a position nor a title naming the term backs nothing")
     }
 
     // MARK: Believing the answers
@@ -360,13 +360,13 @@ final class GlossStageTests: XCTestCase {
     }
 
     func testALinkTheModelOnlyWritesDownProvesNothing() {
-        // No positions: the model's own word for which line a source backs is cross-checked.
-        let text = "山姆·奥特曼|OpenAI CEO|https://example.org/altman https://made-up.example/x\n英伟达|美国芯片公司|https://made-up.example/y"
+        // No positions: a citation counts for the line whose term its title names.
+        let text = "山姆·奥特曼|OpenAI CEO|https://made-up.example/x\n英伟达|美国芯片公司|https://made-up.example/y"
         let reply = WebSearchModelReply(text: text, citations: [
-            WebSearchCitation(url: "https://Example.org/altman/", title: nil, range: nil),
+            WebSearchCitation(url: "https://Example.org/altman/", title: "山姆‧奥特曼的新计划", range: nil),
         ])
         let findings = GlossVerifier.parseReply(reply, asked: GlossFixtures.queries(["山姆·奥特曼", "英伟达"]), targetLanguage: "zh-Hans")
-        XCTAssertEqual(findings.map(\.sources), [["https://Example.org/altman/"], []], "Only what the service itself cited")
+        XCTAssertEqual(findings.map(\.sources), [["https://Example.org/altman/"], []], "Only what the service itself returned")
         XCTAssertEqual(findings.map(\.isVerified), [true, false])
     }
 
@@ -428,8 +428,9 @@ final class GlossStageTests: XCTestCase {
         let sender = GlossFakeSearchSender { _ in WebSearchModelReply(text: "术语0|某人") }
         _ = try await GlossVerifier(settings: GlossFixtures.settings(), sender: sender.send)
             .verify(queries, targetLanguage: "zh-Hans")
-        XCTAssertEqual(sender.calls.map { $0.user.split(separator: "\n").count }, [8, 8, 3])
-        XCTAssertTrue(sender.calls[0].user.hasPrefix("术语0|人物|第0句/原话"))
+        XCTAssertEqual(sender.calls.map { $0.user.split(separator: "\n").count }, [9, 9, 4], "The instruction to search, then the terms")
+        XCTAssertTrue(sender.calls.allSatisfy { $0.user.hasPrefix(GlossVerifier.searchFirstInstruction + "\n") })
+        XCTAssertTrue(sender.calls[0].user.hasPrefix(GlossVerifier.searchFirstInstruction + "\n术语0|人物|第0句/原话"))
         XCTAssertTrue(try XCTUnwrap(sender.calls[0].system).contains("12"))
         let english = GlossVerifier.systemPrompt(targetLanguage: "en")
         XCTAssertTrue(english.contains("30"), english)
@@ -476,7 +477,8 @@ final class GlossStageTests: XCTestCase {
         XCTAssertEqual(search.calls.count, 1)
         XCTAssertEqual(
             search.calls.first?.user,
-            "山姆·奥特曼|人物|山姆·奥特曼今天宣布了新计划（原文：Sam Altman announced a new plan today）\n"
+            "请先联网搜索，再回答。\n"
+                + "山姆·奥特曼|人物|山姆·奥特曼今天宣布了新计划（原文：Sam Altman announced a new plan today）\n"
                 + "英伟达|机构|他提到了英伟达的芯片（原文：He mentioned Nvidia's chips）"
         )
         XCTAssertEqual(events.values.first, .picking(1))
