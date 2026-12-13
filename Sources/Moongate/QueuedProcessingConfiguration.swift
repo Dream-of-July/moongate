@@ -20,6 +20,9 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
     /// for an off-mode task that has a subtitle track; only the new-download
     /// path needs to be told to choose one. Never persisted.
     var keepsSourceSubtitle: Bool
+    /// 画面翻译: also translate the important text in the picture. Only a task
+    /// that translates its subtitles does it; see `applying(to:)`.
+    var screenText: Bool
 
     init(
         quality: String = "best",
@@ -30,7 +33,8 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
         transcriptionModel: String? = nil,
         translationModel: String? = nil,
         subtitleStyle: SubtitleStyle = .bilingual,
-        keepsSourceSubtitle: Bool = false
+        keepsSourceSubtitle: Bool = false,
+        screenText: Bool = false
     ) {
         self.quality = quality
         self.outputFormat = outputFormat
@@ -41,6 +45,7 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
         self.translationModel = Self.nonEmpty(translationModel)
         self.subtitleStyle = subtitleStyle
         self.keepsSourceSubtitle = keepsSourceSubtitle
+        self.screenText = screenText
     }
 
     /// The task should come out with a subtitle file, translated or not.
@@ -81,6 +86,9 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
     ) -> AppSettings {
         var snapshot = settings
         snapshot.translationTargetLanguage = targetLanguage
+        // The task's own choice, never the global settings': without translated
+        // subtitles there is nothing to put the on-screen translation beside.
+        snapshot.screenTextEnabled = screenText && subtitleMode.requiresTranslation
         snapshot.subtitleStyle = subtitleStyle
         if let transcriptionModel {
             snapshot.localASRModelID = transcriptionModel

@@ -64,16 +64,25 @@ enum AddChoice: Int, CaseIterable, Identifiable {
 
 // MARK: Remembered options
 
-/// The secondary row: target language and quality. Both are remembered for
-/// the next add; until then they follow Settings.
+/// The secondary row: target language, quality and on-screen translation. All
+/// are remembered for the next add; until then language and quality follow
+/// Settings and on-screen translation is off.
 struct AddOptions: Equatable {
     /// A translation target such as "zh-Hans", or nil for no translation.
     var targetLanguage: String?
     var resolution: DownloadResolution
+    /// 画面翻译: also translate the important text in the picture. It only
+    /// takes effect for a choice that translates (see `configuration(for:)`).
+    var screenText = false
 
     private static let languageKey = "add.targetLanguage"
     private static let resolutionKey = "add.resolution"
+    private static let screenTextKey = "add.screenText"
     private static let noTranslation = "none"
+
+    /// On-screen translation sits beside translated subtitles, so it is only
+    /// offered while a translation language is chosen.
+    var offersScreenText: Bool { targetLanguage != nil }
 
     static func load(from defaults: UserDefaults, settings: AppSettings) -> Self {
         let language: String?
@@ -84,12 +93,17 @@ struct AddOptions: Equatable {
         }
         let resolution = defaults.string(forKey: resolutionKey).flatMap(DownloadResolution.init(rawValue:))
             ?? settings.defaultDownloadResolution
-        return Self(targetLanguage: language, resolution: resolution)
+        return Self(
+            targetLanguage: language,
+            resolution: resolution,
+            screenText: defaults.bool(forKey: screenTextKey)
+        )
     }
 
     func save(to defaults: UserDefaults) {
         defaults.set(targetLanguage ?? Self.noTranslation, forKey: Self.languageKey)
         defaults.set(resolution.rawValue, forKey: Self.resolutionKey)
+        defaults.set(screenText, forKey: Self.screenTextKey)
     }
 
     /// The task configuration for a choice, built the way the old sheet
@@ -100,6 +114,8 @@ struct AddOptions: Equatable {
         draft.subtitleOutcome = outcome
         if let targetLanguage { draft.targetLanguage = targetLanguage }
         draft.resolution = resolution
+        // The draft drops it again for an outcome without translation.
+        draft.screenText = screenText
         var configuration = draft.queuedConfiguration()
         configuration.keepsSourceSubtitle = choice.keepsSourceSubtitle(translatingTo: targetLanguage)
         return configuration
@@ -147,6 +163,8 @@ final class AddPopoverModel {
     private(set) var translationProblem: String?
     /// Set when a pick for local videos needed recognition that is not set up.
     private(set) var recognitionProblem = false
+    /// Shown while the person is asked whether screenshots may be uploaded.
+    var isAskingScreenTextConsent = false
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -229,6 +247,45 @@ final class AddPopoverModel {
         return .start(links: links, configuration: configuration)
     }
 
+    // MARK: On-screen translation
+
+    enum ScreenTextConsentAnswer {
+        /// 允许并开启: screenshots may be uploaded from now on.
+        case allowScreenshots
+        /// 只发文字: switch the setting to text only; nothing of the picture is uploaded.
+        case textOnly
+    }
+
+    /// The toggle. Switching it on asks first when screenshots would be sent
+    /// and the person has not agreed to that yet; it then stays off until
+    /// `answerScreenTextConsent`.
+    func setScreenText(_ isOn: Bool, settings: AppSettings) {
+        guard isOn else {
+            options.screenText = false
+            return
+        }
+        if settings.screenTextJudgement == .textWithScreenshots, !settings.screenTextScreenshotConsentAccepted {
+            isAskingScreenTextConsent = true
+        } else {
+            options.screenText = true
+        }
+    }
+
+    /// Switches the toggle on and returns the settings to store with the answer.
+    /// (Cancel answers nothing: the toggle stays off and no setting changes.)
+    func answerScreenTextConsent(_ answer: ScreenTextConsentAnswer, settings: AppSettings) -> AppSettings {
+        var updated = settings
+        switch answer {
+        case .allowScreenshots:
+            updated.screenTextScreenshotConsentAccepted = true
+        case .textOnly:
+            updated.screenTextJudgement = .textOnly
+        }
+        isAskingScreenTextConsent = false
+        options.screenText = true
+        return updated
+    }
+
     /// The options changed, so an earlier warning may not apply.
     func clearTranslationProblem() {
         translationProblem = nil
@@ -246,6 +303,22 @@ final class AddPopoverModel {
         let blocking = readiness.issues.filter { $0.kind == .needsConfiguration || $0.kind == .pccUnavailable }
         guard !blocking.isEmpty else { return nil }
         return blocking.map(\.message).joined(separator: " ")
+    }
+}
+
+extension ViewModel {
+    /// Stores the answer to the screenshot question at once (settings.json
+    /// only, never the credential store), so the next task already runs with it.
+    func storeScreenTextConsent(_ updated: AppSettings) {
+        var stored = settings
+        stored.screenTextJudgement = updated.screenTextJudgement
+        stored.screenTextScreenshotConsentAccepted = updated.screenTextScreenshotConsentAccepted
+        do {
+            try persistLaunchSettings(stored)
+            settings = stored
+        } catch {
+            settingsNotice = CoreL10n.t(L.Settings.saveFailed, error.localizedDescription)
+        }
     }
 }
 

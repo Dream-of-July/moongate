@@ -860,5 +860,28 @@ public enum L {
     public enum ScreenText {
         /// The `*.screen.json` file in an item's file list.
         public static let artifact = "L.ScreenText.Artifact"
+        public static let cannotReadFrames = "L.ScreenText.CannotReadFrames"
+        public static let statusWaiting = "L.ScreenText.StatusWaiting"
+        public static let statusPreparing = "L.ScreenText.StatusPreparing"
+        public static let statusRecognising = "L.ScreenText.StatusRecognising"
+        public static let statusSelecting = "L.ScreenText.StatusSelecting"
+        public static let noteNotFinished = "L.ScreenText.NoteNotFinished"
+        public static let noteResumeSkipped = "L.ScreenText.NoteResumeSkipped"
+        public static let noteImagesUnsupported = "L.ScreenText.NoteImagesUnsupported"
+        public static let reasonServiceUnsupported = "L.ScreenText.ReasonServiceUnsupported"
+        public static let reasonNoVideo = "L.ScreenText.ReasonNoVideo"
+        public static let optionTitle = "L.ScreenText.OptionTitle"
+        public static let optionHelp = "L.ScreenText.OptionHelp"
+        public static let consentTitle = "L.ScreenText.ConsentTitle"
+        public static let consentMessage = "L.ScreenText.ConsentMessage"
+        public static let consentAllow = "L.ScreenText.ConsentAllow"
+        public static let consentTextOnly = "L.ScreenText.ConsentTextOnly"
+        public static let consentCancel = "L.ScreenText.ConsentCancel"
+        public static let judgementTitle = "L.ScreenText.JudgementTitle"
+        public static let judgementTextOnly = "L.ScreenText.JudgementTextOnly"
+        public static let judgementWithScreenshots = "L.ScreenText.JudgementWithScreenshots"
+        public static let judgementHelp = "L.ScreenText.JudgementHelp"
+        public static let judgementConfirmTitle = "L.ScreenText.JudgementConfirmTitle"
+        public static let judgementConfirmAction = "L.ScreenText.JudgementConfirmAction"
     }
 }

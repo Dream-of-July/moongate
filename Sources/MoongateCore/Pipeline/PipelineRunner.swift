@@ -107,6 +107,9 @@ public final class PipelineRunner {
         public var resolvedSubtitleSource: ResolvedSubtitleSource? = nil
         /// 面向用户的源说明（如“平台字幕质量较差，已自动改用本地识别”）。nil 时不显示。
         public var subtitleSourceNote: String? = nil
+        /// 画面翻译这一步留下的说明（没完成的原因、模型不收图等）。它不让任务失败，
+        /// 完成时接在状态说明后面。nil：没开这个功能，或一切顺利。
+        public var screenTextNote: String? = nil
         /// 失败态若为「需要登录该站点」：记录站点 host 与登录起始 URL，供 UI 显示登录按钮并在登录后自动重试。
         /// nil 表示这不是登录类失败（走普通重试）。
         public var needsLogin: QueueLoginPrompt? = nil
@@ -250,6 +253,8 @@ public final class PipelineRunner {
     private lazy var burnPool = StageSlotPool { [weak self] in self?.effectiveBurnCapacity ?? 2 }
     /// 翻译并发固定 2（每项内部还有 3 路分块并行，再高容易撞网关限流）。
     private lazy var translatePool = StageSlotPool { 2 }
+    /// 画面识别在本机跑，一次只跑一个（它自己就把 CPU / 神经引擎用满了）。
+    private lazy var screenTextPool = StageSlotPool { 1 }
     /// 正在占用槽位的项（暂停让位 / 阶段结束释放用）。带代际：重试后旧流水线的
     /// 延迟释放不得动新代际刚领到的槽位。
     private var holdingPool: [UUID: (generation: Int, pool: StageSlotPool)] = [:]
@@ -272,6 +277,14 @@ public final class PipelineRunner {
     /// Whether a downloaded H.265 file needs relabelling for the system player.
     private let needsHEVCRelabel: (URL) async -> Bool
     private var notifiedTerminalIDs = Set<UUID>()
+
+    /// The on-screen text step (画面翻译): Vision on this Mac, then the translation
+    /// service. Tests replace it with one built from fakes.
+    var screenTextStage = ScreenTextStage()
+    /// A run resumed after a force quit does not pay for the on-screen text selection
+    /// again on its own. The CLI sets this for `--resume --allow-paid`, which is the
+    /// person's consent to pay.
+    public var confirmsScreenTextOnResume = false
 
     /// 视频文件后缀（用于在产物里识别可烧录的视频）
     /// 可播放/可本地重识别判定共用的视频扩展名集合。非 private 以便同 target 的三栏预览
@@ -472,6 +485,7 @@ public final class PipelineRunner {
         downloadPool.wake(id: id)
         burnPool.wake(id: id)
         translatePool.wake(id: id)
+        screenTextPool.wake(id: id)
     }
 
     // MARK: - 派生状态
@@ -524,6 +538,7 @@ public final class PipelineRunner {
             .subtitleSegment: 2,
             .transcode: max(1, maxConcurrentDownloads),
             .translate: 2,
+            .screenText: 1,
             .burn: max(1, effectiveBurnCapacity),
         ])
     }
@@ -544,7 +559,11 @@ public final class PipelineRunner {
         )
     }
 
-    private static func workPlan(for request: DownloadRequest, mode: ChineseSubtitleMode) -> TaskWorkPlan {
+    private static func workPlan(
+        for request: DownloadRequest,
+        mode: ChineseSubtitleMode,
+        settings: AppSettings
+    ) -> TaskWorkPlan {
         let needsLocalASR = shouldPrepareLocalASRSource(for: request)
         // Weights approximate real wall-clock so the bar tracks time: download, transcription,
         // translation and burn are all multi-minute phases. (Previously speechRecognition=12 vs
@@ -557,6 +576,7 @@ public final class PipelineRunner {
             shouldSegmentSubtitles: needsLocalASR,
             shouldTranscode: Transcoder.needsProcessing(request.outputFormat),
             shouldTranslate: mode.requiresTranslation,
+            shouldTranslateScreenText: mode.requiresTranslation && settings.screenTextEnabled,
             shouldBurn: mode.requiresBurner,
             downloadUnits: 2,
             audioExtractUnits: 1,
@@ -564,6 +584,7 @@ public final class PipelineRunner {
             subtitleSegmentUnits: 1,
             transcodeUnits: 2,
             translateUnits: 6,
+            screenTextUnits: 3,
             burnUnits: 4
         )
     }
@@ -624,7 +645,7 @@ public final class PipelineRunner {
             $0.chineseMode = mode
             $0.settings = settings
             $0.progressPlan = Self.progressPlan(for: request, mode: mode)
-            $0.workPlan = Self.workPlan(for: request, mode: mode)
+            $0.workPlan = Self.workPlan(for: request, mode: mode, settings: settings)
             $0.clearProgress(resetOverall: true)
             $0.statusText = nil
             $0.isPostDownloadProcessing = false
@@ -662,7 +683,7 @@ public final class PipelineRunner {
             remainingSeconds: nil,
             progressPhase: nil,
             progressPlan: Self.progressPlan(for: request, mode: chineseMode),
-            workPlan: Self.workPlan(for: request, mode: chineseMode),
+            workPlan: Self.workPlan(for: request, mode: chineseMode, settings: settings),
             statusText: nil,
             resultFiles: [],
             isPaused: false,
@@ -710,7 +731,7 @@ public final class PipelineRunner {
             remainingSeconds: nil,
             progressPhase: nil,
             progressPlan: Self.progressPlan(for: request, mode: chineseMode),
-            workPlan: Self.workPlan(for: request, mode: chineseMode),
+            workPlan: Self.workPlan(for: request, mode: chineseMode, settings: settings),
             statusText: nil,
             resultFiles: existingFiles,
             isPaused: false,
@@ -1335,6 +1356,16 @@ public final class PipelineRunner {
         }
         }
 
+        // 2b. 画面翻译（开了才做）。这一步怎么失败都不影响任务：视频和字幕照常完成。
+        guard await translateScreenTextIfNeeded(
+            translatedSubtitle: zhSrt,
+            sourceSubtitle: sourceSubtitle,
+            sourceLanguage: sourceLang,
+            downloadFiles: downloadFiles,
+            title: info.title,
+            context: context
+        ) else { return }
+
         // 3. 烧录（仅 burnIn）
         guard mode == .burnIn else {
             finishDone(id, generation: generation, files: item(id)?.resultFiles ?? downloadFiles, statusText: nil)
@@ -1358,6 +1389,164 @@ public final class PipelineRunner {
             downloadFiles: downloadFiles,
             context: context
         )
+    }
+
+    // MARK: 画面翻译
+
+    /// Reads the text in the picture and has the important ones translated, after the
+    /// subtitles are translated and before anything is burned. Writes
+    /// `<stem>.<target>.screen.json` beside the translated subtitle and adds it to the
+    /// item's files.
+    ///
+    /// Nothing here fails the task: whatever goes wrong, the task goes on and the item
+    /// keeps a one-line note. Returns false only when the run was cancelled or replaced.
+    ///
+    /// The item stays in the translating stage (a new stage would make older builds
+    /// unable to read the job record). Reading the picture waits for its own single
+    /// slot; asking the model waits for a translation slot.
+    private func translateScreenTextIfNeeded(
+        translatedSubtitle: URL,
+        sourceSubtitle: URL,
+        sourceLanguage: String?,
+        downloadFiles: [URL],
+        title: String,
+        context: RunContext
+    ) async -> Bool {
+        let settings = context.settings
+        guard settings.screenTextEnabled else { return true }
+        let id = context.id
+        let generation = context.generation
+
+        func leave(note: String) {
+            update(id, generation: generation) {
+                $0.screenTextNote = note
+                if $0.progressPhase == .screenText { $0.clearProgress() }
+            }
+        }
+
+        // Done before (this run was interrupted after it, or the translation is reused):
+        // nothing runs again.
+        if let finished = ScreenTextStage.completedSidecar(forTranslatedSubtitle: translatedSubtitle) {
+            update(id, generation: generation) {
+                if !$0.resultFiles.contains(finished) { $0.resultFiles.append(finished) }
+            }
+            return true
+        }
+        guard let video = downloadFiles.first(where: {
+            Self.videoExtensions.contains($0.pathExtension.lowercased())
+        }) else {
+            leave(note: CoreL10n.t(L.ScreenText.noteNotFinished, CoreL10n.t(L.ScreenText.reasonNoVideo)))
+            return true
+        }
+        guard ScreenTextStage.canSelect(with: settings) else {
+            leave(note: CoreL10n.t(L.ScreenText.noteNotFinished, CoreL10n.t(L.ScreenText.reasonServiceUnsupported)))
+            return true
+        }
+        let stage = screenTextStage
+        let input = ScreenTextStage.Input(
+            video: video,
+            translatedSubtitle: translatedSubtitle,
+            sourceSubtitle: sourceSubtitle,
+            settings: settings,
+            sourceLanguage: sourceLanguage,
+            title: title
+        )
+        // A run resumed after a force quit: the picture was read, so the model may already
+        // have been asked (and paid). It is not asked again without the person saying so.
+        if let resume = context.resume,
+           !resume.paidStagesConfirmed,
+           !confirmsScreenTextOnResume,
+           Self.translationCostsMoney(settings),
+           stage.hasCachedRecognition(input) {
+            leave(note: CoreL10n.t(L.ScreenText.noteResumeSkipped))
+            return true
+        }
+
+        // How much of this phase reading the picture is; asking the model is the rest.
+        let recognitionShare = 0.7
+        do {
+            update(id, generation: generation) {
+                $0.stage = .translating
+                $0.clearProgress()
+                $0.statusText = nil
+                $0.isPostDownloadProcessing = false
+                $0.postDownloadProcessingKind = nil
+                self.applyProgress(&$0, id: id, generation: generation, phase: .screenText, phaseProgress: nil)
+            }
+            let recognition: ScreenTextRecognition
+            do {
+                try await acquireSlot(
+                    screenTextPool,
+                    context: context,
+                    waitingText: CoreL10n.t(L.ScreenText.statusWaiting)
+                )
+                defer { releaseSlot(id, generation: generation) }
+                update(id, generation: generation) { $0.statusText = CoreL10n.t(L.ScreenText.statusRecognising) }
+                recognition = try await stage.recognise(input, control: context.control) { [weak self] event in
+                    Task { @MainActor in
+                        self?.update(id, generation: generation) {
+                            guard $0.stage == .translating, $0.progressPhase == .screenText else { return }
+                            switch event {
+                            case .preparing:
+                                // The first reading after an install prepares the system's model,
+                                // which can take most of a minute: say so instead of looking stuck.
+                                $0.statusText = CoreL10n.t(L.ScreenText.statusPreparing)
+                            case .progress(let fraction):
+                                $0.statusText = CoreL10n.t(L.ScreenText.statusRecognising)
+                                self?.applyProgress(
+                                    &$0, id: id, generation: generation, phase: .screenText,
+                                    phaseProgress: fraction * recognitionShare
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            guard ensureRunActive(context) else { return false }
+
+            let output: ScreenTextStage.Output
+            do {
+                try await acquireSlot(
+                    translatePool,
+                    context: context,
+                    waitingText: CoreL10n.t(L.Queue.waitingForTranslationSlot)
+                )
+                defer { releaseSlot(id, generation: generation) }
+                update(id, generation: generation) {
+                    $0.statusText = CoreL10n.t(L.ScreenText.statusSelecting)
+                    self.applyProgress(
+                        &$0, id: id, generation: generation, phase: .screenText, phaseProgress: recognitionShare
+                    )
+                }
+                output = try await stage.selectAndWrite(recognition, input: input, control: context.control) {
+                    [weak self] fraction in
+                    Task { @MainActor in
+                        self?.update(id, generation: generation) {
+                            guard $0.stage == .translating, $0.progressPhase == .screenText else { return }
+                            self?.applyProgress(
+                                &$0, id: id, generation: generation, phase: .screenText,
+                                phaseProgress: recognitionShare + fraction * (1 - recognitionShare)
+                            )
+                        }
+                    }
+                }
+            }
+            guard ensureRunActive(context) else { return false }
+            completeProgressPhase(id, generation: generation, phase: .screenText)
+            update(id, generation: generation) {
+                $0.clearProgress()
+                $0.statusText = nil
+                if !$0.resultFiles.contains(output.sidecar) { $0.resultFiles.append(output.sidecar) }
+                if output.imagesRejected { $0.screenTextNote = CoreL10n.t(L.ScreenText.noteImagesUnsupported) }
+            }
+            return true
+        } catch {
+            guard runMatches(context) else { return false }
+            if isCancellation(error) || !ensureRunActive(context) { return false }
+            update(id, generation: generation) { $0.statusText = nil }
+            leave(note: CoreL10n.t(L.ScreenText.noteNotFinished, Self.shortReason(of: error)))
+            return true
+        }
     }
 
     /// The burn step every burn-in path ends with: wait for a burn slot, show the burning
@@ -1884,10 +2073,18 @@ public final class PipelineRunner {
             $0.isPostDownloadProcessing = false
             $0.postDownloadProcessingKind = nil
             $0.resultFiles = files.isEmpty ? $0.resultFiles : files
-            $0.statusText = statusText
+            $0.statusText = Self.statusText(statusText, withNote: $0.screenTextNote)
             $0.task = nil
         }
         clearProgressTracking(id)
+    }
+
+    /// The finished item's status line with the on-screen text note after it. Without a
+    /// note (the feature is off, or all went well) the status is exactly what it was.
+    nonisolated static func statusText(_ status: String?, withNote note: String?) -> String? {
+        guard let note, !note.isEmpty else { return status }
+        guard let status, !status.isEmpty else { return note }
+        return status + " · " + note
     }
 
     // MARK: - 单项控制
@@ -2053,6 +2250,7 @@ public final class PipelineRunner {
             $0.executedModels = .init()
             $0.cloudRecognitionSubtitle = nil
             $0.translatedSubtitle = nil
+            $0.screenTextNote = nil
             $0.paidStagesStarted = []
             $0.resumePlan = nil
             $0.statusText = skipDownload ? nil : CoreL10n.t(L.Queue.retryDownloadAndProcess)
@@ -2093,7 +2291,7 @@ public final class PipelineRunner {
             $0.chineseMode = retryMode
             $0.settings = refreshedSettings
             $0.progressPlan = Self.progressPlan(for: request, mode: retryMode)
-            $0.workPlan = Self.workPlan(for: request, mode: retryMode)
+            $0.workPlan = Self.workPlan(for: request, mode: retryMode, settings: refreshedSettings)
             $0.control = newControl
             $0.generation += 1
             $0.stage = .queued
@@ -2107,6 +2305,7 @@ public final class PipelineRunner {
             $0.executedModels = .init()
             $0.cloudRecognitionSubtitle = nil
             $0.translatedSubtitle = nil
+            $0.screenTextNote = nil
             $0.paidStagesStarted = []
             $0.resumePlan = nil
             $0.awaitingPaidConfirmation = nil
@@ -2360,6 +2559,7 @@ public final class PipelineRunner {
             $0.needsLogin = nil
             $0.failure = nil
             $0.statusText = nil
+            $0.screenTextNote = nil
             $0.awaitingPaidConfirmation = nil
             $0.resumePlan = PipelineResumePlan(
                 paidStagesConfirmed: true,
@@ -2426,7 +2626,7 @@ public final class PipelineRunner {
             remainingSeconds: nil,
             progressPhase: nil,
             progressPlan: Self.progressPlan(for: request, mode: mode),
-            workPlan: Self.workPlan(for: request, mode: mode),
+            workPlan: Self.workPlan(for: request, mode: mode, settings: settings),
             statusText: nil,
             resultFiles: hasVideo ? files : [],
             isPaused: false,

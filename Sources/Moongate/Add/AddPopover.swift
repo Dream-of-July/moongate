@@ -226,11 +226,39 @@ struct AddPopover: View {
                 }
                 .fixedSize()
             }
+            if popover.options.offersScreenText {
+                Toggle(localizer.t(L.ScreenText.optionTitle), isOn: screenTextBinding)
+                    .toggleStyle(.checkbox)
+                    .help(localizer.t(L.ScreenText.optionHelp))
+            }
             Spacer(minLength: 0)
         }
         .controlSize(.small)
         .font(.callout)
         .foregroundStyle(.secondary)
+        .alert(
+            localizer.t(L.ScreenText.consentTitle),
+            isPresented: $popover.isAskingScreenTextConsent
+        ) {
+            Button(localizer.t(L.ScreenText.consentAllow)) { answerScreenTextConsent(.allowScreenshots) }
+            Button(localizer.t(L.ScreenText.consentTextOnly)) { answerScreenTextConsent(.textOnly) }
+            Button(localizer.t(L.ScreenText.consentCancel), role: .cancel) {}
+        } message: {
+            Text(localizer.t(L.ScreenText.consentMessage))
+        }
+    }
+
+    /// Switching on asks first when screenshots would be uploaded and the
+    /// person has not agreed yet; the toggle only moves once they answered.
+    private var screenTextBinding: Binding<Bool> {
+        Binding(
+            get: { popover.options.screenText },
+            set: { popover.setScreenText($0, settings: model.settings) }
+        )
+    }
+
+    private func answerScreenTextConsent(_ answer: AddPopoverModel.ScreenTextConsentAnswer) {
+        model.storeScreenTextConsent(popover.answerScreenTextConsent(answer, settings: model.settings))
     }
 }
 

@@ -277,6 +277,8 @@ public struct JobRecord: Codable, Equatable, Sendable {
         "localASRPreciseModeEnabled", "localASRSidecarRuntimePath", "localASRSidecarModelPath",
         "localASRVADModelPath",
         "cloudASREnabled", "cloudASRConsentAccepted", "cloudASRModel",
+        // 画面翻译：这个任务开没开、发不发截图、有没有同意过上传，续跑时都按任务开始时的来。
+        "screenTextEnabled", "screenTextJudgement", "screenTextScreenshotConsentAccepted",
     ]
 
     /// The record of a task worth resuming, or nil: a draft that never started, a task

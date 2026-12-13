@@ -831,7 +831,8 @@ final class ViewModel: ObservableObject {
                 ?? (item.settings.translationFollowsDefault ? item.settings.aiModel : item.settings.translationModel),
             subtitleStyle: SubtitleStyle(rawValue: configuration.subtitleStyle ?? "") ?? item.settings.subtitleStyle,
             // An untouched "subtitle file, no translation" task keeps its subtitle.
-            keepsSourceSubtitle: subtitleMode == .off && Self.keepsSourceSubtitle(item)
+            keepsSourceSubtitle: subtitleMode == .off && Self.keepsSourceSubtitle(item),
+            screenText: item.settings.screenTextEnabled
         )
         return updateQueuedTaskConfiguration(id: id, configuration: queuedConfiguration)
     }
@@ -991,7 +992,8 @@ final class ViewModel: ObservableObject {
                 ? item.settings.aiModel
                 : item.settings.translationModel,
             subtitleStyle: item.settings.subtitleStyle,
-            keepsSourceSubtitle: Self.keepsSourceSubtitle(item)
+            keepsSourceSubtitle: Self.keepsSourceSubtitle(item),
+            screenText: item.settings.screenTextEnabled
         )
     }
 

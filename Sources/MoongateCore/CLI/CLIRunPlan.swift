@@ -131,6 +131,17 @@ extension SubtitleRecognitionMode {
 
 /// Works out the plan. Pure apart from the recognition probes the caller passes in.
 public enum CLIRunPlanner {
+    /// The name of the on-screen text step among a plan's paid stages. It is not a
+    /// `JobRecord.PaidStage` (a new case there would make older builds unable to read the
+    /// job record): the runner keeps this step under translation.
+    public static let screenTextPaidStage = "screenText"
+
+    /// The on-screen text of this translated subtitle is already written.
+    static func screenTextIsDone(translatedSubtitle path: String?) -> Bool {
+        guard let path, FileManager.default.fileExists(atPath: path) else { return false }
+        return ScreenTextStage.completedSidecar(forTranslatedSubtitle: URL(fileURLWithPath: path)) != nil
+    }
+
     /// - Parameters:
     ///   - localRecognitionReady: local whisper is set up in these settings.
     ///   - cloudRecognitionConfigured: cloud recognition is switched on and agreed to in these
@@ -252,6 +263,11 @@ public enum CLIRunPlanner {
             let engine = runSettings.effectiveTranslationConfig.engine
             plan.steps.append("translate into \(target) with \(engine.cliValue)\(paid ? " (paid)" : "")")
             if paid { plan.paidStages.append(JobRecord.PaidStage.translation.rawValue) }
+            if options.screenText {
+                // Asking the model about the texts costs what translating costs.
+                plan.steps.append("read the text in the picture on this Mac and translate what matters\(paid ? " (paid)" : "")")
+                if paid { plan.paidStages.append(screenTextPaidStage) }
+            }
         }
         if mode.requiresBurner {
             plan.steps.append("burn the subtitles into the video")
@@ -296,6 +312,12 @@ public enum CLIRunPlanner {
             let paid = PipelineRunner.translationCostsMoney(runSettings)
             plan.steps.append("translate\(paid ? " (paid)" : "")")
             if paid { plan.paidStages.append(JobRecord.PaidStage.translation.rawValue) }
+        }
+        if record.subtitleMode.requiresTranslation, runSettings.screenTextEnabled,
+           !screenTextIsDone(translatedSubtitle: record.translatedSubtitle) {
+            let paid = PipelineRunner.translationCostsMoney(runSettings)
+            plan.steps.append("read the text in the picture on this Mac and translate what matters\(paid ? " (paid)" : "")")
+            if paid { plan.paidStages.append(screenTextPaidStage) }
         }
         if record.subtitleMode.requiresBurner { plan.steps.append("burn the subtitles into the video") }
         plan.steps.append("write a summary")
