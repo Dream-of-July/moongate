@@ -128,9 +128,10 @@ struct ScreenTextList: Equatable {
     }
 
     /// Not hidden by a filter, the model or the person: shown, or left out
-    /// only for lack of room, which the placement decides again each time.
+    /// only by the placement (no room, too many, too much to read in the
+    /// time), which it decides again each time.
     static func isWanted(_ item: ScreenTextDocument.Item) -> Bool {
-        item.isShown || item.reason == .noRoom || item.reason == .capExceeded
+        ScreenTextPlacement.isWanted(item)
     }
 
     private static func whyKey(

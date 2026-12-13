@@ -99,6 +99,15 @@ public struct ScreenTextConstants: Sendable, Equatable {
     public var labelGap = 0.4
     public var maximumSimultaneousLabels = 3
     public var maximumLabelsPerMinute = 8
+    /// Labels on screen together must be readable in the time they are
+    /// there: their reading load is at most this many units per second.
+    /// A CJK, kana or hangul character is one unit (about what a viewer
+    /// reads in a twelfth of a second beside a moving picture, while a
+    /// subtitle may also be on screen); …
+    public var readingUnitsPerSecond = 12.0
+    /// … any other letter or digit this share of a unit (a Latin word of six
+    /// letters is about two). Punctuation and spaces cost nothing.
+    public var latinReadingUnit = 1.0 / 3.0
 
     // MARK: Burning
 

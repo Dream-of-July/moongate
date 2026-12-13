@@ -83,10 +83,13 @@ public enum ScreenTextPlacement {
     }
 
     /// Considers every shown item that has a translation, the most important
-    /// and longest first. An item with no free place becomes hidden with
+    /// and longest first. Labels that could not be read in the time they are
+    /// on screen (`ScreenTextReadingBudget`) are hidden first, with
+    /// `tooShort`. Then an item with no free place becomes hidden with
     /// `noRoom`, one over the limits hidden with `capExceeded`. Items an
-    /// earlier plan hid for those two reasons are considered again, so planning
-    /// twice gives the same result.
+    /// earlier plan hid for those three reasons are considered again, so
+    /// planning twice gives the same result, and an item held back comes
+    /// back once the person hides another beside it.
     ///
     /// Labels keep clear of the `subtitles` on screen with them, line by line,
     /// so a caption in a corner beside short subtitle lines gets a label and
@@ -106,11 +109,17 @@ public enum ScreenTextPlacement {
         }
         let considered = items.indices.filter { index in
             let item = items[index]
-            guard item.isShown || item.reason == .noRoom || item.reason == .capExceeded else { return false }
+            guard isWanted(item) else { return false }
             return !translationLines(item.translation).isEmpty && item.box.isUsable
                 && item.start.isFinite && item.end.isFinite && item.end > item.start
         }
-        let ranked = considered.sorted { lhs, rhs in
+        let unreadable = ScreenTextReadingBudget.overBudget(items: items, candidates: considered, constants: constants)
+        for index in unreadable {
+            items[index].decision = .hidden
+            items[index].reason = .tooShort
+            items[index].placement = nil
+        }
+        let ranked = considered.filter { !unreadable.contains($0) }.sorted { lhs, rhs in
             let (a, b) = (items[lhs], items[rhs])
             if (a.importance ?? 0) != (b.importance ?? 0) { return (a.importance ?? 0) > (b.importance ?? 0) }
             if a.duration != b.duration { return a.duration > b.duration }
@@ -156,6 +165,14 @@ public enum ScreenTextPlacement {
         }
         labels.sort { $0.start != $1.start ? $0.start < $1.start : $0.itemID < $1.itemID }
         return Plan(items: items, labels: labels)
+    }
+
+    /// Shown, or held back only by the placement itself (no room, over the
+    /// limits, too much to read in the time): the items a plan considers,
+    /// decided again each time.
+    public static func isWanted(_ item: ScreenTextDocument.Item) -> Bool {
+        item.isShown || item.reason == .noRoom || item.reason == .capExceeded
+            || ScreenTextReadingBudget.wasHeldBack(item)
     }
 
     /// The label of one item, clear of `obstacles` (every other text on screen
