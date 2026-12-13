@@ -115,33 +115,109 @@ final class ScreenTextPlacementTests: XCTestCase {
         XCTAssertEqual(label(item("c", edge), obstacles: [Box(x: 0, y: 0.6, width: 0.29, height: 0.2), Box(x: 0.51, y: 0.6, width: 0.49, height: 0.2)])?.side, .above)
     }
 
-    func testTheCornersBesideTheSubtitleBandAreFree() throws {
-        // Subtitles are centred: the band takes the middle half of the width.
+    func testWithoutKnownSubtitlesTheWholeBandStaysFree() {
         let band = ScreenTextPlacement.subtitleBand(layout: layout, constants: .standard)
-        XCTAssertEqual(band.x, 0.25, accuracy: 1e-12)
+        XCTAssertEqual(band.x, 0)
         XCTAssertEqual(band.y, 0.76, accuracy: 1e-12)
-        XCTAssertEqual(band.width, 0.5, accuracy: 1e-12)
+        XCTAssertEqual(band.width, 1)
         XCTAssertEqual(band.height, 0.24, accuracy: 1e-12)
         XCTAssertEqual(ScreenTextPlacement.subtitleBand(layout: topSubtitles, constants: .standard).y, 0)
+        XCTAssertNil(label(item("a", Box(x: 0.05, y: 0.925, width: 0.08, height: 0.03), "来源：Meta")))
+    }
 
-        // A caption in the lower-left corner gets its label beside it, in the corner.
-        let caption = Box(x: 0.05, y: 0.925, width: 0.08, height: 0.03)
-        let beside = try XCTUnwrap(label(item("a", caption, "来源：Meta")))
+    func testTheSubtitleLinesTakeTheRoomTheyAreDrawnIn() {
+        // A bilingual cue at the bottom: the translation (13 units) above the
+        // original (10 units), centred, from 20 units above the bottom.
+        let boxes = ScreenTextPlacement.subtitleBoxes(
+            .roles(translation: "我们，AI正在失控", original: "us that AI is getting out of control."),
+            layout: layout
+        )
+        XCTAssertEqual(boxes.count, 2)
+        let original = boxes[0]
+        let translation = boxes[1]
+        // 37 Latin glyphs of 5.5 plus the outline and 0.3 em on each side.
+        XCTAssertEqual(original.width, (37 * 5.5 + 2 + 6) / 512, accuracy: 1e-9)
+        XCTAssertEqual(original.midX, 0.5, accuracy: 1e-12)
+        XCTAssertEqual(original.maxY, (288 - 20 + 3) / 288, accuracy: 1e-9)
+        XCTAssertEqual(original.height, (10 + 2 + 6) / 288, accuracy: 1e-9)
+        XCTAssertEqual(translation.width, (8.1 * 13 + 2 + 7.8) / 512, accuracy: 1e-9, "seven wide glyphs and two Latin ones")
+        XCTAssertLessThan(translation.y, original.y)
+        XCTAssertEqual(translation.maxY, (288 - 20 - 12 + 3.9) / 288, accuracy: 1e-9)
+
+        // At the top they stack down from the margin, the translation first.
+        let top = ScreenTextPlacement.subtitleBoxes(.roles(translation: "我们", original: "us"), layout: topSubtitles)
+        XCTAssertEqual(top[0].y, (20 - 3.9) / 288, accuracy: 1e-9)
+        XCTAssertLessThan(top[0].y, top[1].y)
+        // A burned file says the roles by its lines.
+        XCTAssertEqual(
+            ScreenTextPlacement.subtitleBoxes(.burned("我们，AI正在失控\nus that AI is getting out of control."), layout: layout),
+            boxes
+        )
+    }
+
+    func testACornerCaptionBesideShortSubtitlesGetsALabelAndBesideLongOnesNone() throws {
+        let caption = item("a", Box(x: 0.05, y: 0.925, width: 0.08, height: 0.03), "来源：Meta", start: 10, end: 13)
+        let short = ScreenTextPlacement.Subtitle(
+            start: 9, end: 12, text: .burned("我们，AI正在失控\nus that AI is getting out of control.")
+        )
+        let beside = try XCTUnwrap(ScreenTextPlacement.plan(items: [caption], layout: layout, subtitles: [short]).labels.first)
         XCTAssertEqual(beside.side, .right)
-        XCTAssertLessThanOrEqual(beside.frame.maxX, 0.25)
-        XCTAssertLessThanOrEqual(beside.frame.maxY, 1)
+        for box in ScreenTextPlacement.subtitleBoxes(short.text, layout: layout) {
+            XCTAssertFalse(beside.frame.intersects(box))
+        }
 
-        // The same caption in the middle of the band still has none.
-        XCTAssertNil(label(item("b", Box(x: 0.45, y: 0.925, width: 0.08, height: 0.03), "来源：Meta")))
-        // With top subtitles the upper corners are free, the bottom is free anyway.
-        XCTAssertNotNil(label(item("c", Box(x: 0.05, y: 0.02, width: 0.08, height: 0.03), "来源：Meta"), layout: topSubtitles))
+        // An English line of 86 letters reaches the corner: the label would cover it.
+        let long = ScreenTextPlacement.Subtitle(
+            start: 12, end: 15,
+            text: .burned("我们一次又一次地问同一个问题\nand that is the reason why we keep asking the same question over and over again today")
+        )
+        let crowded = ScreenTextPlacement.plan(items: [caption], layout: layout, subtitles: [short, long])
+        XCTAssertTrue(crowded.labels.isEmpty)
+        XCTAssertEqual(crowded.items[0].reason, .noRoom)
+        // Before and after the cue it is free again; no subtitles at all, free too.
+        XCTAssertEqual(ScreenTextPlacement.plan(items: [caption], layout: layout, subtitles: [long.shifted(by: 10)]).labels.count, 1)
+        XCTAssertEqual(ScreenTextPlacement.plan(items: [caption], layout: layout, subtitles: []).labels.count, 1)
+
+        // A larger subtitle size takes more of the corner.
+        let large = SubtitleLayout(aspect: 16.0 / 9.0, fontScale: 1.6)
+        let bigger = ScreenTextPlacement.plan(items: [caption], layout: large, subtitles: [short])
+        for label in bigger.labels {
+            for box in ScreenTextPlacement.subtitleBoxes(short.text, layout: large) {
+                XCTAssertFalse(label.frame.intersects(box), "large subtitles")
+            }
+        }
+    }
+
+    func testAVerticalVideosSubtitlesKeepTheirWholeWidth() {
+        // 9:16: a Chinese line wraps close to the full width.
+        let tall = SubtitleLayout(aspect: 9.0 / 16.0)
+        let cue = ScreenTextPlacement.Subtitle(
+            start: 0, end: 5, text: .burned("这是自从去年以来最大的一次发布而且是他")
+        )
+        let boxes = ScreenTextPlacement.subtitleBoxes(cue.text, layout: tall)
+        XCTAssertEqual(boxes.count, 1, "19 glyphs fit one line")
+        XCTAssertGreaterThan(boxes[0].width, 0.9)
+        let caption = item("a", Box(x: 0.04, y: 0.9, width: 0.15, height: 0.02), "来源：Meta")
+        let plan = ScreenTextPlacement.plan(items: [caption], layout: tall, subtitles: [cue])
+        for label in plan.labels {
+            for box in boxes { XCTAssertFalse(label.frame.intersects(box), "\(label.side) covers the subtitle") }
+        }
     }
 
     func testAboveAndBelowLineUpWithTheOuterEdgeWhenCentredDoesNotFit() throws {
-        // A wide caption reaching into the band: its label (8 glyphs of 9,
-        // 0.1445 of the width, or two lines of 0.09) fits neither beside it
-        // nor centred above it without reaching the band, which starts at
-        // 0.25. Lined up with the caption's left edge it does.
+        // A wide caption reaching into subtitles that take the middle half:
+        // its label (8 glyphs of 9, 0.1445 of the width, or two lines of
+        // 0.09) fits neither beside it nor centred above it without reaching
+        // them, from 0.25. Lined up with the caption's left edge it does.
+        let middle = [Box(x: 0.25, y: 0.76, width: 0.5, height: 0.24)]
+        let middleTop = [Box(x: 0.25, y: 0, width: 0.5, height: 0.24)]
+        func label(_ item: Item, obstacles: [Box] = [], layout: SubtitleLayout? = nil) -> ScreenTextLabel? {
+            let layout = layout ?? self.layout
+            return ScreenTextPlacement.label(
+                for: item, obstacles: obstacles, layout: layout,
+                subtitleRoom: layout.alignment == SubtitleLayout.topAlignment ? middleTop : middle
+            )
+        }
         let caption = Box(x: 0.03, y: 0.925, width: 0.36, height: 0.026)
         let centred = try XCTUnwrap(label(item("w", Box(x: 0.05, y: 0.4, width: 0.16, height: 0.026), "来源：周六夜现场"),
                                           obstacles: [Box(x: 0, y: 0.35, width: 0.05, height: 0.1), Box(x: 0.21, y: 0.35, width: 0.5, height: 0.1)]))
@@ -190,10 +266,13 @@ final class ScreenTextPlacementTests: XCTestCase {
         XCTAssertFalse(label.frame.intersects(rest))
     }
 
-    /// The boxes of a real check (a talk-show style news video, 2026-12-13):
-    /// the four "SOURCE:" captions in the lower-left corner were rated worth
-    /// showing and all ended with `noRoom`, because the subtitle band took the
-    /// whole width of the bottom quarter.
+    /// The boxes and subtitles of a real check (a talk-show style news
+    /// video, 2026-12-13): the four "SOURCE:" captions in the lower-left
+    /// corner were rated worth showing and all ended with `noRoom`, because
+    /// the subtitle band took the whole width of the bottom quarter. Beside
+    /// the subtitle lines actually on screen, three have room (one in two
+    /// lines above the caption, left of a long subtitle line); the fourth
+    /// sits under subtitle lines that reach the corner.
     func testSourceCaptionsInTheLowerCornerOfARealVideoGetLabels() {
         typealias Row = (String, Double, Double, Box, String, String?, ScreenTextDocument.Decision, ScreenTextDocument.Reason, Int?)
         let rows: [Row] = [
@@ -217,24 +296,40 @@ final class ScreenTextPlacementTests: XCTestCase {
         let items = rows.map {
             item($0.0, $0.3, $0.5, start: $0.1, end: $0.2, original: $0.4, decision: $0.6, reason: $0.7, importance: $0.8)
         }
-        let plan = ScreenTextPlacement.plan(items: items, layout: layout)
+        let subtitles = [
+            (8.16, 13.07, "“22天500万下载量。”“超越ChatGPT。”而且是他打造的\nmillion downloads in 22 days.\"\n\"Surpassing ChatGPT\" And he built it."),
+            (19.15, 23.38, "“这是一款AI智能体”“为日常生活而打造。”“我们相信Muse\n\"It's an AI agent\" \"Built for everyday\nlife.\" \"We believe that Muse will"),
+            (23.38, 26.499, "能帮你赚钱。”“有人让Muse帮忙规划\nmake you money.\" \"One guy had Muse\nhelp plan a weekend away with his"),
+            (44.549, 47.969, "我们，AI正在失控\nus that AI is getting out of control."),
+            (47.969, 49.889, "我呼吁你们也呼吁我停下来\nAnd I urge you to urge me to stop."),
+        ].map { ScreenTextPlacement.Subtitle(start: $0.0, end: $0.1, text: .burned($0.2)) }
+
         let captions: Set = ["t14", "t50", "t78", "t80"]
-        XCTAssertEqual(Set(plan.labels.map(\.itemID)), captions)
-        let band = ScreenTextPlacement.subtitleBand(layout: layout, constants: .standard)
+        // Without subtitles on screen, every caption has room in the corner.
+        let free = ScreenTextPlacement.plan(items: items, layout: layout, subtitles: [])
+        XCTAssertEqual(Set(free.labels.map(\.itemID)), captions)
+
+        let plan = ScreenTextPlacement.plan(items: items, layout: layout, subtitles: subtitles)
+        XCTAssertEqual(Set(plan.labels.map(\.itemID)), ["t14", "t78", "t80"])
+        XCTAssertEqual(plan.items.first { $0.id == "t50" }?.reason, .noRoom)
         for label in plan.labels {
             let own = items.first { $0.id == label.itemID }!
             XCTAssertEqual(plan.items.first { $0.id == label.itemID }?.reason, .important)
             XCTAssertGreaterThanOrEqual(label.frame.x, 0)
             XCTAssertLessThanOrEqual(label.frame.maxX, 1)
             XCTAssertLessThanOrEqual(label.frame.maxY, 1)
-            XCTAssertFalse(label.frame.intersects(band), "\(label.itemID) stays out of the subtitles")
             XCTAssertEqual(label.fontSize, ScreenTextConstants.standard.minimumLabelSize, "as small as the caption")
             for other in items where other.id != own.id && other.start < own.end && own.start < other.end {
                 XCTAssertFalse(label.frame.intersects(other.box), "\(label.itemID) covers \(other.id)")
             }
+            for cue in subtitles where cue.start < own.end && own.start < cue.end {
+                for box in ScreenTextPlacement.subtitleBoxes(cue.text, layout: layout) {
+                    XCTAssertFalse(label.frame.intersects(box), "\(label.itemID) covers the subtitle at \(cue.start)")
+                }
+            }
         }
-        XCTAssertEqual(plan.items.filter(\.isShown).count, 4)
-        XCTAssertEqual(ScreenTextPlacement.plan(items: plan.items, layout: layout), plan)
+        XCTAssertEqual(plan.items.filter(\.isShown).count, 3)
+        XCTAssertEqual(ScreenTextPlacement.plan(items: plan.items, layout: layout, subtitles: subtitles), plan)
     }
 
     // MARK: Size and lines
@@ -453,5 +548,11 @@ final class ScreenTextPlacementTests: XCTestCase {
         // With subtitles at the top, the low one has room again.
         let moved = ScreenTextPlacement.plan(items: plan.items, layout: topSubtitles)
         XCTAssertEqual(moved.items[4].decision, .shown)
+    }
+}
+
+private extension ScreenTextPlacement.Subtitle {
+    func shifted(by seconds: Double) -> Self {
+        Self(start: start + seconds, end: end + seconds, text: text)
     }
 }

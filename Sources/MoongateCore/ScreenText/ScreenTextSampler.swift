@@ -10,10 +10,11 @@ public struct ScreenTextRecognitionSettings: Sendable, Equatable {
 
     /// Seconds between sampled frames (2 a second).
     public var sampleInterval = 0.5
-    /// Frames read at the same time. Vision leaves most of the machine idle
-    /// while it reads one frame: two at once read about twice as many frames
-    /// in the same time, three about two and a half times (measured on an M1
-    /// Max; more gains little, decoding then takes as long), with the same result.
+    /// Frames read at the same time, with the same result. Vision leaves most
+    /// of the machine idle while it reads one frame. Measured back to back on
+    /// an M1 Max, 240 s of 1080p, 157 readings: one at a time 30 s, two 17 s,
+    /// three 12 s; with twelve busy processes beside it (load 26 to 80) one
+    /// 32 s, three 15 s. More gains little: decoding then takes as long.
     public var concurrentRecognitions = 3
     /// Text is read at most this often, and only when the picture changed.
     public var recognitionInterval = 1.5

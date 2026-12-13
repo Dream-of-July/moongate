@@ -321,84 +321,92 @@ public struct ScreenTextRecogniser: Sendable {
         let request = Self.makeRequest(sourceLanguage: sourceLanguage, settings: settings)
         let concurrent = max(1, settings.concurrentRecognitions)
 
-        // Frames in order, each with its reading while that runs. They reach
-        // the sampler in this order, so the result is the same as reading one
-        // frame after the other; only the waiting overlaps.
-        var queue: [QueuedFrame] = []
-        // The last frame that was (or is being) read: the next decision compares with it.
-        var lastRead: (time: Double, grid: [UInt8], hadText: Bool?)?
-        defer { for entry in queue { entry.reading?.cancel() } }
+        // Readings run in tasks of their own, which do not inherit the scan's
+        // cancellation: cancelling the scan cancels them at once.
+        let readings = ScreenTextReadingTasks<[ScreenTextFrameLine]>()
+        defer { readings.cancelAll() }
+        return try await withTaskCancellationHandler {
+            // Frames in order, each with its reading while that runs. They reach
+            // the sampler in this order, so the result is the same as reading one
+            // frame after the other; only the waiting overlaps.
+            var queue: [QueuedFrame] = []
+            // The last frame that was (or is being) read: the next decision compares with it.
+            var lastRead: (time: Double, grid: [UInt8], hadText: Bool?)?
 
-        /// Hands the frames up to and including the `count`-th one to the sampler.
-        func settle(through count: Int) async throws {
-            for _ in 0..<min(count, queue.count) {
-                let entry = queue[0]
-                let lines = try await entry.reading?.value
-                queue.removeFirst()
-                if let lines {
-                    if lastRead?.time == entry.time { lastRead?.hadText = !lines.isEmpty }
-                    prepared = true
-                }
-                sampler.add(time: entry.time, grid: entry.grid, lines: lines)
-                if prepared, let duration = reader.duration, duration > 0 {
-                    onEvent(.progress(min(1, max(0, entry.time / duration))))
-                }
-            }
-        }
-
-        while true {
-            try await control?.gate()
-            if Task.isCancelled || control?.isCancelled == true { throw MoongateError.cancelled }
-            guard let frame = try await reader.next() else { break }
-            if frames == 0, frame.image.height > 0 {
-                aspect = Double(frame.image.width) / Double(frame.image.height)
-            }
-            frames += 1
-            lastTime = frame.time
-            let grid = Self.brightnessGrid(of: frame.image, settings: settings)
-
-            var read = true
-            if let last = lastRead {
-                switch ScreenTextSampler.decision(
-                    time: frame.time, grid: grid, lastTime: last.time, lastGrid: last.grid, settings: settings
-                ) {
-                case .read: read = true
-                case .skip: read = false
-                case .readIfLastHadText:
-                    if lastRead?.hadText == nil, let index = queue.lastIndex(where: { $0.reading != nil }) {
-                        try await settle(through: index + 1)
+            /// Hands the frames up to and including the `count`-th one to the sampler.
+            func settle(through count: Int) async throws {
+                for _ in 0..<min(count, queue.count) {
+                    let entry = queue[0]
+                    let lines = try await entry.reading?.value
+                    if let reading = entry.reading { readings.forget(reading) }
+                    queue.removeFirst()
+                    if let lines {
+                        if lastRead?.time == entry.time { lastRead?.hadText = !lines.isEmpty }
+                        prepared = true
                     }
-                    read = lastRead?.hadText ?? false
+                    sampler.add(time: entry.time, grid: entry.grid, lines: lines)
+                    if prepared, let duration = reader.duration, duration > 0 {
+                        onEvent(.progress(min(1, max(0, entry.time / duration))))
+                    }
                 }
             }
-            if read {
-                if lastRead == nil { onEvent(.preparing) }
-                // At most `concurrent` readings at once: the oldest finishes first.
-                while queue.filter({ $0.reading != nil }).count >= concurrent,
-                      let oldest = queue.firstIndex(where: { $0.reading != nil }) {
-                    try await settle(through: oldest + 1)
+
+            while true {
+                try await control?.gate()
+                if Task.isCancelled || control?.isCancelled == true { throw MoongateError.cancelled }
+                guard let frame = try await reader.next() else { break }
+                if frames == 0, frame.image.height > 0 {
+                    aspect = Double(frame.image.width) / Double(frame.image.height)
                 }
-                let image = frame.image
-                queue.append(QueuedFrame(
-                    time: frame.time, grid: grid,
-                    reading: Task { try await Self.readText(in: image, request: request) }
-                ))
-                lastRead = (frame.time, grid, nil)
-            } else {
-                queue.append(QueuedFrame(time: frame.time, grid: grid, reading: nil))
+                frames += 1
+                lastTime = frame.time
+                let grid = Self.brightnessGrid(of: frame.image, settings: settings)
+
+                var read = true
+                if let last = lastRead {
+                    switch ScreenTextSampler.decision(
+                        time: frame.time, grid: grid, lastTime: last.time, lastGrid: last.grid, settings: settings
+                    ) {
+                    case .read: read = true
+                    case .skip: read = false
+                    case .readIfLastHadText:
+                        if lastRead?.hadText == nil, let index = queue.lastIndex(where: { $0.reading != nil }) {
+                            try await settle(through: index + 1)
+                        }
+                        read = lastRead?.hadText ?? false
+                    }
+                }
+                if read {
+                    if lastRead == nil { onEvent(.preparing) }
+                    // At most `concurrent` readings at once: the oldest finishes first.
+                    while queue.filter({ $0.reading != nil }).count >= concurrent,
+                          let oldest = queue.firstIndex(where: { $0.reading != nil }) {
+                        try await settle(through: oldest + 1)
+                    }
+                    let image = frame.image
+                    queue.append(QueuedFrame(
+                        time: frame.time, grid: grid,
+                        reading: readings.start { try await Self.readText(in: image, request: request) }
+                    ))
+                    lastRead = (frame.time, grid, nil)
+                } else {
+                    queue.append(QueuedFrame(time: frame.time, grid: grid, reading: nil))
+                }
             }
+            try await settle(through: queue.count)
+            if Task.isCancelled || control?.isCancelled == true { throw MoongateError.cancelled }
+            guard frames > 0 else { throw ReaderGaveNothing(reason: reader.failureReason) }
+            sampler.finish()
+            onEvent(.progress(1))
+            return Scan(
+                observations: sampler.observations,
+                aspect: aspect,
+                duration: reader.duration ?? lastTime + settings.sampleInterval,
+                recognitionCount: sampler.recognitionCount
+            )
+        } onCancel: {
+            readings.cancelAll()
         }
-        try await settle(through: queue.count)
-        if Task.isCancelled || control?.isCancelled == true { throw MoongateError.cancelled }
-        guard frames > 0 else { throw ReaderGaveNothing(reason: reader.failureReason) }
-        sampler.finish()
-        onEvent(.progress(1))
-        return Scan(
-            observations: sampler.observations,
-            aspect: aspect,
-            duration: reader.duration ?? lastTime + settings.sampleInterval,
-            recognitionCount: sampler.recognitionCount
-        )
     }
 
     /// A sampled frame waiting for the sampler, with its reading if it is read.
@@ -921,3 +929,38 @@ public struct ScreenTextFrameGrabber: Sendable {
     }
 }
 #endif
+
+/// Tasks started beside a scan that are all cancelled together: when the scan
+/// is cancelled (they do not inherit that) or when it ends. A task started
+/// after that is cancelled at once.
+final class ScreenTextReadingTasks<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var running: Set<Task<Value, Error>> = []
+    private var cancelled = false
+
+    func start(_ operation: @escaping @Sendable () async throws -> Value) -> Task<Value, Error> {
+        let task = Task(operation: operation)
+        let cancelNow = lock.withLock {
+            if !cancelled { running.insert(task) }
+            return cancelled
+        }
+        if cancelNow { task.cancel() }
+        return task
+    }
+
+    /// A task whose result was taken: nothing is left to cancel.
+    func forget(_ task: Task<Value, Error>) {
+        _ = lock.withLock { running.remove(task) }
+    }
+
+    func cancelAll() {
+        let tasks = lock.withLock {
+            cancelled = true
+            defer { running.removeAll() }
+            return running
+        }
+        for task in tasks { task.cancel() }
+    }
+
+    var runningCount: Int { lock.withLock { running.count } }
+}

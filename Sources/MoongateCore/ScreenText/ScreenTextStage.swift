@@ -230,7 +230,8 @@ public struct ScreenTextStage: Sendable {
                 fontScale: settings.subtitleFontScale.multiplier,
                 alignment: settings.subtitlePosition.assAlignment,
                 primaryColorBGRHex: settings.subtitleColor.assBGRHex
-            )
+            ),
+            subtitles: Self.subtitles(from: input.translatedSubtitle)
         )
 
         let sidecar = ScreenTextDocument.sidecarURL(forTranslatedSubtitle: input.translatedSubtitle)
@@ -247,6 +248,13 @@ public struct ScreenTextStage: Sendable {
             shownCount: plan.items.filter(\.isShown).count,
             imagesRejected: outcome.imagesRejected
         )
+    }
+
+    /// The cues of the subtitle the labels are drawn with; nil when the file
+    /// cannot be read, so the labels keep off the whole subtitle band.
+    static func subtitles(from subtitle: URL) -> [ScreenTextPlacement.Subtitle]? {
+        guard let raw = try? String(contentsOf: subtitle, encoding: .utf8) else { return nil }
+        return BurnOverlay.subtitles(of: parseSubtitleCues(raw, fileName: subtitle.lastPathComponent))
     }
 
     /// What is said in the video, from its subtitle file; empty when it cannot be read.

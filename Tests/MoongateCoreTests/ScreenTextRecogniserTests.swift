@@ -267,6 +267,43 @@ final class ScreenTextRecogniserTests: XCTestCase {
         XCTAssertEqual(progress, progress.sorted(), "progress only moves forward")
     }
 
+    func testCancellingTheScanCancelsTheReadingsInFlightAtOnce() async throws {
+        // Readings run in tasks of their own, which would not see the scan's
+        // cancellation: each would keep Vision busy until it finished.
+        let readings = ScreenTextReadingTasks<Int>()
+        let started = AsyncStream<Void>.makeStream()
+        let scan = Task {
+            try await withTaskCancellationHandler {
+                let reading = readings.start {
+                    started.continuation.yield()
+                    try await Task.sleep(for: .seconds(30))
+                    return 1
+                }
+                return try await reading.value
+            } onCancel: {
+                readings.cancelAll()
+            }
+        }
+        var waiting = started.stream.makeAsyncIterator()
+        _ = await waiting.next()
+        let clock = ContinuousClock()
+        let begin = clock.now
+        scan.cancel()
+        do {
+            _ = try await scan.value
+            XCTFail("a cancelled reading gives no lines")
+        } catch is CancellationError {}
+        XCTAssertLessThan(clock.now - begin, .seconds(5), "the reading stopped with the scan")
+        XCTAssertEqual(readings.runningCount, 0)
+
+        // A reading started after the scan ended is cancelled at once.
+        let late = readings.start { try await Task.sleep(for: .seconds(30)); return 2 }
+        do {
+            _ = try await late.value
+            XCTFail("started after the end")
+        } catch is CancellationError {}
+    }
+
     func testASecondRunComesFromTheCacheWithoutReadingAnything() async throws {
         let clip = try await makeClip()
         let cache = ScreenTextRecognitionCache(directory: directory.appendingPathComponent("cache"))

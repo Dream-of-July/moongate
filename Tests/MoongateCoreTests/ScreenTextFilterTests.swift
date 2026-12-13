@@ -249,6 +249,27 @@ final class ScreenTextFilterTests: XCTestCase {
         XCTAssertEqual(candidates.map(\.hiddenReason), [.watermark, .watermark, .watermark, nil, nil])
     }
 
+    func testAGenericMarkDoesNotHideTheTextsThatStartWithIt() {
+        // A "LIVE" bug in the corner for the whole news video, in two pieces,
+        // too tall for a watermark.
+        let corner = brandCorner
+        let bug = [track("LIVE", 0, 120, box: corner), track("LIVE", 121, 240, box: corner)]
+        // Content title cards that only start with the mark, shown while it is there.
+        let results = track("LIVE RESULTS", 50, 55, box: Box(x: 0.3, y: 0.4, width: 0.4, height: 0.1))
+        let alert = track("LIVE ALERT", 130, 134, box: Box(x: 0.3, y: 0.4, width: 0.4, height: 0.1))
+        let candidates = ScreenTextFilter.candidates(from: bug + [results, alert], context: context(duration: 240))
+        XCTAssertEqual(candidates.map(\.hiddenReason), [.watermark, .watermark, nil, nil])
+
+        // A single letter that keeps coming back is no mark, nor is what starts with it.
+        let letter = [track("A", 0, 120, box: corner), track("A", 121, 240, box: corner)]
+        let title = track("A NIGHT", 120, 121, box: Box(x: 0.3, y: 0.4, width: 0.4, height: 0.1))
+        XCTAssertEqual(
+            ScreenTextFilter.candidates(from: letter + [title], context: context(duration: 240))
+                .map { $0.hiddenReason == .watermark },
+            [false, false, false]
+        )
+    }
+
     func testAShortTextThatComesBackRarelyIsNotAMark() {
         // "SOURCE: META" under five clips of a montage: 5 % of the video.
         let captions = [(8.0, 11.5), (18, 19.5), (22, 24.5), (33, 38), (60, 62)].map {

@@ -282,24 +282,24 @@ final class PlayerScreenTextTests: XCTestCase {
         session.setScreenText(screenText(items: [item("low", low)], glosses: [gloss()]))
         session.setDocument(talk)
         XCTAssertFalse(session.hasScreenText, "bottom subtitles own that part of the picture")
-        XCTAssertEqual(session.screenPlanCount, 1)
+        XCTAssertEqual(session.screenPlanCount, 2, "placed again around the subtitle lines that came")
         XCTAssertEqual(session.glossPlanCount, 1)
 
         session.setAppearance(SubtitleOverlayAppearance())
         session.updateVideoSize(CGSize(width: 1920, height: 1080))
-        XCTAssertEqual(session.screenPlanCount, 1, "the same layout plans nothing again")
+        XCTAssertEqual(session.screenPlanCount, 2, "the same layout plans nothing again")
         XCTAssertEqual(session.glossPlanCount, 1)
 
         session.setAppearance(SubtitleOverlayAppearance(alignment: SubtitleLayout.topAlignment))
-        XCTAssertEqual(session.screenPlanCount, 2, "moving the subtitles to the top frees the bottom")
+        XCTAssertEqual(session.screenPlanCount, 3, "moving the subtitles to the top frees the bottom")
         XCTAssertTrue(session.hasScreenText)
         XCTAssertEqual(session.glossPlanCount, 2)
 
         session.updateVideoSize(CGSize(width: 1080, height: 1920))
-        XCTAssertEqual(session.screenPlanCount, 3, "a picture of other proportions is planned for")
+        XCTAssertEqual(session.screenPlanCount, 4, "a picture of other proportions is planned for")
 
         session.setDocument(talk)
-        XCTAssertEqual(session.screenPlanCount, 3, "a corrected subtitle does not move the labels")
+        XCTAssertEqual(session.screenPlanCount, 4, "the same subtitle lines do not move the labels")
         XCTAssertEqual(session.glossPlanCount, 4)
     }
 
