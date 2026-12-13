@@ -115,6 +115,128 @@ final class ScreenTextPlacementTests: XCTestCase {
         XCTAssertEqual(label(item("c", edge), obstacles: [Box(x: 0, y: 0.6, width: 0.29, height: 0.2), Box(x: 0.51, y: 0.6, width: 0.49, height: 0.2)])?.side, .above)
     }
 
+    func testTheCornersBesideTheSubtitleBandAreFree() throws {
+        // Subtitles are centred: the band takes the middle half of the width.
+        let band = ScreenTextPlacement.subtitleBand(layout: layout, constants: .standard)
+        XCTAssertEqual(band.x, 0.25, accuracy: 1e-12)
+        XCTAssertEqual(band.y, 0.76, accuracy: 1e-12)
+        XCTAssertEqual(band.width, 0.5, accuracy: 1e-12)
+        XCTAssertEqual(band.height, 0.24, accuracy: 1e-12)
+        XCTAssertEqual(ScreenTextPlacement.subtitleBand(layout: topSubtitles, constants: .standard).y, 0)
+
+        // A caption in the lower-left corner gets its label beside it, in the corner.
+        let caption = Box(x: 0.05, y: 0.925, width: 0.08, height: 0.03)
+        let beside = try XCTUnwrap(label(item("a", caption, "来源：Meta")))
+        XCTAssertEqual(beside.side, .right)
+        XCTAssertLessThanOrEqual(beside.frame.maxX, 0.25)
+        XCTAssertLessThanOrEqual(beside.frame.maxY, 1)
+
+        // The same caption in the middle of the band still has none.
+        XCTAssertNil(label(item("b", Box(x: 0.45, y: 0.925, width: 0.08, height: 0.03), "来源：Meta")))
+        // With top subtitles the upper corners are free, the bottom is free anyway.
+        XCTAssertNotNil(label(item("c", Box(x: 0.05, y: 0.02, width: 0.08, height: 0.03), "来源：Meta"), layout: topSubtitles))
+    }
+
+    func testAboveAndBelowLineUpWithTheOuterEdgeWhenCentredDoesNotFit() throws {
+        // A wide caption reaching into the band: its label (8 glyphs of 9,
+        // 0.1445 of the width, or two lines of 0.09) fits neither beside it
+        // nor centred above it without reaching the band, which starts at
+        // 0.25. Lined up with the caption's left edge it does.
+        let caption = Box(x: 0.03, y: 0.925, width: 0.36, height: 0.026)
+        let centred = try XCTUnwrap(label(item("w", Box(x: 0.05, y: 0.4, width: 0.16, height: 0.026), "来源：周六夜现场"),
+                                          obstacles: [Box(x: 0, y: 0.35, width: 0.05, height: 0.1), Box(x: 0.21, y: 0.35, width: 0.5, height: 0.1)]))
+        XCTAssertEqual(centred.alignment, 8, "centred first, where that fits")
+        let over = try XCTUnwrap(label(item("a", caption, "来源：周六夜现场")))
+        XCTAssertEqual(over.side, .above)
+        XCTAssertEqual(over.alignment, 1, "bottom-left on the anchor")
+        XCTAssertEqual(over.anchorX, 0.03, accuracy: 1e-12)
+        XCTAssertEqual(over.frame.x, 0.03, accuracy: 1e-12)
+        XCTAssertLessThanOrEqual(over.frame.maxX, 0.25)
+        XCTAssertLessThanOrEqual(over.frame.maxY, caption.y)
+
+        // On the right the label lines up with the right edge.
+        let right = Box(x: 0.61, y: 0.925, width: 0.36, height: 0.026)
+        let mirrored = try XCTUnwrap(label(item("b", right, "来源：周六夜现场")))
+        XCTAssertEqual(mirrored.side, .above)
+        XCTAssertEqual(mirrored.alignment, 3, "bottom-right on the anchor")
+        XCTAssertEqual(mirrored.frame.maxX, right.maxX, accuracy: 1e-12)
+        XCTAssertGreaterThanOrEqual(mirrored.frame.x, 0.75)
+
+        // Below, at the top of the picture with subtitles at the top.
+        let high = Box(x: 0.03, y: 0.02, width: 0.36, height: 0.026)
+        let under = try XCTUnwrap(label(item("c", high, "来源：周六夜现场"), layout: topSubtitles))
+        XCTAssertEqual(under.side, .below)
+        XCTAssertEqual(under.alignment, 7, "top-left on the anchor")
+        XCTAssertEqual(under.frame.x, 0.03, accuracy: 1e-12)
+    }
+
+    func testPiecesOfTheSameLineAreOneText() throws {
+        // "* SOURCE: THE ECO" and "IOMIS" were read apart: the label goes beside both.
+        let first = Box(x: 0.05, y: 0.926, width: 0.096, height: 0.029)
+        let piece = Box(x: 0.15, y: 0.93, width: 0.027, height: 0.019)
+        XCTAssertTrue(ScreenTextPlacement.isPiece(piece, of: first))
+        XCTAssertFalse(ScreenTextPlacement.isPiece(Box(x: 0.05, y: 0.85, width: 0.1, height: 0.029), of: first), "another line")
+        XCTAssertFalse(ScreenTextPlacement.isPiece(Box(x: 0.3, y: 0.926, width: 0.1, height: 0.029), of: first), "far along the line")
+        XCTAssertFalse(ScreenTextPlacement.isPiece(Box(x: 0.15, y: 0.9, width: 0.1, height: 0.08), of: first), "a taller text beside it")
+
+        let line = Box(x: 0.05, y: 0.5, width: 0.096, height: 0.029)
+        let rest = Box(x: 0.15, y: 0.504, width: 0.027, height: 0.019)
+        let alone = try XCTUnwrap(label(item("a", line, "经济学人"), obstacles: [rest]))
+        XCTAssertNotEqual(alone.side, .right, "as an obstacle the piece blocks the right")
+
+        let label = try XCTUnwrap(ScreenTextPlacement.label(for: item("a", line, "经济学人"), obstacles: [], pieces: [rest], layout: layout))
+        XCTAssertEqual(label.side, .right)
+        XCTAssertGreaterThanOrEqual(label.frame.x, rest.maxX, "beside the whole text")
+        XCTAssertFalse(label.frame.intersects(rest))
+    }
+
+    /// The boxes of a real check (a talk-show style news video, 2026-12-13):
+    /// the four "SOURCE:" captions in the lower-left corner were rated worth
+    /// showing and all ended with `noRoom`, because the subtitle band took the
+    /// whole width of the bottom quarter.
+    func testSourceCaptionsInTheLowerCornerOfARealVideoGetLabels() {
+        typealias Row = (String, Double, Double, Box, String, String?, ScreenTextDocument.Decision, ScreenTextDocument.Reason, Int?)
+        let rows: [Row] = [
+            ("t6", 6, 19, Box(x: 0.8393, y: 0.8940, width: 0.1148, height: 0.0570), "HUGE*", nil, .hidden, .decorative, 0),
+            ("t13", 8, 9, Box(x: 0.3687, y: 0.7259, width: 0.0583, height: 0.0185), "sorkout re", nil, .hidden, .tooShort, nil),
+            ("t14", 8, 11, Box(x: 0.0476, y: 0.9253, width: 0.0860, height: 0.0286), "* SOURCE: META", "来源：Meta", .hidden, .noRoom, 2),
+            ("t15", 8.5, 9, Box(x: 0.4600, y: 0.8214, width: 0.0780, height: 0.0388), "Noodles.", nil, .hidden, .tooShort, nil),
+            ("t16", 9, 9, Box(x: 0.0893, y: 0.2920, width: 0.1672, height: 0.0447), "nz Spa day booked", nil, .hidden, .tooShort, nil),
+            ("t17", 10.5, 10.5, Box(x: 0.5502, y: 0.2648, width: 0.0698, height: 0.1045), "Stich online", nil, .hidden, .tooShort, nil),
+            ("t18", 10.5, 10.5, Box(x: 0.2617, y: 0.4107, width: 0.3869, height: 0.5893), "Send daily digest", nil, .hidden, .tooShort, nil),
+            ("t46", 20.5, 24, Box(x: 0.8385, y: 0.8885, width: 0.1179, height: 0.0675), "HUGE*", nil, .hidden, .decorative, 0),
+            ("t48", 22, 23.5, Box(x: 0.5025, y: 0.1711, width: 0.1137, height: 0.0602), "O O Discuss", nil, .hidden, .decorative, 0),
+            ("t50", 22, 24, Box(x: 0.0496, y: 0.9255, width: 0.0820, height: 0.0268), "* SOURCE: META", "来源：Meta", .hidden, .noRoom, 2),
+            ("t51", 22.5, 22.5, Box(x: 0.5016, y: 0.2732, width: 0.2780, height: 0.2297), "Super Graphics", nil, .hidden, .tooShort, nil),
+            ("t52", 23.5, 24, Box(x: 0.3601, y: 0.3280, width: 0.4924, height: 0.1505), "Muse makes you money.", nil, .hidden, .tooShort, nil),
+            ("t54", 27, 84, Box(x: 0.8375, y: 0.8954, width: 0.1147, height: 0.0566), "HUGE*", nil, .hidden, .moving, nil),
+            ("t78", 46, 47.5, Box(x: 0.0496, y: 0.9255, width: 0.0964, height: 0.0288), "* SOURCE: THE ECO", "来源：经济学人", .hidden, .noRoom, 2),
+            ("t79", 46, 47.5, Box(x: 0.1500, y: 0.9296, width: 0.0271, height: 0.0185), "IOMIS", nil, .hidden, .tooSmall, nil),
+            ("t80", 48, 50, Box(x: 0.0498, y: 0.9257, width: 0.1607, height: 0.0260), "* SOURCE: SATURDAY NIGHT LIVE", "来源：周六夜现场", .hidden, .noRoom, 2),
+        ]
+        let items = rows.map {
+            item($0.0, $0.3, $0.5, start: $0.1, end: $0.2, original: $0.4, decision: $0.6, reason: $0.7, importance: $0.8)
+        }
+        let plan = ScreenTextPlacement.plan(items: items, layout: layout)
+        let captions: Set = ["t14", "t50", "t78", "t80"]
+        XCTAssertEqual(Set(plan.labels.map(\.itemID)), captions)
+        let band = ScreenTextPlacement.subtitleBand(layout: layout, constants: .standard)
+        for label in plan.labels {
+            let own = items.first { $0.id == label.itemID }!
+            XCTAssertEqual(plan.items.first { $0.id == label.itemID }?.reason, .important)
+            XCTAssertGreaterThanOrEqual(label.frame.x, 0)
+            XCTAssertLessThanOrEqual(label.frame.maxX, 1)
+            XCTAssertLessThanOrEqual(label.frame.maxY, 1)
+            XCTAssertFalse(label.frame.intersects(band), "\(label.itemID) stays out of the subtitles")
+            XCTAssertEqual(label.fontSize, ScreenTextConstants.standard.minimumLabelSize, "as small as the caption")
+            for other in items where other.id != own.id && other.start < own.end && own.start < other.end {
+                XCTAssertFalse(label.frame.intersects(other.box), "\(label.itemID) covers \(other.id)")
+            }
+        }
+        XCTAssertEqual(plan.items.filter(\.isShown).count, 4)
+        XCTAssertEqual(ScreenTextPlacement.plan(items: plan.items, layout: layout), plan)
+    }
+
     // MARK: Size and lines
 
     func testSizeFollowsTheTextWithinLimits() {

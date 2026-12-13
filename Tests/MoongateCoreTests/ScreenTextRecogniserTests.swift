@@ -45,6 +45,48 @@ final class ScreenTextRecogniserTests: XCTestCase {
         XCTAssertTrue(sampler.shouldRecognise(time: 4.0, grid: picture))
     }
 
+    func testTheDecisionWithoutTheLastReadingIsTheSamplersRule() {
+        let settings = ScreenTextRecognitionSettings.standard
+        let still = grid(0)
+        let changed = grid(0, changing: 0..<40, to: 200)
+        func decision(_ time: Double, _ grid: [UInt8]) -> ScreenTextSampler.Decision {
+            ScreenTextSampler.decision(time: time, grid: grid, lastTime: 0, lastGrid: still, settings: settings)
+        }
+        XCTAssertEqual(decision(1.0, changed), .skip, "too soon")
+        XCTAssertEqual(decision(1.5, changed), .read)
+        XCTAssertEqual(decision(3.5, still), .skip)
+        XCTAssertEqual(decision(4.0, still), .readIfLastHadText, "only the last reading's lines can tell")
+        XCTAssertEqual(decision(8.0, still), .read)
+
+        // Resolved with the last reading's lines, it is what the sampler decides.
+        for hadText in [false, true] {
+            var sampler = ScreenTextSampler(settings: settings)
+            sampler.add(time: 0, grid: still, lines: hadText ? [line("EXIT")] : [])
+            for (time, picture) in [(1.0, changed), (1.5, changed), (3.5, still), (4.0, still), (6.0, still), (8.0, still)] {
+                XCTAssertEqual(
+                    decision(time, picture).resolve(lastHadText: hadText),
+                    sampler.shouldRecognise(time: time, grid: picture),
+                    "at \(time), text: \(hadText)"
+                )
+            }
+        }
+    }
+
+    func testTheTracksOfAScanLastUntilTheNextFrameButNotPastTheEnd() {
+        let box = ScreenTextBox(x: 0.25, y: 0.5, width: 0.25, height: 0.1)
+        let scan = ScreenTextRecogniser.Scan(
+            observations: [1.0, 1.5, 2.0, 8.5, 9.0].map {
+                ScreenTextObservation(time: $0, text: $0 < 5 ? "EXIT" : "OPEN", box: box, confidence: 0.9)
+            },
+            aspect: 16.0 / 9.0, duration: 9.2, recognitionCount: 2
+        )
+        let tracks = ScreenTextRecogniser.tracks(from: scan, constants: .standard, settings: .standard)
+        XCTAssertEqual(tracks.map(\.text), ["EXIT", "OPEN"])
+        XCTAssertEqual(tracks.map(\.end), [2.5, 9.2])
+        XCTAssertEqual(tracks[0].duration, 1.5, "three frames half a second apart")
+        XCTAssertEqual(ScreenTextRecognitionSettings.recogniserVersion, 2, "tracks of version 1 end a frame early")
+    }
+
     func testASmallFlickerIsNotAChange() {
         let settings = ScreenTextRecognitionSettings.standard
         let base = grid(100)
@@ -199,6 +241,30 @@ final class ScreenTextRecogniserTests: XCTestCase {
         XCTAssertLessThanOrEqual(scan.recognitionCount, 6, "Six seconds are read a handful of times, not twelve")
         XCTAssertEqual(events.all.first, .preparing, "The first reading is announced, it can take a while")
         XCTAssertEqual(events.all.last, .progress(1))
+    }
+
+    func testReadingSeveralFramesAtOnceGivesWhatReadingOneAfterTheOtherGives() async throws {
+        let clip = try await makeClip(seconds: 12)
+        var oneByOne = ScreenTextRecognitionSettings()
+        oneByOne.concurrentRecognitions = 1
+        var together = ScreenTextRecognitionSettings()
+        together.concurrentRecognitions = 3
+        XCTAssertEqual(ScreenTextRecognitionSettings.standard.concurrentRecognitions, 3)
+
+        let first = try await ScreenTextRecogniser(settings: oneByOne, cache: nil, decoder: .systemOnly)
+            .observations(in: clip.url, sourceLanguage: "en")
+        let events = EventLog()
+        let second = try await ScreenTextRecogniser(settings: together, cache: nil, decoder: .systemOnly)
+            .observations(in: clip.url, sourceLanguage: "en") { events.add($0) }
+        XCTAssertFalse(first.observations.isEmpty)
+        XCTAssertEqual(second.observations, first.observations)
+        XCTAssertEqual(second.recognitionCount, first.recognitionCount)
+        XCTAssertEqual(events.all.first, .preparing)
+        XCTAssertEqual(events.all.last, .progress(1))
+        let progress = events.all.compactMap { event -> Double? in
+            if case .progress(let value) = event { return value } else { return nil }
+        }
+        XCTAssertEqual(progress, progress.sorted(), "progress only moves forward")
     }
 
     func testASecondRunComesFromTheCacheWithoutReadingAnything() async throws {

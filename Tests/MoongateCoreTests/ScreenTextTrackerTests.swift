@@ -175,4 +175,46 @@ final class ScreenTextTrackerTests: XCTestCase {
     func testNothingSeenGivesNoTracks() {
         XCTAssertEqual(ScreenTextTracker.tracks(from: []), [])
     }
+
+    // MARK: Real check (2026-12-13)
+
+    func testATextSeenInThreeFramesLastsThreeFrames() {
+        // Frames half a second apart: seen at 20.5, 21 and 21.5, gone at 22.
+        let observations = [20.5, 21, 21.5].map { seen($0, "WEEK", sign) }
+        XCTAssertEqual(ScreenTextTracker.tracks(from: observations)[0].duration, 1.0, "without the frame interval")
+        let track = ScreenTextTracker.tracks(from: observations, frameInterval: 0.5)[0]
+        XCTAssertEqual(track.start, 20.5)
+        XCTAssertEqual(track.end, 22)
+        XCTAssertEqual(track.duration, 1.5)
+        XCTAssertEqual(track.samples.map(\.time), [20.5, 21, 21.5], "the samples stay as seen")
+        XCTAssertEqual(ScreenTextTracker.tracks(from: observations, frameInterval: -.infinity)[0].end, 21.5)
+    }
+
+    func testABlockThatCaughtOneLineMoreIsTheSameText() {
+        // A chat question: the first frame read one line, the next two read both.
+        let first = Box(x: 0.426, y: 0.27, width: 0.559, height: 0.072)
+        let both = Box(x: 0.425, y: 0.27, width: 0.561, height: 0.101)
+        let question = "Could you explain supersonic planes to me in a way a high schooler"
+        let tracks = ScreenTextTracker.tracks(from: [
+            seen(16, question, first),
+            seen(16.5, question, Box(x: 0.425, y: 0.27, width: 0.561, height: 0.06)),
+            seen(16.5, "would understand?", Box(x: 0.425, y: 0.335, width: 0.2, height: 0.036)),
+            seen(17, question, Box(x: 0.425, y: 0.27, width: 0.561, height: 0.06)),
+            seen(17, "would understand?", Box(x: 0.425, y: 0.335, width: 0.2, height: 0.036)),
+        ], frameInterval: 0.5)
+        XCTAssertEqual(tracks.count, 1)
+        XCTAssertEqual(tracks[0].text, question + "\nwould understand?", "the reading most frames agree on")
+        XCTAssertEqual(tracks[0].start, 16)
+        XCTAssertEqual(tracks[0].end, 17.5)
+        XCTAssertEqual(tracks[0].box.height, both.height, accuracy: 1e-9)
+        XCTAssertEqual(tracks[0].drift.heightChange, 0, accuracy: 1e-9, "a line more is not growing")
+
+        // A block with fewer lines that are not among the track's is another text.
+        let other = ScreenTextTracker.tracks(from: [
+            seen(0, "SALE", Box(x: 0.1, y: 0.1, width: 0.3, height: 0.045)),
+            seen(0, "TODAY ONLY", Box(x: 0.1, y: 0.155, width: 0.3, height: 0.045)),
+            seen(0.5, "EXIT", Box(x: 0.1, y: 0.1, width: 0.3, height: 0.09)),
+        ])
+        XCTAssertEqual(other.map(\.text), ["SALE\nTODAY ONLY", "EXIT"])
+    }
 }

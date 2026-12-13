@@ -46,7 +46,8 @@ public struct ScreenTextTrack: Sendable, Equatable {
     /// The reading most samples agree on, weighted by confidence. Lines of a
     /// block are joined with "\n".
     public var text: String
-    /// Time of the first and of the last frame the text was seen in.
+    /// Time of the first frame the text was seen in, and of the last one plus
+    /// the time a sampled frame stands for (see `ScreenTextTracker.tracks`).
     public var start: Double
     public var end: Double
     /// Median of the sample boxes.
@@ -79,9 +80,14 @@ public struct ScreenTextTrack: Sendable, Equatable {
 /// Turns what the recogniser saw frame by frame into texts with a start, an
 /// end and a place. Pure: the same observations always give the same tracks.
 public enum ScreenTextTracker {
+    /// - Parameter frameInterval: seconds between sampled frames. A text seen
+    ///   in one frame is on screen until about the next one, so a track ends
+    ///   this long after its last sample: a text seen in three frames half a
+    ///   second apart lasts 1.5 s, not 1 s. 0 ends a track at its last sample.
     public static func tracks(
         from observations: [ScreenTextObservation],
-        constants: ScreenTextConstants = .standard
+        constants: ScreenTextConstants = .standard,
+        frameInterval: Double = 0
     ) -> [ScreenTextTrack] {
         let usable = observations.filter {
             $0.time.isFinite && $0.confidence.isFinite && $0.confidence >= constants.minimumConfidence
@@ -99,7 +105,7 @@ public enum ScreenTextTracker {
                 for (blockIndex, block) in found.enumerated() {
                     let overlap = block.box.intersectionOverUnion(builder.lastBox)
                     guard overlap >= constants.linkBoxIoU else { continue }
-                    let similarity = ScreenTextMetrics.similarity(block.normalizedText, builder.normalizedReading)
+                    let similarity = linkSimilarity(block, builder, constants: constants)
                     guard similarity >= constants.linkTextSimilarity else { continue }
                     pairings.append((similarity + overlap, blockIndex, builderIndex))
                 }
@@ -121,10 +127,28 @@ public enum ScreenTextTracker {
             }
         }
 
-        return builders.map(\.track).sorted {
+        let extra = frameInterval.isFinite ? max(0, frameInterval) : 0
+        return builders.map { $0.track(extendedBy: extra) }.sorted {
             $0.start != $1.start ? $0.start < $1.start
                 : $0.box.y != $1.box.y ? $0.box.y < $1.box.y : $0.box.x < $1.box.x
         }
+    }
+
+    /// How alike a block and a track's reading are. A block that has a line
+    /// more or less than the reading (one frame caught the second line of a
+    /// question, the next did not) is the same text when every line of the
+    /// shorter one is in the longer one.
+    private static func linkSimilarity(_ block: Block, _ builder: Builder, constants: ScreenTextConstants) -> Double {
+        let whole = ScreenTextMetrics.similarity(block.normalizedText, builder.normalizedReading)
+        guard whole < constants.linkTextSimilarity else { return whole }
+        let blockLines = block.text.split(separator: "\n").map(String.init)
+        let readingLines = builder.reading.split(separator: "\n").map(String.init)
+        guard blockLines.count != readingLines.count, !blockLines.isEmpty, !readingLines.isEmpty else { return whole }
+        let (fewer, more) = blockLines.count < readingLines.count ? (blockLines, readingLines) : (readingLines, blockLines)
+        let contained = fewer.allSatisfy { line in
+            more.contains { ScreenTextMetrics.similarity(line, $0) >= constants.linkTextSimilarity }
+        }
+        return contained ? constants.linkTextSimilarity : whole
     }
 
     // MARK: Blocks
@@ -178,6 +202,8 @@ public enum ScreenTextTracker {
     private struct Builder {
         var samples: [ScreenTextTrack.Sample] = []
         var confidences: [Double] = []
+        /// Lines of each sample's block.
+        var lineCounts: [Int] = []
         /// Confidence each reading collected, and when it was first seen.
         var readings: [String: (weight: Double, order: Int)] = [:]
         var reading = ""
@@ -193,6 +219,7 @@ public enum ScreenTextTracker {
         mutating func add(_ block: Block, at time: Double) {
             samples.append(ScreenTextTrack.Sample(time: time, box: block.box))
             confidences.append(block.confidence)
+            lineCounts.append(ScreenTextMetrics.lineCount(block.text))
             let entry = readings[block.text] ?? (0, readings.count)
             readings[block.text] = (entry.weight + block.confidence, entry.order)
             let best = readings.max {
@@ -204,7 +231,7 @@ public enum ScreenTextTracker {
             }
         }
 
-        var track: ScreenTextTrack {
+        func track(extendedBy frameInterval: Double) -> ScreenTextTrack {
             let boxes = samples.map(\.box)
             let median = ScreenTextBox(
                 x: ScreenTextMetrics.median(boxes.map(\.x)),
@@ -213,13 +240,17 @@ public enum ScreenTextTracker {
                 height: ScreenTextMetrics.median(boxes.map(\.height))
             )
             let centre = boxes.map { max(abs($0.midX - median.midX), abs($0.midY - median.midY)) }.max() ?? 0
-            let heights = boxes.map(\.height)
-            let shortest = heights.min() ?? 0
-            let heightChange = shortest > 0 ? (heights.max() ?? shortest) / shortest - 1 : 0
+            // Growth is compared among samples with as many lines: a block that
+            // caught one line more is taller without having grown.
+            let heightChange = Dictionary(grouping: zip(boxes, lineCounts), by: \.1).values.map { group in
+                let heights = group.map(\.0.height)
+                let shortest = heights.min() ?? 0
+                return shortest > 0 ? (heights.max() ?? shortest) / shortest - 1 : 0
+            }.max() ?? 0
             return ScreenTextTrack(
                 text: reading,
                 start: samples[0].time,
-                end: lastTime,
+                end: lastTime + frameInterval,
                 box: median,
                 samples: samples,
                 drift: ScreenTextTrack.Drift(centre: centre, heightChange: heightChange),

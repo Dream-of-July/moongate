@@ -221,6 +221,49 @@ final class ScreenTextFilterTests: XCTestCase {
         XCTAssertEqual(reason(track("moon.tv", 0, 90, box: Box(x: 0.85, y: 0.03, width: 0.1, height: 0.02))), .watermark)
     }
 
+    // MARK: Branding
+
+    /// Where "HUGE*" sat in a real talk-show video: bottom right, 5.7 % high.
+    private let brandCorner = Box(x: 0.8393, y: 0.894, width: 0.1148, height: 0.057)
+
+    func testAShowsOwnMarkThatKeepsComingBackIsALogo() {
+        // As the real check read it: too tall for a watermark, back after every cut.
+        let pieces = [(0.0, 4.0), (6, 19.5), (20.5, 24.5), (27, 84.5), (93, 240)].map {
+            track("HUGE*", $0.0, $0.1, box: brandCorner)
+        }
+        let context = self.context(duration: 240)
+        XCTAssertEqual(
+            ScreenTextFilter.candidates(from: [pieces[4]], context: context)[0].hiddenReason, nil,
+            "seen once, however long, it is left to the model"
+        )
+        let candidates = ScreenTextFilter.candidates(from: pieces, context: context)
+        XCTAssertEqual(candidates.map(\.hiddenReason), Array(repeating: .watermark, count: 5))
+    }
+
+    func testTheMarkPlusAWordIsTheShowsName() {
+        let marks = [track("HUGE*", 0, 60, box: brandCorner), track("HUGE*", 93, 240, box: brandCorner)]
+        let title = track("HUGE*\nCONVERSATIONS", 89.5, 92.5, box: Box(x: 0.161, y: 0.291, width: 0.741, height: 0.435))
+        let longer = track("HUGE* NEWS OF THE WEEK", 100, 105)
+        let other = track("SOURCE: META", 110, 114, box: Box(x: 0.05, y: 0.925, width: 0.086, height: 0.029))
+        let candidates = ScreenTextFilter.candidates(from: marks + [title, longer, other], context: context(duration: 240))
+        XCTAssertEqual(candidates.map(\.hiddenReason), [.watermark, .watermark, .watermark, nil, nil])
+    }
+
+    func testAShortTextThatComesBackRarelyIsNotAMark() {
+        // "SOURCE: META" under five clips of a montage: 5 % of the video.
+        let captions = [(8.0, 11.5), (18, 19.5), (22, 24.5), (33, 38), (60, 62)].map {
+            track("* SOURCE: META", $0.0, $0.1, box: Box(x: 0.05, y: 0.925, width: 0.086, height: 0.029))
+        }
+        let candidates = ScreenTextFilter.candidates(from: captions, context: context(duration: 240))
+        XCTAssertEqual(candidates.map(\.hiddenReason), Array(repeating: nil, count: 5))
+
+        // Long texts are never a mark, nor is anything when the length is unknown.
+        let slogan = (0..<4).map { track("Fresh bread baked here every single morning", Double($0) * 30, Double($0) * 30 + 20) }
+        XCTAssertEqual(ScreenTextFilter.candidates(from: slogan, context: context()).compactMap(\.hiddenReason), [])
+        let marks = [track("HUGE*", 0, 60, box: brandCorner), track("HUGE*", 93, 240, box: brandCorner)]
+        XCTAssertEqual(ScreenTextFilter.candidates(from: marks, context: context(duration: 0)).compactMap(\.hiddenReason), [])
+    }
+
     // MARK: Movement
 
     func testMovingTextIsHidden() {

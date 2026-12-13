@@ -43,6 +43,15 @@ public struct ScreenTextConstants: Sendable, Equatable {
     /// How close to an edge the centre of a watermark is.
     public var watermarkEdgeDistance = 0.12
     public var watermarkMaximumGlyphHeight = 0.05
+    /// A show's own mark: a text of at most this many words and letters …
+    public var brandingMaximumWords = 3
+    public var brandingMaximumCharacters = 20
+    /// … seen in the same place at least this many separate times …
+    public var brandingMinimumAppearances = 2
+    /// … for at least this share of the video, at any size and anywhere.
+    public var brandingPresence = 0.25
+    /// The mark with up to this many more words is the show's name.
+    public var brandingExtraWords = 1
     /// Centre drift, as a share of the picture, from which a text is moving.
     public var movingCentreDrift = 0.05
     /// Height change (largest against smallest) from which a text is moving.
@@ -60,6 +69,9 @@ public struct ScreenTextConstants: Sendable, Equatable {
     public var leftFirstCentre = 0.55
     /// Height of the band kept free for subtitles, on the subtitle side.
     public var subtitleBandHeight = 0.24
+    /// Width of that band, centred: subtitles of usual length stay within
+    /// the middle half, so the corners beside it are free for labels.
+    public var subtitleBandCentreWidth = 0.5
     /// Latin glyphs average about this share of an em (as in `SubtitleLayout`);
     /// CJK glyphs are one em wide.
     public var latinGlyphWidth = 0.55

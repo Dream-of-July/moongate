@@ -182,7 +182,8 @@ import Vision
 
 /// Reads the text in a video's picture on this Mac: frames are sampled twice
 /// a second and compared cheaply, and Vision reads only those `ScreenTextSampler`
-/// asks for. Nothing leaves the machine.
+/// asks for, a few at once while the next frames are decoded. Nothing leaves
+/// the machine.
 public struct ScreenTextRecogniser: Sendable {
     /// Where frames come from.
     public enum Decoder: Sendable, Equatable {
@@ -232,7 +233,7 @@ public struct ScreenTextRecogniser: Sendable {
         if let cache, let key, let cached = cache.load(key: key) { return cached }
         let scan = try await observations(in: video, sourceLanguage: sourceLanguage, control: control, onEvent: onEvent)
         let recognition = ScreenTextRecognition(
-            tracks: ScreenTextTracker.tracks(from: scan.observations, constants: constants),
+            tracks: Self.tracks(from: scan, constants: constants, settings: settings),
             aspect: scan.aspect,
             duration: scan.duration
         )
@@ -245,6 +246,22 @@ public struct ScreenTextRecogniser: Sendable {
         public var aspect: Double
         public var duration: Double
         public var recognitionCount: Int
+    }
+
+    /// The tracks of a scan: each lasts until the frame after its last
+    /// sighting, never past the end of the video.
+    static func tracks(
+        from scan: Scan,
+        constants: ScreenTextConstants,
+        settings: ScreenTextRecognitionSettings
+    ) -> [ScreenTextTrack] {
+        ScreenTextTracker.tracks(
+            from: scan.observations, constants: constants, frameInterval: settings.sampleInterval
+        ).map { track in
+            var track = track
+            if scan.duration.isFinite, scan.duration > track.start { track.end = min(track.end, scan.duration) }
+            return track
+        }
     }
 
     /// The frame observations for `ScreenTextTracker`. Boxes are fractions of
@@ -302,6 +319,32 @@ public struct ScreenTextRecogniser: Sendable {
         var lastTime = 0.0
         var prepared = false
         let request = Self.makeRequest(sourceLanguage: sourceLanguage, settings: settings)
+        let concurrent = max(1, settings.concurrentRecognitions)
+
+        // Frames in order, each with its reading while that runs. They reach
+        // the sampler in this order, so the result is the same as reading one
+        // frame after the other; only the waiting overlaps.
+        var queue: [QueuedFrame] = []
+        // The last frame that was (or is being) read: the next decision compares with it.
+        var lastRead: (time: Double, grid: [UInt8], hadText: Bool?)?
+        defer { for entry in queue { entry.reading?.cancel() } }
+
+        /// Hands the frames up to and including the `count`-th one to the sampler.
+        func settle(through count: Int) async throws {
+            for _ in 0..<min(count, queue.count) {
+                let entry = queue[0]
+                let lines = try await entry.reading?.value
+                queue.removeFirst()
+                if let lines {
+                    if lastRead?.time == entry.time { lastRead?.hadText = !lines.isEmpty }
+                    prepared = true
+                }
+                sampler.add(time: entry.time, grid: entry.grid, lines: lines)
+                if prepared, let duration = reader.duration, duration > 0 {
+                    onEvent(.progress(min(1, max(0, entry.time / duration))))
+                }
+            }
+        }
 
         while true {
             try await control?.gate()
@@ -313,18 +356,39 @@ public struct ScreenTextRecogniser: Sendable {
             frames += 1
             lastTime = frame.time
             let grid = Self.brightnessGrid(of: frame.image, settings: settings)
-            if sampler.shouldRecognise(time: frame.time, grid: grid) {
-                if !prepared { onEvent(.preparing) }
-                let lines = try await Self.readText(in: frame.image, request: request)
-                prepared = true
-                sampler.add(time: frame.time, grid: grid, lines: lines)
-            } else {
-                sampler.add(time: frame.time, grid: grid, lines: nil)
+
+            var read = true
+            if let last = lastRead {
+                switch ScreenTextSampler.decision(
+                    time: frame.time, grid: grid, lastTime: last.time, lastGrid: last.grid, settings: settings
+                ) {
+                case .read: read = true
+                case .skip: read = false
+                case .readIfLastHadText:
+                    if lastRead?.hadText == nil, let index = queue.lastIndex(where: { $0.reading != nil }) {
+                        try await settle(through: index + 1)
+                    }
+                    read = lastRead?.hadText ?? false
+                }
             }
-            if prepared, let duration = reader.duration, duration > 0 {
-                onEvent(.progress(min(1, max(0, frame.time / duration))))
+            if read {
+                if lastRead == nil { onEvent(.preparing) }
+                // At most `concurrent` readings at once: the oldest finishes first.
+                while queue.filter({ $0.reading != nil }).count >= concurrent,
+                      let oldest = queue.firstIndex(where: { $0.reading != nil }) {
+                    try await settle(through: oldest + 1)
+                }
+                let image = frame.image
+                queue.append(QueuedFrame(
+                    time: frame.time, grid: grid,
+                    reading: Task { try await Self.readText(in: image, request: request) }
+                ))
+                lastRead = (frame.time, grid, nil)
+            } else {
+                queue.append(QueuedFrame(time: frame.time, grid: grid, reading: nil))
             }
         }
+        try await settle(through: queue.count)
         if Task.isCancelled || control?.isCancelled == true { throw MoongateError.cancelled }
         guard frames > 0 else { throw ReaderGaveNothing(reason: reader.failureReason) }
         sampler.finish()
@@ -335,6 +399,13 @@ public struct ScreenTextRecogniser: Sendable {
             duration: reader.duration ?? lastTime + settings.sampleInterval,
             recognitionCount: sampler.recognitionCount
         )
+    }
+
+    /// A sampled frame waiting for the sampler, with its reading if it is read.
+    private struct QueuedFrame {
+        var time: Double
+        var grid: [UInt8]
+        var reading: Task<[ScreenTextFrameLine], Error>?
     }
 
     /// No frame came out of a reader.
