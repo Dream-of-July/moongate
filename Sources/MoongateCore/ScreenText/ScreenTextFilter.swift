@@ -265,22 +265,44 @@ public enum ScreenTextFilter {
     }
 
     /// Whether a text stands in for a mark seen at `shown`: where it stands
-    /// in letters of about its size, or as the title card next to one of its
-    /// appearances in time.
+    /// in letters of about its size, or as the title card right before it
+    /// comes back or right after it left (breaks shorter than
+    /// `brandingAppearanceJoinGap` are not leaving).
     private static func takesTheMarksPlace(
         _ track: ScreenTextTrack,
         glyph: Double,
         of shown: [(start: Double, end: Double, box: ScreenTextBox, glyph: Double)],
         constants: ScreenTextConstants
     ) -> Bool {
-        shown.contains { mark in
+        let inPlace = shown.contains { mark in
             let ratio = max(glyph, mark.glyph) / max(min(glyph, mark.glyph), 1e-9)
-            if track.box.intersects(mark.box), ratio <= constants.brandingVariantGlyphRatio { return true }
-            let beforeReturn = mark.start - track.end
-            let afterLeaving = track.start - mark.end
+            return track.box.intersects(mark.box) && ratio <= constants.brandingVariantGlyphRatio
+        }
+        if inPlace { return true }
+        // When the mark leaves and comes back is measured on its stays, not on
+        // the pieces it is read in: a mark read with short breaks has not left.
+        return stays(of: shown, joining: constants.brandingAppearanceJoinGap).contains { stay in
+            let beforeReturn = stay.start - track.end
+            let afterLeaving = track.start - stay.end
             return (beforeReturn >= 0 && beforeReturn <= constants.brandingTitleCardGap)
                 || (afterLeaving >= 0 && afterLeaving <= constants.brandingTitleCardGap)
         }
+    }
+
+    /// The times a mark is on screen, with breaks shorter than `gap` joined.
+    private static func stays(
+        of shown: [(start: Double, end: Double, box: ScreenTextBox, glyph: Double)],
+        joining gap: Double
+    ) -> [(start: Double, end: Double)] {
+        var stays: [(start: Double, end: Double)] = []
+        for piece in shown.sorted(by: { $0.start < $1.start }) {
+            if let last = stays.last, piece.start - last.end < gap {
+                stays[stays.count - 1].end = max(last.end, piece.end)
+            } else {
+                stays.append((piece.start, piece.end))
+            }
+        }
+        return stays
     }
 
     /// The words of a text in lower case, lines joined.

@@ -278,6 +278,25 @@ final class ScreenTextFilterTests: XCTestCase {
         )
     }
 
+    func testAMarkReadInShortPiecesHasNotLeftBetweenThem() {
+        // The corner mark read with breaks of 2.5 s (longer than a link, so
+        // each piece is a track of its own) up to a minute in, then away, then back.
+        let flicker = stride(from: 0.0, to: 60, by: 6.5).map { track("HUGE*", $0, $0 + 4, box: brandCorner) }
+        let marks = flicker + [track("HUGE*", 93, 240, box: brandCorner)]
+        let centre = Box(x: 0.2, y: 0.35, width: 0.6, height: 0.2)
+        // A content title in the middle of the picture, in a break of the
+        // reading: the mark has not left, so this is no title card it gives way to.
+        let interview = track("HUGE* INTERVIEW", 30.3, 32.2, box: centre)
+        let context = self.context(duration: 240)
+        let candidates = ScreenTextFilter.candidates(from: marks + [interview], context: context)
+        XCTAssertEqual(candidates.dropLast().map(\.hiddenReason), Array(repeating: .watermark, count: marks.count))
+        XCTAssertNil(candidates.last?.hiddenReason)
+
+        // Right after the last piece, when the mark really leaves: the show's name.
+        let opening = track("HUGE* INTERVIEW", 63, 66, box: centre)
+        XCTAssertEqual(ScreenTextFilter.candidates(from: marks + [opening], context: context).last?.hiddenReason, .watermark)
+    }
+
     func testAGenericMarkDoesNotHideTheTextsThatStartWithIt() {
         // A "LIVE" bug in the corner for the whole news video, in two pieces,
         // too tall for a watermark.

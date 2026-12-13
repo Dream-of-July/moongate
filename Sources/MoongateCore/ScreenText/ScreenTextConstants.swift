@@ -55,13 +55,17 @@ public struct ScreenTextConstants: Sendable, Equatable {
     /// The mark with up to this many more words, while the mark is away, is
     /// the show's name …
     public var brandingExtraWords = 1
-    /// … where the mark stands (the two boxes touch) with letters of about its
-    /// size (glyph heights within this factor of each other), …
+    /// … where the mark stands (the two boxes overlap; edge to edge is not
+    /// enough) with letters of about its size (glyph heights within this factor of each other), …
     public var brandingVariantGlyphRatio = 1.5
     /// … or, anywhere, as the title card the mark gives way to: it ends at
     /// most this many seconds before the mark comes back, or starts at most
     /// this long after the mark left.
     public var brandingTitleCardGap = 2.0
+    /// The mark has left only when it is gone for at least this long: shorter
+    /// breaks between the pieces it is read in (longer than `linkMaximumGap`)
+    /// are joined before its leaving and coming back are measured.
+    public var brandingAppearanceJoinGap = 3.0
     /// Centre drift, as a share of the picture, from which a text is moving.
     public var movingCentreDrift = 0.05
     /// Height change (largest against smallest) from which a text is moving.
