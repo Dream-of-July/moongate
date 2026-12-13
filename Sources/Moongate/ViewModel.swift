@@ -1591,7 +1591,10 @@ final class ViewModel: ObservableObject {
             existingFiles: isolatedFiles,
             libraryItemID: item.id,
             libraryVersionID: plan.outputVersionID,
-            reuseExistingArtifacts: reuseExistingArtifacts
+            reuseExistingArtifacts: reuseExistingArtifacts,
+            // The new version reuses the same video only when it does not refresh it.
+            playbackConversionKeptOriginal: reuseExistingArtifacts
+                && sourceVersion.playbackConversionKeptOriginal == true
         )
         enqueueNotice = CoreL10n.t(L.Download.reprocessTaskCreated, item.title)
         return taskID

@@ -952,6 +952,12 @@ public struct LibraryVersion: Codable, Sendable, Equatable, Identifiable {
     /// the default folder, as for every record written before M5. Optional
     /// and omitted when nil, so such records read the same everywhere.
     public var rootPath: String?
+    /// True when a 2K/4K "Automatic" download could not be converted to H.265
+    /// for playback and this version kept the original file (a codec this Mac
+    /// may not play). The in-memory queue note is gone after a restart; this
+    /// keeps it. Only `true` or nil: nil is omitted from the file, so records
+    /// read the same in builds that predate it (which ignore the key).
+    public var playbackConversionKeptOriginal: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -960,7 +966,8 @@ public struct LibraryVersion: Codable, Sendable, Equatable, Identifiable {
         artifacts: [LibraryArtifact] = [],
         createdAt: Date = Date(),
         subtitlesRevisedAt: Date? = nil,
-        rootPath: String? = nil
+        rootPath: String? = nil,
+        playbackConversionKeptOriginal: Bool? = nil
     ) {
         self.id = id
         self.number = number
@@ -969,6 +976,7 @@ public struct LibraryVersion: Codable, Sendable, Equatable, Identifiable {
         self.createdAt = createdAt
         self.subtitlesRevisedAt = subtitlesRevisedAt
         self.rootPath = Self.normalizedRootPath(rootPath)
+        self.playbackConversionKeptOriginal = playbackConversionKeptOriginal == true ? true : nil
     }
 
     /// The folder to resolve this version's artifacts in.
@@ -999,6 +1007,8 @@ public struct LibraryVersion: Codable, Sendable, Equatable, Identifiable {
         createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? processing.updatedAt
         subtitlesRevisedAt = try? container.decodeIfPresent(Date.self, forKey: .subtitlesRevisedAt)
         rootPath = Self.normalizedRootPath((try? container.decodeIfPresent(String.self, forKey: .rootPath)) ?? nil)
+        let keptOriginal = (try? container.decodeIfPresent(Bool.self, forKey: .playbackConversionKeptOriginal)) ?? nil
+        playbackConversionKeptOriginal = keptOriginal == true ? true : nil
     }
 }
 

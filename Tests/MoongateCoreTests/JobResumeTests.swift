@@ -89,6 +89,35 @@ final class JobResumeTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: video.path))
     }
 
+    /// A task whose playback conversion had kept the original, killed later on, still
+    /// says so when it finishes after the restart.
+    func testAResumedTaskStillSaysItsConversionKeptTheOriginal() async throws {
+        let runner = makeRunner(engine: RecordingEngine(directory: directory))
+        let video = try writeVideo()
+        var record = try makeRecord(stage: .downloading, mode: .off, artifacts: [video])
+        record.playbackConversionKeptOriginal = true
+
+        XCTAssertTrue(runner.resume(record: record))
+        let item = try await waitFor(record.id, in: runner) { $0.stage == .done }
+
+        let note = CoreL10n.t(L.Queue.playbackConversionKeptOriginal)
+        XCTAssertEqual(item.playbackConversionNote, note)
+        XCTAssertEqual(item.statusText, note)
+        XCTAssertEqual(JobRecord(item: { var copy = item; copy.stage = .translating; return copy }())?
+            .playbackConversionKeptOriginal, true)
+    }
+
+    func testAResumedTaskWithoutTheNoteHasNone() async throws {
+        let runner = makeRunner(engine: RecordingEngine(directory: directory))
+        let video = try writeVideo()
+        let record = try makeRecord(stage: .downloading, mode: .off, artifacts: [video])
+        XCTAssertNil(record.playbackConversionKeptOriginal)
+
+        XCTAssertTrue(runner.resume(record: record))
+        let item = try await waitFor(record.id, in: runner) { $0.stage == .done }
+        XCTAssertNil(item.playbackConversionNote)
+    }
+
     // MARK: - Free stages run on their own
 
     func testLocalRecognitionRunsAgainWhenItsSubtitleIsMissing() async throws {

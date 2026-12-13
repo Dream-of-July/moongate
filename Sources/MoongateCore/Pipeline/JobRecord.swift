@@ -237,6 +237,10 @@ public struct JobRecord: Codable, Equatable, Sendable {
     public var phase: String?
     public var isPaused: Bool
     public var isConversionPending: Bool
+    /// True when the 2K/4K playback conversion failed and the original was kept, so a
+    /// resumed task still says so. Only `true` or nil; nil is left out of the file, and
+    /// builds that predate the key ignore it.
+    public var playbackConversionKeptOriginal: Bool?
     public var artifacts: [Artifact]
     public var downloadedVideo: String?
     /// The cloud-recognition subtitle this task already paid for.
@@ -259,6 +263,7 @@ public struct JobRecord: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey, CaseIterable {
         case id, libraryItemID, libraryVersionID, kind, title, sourceURLIsReplayable
         case request, info, subtitleMode, settings, stage, phase, isPaused, isConversionPending
+        case playbackConversionKeptOriginal
         case artifacts, downloadedVideo, cloudRecognitionSubtitle, translatedSubtitle
         case paidStagesStarted, awaitingConfirmation, executedModels, failure, attempt, updatedAt
     }
@@ -303,6 +308,7 @@ public struct JobRecord: Codable, Equatable, Sendable {
         phase = item.progressPhase?.rawValue
         isPaused = item.isPaused
         isConversionPending = item.isConversionPending
+        playbackConversionKeptOriginal = item.playbackConversionNote != nil ? true : nil
         artifacts = item.resultFiles.map { file in
             let size = (try? fileManager.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value
             let ext = file.pathExtension.lowercased()

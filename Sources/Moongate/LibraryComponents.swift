@@ -241,16 +241,26 @@ enum LibraryDisplay {
     }
 
     /// What a finished video still has to say: the on-screen text step did not
-    /// complete, or sent text only. nil while it runs or when it needs attention,
-    /// where the status and the failure already speak.
+    /// complete, or sent text only, or the 2K/4K playback conversion kept the
+    /// original. nil while it runs or when it needs attention, where the status
+    /// and the failure already speak.
+    ///
+    /// The live task, when there is one, says it all. Without one (after a
+    /// restart, or once the queue forgot the task) only what the version saved
+    /// is left: that the playback conversion kept the original.
     static func finishedNote(
         _ processing: ProcessingSummary?,
-        details: LibraryWorkspaceModel.LiveQueueDetails?
+        details: LibraryWorkspaceModel.LiveQueueDetails?,
+        version: MoongateCore.LibraryVersion?,
+        localizer: Localizer
     ) -> String? {
-        guard processing?.state == .completed, let note = details?.screenTextNote, !note.isEmpty else {
-            return nil
+        guard processing?.state == .completed else { return nil }
+        if let details {
+            guard let note = details.screenTextNote, !note.isEmpty else { return nil }
+            return note
         }
-        return note
+        guard version?.playbackConversionKeptOriginal == true else { return nil }
+        return localizer.t(L.Queue.playbackConversionKeptOriginal)
     }
 
     // MARK: Item facts

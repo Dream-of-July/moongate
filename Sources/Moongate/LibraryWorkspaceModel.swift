@@ -295,6 +295,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         let configuration: LibraryProcessingConfiguration
         private let attention: Attention?
         let artifacts: [LibraryArtifact]
+        let playbackConversionKeptOriginal: Bool
 
         init(snapshot: QueueLibrarySnapshot) {
             libraryItemID = snapshot.libraryItemID
@@ -308,6 +309,7 @@ final class LibraryWorkspaceModel: ObservableObject {
             configuration = snapshot.processing.configuration
             attention = Attention(snapshot.processing.attention)
             artifacts = snapshot.artifacts
+            playbackConversionKeptOriginal = snapshot.playbackConversionKeptOriginal
         }
     }
 
@@ -701,6 +703,12 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// The processing record the library keeps for a queue task as it is now.
     static func recordedProcessing(for item: QueueManager.QueueItem, at date: Date = Date()) -> ProcessingSummary {
         QueueLibrarySnapshot.processingSummary(for: item, updatedAt: date)
+    }
+
+    /// Records queue tasks into `library` the way a queue sync does, without their
+    /// files (which a sync reads from disk). For checking what a version keeps.
+    static func record(_ items: [QueueManager.QueueItem], into library: inout LibraryEnvelope) {
+        apply(items.map { QueueLibrarySnapshot($0, artifacts: []) }, to: &library)
     }
 
     /// What is checked about a task that failed or ended partly finished, so that
@@ -2694,6 +2702,12 @@ final class LibraryWorkspaceModel: ObservableObject {
                         item.versions[versionIndex].artifacts = merged
                         item.versions[versionIndex].rootPath = snapshot.rootPath
                     }
+                    // Mirrors the task's note: set when its conversion kept the
+                    // original, cleared when a retry or a later conversion resets it.
+                    let keptOriginal: Bool? = snapshot.playbackConversionKeptOriginal ? true : nil
+                    if previous.playbackConversionKeptOriginal != keptOriginal {
+                        item.versions[versionIndex].playbackConversionKeptOriginal = keptOriginal
+                    }
                     // Keep active rows stable while their progress ticks.
                     // Move a record only when it enters/leaves a terminal
                     // state, matching the product rule “no list jumping”.
@@ -2709,7 +2723,8 @@ final class LibraryWorkspaceModel: ObservableObject {
                             processing: snapshot.processing,
                             artifacts: snapshot.artifacts,
                             createdAt: snapshot.createdAt,
-                            rootPath: snapshot.rootPath
+                            rootPath: snapshot.rootPath,
+                            playbackConversionKeptOriginal: snapshot.playbackConversionKeptOriginal
                         )
                     )
                     item.updatedAt = snapshot.updatedAt
@@ -2722,7 +2737,8 @@ final class LibraryWorkspaceModel: ObservableObject {
                     processing: snapshot.processing,
                     artifacts: snapshot.artifacts,
                     createdAt: snapshot.createdAt,
-                    rootPath: snapshot.rootPath
+                    rootPath: snapshot.rootPath,
+                    playbackConversionKeptOriginal: snapshot.playbackConversionKeptOriginal
                 )
                 stored.items.append(
                     MoongateCore.LibraryItem(
@@ -2764,6 +2780,9 @@ private struct QueueLibrarySnapshot: Sendable {
     let componentActivity: ComponentService.Activity?
     let phaseStatus: String?
     let screenTextNote: String?
+    /// The task's 2K/4K playback conversion failed and the original was kept.
+    /// Saved on the version, so the library still says so after a restart.
+    let playbackConversionKeptOriginal: Bool
     let createdAt: Date
     let updatedAt: Date
 
@@ -2792,6 +2811,7 @@ private struct QueueLibrarySnapshot: Sendable {
         componentActivity = item.componentActivity
         phaseStatus = Self.screenTextStatus(for: item)
         screenTextNote = Self.screenTextNote(for: item)
+        playbackConversionKeptOriginal = item.playbackConversionNote != nil
         createdAt = now
         updatedAt = now
     }

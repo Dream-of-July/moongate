@@ -162,6 +162,94 @@ final class PlaybackConversionTests: XCTestCase {
         XCTAssertEqual(item.statusText, CoreL10n.t(L.Queue.playbackConversionKeptOriginal))
     }
 
+    /// A retry that keeps the downloaded video (here: a subtitle task) does not convert
+    /// again, so the original it kept is still the file and the note stays.
+    @MainActor
+    func testARetryThatKeepsTheVideoKeepsTheNote() async throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let runner = makeRunner(folder: folder, codec: "vp9")
+        let attempts = Converted()
+        runner.playbackConverter = { video, _, _, _, _ in
+            attempts.record(video)
+            throw MoongateError.burnFailed("no encoder")
+        }
+        let id = enqueue(in: runner, folder: folder, chineseMode: .burnIn)
+        let first = try await waitFor(id, in: runner, allowFailure: true) { ($0.stage == .done || $0.stage.isFailed) }
+        let note = CoreL10n.t(L.Queue.playbackConversionKeptOriginal)
+        XCTAssertEqual(first.playbackConversionNote, note)
+        XCTAssertEqual(first.resultFiles, [folder.appendingPathComponent("video.webm")])
+
+        runner.retry(id)
+        XCTAssertEqual(runner.items.first { $0.id == id }?.playbackConversionNote, note)
+        let second = try await waitFor(id, in: runner, allowFailure: true) {
+            $0.generation > first.generation && ($0.stage == .done || $0.stage.isFailed)
+        }
+        XCTAssertEqual(attempts.inputs.count, 1, "the kept video is not converted again")
+        XCTAssertEqual(second.resultFiles, [folder.appendingPathComponent("video.webm")])
+        XCTAssertEqual(second.playbackConversionNote, note)
+    }
+
+    /// A retry that downloads again converts again, so the old note goes with the old file.
+    @MainActor
+    func testARetryThatDownloadsAgainStartsWithoutTheNote() async throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let runner = makeRunner(folder: folder, codec: "vp9")
+        let attempts = Converted()
+        runner.playbackConverter = { video, _, _, _, _ in
+            attempts.record(video)
+            if attempts.inputs.count == 1 { throw MoongateError.burnFailed("no encoder") }
+            let output = video.deletingPathExtension().appendingPathExtension("mp4")
+            try Data("hevc".utf8).write(to: output)
+            return output
+        }
+        let id = enqueue(in: runner, folder: folder)
+        let first = try await waitFor(id, in: runner) { $0.stage == .done }
+        XCTAssertNotNil(first.playbackConversionNote)
+
+        runner.retry(id)
+        XCTAssertNil(runner.items.first { $0.id == id }?.playbackConversionNote)
+        let second = try await waitFor(id, in: runner) { $0.generation > first.generation && $0.stage == .done }
+        XCTAssertEqual(attempts.inputs.count, 2)
+        XCTAssertNil(second.playbackConversionNote)
+        XCTAssertEqual(second.resultFiles.map(\.lastPathComponent), ["video.mp4"])
+    }
+
+    /// A reprocess that reuses the previous version's video carries its note into the
+    /// new version; one that downloads a fresh video does not.
+    @MainActor
+    func testAReprocessReusingTheVideoCarriesTheNote() async throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let video = folder.appendingPathComponent("video.webm")
+        try Data("original".utf8).write(to: video)
+        let runner = makeRunner(folder: folder, codec: "vp9")
+        runner.playbackConverter = { _, _, _, _, _ in
+            XCTFail("a reused video is not converted again")
+            throw MoongateError.cancelled
+        }
+        let (request, info) = requestAndInfo(folder: folder)
+        let note = CoreL10n.t(L.Queue.playbackConversionKeptOriginal)
+
+        let reused = runner.enqueueReprocess(
+            info: info, request: request, chineseMode: .off, settings: AppSettings(),
+            existingFiles: [video], libraryItemID: UUID(), libraryVersionID: UUID(),
+            reuseExistingArtifacts: true, playbackConversionKeptOriginal: true
+        )
+        let item = try await waitFor(reused, in: runner) { $0.stage == .done }
+        XCTAssertEqual(item.playbackConversionNote, note)
+        XCTAssertEqual(item.statusText, note)
+
+        let refreshed = runner.enqueueReprocess(
+            info: info, request: request, chineseMode: .off, settings: AppSettings(),
+            existingFiles: [], libraryItemID: UUID(), libraryVersionID: UUID(),
+            reuseExistingArtifacts: false, playbackConversionKeptOriginal: true,
+            startImmediately: false
+        )
+        XCTAssertNil(runner.items.first { $0.id == refreshed }?.playbackConversionNote)
+    }
+
     @MainActor
     func testNothingIsConvertedBelow2KOrForAPlayableCodec() async throws {
         for (codec, width, height) in [("av1", 1920, 1080), ("hevc", 3840, 2160)] {
@@ -241,7 +329,17 @@ final class PlaybackConversionTests: XCTestCase {
     }
 
     @MainActor
-    private func enqueue(in runner: PipelineRunner, folder: URL, preferHDR: Bool = false) -> UUID {
+    private func enqueue(
+        in runner: PipelineRunner,
+        folder: URL,
+        preferHDR: Bool = false,
+        chineseMode: ChineseSubtitleMode = .off
+    ) -> UUID {
+        let (request, info) = requestAndInfo(folder: folder, preferHDR: preferHDR)
+        return runner.enqueue(info: info, request: request, chineseMode: chineseMode, settings: AppSettings())
+    }
+
+    private func requestAndInfo(folder: URL, preferHDR: Bool = false) -> (DownloadRequest, VideoInfo) {
         let request = DownloadRequest(
             url: "https://example.test/watch?v=abc",
             videoID: "abc",
@@ -256,7 +354,7 @@ final class PlaybackConversionTests: XCTestCase {
             sourceURL: request.url, videoID: "abc", title: "video", durationText: nil,
             thumbnailURL: nil, uploader: nil, formats: [FormatChoice(id: automatic, label: "Best")], subtitles: []
         )
-        return runner.enqueue(info: info, request: request, chineseMode: .off, settings: AppSettings())
+        return (request, info)
     }
 
     @MainActor
@@ -265,12 +363,13 @@ final class PlaybackConversionTests: XCTestCase {
         _ id: UUID,
         in runner: PipelineRunner,
         timeout: TimeInterval = 10,
+        allowFailure: Bool = false,
         _ condition: (PipelineRunner.PipelineItem) -> Bool
     ) async throws -> PipelineRunner.PipelineItem {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if let item = runner.items.first(where: { $0.id == id }), condition(item) { return item }
-            if let item = runner.items.first(where: { $0.id == id }), item.stage.isFailed {
+            if !allowFailure, let item = runner.items.first(where: { $0.id == id }), item.stage.isFailed {
                 XCTFail("failed: \(String(describing: item.statusText))")
                 throw CancellationError()
             }

@@ -747,11 +747,12 @@ public final class PipelineRunner {
         libraryItemID: UUID,
         libraryVersionID: UUID,
         reuseExistingArtifacts: Bool,
+        playbackConversionKeptOriginal: Bool = false,
         startImmediately: Bool = true
     ) -> UUID {
         let id = UUID()
         let control = TaskControlToken()
-        let item = QueueItem(
+        var item = QueueItem(
             id: id,
             libraryItemID: libraryItemID,
             libraryVersionID: libraryVersionID,
@@ -775,6 +776,11 @@ public final class PipelineRunner {
             control: control,
             skipDownloadWhenStarted: reuseExistingArtifacts
         )
+        // A reprocess that reuses the previous version's video keeps saying that
+        // video is the original a failed playback conversion kept.
+        if reuseExistingArtifacts, playbackConversionKeptOriginal {
+            item.playbackConversionNote = CoreL10n.t(L.Queue.playbackConversionKeptOriginal)
+        }
         items.append(item)
         if startImmediately {
             _ = beginRun(id: id)
@@ -1916,6 +1922,11 @@ public final class PipelineRunner {
             $0.statusText = nil
             $0.isPostDownloadProcessing = false
             $0.postDownloadProcessingKind = nil
+            // Re-encoding to H.264/H.265 replaces the kept original; an MKV remux
+            // keeps its codec, so the note stays.
+            if request.outputFormat == .mp4H264 || request.outputFormat == .mp4H265 {
+                $0.playbackConversionNote = nil
+            }
         }
         return resultFiles
     }
@@ -2584,7 +2595,11 @@ public final class PipelineRunner {
             $0.cloudRecognitionSubtitle = nil
             $0.translatedSubtitle = nil
             $0.screenTextNote = nil
-            $0.playbackConversionNote = nil
+            // The kept original stays when the video is kept: only a fresh download
+            // or a new conversion attempt (which clears it as it starts) replaces it.
+            if !skipDownload {
+                $0.playbackConversionNote = nil
+            }
             $0.paidStagesStarted = []
             $0.resumePlan = nil
             $0.statusText = skipDownload ? nil : CoreL10n.t(L.Queue.retryDownloadAndProcess)
@@ -2643,7 +2658,7 @@ public final class PipelineRunner {
             $0.cloudRecognitionSubtitle = nil
             $0.translatedSubtitle = nil
             $0.screenTextNote = nil
-            $0.playbackConversionNote = nil
+            // The same video is recognized again, so its kept original stays.
             $0.paidStagesStarted = []
             $0.resumePlan = nil
             $0.awaitingPaidConfirmation = nil
@@ -2898,7 +2913,10 @@ public final class PipelineRunner {
             $0.failure = nil
             $0.statusText = nil
             $0.screenTextNote = nil
-            $0.playbackConversionNote = nil
+            // A kept video keeps its note; without one the task downloads again.
+            if !hasVideo {
+                $0.playbackConversionNote = nil
+            }
             $0.awaitingPaidConfirmation = nil
             $0.resumePlan = PipelineResumePlan(
                 paidStagesConfirmed: true,
@@ -2974,6 +2992,11 @@ public final class PipelineRunner {
         )
         resumed.downloadedVideo = hasVideo ? existing(record.downloadedVideo) : nil
         resumed.isConversionPending = hasVideo && record.isConversionPending
+        // The kept original is still on disk only when the video is; a fresh download
+        // converts again and sets the note itself.
+        if hasVideo, record.playbackConversionKeptOriginal == true {
+            resumed.playbackConversionNote = CoreL10n.t(L.Queue.playbackConversionKeptOriginal)
+        }
         resumed.cloudRecognitionSubtitle = existing(record.cloudRecognitionSubtitle)
         resumed.translatedSubtitle = existing(record.translatedSubtitle)
         resumed.executedModels = record.executedModels
