@@ -1,6 +1,4 @@
-import CoreMedia
 import MoongateCore
-import VideoToolbox
 
 /// The format a person picks for a download. "Automatic" is not a conversion:
 /// it asks the site for a version this Mac can play, at the same resolution.
@@ -50,12 +48,10 @@ enum DownloadFormatChoice: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// Codecs the system player shows on this Mac, smallest files first.
-    static let playableCodecs = playableCodecs(
-        decodesAV1: VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
-    )
+    static let playableCodecs = VideoCodecFamily.playableOnThisMac
 
     static func playableCodecs(decodesAV1: Bool) -> [VideoCodecFamily] {
-        decodesAV1 ? [.av1, .hevc, .h264] : [.hevc, .h264]
+        VideoCodecFamily.playable(decodesAV1: decodesAV1)
     }
 
     var localizationKey: String {
@@ -136,7 +132,6 @@ extension LibraryProcessingConfiguration {
     /// The limit that stands for an exact format, so "Automatic" does not turn
     /// a 1080p video into a 4K download.
     private var exactFormatLimit: DownloadResolution {
-        guard let height = quality?.firstMatch(of: #/\[height=(\d+)\]/#).flatMap({ Int($0.1) }) else { return .best }
-        return DownloadResolution.allCases.reversed().first { $0.maximumHeight ?? .max >= height } ?? .best
+        quality.flatMap(DownloadResolution.limit(forExactFormat:)) ?? .best
     }
 }

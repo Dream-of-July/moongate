@@ -11,56 +11,108 @@ public struct PageSniffer {
     private static let sharedSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 20
+        // Explicit site jars are the only session source, including after the user clears logins.
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
         return URLSession(configuration: config)
     }()
 
-    private var session: URLSession { Self.sharedSession }
+    private let session: URLSession
     private let cookieFileURL: URL?
+    private let titleDeadline: Duration
 
     public init(cookieFileURL: URL? = nil) {
+        self.init(cookieFileURL: cookieFileURL, session: Self.sharedSession)
+    }
+
+    init(cookieFileURL: URL? = nil, session: URLSession, titleDeadline: Duration = .seconds(8)) {
         self.cookieFileURL = cookieFileURL
+        self.session = session
+        self.titleDeadline = titleDeadline
     }
 
     // MARK: - 入口
 
     public func sniff(pageURL: URL) async throws -> [VideoCandidate] {
-        let html: String
+        let page: (html: String, url: URL)
         do {
-            html = try await fetchHTML(from: pageURL)
+            page = try await fetchHTML(from: pageURL)
         } catch let error as MoongateError {
             throw error
+        } catch is CancellationError {
+            throw MoongateError.cancelled
+        } catch let error as URLError where error.code == .cancelled {
+            throw MoongateError.cancelled
         } catch {
             throw MoongateError.sniffFailed(CoreL10n.t(L.Core.pageLoadFailed))
         }
-        return await extractCandidates(from: html, pageURL: pageURL)
+        let candidates = await extractCandidates(from: page.html, pageURL: page.url)
+        if Task.isCancelled { throw MoongateError.cancelled }
+        return candidates
     }
 
-    private func fetchHTML(from url: URL) async throws -> String {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 20
-        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-        if let cookieFileURL,
-           let cookieHeader = NetscapeCookieFile.cookieHeader(for: url, from: cookieFileURL) {
-            request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+    private static let maxPageBytes = 8 * 1024 * 1024
+    private static let noAutomaticRedirects = PageRedirectDelegate()
+
+    private func fetchHTML(from url: URL) async throws -> (html: String, url: URL) {
+        var currentURL = url
+        let deadline = Date().addingTimeInterval(20)
+        for redirects in 0...10 {
+            try Task.checkCancellation()
+            guard let scheme = currentURL.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+                throw URLError(.unsupportedURL)
+            }
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0 else { throw URLError(.timedOut) }
+            var request = URLRequest(url: currentURL)
+            request.timeoutInterval = remaining
+            request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+            if let cookieFileURL,
+               let header = NetscapeCookieFile.cookieHeader(for: currentURL, from: cookieFileURL) {
+                request.setValue(header, forHTTPHeaderField: "Cookie")
+            }
+            let (bytes, response) = try await session.bytes(for: request, delegate: Self.noAutomaticRedirects)
+            // Cancel the transport on header rejection, byte-budget exhaustion, and successful completion.
+            defer { bytes.task.cancel() }
+            if let http = response as? HTTPURLResponse {
+                if [301, 302, 303, 307, 308].contains(http.statusCode),
+                   let location = http.value(forHTTPHeaderField: "Location") {
+                    guard redirects < 10,
+                          let next = URL(string: location, relativeTo: currentURL)?.absoluteURL else {
+                        throw URLError(.httpTooManyRedirects)
+                    }
+                    currentURL = next
+                    continue
+                }
+                if Self.isCloudflareChallenge(statusCode: http.statusCode, headerValue: http.value(forHTTPHeaderField: "cf-mitigated")) {
+                    throw Self.cloudflareChallengeError(for: currentURL)
+                }
+                guard (200...299).contains(http.statusCode) else { throw URLError(.badServerResponse) }
+            }
+            if let mime = response.mimeType?.lowercased(),
+               !(mime.contains("html") || mime.contains("text") || mime.contains("xml")) {
+                throw MoongateError.sniffFailed(CoreL10n.t(L.Core.pageMediaFileNotPage, mime))
+            }
+            guard response.expectedContentLength <= Self.maxPageBytes else {
+                throw Self.pageTooLarge(response.expectedContentLength)
+            }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < Self.maxPageBytes else { throw Self.pageTooLarge(Int64(data.count + 1)) }
+                if data.count % 65_536 == 0 {
+                    try Task.checkCancellation()
+                    guard Date() < deadline else { throw URLError(.timedOut) }
+                }
+                data.append(byte)
+            }
+            return (String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self), response.url ?? currentURL)
         }
-        let (data, response) = try await session.data(for: request)
-        if let http = response as? HTTPURLResponse,
-           Self.isCloudflareChallenge(statusCode: http.statusCode, headerValue: http.value(forHTTPHeaderField: "cf-mitigated")) {
-            throw Self.cloudflareChallengeError(for: url)
-        }
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw URLError(.badServerResponse)
-        }
-        // 大文件防护：用户可能把可直接 GET 的大媒体文件链接粘进来（yt-dlp 拿不下时
-        // 会走到嗅探兜底）。非文本类型或超过 8MB 的响应不当 HTML 解析。
-        if let mime = response.mimeType?.lowercased(),
-           !(mime.contains("html") || mime.contains("text") || mime.contains("xml")) {
-            throw MoongateError.sniffFailed(CoreL10n.t(L.Core.pageMediaFileNotPage, mime))
-        }
-        guard data.count <= 8 * 1024 * 1024 else {
-            throw MoongateError.sniffFailed(CoreL10n.t(L.Core.pageTooLarge, data.count / 1024 / 1024))
-        }
-        return String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+        throw URLError(.httpTooManyRedirects)
+    }
+
+    private static func pageTooLarge(_ bytes: Int64) -> MoongateError {
+        .sniffFailed(CoreL10n.t(L.Core.pageTooLarge, Int(bytes / 1024 / 1024)))
     }
 
     static let cloudflareChallengeMessage = CoreL10n.text(
@@ -256,12 +308,31 @@ public struct PageSniffer {
         // YouTube 标题：oEmbed 并发获取，失败用占位名。
         var youtubeTitles: [String: String] = [:]
         if !youtubeOrdered.isEmpty {
-            await withTaskGroup(of: (String, String?).self) { group in
-                for (_, id) in youtubeOrdered {
+            await withTaskGroup(of: (String?, String?).self) { group in
+                guard !Task.isCancelled else { return }
+                group.addTask {
+                    try? await Task.sleep(for: titleDeadline)
+                    return (nil, nil)
+                }
+                var remaining = youtubeOrdered.makeIterator()
+                var inFlight = 0
+                for _ in 0..<min(4, youtubeOrdered.count) {
+                    guard !Task.isCancelled, let (_, id) = remaining.next() else { break }
                     group.addTask { (id, await self.fetchYouTubeTitle(id: id)) }
+                    inFlight += 1
                 }
                 for await (id, title) in group {
+                    guard let id else { group.cancelAll(); break }
+                    inFlight -= 1
                     if let title { youtubeTitles[id] = title }
+                    guard !Task.isCancelled else { group.cancelAll(); break }
+                    if let (_, nextID) = remaining.next() {
+                        group.addTask { (nextID, await self.fetchYouTubeTitle(id: nextID)) }
+                        inFlight += 1
+                    } else if inFlight == 0 {
+                        group.cancelAll()
+                        break
+                    }
                 }
             }
         }
@@ -386,5 +457,16 @@ public struct PageSniffer {
             result = result.replacingOccurrences(of: entity, with: plain)
         }
         return result
+    }
+}
+
+/// HTML redirects are handled by fetchHTML so each destination gets its own cookie scope.
+private final class PageRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
     }
 }

@@ -17,11 +17,14 @@ public sealed class PageSniffer
     private static readonly HttpClient SharedClient = new(new SocketsHttpHandler
     {
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        AllowAutoRedirect = false,
+        UseCookies = false,
     })
     { Timeout = TimeSpan.FromSeconds(20) };
 
     private readonly HttpClient _client;
     private readonly string? _cookieFilePath;
+    private readonly TimeSpan _titleEnrichmentTimeout;
 
     /// <summary>测试注入：任天堂直链 HEAD 验证（默认真网络请求）。</summary>
     internal Func<string, CancellationToken, Task<bool>>? ValidateNintendoHook { get; set; }
@@ -29,8 +32,12 @@ public sealed class PageSniffer
     internal Func<string, CancellationToken, Task<string?>>? FetchYouTubeTitleHook { get; set; }
 
     public PageSniffer(HttpMessageHandler? handler = null, string? cookieFilePath = null)
+        : this(handler, cookieFilePath, TimeSpan.FromSeconds(8)) { }
+
+    internal PageSniffer(HttpMessageHandler? handler, string? cookieFilePath, TimeSpan titleEnrichmentTimeout)
     {
         _cookieFilePath = cookieFilePath;
+        _titleEnrichmentTimeout = titleEnrichmentTimeout;
         _client = handler is null
             ? SharedClient
             : new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(20) };
@@ -41,9 +48,10 @@ public sealed class PageSniffer
     public async Task<IReadOnlyList<VideoCandidate>> SniffAsync(Uri pageUrl, CancellationToken ct = default)
     {
         string html;
+        Uri finalUrl;
         try
         {
-            html = await FetchHtmlAsync(pageUrl, ct).ConfigureAwait(false);
+            (html, finalUrl) = await FetchHtmlAsync(pageUrl, ct).ConfigureAwait(false);
         }
         catch (MoongateException)
         {
@@ -59,25 +67,54 @@ public sealed class PageSniffer
                 "頁面載入失敗，請檢查網路後重試。",
                 "The page failed to load. Check your network and retry."));
         }
-        return await ExtractCandidatesAsync(html, pageUrl, ct).ConfigureAwait(false);
+        return await ExtractCandidatesAsync(html, finalUrl, ct).ConfigureAwait(false);
     }
 
-    private async Task<string> FetchHtmlAsync(Uri url, CancellationToken ct)
+    private const int MaxPageBytes = 8 * 1024 * 1024;
+    private const int MaxRedirects = 10;
+
+    // Every hop gets a new request: cookies are scoped to that destination, including path and Secure.
+    private async Task<(HttpResponseMessage Response, Uri FinalUrl)> SendHeadersAsync(
+        Uri url, HttpMethod method, bool includeCookies, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, url);
-        request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
-        if (_cookieFilePath is { Length: > 0 }
-            && NetscapeCookieFile.CookieHeaderFor(url, _cookieFilePath) is { Length: > 0 } cookieHeader)
+        for (var redirects = 0; ; redirects++)
         {
-            request.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
+            ct.ThrowIfCancellationRequested();
+            if (url.Scheme is not ("http" or "https")) throw new HttpRequestException("Unsupported redirect scheme.");
+            using var request = new HttpRequestMessage(method, url);
+            request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+            if (includeCookies && _cookieFilePath is { Length: > 0 }
+                && NetscapeCookieFile.CookieHeaderFor(url, _cookieFilePath) is { Length: > 0 } cookieHeader)
+            {
+                request.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
+            }
+            var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
+                .ConfigureAwait(false);
+            if ((int)response.StatusCode is 301 or 302 or 303 or 307 or 308
+                && response.Headers.Location is { } location)
+            {
+                response.Dispose();
+                if (redirects >= MaxRedirects) throw new HttpRequestException("Too many page redirects.");
+                url = new Uri(url, location);
+                continue;
+            }
+            return (response, url);
         }
-        using var response = await _client.SendAsync(request, ct).ConfigureAwait(false);
+    }
+
+    private async Task<(string Html, Uri FinalUrl)> FetchHtmlAsync(Uri url, CancellationToken ct)
+    {
+        // With ResponseHeadersRead the client timeout stops at headers, so keep a body/redirect deadline too.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var (received, finalUrl) = await SendHeadersAsync(url, HttpMethod.Get, true, deadline.Token).ConfigureAwait(false);
+        using var response = received;
         var status = (int)response.StatusCode;
         if (IsCloudflareChallenge(response))
         {
             throw MoongateException.SiteCookieRequired(
-                CookieSites.NormalizeHost(url.Host),
-                url.ToString(),
+                CookieSites.NormalizeHost(finalUrl.Host),
+                finalUrl.ToString(),
                 CloudflareChallengeMessage);
         }
         if (status is < 200 or > 299)
@@ -94,15 +131,26 @@ public sealed class PageSniffer
                 $"這個連結指向的是媒體檔案而非網頁（{mime}），無法嗅探。",
                 $"This link points to a media file, not a web page ({mime}); nothing to sniff."));
         }
-        var data = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
-        if (data.Length > 8 * 1024 * 1024)
+        if (response.Content.Headers.ContentLength is > MaxPageBytes)
         {
-            throw MoongateException.SniffFailed(L10n.T($"页面过大（{data.Length / 1024 / 1024}MB），已停止嗅探。",
-                $"頁面過大（{data.Length / 1024 / 1024}MB），已停止嗅探。",
-                $"The page is too large ({data.Length / 1024 / 1024}MB); sniffing stopped."));
+            throw PageTooLarge(response.Content.Headers.ContentLength.Value);
         }
-        return System.Text.Encoding.UTF8.GetString(data);
+        await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
+        using var body = new MemoryStream();
+        var buffer = new byte[81920];
+        int count;
+        while ((count = await stream.ReadAsync(buffer, deadline.Token).ConfigureAwait(false)) > 0)
+        {
+            if (body.Length + count > MaxPageBytes) throw PageTooLarge(body.Length + count);
+            body.Write(buffer, 0, count);
+        }
+        return (System.Text.Encoding.UTF8.GetString(body.GetBuffer(), 0, (int)body.Length), finalUrl);
     }
+
+    private static MoongateException PageTooLarge(long bytes) => MoongateException.SniffFailed(L10n.T(
+        $"页面过大（{bytes / 1024 / 1024}MB），已停止嗅探。",
+        $"頁面過大（{bytes / 1024 / 1024}MB），已停止嗅探。",
+        $"The page is too large ({bytes / 1024 / 1024}MB); sniffing stopped."));
 
     internal static string CloudflareChallengeMessage => L10n.T(
         "这个站点返回了 Cloudflare 浏览器验证，月之门拿不到真实视频页面。请先在浏览器打开页面完成验证后稍后重试，或粘贴站点提供的直链媒体地址。",
@@ -303,15 +351,26 @@ public sealed class PageSniffer
             }
         }
 
-        // YouTube 标题：oEmbed 并发获取，失败用占位名。
-        var youtubeTitles = new Dictionary<string, string>();
+        // Bound enrichment work independently of the number of embeds supplied by the page.
+        var youtubeTitles = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
         if (youtubeOrdered.Count > 0)
         {
-            var titleTasks = youtubeOrdered.Select(async pair =>
-                (pair.Id, Title: await FetchYouTubeTitleAsync(pair.Id, ct).ConfigureAwait(false)));
-            foreach (var (id, title) in await Task.WhenAll(titleTasks).ConfigureAwait(false))
+            // A bounded worker window must not turn many slow embeds into minutes of waiting.
+            using var titleDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            titleDeadline.CancelAfter(_titleEnrichmentTimeout);
+            try
             {
-                if (title is not null) youtubeTitles[id] = title;
+                await Parallel.ForEachAsync(youtubeOrdered,
+                    new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = titleDeadline.Token },
+                    async (pair, token) =>
+                    {
+                        if (await FetchYouTubeTitleAsync(pair.Id, token).ConfigureAwait(false) is { } title)
+                            youtubeTitles[pair.Id] = title;
+                    }).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && titleDeadline.IsCancellationRequested)
+            {
+                // Metadata is optional: keep every candidate, using its placeholder title if unfinished.
             }
         }
         foreach (var (offset, id) in youtubeOrdered)
@@ -351,9 +410,10 @@ public sealed class PageSniffer
         if (!Uri.TryCreate(urlString, UriKind.Absolute, out var url)) return false;
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Head, url);
-            request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
-            using var response = await _client.SendAsync(request, ct).ConfigureAwait(false);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(20));
+            var (received, _) = await SendHeadersAsync(url, HttpMethod.Head, false, deadline.Token).ConfigureAwait(false);
+            using var response = received;
             var contentType = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant() ?? "";
             return (int)response.StatusCode == 200 && contentType.StartsWith("video/");
         }
@@ -377,7 +437,8 @@ public sealed class PageSniffer
         {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(8));
-            using var response = await _client.GetAsync(url, timeoutCts.Token).ConfigureAwait(false);
+            var (received, _) = await SendHeadersAsync(new Uri(url), HttpMethod.Get, false, timeoutCts.Token).ConfigureAwait(false);
+            using var response = received;
             if ((int)response.StatusCode != 200) return null;
             var body = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
             using var doc = JsonDocument.Parse(body);

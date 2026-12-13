@@ -317,15 +317,23 @@ public struct ASRAudioActivity: Codable, Equatable, Sendable {
         self.silenceRanges = silenceRanges
             .filter { range in
                 range.startSeconds.isFinite
-                    && range.endSeconds.isFinite
+                    && SubtitleTimecode.isSupportedSeconds(range.endSeconds)
                     && range.endSeconds > range.startSeconds
-                    && range.endSeconds >= 0
             }
             .sorted {
                 $0.startSeconds == $1.startSeconds
                     ? $0.endSeconds < $1.endSeconds
                     : $0.startSeconds < $1.startSeconds
             }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case silenceRanges
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(silenceRanges: try container.decode([ASRAudioActivityRange].self, forKey: .silenceRanges))
     }
 
     public static func parseSilencedetectOutput(_ output: String) -> ASRAudioActivity {
@@ -902,9 +910,8 @@ public enum ASRTranscriptMapper {
         for word in words {
             let text = LocalASRSubtitleTimingPlanner.cleanedSpeechText(word.text)
             guard !text.isEmpty,
-                  word.startSeconds.isFinite,
-                  word.endSeconds.isFinite,
-                  word.startSeconds >= 0,
+                  SubtitleTimecode.isSupportedSeconds(word.startSeconds),
+                  SubtitleTimecode.isSupportedSeconds(word.endSeconds),
                   word.endSeconds >= word.startSeconds else {
                 continue
             }
@@ -1081,6 +1088,10 @@ public enum ASRTranscriptMapper {
         profile: SubtitleTimingProfile = .speech,
         audioActivity: ASRAudioActivity? = nil
     ) -> [SubtitleCue] {
+        if let duration = transcript.durationSeconds,
+           !SubtitleTimecode.isSupportedSeconds(duration) {
+            return []
+        }
         let fragments = sourceFragments(from: transcript, profile: profile, audioActivity: audioActivity)
         let planned = LocalASRSubtitleTimingPlanner.planCues(
             from: fragments,

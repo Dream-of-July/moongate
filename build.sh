@@ -5,7 +5,7 @@
 set -euo pipefail
 
 PROJ_DIR="${0:a:h}"
-SCRATCH="$HOME/Library/Caches/vdl-build"
+SCRATCH="${MOONGATE_SWIFT_SCRATCH:-$HOME/Library/Caches/vdl-build}"
 APP_NAME="月之门"
 # 版本号和构建号只在仓库根目录的 VERSION、BUILD_NUMBER 里写一次；环境变量可临时覆盖。
 APP_VERSION="${MOONGATE_VERSION:-$(<"$PROJ_DIR/VERSION")}"

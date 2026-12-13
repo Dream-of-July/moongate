@@ -110,6 +110,10 @@ public final class PipelineRunner {
         /// 画面翻译和名词注释这两步留下的说明（没完成的原因、模型不收图等），两条都有时用
         /// 「 · 」连起来。它们不让任务失败，完成时接在状态说明后面。nil：没开这些功能，或一切顺利。
         public var screenTextNote: String? = nil
+        /// Set when a 2K/4K "Automatic" download could not be converted to H.265 for
+        /// playback: the original file is kept and this says so. Shown after the status
+        /// like `screenTextNote`; it never fails the task.
+        public var playbackConversionNote: String? = nil
         /// 失败态若为「需要登录该站点」：记录站点 host 与登录起始 URL，供 UI 显示登录按钮并在登录后自动重试。
         /// nil 表示这不是登录类失败（走普通重试）。
         public var needsLogin: QueueLoginPrompt? = nil
@@ -356,6 +360,27 @@ public final class PipelineRunner {
     public var components: (any DownloadComponentPreparing)?
     /// Free space of the disk holding a folder, for the download preflight. Tests inject it.
     public var availableCapacity: (URL) -> Int64? = BurnSpaceCheck.availableCapacity
+    /// The codec and size of a downloaded video, for the 2K/4K playback conversion.
+    /// Tests inject it.
+    var playbackShape: (URL) async -> (codec: String?, width: Int?, height: Int?) = {
+        await FFmpegBurner.probeVideoShape(file: $0)
+    }
+    /// Converts a downloaded video to H.265 with the normal conversion path and returns
+    /// the new file; the original is replaced only after success. `sourceIsHDRFallback`
+    /// is what counts when ffprobe cannot tell (the request's HDR wish), as in
+    /// `transcodeExistingVideoIfNeeded`. Tests inject it.
+    var playbackConverter: (
+        _ video: URL,
+        _ backend: EncodeBackend,
+        _ sourceIsHDRFallback: Bool,
+        _ control: TaskControlToken,
+        _ progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL = { video, backend, sourceIsHDRFallback, control, progress in
+        try await Transcoder().transcode(
+            inputFile: video, format: .mp4H265, sourceVCodec: nil, sourceIsHDR: sourceIsHDRFallback,
+            backend: backend, control: control, progress: progress
+        )
+    }
     /// Repairs a person asked for with a failed item's fix action. They run on the item
     /// itself, right before its retried download, so it shows 「正在更新下载组件…」.
     private var pendingComponentRepairs: [UUID: (
@@ -571,7 +596,8 @@ public final class PipelineRunner {
     private static func workPlan(
         for request: DownloadRequest,
         mode: ChineseSubtitleMode,
-        settings: AppSettings? = nil
+        settings: AppSettings? = nil,
+        convertsForPlayback: Bool = false
     ) -> TaskWorkPlan {
         let needsLocalASR = shouldPrepareLocalASRSource(for: request)
         // Weights approximate real wall-clock so the bar tracks time: download, transcription,
@@ -583,7 +609,7 @@ public final class PipelineRunner {
             shouldExtractAudio: needsLocalASR,
             shouldRunASR: needsLocalASR,
             shouldSegmentSubtitles: needsLocalASR,
-            shouldTranscode: Transcoder.needsProcessing(request.outputFormat),
+            shouldTranscode: Transcoder.needsProcessing(request.outputFormat) || convertsForPlayback,
             shouldTranslate: mode.requiresTranslation,
             shouldTranslateScreenText: mode.requiresTranslation && settings?.screenTextEnabled == true,
             shouldAnnotateGlosses: mode.requiresTranslation && settings?.glossesEnabled == true,
@@ -1042,6 +1068,23 @@ public final class PipelineRunner {
                 // before its H.265 label was changed.
                 await relabelHEVCIfNeeded(downloadFiles, control: control)
                 guard ensureRunActive(context) else { return }
+                // …or before its 2K/4K playback conversion finished.
+                if item(id)?.isConversionPending == true {
+                    do {
+                        try await acquireSlot(
+                            downloadPool,
+                            context: context,
+                            waitingText: CoreL10n.t(L.Queue.waitingForDownloadSlot)
+                        )
+                        defer { releaseSlot(id, generation: generation) }
+                        downloadFiles = try await convertForPlaybackIfNeeded(
+                            downloadFiles, context: context, control: control
+                        )
+                    } catch {
+                        finishPipelineFailure(id: id, generation: generation, error: error)
+                        return
+                    }
+                }
             }
         } else {
             do {
@@ -1082,6 +1125,9 @@ public final class PipelineRunner {
                 if !Transcoder.needsProcessing(request.outputFormat) {
                     await relabelHEVCIfNeeded(downloadFiles, control: control)
                     guard ensureRunActive(context) else { return }
+                    downloadFiles = try await convertForPlaybackIfNeeded(
+                        downloadFiles, context: context, control: control
+                    )
                 }
                 // Downloads and isolated reprocesses share this path, so a
                 // non-original output is converted exactly once in either case.
@@ -1874,6 +1920,104 @@ public final class PipelineRunner {
         return resultFiles
     }
 
+    /// A 2K/4K "Automatic" download in a codec this Mac cannot decode (AV1/VP9)
+    /// becomes H.265 through the normal conversion, shown as the usual
+    /// "converting" step. The original is replaced only once the conversion has
+    /// succeeded; when it fails the original stays and a short note says so.
+    /// Only cancellation is thrown.
+    private func convertForPlaybackIfNeeded(
+        _ files: [URL],
+        context: RunContext,
+        control: TaskControlToken
+    ) async throws -> [URL] {
+        let id = context.id
+        let generation = context.generation
+        let request = context.request
+        guard PlaybackConversion.isAutomatic(outputFormat: request.outputFormat, formatID: request.formatID),
+              let videoFile = files.first(where: { Self.videoExtensions.contains($0.pathExtension.lowercased()) }),
+              // Converting replaces the file: never one this task did not download itself.
+              Self.mayRemoveConversionSource(
+                  videoFile, initialFiles: context.initialFiles, downloadedVideo: item(id)?.downloadedVideo
+              ) else {
+            return files
+        }
+        let shape = await playbackShape(videoFile)
+        guard PlaybackConversion.needsConversion(
+            outputFormat: request.outputFormat, formatID: request.formatID,
+            codec: shape.codec, width: shape.width, height: shape.height
+        ) else {
+            if item(id)?.isConversionPending == true {
+                update(id, generation: generation) { $0.isConversionPending = false }
+            }
+            return files
+        }
+        guard isRunActive(id: id, generation: generation, control: control) else {
+            throw MoongateError.cancelled
+        }
+        let settings = context.settings
+        update(id, generation: generation) {
+            $0.workPlan = Self.workPlan(
+                for: request, mode: context.mode, settings: settings, convertsForPlayback: true
+            )
+            $0.stage = .downloading
+            $0.clearProgress()
+            $0.statusText = nil
+            $0.isPostDownloadProcessing = true
+            $0.postDownloadProcessingKind = .transcoding
+            $0.isConversionPending = true
+            $0.playbackConversionNote = nil
+            self.applyProgress(&$0, id: id, generation: generation, phase: .transcode, phaseProgress: nil)
+        }
+        let converted: URL
+        do {
+            converted = try await playbackConverter(
+                videoFile,
+                mediaSettings(settings, outputFormat: .mp4H265).encodeBackend,
+                request.preferHDR,
+                control
+            ) { [weak self] fraction in
+                Task { @MainActor in
+                    guard let self,
+                          self.isRunActive(id: id, generation: generation, control: control) else { return }
+                    self.update(id, generation: generation) {
+                        self.applyProgress(&$0, id: id, generation: generation, phase: .transcode, phaseProgress: fraction)
+                    }
+                }
+            }
+        } catch {
+            guard isRunActive(id: id, generation: generation, control: control), !isCancellation(error) else {
+                throw MoongateError.cancelled
+            }
+            update(id, generation: generation) {
+                $0.isConversionPending = false
+                $0.clearProgress()
+                $0.isPostDownloadProcessing = false
+                $0.postDownloadProcessingKind = nil
+                $0.playbackConversionNote = CoreL10n.t(L.Queue.playbackConversionKeptOriginal)
+            }
+            return files
+        }
+        guard isRunActive(id: id, generation: generation, control: control) else {
+            throw MoongateError.cancelled
+        }
+        if converted != videoFile {
+            try? FileManager.default.removeItem(at: videoFile)
+        }
+        var resultFiles = files.map { $0 == videoFile ? converted : $0 }
+        if !resultFiles.contains(converted) { resultFiles.append(converted) }
+        completeProgressPhase(id, generation: generation, phase: .transcode)
+        update(id, generation: generation) {
+            $0.resultFiles = resultFiles
+            if $0.downloadedVideo == videoFile { $0.downloadedVideo = converted }
+            $0.isConversionPending = false
+            $0.clearProgress()
+            $0.statusText = nil
+            $0.isPostDownloadProcessing = false
+            $0.postDownloadProcessingKind = nil
+        }
+        return resultFiles
+    }
+
     /// Only a file this task downloaded itself may go after a conversion. One
     /// it was started with can belong to an earlier version of the video.
     public static func mayRemoveConversionSource(_ video: URL, initialFiles: [URL], downloadedVideo: URL?) -> Bool {
@@ -2221,7 +2365,10 @@ public final class PipelineRunner {
                 $0.isPaused = false
                 $0.completeProgress()
                 $0.partialFailure = true
-                $0.statusText = CoreL10n.t(L.Queue.partialSubtitleFailed, phase, reason)
+                $0.statusText = Self.statusText(
+                    CoreL10n.t(L.Queue.partialSubtitleFailed, phase, reason),
+                    withNote: $0.playbackConversionNote
+                )
                 $0.isPostDownloadProcessing = false
                 $0.postDownloadProcessingKind = nil
                 $0.task = nil
@@ -2254,7 +2401,10 @@ public final class PipelineRunner {
             $0.isPostDownloadProcessing = false
             $0.postDownloadProcessingKind = nil
             $0.resultFiles = files.isEmpty ? $0.resultFiles : files
-            $0.statusText = Self.statusText(statusText, withNote: $0.screenTextNote)
+            $0.statusText = Self.statusText(
+                Self.statusText(statusText, withNote: $0.playbackConversionNote),
+                withNote: $0.screenTextNote
+            )
             $0.task = nil
         }
         clearProgressTracking(id)
@@ -2262,7 +2412,7 @@ public final class PipelineRunner {
 
     /// The finished item's status line with the on-screen text note after it. Without a
     /// note (the feature is off, or all went well) the status is exactly what it was.
-    nonisolated static func statusText(_ status: String?, withNote note: String?) -> String? {
+    public nonisolated static func statusText(_ status: String?, withNote note: String?) -> String? {
         guard let note, !note.isEmpty else { return status }
         guard let status, !status.isEmpty else { return note }
         return status + " · " + note
@@ -2434,6 +2584,7 @@ public final class PipelineRunner {
             $0.cloudRecognitionSubtitle = nil
             $0.translatedSubtitle = nil
             $0.screenTextNote = nil
+            $0.playbackConversionNote = nil
             $0.paidStagesStarted = []
             $0.resumePlan = nil
             $0.statusText = skipDownload ? nil : CoreL10n.t(L.Queue.retryDownloadAndProcess)
@@ -2492,6 +2643,7 @@ public final class PipelineRunner {
             $0.cloudRecognitionSubtitle = nil
             $0.translatedSubtitle = nil
             $0.screenTextNote = nil
+            $0.playbackConversionNote = nil
             $0.paidStagesStarted = []
             $0.resumePlan = nil
             $0.awaitingPaidConfirmation = nil
@@ -2746,6 +2898,7 @@ public final class PipelineRunner {
             $0.failure = nil
             $0.statusText = nil
             $0.screenTextNote = nil
+            $0.playbackConversionNote = nil
             $0.awaitingPaidConfirmation = nil
             $0.resumePlan = PipelineResumePlan(
                 paidStagesConfirmed: true,

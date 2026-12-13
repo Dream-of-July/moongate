@@ -290,4 +290,110 @@ public class CookieIsolationTests : IDisposable
         CookieMigration.MigrateGlobalToPerSite(legacy, cookieDir);
         Assert.False(Directory.Exists(cookieDir) && Directory.GetFiles(cookieDir).Length > 0);
     }
+
+    [Theory]
+    [InlineData("example.test", "FALSE", "example.test", "scope=fixture")]
+    [InlineData("example.test", "FALSE", "www.example.test", null)]
+    [InlineData(".example.test", "FALSE", "www.example.test", null)]
+    [InlineData("example.test", "TRUE", "www.example.test", "scope=fixture")]
+    [InlineData(".example.test", "TRUE", "example.test", "scope=fixture")]
+    [InlineData(".private.example.test", "TRUE", "example.test", null)]
+    [InlineData("private.example.test", "FALSE", "example.test", null)]
+    [InlineData(".example.test", "TRUE", "otherexample.test", null)]
+    [InlineData("example.test", "invalid", "www.example.test", null)]
+    public void CookieHeaderFor_HonorsNetscapeDomainScope(
+        string domain, string includeSubdomains, string host, string? expected)
+    {
+        var path = Path.Combine(_dir, "scope.txt");
+        File.WriteAllText(path, $"{domain}\t{includeSubdomains}\t/\tFALSE\t0\tscope\tfixture\n");
+
+        Assert.Equal(expected, NetscapeCookieFile.CookieHeaderFor(new Uri($"https://{host}/"), path));
+    }
+
+    [Fact]
+    public void ReadAndCookieHeader_KeepHttpOnlyRows()
+    {
+        var path = Path.Combine(_dir, "http-only.txt");
+        File.WriteAllText(path, string.Join("\r\n", [
+            "# Netscape HTTP Cookie File",
+            "# ordinary comment",
+            "#HttpOnly_\tTRUE\t/\tTRUE\t0\tmalformed\tfixture",
+            "#HttpOnly_.example.test\tTRUE\t/\tTRUE\t0\thttp_only\tfixture",
+        ]) + "\r\n");
+
+        var record = Assert.Single(NetscapeCookieFile.Read(path));
+        Assert.Equal("http_only", record.Name);
+        Assert.Equal(".example.test", record.Domain);
+        Assert.Equal("http_only=fixture",
+            NetscapeCookieFile.CookieHeaderFor(new Uri("https://www.example.test/"), path));
+        Assert.Null(NetscapeCookieFile.CookieHeaderFor(new Uri("http://example.test/"), path));
+    }
+
+    [Fact]
+    public void WriteRead_PreservesExplicitDomainScope()
+    {
+        var path = Path.Combine(_dir, "scope-source.txt");
+        var rewritten = Path.Combine(_dir, "scope-rewritten.txt");
+        File.WriteAllText(path, string.Join('\n', [
+            ".example.test\tFALSE\t/\tTRUE\t0\thost_only\tfixture",
+            "example.test\tTRUE\t/\tTRUE\t0\tdomain_wide\tfixture",
+        ]) + "\n");
+
+        NetscapeCookieFile.Write(NetscapeCookieFile.Read(path), rewritten);
+
+        Assert.Equal("domain_wide=fixture",
+            NetscapeCookieFile.CookieHeaderFor(new Uri("https://www.example.test/"), rewritten));
+        Assert.Equal("host_only=fixture; domain_wide=fixture",
+            NetscapeCookieFile.CookieHeaderFor(new Uri("https://example.test/"), rewritten));
+    }
+
+    [Fact]
+    public void Migration_KeepsHttpOnlyRowsAndTheirHostScope()
+    {
+        var legacy = Path.Combine(_dir, "cookies.txt");
+        var cookieDir = Path.Combine(_dir, "cookies");
+        const string line = "#HttpOnly_.youtube.com\tFALSE\t/\tTRUE\t0\tmigration_scope\tfixture";
+        File.WriteAllText(legacy, line + "\r\n");
+
+        CookieMigration.MigrateGlobalToPerSite(legacy, cookieDir);
+
+        var target = Path.Combine(cookieDir, "youtube.txt");
+        Assert.False(File.Exists(legacy));
+        Assert.Equal("migration_scope=fixture",
+            NetscapeCookieFile.CookieHeaderFor(new Uri("https://youtube.com/"), target));
+        Assert.Null(NetscapeCookieFile.CookieHeaderFor(new Uri("https://www.youtube.com/"), target));
+        Assert.Contains(line, File.ReadAllText(target));
+    }
+
+    [Fact]
+    public void Write_FailurePreservesExistingTargetAndCleansTemporaryFile()
+    {
+        var target = Path.Combine(_dir, "cookies.txt");
+        Directory.CreateDirectory(target);
+        var marker = Path.Combine(target, "existing.txt");
+        File.WriteAllText(marker, "existing target");
+
+        var error = Record.Exception(() => NetscapeCookieFile.Write(
+            [Cookie("example.test", "replacement", "fixture")], target));
+        Assert.True(error is IOException or UnauthorizedAccessException);
+
+        Assert.Equal("existing target", File.ReadAllText(marker));
+        Assert.Equal(["cookies.txt"], Directory.GetFileSystemEntries(_dir).Select(entry => Path.GetFileName(entry)!).ToArray());
+    }
+
+    [Fact]
+    public void Write_AtomicallyReplacesTargetWithoutChangingOpenPreviousFile()
+    {
+        var path = Path.Combine(_dir, "cookies.txt");
+        File.WriteAllText(path, "previous jar");
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var previous = new StreamReader(stream);
+
+        NetscapeCookieFile.Write([Cookie("example.test", "replacement", "fixture")], path);
+
+        Assert.Equal("previous jar", previous.ReadToEnd());
+        Assert.Equal("replacement=fixture",
+            NetscapeCookieFile.CookieHeaderFor(new Uri("https://example.test/"), path));
+        Assert.Equal(["cookies.txt"], Directory.GetFileSystemEntries(_dir).Select(entry => Path.GetFileName(entry)!).ToArray());
+    }
 }

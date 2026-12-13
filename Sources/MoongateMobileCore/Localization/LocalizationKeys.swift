@@ -73,6 +73,7 @@ public enum L {
         public static let subtitleSourceLowConfidenceLocalASR = "L.Queue.SubtitleSourceLowConfidenceLocalASR"
         public static let subtitleSourceCompareLocalASRUnavailable = "L.Queue.SubtitleSourceCompareLocalASRUnavailable"
         public static let waitingForDownloadSlot = "L.Queue.WaitingForDownloadSlot"
+        public static let playbackConversionKeptOriginal = "L.Queue.PlaybackConversionKeptOriginal"
         public static let waitingForBurnSlot = "L.Queue.WaitingForBurnSlot"
         public static let waitingForTranslationSlot = "L.Queue.WaitingForTranslationSlot"
         public static let cancelledSaved = "L.Queue.CancelledSaved"

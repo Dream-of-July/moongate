@@ -11,6 +11,8 @@ namespace Moongate.Core;
 /// <summary>SRT 解析、序列化与清洗（YouTube 滚动字幕去重叠 / 文本去重 / 按句合并）。</summary>
 public static partial class SrtTools
 {
+    // 与现有 SRT/VTT 两位小时格式一致：99:59:59,999。
+    internal const double MaximumTimeSeconds = 359_999.999;
     private const double NormalReadableCueSeconds = 9.0;
     private const double EmergencyReadableCueSeconds = 12.0;
     private const double HardDurationSeconds = 18.0;
@@ -124,7 +126,7 @@ public static partial class SrtTools
             if (textLines.Count == 0) continue;
             var index = anchor.ExplicitIndex ?? nextIndex;
             cues.Add(new SubtitleCue(index, anchor.Start, anchor.End, string.Join("\n", textLines)));
-            nextIndex = index + 1;
+            nextIndex = index == int.MaxValue ? 1 : index + 1;
         }
         return cues;
     }
@@ -403,13 +405,17 @@ public static partial class SrtTools
         if (!int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var h)) return null;
         if (!int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var m)) return null;
         if (!double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var sec)) return null;
-        return h * 3600.0 + m * 60.0 + sec;
+        var total = h * 3600.0 + m * 60.0 + sec;
+        return IsSupportedSeconds(total) ? total : null;
     }
+
+    internal static bool IsSupportedSeconds(double seconds) =>
+        double.IsFinite(seconds) && seconds >= 0 && seconds <= MaximumTimeSeconds;
 
     /// <summary>秒转回 "HH:MM:SS,mmm"。</summary>
     public static string SecondsToSrtTime(double seconds)
     {
-        var clamped = Math.Max(0, seconds);
+        var clamped = double.IsNaN(seconds) ? 0 : Math.Clamp(seconds, 0, MaximumTimeSeconds);
         var totalMs = (long)Math.Round(clamped * 1000, MidpointRounding.AwayFromZero);
         var ms = totalMs % 1000;
         var totalSec = totalMs / 1000;

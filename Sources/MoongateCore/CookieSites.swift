@@ -218,7 +218,7 @@ public enum CookieSites {
         return site.allowedCookieDomains.contains(where: { d == $0 || d.hasSuffix("." + $0) })
     }
 
-    /// cookie 的 domain 是否可用于当前 host。用于未注册站点的动态 jar。
+    /// cookie 的 domain 是否与 host 相关。用于未注册站点的动态 jar 收集，不用于请求发送。
     public static func domainMatches(host: String, cookieDomain: String) -> Bool {
         let h = normalizedHost(host)
         let d = normalizedHost(cookieDomain)
@@ -226,6 +226,14 @@ public enum CookieSites {
         if h == d || d.hasSuffix("." + h) { return true }
         // 允许父域 cookie（例如 host=cn.example.com, cookieDomain=.example.com）。
         return d.contains(".") && h.hasSuffix("." + d)
+    }
+
+    /// 请求发送规则：host-only 只匹配本域，domain cookie 另可匹配后代域，均不可向父域发送。
+    public static func requestDomainMatches(host: String, cookieDomain: String, includeSubdomains: Bool) -> Bool {
+        let h = normalizedHost(host)
+        let d = normalizedHost(cookieDomain)
+        guard !h.isEmpty, !d.isEmpty else { return false }
+        return h == d || (includeSubdomains && h.hasSuffix("." + d))
     }
 
     /// 记录里是否存在该站点的认证 cookie（且域名属于该站点）——用于「是否真正登录」判定。
@@ -259,24 +267,26 @@ public enum CookieMigration {
         let fm = FileManager.default
         guard fm.fileExists(atPath: legacyGlobal.path) else { return }
         guard let content = try? String(contentsOf: legacyGlobal, encoding: .utf8) else { return }
-        let lines = content.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let lines = content.components(separatedBy: "\n")
 
         for site in CookieSites.all {
             let dataLines = lines.filter { line in
-                guard !line.hasPrefix("#"), !line.isEmpty else { return false }
-                let fields = line.components(separatedBy: "\t")
-                guard fields.count >= 7 else { return false }
-                return CookieSites.domainAllowed(site, fields[0])
+                guard let record = NetscapeCookieFile.parseRecord(line) else { return false }
+                return CookieSites.domainAllowed(site, record.domain)
             }
             guard !dataLines.isEmpty else { continue }
             let target = cookieDirectory.appendingPathComponent(site.key + ".txt")
-            guard !fm.fileExists(atPath: target.path) else { continue }  // 不覆盖新登录
-            try? fm.createDirectory(at: cookieDirectory, withIntermediateDirectories: true)
+            var isDirectory: ObjCBool = false
+            if fm.fileExists(atPath: target.path, isDirectory: &isDirectory) {
+                guard !isDirectory.boolValue else { return }
+                continue  // 不覆盖新登录
+            }
             let out = (["# Netscape HTTP Cookie File"] + dataLines).joined(separator: "\n") + "\n"
-            _ = fm.createFile(
-                atPath: target.path, contents: Data(out.utf8),
-                attributes: NetscapeCookieFile.secureFileAttributes
-            )
+            do {
+                try NetscapeCookieFile.writeSecurely(Data(out.utf8), to: target, replacingExisting: false)
+            } catch {
+                return  // 迁移不完整时保留源文件，后续可重试。
+            }
         }
         try? fm.removeItem(at: legacyGlobal)
     }

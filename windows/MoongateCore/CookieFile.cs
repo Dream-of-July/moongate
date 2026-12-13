@@ -8,6 +8,9 @@ public sealed record CookieRecord
     public required string Name { get; init; }
     public required string Value { get; init; }
     public bool IsSecure { get; init; }
+    /// <summary>显式的 Netscape 子域标记；null 保留旧调用按 Domain 前导点推断的行为。</summary>
+    public bool? IncludeSubdomains { get; init; }
+    public bool IsHttpOnly { get; init; }
     /// <summary>过期时间（Unix 秒）；null 表示 session cookie（落盘写 0）。</summary>
     public long? ExpiresEpochSeconds { get; init; }
 }
@@ -37,17 +40,46 @@ public static class NetscapeCookieFile
             {
                 continue;
             }
-            var includeSubdomains = cookie.Domain.StartsWith('.') ? "TRUE" : "FALSE";
+            var includeSubdomains = (cookie.IncludeSubdomains ?? cookie.Domain.StartsWith('.')) ? "TRUE" : "FALSE";
+            var domain = cookie.IsHttpOnly ? "#HttpOnly_" + cookie.Domain : cookie.Domain;
             var secure = cookie.IsSecure ? "TRUE" : "FALSE";
             var expiry = cookie.ExpiresEpochSeconds is { } epoch ? Math.Max(0, epoch) : 0;
             lines.Add(string.Join('\t',
-                cookie.Domain, includeSubdomains, cookie.Path,
+                domain, includeSubdomains, cookie.Path,
                 secure, expiry.ToString(), cookie.Name, cookie.Value));
         }
 
-        var parent = System.IO.Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-        File.WriteAllText(path, string.Join('\n', lines) + "\n");
+        var fullPath = Path.GetFullPath(path);
+        var parent = Path.GetDirectoryName(fullPath)!;
+        Directory.CreateDirectory(parent);
+        var temporary = Path.Combine(parent, $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+        };
+        if (!OperatingSystem.IsWindows())
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        var ownsTemporaryFile = false;
+        try
+        {
+            using (var stream = new FileStream(temporary, options))
+            {
+                ownsTemporaryFile = true;
+                stream.Write(System.Text.Encoding.UTF8.GetBytes(string.Join('\n', lines) + "\n"));
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(temporary, fullPath, overwrite: true);
+            ownsTemporaryFile = false;
+        }
+        finally
+        {
+            if (ownsTemporaryFile)
+            {
+                try { File.Delete(temporary); } catch { /* 保留最初的写入错误。 */ }
+            }
+        }
     }
 
     /// <summary>删除 cookies 文件（清除登录态）；文件不存在时静默忽略。</summary>
@@ -67,13 +99,17 @@ public static class NetscapeCookieFile
         foreach (var raw in File.ReadAllLines(path))
         {
             var line = raw.TrimEnd('\r');
-            if (line.Length == 0 || line.StartsWith('#')) continue;
+            var isHttpOnly = line.StartsWith("#HttpOnly_", StringComparison.Ordinal);
+            if (isHttpOnly) line = line["#HttpOnly_".Length..];
+            else if (line.StartsWith('#')) continue;
             var f = line.Split('\t');
-            if (f.Length < 7) continue;
+            if (f.Length < 7 || f[0].Length == 0) continue;
             var expiry = long.TryParse(f[4], out var e) && e > 0 ? e : (long?)null;
             records.Add(new CookieRecord
             {
                 Domain = f[0],
+                IncludeSubdomains = string.Equals(f[1], "TRUE", StringComparison.OrdinalIgnoreCase),
+                IsHttpOnly = isHttpOnly,
                 Path = f[2],
                 IsSecure = string.Equals(f[3], "TRUE", StringComparison.OrdinalIgnoreCase),
                 ExpiresEpochSeconds = expiry,
@@ -101,7 +137,8 @@ public static class NetscapeCookieFile
             {
                 if (record.IsSecure && !isHttps) return false;
                 if (record.ExpiresEpochSeconds is { } expiry && expiry <= now) return false;
-                if (!CookieSites.DomainMatches(host, record.Domain)) return false;
+                if (!CookieSites.RequestDomainMatches(
+                    host, record.Domain, record.IncludeSubdomains ?? record.Domain.StartsWith('.'))) return false;
                 var cookiePath = string.IsNullOrEmpty(record.Path) ? "/" : record.Path;
                 return requestPath == cookiePath
                     || requestPath.StartsWith(

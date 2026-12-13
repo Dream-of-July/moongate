@@ -136,6 +136,28 @@ extension SubtitleRecognitionMode {
 
 /// Works out the plan. Pure apart from the recognition probes the caller passes in.
 public enum CLIRunPlanner {
+    /// The format `run` downloads. At 2K/4K (a top tier of at least 1440), when the
+    /// person's default download format is "Automatic" (as in the app), the tier's
+    /// exact size becomes the same automatic choice the app makes for it: that size,
+    /// H.265 first, converted after downloading when only AV1/VP9 exist. Below 1440,
+    /// for any other default, or a format that names no height, the exact tier stays
+    /// as it is, so smaller downloads are unchanged.
+    public static func downloadFormatID(
+        forTopFormat formatID: String,
+        settings: AppSettings,
+        playableCodecs: [VideoCodecFamily] = VideoCodecFamily.playableOnThisMac
+    ) -> String {
+        guard settings.downloadPrefersPlayableFormat,
+              (settings.lastOutputFormat ?? .original) == .original,
+              !playableCodecs.isEmpty,
+              let height = DownloadResolution.height(inExactFormat: formatID),
+              height >= PlaybackConversion.minimumShortSide,
+              let limit = DownloadResolution.limit(forExactFormat: formatID) else {
+            return formatID
+        }
+        return limit.identifier(preferring: playableCodecs)
+    }
+
     /// The name of the on-screen text step among a plan's paid stages. It is not a
     /// `JobRecord.PaidStage` (a new case there would make older builds unable to read the
     /// job record): the runner keeps this step under translation.

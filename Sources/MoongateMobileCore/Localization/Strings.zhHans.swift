@@ -52,6 +52,7 @@ extension LocalizationTables {
         L.Queue.subtitleSourceLowConfidenceLocalASR: "AI 增强字幕质量较低，字幕仅供参考",
         L.Queue.subtitleSourceCompareLocalASRUnavailable: "本地识别未配置，无法比较；已保留平台字幕。",
         L.Queue.waitingForDownloadSlot: "排队中：等待下载空位",
+        L.Queue.playbackConversionKeptOriginal: "没能转成 H.265，保留了原文件",
         L.Queue.waitingForBurnSlot: "排队中：等待烧录空位",
         L.Queue.waitingForTranslationSlot: "排队中：等待翻译空位",
         L.Queue.cancelledSaved: "已取消，视频已保存",

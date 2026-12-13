@@ -1108,7 +1108,7 @@ final class ViewModel: ObservableObject {
         let currentSettings = queuedConfiguration.applying(to: settings)
         let sourcePolicy = queuedConfiguration.subtitleSourcePolicy
         parseTask?.cancel()
-        let work = Task<NewDownloadResult?, Never> {
+        let work = Task<NewDownloadResult?, Never> { [self] in
             await self.resolveAndStart(
                 urls,
                 token: token,
