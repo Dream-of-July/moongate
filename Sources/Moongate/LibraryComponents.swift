@@ -225,6 +225,9 @@ enum LibraryDisplay {
         guard let details else { return localizer.t(L.Library.estimating) }
         if let activity = details.componentActivity { return activity.line(localizer) }
         var parts: [String] = []
+        // The on-screen text step says what it is doing (its first run prepares the
+        // recogniser for most of a minute, with nothing else to show).
+        if let status = details.phaseStatus, !status.isEmpty { parts.append(status) }
         if let speed = details.speedText, !speed.isEmpty { parts.append(speed) }
         if let seconds = details.remainingSeconds {
             let minutes = max(1, Int((seconds / 60).rounded(.up)))
@@ -235,6 +238,19 @@ enum LibraryDisplay {
             parts.append(localizer.t(L.Library.estimating))
         }
         return parts.isEmpty ? localizer.t(L.Library.processing) : parts.joined(separator: " · ")
+    }
+
+    /// What a finished video still has to say: the on-screen text step did not
+    /// complete, or sent text only. nil while it runs or when it needs attention,
+    /// where the status and the failure already speak.
+    static func finishedNote(
+        _ processing: ProcessingSummary?,
+        details: LibraryWorkspaceModel.LiveQueueDetails?
+    ) -> String? {
+        guard processing?.state == .completed, let note = details?.screenTextNote, !note.isEmpty else {
+            return nil
+        }
+        return note
     }
 
     // MARK: Item facts

@@ -92,6 +92,7 @@ struct CoverCell: View {
         guard card.activity == nil, card.failure == nil, card.status.tone == .normal else {
             return card.status.text
         }
+        if let note = card.note { return note }
         let date = card.addedAt.formatted(date: .abbreviated, time: .omitted)
         return card.site.isEmpty ? date : "\(card.site) · \(date)"
     }

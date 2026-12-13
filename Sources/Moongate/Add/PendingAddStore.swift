@@ -34,6 +34,8 @@ struct PendingAddStore {
         var translationModel: String?
         var subtitleStyle: SubtitleStyle
         var keepsSourceSubtitle: Bool
+        /// 画面翻译. Missing in files written before it existed: off.
+        var screenText: Bool?
 
         init(_ configuration: QueuedProcessingConfiguration) {
             quality = configuration.quality
@@ -45,6 +47,8 @@ struct PendingAddStore {
             translationModel = configuration.translationModel
             subtitleStyle = configuration.subtitleStyle
             keepsSourceSubtitle = configuration.keepsSourceSubtitle
+            // Only written when on, so a file without it stays as it was.
+            screenText = configuration.screenText ? true : nil
         }
 
         var queued: QueuedProcessingConfiguration {
@@ -57,7 +61,8 @@ struct PendingAddStore {
                 transcriptionModel: transcriptionModel,
                 translationModel: translationModel,
                 subtitleStyle: subtitleStyle,
-                keepsSourceSubtitle: keepsSourceSubtitle
+                keepsSourceSubtitle: keepsSourceSubtitle,
+                screenText: screenText ?? false
             )
         }
     }

@@ -41,6 +41,7 @@ enum BrowseAccessibility {
             }
             parts.append(activity.detail)
         }
+        if card.failure == nil, let note = card.note { parts.append(note) }
         if card.isPinned { parts.append(localizer.t(L.Library.alreadyPinned)) }
         var seen = Set<String>()
         return parts

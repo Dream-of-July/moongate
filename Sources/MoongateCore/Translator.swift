@@ -1977,10 +1977,14 @@ let defaultModelRequestSleep: ModelRequestSleep = { nanoseconds in
 /// - 429/5xx：按 `modelRequestBackoffNanoseconds` 退避重试，用完后按下一条报错；
 /// - 其它状态码：立刻映射成带网关提示的 `MoongateError.translateFailed`；
 /// - 取消 → `.cancelled`，网络错误 → 连接失败文案。
+///
+/// `onFailureStatus` 只是旁听：请求最终因某个 HTTP 状态码失败时，在抛错前告知这个状态码
+/// （带图请求据此判断「模型不收图」）。不传时行为与以前完全一样。
 func performModelRequest(
     _ request: URLRequest,
     settings: AppSettings,
     sleep: ModelRequestSleep = defaultModelRequestSleep,
+    onFailureStatus: ((Int) -> Void)? = nil,
     parse: (Data) throws -> ModelReply
 ) async throws -> ModelReply {
     var attempt = 0
@@ -2000,6 +2004,7 @@ func performModelRequest(
                 attempt += 1
                 continue
             }
+            onFailureStatus?(http.statusCode)
             throw MoongateError.translateFailed(requestFailureMessage(
                 statusCode: http.statusCode,
                 data: data,
@@ -2172,6 +2177,223 @@ func sendOpenAIChatCompletion(
         }
         return ModelReply(text: text, reachedOutputLimit: first.finish_reason == "length")
     }
+}
+
+// MARK: - 带图片的请求（画面翻译）
+
+/// 多段用户消息里的一段：文字，或一张 JPEG。
+enum ModelMessagePart: Sendable, Equatable {
+    case text(String)
+    case jpeg(Data)
+
+    var isImage: Bool {
+        if case .jpeg = self { return true }
+        return false
+    }
+}
+
+/// 带图请求被服务拒收（多半是模型不支持看图）。调用方据此改成只发文字再试一次。
+struct ModelImageInputRejected: Error {
+    let statusCode: Int
+    let underlying: MoongateError
+}
+
+/// 服务用这些状态码拒绝一条带图请求时，当作「模型不收图」。
+let modelImageRejectionStatusCodes: Set<Int> = [400, 404, 415, 422]
+
+typealias MultimodalModelSender = @Sendable (
+    AppSettings,
+    String?,
+    [ModelMessagePart],
+    Int
+) async throws -> ModelReply
+
+/// 发一条「文字 + 图片」的用户消息，按 `settings.translationEngine` 走对应协议：
+/// OpenAI Chat Completions 用 `image_url`（data URL），Anthropic Messages 用 base64 图片块。
+/// 地址、凭证、重试与错误映射和纯文字请求完全一样；只有带图请求被 400/404/415/422 拒绝时，
+/// 抛 `ModelImageInputRejected`。不带图片的 `parts` 也可以发（就是一条普通文字消息）。
+func sendMultimodalModelMessage(
+    settings: AppSettings,
+    system: String?,
+    parts: [ModelMessagePart],
+    maxTokens: Int,
+    sleep: ModelRequestSleep = defaultModelRequestSleep
+) async throws -> ModelReply {
+    let request: URLRequest
+    let parse: (Data) throws -> ModelReply
+    switch settings.translationEngine {
+    case .openAICompatible:
+        request = try makeOpenAIMultimodalRequest(settings: settings, system: system, parts: parts, maxTokens: maxTokens)
+        parse = parseOpenAIChatCompletionReply
+    case .anthropicCompatible:
+        request = try makeAnthropicMultimodalRequest(settings: settings, system: system, parts: parts, maxTokens: maxTokens)
+        parse = parseAnthropicMessageReply
+    case .appleTranslationLowLatency:
+        throw MoongateError.translateFailed(TranslatorL10n.engineNotReady)
+    }
+    let hasImages = parts.contains(where: \.isImage)
+    var failedStatus: Int?
+    do {
+        return try await performModelRequest(
+            request,
+            settings: settings,
+            sleep: sleep,
+            onFailureStatus: { failedStatus = $0 },
+            parse: parse
+        )
+    } catch let error as MoongateError {
+        if hasImages, let failedStatus, modelImageRejectionStatusCodes.contains(failedStatus) {
+            throw ModelImageInputRejected(statusCode: failedStatus, underlying: error)
+        }
+        throw error
+    }
+}
+
+private func multimodalCredentials(_ settings: AppSettings) throws -> (model: String, token: String) {
+    let model = settings.translationModel.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !model.isEmpty else {
+        throw MoongateError.translateFailed(TranslatorL10n.missingModel)
+    }
+    let token = normalizedToken(settings.translationAuthToken)
+    guard !token.isEmpty else {
+        throw MoongateError.translateFailed(TranslatorL10n.missingCredential)
+    }
+    return (model, token)
+}
+
+private func multimodalBody(_ object: [String: Any]) throws -> Data {
+    do {
+        return try JSONSerialization.data(withJSONObject: object)
+    } catch {
+        throw MoongateError.translateFailed("\(CoreL10n.text(en: "Could not build request body", zhHans: "无法构造请求体", zhHant: "無法構造請求本文"))：\(error.localizedDescription)")
+    }
+}
+
+/// OpenAI Chat Completions：用户消息的 content 是分段数组（text / image_url）。
+func makeOpenAIMultimodalRequest(
+    settings: AppSettings,
+    system: String?,
+    parts: [ModelMessagePart],
+    maxTokens: Int
+) throws -> URLRequest {
+    let (model, token) = try multimodalCredentials(settings)
+    let url = try endpointURL(baseURL: settings.translationBaseURL, endpointPath: "/v1/chat/completions")
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.timeoutInterval = 120
+    request.setValue("application/json", forHTTPHeaderField: "content-type")
+    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+
+    let content: [[String: Any]] = parts.map { part in
+        switch part {
+        case .text(let text):
+            return ["type": "text", "text": text]
+        case .jpeg(let data):
+            return [
+                "type": "image_url",
+                "image_url": ["url": "data:image/jpeg;base64," + data.base64EncodedString()],
+            ]
+        }
+    }
+    var messages: [[String: Any]] = []
+    if let system, !system.isEmpty {
+        messages.append(["role": "system", "content": system])
+    }
+    messages.append(["role": "user", "content": content])
+    request.httpBody = try multimodalBody([
+        "model": model,
+        "messages": messages,
+        "max_completion_tokens": maxTokens,
+    ])
+    return request
+}
+
+/// Anthropic Messages：用户消息的 content 是内容块数组（text / base64 image）。
+func makeAnthropicMultimodalRequest(
+    settings: AppSettings,
+    system: String?,
+    parts: [ModelMessagePart],
+    maxTokens: Int
+) throws -> URLRequest {
+    let (model, token) = try multimodalCredentials(settings)
+    let url = try endpointURL(baseURL: settings.translationBaseURL, endpointPath: "/v1/messages")
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.timeoutInterval = 120
+    request.setValue("application/json", forHTTPHeaderField: "content-type")
+    request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+    // 与 sendAnthropicMessage 相同：官方 API 只认 x-api-key，其他网关两个都发。
+    request.setValue(token, forHTTPHeaderField: "x-api-key")
+    if (url.host ?? "").lowercased() != "api.anthropic.com" {
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    }
+
+    let content: [[String: Any]] = parts.map { part in
+        switch part {
+        case .text(let text):
+            return ["type": "text", "text": text]
+        case .jpeg(let data):
+            return [
+                "type": "image",
+                "source": ["type": "base64", "media_type": "image/jpeg", "data": data.base64EncodedString()],
+            ]
+        }
+    }
+    var body: [String: Any] = [
+        "model": model,
+        "max_tokens": maxTokens,
+        "messages": [["role": "user", "content": content]],
+    ]
+    if let system, !system.isEmpty { body["system"] = system }
+    request.httpBody = try multimodalBody(body)
+    return request
+}
+
+private func parseOpenAIChatCompletionReply(_ data: Data) throws -> ModelReply {
+    struct Choice: Decodable {
+        struct Msg: Decodable { let content: String? }
+        let message: Msg?
+        let finish_reason: String?
+    }
+    struct Reply: Decodable { let choices: [Choice] }
+    guard let reply = try? JSONDecoder().decode(Reply.self, from: data),
+          let first = reply.choices.first else {
+        throw MoongateError.translateFailed(CoreL10n.text(
+            en: "The service response does not match the OpenAI Chat Completions protocol. Check the service URL.",
+            zhHans: "服务响应不符合 OpenAI Chat Completions 协议，请检查服务地址。",
+            zhHant: "服務回應不符合 OpenAI Chat Completions 協定，請檢查服務地址。"
+        ))
+    }
+    let text = (first.message?.content ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else {
+        throw MoongateError.translateFailed(CoreL10n.text(
+            en: "The OpenAI response did not contain text. Check the model or service URL.",
+            zhHans: "OpenAI 响应里没有文本内容，请检查模型或服务地址。",
+            zhHant: "OpenAI 回應裡沒有文字內容，請檢查模型或服務地址。"
+        ))
+    }
+    return ModelReply(text: text, reachedOutputLimit: first.finish_reason == "length")
+}
+
+private func parseAnthropicMessageReply(_ data: Data) throws -> ModelReply {
+    struct Block: Decodable {
+        let type: String
+        let text: String?
+    }
+    struct Reply: Decodable {
+        let content: [Block]
+        let stop_reason: String?
+    }
+    guard let reply = try? JSONDecoder().decode(Reply.self, from: data),
+          reply.content.contains(where: { $0.type == "text" }) else {
+        throw MoongateError.translateFailed(CoreL10n.text(
+            en: "The service response does not match the Anthropic Messages protocol. Check the service URL.",
+            zhHans: "服务响应不符合 Anthropic Messages 协议，请检查服务地址。",
+            zhHant: "服務回應不符合 Anthropic Messages 協定，請檢查服務地址。"
+        ))
+    }
+    let text = reply.content.filter { $0.type == "text" }.compactMap(\.text).joined()
+    return ModelReply(text: text, reachedOutputLimit: reply.stop_reason == "max_tokens")
 }
 
 // MARK: - 连接测试

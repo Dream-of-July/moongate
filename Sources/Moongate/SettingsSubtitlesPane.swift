@@ -9,8 +9,54 @@ extension SettingsView {
     @ViewBuilder
     var subtitlesPane: some View {
         styleSection
+        screenTextSection
         recognitionSection
         cloudRecognitionServiceSection
+    }
+
+    // MARK: 画面翻译
+
+    /// 画面翻译判断哪些文字重要时发什么。选「文字和截图」而还没同意过上传时先问一次；
+    /// 不同意就保持「只发文字」。
+    private var screenTextSection: some View {
+        Section {
+            Picker(localizer.t(L.ScreenText.judgementTitle), selection: screenTextJudgementBinding) {
+                Text(localizer.t(L.ScreenText.judgementWithScreenshots)).tag(ScreenTextJudgement.textWithScreenshots)
+                Text(localizer.t(L.ScreenText.judgementTextOnly)).tag(ScreenTextJudgement.textOnly)
+            }
+            .confirmationDialog(
+                localizer.t(L.ScreenText.judgementConfirmTitle),
+                isPresented: $showScreenTextScreenshotConfirm
+            ) {
+                Button(localizer.t(L.ScreenText.judgementConfirmAction)) {
+                    draft.screenTextJudgement = .textWithScreenshots
+                    draft.screenTextScreenshotConsentAccepted = true
+                }
+                Button(localizer.t(L.Common.cancel), role: .cancel) {}
+            } message: {
+                Text(localizer.t(L.ScreenText.consentMessage))
+            }
+        } header: {
+            Text(localizer.t(L.ScreenText.optionTitle))
+        } footer: {
+            Text(localizer.t(L.ScreenText.judgementHelp))
+        }
+    }
+
+    private var screenTextJudgementBinding: Binding<ScreenTextJudgement> {
+        Binding(
+            // What is actually sent: until the person has agreed to screenshots, only
+            // text is, so that is what shows. Picking screenshots then asks first.
+            get: { draft.effectiveScreenTextJudgement },
+            set: { judgement in
+                if judgement == .textWithScreenshots, !draft.screenTextScreenshotConsentAccepted {
+                    // 先问清楚：确认后才改过去，同时记下已同意。
+                    showScreenTextScreenshotConfirm = true
+                } else {
+                    draft.screenTextJudgement = judgement
+                }
+            }
+        )
     }
 
     // MARK: 字幕样式

@@ -104,7 +104,8 @@ struct CoverList: View {
                             .foregroundStyle(.secondary)
                     }
                 } else {
-                    LibraryStatusLabel(status: card.status)
+                    LibraryStatusLabel(status: card.status, text: card.failure == nil ? card.note : nil)
+                        .help(card.note ?? "")
                 }
             }
             .width(min: 120, ideal: 200)

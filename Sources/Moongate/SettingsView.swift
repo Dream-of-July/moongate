@@ -107,6 +107,7 @@ struct SettingsView: View {
 
     // MARK: 云端识别
     @State var showCloudRecognitionConfirm = false
+    @State var showScreenTextScreenshotConfirm = false
 
     init(model: ViewModel) {
         self.model = model

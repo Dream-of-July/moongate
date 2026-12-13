@@ -151,6 +151,18 @@ final class LibraryWorkspaceModel: ObservableObject {
         let queuedReadiness: QueuedReadinessRecovery?
         /// Set while the task waits for download components to be prepared or updated.
         var componentActivity: ComponentService.Activity? = nil
+        /// What the on-screen text step (画面翻译) says it is doing right now, such as
+        /// preparing the recogniser on first use. nil in every other phase.
+        var phaseStatus: String? = nil
+        /// What the on-screen text step left behind on a task that finished fine:
+        /// why it did not complete, or that only text was sent. One sanitized line,
+        /// in memory only.
+        var screenTextNote: String? = nil
+    }
+
+    /// The live details the workspace shows for one queue item.
+    static func liveDetails(for item: QueueManager.QueueItem) -> LiveQueueDetails {
+        LiveQueueDetails(QueueLibrarySnapshot(item, artifacts: []))
     }
 
     /// The single non-modal feedback channel of the workspace. It dismisses
@@ -2443,20 +2455,7 @@ final class LibraryWorkspaceModel: ObservableObject {
                 || !current!.state.isActive
                 || snapshot.processing.state.isActive {
                 latestProcessing[snapshot.libraryItemID] = snapshot.processing
-                latestDetails[snapshot.libraryItemID] = LiveQueueDetails(
-                    queueID: snapshot.queueID,
-                    speedText: snapshot.speedText,
-                    remainingSeconds: snapshot.remainingSeconds,
-                    remainingIsApproximate: snapshot.remainingIsApproximate,
-                    isEstimatingRemaining: snapshot.isEstimatingRemaining,
-                    isPaused: snapshot.isPaused,
-                    isWaitingForSlot: snapshot.isWaitingForSlot,
-                    failureReason: snapshot.failureReason,
-                    failureKind: snapshot.failureKind,
-                    classifiedFailure: snapshot.classifiedFailure,
-                    queuedReadiness: snapshot.queuedReadiness,
-                    componentActivity: snapshot.componentActivity
-                )
+                latestDetails[snapshot.libraryItemID] = LiveQueueDetails(snapshot)
             }
         }
         scheduleLiveOverlayRefresh(processing: latestProcessing, details: latestDetails)
@@ -2763,6 +2762,8 @@ private struct QueueLibrarySnapshot: Sendable {
     let classifiedFailure: MoongateCore.Failure?
     let queuedReadiness: LibraryWorkspaceModel.QueuedReadinessRecovery?
     let componentActivity: ComponentService.Activity?
+    let phaseStatus: String?
+    let screenTextNote: String?
     let createdAt: Date
     let updatedAt: Date
 
@@ -2789,8 +2790,29 @@ private struct QueueLibrarySnapshot: Sendable {
         classifiedFailure = item.stage.isFailed ? item.failure : nil
         queuedReadiness = LibraryWorkspaceModel.queuedReadiness(for: item)
         componentActivity = item.componentActivity
+        phaseStatus = Self.screenTextStatus(for: item)
+        screenTextNote = Self.screenTextNote(for: item)
         createdAt = now
         updatedAt = now
+    }
+
+    /// The on-screen text step's own status while it runs. Every other phase is
+    /// described by its stage label, speed and remaining time, as before.
+    @MainActor
+    private static func screenTextStatus(for item: QueueManager.QueueItem) -> String? {
+        guard item.stage == .translating, item.progressPhase == .screenText, !item.isPaused,
+              let status = item.statusText else { return nil }
+        let line = LinkFailureClassifier.sanitizedReason(status)
+        return line.isEmpty ? nil : line
+    }
+
+    /// The note the on-screen text step left on a task that otherwise finished fine.
+    /// A partly finished task already carries it in its failure reason.
+    @MainActor
+    private static func screenTextNote(for item: QueueManager.QueueItem) -> String? {
+        guard item.stage == .done, !item.partialFailure, let note = item.screenTextNote else { return nil }
+        let line = LinkFailureClassifier.sanitizedReason(note)
+        return line.isEmpty ? nil : line
     }
 
     /// The reason a task stopped, reduced to one line that is safe to show:
@@ -2972,5 +2994,26 @@ struct QueueRecordingRoots {
 
     mutating func keep(only queueIDs: Set<UUID>) {
         entries = entries.filter { queueIDs.contains($0.key) }
+    }
+}
+
+private extension LibraryWorkspaceModel.LiveQueueDetails {
+    init(_ snapshot: QueueLibrarySnapshot) {
+        self.init(
+            queueID: snapshot.queueID,
+            speedText: snapshot.speedText,
+            remainingSeconds: snapshot.remainingSeconds,
+            remainingIsApproximate: snapshot.remainingIsApproximate,
+            isEstimatingRemaining: snapshot.isEstimatingRemaining,
+            isPaused: snapshot.isPaused,
+            isWaitingForSlot: snapshot.isWaitingForSlot,
+            failureReason: snapshot.failureReason,
+            failureKind: snapshot.failureKind,
+            classifiedFailure: snapshot.classifiedFailure,
+            queuedReadiness: snapshot.queuedReadiness,
+            componentActivity: snapshot.componentActivity,
+            phaseStatus: snapshot.phaseStatus,
+            screenTextNote: snapshot.screenTextNote
+        )
     }
 }

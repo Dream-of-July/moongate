@@ -9,6 +9,14 @@ public enum SubtitleRecognitionMode: String, Codable, Sendable, Equatable, CaseI
     case platformOnly
 }
 
+/// 画面翻译在判断哪些文字重要时，发给翻译服务的内容。
+public enum ScreenTextJudgement: String, Codable, Sendable, Equatable, CaseIterable {
+    /// 只发识别出的文字，画面不出本机。
+    case textOnly
+    /// 文字加每段文字周围的小截图（需要先确认过上传）。
+    case textWithScreenshots
+}
+
 public enum LocalRecognitionQuality: String, Codable, Sendable, Equatable, CaseIterable {
     case standard
     case accurate
@@ -141,6 +149,22 @@ public struct AppSettings: Codable, Sendable, Equatable {
     /// 只有 macOS 写这个键；Windows 不认识它，读取时会忽略。已在资料库里的视频不跟着它走。
     public var downloadsFolderPath: String?
 
+    // MARK: 画面翻译（仅 macOS）
+    // 这三个键只有 macOS 写；Windows 不认识它们，读取时会忽略。没设置时不写入文件。
+    /// 这一个任务要不要做画面翻译。只存在于任务自己的设置快照里（添加时的开关），全局设置里一直是 false。
+    public var screenTextEnabled: Bool
+    /// 判断哪些画面文字重要时发给翻译服务什么：只发文字，还是文字加截图。
+    public var screenTextJudgement: ScreenTextJudgement
+    /// 用户是否确认过「画面截图会上传到翻译服务」。没确认时一律按只发文字处理。
+    public var screenTextScreenshotConsentAccepted: Bool
+
+    /// 实际生效的判断方式：没有确认过上传截图，就只发文字。
+    public var effectiveScreenTextJudgement: ScreenTextJudgement {
+        screenTextJudgement == .textWithScreenshots && screenTextScreenshotConsentAccepted
+            ? .textWithScreenshots
+            : .textOnly
+    }
+
     private static func normalizedSingleLineField(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -211,7 +235,10 @@ public struct AppSettings: Codable, Sendable, Equatable {
         cloudASRAuthToken: String = "",
         completionNotificationsEnabled: Bool = true,
         completionSoundEnabled: Bool = true,
-        downloadsFolderPath: String? = nil
+        downloadsFolderPath: String? = nil,
+        screenTextEnabled: Bool = false,
+        screenTextJudgement: ScreenTextJudgement = .textWithScreenshots,
+        screenTextScreenshotConsentAccepted: Bool = false
     ) {
         let resolvedEngine = translationEngine ?? TranslationEngine.compatible(with: translationProvider)
         let normalizedTranslationBaseURL = Self.normalizedSingleLineField(translationBaseURL)
@@ -273,6 +300,9 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.completionNotificationsEnabled = completionNotificationsEnabled
         self.completionSoundEnabled = completionSoundEnabled
         self.downloadsFolderPath = Self.normalizedFolderPath(downloadsFolderPath)
+        self.screenTextEnabled = screenTextEnabled
+        self.screenTextJudgement = screenTextJudgement
+        self.screenTextScreenshotConsentAccepted = screenTextScreenshotConsentAccepted
     }
 
     /// 空白或空字符串都当作「没有选过」，用默认位置。
@@ -331,6 +361,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         case cloudASREnabled, cloudASRConsentAccepted, cloudASRBaseURL, cloudASRModel, cloudASRAuthToken
         case completionNotificationsEnabled, completionSoundEnabled
         case downloadsFolderPath
+        case screenTextEnabled, screenTextJudgement, screenTextScreenshotConsentAccepted
     }
 
     public init(from decoder: Decoder) throws {
@@ -475,6 +506,13 @@ public struct AppSettings: Codable, Sendable, Equatable {
         completionSoundEnabled = try c.decodeIfPresent(Bool.self, forKey: .completionSoundEnabled) ?? true
         // 读不懂（比如类型不对）也不让整个设置文件作废：退回默认位置。
         downloadsFolderPath = Self.normalizedFolderPath((try? c.decodeIfPresent(String.self, forKey: .downloadsFolderPath)) ?? nil)
+        // 画面翻译：缺键或读不懂都退回默认（关、文字加截图、未确认），不让整个设置文件作废。
+        screenTextEnabled = ((try? c.decodeIfPresent(Bool.self, forKey: .screenTextEnabled)) ?? nil) ?? false
+        screenTextJudgement = ((try? c.decodeIfPresent(String.self, forKey: .screenTextJudgement)) ?? nil)
+            .flatMap(ScreenTextJudgement.init(rawValue:)) ?? .textWithScreenshots
+        screenTextScreenshotConsentAccepted = ((try? c.decodeIfPresent(
+            Bool.self, forKey: .screenTextScreenshotConsentAccepted
+        )) ?? nil) ?? false
     }
 
     /// 自定义编码：必须显式写出 maxBurnHeight。
@@ -542,6 +580,14 @@ public struct AppSettings: Codable, Sendable, Equatable {
         try c.encode(completionSoundEnabled, forKey: .completionSoundEnabled)
         // 没选过时不写这个键，文件和以前一模一样。
         try c.encodeIfPresent(Self.normalizedFolderPath(downloadsFolderPath), forKey: .downloadsFolderPath)
+        // 画面翻译的三个键：只在不是默认值时才写，没用过这个功能的设置文件和以前一模一样。
+        if screenTextEnabled { try c.encode(true, forKey: .screenTextEnabled) }
+        if screenTextJudgement != .textWithScreenshots {
+            try c.encode(screenTextJudgement.rawValue, forKey: .screenTextJudgement)
+        }
+        if screenTextScreenshotConsentAccepted {
+            try c.encode(true, forKey: .screenTextScreenshotConsentAccepted)
+        }
     }
 
     // MARK: 翻译目标语言（0.7 — B 的单一漏斗）

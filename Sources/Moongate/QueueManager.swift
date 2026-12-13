@@ -235,6 +235,12 @@ final class QueueManager: ObservableObject {
         set { runner.retrySettingsRefresher = newValue }
     }
 
+    /// Whether on-screen text screenshots may be uploaded right now (see the runner).
+    var screenshotUploadAllowed: (@MainActor () -> Bool)? {
+        get { runner.screenshotUploadAllowed }
+        set { runner.screenshotUploadAllowed = newValue }
+    }
+
     var makeExportBurner: () -> any SubtitleBurner {
         get { runner.makeExportBurner }
         set { runner.makeExportBurner = newValue }
