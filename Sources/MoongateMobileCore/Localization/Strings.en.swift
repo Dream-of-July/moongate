@@ -712,6 +712,11 @@ extension LocalizationTables {
         L.Subtitles.copyCue: "Copy",
         L.Subtitles.copyAllCues: "Copy All Subtitles in List",
         L.Subtitles.nowPlaying: "Now playing",
+        L.Subtitles.screenTextLayer: "On-Screen Translation",
+        L.Subtitles.glossLayer: "Term Notes",
+        L.Subtitles.layersMenu: "On-Screen Translation and Notes",
+        L.Subtitles.layersHelp: "Show translations of text in the picture and notes on terms",
+        L.Subtitles.layersUnavailableHelp: "This video has no on-screen translations or term notes",
 
         // MARK: m3b
         L.Import.menuItem: "Import Videos…",

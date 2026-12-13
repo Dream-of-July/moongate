@@ -232,6 +232,9 @@ private struct SubtitleMenuItems: View {
         }
         .disabled(session == nil)
 
+        // On-screen translations and term glosses: independent of the mode.
+        SubtitleLayerToggles(session: session, localizer: localizer, showsShortcuts: true)
+
         Divider()
     }
 }

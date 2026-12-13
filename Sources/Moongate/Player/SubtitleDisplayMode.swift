@@ -63,6 +63,10 @@ enum SubtitleDisplayMode: String, CaseIterable, Identifiable, Sendable {
         return availability.preferred
     }
 
+    /// Term glosses belong to the translation, so only the modes that show
+    /// one can carry them.
+    var showsGlosses: Bool { self == .translation || self == .bilingual }
+
     /// The text of one cue in this mode: translation above the original. A cue
     /// the translator kept in the original shows its original where the
     /// translation would be, as the translated SRT does. Corrections show in

@@ -50,6 +50,7 @@ struct PlayerPage<Info: View>: View {
         .onAppear(perform: syncSession)
         .onChange(of: files) { syncSession() }
         .onChange(of: subtitleKey) { syncSession() }
+        .onChange(of: appearance) { session.setAppearance(appearance) }
         .onDisappear { session.close() }
     }
 
@@ -58,9 +59,10 @@ struct PlayerPage<Info: View>: View {
     private var subtitleKey: String? { workspace.subtitleSource(for: itemID)?.key }
 
     private func syncSession() {
+        session.setAppearance(appearance)
         session.setVideo(isPlayable ? files.videoURL : nil, hasBurnedSubtitles: files.videoHasBurnedSubtitles)
         if let source = workspace.subtitleSource(for: itemID) {
-            session.loadSubtitle(key: source.key) { source.load() }
+            session.loadSubtitle(key: source.key, screenText: { source.loadScreenText() }) { source.load() }
         } else {
             session.loadSubtitle(key: "") { nil }
         }
@@ -83,6 +85,9 @@ struct PlayerPage<Info: View>: View {
     private var subtitleTools: some ToolbarContent {
         ToolbarItem {
             SubtitleModePicker(session: session)
+        }
+        ToolbarItem {
+            SubtitleLayersMenu(session: session)
         }
     }
 
@@ -214,5 +219,62 @@ struct SubtitleModePicker: View {
         case .bilingual: return localizer.t(L.Subtitles.modeBilingual)
         case .off: return localizer.t(L.Subtitles.modeOff)
         }
+    }
+}
+
+/// 画面翻译 and 名词注释: two switches of their own beside the subtitle
+/// picker. Each is disabled on a video that has nothing of its kind.
+struct SubtitleLayersMenu: View {
+    let session: PlaybackSession
+    @EnvironmentObject private var localizer: Localizer
+
+    var body: some View {
+        Menu {
+            SubtitleLayerToggles(session: session, localizer: localizer)
+        } label: {
+            Label(localizer.t(L.Subtitles.layersMenu), systemImage: "text.viewfinder")
+        }
+        .help(help)
+        .accessibilityLabel(localizer.t(L.Subtitles.layersMenu))
+        .accessibilityHint(help)
+    }
+
+    private var help: String {
+        session.canToggleScreenText || session.canToggleGlosses
+            ? localizer.t(L.Subtitles.layersHelp)
+            : localizer.t(L.Subtitles.layersUnavailableHelp)
+    }
+}
+
+/// The two switches, as the toolbar menu and the View menu both show them.
+struct SubtitleLayerToggles: View {
+    let session: PlaybackSession?
+    @ObservedObject var localizer: Localizer
+    /// The View menu gives them shortcuts; the toolbar menu does not claim
+    /// the same keys a second time.
+    var showsShortcuts = false
+
+    static let screenTextShortcut: KeyEquivalent = "4"
+    static let glossShortcut: KeyEquivalent = "5"
+
+    var body: some View {
+        // A layer the video does not have shows unchecked, whatever is remembered.
+        Toggle(localizer.t(L.Subtitles.screenTextLayer), isOn: Binding(
+            get: { session.map { $0.showsScreenText && $0.canToggleScreenText } ?? false },
+            set: { session?.setShowsScreenText($0) }
+        ))
+        .keyboardShortcut(shortcut(Self.screenTextShortcut))
+        .disabled(session?.canToggleScreenText != true)
+
+        Toggle(localizer.t(L.Subtitles.glossLayer), isOn: Binding(
+            get: { session.map { $0.showsGlosses && $0.canToggleGlosses } ?? false },
+            set: { session?.setShowsGlosses($0) }
+        ))
+        .keyboardShortcut(shortcut(Self.glossShortcut))
+        .disabled(session?.canToggleGlosses != true)
+    }
+
+    private func shortcut(_ key: KeyEquivalent) -> KeyboardShortcut? {
+        showsShortcuts ? KeyboardShortcut(key, modifiers: [.command, .control]) : nil
     }
 }
