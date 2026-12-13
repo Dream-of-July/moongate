@@ -10,6 +10,8 @@ public enum QueueProgressPhase: String, CaseIterable, Sendable, Equatable {
     case translate
     /// Reading and translating the text in the picture (画面翻译), after the subtitles.
     case screenText
+    /// Picking terms and checking them on the web (名词注释), before the burn.
+    case glosses
     case burn
 }
 
@@ -58,6 +60,7 @@ public struct TaskWorkPlan: Sendable, Equatable {
         shouldTranscode: Bool,
         shouldTranslate: Bool,
         shouldTranslateScreenText: Bool = false,
+        shouldAnnotateGlosses: Bool = false,
         shouldBurn: Bool,
         modelDownloadUnits: Double = 1,
         downloadUnits: Double = 1,
@@ -67,6 +70,7 @@ public struct TaskWorkPlan: Sendable, Equatable {
         transcodeUnits: Double = 1,
         translateUnits: Double = 1,
         screenTextUnits: Double = 1,
+        glossUnits: Double = 1,
         burnUnits: Double = 1
     ) {
         var phases: [TaskWorkPhase] = []
@@ -78,6 +82,7 @@ public struct TaskWorkPlan: Sendable, Equatable {
         if shouldTranscode { phases.append(TaskWorkPhase(.transcode, units: transcodeUnits)) }
         if shouldTranslate { phases.append(TaskWorkPhase(.translate, units: translateUnits)) }
         if shouldTranslateScreenText { phases.append(TaskWorkPhase(.screenText, units: screenTextUnits)) }
+        if shouldAnnotateGlosses { phases.append(TaskWorkPhase(.glosses, units: glossUnits)) }
         if shouldBurn { phases.append(TaskWorkPhase(.burn, units: burnUnits)) }
         self.init(phases: phases)
     }

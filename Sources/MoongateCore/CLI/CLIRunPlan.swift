@@ -147,6 +147,27 @@ public enum CLIRunPlanner {
         return ScreenTextStage.completedSidecar(forTranslatedSubtitle: URL(fileURLWithPath: path)) != nil
     }
 
+    /// The name of the term gloss step among a plan's paid stages. Like the on-screen
+    /// text step it is not a `JobRecord.PaidStage`.
+    public static let glossesPaidStage = "glosses"
+
+    /// The glosses of this translated subtitle are already written.
+    static func glossesAreDone(translatedSubtitle path: String?) -> Bool {
+        guard let path, FileManager.default.fileExists(atPath: path) else { return false }
+        return GlossStage.completedSidecar(forTranslatedSubtitle: URL(fileURLWithPath: path)) != nil
+    }
+
+    /// The step of the term glosses, and its paid stage when it will run. Glosses need
+    /// DeepSeek's own service (which costs money); with any other, the step is skipped.
+    private static func planGlosses(_ plan: inout CLIRunPlan, settings: AppSettings) {
+        if GlossAvailability.of(settings).isAvailable {
+            plan.steps.append("pick the terms to gloss and check them on the web with DeepSeek (paid)")
+            plan.paidStages.append(glossesPaidStage)
+        } else {
+            plan.steps.append("skip the term glosses: they need DeepSeek's official service")
+        }
+    }
+
     /// - Parameters:
     ///   - localRecognitionReady: local whisper is set up in these settings.
     ///   - cloudRecognitionConfigured: cloud recognition is switched on and agreed to in these
@@ -273,6 +294,7 @@ public enum CLIRunPlanner {
                 plan.steps.append("read the text in the picture on this Mac and translate what matters\(paid ? " (paid)" : "")")
                 if paid { plan.paidStages.append(screenTextPaidStage) }
             }
+            if options.glosses { planGlosses(&plan, settings: runSettings) }
         }
         if mode.requiresBurner {
             plan.steps.append("burn the subtitles into the video")
@@ -323,6 +345,14 @@ public enum CLIRunPlanner {
             let paid = PipelineRunner.translationCostsMoney(runSettings)
             plan.steps.append("read the text in the picture on this Mac and translate what matters\(paid ? " (paid)" : "")")
             if paid { plan.paidStages.append(screenTextPaidStage) }
+        }
+        if record.subtitleMode.requiresTranslation, runSettings.glossesEnabled,
+           !glossesAreDone(translatedSubtitle: record.translatedSubtitle) {
+            // The record keeps no service address: whether DeepSeek is set up is today's answer.
+            var current = runSettings
+            current.translationBaseURL = settings.translationBaseURL
+            current.aiBaseURL = settings.aiBaseURL
+            planGlosses(&plan, settings: current)
         }
         if record.subtitleMode.requiresBurner { plan.steps.append("burn the subtitles into the video") }
         plan.steps.append("write a summary")

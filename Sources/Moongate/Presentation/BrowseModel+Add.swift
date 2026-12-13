@@ -64,9 +64,9 @@ enum AddChoice: Int, CaseIterable, Identifiable {
 
 // MARK: Remembered options
 
-/// The secondary row: target language, quality and on-screen translation. All
-/// are remembered for the next add; until then language and quality follow
-/// Settings and on-screen translation is off.
+/// The secondary row: target language, quality, on-screen translation and term
+/// glosses. All are remembered for the next add; until then language and quality
+/// follow Settings and the two switches are off.
 struct AddOptions: Equatable {
     /// A translation target such as "zh-Hans", or nil for no translation.
     var targetLanguage: String?
@@ -74,15 +74,22 @@ struct AddOptions: Equatable {
     /// 画面翻译: also translate the important text in the picture. It only
     /// takes effect for a choice that translates (see `configuration(for:)`).
     var screenText = false
+    /// 名词注释: also explain the names a viewer probably does not know. It
+    /// only takes effect for a choice that translates, with a service that
+    /// can look things up (see `configuration(for:)`).
+    var glosses = false
 
     private static let languageKey = "add.targetLanguage"
     private static let resolutionKey = "add.resolution"
     private static let screenTextKey = "add.screenText"
+    private static let glossesKey = "add.glosses"
     private static let noTranslation = "none"
 
     /// On-screen translation sits beside translated subtitles, so it is only
     /// offered while a translation language is chosen.
     var offersScreenText: Bool { targetLanguage != nil }
+    /// Glosses go into the translated subtitles, so they are offered with them too.
+    var offersGlosses: Bool { targetLanguage != nil }
 
     static func load(from defaults: UserDefaults, settings: AppSettings) -> Self {
         let language: String?
@@ -96,7 +103,8 @@ struct AddOptions: Equatable {
         return Self(
             targetLanguage: language,
             resolution: resolution,
-            screenText: defaults.bool(forKey: screenTextKey)
+            screenText: defaults.bool(forKey: screenTextKey),
+            glosses: defaults.bool(forKey: glossesKey)
         )
     }
 
@@ -104,6 +112,7 @@ struct AddOptions: Equatable {
         defaults.set(targetLanguage ?? Self.noTranslation, forKey: Self.languageKey)
         defaults.set(resolution.rawValue, forKey: Self.resolutionKey)
         defaults.set(screenText, forKey: Self.screenTextKey)
+        defaults.set(glosses, forKey: Self.glossesKey)
     }
 
     /// The task configuration for a choice, built the way the old sheet
@@ -116,6 +125,9 @@ struct AddOptions: Equatable {
         draft.resolution = resolution
         // The draft drops it again for an outcome without translation.
         draft.screenText = screenText
+        // A remembered switch does nothing with a service that cannot look things up:
+        // the toggle shows as off and disabled then, and the task must match it.
+        draft.glosses = glosses && GlossAvailability.of(settings).isAvailable
         var configuration = draft.queuedConfiguration()
         configuration.keepsSourceSubtitle = choice.keepsSourceSubtitle(translatingTo: targetLanguage)
         return configuration

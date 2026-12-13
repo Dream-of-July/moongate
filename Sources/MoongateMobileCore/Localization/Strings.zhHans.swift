@@ -818,5 +818,16 @@ extension LocalizationTables {
         L.ScreenText.judgementConfirmTitle: "画面翻译要上传截图吗？",
         L.ScreenText.judgementConfirmAction: "允许上传截图",
         L.ScreenText.judgementHelp: "带截图判断哪些文字重要会更准，截图会上传到你的翻译服务。",
+
+        L.Glosses.optionTitle: "名词注释",
+        L.Glosses.optionHelp: "给人名、机构等加一句联网查证过的简短说明",
+        L.Glosses.unavailableReason: "名词注释需要 DeepSeek 官方服务",
+        L.Glosses.statusPicking: "挑选要注释的名词…",
+        L.Glosses.statusVerifying: "联网查证名词…",
+        L.Glosses.noteNotFinished: "名词注释没完成：%@",
+        L.Glosses.noteResumeSkipped: "名词注释没做完，重试可补做",
+        L.Glosses.reasonNoSubtitleDocument: "找不到这份译文的字幕稿",
+        L.Glosses.reasonNoSources: "没有查到可靠来源",
+        L.Glosses.reasonUnreadableSidecar: "现有的画面翻译文件读不了",
     ]
 }

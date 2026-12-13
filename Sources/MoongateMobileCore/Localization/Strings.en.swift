@@ -818,5 +818,16 @@ extension LocalizationTables {
         L.ScreenText.judgementConfirmTitle: "Upload screenshots for on-screen translation?",
         L.ScreenText.judgementConfirmAction: "Allow Screenshots",
         L.ScreenText.judgementHelp: "With screenshots the model judges better which text matters. They are uploaded to your translation service.",
+
+        L.Glosses.optionTitle: "Term Glosses",
+        L.Glosses.optionHelp: "Add a short, web-checked note after names and organisations",
+        L.Glosses.unavailableReason: "Term glosses need DeepSeek's official service",
+        L.Glosses.statusPicking: "Picking terms to gloss…",
+        L.Glosses.statusVerifying: "Checking terms on the web…",
+        L.Glosses.noteNotFinished: "Term glosses did not finish: %@",
+        L.Glosses.noteResumeSkipped: "Term glosses were not finished. Retry to do them.",
+        L.Glosses.reasonNoSubtitleDocument: "the subtitle document of this translation is missing",
+        L.Glosses.reasonNoSources: "no reliable source was found",
+        L.Glosses.reasonUnreadableSidecar: "the existing on-screen text file cannot be read",
     ]
 }

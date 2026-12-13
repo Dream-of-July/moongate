@@ -107,8 +107,8 @@ public final class PipelineRunner {
         public var resolvedSubtitleSource: ResolvedSubtitleSource? = nil
         /// 面向用户的源说明（如“平台字幕质量较差，已自动改用本地识别”）。nil 时不显示。
         public var subtitleSourceNote: String? = nil
-        /// 画面翻译这一步留下的说明（没完成的原因、模型不收图等）。它不让任务失败，
-        /// 完成时接在状态说明后面。nil：没开这个功能，或一切顺利。
+        /// 画面翻译和名词注释这两步留下的说明（没完成的原因、模型不收图等），两条都有时用
+        /// 「 · 」连起来。它们不让任务失败，完成时接在状态说明后面。nil：没开这些功能，或一切顺利。
         public var screenTextNote: String? = nil
         /// 失败态若为「需要登录该站点」：记录站点 host 与登录起始 URL，供 UI 显示登录按钮并在登录后自动重试。
         /// nil 表示这不是登录类失败（走普通重试）。
@@ -281,9 +281,12 @@ public final class PipelineRunner {
     /// The on-screen text step (画面翻译): Vision on this Mac, then the translation
     /// service. Tests replace it with one built from fakes.
     var screenTextStage = ScreenTextStage()
+    /// The term gloss step (名词注释): the translation model picks the terms, DeepSeek's
+    /// web search checks them. Tests replace it with one built from fakes.
+    var glossStage = GlossStage()
     /// A run resumed after a force quit does not pay for the on-screen text selection
-    /// again on its own. The CLI sets this for `--resume --allow-paid`, which is the
-    /// person's consent to pay.
+    /// or the term glosses again on its own. The CLI sets this for `--resume --allow-paid`,
+    /// which is the person's consent to pay.
     public var confirmsScreenTextOnResume = false
     /// Asked right before the on-screen texts go to the model: may screenshots be
     /// uploaded *now*? A task froze its settings when it was added, and the person may
@@ -544,6 +547,7 @@ public final class PipelineRunner {
             .transcode: max(1, maxConcurrentDownloads),
             .translate: 2,
             .screenText: 1,
+            .glosses: 2,
             .burn: max(1, effectiveBurnCapacity),
         ])
     }
@@ -582,6 +586,7 @@ public final class PipelineRunner {
             shouldTranscode: Transcoder.needsProcessing(request.outputFormat),
             shouldTranslate: mode.requiresTranslation,
             shouldTranslateScreenText: mode.requiresTranslation && settings?.screenTextEnabled == true,
+            shouldAnnotateGlosses: mode.requiresTranslation && settings?.glossesEnabled == true,
             shouldBurn: mode.requiresBurner,
             downloadUnits: 2,
             audioExtractUnits: 1,
@@ -590,6 +595,7 @@ public final class PipelineRunner {
             transcodeUnits: 2,
             translateUnits: 6,
             screenTextUnits: 3,
+            glossUnits: 2,
             burnUnits: 4
         )
     }
@@ -1374,6 +1380,14 @@ public final class PipelineRunner {
             context: context
         ) else { return }
 
+        // 2c. 名词注释（开了才做，和画面翻译互不依赖）。同样怎么失败都不影响任务。
+        guard await annotateGlossesIfNeeded(
+            translatedSubtitle: zhSrt,
+            translationWasReused: reusedTranslation != nil,
+            title: info.title,
+            context: context
+        ) else { return }
+
         // 3. 烧录（仅 burnIn）
         guard mode == .burnIn else {
             finishDone(id, generation: generation, files: item(id)?.resultFiles ?? downloadFiles, statusText: nil)
@@ -1396,21 +1410,159 @@ public final class PipelineRunner {
             settings: settings,
             downloadFiles: downloadFiles,
             context: context,
-            overlay: settings.screenTextEnabled ? Self.downloadBurnOverlay(forTranslatedSubtitle: zhSrt) : nil
+            overlay: settings.screenTextEnabled || settings.glossesEnabled
+                ? Self.downloadBurnOverlay(
+                    forTranslatedSubtitle: zhSrt,
+                    includeScreenText: settings.screenTextEnabled,
+                    includeGlosses: settings.glossesEnabled
+                )
+                : nil
         )
     }
 
     /// What a download-time burn adds to the picture: the on-screen text this
-    /// task just translated (and its glosses). Nil when the step did not
-    /// finish, so the burn is exactly what it is without the feature.
-    nonisolated static func downloadBurnOverlay(forTranslatedSubtitle subtitle: URL) -> BurnOverlay? {
-        guard let sidecar = ScreenTextStage.completedSidecar(forTranslatedSubtitle: subtitle),
-              let document = ScreenTextDocument.load(from: sidecar) else { return nil }
+    /// task just translated and the term glosses it just had checked, each
+    /// when the task asked for it and its step finished. Nil when there is
+    /// nothing to add, so the burn is exactly what it is without the features.
+    nonisolated static func downloadBurnOverlay(
+        forTranslatedSubtitle subtitle: URL,
+        includeScreenText: Bool = true,
+        includeGlosses: Bool = true
+    ) -> BurnOverlay? {
+        guard let document = ScreenTextDocument.load(
+            from: ScreenTextDocument.sidecarURL(forTranslatedSubtitle: subtitle)
+        ) else { return nil }
+        let screenText = includeScreenText && document.stages.selected.isComplete
+        let glosses = includeGlosses && document.stages.glossed.isComplete
+        guard screenText || glosses else { return nil }
         let cues = subtitleDocumentSidecar(forTranslatedSubtitle: subtitle)
             .flatMap { try? Data(contentsOf: $0) }
             .flatMap(SubtitleDocument.decode)
             .map(BurnOverlay.cues(of:)) ?? []
-        return BurnOverlay.make(document: document, cues: cues, includeScreenText: true, includeGlosses: true)
+        return BurnOverlay.make(document: document, cues: cues, includeScreenText: screenText, includeGlosses: glosses)
+    }
+
+    // MARK: 名词注释
+
+    /// Has the names in the translated subtitles picked and looked up, after the
+    /// on-screen text step and before anything is burned. Writes the glosses into
+    /// `<stem>.<target>.screen.json` (the file the on-screen text step uses; each step
+    /// leaves the other's part alone) and adds it to the item's files.
+    ///
+    /// Like the on-screen text step, nothing here fails the task: whatever goes wrong,
+    /// the task goes on and the item keeps a one-line note. Returns false only when the
+    /// run was cancelled or replaced. The item stays in the translating stage, and the
+    /// requests wait for a translation slot.
+    private func annotateGlossesIfNeeded(
+        translatedSubtitle: URL,
+        translationWasReused: Bool,
+        title: String,
+        context: RunContext
+    ) async -> Bool {
+        let settings = context.settings
+        guard settings.glossesEnabled else { return true }
+        let id = context.id
+        let generation = context.generation
+
+        func leave(note: String) {
+            update(id, generation: generation) {
+                // After whatever the on-screen text step left.
+                $0.screenTextNote = Self.statusText($0.screenTextNote, withNote: note)
+                if $0.progressPhase == .glosses { $0.clearProgress() }
+            }
+        }
+
+        // Glosses hang on the wording of the translation. One that was just made anew
+        // may write a name differently, so what was checked for the old one is dropped
+        // and the step runs again; otherwise the old glosses would quietly go missing.
+        if !translationWasReused {
+            GlossStage.discardGlosses(forTranslatedSubtitle: translatedSubtitle)
+        }
+        // Done before, for this very translation (the run was interrupted after it):
+        // nothing is asked again.
+        if let finished = GlossStage.completedSidecar(forTranslatedSubtitle: translatedSubtitle) {
+            update(id, generation: generation) {
+                if !$0.resultFiles.contains(finished) { $0.resultFiles.append(finished) }
+            }
+            return true
+        }
+        if case .unavailable(let reason) = GlossAvailability.of(settings) {
+            leave(note: reason.text)
+            return true
+        }
+        // A run resumed after a force quit whose translation was already written: the
+        // glosses may have been asked for (and paid) before the quit. They are not asked
+        // for again without the person saying so.
+        if let resume = context.resume,
+           !resume.paidStagesConfirmed,
+           !confirmsScreenTextOnResume,
+           translationWasReused,
+           Self.translationCostsMoney(settings) {
+            leave(note: CoreL10n.t(L.Glosses.noteResumeSkipped))
+            return true
+        }
+
+        // How much of this phase picking the terms is; looking them up is the rest.
+        let pickingShare = 0.3
+        let stage = glossStage
+        let input = GlossStage.Input(translatedSubtitle: translatedSubtitle, settings: settings, title: title)
+        do {
+            update(id, generation: generation) {
+                $0.stage = .translating
+                $0.clearProgress()
+                $0.statusText = nil
+                $0.isPostDownloadProcessing = false
+                $0.postDownloadProcessingKind = nil
+                self.applyProgress(&$0, id: id, generation: generation, phase: .glosses, phaseProgress: nil)
+            }
+            let output: GlossStage.Output
+            do {
+                try await acquireSlot(
+                    translatePool,
+                    context: context,
+                    waitingText: CoreL10n.t(L.Queue.waitingForTranslationSlot)
+                )
+                defer { releaseSlot(id, generation: generation) }
+                update(id, generation: generation) { $0.statusText = CoreL10n.t(L.Glosses.statusPicking) }
+                output = try await stage.run(input, control: context.control) { [weak self] event in
+                    Task { @MainActor in
+                        self?.update(id, generation: generation) {
+                            guard $0.stage == .translating, $0.progressPhase == .glosses else { return }
+                            let fraction: Double
+                            switch event {
+                            case .picking(let done):
+                                $0.statusText = CoreL10n.t(L.Glosses.statusPicking)
+                                fraction = done * pickingShare
+                            case .verifying(let done):
+                                $0.statusText = CoreL10n.t(L.Glosses.statusVerifying)
+                                fraction = pickingShare + done * (1 - pickingShare)
+                            }
+                            self?.applyProgress(
+                                &$0, id: id, generation: generation, phase: .glosses, phaseProgress: fraction
+                            )
+                        }
+                    }
+                }
+            }
+            guard ensureRunActive(context) else { return false }
+            completeProgressPhase(id, generation: generation, phase: .glosses)
+            update(id, generation: generation) {
+                $0.clearProgress()
+                $0.statusText = nil
+                if !$0.resultFiles.contains(output.sidecar) { $0.resultFiles.append(output.sidecar) }
+            }
+            // Asked and paid for, and nothing to show: say why instead of nothing.
+            if output.foundNoSources {
+                leave(note: CoreL10n.t(L.Glosses.noteNotFinished, CoreL10n.t(L.Glosses.reasonNoSources)))
+            }
+            return true
+        } catch {
+            guard runMatches(context) else { return false }
+            if isCancellation(error) || !ensureRunActive(context) { return false }
+            update(id, generation: generation) { $0.statusText = nil }
+            leave(note: CoreL10n.t(L.Glosses.noteNotFinished, Self.shortReason(of: error)))
+            return true
+        }
     }
 
     // MARK: 画面翻译
@@ -2323,7 +2475,7 @@ public final class PipelineRunner {
             $0.settings = refreshedSettings
             $0.progressPlan = Self.progressPlan(for: request, mode: retryMode)
             $0.workPlan = Self.workPlan(for: request, mode: retryMode)
-            if refreshedSettings.screenTextEnabled {
+            if refreshedSettings.screenTextEnabled || refreshedSettings.glossesEnabled {
                 $0.workPlan = Self.workPlan(for: request, mode: retryMode, settings: refreshedSettings)
             }
             $0.control = newControl

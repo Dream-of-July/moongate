@@ -75,6 +75,8 @@ struct DownloadOptionsDraft: Equatable, Sendable {
     var translationModel: String?
     /// 画面翻译. Off unless the person switches it on for this download.
     var screenText: Bool
+    /// 名词注释. Off unless the person switches it on for this download.
+    var glosses: Bool
 
     /// Keeps the exact queue-level policy until a person explicitly changes
     /// the advanced recognition choice. This preserves distinctions such as
@@ -92,6 +94,7 @@ struct DownloadOptionsDraft: Equatable, Sendable {
         localModelID = configuration.transcriptionModel
         translationModel = configuration.translationModel
         screenText = configuration.screenText
+        glosses = configuration.glosses
     }
 
     static func defaults(from settings: AppSettings) -> Self {
@@ -140,7 +143,8 @@ struct DownloadOptionsDraft: Equatable, Sendable {
             transcriptionModel: showsRecognitionOptions && recognitionChoice == .local ? localModelID : nil,
             translationModel: showsTranslationOptions ? translationModel : nil,
             subtitleStyle: subtitleStyle,
-            screenText: showsTranslationOptions && screenText
+            screenText: showsTranslationOptions && screenText,
+            glosses: showsTranslationOptions && glosses
         )
     }
 

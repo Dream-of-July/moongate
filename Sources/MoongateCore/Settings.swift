@@ -158,6 +158,11 @@ public struct AppSettings: Codable, Sendable, Equatable {
     /// 用户是否确认过「画面截图会上传到翻译服务」。没确认时一律按只发文字处理。
     public var screenTextScreenshotConsentAccepted: Bool
 
+    /// 这一个任务要不要做名词注释（给观众多半不认识的专名加一句联网查证过的说明）。和
+    /// `screenTextEnabled` 一样只存在于任务自己的设置快照里，全局设置里一直是 false；
+    /// 只有 macOS 写，没开时不写入文件。
+    public var glossesEnabled: Bool
+
     /// 实际生效的判断方式：没有确认过上传截图，就只发文字。
     public var effectiveScreenTextJudgement: ScreenTextJudgement {
         screenTextJudgement == .textWithScreenshots && screenTextScreenshotConsentAccepted
@@ -238,7 +243,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
         downloadsFolderPath: String? = nil,
         screenTextEnabled: Bool = false,
         screenTextJudgement: ScreenTextJudgement = .textWithScreenshots,
-        screenTextScreenshotConsentAccepted: Bool = false
+        screenTextScreenshotConsentAccepted: Bool = false,
+        glossesEnabled: Bool = false
     ) {
         let resolvedEngine = translationEngine ?? TranslationEngine.compatible(with: translationProvider)
         let normalizedTranslationBaseURL = Self.normalizedSingleLineField(translationBaseURL)
@@ -303,6 +309,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.screenTextEnabled = screenTextEnabled
         self.screenTextJudgement = screenTextJudgement
         self.screenTextScreenshotConsentAccepted = screenTextScreenshotConsentAccepted
+        self.glossesEnabled = glossesEnabled
     }
 
     /// 空白或空字符串都当作「没有选过」，用默认位置。
@@ -362,6 +369,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         case completionNotificationsEnabled, completionSoundEnabled
         case downloadsFolderPath
         case screenTextEnabled, screenTextJudgement, screenTextScreenshotConsentAccepted
+        case glossesEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -513,6 +521,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         screenTextScreenshotConsentAccepted = ((try? c.decodeIfPresent(
             Bool.self, forKey: .screenTextScreenshotConsentAccepted
         )) ?? nil) ?? false
+        glossesEnabled = ((try? c.decodeIfPresent(Bool.self, forKey: .glossesEnabled)) ?? nil) ?? false
     }
 
     /// 自定义编码：必须显式写出 maxBurnHeight。
@@ -588,6 +597,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         if screenTextScreenshotConsentAccepted {
             try c.encode(true, forKey: .screenTextScreenshotConsentAccepted)
         }
+        if glossesEnabled { try c.encode(true, forKey: .glossesEnabled) }
     }
 
     // MARK: 翻译目标语言（0.7 — B 的单一漏斗）
