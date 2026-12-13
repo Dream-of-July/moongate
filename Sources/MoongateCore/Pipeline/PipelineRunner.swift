@@ -1395,8 +1395,22 @@ public final class PipelineRunner {
             request: request,
             settings: settings,
             downloadFiles: downloadFiles,
-            context: context
+            context: context,
+            overlay: settings.screenTextEnabled ? Self.downloadBurnOverlay(forTranslatedSubtitle: zhSrt) : nil
         )
+    }
+
+    /// What a download-time burn adds to the picture: the on-screen text this
+    /// task just translated (and its glosses). Nil when the step did not
+    /// finish, so the burn is exactly what it is without the feature.
+    nonisolated static func downloadBurnOverlay(forTranslatedSubtitle subtitle: URL) -> BurnOverlay? {
+        guard let sidecar = ScreenTextStage.completedSidecar(forTranslatedSubtitle: subtitle),
+              let document = ScreenTextDocument.load(from: sidecar) else { return nil }
+        let cues = subtitleDocumentSidecar(forTranslatedSubtitle: subtitle)
+            .flatMap { try? Data(contentsOf: $0) }
+            .flatMap(SubtitleDocument.decode)
+            .map(BurnOverlay.cues(of:)) ?? []
+        return BurnOverlay.make(document: document, cues: cues, includeScreenText: true, includeGlosses: true)
     }
 
     // MARK: 画面翻译
@@ -1579,7 +1593,8 @@ public final class PipelineRunner {
         request: DownloadRequest,
         settings: AppSettings,
         downloadFiles: [URL],
-        context: RunContext
+        context: RunContext,
+        overlay: BurnOverlay? = nil
     ) async {
         let id = context.id
         let generation = context.generation
@@ -1610,7 +1625,8 @@ public final class PipelineRunner {
                 outputTag: outputTagKey.map { CoreL10n.t($0) },
                 subtitleFontScale: settings.subtitleFontScale.multiplier,
                 subtitleAlignment: settings.subtitlePosition.assAlignment,
-                subtitleColorBGRHex: settings.subtitleColor.assBGRHex
+                subtitleColorBGRHex: settings.subtitleColor.assBGRHex,
+                overlay: overlay
             ) { [weak self] p in
                 Task { @MainActor in
                     self?.update(id, generation: generation) {

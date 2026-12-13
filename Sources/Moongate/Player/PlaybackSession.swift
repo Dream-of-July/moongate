@@ -94,8 +94,8 @@ final class PlaybackSession {
     @ObservationIgnored var onVideoSizeChange: (() -> Void)?
 
     static let modeKey = "player.subtitleMode"
-    static let screenTextKey = "player.screenText"
-    static let glossesKey = "player.glosses"
+    static let screenTextKey = ScreenTextPreferences.showsScreenTextKey
+    static let glossesKey = ScreenTextPreferences.showsGlossesKey
     static let observerInterval = CMTime(value: 1, timescale: 30)
 
     init(defaults: UserDefaults = .standard) {
