@@ -93,6 +93,8 @@ final class GlossRealReplyTests: XCTestCase {
         ], "A fetched page and a repeated address are not search results")
         XCTAssertEqual(reply.sources.first?.title, "Meta的AI神童汪滔")
         XCTAssertNotNil(reply.sources.first?.snippet)
+        XCTAssertEqual(reply.sources.first?.queries, ["Meta 发布会 \"Muse\" 产品", "Scale AI 创始人 Alexandr Wang 简介"],
+                       "Each page keeps the words it was searched for")
 
         // A reply that says nothing about its searches.
         let bare = try parseDeepSeekWebSearchReply(Data(#"{"choices":[{"message":{"content":"a|b"}}]}"#.utf8))
@@ -126,7 +128,11 @@ final class GlossRealReplyTests: XCTestCase {
 
         // A term no page names stays unverified.
         let other = GlossVerifier.parseReply(
-            WebSearchModelReply(text: "Nat Friedman|投资人", sources: reply.sources, searchCount: 1),
+            WebSearchModelReply(
+                text: "Nat Friedman|投资人",
+                sources: reply.sources.map { var page = $0; page.queries.append("Nat Friedman"); return page },
+                searchCount: 1
+            ),
             asked: GlossFixtures.queries(["Nat Friedman"]), targetLanguage: "zh-Hans"
         )
         XCTAssertEqual(other, [GlossVerifier.Finding(term: "Nat Friedman", gloss: "投资人", sources: [])])
@@ -147,6 +153,53 @@ final class GlossRealReplyTests: XCTestCase {
             GlossVerifier.parseReply(reply, asked: GlossFixtures.queries(["Alexandr Wang"]), targetLanguage: "zh-Hans")[0].sources.isEmpty,
             "Not reported is not the same as none"
         )
+    }
+
+    func testAPageBacksOnlyATermTheSearchThatFoundItAskedAbout() throws {
+        // One search, for Muse only. Its pages also mention Alexandr Wang, whose
+        // answer is the stale one from memory: it must not pass as checked.
+        let json = Self.realReplyJSON.replacingOccurrences(
+            of: #""queries":["Meta 发布会 \"Muse\" 产品","Scale AI 创始人 Alexandr Wang 简介"]"#,
+            with: #""queries":["Meta Muse 模型"]"#
+        )
+        XCTAssertNotEqual(json, Self.realReplyJSON)
+        var reply = try parseDeepSeekWebSearchReply(Data(json.utf8))
+        XCTAssertEqual(reply.searchCount, 1)
+        reply.text = "Muse|Meta推出的AI智能体\nAlexandr Wang|Scale AI创始人兼CEO"
+        let findings = GlossVerifier.parseReply(
+            reply, asked: GlossFixtures.queries(["Muse", "Alexandr Wang"]), targetLanguage: "zh-Hans"
+        )
+        XCTAssertEqual(findings.map(\.term), ["Muse", "Alexandr Wang"])
+        XCTAssertEqual(findings[0].sources.count, 3)
+        XCTAssertEqual(findings[1].sources, [], "Mentioned on a page found for another term")
+        XCTAssertFalse(findings[1].isVerified)
+
+        // A close spelling in the query counts as asking about the name.
+        var close = reply
+        close.sources = reply.sources.map { var page = $0; page.queries = ["Alexander Wang Meta"]; return page }
+        XCTAssertFalse(GlossVerifier.parseReply(
+            close, asked: GlossFixtures.queries(["Alexandr Wang"]), targetLanguage: "zh-Hans"
+        )[0].sources.isEmpty)
+
+        // Pages whose search words the service did not report back nothing.
+        var unknown = reply
+        unknown.sources = reply.sources.map { var page = $0; page.queries = []; return page }
+        XCTAssertEqual(GlossVerifier.parseReply(
+            unknown, asked: GlossFixtures.queries(["Muse"]), targetLanguage: "zh-Hans"
+        )[0].sources, [])
+    }
+
+    func testAPageFoundByTwoSearchesKeepsTheWordsOfBoth() throws {
+        let json = #"""
+        {"choices":[{"message":{"content":"a|b","server_tool_calls":[{"calls":[
+          {"kind":"search","action":{"queries":["Muse"]},"sources":[{"type":"url","url":"https://a.example/1","title":"Muse"}]},
+          {"kind":"search","action":{"queries":["Alexandr Wang","Muse"]},"sources":[{"type":"url","url":"https://a.example/1","title":"x"}]}
+        ]}]}}]}
+        """#
+        let reply = try parseDeepSeekWebSearchReply(Data(json.utf8))
+        XCTAssertEqual(reply.sources, [
+            WebSearchSource(url: "https://a.example/1", title: "Muse", queries: ["Muse", "Alexandr Wang"]),
+        ])
     }
 
     // MARK: Matching a page to a term
@@ -175,6 +228,24 @@ final class GlossRealReplyTests: XCTestCase {
         XCTAssertFalse(supports("Alexandr Wang", "Wang Alexandr"), "Word order counts")
         XCTAssertTrue(supports("Sam Altman", "Sam Altmann said"), "One edit in 11 characters")
         XCTAssertFalse(supports("汪滔", "汪涛"), "No close spellings for Chinese characters")
+        XCTAssertFalse(supports("Mark Chen", "Mark Chan joined"), "Each word on its own: one edit in four letters")
+        XCTAssertTrue(supports("Alexandr Wang", "Alexander Wang"))
+        XCTAssertFalse(supports("Alexandr Wong", "Alexander Wang"), "A close first name does not carry another word")
+    }
+
+    func testASiblingVersionNeverBacksAProductOrModel() {
+        func supports(_ term: String, _ text: String) -> Bool { GlossSourceMatch.supports(term: term, text: text) }
+        XCTAssertFalse(supports("Gemini 3", "Gemini 2.5 Pro 发布，性能大涨"))
+        XCTAssertFalse(supports("Gemini 3", "谷歌 Gemini 2 上线"))
+        XCTAssertFalse(supports("Gemini 3", "Gemini 3.5 Flash 发布"), "Not the whole-number part of another version")
+        XCTAssertFalse(supports("iPhone 17", "iPhone 16 评测"))
+        XCTAssertFalse(supports("Llama 4", "Meta 开源 Llama 3"))
+        XCTAssertFalse(supports("GPT-5", "OpenAI 发布 GPT-4"))
+        XCTAssertTrue(supports("Gemini 3", "谷歌发布 Gemini 3，推理更强"))
+        XCTAssertTrue(supports("Gemini 3", "Gemini 3 Pro 上线"))
+        XCTAssertTrue(supports("Gemini 2.5", "Gemini 2.5 Pro 发布"))
+        XCTAssertTrue(supports("iPhone 17", "苹果 iPhone 17 发布会"))
+        XCTAssertTrue(supports("Gemmini 3", "Gemini 3 上线"), "The letters may still be a close spelling")
         XCTAssertEqual(GlossSourceMatch.levenshtein(Array("alexandr wang"), Array("alexander wang")), 1)
         XCTAssertEqual(GlossSourceMatch.levenshtein(Array(""), Array("abc")), 3)
         XCTAssertEqual(GlossSourceMatch.levenshtein(Array("kitten"), Array("sitting")), 3)

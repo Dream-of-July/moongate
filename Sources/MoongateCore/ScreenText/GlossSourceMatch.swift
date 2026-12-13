@@ -14,14 +14,21 @@ import Foundation
 ///    This is the same word test the gloss is later placed with
 ///    (`GlossInjector.occurrence`).
 /// 2. **Close spelling** (terms of Latin letters only): the term's words
-///    against every run of the same number of consecutive words of the text;
-///    a run counts when its normalised Levenshtein similarity
-///    `1 − distance / max(length)` is at least `minimumSimilarity` (0.85).
-///    That lets one source spelling of a name back another
-///    ("Alexandr Wang" — "Alexander Wang (알렉산더 왕)": one edit in 14
-///    characters, 0.93), while a word of four letters still has to match
-///    exactly (one edit there is 0.75), and "Muse" never matches "Mused".
+///    against every run of the same number of consecutive words of the text,
+///    word by word. Each pair of words must match on its own: a word with a
+///    digit in it exactly ("3" is not "2", "2.5" is one word), a word of
+///    letters exactly or with normalised Levenshtein similarity
+///    `1 − distance / max(length)` of at least `minimumSimilarity` (0.85).
+///    That lets one source spelling of a name back another ("Alexandr" —
+///    "Alexander": one edit in 9 letters, 0.89), while a word of up to six
+///    letters still has to match exactly (one edit there is at most 0.83, so
+///    "Chen" is not "Chan" and "Muse" never "Mused"), and a sibling version
+///    never backs a product or model ("Gemini 3" is not "Gemini 2.5",
+///    "iPhone 17" not "iPhone 16").
 ///    Characters of Chinese, Japanese and Korean end a word here.
+///
+/// An exact match is not taken either when the term ends in a digit and the
+/// text goes on with a decimal part there ("Gemini 3" in "Gemini 3.5").
 enum GlossSourceMatch {
     static let minimumSimilarity = 0.85
     /// Longer texts are only read this far: snippets are a few hundred characters.
@@ -31,22 +38,41 @@ enum GlossSourceMatch {
         let term = normalised(term.trimmingCharacters(in: .whitespacesAndNewlines))
         let text = normalised(String(text.prefix(maximumTextLength)))
         guard !term.isEmpty, !text.isEmpty else { return false }
-        if GlossInjector.occurrence(of: term, in: text) != nil { return true }
+        if namesExactly(term, in: text) { return true }
         guard term.unicodeScalars.contains(where: { ScreenTextFilter.script(of: $0) == .latin }),
               !term.unicodeScalars.contains(where: isCJK) else { return false }
         let wanted = words(of: term)
-        guard !wanted.isEmpty else { return false }
-        let target = Array(wanted.joined(separator: " "))
         let found = words(of: text)
-        guard found.count >= wanted.count else { return false }
+        guard !wanted.isEmpty, found.count >= wanted.count else { return false }
         for start in 0...(found.count - wanted.count) {
-            let window = Array(found[start..<(start + wanted.count)].joined(separator: " "))
-            // Lengths alone already rule most windows out.
-            let longer = Double(max(window.count, target.count))
-            guard Double(abs(window.count - target.count)) / longer <= 1 - minimumSimilarity else { continue }
-            if 1 - Double(levenshtein(window, target)) / longer >= minimumSimilarity { return true }
+            if zip(wanted, found[start..<(start + wanted.count)]).allSatisfy(closeEnough) { return true }
         }
         return false
+    }
+
+    /// The term as a word of its own, but not as the whole-number part of a
+    /// longer version number.
+    private static func namesExactly(_ term: String, in text: String) -> Bool {
+        let endsInDigit = term.last?.isNumber ?? false
+        var rest = text
+        while let found = GlossInjector.occurrence(of: term, in: rest) {
+            let tail = Array(rest[found.upperBound...].prefix(2))
+            let continues = endsInDigit && tail.count == 2 && ".,".contains(tail[0]) && tail[1].isNumber
+            if !continues { return true }
+            rest = String(rest[found.upperBound...])
+        }
+        return false
+    }
+
+    /// One word of the term against one of the text.
+    private static func closeEnough(_ wanted: String, _ found: String) -> Bool {
+        if wanted == found { return true }
+        if wanted.contains(where: \.isNumber) || found.contains(where: \.isNumber) { return false }
+        let a = Array(wanted), b = Array(found)
+        let longer = Double(max(a.count, b.count))
+        // Lengths alone already rule most words out.
+        guard Double(abs(a.count - b.count)) / longer <= 1 - minimumSimilarity else { return false }
+        return 1 - Double(levenshtein(a, b)) / longer >= minimumSimilarity
     }
 
     /// Case and width folded, compatibility forms composed, and the several
@@ -56,14 +82,19 @@ enum GlossSourceMatch {
         return String(folded.map { "·・‧•∙".contains($0) ? "·" : $0 })
     }
 
-    /// Runs of letters and digits; Chinese, Japanese and Korean characters,
-    /// spaces and punctuation separate them.
+    /// Runs of letters and digits; a point or comma between two digits stays
+    /// in the word ("2.5"). Chinese, Japanese and Korean characters, spaces and
+    /// other punctuation separate them.
     private static func words(of text: String) -> [String] {
         var words: [String] = []
         var current = ""
-        for character in text {
+        let characters = Array(text)
+        for (index, character) in characters.enumerated() {
             let cjk = character.unicodeScalars.first.map(isCJK) ?? false
             if (character.isLetter || character.isNumber) && !cjk {
+                current.append(character)
+            } else if ".,".contains(character), current.last?.isNumber == true,
+                      index + 1 < characters.count, characters[index + 1].isNumber {
                 current.append(character)
             } else if !current.isEmpty {
                 words.append(current)

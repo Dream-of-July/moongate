@@ -9,8 +9,8 @@ import MoongateMobileCore
 /// flattened to one short line and loses everything that means something to a
 /// subtitle renderer. A source counts only when the service itself returned it
 /// (a page its search found, or a citation it placed on that line), it is a
-/// plain http(s) address, and — for a found page — its title or snippet names
-/// the term (`GlossSourceMatch`). Whatever the model writes as a link proves
+/// plain http(s) address, and — for a found page — the search that found it
+/// asked about the term and its title or snippet names it (`GlossSourceMatch`). Whatever the model writes as a link proves
 /// nothing and is not read.
 struct GlossVerifier: Sendable {
     /// One term to look up.
@@ -125,8 +125,13 @@ struct GlossVerifier: Sendable {
     /// A source backs a line when the service returned it and either
     /// - it is a citation whose text range (Unicode code points of the reply)
     ///   falls in that line, or
-    /// - it is a page the search found (or a citation without a position)
-    ///   whose title or snippet names the term (`GlossSourceMatch.supports`).
+    /// - it is a citation without a position whose title names the term, or
+    /// - it is a page the search found for words that name the term (one of
+    ///   the queries of the search that found it, `GlossSourceMatch.supports`)
+    ///   and whose title or snippet names the term too. A page found while
+    ///   looking up another term proves nothing about this one, even when it
+    ///   mentions it: the answer for this one may still come from memory. A
+    ///   page whose queries the service did not report backs nothing.
     ///   DeepSeek's real replies carry the found pages and no citations.
     /// When the service reports that it ran no search at all, nothing in the
     /// reply is backed: every finding of the batch stays unverified.
@@ -141,8 +146,10 @@ struct GlossVerifier: Sendable {
         let cited = reply.citations.compactMap { citation -> (url: String, title: String?, range: Range<Int>?)? in
             validSourceURL(citation.url).map { ($0, citation.title, citation.range) }
         }
-        let pages = reply.sources.compactMap { source -> (url: String, text: String)? in
-            validSourceURL(source.url).map { ($0, [source.title, source.snippet].compactMap { $0 }.joined(separator: "\n")) }
+        let pages = reply.sources.compactMap { source -> (url: String, text: String, queries: [String])? in
+            validSourceURL(source.url).map {
+                ($0, [source.title, source.snippet].compactMap { $0 }.joined(separator: "\n"), source.queries)
+            }
         }
         var termsByKey: [String: String] = [:]
         for query in asked where termsByKey[query.term.lowercased()] == nil { termsByKey[query.term.lowercased()] = query.term }
@@ -174,7 +181,9 @@ struct GlossVerifier: Sendable {
                         add(citation.url)
                     }
                 }
-                for page in pages where GlossSourceMatch.supports(term: term, text: page.text) {
+                for page in pages
+                where page.queries.contains(where: { GlossSourceMatch.supports(term: term, text: $0) })
+                    && GlossSourceMatch.supports(term: term, text: page.text) {
                     add(page.url)
                 }
             }

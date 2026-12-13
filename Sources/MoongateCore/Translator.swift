@@ -2419,6 +2419,15 @@ struct WebSearchSource: Sendable, Equatable {
     var url: String
     var title: String?
     var snippet: String?
+    /// 搜到它的那次（或那几次）搜索用的检索词（`action.queries`）。服务没报时为空。
+    var queries: [String]
+
+    init(url: String, title: String? = nil, snippet: String? = nil, queries: [String] = []) {
+        self.url = url
+        self.title = title
+        self.snippet = snippet
+        self.queries = queries
+    }
 }
 
 /// 带联网搜索的一次模型回复。`text` 保持原样（不去首尾空白），来源的位置才对得上。
@@ -2516,7 +2525,8 @@ func makeDeepSeekWebSearchRequest(
 /// 解析带联网搜索的 Chat Completions 回复：
 /// - 正文在 `choices[0].message.content`；
 /// - 搜到的网页在 `choices[0].message.server_tool_calls[].calls[]` 里 `kind == "search"` 的
-///   `sources[]`（`{type:"url", url, title, snippet, site_name, published_at, site_icon}`）；
+///   `sources[]`（`{type:"url", url, title, snippet, site_name, published_at, site_icon}`），
+///   那次搜索的检索词在同一条的 `action.queries[]`，随网页一起留下；
 /// - 句子级来源（若有）在 `message.annotations`，每条是 `{"type":"url_citation","url_citation":{url,title,
 ///   start_index,end_index}}`（也接受字段直接平铺在条目上的写法）。没有来源时服务不带这个键；
 /// - 实际搜了几次在 `usage.server_tool_use.tool_search`。
@@ -2553,18 +2563,28 @@ func parseDeepSeekWebSearchReply(_ data: Data) throws -> WebSearchModelReply {
         citations.append(WebSearchCitation(url: url, title: fields["title"] as? String, range: range))
     }
     var sources: [WebSearchSource] = []
-    var seenURLs = Set<String>()
+    var indexByURL: [String: Int] = [:]
     for case let step as [String: Any] in message["server_tool_calls"] as? [Any] ?? [] {
         for case let call as [String: Any] in step["calls"] as? [Any] ?? [] {
             // A search call; a page fetch (`read_url`) carries `page`, not `sources`.
             if let kind = call["kind"] as? String, kind != "search" { continue }
+            let queries = ((call["action"] as? [String: Any])?["queries"] as? [Any] ?? []).compactMap { $0 as? String }
             for case let source as [String: Any] in call["sources"] as? [Any] ?? [] {
                 if let type = source["type"] as? String, type != "url" { continue }
-                guard let url = source["url"] as? String, seenURLs.insert(url).inserted else { continue }
+                guard let url = source["url"] as? String else { continue }
+                if let index = indexByURL[url] {
+                    // Found again by another search: it was found for those words too.
+                    for query in queries where !sources[index].queries.contains(query) {
+                        sources[index].queries.append(query)
+                    }
+                    continue
+                }
+                indexByURL[url] = sources.count
                 sources.append(WebSearchSource(
                     url: url,
                     title: source["title"] as? String,
-                    snippet: source["snippet"] as? String
+                    snippet: source["snippet"] as? String,
+                    queries: queries
                 ))
             }
         }
