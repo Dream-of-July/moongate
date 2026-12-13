@@ -12,6 +12,20 @@ public enum NetscapeCookieFile {
         public let expiresEpochSeconds: Int?
         public let name: String
         public let value: String
+        public let includeSubdomains: Bool
+
+        public init(
+            domain: String, path: String, isSecure: Bool, expiresEpochSeconds: Int?,
+            name: String, value: String, includeSubdomains: Bool? = nil
+        ) {
+            self.domain = domain
+            self.path = path
+            self.isSecure = isSecure
+            self.expiresEpochSeconds = expiresEpochSeconds
+            self.name = name
+            self.value = value
+            self.includeSubdomains = includeSubdomains ?? domain.hasPrefix(".")
+        }
     }
 
     /// 凭证文件创建属性：POSIX 平台 0600；Windows 无 POSIX 权限位（详见 docs/WINDOWS.md）。
@@ -56,44 +70,76 @@ public enum NetscapeCookieFile {
             ].joined(separator: "\t"))
         }
 
+        let data = Data((lines.joined(separator: "\n") + "\n").utf8)
+        try writeSecurely(data, to: url)
+    }
+
+    /// 先在同目录写完 0600 临时文件，再提交；失败只清理本次创建的临时文件。
+    static func writeSecurely(_ data: Data, to url: URL, replacingExisting: Bool = true) throws {
         let fm = FileManager.default
         try fm.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true
         )
-        let data = Data((lines.joined(separator: "\n") + "\n").utf8)
-        // createFile 带权限一步创建（覆盖旧文件），不存在先写 0644 再收紧的窗口期。
-        let created = fm.createFile(
-            atPath: url.path,
-            contents: data,
-            attributes: Self.secureFileAttributes
-        )
-        guard created else {
-            try? fm.removeItem(at: url)
-            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path])
+        var isDirectory: ObjCBool = false
+        if fm.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: url.path])
         }
+        let temp = url.deletingLastPathComponent()
+            .appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        guard fm.createFile(
+            atPath: temp.path,
+            contents: nil,
+            attributes: Self.secureFileAttributes
+        ) else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: temp.path])
+        }
+        var ownsTemporaryFile = true
+        defer {
+            if ownsTemporaryFile { try? fm.removeItem(at: temp) }
+        }
+        let handle = try FileHandle(forWritingTo: temp)
+        do {
+            try handle.write(contentsOf: data)
+            try handle.synchronize()
+            try handle.close()
+        } catch {
+            try? handle.close()
+            throw error
+        }
+        if replacingExisting && fm.fileExists(atPath: url.path) {
+            _ = try fm.replaceItemAt(url, withItemAt: temp, options: .usingNewMetadataOnly)
+        } else {
+            try fm.moveItem(at: temp, to: url)
+        }
+        ownsTemporaryFile = false
     }
 
     /// 读取 Netscape 格式 cookies 文件，跳过注释、空行与字段不足的行。
     public static func read(from url: URL) throws -> [Record] {
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
         let content = try String(contentsOf: url, encoding: .utf8)
-        var records: [Record] = []
-        for rawLine in content.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = rawLine.trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
-            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
-            let fields = line.components(separatedBy: "\t")
-            guard fields.count >= 7 else { continue }
-            let expiry = Int(fields[4]).flatMap { $0 > 0 ? $0 : nil }
-            records.append(Record(
-                domain: fields[0],
-                path: fields[2],
-                isSecure: fields[3].caseInsensitiveCompare("TRUE") == .orderedSame,
-                expiresEpochSeconds: expiry,
-                name: fields[5],
-                value: fields[6]
-            ))
+        return content.components(separatedBy: "\n").compactMap(parseRecord)
+    }
+
+    static func parseRecord(_ rawLine: String) -> Record? {
+        var line = rawLine.trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+        if line.hasPrefix("#HttpOnly_") {
+            line.removeFirst("#HttpOnly_".count)
+        } else if line.hasPrefix("#") {
+            return nil
         }
-        return records
+        let fields = line.components(separatedBy: "\t")
+        guard fields.count >= 7, !fields[0].isEmpty else { return nil }
+        let expiry = Int(fields[4]).flatMap { $0 > 0 ? $0 : nil }
+        return Record(
+            domain: fields[0],
+            path: fields[2],
+            isSecure: fields[3].caseInsensitiveCompare("TRUE") == .orderedSame,
+            expiresEpochSeconds: expiry,
+            name: fields[5],
+            value: fields[6],
+            includeSubdomains: fields[1].caseInsensitiveCompare("TRUE") == .orderedSame
+        )
     }
 
     /// 为指定 URL 从 Netscape jar 生成 HTTP Cookie header。
@@ -105,7 +151,9 @@ public enum NetscapeCookieFile {
         let pairs = ((try? read(from: fileURL)) ?? []).filter { record in
             if record.isSecure && !isHTTPS { return false }
             if let expiry = record.expiresEpochSeconds, expiry <= now { return false }
-            if !CookieSites.domainMatches(host: host, cookieDomain: record.domain) { return false }
+            if !CookieSites.requestDomainMatches(
+                host: host, cookieDomain: record.domain, includeSubdomains: record.includeSubdomains
+            ) { return false }
             let cookiePath = record.path.isEmpty ? "/" : record.path
             return requestPath == cookiePath
                 || requestPath.hasPrefix(cookiePath.hasSuffix("/") ? cookiePath : cookiePath + "/")

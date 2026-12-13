@@ -423,4 +423,169 @@ final class CookieSitesTests: XCTestCase {
         XCTAssertNotEqual(CookieSites.authSignature(CookieSites.youtube, cookies: otherAccount), saved)
         XCTAssertTrue(CookieSites.authSignature(CookieSites.youtube, cookies: []).isEmpty)
     }
+
+    // MARK: - Netscape 域范围、HttpOnly 行与原子写入
+
+    func testCookieHeaderHonorsNetscapeDomainScope() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moongate-cookie-scope-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("cookies.txt")
+        let cases: [(domain: String, includeSubdomains: String, host: String, expected: String?)] = [
+            ("example.test", "FALSE", "example.test", "scope=fixture"),
+            ("example.test", "FALSE", "www.example.test", nil),
+            (".example.test", "FALSE", "www.example.test", nil),
+            ("example.test", "TRUE", "www.example.test", "scope=fixture"),
+            (".example.test", "TRUE", "example.test", "scope=fixture"),
+            (".private.example.test", "TRUE", "example.test", nil),
+            ("private.example.test", "FALSE", "example.test", nil),
+            (".example.test", "TRUE", "otherexample.test", nil),
+            ("example.test", "invalid", "www.example.test", nil),
+        ]
+        for item in cases {
+            try "\(item.domain)\t\(item.includeSubdomains)\t/\tFALSE\t0\tscope\tfixture\n"
+                .write(to: file, atomically: true, encoding: .utf8)
+            XCTAssertEqual(
+                NetscapeCookieFile.cookieHeader(for: URL(string: "https://\(item.host)/")!, from: file),
+                item.expected,
+                "domain=\(item.domain), includeSubdomains=\(item.includeSubdomains), host=\(item.host)"
+            )
+        }
+    }
+
+    func testReadAndCookieHeaderKeepHttpOnlyRows() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moongate-cookie-httponly-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("cookies.txt")
+        try [
+            "# Netscape HTTP Cookie File",
+            "# ordinary comment",
+            "#HttpOnly_\tTRUE\t/\tTRUE\t0\tmalformed\tfixture",
+            "#HttpOnly_.example.test\tTRUE\t/\tTRUE\t0\thttp_only\tfixture",
+        ].joined(separator: "\r\n").appending("\r\n").write(to: file, atomically: true, encoding: .utf8)
+
+        let records = try NetscapeCookieFile.read(from: file)
+        XCTAssertEqual(records.map(\.name), ["http_only"])
+        XCTAssertEqual(records.first?.domain, ".example.test")
+        XCTAssertEqual(
+            NetscapeCookieFile.cookieHeader(for: URL(string: "https://www.example.test/")!, from: file),
+            "http_only=fixture"
+        )
+        XCTAssertNil(NetscapeCookieFile.cookieHeader(for: URL(string: "http://example.test/")!, from: file))
+    }
+
+    func testWritePreservesHostOnlyAndDomainCookieScope() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moongate-cookie-export-scope-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("cookies.txt")
+        try NetscapeCookieFile.write(cookies: [
+            cookie(domain: "example.test", name: "host_only", value: "fixture"),
+            cookie(domain: ".example.test", name: "domain_wide", value: "fixture"),
+        ], to: file)
+
+        XCTAssertEqual(
+            NetscapeCookieFile.cookieHeader(for: URL(string: "https://www.example.test/")!, from: file),
+            "domain_wide=fixture"
+        )
+    }
+
+    func testMigrationKeepsHttpOnlyRowsAndTheirHostScope() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moongate-cookie-migrate-httponly-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let legacy = dir.appendingPathComponent("cookies.txt")
+        let cookieDir = dir.appendingPathComponent("cookies", isDirectory: true)
+        let line = "#HttpOnly_.youtube.com\tFALSE\t/\tTRUE\t0\tmigration_scope\tfixture"
+        try (line + "\r\n").write(to: legacy, atomically: true, encoding: .utf8)
+
+        CookieMigration.migrateGlobalToPerSite(legacyGlobal: legacy, cookieDirectory: cookieDir)
+
+        let target = cookieDir.appendingPathComponent("youtube.txt")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacy.path))
+        XCTAssertEqual(
+            NetscapeCookieFile.cookieHeader(for: URL(string: "https://youtube.com/")!, from: target),
+            "migration_scope=fixture"
+        )
+        XCTAssertNil(NetscapeCookieFile.cookieHeader(for: URL(string: "https://www.youtube.com/")!, from: target))
+        XCTAssertTrue((try String(contentsOf: target, encoding: .utf8)).contains(line))
+    }
+
+    func testMigrationPreservesLegacyWhenDirectoryCreationFailsAndCanRetry() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory
+            .appendingPathComponent("moongate-cookie-migrate-retry-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let legacy = dir.appendingPathComponent("cookies.txt")
+        let cookieDir = dir.appendingPathComponent("cookies")
+        let original = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tmigration\tfixture\n"
+        try original.write(to: legacy, atomically: true, encoding: .utf8)
+        try "directory blocker".write(to: cookieDir, atomically: true, encoding: .utf8)
+
+        CookieMigration.migrateGlobalToPerSite(legacyGlobal: legacy, cookieDirectory: cookieDir)
+
+        XCTAssertEqual(try? String(contentsOf: legacy, encoding: .utf8), original)
+        XCTAssertEqual(try String(contentsOf: cookieDir, encoding: .utf8), "directory blocker")
+        try fm.removeItem(at: cookieDir)
+        CookieMigration.migrateGlobalToPerSite(legacyGlobal: legacy, cookieDirectory: cookieDir)
+
+        XCTAssertFalse(fm.fileExists(atPath: legacy.path))
+        XCTAssertEqual(
+            NetscapeCookieFile.cookieHeader(
+                for: URL(string: "https://youtube.com/")!,
+                from: cookieDir.appendingPathComponent("youtube.txt")
+            ),
+            "migration=fixture"
+        )
+    }
+
+    func testWriteFailurePreservesExistingTargetAndCleansTemporaryFile() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory
+            .appendingPathComponent("moongate-cookie-write-failure-\(UUID().uuidString)", isDirectory: true)
+        let target = dir.appendingPathComponent("cookies.txt", isDirectory: true)
+        try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let marker = target.appendingPathComponent("existing.txt")
+        try "existing target".write(to: marker, atomically: true, encoding: .utf8)
+
+        XCTAssertThrowsError(try NetscapeCookieFile.write(
+            cookies: [cookie(domain: "example.test", name: "replacement", value: "fixture")], to: target
+        ))
+
+        XCTAssertEqual(try? String(contentsOf: marker, encoding: .utf8), "existing target")
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: dir.path), ["cookies.txt"])
+    }
+
+    func testWriteAtomicallyReplacesTargetWithoutChangingExistingHardLink() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory
+            .appendingPathComponent("moongate-cookie-write-atomic-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let target = dir.appendingPathComponent("cookies.txt")
+        let previous = dir.appendingPathComponent("previous.txt")
+        try "previous jar".write(to: target, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: target.path)
+        try fm.linkItem(at: target, to: previous)
+
+        try NetscapeCookieFile.write(
+            cookies: [cookie(domain: "example.test", name: "replacement", value: "fixture")], to: target
+        )
+
+        XCTAssertEqual(try String(contentsOf: previous, encoding: .utf8), "previous jar")
+        XCTAssertEqual(
+            NetscapeCookieFile.cookieHeader(for: URL(string: "https://example.test/")!, from: target),
+            "replacement=fixture"
+        )
+        let permissions = try XCTUnwrap(fm.attributesOfItem(atPath: target.path)[.posixPermissions] as? NSNumber)
+        XCTAssertEqual(permissions.intValue & 0o777, 0o600)
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: dir.path)), ["cookies.txt", "previous.txt"])
+    }
 }

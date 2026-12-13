@@ -78,7 +78,8 @@ func parseSRT(_ raw: String) -> [SubtitleCue] {
             index: index, start: anchor.start, end: anchor.end,
             text: textLines.joined(separator: "\n")
         ))
-        nextIndex = index + 1
+        let (followingIndex, overflow) = index.addingReportingOverflow(1)
+        nextIndex = overflow ? 1 : followingIndex
     }
     return cues
 }
@@ -511,23 +512,12 @@ private func isCJKSubtitleCharacter(_ char: Character) -> Bool {
 
 /// 把 "HH:MM:SS,mmm"（或用 "." 作毫秒分隔）解析为秒。失败返回 nil。
 func srtTimeToSeconds(_ s: String) -> Double? {
-    let normalized = s.replacingOccurrences(of: ",", with: ".")
-    let parts = normalized.split(separator: ":")
-    guard parts.count == 3, let h = Int(parts[0]), let m = Int(parts[1]) else { return nil }
-    guard let sec = Double(parts[2]) else { return nil }
-    return Double(h) * 3600 + Double(m) * 60 + sec
+    SubtitleTimecode.seconds(fromSRTTime: s)
 }
 
 /// 秒转回 "HH:MM:SS,mmm"。
 func secondsToSRTTime(_ seconds: Double) -> String {
-    let clamped = max(0, seconds)
-    let totalMS = Int((clamped * 1000).rounded())
-    let ms = totalMS % 1000
-    let totalSec = totalMS / 1000
-    let s = totalSec % 60
-    let m = (totalSec / 60) % 60
-    let h = totalSec / 3600
-    return String(format: "%02d:%02d:%02d,%03d", h, m, s, ms)
+    SubtitleTimecode.srtTime(from: seconds)
 }
 
 /// 清洗字幕：

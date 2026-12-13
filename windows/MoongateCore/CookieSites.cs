@@ -82,7 +82,7 @@ public static class CookieSites
         return site.AllowedCookieDomains.Any(allowed => d == allowed || d.EndsWith("." + allowed));
     }
 
-    /// <summary>cookie 的 domain 是否可用于当前 host。用于未注册站点的动态 jar。</summary>
+    /// <summary>cookie 的 domain 是否与 host 相关。用于动态 jar 收集，不用于请求发送。</summary>
     public static bool DomainMatches(string host, string cookieDomain)
     {
         var h = NormalizeHost(host);
@@ -91,6 +91,15 @@ public static class CookieSites
         if (h == d || d.EndsWith("." + h)) return true;
         // 允许父域 cookie（例如 host=cn.example.com, cookieDomain=.example.com）。
         return d.Contains('.') && h.EndsWith("." + d);
+    }
+
+    /// <summary>请求发送规则：host-only 只匹配本域，domain cookie 可匹配后代域，均不可向父域发送。</summary>
+    public static bool RequestDomainMatches(string host, string cookieDomain, bool includeSubdomains)
+    {
+        var h = NormalizeHost(host);
+        var d = NormalizeHost(cookieDomain);
+        if (h.Length == 0 || d.Length == 0) return false;
+        return h == d || (includeSubdomains && h.EndsWith("." + d, StringComparison.Ordinal));
     }
 
     /// <summary>记录里是否存在该站点的认证 cookie（且域名属于该站点）——用于「是否真正登录」判定。</summary>

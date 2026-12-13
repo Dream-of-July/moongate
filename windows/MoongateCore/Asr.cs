@@ -142,9 +142,8 @@ public sealed class AsrAudioActivity
     {
         SilenceRanges = silenceRanges
             .Where(range => double.IsFinite(range.StartSeconds)
-                && double.IsFinite(range.EndSeconds)
-                && range.EndSeconds > range.StartSeconds
-                && range.EndSeconds >= 0)
+                && SrtTools.IsSupportedSeconds(range.EndSeconds)
+                && range.EndSeconds > range.StartSeconds)
             .OrderBy(range => range.StartSeconds)
             .ThenBy(range => range.EndSeconds)
             .ToList();
@@ -649,11 +648,8 @@ public static class AsrTranscriptMapper
         {
             var text = LocalAsrSubtitleTimingPlanner.CleanedSpeechText(word.Text);
             if (text.Length == 0
-                || double.IsNaN(word.StartSeconds)
-                || double.IsInfinity(word.StartSeconds)
-                || double.IsNaN(word.EndSeconds)
-                || double.IsInfinity(word.EndSeconds)
-                || word.StartSeconds < 0
+                || !SrtTools.IsSupportedSeconds(word.StartSeconds)
+                || !SrtTools.IsSupportedSeconds(word.EndSeconds)
                 || word.EndSeconds < word.StartSeconds)
             {
                 continue;
@@ -787,12 +783,18 @@ public static class AsrTranscriptMapper
     public static IReadOnlyList<SubtitleCue> SourceCues(
         AsrTranscript transcript,
         SubtitleTimingProfile profile = SubtitleTimingProfile.Speech,
-        AsrAudioActivity? audioActivity = null) =>
-        WhisperCueRetimer.Retime(
+        AsrAudioActivity? audioActivity = null)
+    {
+        if (transcript.DurationSeconds is { } duration && !SrtTools.IsSupportedSeconds(duration))
+        {
+            return [];
+        }
+        return WhisperCueRetimer.Retime(
             LocalAsrSubtitleTimingPlanner.PlanCues(SourceFragments(transcript, profile, audioActivity), transcript.DurationSeconds, profile),
             transcript.DurationSeconds,
             profile,
             audioActivity);
+    }
 
     /// <summary>
     /// Detect the content-type timing profile from the filename and a first-pass (Speech) cue
