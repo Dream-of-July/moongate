@@ -170,22 +170,83 @@ final class GlossPipelineTests: XCTestCase {
         XCTAssertFalse(item.partialFailure)
     }
 
-    func testFinishedGlossesAreKeptAndNothingIsAskedAgain() async throws {
-        let fake = FakeGlosses()
-        let runner = makeRunner(glosses: fake)
+    func testGlossesAreMadeAgainForATranslationThatWasMadeAgain() async throws {
+        // The second translation writes the name differently; the search answers for
+        // whatever it is asked about.
+        let fake = FakeGlosses(
+            pick: { user in user.contains("萨姆·奥尔特曼") ? "1|萨姆·奥尔特曼|人物" : "1|山姆·奥特曼|人物" },
+            search: { user in
+                let term = String(user.prefix { $0 != "|" })
+                let text = "\(term)|OpenAI CEO"
+                return WebSearchModelReply(text: text, citations: [
+                    GlossFixtures.citation("https://example.org/altman", covering: "OpenAI CEO", in: text),
+                ])
+            }
+        )
+        let translator = DocumentWritingTranslator()
+        let runner = makeRunner(glosses: fake, translator: translator)
         let (id, _) = try enqueue(in: runner, mode: .srtOnly, glosses: true)
+        let translated = directory.appendingPathComponent("video.local-asr.en.zh.srt")
+        let sidecar = ScreenTextDocument.sidecarURL(forTranslatedSubtitle: translated)
 
         XCTAssertTrue(runner.start(id: id))
         _ = try await waitFor(id, in: runner) { $0.stage == .done }
         XCTAssertEqual(fake.search.calls.count, 1)
+        XCTAssertEqual(ScreenTextDocument.load(from: sidecar)?.glosses.map(\.term), ["山姆·奥特曼"])
 
-        // The same task once more: the translation is done again, the finished glosses are not.
+        // The same task once more: the translation is done again, into the same file.
+        // The glosses of the old wording would match nothing and quietly go missing.
+        translator.rename("山姆·奥特曼", to: "萨姆·奥尔特曼")
         runner.retry(id)
         let item = try await waitFor(id, in: runner) { $0.stage == .done && $0.task == nil }
-        XCTAssertEqual(fake.pick.calls.count, 1)
-        XCTAssertEqual(fake.search.calls.count, 1)
+        XCTAssertEqual(fake.pick.calls.count, 2)
+        XCTAssertEqual(fake.search.calls.count, 2)
+        XCTAssertEqual(ScreenTextDocument.load(from: sidecar)?.glosses.map(\.term), ["萨姆·奥尔特曼"])
+        XCTAssertNotNil(GlossStage.completedSidecar(forTranslatedSubtitle: translated))
         XCTAssertTrue(item.resultFiles.contains { ScreenTextDocument.isSidecarFileName($0.lastPathComponent) })
         XCTAssertNil(item.screenTextNote)
+    }
+
+    func testOldGlossesDoNotOutliveANewTranslationWhenTheStepThenFails() async throws {
+        let failing = LockedFlag()
+        let fake = FakeGlosses(search: { _ in
+            if failing.isSet { throw MoongateError.translateFailed("HTTP 500") }
+            return GlossFixtures.searchReply()
+        })
+        let runner = makeRunner(glosses: fake)
+        let (id, _) = try enqueue(in: runner, mode: .srtOnly, glosses: true)
+        let translated = directory.appendingPathComponent("video.local-asr.en.zh.srt")
+
+        XCTAssertTrue(runner.start(id: id))
+        _ = try await waitFor(id, in: runner) { $0.stage == .done }
+        XCTAssertNotNil(GlossStage.completedSidecar(forTranslatedSubtitle: translated))
+
+        failing.set()
+        runner.retry(id)
+        let item = try await waitFor(id, in: runner) { $0.stage == .done && $0.task == nil }
+        XCTAssertEqual(item.screenTextNote, CoreL10n.t(L.Glosses.noteNotFinished, "HTTP 500"))
+        XCTAssertNil(GlossStage.completedSidecar(forTranslatedSubtitle: translated), "Not done for this translation")
+        XCTAssertEqual(
+            ScreenTextDocument.load(from: ScreenTextDocument.sidecarURL(forTranslatedSubtitle: translated))?.glosses, []
+        )
+    }
+
+    func testExplanationsWithoutAnySourceLeaveANote() async throws {
+        // The service cited nothing: every explanation is kept unchecked and none is shown.
+        let fake = FakeGlosses(search: { _ in WebSearchModelReply(text: "山姆·奥特曼|OpenAI CEO\n英伟达|美国芯片公司") })
+        let runner = makeRunner(glosses: fake)
+        let (id, _) = try enqueue(in: runner, mode: .srtOnly, glosses: true)
+
+        XCTAssertTrue(runner.start(id: id))
+        let item = try await waitFor(id, in: runner) { $0.stage == .done }
+
+        XCTAssertEqual(
+            item.screenTextNote,
+            CoreL10n.t(L.Glosses.noteNotFinished, CoreL10n.t(L.Glosses.reasonNoSources))
+        )
+        XCTAssertFalse(item.partialFailure)
+        XCTAssertNil(item.progressPhase)
+        XCTAssertTrue(item.resultFiles.contains { ScreenTextDocument.isSidecarFileName($0.lastPathComponent) })
     }
 
     func testCancellingWhileTermsAreLookedUpCancelsTheTask() async throws {
@@ -341,10 +402,14 @@ final class GlossPipelineTests: XCTestCase {
 
     // MARK: Fixtures
 
-    private func makeRunner(glosses: FakeGlosses, burner: OverlayRecordingBurner = OverlayRecordingBurner()) -> PipelineRunner {
+    private func makeRunner(
+        glosses: FakeGlosses,
+        burner: OverlayRecordingBurner = OverlayRecordingBurner(),
+        translator: DocumentWritingTranslator = DocumentWritingTranslator()
+    ) -> PipelineRunner {
         let runner = PipelineRunner(
             engine: GlossNoDownloadEngine(),
-            makeTranslator: { _ in DocumentWritingTranslator() },
+            makeTranslator: { _ in translator },
             makeBurner: { burner },
             needsHEVCRelabel: { _ in false }
         )
@@ -536,6 +601,12 @@ private final class FakeGlosses: @unchecked Sendable {
 
 /// Writes the translated subtitle and the cue-by-cue document, as the real translator does.
 private final class DocumentWritingTranslator: SubtitleTranslator, @unchecked Sendable {
+    private let lock = NSLock()
+    private var renaming: (from: String, to: String)?
+
+    /// From now on the translation writes `from` as `to`, as another run of a model may.
+    func rename(_ from: String, to: String) { lock.withLock { renaming = (from, to) } }
+
     func translate(
         srtFile: URL,
         style: SubtitleStyle,
@@ -546,9 +617,28 @@ private final class DocumentWritingTranslator: SubtitleTranslator, @unchecked Se
             in: srtFile.deletingLastPathComponent(),
             name: srtFile.deletingPathExtension().appendingPathExtension("zh.srt").lastPathComponent
         )
+        if let renaming = lock.withLock({ renaming }) {
+            let srt = try String(contentsOf: output, encoding: .utf8)
+            try srt.replacingOccurrences(of: renaming.from, with: renaming.to)
+                .write(to: output, atomically: true, encoding: .utf8)
+            let cues = GlossFixtures.cues.map { cue -> SubtitleDocument.Cue in
+                var cue = cue
+                cue.translation = cue.translation?.replacingOccurrences(of: renaming.from, with: renaming.to)
+                return cue
+            }
+            try SubtitleDocument(targetLanguage: "zh-Hans", style: .translationOnly, cues: cues).encodedData()
+                .write(to: SubtitleDocument.sidecarURL(forTranslatedSubtitle: output))
+        }
         progress(1)
         return output
     }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
 }
 
 /// Keeps what each burn was given to add to the picture.

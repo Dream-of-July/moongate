@@ -827,5 +827,7 @@ extension LocalizationTables {
         L.Glosses.noteNotFinished: "Term glosses did not finish: %@",
         L.Glosses.noteResumeSkipped: "Term glosses were not finished. Retry to do them.",
         L.Glosses.reasonNoSubtitleDocument: "the subtitle document of this translation is missing",
+        L.Glosses.reasonNoSources: "no reliable source was found",
+        L.Glosses.reasonUnreadableSidecar: "the existing on-screen text file cannot be read",
     ]
 }

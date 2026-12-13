@@ -827,5 +827,7 @@ extension LocalizationTables {
         L.Glosses.noteNotFinished: "名词注释没完成：%@",
         L.Glosses.noteResumeSkipped: "名词注释没做完，重试可补做",
         L.Glosses.reasonNoSubtitleDocument: "找不到这份译文的字幕稿",
+        L.Glosses.reasonNoSources: "没有查到可靠来源",
+        L.Glosses.reasonUnreadableSidecar: "现有的画面翻译文件读不了",
     ]
 }

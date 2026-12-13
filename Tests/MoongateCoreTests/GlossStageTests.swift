@@ -237,7 +237,7 @@ final class GlossStageTests: XCTestCase {
         let lines = (0..<(GlossPicker.chunkSize + 5)).map {
             GlossFixtures.line($0, start: Double($0) * 5, $0 == 0 ? "山姆·奥特曼来了" : "第\($0)句|带竖线")
         }
-        let sender = GlossFakeTextSender { user in user.hasPrefix("1|") ? "1|山姆·奥特曼|人物" : "" }
+        let sender = GlossFakeTextSender { user in user.hasPrefix("1|") ? "1|山姆·奥特曼|人物" : GlossPicker.nothingToPick }
         let candidates = try await GlossPicker(settings: GlossFixtures.settings(), sender: sender.send)
             .pick(lines: lines, targetLanguage: "zh-Hans", videoContext: "标题")
         XCTAssertEqual(candidates.map(\.term), ["山姆·奥特曼"])
@@ -245,6 +245,100 @@ final class GlossStageTests: XCTestCase {
         XCTAssertTrue(sender.calls[0].user.contains("2|第1句/带竖线"), "A separator inside a cue would shift the fields")
         XCTAssertTrue(sender.calls[1].user.hasPrefix("151|"))
         XCTAssertTrue(try XCTUnwrap(sender.calls[0].system).contains("标题"))
+    }
+
+    func testAChunkWithNothingToPickIsAnAnswerTheRealSenderAccepts() async throws {
+        // Through the sender the app uses, against a stub: a reply without any text is an
+        // error there, so the prompt must ask for a line that says "nothing".
+        URLProtocol.registerClass(GlossSearchURLProtocol.self)
+        defer {
+            URLProtocol.unregisterClass(GlossSearchURLProtocol.self)
+            GlossSearchURLProtocol.reset()
+        }
+        func answer(_ content: String) throws -> (Int, String) {
+            let body: [String: Any] = ["choices": [["finish_reason": "stop", "message": ["content": content]]]]
+            return (200, String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self))
+        }
+        let system = GlossPicker.systemPrompt(targetLanguageDisplayName: "简体中文")
+        XCTAssertTrue(system.contains("只输出一行：\(GlossPicker.nothingToPick)"), system)
+        XCTAssertFalse(system.contains("什么都不输出"), "An empty reply is an error to the sender")
+        GlossSearchURLProtocol.reset(responses: [
+            try answer("1|山姆·奥特曼|人物"),
+            try answer(GlossPicker.nothingToPick),
+        ])
+        var settings = GlossFixtures.settings()
+        settings.translationBaseURL = "https://\(GlossSearchURLProtocol.host)"
+        let lines = (0..<(GlossPicker.chunkSize + 5)).map {
+            GlossFixtures.line($0, start: Double($0) * 5, $0 == 0 ? "山姆·奥特曼来了" : "我们去公园散步")
+        }
+        let real: GlossTextSender = { settings, system, user, maxTokens in
+            try await sendConfiguredMessage(settings: settings, system: system, userContent: user, maxTokens: maxTokens)
+        }
+
+        let candidates = try await GlossPicker(settings: settings, sender: real).pick(lines: lines, targetLanguage: "zh-Hans")
+
+        XCTAssertEqual(candidates.map(\.term), ["山姆·奥特曼"], "What the first chunk gave is kept")
+        XCTAssertEqual(GlossSearchURLProtocol.received.count, 2)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(GlossSearchURLProtocol.received.last?.body)) as? [String: Any])
+        XCTAssertEqual(body["model"] as? String, "deepseek-chat")
+        XCTAssertNil(body["tools"])
+
+        // And a video with nothing to gloss at all is a finished step, not a failure.
+        GlossSearchURLProtocol.reset(responses: [try answer(GlossPicker.nothingToPick)])
+        let none = try await GlossPicker(settings: settings, sender: real)
+            .pick(lines: Array(lines.dropFirst().prefix(10)), targetLanguage: "zh-Hans")
+        XCTAssertEqual(none, [])
+    }
+
+    func testALineCutOffAtTheOutputLimitIsNotRead() async throws {
+        XCTAssertEqual(GlossPicker.completeLines(of: "a|b\nc|d", reachedOutputLimit: false), "a|b\nc|d")
+        XCTAssertEqual(GlossPicker.completeLines(of: "a|b\nc|d", reachedOutputLimit: true), "a|b\n")
+        XCTAssertEqual(GlossPicker.completeLines(of: "a|b\nc|d\n", reachedOutputLimit: true), "a|b\nc|d\n", "The last line was finished")
+        XCTAssertEqual(GlossPicker.completeLines(of: "a|b", reachedOutputLimit: true), "")
+
+        // Picking: "山姆" alone stands in the cue too, but it is half of the name.
+        let lines = [GlossFixtures.line(0, start: 0, "英伟达和山姆 奥特曼来了")]
+        let cut: GlossTextSender = { _, _, _, _ in ModelReply(text: "1|英伟达|机构\n1|山姆", reachedOutputLimit: true) }
+        let picked = try await GlossPicker(settings: GlossFixtures.settings(), sender: cut).pick(lines: lines, targetLanguage: "zh-Hans")
+        XCTAssertEqual(picked.map(\.term), ["英伟达"])
+
+        // Looking up: "英伟达|美国" was going to be "美国芯片公司". Half a fact is another fact,
+        // even when the service already put a source on it.
+        let text = "山姆·奥特曼|OpenAI CEO\n英伟达|美国"
+        let citations = [
+            GlossFixtures.citation("https://example.org/altman", covering: "OpenAI CEO", in: text),
+            GlossFixtures.citation("https://example.org/nvidia", covering: "英伟达|美国", in: text),
+        ]
+        let asked = GlossFixtures.queries(["山姆·奥特曼", "英伟达"])
+        let whole = GlossVerifier.parseReply(
+            WebSearchModelReply(text: text, citations: citations), asked: asked, targetLanguage: "zh-Hans"
+        )
+        XCTAssertEqual(whole.map(\.gloss), ["OpenAI CEO", "美国"])
+        let truncated = GlossVerifier.parseReply(
+            WebSearchModelReply(text: text, citations: citations, reachedOutputLimit: true), asked: asked, targetLanguage: "zh-Hans"
+        )
+        XCTAssertEqual(truncated, [
+            GlossVerifier.Finding(term: "山姆·奥特曼", gloss: "OpenAI CEO", sources: ["https://example.org/altman"]),
+        ])
+    }
+
+    func testThePromptAsksForTheLinksTheCrossCheckReads() {
+        // Without positions on the citations, the links the model names per line are the
+        // only thing that ties a source to a term: the prompt has to ask for them.
+        let prompt = GlossVerifier.systemPrompt(targetLanguage: "zh-Hans")
+        XCTAssertTrue(prompt.contains("词|说明|来源链接"), prompt)
+        XCTAssertFalse(prompt.contains("不要写链接"), prompt)
+        // What a model following it writes, with citations that carry no positions.
+        let reply = WebSearchModelReply(
+            text: "山姆·奥特曼|OpenAI CEO|https://example.org/altman\n英伟达|美国芯片公司|https://example.org/nvidia https://made-up.example/x",
+            citations: [
+                WebSearchCitation(url: "https://example.org/altman", title: nil, range: nil),
+                WebSearchCitation(url: "https://example.org/nvidia", title: nil, range: nil),
+            ]
+        )
+        let findings = GlossVerifier.parseReply(reply, asked: GlossFixtures.queries(["山姆·奥特曼", "英伟达"]), targetLanguage: "zh-Hans")
+        XCTAssertEqual(findings.map(\.sources), [["https://example.org/altman"], ["https://example.org/nvidia"]])
+        XCTAssertEqual(findings.map(\.gloss), ["OpenAI CEO", "美国芯片公司"], "The links never end up in the explanation")
     }
 
     // MARK: Believing the answers
@@ -359,6 +453,7 @@ final class GlossStageTests: XCTestCase {
         XCTAssertEqual(output.sidecar.lastPathComponent, "video.en.zh.screen.json")
         XCTAssertEqual(output.candidateCount, 2)
         XCTAssertEqual(output.shownCount, 2)
+        XCTAssertFalse(output.foundNoSources)
         let document = try XCTUnwrap(ScreenTextDocument.load(from: output.sidecar))
         XCTAssertEqual(document.targetLanguage, "zh-Hans")
         XCTAssertEqual(document.items, [])
@@ -408,6 +503,8 @@ final class GlossStageTests: XCTestCase {
         )
 
         XCTAssertEqual(output.shownCount, 0)
+        XCTAssertEqual(output.unverifiedCount, 2)
+        XCTAssertTrue(output.foundNoSources)
         let document = try XCTUnwrap(ScreenTextDocument.load(from: output.sidecar))
         XCTAssertEqual(document.glosses.map(\.term), ["山姆·奥特曼", "英伟达"])
         XCTAssertEqual(document.glosses.map(\.verified), [false, false])
@@ -479,10 +576,60 @@ final class GlossStageTests: XCTestCase {
         XCTAssertFalse(document.items.isEmpty)
     }
 
+    func testAFileThisBuildCannotReadIsNotWrittenOver() async throws {
+        let translated = try GlossFixtures.writeSubtitles(in: directory)
+        let sidecar = ScreenTextDocument.sidecarURL(forTranslatedSubtitle: translated)
+        // Written by a later build: on-screen text this one cannot read.
+        let newer = Data(#"{"schemaVersion":99,"items":[{"id":"t1","future":true}],"glosses":[]}"#.utf8)
+        try newer.write(to: sidecar)
+        XCTAssertNil(ScreenTextDocument.load(from: sidecar))
+        let pick = GlossFakeTextSender { _ in "1|山姆·奥特曼|人物" }
+        let search = GlossFakeSearchSender { _ in GlossFixtures.searchReply() }
+        do {
+            _ = try await GlossStage(pickSender: pick.send, searchSender: search.send).run(
+                GlossStage.Input(translatedSubtitle: translated, settings: GlossFixtures.settings(), title: nil), control: nil
+            )
+            XCTFail("expected an error")
+        } catch {
+            XCTAssertEqual(error as? GlossStage.Failure, .unreadableSidecar)
+            XCTAssertEqual(error.localizedDescription, CoreL10n.t(L.Glosses.reasonUnreadableSidecar))
+        }
+        XCTAssertEqual(try Data(contentsOf: sidecar), newer)
+        XCTAssertEqual(pick.calls.count + search.calls.count, 0, "Nothing is paid for that could not be kept")
+
+        GlossStage.discardGlosses(forTranslatedSubtitle: translated)
+        XCTAssertEqual(try Data(contentsOf: sidecar), newer)
+    }
+
+    func testDiscardingGlossesLeavesTheOnScreenTextAlone() throws {
+        let translated = try GlossFixtures.writeSubtitles(in: directory)
+        let sidecar = ScreenTextDocument.sidecarURL(forTranslatedSubtitle: translated)
+        GlossStage.discardGlosses(forTranslatedSubtitle: translated)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path), "Nothing to forget, nothing written")
+
+        var document = ScreenTextDocument(targetLanguage: "zh-Hans")
+        document.stages.selected = .init(completedAt: Date(timeIntervalSince1970: 1_000))
+        document.stages.glossed = .init(completedAt: Date(timeIntervalSince1970: 2_000))
+        document.glosses = [ScreenTextDocument.Gloss(
+            id: "g1", term: "山姆·奥特曼", gloss: "OpenAI CEO", sources: ["https://example.org/altman"],
+            cueKey: .init(index: 0, start: 0), verified: true
+        )]
+        try document.write(to: sidecar)
+
+        GlossStage.discardGlosses(forTranslatedSubtitle: translated)
+
+        var expected = document
+        expected.glosses = []
+        expected.stages.glossed = .init()
+        XCTAssertEqual(ScreenTextDocument.load(from: sidecar), expected)
+        XCTAssertNil(GlossStage.completedSidecar(forTranslatedSubtitle: translated))
+        XCTAssertNotNil(ScreenTextStage.completedSidecar(forTranslatedSubtitle: translated))
+    }
+
     func testNothingToGlossIsAlsoDone() async throws {
         let translated = try GlossFixtures.writeSubtitles(in: directory)
         let search = GlossFakeSearchSender { _ in XCTFail("nothing to look up"); return WebSearchModelReply(text: "x") }
-        let output = try await GlossStage(pickSender: GlossFakeTextSender { _ in "没有" }.send, searchSender: search.send).run(
+        let output = try await GlossStage(pickSender: GlossFakeTextSender { _ in GlossPicker.nothingToPick }.send, searchSender: search.send).run(
             GlossStage.Input(translatedSubtitle: translated, settings: GlossFixtures.settings(), title: nil), control: nil
         )
         XCTAssertEqual(output.candidateCount, 0)

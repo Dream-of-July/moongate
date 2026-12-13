@@ -73,6 +73,11 @@ struct GlossPicker: Sendable {
     static let maximumTermLength = 30
     static let maximumPromptLineLength = 200
     static let replyTokenLimit = 1500
+    /// What the model writes when a chunk has nothing worth picking. A service
+    /// that answers with no text at all is an error to the senders, so "nothing"
+    /// has to be said; the line is not of the `number|term|kind` form and is
+    /// dropped like any other stray line.
+    static let nothingToPick = "无"
 
     var settings: AppSettings
     var sender: GlossTextSender
@@ -103,7 +108,9 @@ struct GlossPicker: Sendable {
             try await control?.gate()
             if Task.isCancelled || control?.isCancelled == true { throw MoongateError.cancelled }
             let reply = try await sender(settings, system, Self.userPrompt(chunk), Self.replyTokenLimit)
-            picks += Self.parseReply(reply.text, chunk: chunk)
+            picks += Self.parseReply(
+                Self.completeLines(of: reply.text, reachedOutputLimit: reply.reachedOutputLimit), chunk: chunk
+            )
             onProgress(Double(index + 1) / Double(chunks.count))
         }
         return Self.candidates(from: picks, lines: lines)
@@ -115,7 +122,7 @@ struct GlossPicker: Sendable {
         var prompt = """
         你在帮观众看懂外语视频。用户会给出视频字幕的\(targetLanguageDisplayName)译文，每行格式为 编号|译文。
         请挑出普通观众多半不认识、但不知道就跟不上内容的专有名词：人物、机构、事件、作品、梗或圈内说法。
-        输出必须严格逐行 编号|词|类别，不要输出任何其他内容；没有可挑的就什么都不输出。
+        输出必须严格逐行 编号|词|类别，不要输出任何其他内容；没有可挑的就只输出一行：\(nothingToPick)
         要求：
         1) 词必须照译文里的写法原样抄下来，一个字都不要改；编号是它出现的那一行。
         2) 类别只能是：人物、机构、事件、作品、梗、其他。
@@ -147,6 +154,15 @@ struct GlossPicker: Sendable {
         var number: Int
         var term: String
         var kind: Kind
+    }
+
+    /// The reply without its last line when the model ran into the output
+    /// limit: that line may have stopped halfway, and half a line reads as
+    /// something else. The positions of what stays are unchanged.
+    static func completeLines(of text: String, reachedOutputLimit: Bool) -> String {
+        guard reachedOutputLimit, let last = text.last, !last.isNewline else { return text }
+        guard let lineBreak = text.lastIndex(where: \.isNewline) else { return "" }
+        return String(text[...lineBreak])
     }
 
     /// `number|term|kind` lines. Dropped: a line of another form, a number that

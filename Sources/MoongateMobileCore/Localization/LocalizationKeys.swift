@@ -904,5 +904,7 @@ public enum L {
         public static let noteNotFinished = "L.Glosses.NoteNotFinished"
         public static let noteResumeSkipped = "L.Glosses.NoteResumeSkipped"
         public static let reasonNoSubtitleDocument = "L.Glosses.ReasonNoSubtitleDocument"
+        public static let reasonNoSources = "L.Glosses.ReasonNoSources"
+        public static let reasonUnreadableSidecar = "L.Glosses.ReasonUnreadableSidecar"
     }
 }

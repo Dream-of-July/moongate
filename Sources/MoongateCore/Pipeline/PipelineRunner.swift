@@ -1472,7 +1472,13 @@ public final class PipelineRunner {
             }
         }
 
-        // Done before (this run was interrupted after it, or the translation is reused):
+        // Glosses hang on the wording of the translation. One that was just made anew
+        // may write a name differently, so what was checked for the old one is dropped
+        // and the step runs again; otherwise the old glosses would quietly go missing.
+        if !translationWasReused {
+            GlossStage.discardGlosses(forTranslatedSubtitle: translatedSubtitle)
+        }
+        // Done before, for this very translation (the run was interrupted after it):
         // nothing is asked again.
         if let finished = GlossStage.completedSidecar(forTranslatedSubtitle: translatedSubtitle) {
             update(id, generation: generation) {
@@ -1544,6 +1550,10 @@ public final class PipelineRunner {
                 $0.clearProgress()
                 $0.statusText = nil
                 if !$0.resultFiles.contains(output.sidecar) { $0.resultFiles.append(output.sidecar) }
+            }
+            // Asked and paid for, and nothing to show: say why instead of nothing.
+            if output.foundNoSources {
+                leave(note: CoreL10n.t(L.Glosses.noteNotFinished, CoreL10n.t(L.Glosses.reasonNoSources)))
             }
             return true
         } catch {
