@@ -2413,15 +2413,36 @@ struct WebSearchCitation: Sendable, Equatable {
     var range: Range<Int>?
 }
 
+/// 服务端搜索这一次实际搜到的一个网页（`server_tool_calls[].calls[].sources[]`）。
+/// 它不指明支持回复里的哪一句，由调用方按标题和摘要判断它说的是哪个词。
+struct WebSearchSource: Sendable, Equatable {
+    var url: String
+    var title: String?
+    var snippet: String?
+}
+
 /// 带联网搜索的一次模型回复。`text` 保持原样（不去首尾空白），来源的位置才对得上。
 struct WebSearchModelReply: Sendable, Equatable {
     var text: String
+    /// `message.annotations` 里的 `url_citation`；DeepSeek 实际回复里常常没有。
     var citations: [WebSearchCitation]
+    /// 服务端搜索搜到的网页，按出现顺序、同一网址只留一次。
+    var sources: [WebSearchSource]
+    /// `usage.server_tool_use.tool_search`：这次实际搜了几次。服务没报时为 nil。
+    var searchCount: Int?
     var reachedOutputLimit: Bool
 
-    init(text: String, citations: [WebSearchCitation] = [], reachedOutputLimit: Bool = false) {
+    init(
+        text: String,
+        citations: [WebSearchCitation] = [],
+        sources: [WebSearchSource] = [],
+        searchCount: Int? = nil,
+        reachedOutputLimit: Bool = false
+    ) {
         self.text = text
         self.citations = citations
+        self.sources = sources
+        self.searchCount = searchCount
         self.reachedOutputLimit = reachedOutputLimit
     }
 }
@@ -2433,25 +2454,44 @@ typealias WebSearchModelSender = @Sendable (
     Int
 ) async throws -> WebSearchModelReply
 
+/// DeepSeek 文档里联网搜索用的路径（`https://api.deepseek.com/chat/completions`）。
+/// 实测 `/v1/chat/completions` 也收这个工具，但搜索时有时无，所以这一个请求不走 `/v1`。
+let deepSeekWebSearchPath = "/chat/completions"
+
 /// DeepSeek Chat Completions + 服务端联网搜索工具：
 /// - 模型固定 `deepseek-flash`（只有它支持），关掉思考（联网搜索的「边想边搜」又慢又贵）；
-/// - `tools` 只有 `{"type":"deepseek_web_search"}`；
+/// - `tools` 只有 `{"type":"deepseek_web_search"}`；文档写明 `tool_choice` 不能点名这个工具
+///   （会 400）、`"required"` 按 `auto` 处理，所以没法强制搜索，只能在提示里要求先搜；
 /// - 不带 `response_format`：开着这类工具时，非 text 的 `response_format` 会被 400 拒绝，
 ///   所以回复只能是纯文本，由调用方按行解析；
 /// - 不流式。
-/// 地址和凭证取自 `settings` 里翻译服务那一套；是不是 DeepSeek 官方由调用方先判断
-/// （`GlossAvailability`）。
+/// 地址和凭证取自翻译实际使用的那套配置（`effectiveTranslationConfig`：跟随默认服务时是默认
+/// 服务那一格），与 `GlossAvailability` 的判断同源；是不是 DeepSeek 官方由调用方先判断。
+/// 地址只取协议、主机和端口，路径固定为文档里的 `/chat/completions`，填了 `/v1` 也一样。
 func makeDeepSeekWebSearchRequest(
     settings: AppSettings,
     system: String?,
     input: String,
     maxTokens: Int
 ) throws -> URLRequest {
-    let token = normalizedToken(settings.translationAuthToken)
+    let config = settings.effectiveTranslationConfig
+    let token = normalizedToken(config.authToken)
     guard !token.isEmpty else {
         throw MoongateError.translateFailed(TranslatorL10n.missingCredential)
     }
-    let url = try endpointURL(baseURL: settings.translationBaseURL, endpointPath: "/v1/chat/completions")
+    guard let base = URLComponents(string: config.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+          let scheme = base.scheme?.lowercased(), scheme == "http" || scheme == "https",
+          let host = base.host, !host.isEmpty else {
+        throw MoongateError.translateFailed(TranslatorL10n.invalidServiceURL)
+    }
+    var components = URLComponents()
+    components.scheme = scheme
+    components.host = host
+    components.port = base.port
+    components.path = deepSeekWebSearchPath
+    guard let url = components.url else {
+        throw MoongateError.translateFailed(TranslatorL10n.invalidServiceURL)
+    }
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
     request.timeoutInterval = 180
@@ -2473,9 +2513,13 @@ func makeDeepSeekWebSearchRequest(
     return request
 }
 
-/// 解析带联网搜索的 Chat Completions 回复：正文在 `choices[0].message.content`，来源在
-/// `choices[0].message.annotations`，每条是 `{"type":"url_citation","url_citation":{url,title,
-/// start_index,end_index}}`（也接受字段直接平铺在条目上的写法）。没有来源时服务不带这个键。
+/// 解析带联网搜索的 Chat Completions 回复：
+/// - 正文在 `choices[0].message.content`；
+/// - 搜到的网页在 `choices[0].message.server_tool_calls[].calls[]` 里 `kind == "search"` 的
+///   `sources[]`（`{type:"url", url, title, snippet, site_name, published_at, site_icon}`）；
+/// - 句子级来源（若有）在 `message.annotations`，每条是 `{"type":"url_citation","url_citation":{url,title,
+///   start_index,end_index}}`（也接受字段直接平铺在条目上的写法）。没有来源时服务不带这个键；
+/// - 实际搜了几次在 `usage.server_tool_use.tool_search`。
 /// 这里不判断链接是否可信，只原样取出；由调用方校验。
 func parseDeepSeekWebSearchReply(_ data: Data) throws -> WebSearchModelReply {
     guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -2508,9 +2552,30 @@ func parseDeepSeekWebSearchReply(_ data: Data) throws -> WebSearchModelReply {
         }
         citations.append(WebSearchCitation(url: url, title: fields["title"] as? String, range: range))
     }
+    var sources: [WebSearchSource] = []
+    var seenURLs = Set<String>()
+    for case let step as [String: Any] in message["server_tool_calls"] as? [Any] ?? [] {
+        for case let call as [String: Any] in step["calls"] as? [Any] ?? [] {
+            // A search call; a page fetch (`read_url`) carries `page`, not `sources`.
+            if let kind = call["kind"] as? String, kind != "search" { continue }
+            for case let source as [String: Any] in call["sources"] as? [Any] ?? [] {
+                if let type = source["type"] as? String, type != "url" { continue }
+                guard let url = source["url"] as? String, seenURLs.insert(url).inserted else { continue }
+                sources.append(WebSearchSource(
+                    url: url,
+                    title: source["title"] as? String,
+                    snippet: source["snippet"] as? String
+                ))
+            }
+        }
+    }
+    let toolUse = (root["usage"] as? [String: Any])?["server_tool_use"] as? [String: Any]
+    let searchCount = (toolUse?["tool_search"] as? NSNumber)?.intValue
     return WebSearchModelReply(
         text: text,
         citations: citations,
+        sources: sources,
+        searchCount: searchCount,
         reachedOutputLimit: first["finish_reason"] as? String == "length"
     )
 }
