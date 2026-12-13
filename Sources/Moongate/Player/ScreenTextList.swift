@@ -155,6 +155,25 @@ struct ScreenTextList: Equatable {
     }
 }
 
+/// A layer of the picture that is switched off in the player while the video
+/// has something for it: the list's rows say what is meant to be shown, and
+/// the list says once, above them, that the layer itself is off.
+enum ScreenTextLayerNotice: Hashable, CaseIterable {
+    case screenText
+    case glosses
+
+    /// The layer's name, as a string table key.
+    var nameKey: String { self == .screenText ? L.Subtitles.screenTextLayer : L.Subtitles.glossLayer }
+
+    /// `has…`: the video has something the layer would draw
+    /// (`PlaybackSession.hasScreenText`, `hasGlosses`).
+    static func notices(
+        hasScreenText: Bool, showsScreenText: Bool, hasGlosses: Bool, showsGlosses: Bool
+    ) -> [ScreenTextLayerNotice] {
+        (hasScreenText && !showsScreenText ? [.screenText] : []) + (hasGlosses && !showsGlosses ? [.glosses] : [])
+    }
+}
+
 /// Why a text is shown or not, in plain words.
 enum ScreenTextReasonLabel {
     /// Every reason this build knows, the model's `notSelected` included.

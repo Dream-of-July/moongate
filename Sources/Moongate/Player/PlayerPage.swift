@@ -64,7 +64,9 @@ struct PlayerPage<Info: View>: View {
         session.setAppearance(appearance)
         session.setVideo(isPlayable ? files.videoURL : nil, hasBurnedSubtitles: files.videoHasBurnedSubtitles)
         if let source = workspace.subtitleSource(for: itemID) {
-            session.loadSubtitle(key: source.key, screenText: { source.loadScreenText() }) { source.load() }
+            session.loadSubtitle(
+                key: source.key, screenTextOrigin: ScreenTextOrigin(source), screenText: { source.loadScreenText() }
+            ) { source.load() }
         } else {
             session.loadSubtitle(key: "") { nil }
         }
@@ -85,9 +87,10 @@ struct PlayerPage<Info: View>: View {
     /// are saved through the library in the background.
     private var screenTextEditing: ScreenTextEditing {
         let session = session
-        return ScreenTextEditing(canEdit: workspace.canEditScreenText(itemID: itemID)) { [workspace, itemID] edit in
+        return ScreenTextEditing(lock: workspace.screenTextEditLock(itemID: itemID)) { [workspace, itemID] edit in
             session.editScreenText(edit) { document in
-                await workspace.saveScreenText(document, itemID: itemID)
+                // Read as the save starts: the file this document came from.
+                await workspace.saveScreenText(document, itemID: itemID, origin: session.screenTextOrigin)
             }
         }
     }

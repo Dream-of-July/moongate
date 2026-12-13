@@ -89,6 +89,10 @@ final class PlaybackSession {
     /// More items than this are placed off the main thread: placing compares
     /// every label with every text on screen beside it.
     static let backgroundPlanThreshold = 200
+    /// Places the labels; tests pass their own to see where it runs.
+    @ObservationIgnored var screenPlanner: @Sendable ([ScreenTextDocument.Item], SubtitleLayout) -> ScreenTextPlacement.Plan = {
+        ScreenTextPlacement.plan(items: $0, layout: $1)
+    }
 
     /// The person's edits of the screen text on their way to the file.
     @ObservationIgnored private var screenTextSaveTask: Task<Void, Never>?
@@ -97,6 +101,10 @@ final class PlaybackSession {
     /// What the file holds while edits are being saved: shown again when a
     /// save fails.
     @ObservationIgnored private var savedScreenText: ScreenTextDocument?
+    /// The file `screenText` was read from: an edit is only written back to
+    /// that file. Nil for a document that was not read from the library.
+    @ObservationIgnored private(set) var screenTextOrigin: ScreenTextOrigin?
+    @ObservationIgnored private var savedScreenTextOrigin: ScreenTextOrigin?
 
     /// Set when the person picked a mode for this video; until then a newly
     /// loaded subtitle may still change the starting mode.
@@ -258,6 +266,7 @@ final class PlaybackSession {
     /// changed. Neither closure may touch the main actor.
     func loadSubtitle(
         key: String,
+        screenTextOrigin origin: ScreenTextOrigin? = nil,
         screenText loadScreenText: @escaping @Sendable () -> ScreenTextDocument? = { nil },
         _ load: @escaping @Sendable () -> SubtitleDocument?
     ) {
@@ -274,9 +283,13 @@ final class PlaybackSession {
             // read is what a failed save goes back to.
             let editing = self.hasPendingScreenTextEdits
             if editing {
-                if let read = loaded.1 { self.savedScreenText = read }
+                if let read = loaded.1 {
+                    self.savedScreenText = read
+                    self.savedScreenTextOrigin = origin
+                }
             } else {
                 self.screenText = loaded.1
+                self.screenTextOrigin = origin
             }
             self.applyDocument(loaded.0)
             self.planLayers(screen: !editing, glosses: true)
@@ -336,13 +349,14 @@ final class PlaybackSession {
         guard let items = screenText?.items, !items.isEmpty else { return applyScreenPlan(nil) }
         screenPlanCount += 1
         guard items.count > Self.backgroundPlanThreshold else {
-            return applyScreenPlan(ScreenTextPlacement.plan(items: items, layout: layout))
+            return applyScreenPlan(screenPlanner(items, layout))
         }
         // The labels drawn now stay until the new ones are placed.
         let generation = screenPlanGeneration
         screenPlanTask = Task { [weak self] in
+            let planner = self?.screenPlanner
             let plan = await Task.detached(priority: .userInitiated) {
-                ScreenTextPlacement.plan(items: items, layout: layout)
+                planner?(items, layout)
             }.value
             guard let self, generation == self.screenPlanGeneration else { return }
             self.screenPlanTask = nil
@@ -393,7 +407,10 @@ final class PlaybackSession {
     @discardableResult
     func editScreenText(_ edit: ScreenTextEdit, save: @escaping ScreenTextSaver) -> Bool {
         guard let current = screenText, let edited = edit.applied(to: current) else { return false }
-        if !hasPendingScreenTextEdits { savedScreenText = current }
+        if !hasPendingScreenTextEdits {
+            savedScreenText = current
+            savedScreenTextOrigin = screenTextOrigin
+        }
         setScreenText(edited)
         screenTextSaver = save
         screenTextNeedsSave = true
@@ -415,10 +432,12 @@ final class PlaybackSession {
             } else {
                 // Edits made meanwhile were built on the one that failed.
                 self.screenTextNeedsSave = false
+                self.screenTextOrigin = self.savedScreenTextOrigin
                 self.setScreenText(self.savedScreenText)
             }
             if !self.hasPendingScreenTextEdits {
                 self.savedScreenText = nil
+                self.savedScreenTextOrigin = nil
                 self.screenTextSaver = nil
             }
         }

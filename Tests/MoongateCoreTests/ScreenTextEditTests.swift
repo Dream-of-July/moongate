@@ -301,6 +301,18 @@ final class ScreenTextEditTests: XCTestCase {
         XCTAssertThrowsError(try ScreenTextEditSave.write(edited, to: url) { _, _ in throw Full() })
         XCTAssertEqual(try Data(contentsOf: url), try futureFile())
 
+        // The real write, failing on a file that exists: nothing new can be
+        // put into the folder, while the file itself could still be written
+        // over in place. A write in one step fails and leaves every byte; a
+        // write in place would go through and change the file.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        try XCTSkipIf(getuid() == 0, "root writes anywhere")
+        XCTAssertTrue(FileManager.default.isWritableFile(atPath: url.path))
+        XCTAssertThrowsError(try ScreenTextEditSave.write(edited, to: url))
+        XCTAssertEqual(try Data(contentsOf: url), try futureFile(), "the file is as it was, byte for byte")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+
         // The real write replaces the file in one step, and fails loudly
         // where it cannot write at all.
         let nowhere = folder.appendingPathComponent("missing/Talk.zh-Hans.screen.json")
@@ -334,6 +346,240 @@ final class ScreenTextEditTests: XCTestCase {
         XCTAssertTrue(SubtitleRevisionMark.burnIsStale(recorded.versions[0]), "成片未含最新修改")
         XCTAssertEqual(recorded.versions[0].artifacts, version.artifacts)
         XCTAssertNil(ScreenTextEditSave.record(in: stored, versionID: UUID()))
+    }
+
+    // MARK: The mark survives subtitle corrections
+
+    /// A translated video in `folder` with a burned copy made at `burn`, and
+    /// the screen text file beside its subtitle.
+    private func burnedTalk(burn: Date, number: Int = 1) throws -> (item: MoongateCore.LibraryItem, screenText: URL) {
+        let srt = folder.appendingPathComponent("Talk/Talk.en.zh-Hans.srt")
+        try FileManager.default.createDirectory(at: srt.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "1\n00:00:00,000 --> 00:00:02,000\n你好\nHello\n\n2\n00:00:02,000 --> 00:00:04,000\n世界\nWorld\n"
+            .write(to: srt, atomically: true, encoding: .utf8)
+        let processing = ProcessingSummary(
+            state: .completed, stage: .complete, progress: 1,
+            configuration: LibraryProcessingConfiguration(targetLanguage: "zh-Hans")
+        )
+        let version = LibraryVersion(number: number, processing: processing, artifacts: [
+            try LibraryArtifact(role: .translatedSubtitle, relativePath: "Talk/Talk.en.zh-Hans.srt"),
+            try LibraryArtifact(role: .renderedVideo, relativePath: "Talk/Talk（字幕版）.mp4", modifiedAt: burn),
+        ])
+        return (
+            MoongateCore.LibraryItem(title: "Talk", versions: [version]),
+            ScreenTextDocument.sidecarURL(forTranslatedSubtitle: srt)
+        )
+    }
+
+    /// Corrects the first cue at `time`, then puts everything back: the
+    /// subtitle is as produced again.
+    private func correctAndRestore(_ item: MoongateCore.LibraryItem, at time: Date) throws -> MoongateCore.LibraryItem {
+        let version = try XCTUnwrap(item.latestVersion)
+        let root = folder!
+        let loaded = try XCTUnwrap(SubtitleDocument.load(for: version) { LibraryFileLocation.url(for: $0, root: root) })
+        let key = try XCTUnwrap(loaded.document.key(at: 0))
+        let edit = try SubtitleRevisionSave.write(.edit(key, original: "Hello", translation: "您好"), item: item, root: root, now: time)
+        let edited = try XCTUnwrap(try SubtitleRevisionSave.record(edit, in: item, root: root))
+        XCTAssertTrue(SubtitleRevisionMark.burnIsStale(try XCTUnwrap(edited.latestVersion)))
+        let restore = try SubtitleRevisionSave.write(.restoreAll, item: edited, root: root, now: time.addingTimeInterval(10))
+        XCTAssertFalse(restore.document.hasRevisions)
+        return try XCTUnwrap(try SubtitleRevisionSave.record(restore, in: edited, root: root))
+    }
+
+    func testRestoringTheSubtitleKeepsTheMarkOfAScreenTextEdit() throws {
+        let burn = Date(timeIntervalSince1970: 1_000)
+        let (stored, url) = try burnedTalk(burn: burn)
+        let produced = document(items: [item("a")], glosses: [gloss()])
+        try ScreenTextEditSave.write(produced, to: url)
+
+        // Without an edit of the screen text, restoring the subtitle takes
+        // the mark away again, as it always did.
+        let plain = try correctAndRestore(stored, at: Date())
+        XCTAssertNil(plain.latestVersion?.subtitlesRevisedAt)
+        XCTAssertFalse(SubtitleRevisionMark.burnIsStale(try XCTUnwrap(plain.latestVersion)))
+
+        // The person hides a translation: the burned video lacks that.
+        let hidden = try XCTUnwrap(ScreenTextEdit.setItemShown(id: "a", shown: false).applied(to: produced))
+        try ScreenTextEditSave.write(hidden, to: url)
+        let editedAt = Date()
+        let marked = try XCTUnwrap(ScreenTextEditSave.record(in: plain, versionID: stored.versions[0].id, at: editedAt))
+        XCTAssertTrue(SubtitleRevisionMark.burnIsStale(marked.versions[0]))
+
+        // A cue corrected and restored afterwards: the picture still shows
+        // what the person hid, so the mark stays.
+        let restored = try correctAndRestore(marked, at: editedAt.addingTimeInterval(60))
+        let version = try XCTUnwrap(restored.latestVersion)
+        XCTAssertTrue(SubtitleRevisionMark.burnIsStale(version), "成片未含最新修改")
+        XCTAssertEqual(version.subtitlesRevisedAt, SubtitleDocument.modificationDate(url), "the date of the screen text edit")
+
+        // A gloss taken out counts the same way.
+        try ScreenTextEditSave.write(try XCTUnwrap(produced.settingGloss("g", removed: true)), to: url)
+        XCTAssertTrue(SubtitleRevisionMark.burnIsStale(
+            try XCTUnwrap(try correctAndRestore(marked, at: editedAt.addingTimeInterval(120)).latestVersion)
+        ))
+
+        // A burned video made after the screen text edit carries it: only
+        // the subtitle corrections count then.
+        let (later, _) = try burnedTalk(burn: Date().addingTimeInterval(3_600))
+        try ScreenTextEditSave.write(hidden, to: url)
+        let exported = try correctAndRestore(later, at: Date().addingTimeInterval(7_200))
+        XCTAssertNil(exported.latestVersion?.subtitlesRevisedAt)
+    }
+
+    func testTheMarkAfterASubtitleSaveKnowsAboutScreenTextEdits() throws {
+        let (stored, url) = try burnedTalk(burn: Date(timeIntervalSince1970: 1_000))
+        let version = stored.versions[0]
+        let clean = SubtitleDocument(targetLanguage: "zh-Hans", style: .bilingual, cues: [
+            .init(start: 0, end: 2, original: "Hello", translation: "你好"),
+        ])
+        func mark(screenTextEditedAt: Date?) -> Date? {
+            SubtitleRevisionMark.revisedAt(
+                after: clean, earliestBefore: Date(timeIntervalSince1970: 3_000), version: version,
+                now: Date(timeIntervalSince1970: 4_000), screenTextEditedAt: screenTextEditedAt
+            )
+        }
+        XCTAssertNil(mark(screenTextEditedAt: nil))
+        XCTAssertNil(mark(screenTextEditedAt: Date(timeIntervalSince1970: 500)), "edited before the video was made")
+        XCTAssertEqual(mark(screenTextEditedAt: Date(timeIntervalSince1970: 2_000)), Date(timeIntervalSince1970: 2_000))
+
+        // Only a file that carries the person's edits has such a date.
+        let produced = document(items: [item("a")], glosses: [gloss()])
+        XCTAssertFalse(produced.hasUserEdits)
+        XCTAssertNil(ScreenTextEditSave.outstandingEditDate(at: url), "no file")
+        try ScreenTextEditSave.write(produced, to: url)
+        XCTAssertNil(ScreenTextEditSave.outstandingEditDate(at: url), "as produced")
+        let hidden = try XCTUnwrap(produced.settingItem("a", shown: false))
+        XCTAssertTrue(hidden.hasUserEdits)
+        XCTAssertTrue(try XCTUnwrap(produced.settingGloss("g", removed: true)).hasUserEdits)
+        try ScreenTextEditSave.write(hidden, to: url)
+        XCTAssertEqual(ScreenTextEditSave.outstandingEditDate(at: url), SubtitleDocument.modificationDate(url))
+
+        // A screen text edit recorded while a subtitle save was on its way
+        // is not lost to that save's older view.
+        let root = folder!
+        let loaded = try XCTUnwrap(SubtitleDocument.load(for: version) { LibraryFileLocation.url(for: $0, root: root) })
+        let key = try XCTUnwrap(loaded.document.key(at: 0))
+        let savedAt = Date(timeIntervalSince1970: 5_000)
+        try ScreenTextEditSave.write(produced, to: url)
+        let edit = try SubtitleRevisionSave.write(.edit(key, original: "Hello", translation: "您好"), item: stored, root: root, now: savedAt)
+        let edited = try XCTUnwrap(try SubtitleRevisionSave.record(edit, in: stored, root: root))
+        let restore = try SubtitleRevisionSave.write(.restoreAll, item: edited, root: root, now: savedAt)
+        XCTAssertNil(try XCTUnwrap(try SubtitleRevisionSave.record(restore, in: edited, root: root)).versions[0].subtitlesRevisedAt)
+        let meanwhile = try XCTUnwrap(ScreenTextEditSave.record(in: edited, versionID: version.id, at: savedAt.addingTimeInterval(1)))
+        let recorded = try XCTUnwrap(try SubtitleRevisionSave.record(restore, in: meanwhile, root: root))
+        XCTAssertEqual(recorded.versions[0].subtitlesRevisedAt, savedAt.addingTimeInterval(1))
+    }
+
+    // MARK: An edit goes back to the file it was read from
+
+    func testAnEditedDocumentIsSavedOnlyWhereItWasReadFrom() throws {
+        let (stored, url) = try burnedTalk(burn: Date(timeIntervalSince1970: 1_000))
+        let source = try XCTUnwrap(SubtitleSource(item: stored, root: folder))
+        let origin = try XCTUnwrap(ScreenTextOrigin(source))
+        XCTAssertEqual(origin.url, url.standardizedFileURL)
+        XCTAssertEqual(ScreenTextOrigin.saveURL(for: origin, in: source), url.standardizedFileURL)
+
+        // The video was processed again: the latest version is another one,
+        // even with its files at the same paths.
+        var rerun = stored
+        rerun.versions.append(try burnedTalk(burn: Date(), number: 2).item.versions[0])
+        let newer = try XCTUnwrap(SubtitleSource(item: rerun, root: folder))
+        XCTAssertNotEqual(newer.version.id, source.version.id)
+        XCTAssertEqual(newer.screenTextURL, source.screenTextURL)
+        XCTAssertNil(ScreenTextOrigin.saveURL(for: origin, in: newer), "an old document never replaces a new one")
+        XCTAssertNotNil(ScreenTextOrigin.saveURL(for: ScreenTextOrigin(newer), in: newer))
+
+        // The same version, its screen text now elsewhere.
+        XCTAssertNil(ScreenTextOrigin.saveURL(
+            for: ScreenTextOrigin(versionID: source.version.id, url: folder.appendingPathComponent("Other.screen.json")),
+            in: source
+        ))
+        // Not read from the library, or no source any more.
+        XCTAssertNil(ScreenTextOrigin.saveURL(for: nil, in: source))
+        XCTAssertNil(ScreenTextOrigin.saveURL(for: origin, in: nil))
+    }
+
+    func testAnEditMadeWhileANewVersionLoadsKeepsItsOldOrigin() async throws {
+        let session = PlaybackSession(defaults: defaults)
+        let old = ScreenTextOrigin(versionID: UUID(), url: folder.appendingPathComponent("v1.screen.json"))
+        let new = ScreenTextOrigin(versionID: UUID(), url: folder.appendingPathComponent("v2.screen.json"))
+        let first = document(items: [item("a")])
+        let second = document(items: [item("a", "新译文"), item("b", "海报", box: poster)])
+
+        session.loadSubtitle(key: "v1", screenTextOrigin: old, screenText: { first }) { nil }
+        for _ in 0 ..< 200 where session.screenText != first { try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(session.screenTextOrigin, old)
+
+        // The new version's files are being read; the person edits what is
+        // still on screen. The save is asked to write to the old file's
+        // place, which the library refuses (see the test above).
+        let gate = DispatchSemaphore(value: 0)
+        session.loadSubtitle(key: "v2", screenTextOrigin: new, screenText: { gate.wait(); return second }) { nil }
+        var origins: [ScreenTextOrigin?] = []
+        session.editScreenText(.setItemShown(id: "a", shown: false)) { _ in
+            origins.append(session.screenTextOrigin)
+            gate.signal()
+            // Time for the read to land while this save is still out.
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            return false
+        }
+        await session.settleScreenTextEdits()
+        XCTAssertEqual(origins, [old], "the document goes with the file it was read from")
+
+        // The refused edit is gone; the new version's document is shown and
+        // edits of it go to the new file.
+        for _ in 0 ..< 200 where session.screenText != second { try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(session.screenText, second)
+        XCTAssertEqual(session.screenTextOrigin, new)
+    }
+
+    // MARK: Why editing is off
+
+    func testADisabledControlOnlySaysToWaitWhenWaitingHelps() {
+        XCTAssertNil(ScreenTextEditing.lock(isTaskActive: false, isExporting: false, isUnsaved: false))
+        XCTAssertEqual(ScreenTextEditing.lock(isTaskActive: true, isExporting: false, isUnsaved: false), .busy)
+        XCTAssertEqual(ScreenTextEditing.lock(isTaskActive: false, isExporting: true, isUnsaved: false), .busy)
+        // A library that cannot be opened: no task will end.
+        XCTAssertEqual(ScreenTextEditing.lock(isTaskActive: false, isExporting: false, isUnsaved: true), .unavailable)
+        XCTAssertEqual(ScreenTextEditing.lock(isTaskActive: true, isExporting: true, isUnsaved: true), .unavailable)
+
+        XCTAssertEqual(ScreenTextEditing.Lock.busy.helpKey, L.ScreenText.editBusy)
+        XCTAssertNil(ScreenTextEditing.Lock.unavailable.helpKey, "nothing to wait for")
+        XCTAssertTrue(ScreenTextEditing(lock: nil) { _ in }.canEdit)
+        XCTAssertFalse(ScreenTextEditing(lock: .busy) { _ in }.canEdit)
+        XCTAssertEqual(ScreenTextEditing.readOnly.lock, .unavailable)
+    }
+
+    // MARK: A layer switched off
+
+    func testTheListSaysWhenALayerIsSwitchedOff() {
+        func notices(_ hasText: Bool, _ showsText: Bool, _ hasGlosses: Bool, _ showsGlosses: Bool) -> [ScreenTextLayerNotice] {
+            ScreenTextLayerNotice.notices(
+                hasScreenText: hasText, showsScreenText: showsText, hasGlosses: hasGlosses, showsGlosses: showsGlosses
+            )
+        }
+        XCTAssertEqual(notices(true, true, true, true), [])
+        XCTAssertEqual(notices(true, false, true, true), [.screenText])
+        XCTAssertEqual(notices(true, true, true, false), [.glosses])
+        XCTAssertEqual(notices(true, false, true, false), [.screenText, .glosses])
+        // Nothing to draw: the switch would change nothing, so nothing is said.
+        XCTAssertEqual(notices(false, false, false, false), [])
+        XCTAssertEqual(ScreenTextLayerNotice.screenText.nameKey, L.Subtitles.screenTextLayer)
+        XCTAssertEqual(ScreenTextLayerNotice.glosses.nameKey, L.Subtitles.glossLayer)
+        XCTAssertEqual(
+            String(format: LocalizedStrings.string(L.ScreenText.layerOff, language: .zhHans),
+                   LocalizedStrings.string(L.Subtitles.screenTextLayer, language: .zhHans)),
+            "画面翻译已关闭"
+        )
+
+        // The session's own switches feed it, and turning the layer on from
+        // the list clears the notice.
+        let session = PlaybackSession(defaults: defaults)
+        session.setScreenText(document(items: [item("a")]))
+        session.setShowsScreenText(false)
+        XCTAssertEqual(notices(session.hasScreenText, session.showsScreenText, session.hasGlosses, session.showsGlosses), [.screenText])
+        session.setShowsScreenText(true)
+        XCTAssertEqual(notices(session.hasScreenText, session.showsScreenText, session.hasGlosses, session.showsGlosses), [])
     }
 
     // MARK: Reason labels
@@ -375,7 +621,8 @@ final class ScreenTextEditTests: XCTestCase {
             L.ScreenText.glossOpenSource, L.ScreenText.glossOpenSourceLabel, L.ScreenText.glossRemove,
             L.ScreenText.glossRestore, L.ScreenText.glossRemoveLabel, L.ScreenText.glossRestoreLabel,
             L.ScreenText.glossUnverified, L.ScreenText.glossRemoved,
-            L.ScreenText.editBusy, L.ScreenText.editUnavailable,
+            L.ScreenText.editBusy, L.ScreenText.editUnavailable, L.ScreenText.editOutdated,
+            L.ScreenText.layerOff, L.ScreenText.layerTurnOn, L.ScreenText.layerTurnOnLabel,
         ]
         for language in [ResolvedLanguage.zhHans, .zhHant, .en] {
             for key in keys {
@@ -387,7 +634,10 @@ final class ScreenTextEditTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.string(L.ScreenText.listShowAll, language: .zhHans), "显示全部")
         XCTAssertEqual(LocalizedStrings.string(L.ScreenText.glossUnverified, language: .zhHans), "没有来源，未显示")
         // The labels with a name in them take exactly one.
-        for key in [L.ScreenText.itemToggle, L.ScreenText.glossOpenSourceLabel, L.ScreenText.glossRemoveLabel, L.ScreenText.glossRestoreLabel] {
+        for key in [
+            L.ScreenText.itemToggle, L.ScreenText.glossOpenSourceLabel, L.ScreenText.glossRemoveLabel,
+            L.ScreenText.glossRestoreLabel, L.ScreenText.layerOff, L.ScreenText.layerTurnOnLabel,
+        ] {
             for language in [ResolvedLanguage.zhHans, .zhHant, .en] {
                 XCTAssertEqual(LocalizedStrings.string(key, language: language).components(separatedBy: "%@").count, 2, key)
             }
@@ -685,8 +935,31 @@ final class ScreenTextEditTests: XCTestCase {
         }
     }
 
+    /// Where the session's placements ran.
+    private final class PlanThreads: @unchecked Sendable {
+        private let lock = NSLock()
+        private var onMain: [Bool] = []
+
+        func note() {
+            let isMain = Thread.isMainThread
+            lock.withLock { onMain.append(isMain) }
+        }
+
+        var ranOnMain: [Bool] { lock.withLock { onMain } }
+    }
+
+    private func watchPlans(of session: PlaybackSession) -> PlanThreads {
+        let threads = PlanThreads()
+        session.screenPlanner = { items, layout in
+            threads.note()
+            return ScreenTextPlacement.plan(items: items, layout: layout)
+        }
+        return threads
+    }
+
     func testALongDocumentIsPlacedOffTheMainThread() async {
         let session = PlaybackSession(defaults: defaults)
+        let threads = watchPlans(of: session)
         let many = document(items: crowd(PlaybackSession.backgroundPlanThreshold + 1))
         session.setScreenText(many)
         XCTAssertEqual(session.screenPlanCount, 1)
@@ -718,6 +991,10 @@ final class ScreenTextEditTests: XCTestCase {
         XCTAssertEqual(session.plannedScreenItems, expected.items)
         XCTAssertEqual(session.screenTimeline.labels.count, expected.labels.count)
 
+        // Every placement of the long document ran away from the main thread.
+        XCTAssertFalse(threads.ranOnMain.isEmpty)
+        XCTAssertEqual(threads.ranOnMain.filter { $0 }, [], "a long document is never placed on the main thread")
+
         // Removing the document while a placement runs leaves nothing behind.
         session.setScreenText(document(items: crowd(PlaybackSession.backgroundPlanThreshold + 5)))
         session.setScreenText(nil)
@@ -729,7 +1006,9 @@ final class ScreenTextEditTests: XCTestCase {
 
     func testAShortDocumentIsPlacedAtOnce() {
         let session = PlaybackSession(defaults: defaults)
+        let threads = watchPlans(of: session)
         session.setScreenText(document(items: crowd(PlaybackSession.backgroundPlanThreshold)))
+        XCTAssertEqual(threads.ranOnMain, [true])
         XCTAssertTrue(session.hasScreenText)
         XCTAssertEqual(session.plannedScreenItems.count, PlaybackSession.backgroundPlanThreshold)
     }

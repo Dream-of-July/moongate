@@ -42,6 +42,7 @@ struct ScreenTextListView: View {
                         ScreenTextGlossRowView(
                             row: row,
                             canEdit: editing.canEdit,
+                            lockHelp: lockHelp,
                             onOpenSource: { open(row.source) },
                             onSetRemoved: { setRemoved(row, $0) }
                         )
@@ -106,15 +107,42 @@ struct ScreenTextListView: View {
             }
         }
         .safeAreaBar(edge: .top) {
-            HStack {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
                 Toggle(localizer.t(L.ScreenText.listShowAll), isOn: $showsAll)
                     .toggleStyle(.checkbox)
                     .controlSize(.small)
                     .help(localizer.t(L.ScreenText.listShowAllHelp))
-                Spacer(minLength: 0)
+                // A row may read as shown while its whole layer is off.
+                ForEach(layerNotices, id: \.self) { notice in
+                    let name = localizer.t(notice.nameKey)
+                    HStack(spacing: Spacing.sm) {
+                        Text(localizer.t(L.ScreenText.layerOff, name))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button(localizer.t(L.ScreenText.layerTurnOn)) { turnOn(notice) }
+                            .buttonStyle(.link)
+                            .controlSize(.small)
+                            .accessibilityLabel(localizer.t(L.ScreenText.layerTurnOnLabel, name))
+                    }
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Spacing.lg)
             .padding(.bottom, Spacing.sm)
+        }
+    }
+
+    private var layerNotices: [ScreenTextLayerNotice] {
+        ScreenTextLayerNotice.notices(
+            hasScreenText: session.hasScreenText, showsScreenText: session.showsScreenText,
+            hasGlosses: session.hasGlosses, showsGlosses: session.showsGlosses
+        )
+    }
+
+    private func turnOn(_ notice: ScreenTextLayerNotice) {
+        switch notice {
+        case .screenText: session.setShowsScreenText(true)
+        case .glosses: session.setShowsGlosses(true)
         }
     }
 
@@ -137,10 +165,17 @@ struct ScreenTextListView: View {
             ScreenTextItemRowView(
                 row: row,
                 canEdit: editing.canEdit,
+                lockHelp: lockHelp,
                 onSetShown: { setShown(row, $0) },
                 onEdit: { beginEditing(row) }
             )
         }
+    }
+
+    /// What a disabled control says about itself; nothing when waiting
+    /// would not help.
+    private var lockHelp: String? {
+        editing.lock?.helpKey.map { localizer.t($0) }
     }
 
     private func beginEditing(_ row: ScreenTextItemRow, showsAfterSave: Bool = false) {
@@ -185,6 +220,8 @@ struct ScreenTextListView: View {
 private struct ScreenTextItemRowView: View {
     let row: ScreenTextItemRow
     let canEdit: Bool
+    /// Why the controls are disabled, when there is something to say.
+    var lockHelp: String?
     let onSetShown: (Bool) -> Void
     let onEdit: () -> Void
     @EnvironmentObject private var localizer: Localizer
@@ -226,7 +263,7 @@ private struct ScreenTextItemRowView: View {
                 .controlSize(.mini)
                 .labelsHidden()
                 .disabled(!canEdit)
-                .help(canEdit ? toggleLabel : localizer.t(L.ScreenText.editBusy))
+                .help(canEdit ? toggleLabel : lockHelp ?? "")
                 .accessibilityLabel(toggleLabel)
         }
         .padding(.vertical, 2)
@@ -319,6 +356,8 @@ private struct ScreenTextRowEditor: View {
 private struct ScreenTextGlossRowView: View {
     let row: ScreenTextGlossRow
     let canEdit: Bool
+    /// Why the controls are disabled, when there is something to say.
+    var lockHelp: String?
     let onOpenSource: () -> Void
     let onSetRemoved: (Bool) -> Void
     @EnvironmentObject private var localizer: Localizer
@@ -360,7 +399,7 @@ private struct ScreenTextGlossRowView: View {
                     .disabled(!canEdit)
                     .help(canEdit
                         ? localizer.t(removed ? L.ScreenText.glossRestore : L.ScreenText.glossRemove)
-                        : localizer.t(L.ScreenText.editBusy))
+                        : lockHelp ?? "")
                     .accessibilityLabel(localizer.t(
                         removed ? L.ScreenText.glossRestoreLabel : L.ScreenText.glossRemoveLabel, row.term
                     ))

@@ -122,6 +122,13 @@ extension ScreenTextDocument {
         return changed ? result : nil
     }
 
+    /// The person changed something that is still in the document: an item
+    /// they showed, hid or retranslated, or a gloss they took out. A gloss
+    /// put back leaves no trace, and reads as produced again.
+    public var hasUserEdits: Bool {
+        items.contains(where: \.userEdited) || glosses.contains(where: \.userRemoved)
+    }
+
     private func changingItems(_ id: String, _ change: (inout Item) -> Void) -> ScreenTextDocument? {
         var result = self
         var changed = false
@@ -145,6 +152,19 @@ public enum ScreenTextEditSave {
         write: (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }
     ) throws {
         try write(try document.encodedData(), url)
+    }
+
+    /// When the screen text file at `url` was last written, if it carries
+    /// edits by the person; nil when it is as produced or cannot be read. A
+    /// burned video made before this date lacks those edits, whatever becomes
+    /// of the subtitle corrections (`SubtitleRevisionMark.revisedAt`).
+    public static func outstandingEditDate(
+        at url: URL,
+        load: (URL) -> ScreenTextDocument? = ScreenTextDocument.load(from:),
+        modificationDate: (URL) -> Date? = SubtitleDocument.modificationDate
+    ) -> Date? {
+        guard let date = modificationDate(url), let document = load(url), document.hasUserEdits else { return nil }
+        return date
     }
 
     /// `item` after the screen text of version `versionID` was saved at
