@@ -240,7 +240,9 @@ final class BrowseModel: ObservableObject {
             site: LibraryDisplay.sourceSite(item) ?? "",
             addedAt: item.createdAt,
             videoFileURL: videoFileURL,
-            note: LibraryDisplay.finishedNote(processing, details: details)
+            note: LibraryDisplay.finishedNote(
+                processing, details: details, version: item.latestVersion, localizer: localizer
+            )
         )
     }
 

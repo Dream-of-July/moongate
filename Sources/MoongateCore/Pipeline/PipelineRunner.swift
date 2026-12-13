@@ -2974,6 +2974,11 @@ public final class PipelineRunner {
         )
         resumed.downloadedVideo = hasVideo ? existing(record.downloadedVideo) : nil
         resumed.isConversionPending = hasVideo && record.isConversionPending
+        // The kept original is still on disk only when the video is; a fresh download
+        // converts again and sets the note itself.
+        if hasVideo, record.playbackConversionKeptOriginal == true {
+            resumed.playbackConversionNote = CoreL10n.t(L.Queue.playbackConversionKeptOriginal)
+        }
         resumed.cloudRecognitionSubtitle = existing(record.cloudRecognitionSubtitle)
         resumed.translatedSubtitle = existing(record.translatedSubtitle)
         resumed.executedModels = record.executedModels
