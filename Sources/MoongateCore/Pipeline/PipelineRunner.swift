@@ -1715,7 +1715,7 @@ public final class PipelineRunner {
                             switch event {
                             case .preparing:
                                 // The first reading after an install prepares the system's model,
-                                // which can take most of a minute: say so instead of looking stuck.
+                                // which can take a minute or more: say so instead of looking stuck.
                                 $0.statusText = CoreL10n.t(L.ScreenText.statusPreparing)
                             case .progress(let fraction):
                                 $0.statusText = CoreL10n.t(L.ScreenText.statusRecognising)

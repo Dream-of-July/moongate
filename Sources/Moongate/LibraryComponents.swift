@@ -226,7 +226,7 @@ enum LibraryDisplay {
         if let activity = details.componentActivity { return activity.line(localizer) }
         var parts: [String] = []
         // The on-screen text step says what it is doing (its first run prepares the
-        // recogniser for most of a minute, with nothing else to show).
+        // recogniser for a minute or more, with nothing else to show).
         if let status = details.phaseStatus, !status.isEmpty { parts.append(status) }
         if let speed = details.speedText, !speed.isEmpty { parts.append(speed) }
         if let seconds = details.remainingSeconds {
