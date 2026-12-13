@@ -136,11 +136,12 @@ extension SubtitleRecognitionMode {
 
 /// Works out the plan. Pure apart from the recognition probes the caller passes in.
 public enum CLIRunPlanner {
-    /// The format `run` downloads. When the person's default download format is
-    /// "Automatic" (as in the app), the top tier's exact size becomes the same
-    /// automatic choice the app makes for it: that size, in a codec this Mac plays,
-    /// H.265 first at 2K/4K, converted after downloading when only AV1/VP9 exist.
-    /// Any other default, or a format that names no height, stays as it is.
+    /// The format `run` downloads. At 2K/4K (a top tier of at least 1440), when the
+    /// person's default download format is "Automatic" (as in the app), the tier's
+    /// exact size becomes the same automatic choice the app makes for it: that size,
+    /// H.265 first, converted after downloading when only AV1/VP9 exist. Below 1440,
+    /// for any other default, or a format that names no height, the exact tier stays
+    /// as it is, so smaller downloads are unchanged.
     public static func downloadFormatID(
         forTopFormat formatID: String,
         settings: AppSettings,
@@ -149,6 +150,8 @@ public enum CLIRunPlanner {
         guard settings.downloadPrefersPlayableFormat,
               (settings.lastOutputFormat ?? .original) == .original,
               !playableCodecs.isEmpty,
+              let height = DownloadResolution.height(inExactFormat: formatID),
+              height >= PlaybackConversion.minimumShortSide,
               let limit = DownloadResolution.limit(forExactFormat: formatID) else {
             return formatID
         }

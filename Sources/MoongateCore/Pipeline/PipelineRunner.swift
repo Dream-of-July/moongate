@@ -366,15 +366,18 @@ public final class PipelineRunner {
         await FFmpegBurner.probeVideoShape(file: $0)
     }
     /// Converts a downloaded video to H.265 with the normal conversion path and returns
-    /// the new file; the original is replaced only after success. Tests inject it.
+    /// the new file; the original is replaced only after success. `sourceIsHDRFallback`
+    /// is what counts when ffprobe cannot tell (the request's HDR wish), as in
+    /// `transcodeExistingVideoIfNeeded`. Tests inject it.
     var playbackConverter: (
         _ video: URL,
         _ backend: EncodeBackend,
+        _ sourceIsHDRFallback: Bool,
         _ control: TaskControlToken,
         _ progress: @escaping @Sendable (Double) -> Void
-    ) async throws -> URL = { video, backend, control, progress in
+    ) async throws -> URL = { video, backend, sourceIsHDRFallback, control, progress in
         try await Transcoder().transcode(
-            inputFile: video, format: .mp4H265, sourceVCodec: nil, sourceIsHDR: false,
+            inputFile: video, format: .mp4H265, sourceVCodec: nil, sourceIsHDR: sourceIsHDRFallback,
             backend: backend, control: control, progress: progress
         )
     }
@@ -1970,6 +1973,7 @@ public final class PipelineRunner {
             converted = try await playbackConverter(
                 videoFile,
                 mediaSettings(settings, outputFormat: .mp4H265).encodeBackend,
+                request.preferHDR,
                 control
             ) { [weak self] fraction in
                 Task { @MainActor in

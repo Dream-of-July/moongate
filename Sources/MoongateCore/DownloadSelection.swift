@@ -159,8 +159,13 @@ public enum DownloadResolution: String, Codable, Sendable, Equatable, CaseIterab
     /// that asked for one size is not turned into a larger download. nil when
     /// the format names no height.
     public static func limit(forExactFormat formatID: String) -> DownloadResolution? {
-        guard let height = formatID.firstMatch(of: #/\[height=(\d+)\]/#).flatMap({ Int($0.1) }) else { return nil }
+        guard let height = height(inExactFormat: formatID) else { return nil }
         return allCases.reversed().first { $0.maximumHeight ?? .max >= height } ?? .best
+    }
+
+    /// The height one exact tier names ("…[height=2160]…"); nil when it names none.
+    public static func height(inExactFormat formatID: String) -> Int? {
+        formatID.firstMatch(of: #/\[height=(\d+)\]/#).flatMap { Int($0.1) }
     }
 
     private static func branch(_ filters: String) -> String {

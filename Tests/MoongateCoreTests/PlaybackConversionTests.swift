@@ -74,6 +74,19 @@ final class PlaybackConversionTests: XCTestCase {
             CLIRunPlanner.downloadFormatID(forTopFormat: tier, settings: settings, playableCodecs: [.hevc, .h264]),
             "2160p[hevc,h264]"
         )
+        let twoK = YtDlpEngine.videoTierFormatSelector(height: 1440)
+        XCTAssertEqual(
+            CLIRunPlanner.downloadFormatID(forTopFormat: twoK, settings: settings, playableCodecs: [.hevc, .h264]),
+            "1440p[hevc,h264]"
+        )
+        for height in [1080, 720, 1200] {
+            let small = YtDlpEngine.videoTierFormatSelector(height: height)
+            XCTAssertEqual(
+                CLIRunPlanner.downloadFormatID(forTopFormat: small, settings: settings, playableCodecs: [.hevc, .h264]),
+                small,
+                "below 1440 the command line keeps downloading the exact tier"
+            )
+        }
         XCTAssertEqual(CLIRunPlanner.downloadFormatID(forTopFormat: "best", settings: settings), "best",
                        "a direct file names no size")
         XCTAssertEqual(CLIRunPlanner.downloadFormatID(forTopFormat: "audio", settings: settings), "audio")
@@ -92,7 +105,7 @@ final class PlaybackConversionTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: folder) }
         let runner = makeRunner(folder: folder, codec: "av1")
         let converted = Converted()
-        runner.playbackConverter = { video, _, _, progress in
+        runner.playbackConverter = { video, _, _, _, progress in
             progress(0.5)
             let output = video.deletingPathExtension().appendingPathExtension("mp4")
             try Data("hevc".utf8).write(to: output)
@@ -111,12 +124,33 @@ final class PlaybackConversionTests: XCTestCase {
         XCTAssertNil(item.statusText)
     }
 
+    /// When ffprobe cannot say whether the file is HDR, the request's HDR wish decides,
+    /// as for every other conversion, so an HDR 4K file is not flattened to 8-bit SDR.
+    @MainActor
+    func testTheConversionFallsBackToTheRequestsHDRWish() async throws {
+        for preferHDR in [false, true] {
+            let folder = try makeFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let runner = makeRunner(folder: folder, codec: "av1")
+            let fallbacks = HDRFallbacks()
+            runner.playbackConverter = { video, _, sourceIsHDRFallback, _, _ in
+                fallbacks.record(sourceIsHDRFallback)
+                let output = video.deletingPathExtension().appendingPathExtension("mp4")
+                try Data("hevc".utf8).write(to: output)
+                return output
+            }
+            let id = enqueue(in: runner, folder: folder, preferHDR: preferHDR)
+            try await waitFor(id, in: runner) { $0.stage == .done }
+            XCTAssertEqual(fallbacks.values, [preferHDR])
+        }
+    }
+
     @MainActor
     func testAFailedConversionKeepsTheOriginalAndLeavesANote() async throws {
         let folder = try makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let runner = makeRunner(folder: folder, codec: "vp9")
-        runner.playbackConverter = { _, _, _, _ in throw MoongateError.burnFailed("no encoder") }
+        runner.playbackConverter = { _, _, _, _, _ in throw MoongateError.burnFailed("no encoder") }
         let id = enqueue(in: runner, folder: folder)
         let item = try await waitFor(id, in: runner) { $0.stage == .done }
 
@@ -134,7 +168,7 @@ final class PlaybackConversionTests: XCTestCase {
             let folder = try makeFolder()
             defer { try? FileManager.default.removeItem(at: folder) }
             let runner = makeRunner(folder: folder, codec: codec, width: width, height: height)
-            runner.playbackConverter = { _, _, _, _ in
+            runner.playbackConverter = { _, _, _, _, _ in
                 XCTFail("\(codec) \(width)x\(height) must not be converted")
                 throw MoongateError.cancelled
             }
@@ -207,7 +241,7 @@ final class PlaybackConversionTests: XCTestCase {
     }
 
     @MainActor
-    private func enqueue(in runner: PipelineRunner, folder: URL) -> UUID {
+    private func enqueue(in runner: PipelineRunner, folder: URL, preferHDR: Bool = false) -> UUID {
         let request = DownloadRequest(
             url: "https://example.test/watch?v=abc",
             videoID: "abc",
@@ -215,6 +249,7 @@ final class PlaybackConversionTests: XCTestCase {
             subtitleLangs: [],
             autoSubtitleLangs: [],
             destinationDirectory: folder,
+            preferHDR: preferHDR,
             outputFormat: .original
         )
         let info = VideoInfo(
@@ -244,6 +279,13 @@ final class PlaybackConversionTests: XCTestCase {
         XCTFail("Timed out: \(String(describing: runner.items.first { $0.id == id }?.stage))")
         throw CancellationError()
     }
+}
+
+private final class HDRFallbacks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [Bool] = []
+    var values: [Bool] { lock.withLock { recorded } }
+    func record(_ value: Bool) { lock.withLock { recorded.append(value) } }
 }
 
 private final class Converted: @unchecked Sendable {
