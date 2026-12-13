@@ -467,6 +467,18 @@ final class CLIRunSession {
             throw MoongateError.analyzeFailed(CoreL10n.t(L.Main.noAvailableFormat))
         }
         let formatID = CLIRunPlanner.downloadFormatID(forTopFormat: topFormatID, settings: settings)
+        if formatID != topFormatID {
+            // Keep the disk-space check: the runner looks the size up by the downloaded id.
+            info = VideoInfo(
+                sourceURL: info.sourceURL, videoID: info.videoID, title: info.title,
+                durationText: info.durationText, thumbnailURL: info.thumbnailURL,
+                uploader: info.uploader, detectedLanguageCode: info.detectedLanguageCode,
+                description: info.description,
+                formats: CLIRunPlanner.formats(info.formats, downloading: formatID),
+                subtitles: info.subtitles,
+                platformSubtitleHint: info.platformSubtitleHint
+            )
+        }
         let target = CLIRunPlanner.targetLanguage(options: options, settings: settings)
         var runSettings = settings
         if let target { runSettings.translationTargetLanguage = target }

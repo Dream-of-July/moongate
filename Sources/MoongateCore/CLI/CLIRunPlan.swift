@@ -158,6 +158,34 @@ public enum CLIRunPlanner {
         return limit.identifier(preferring: playableCodecs)
     }
 
+    /// The probed formats, plus the automatic choice `run` downloads when
+    /// `downloadFormatID` swapped the top tier for one. The runner checks disk space
+    /// with the size of the format a task downloads, found by its id; the automatic
+    /// choice gets the top tier's estimate (that size's largest stream plus the best
+    /// audio, from yt-dlp's filesize/filesize_approx), the same number the exact
+    /// tier was checked with. No estimate, no check, as before. Appended last, so
+    /// the probed list and its first entry are unchanged.
+    public static func formats(
+        _ formats: [FormatChoice],
+        downloading formatID: String
+    ) -> [FormatChoice] {
+        guard let top = formats.first, top.id != formatID,
+              !formats.contains(where: { $0.id == formatID }) else {
+            return formats
+        }
+        return formats + [FormatChoice(
+            id: formatID,
+            label: top.label,
+            detail: top.detail,
+            isAudioOnly: top.isAudioOnly,
+            hdrAvailable: top.hdrAvailable,
+            // The automatic choice may pick another codec than the tier's largest stream.
+            sourceVCodec: nil,
+            sourceContainer: nil,
+            estimatedBytes: top.estimatedBytes
+        )]
+    }
+
     /// The name of the on-screen text step among a plan's paid stages. It is not a
     /// `JobRecord.PaidStage` (a new case there would make older builds unable to read the
     /// job record): the runner keeps this step under translation.

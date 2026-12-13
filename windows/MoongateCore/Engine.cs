@@ -2191,18 +2191,30 @@ public class YtDlpEngine : IDownloadEngine
     /// 给基础 -f 选择器加上 HDR 偏好：每个 fallback 分支先尝试 HDR，再尝试原分支。
     /// 这样 2160p 档会按「2160 HDR → 2160 普通 → <=2160 HDR → <=2160 普通」回退，
     /// 不会为了 HDR 静默跳到低一档。与 macOS applyHDRPreference 同构。
+    /// yt-dlp reads "a/b/…" one recursion level per "/" and gives up at about 330,
+    /// so a result that long is split into parenthesised groups of the same
+    /// alternatives in the same order, "(a/…)/(…)/…". Shorter results stay flat.
     /// </summary>
     internal static string ApplyHdrPreference(string selector, bool preferHdr)
     {
         if (!preferHdr) return selector;
         var branches = selector.Split('/');
-        return string.Join("/", branches.SelectMany(branch =>
+        var alternatives = branches.SelectMany(branch =>
         {
             var hdrVariant = branch.Replace("bv*", "bv*[dynamic_range!=SDR]");
             if (hdrVariant == branch) return new[] { branch };
             return new[] { hdrVariant, branch };
-        }));
+        }).ToArray();
+        if (alternatives.Length < MaximumFlatAlternatives) return string.Join("/", alternatives);
+        return string.Join("/", alternatives.Chunk(HdrAlternativesPerGroup)
+            .Select(group => "(" + string.Join("/", group) + ")"));
     }
+
+    /// <summary>Flat "a/b/…" selectors stay below this many alternatives, as on macOS.</summary>
+    internal const int MaximumFlatAlternatives = 290;
+
+    /// <summary>Group size once an HDR selector has to be grouped, as on macOS.</summary>
+    internal const int HdrAlternativesPerGroup = 64;
 
     internal static string SizeText(double bytes)
     {

@@ -20,8 +20,14 @@ public enum DownloadSpaceCheck {
     /// selector it later resolves to: quality tiers (`bv*[height=…]+ba/…`) merge,
     /// while a direct link's "best" choice is one file, even though the stored
     /// choice "best" resolves to `bv*+ba/b` (yt-dlp falls back to the single file).
+    ///
+    /// A stored resolution choice other than the bare "best", such as the automatic
+    /// "2160p[hevc,h264]" that `moongate-cli run` downloads, always resolves to
+    /// selectors that merge video and audio, so it counts as merged too.
     public static func requiredFactor(formatID: String) -> Double {
-        YtDlpEngine.expectedMediaDownloadCount(for: formatID) > 1 ? mergedFactor : singleFileFactor
+        let merges = YtDlpEngine.expectedMediaDownloadCount(for: formatID) > 1
+            || (formatID != "best" && DownloadResolution(identifier: formatID) != nil)
+        return merges ? mergedFactor : singleFileFactor
     }
 
     public struct Shortfall: Equatable, Sendable {

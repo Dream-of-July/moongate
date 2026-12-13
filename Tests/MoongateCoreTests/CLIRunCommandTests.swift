@@ -632,6 +632,45 @@ final class CLIRunCommandTests: XCTestCase {
         XCTAssertEqual(summary.files, [downloaded.destinationDirectory.appendingPathComponent("Example title [vid1].mp4").path])
     }
 
+    /// The automatic 4K choice still gets the disk-space check the exact tier had:
+    /// a tier no disk can hold fails before anything is downloaded.
+    func testAnAutomatic4KLinkRunStillChecksDiskSpaceFirst() async throws {
+        let tier = YtDlpEngine.videoTierFormatSelector(height: 2160)
+        let engine = FileEngine(
+            video: root.appendingPathComponent("unused.mp4"),
+            formats: [FormatChoice(id: tier, label: "2160p", estimatedBytes: 1_000_000_000_000_000_000)]
+        )
+        let options = try CLIRunOptions.parse(["https://example.com/watch/1", "--state-dir", stateDirectory.path])
+
+        let outcome = await CLIRunCommand.execute(options, environment: environment(engine: engine))
+
+        guard case .summary(let summary) = outcome else { return XCTFail("expected a summary") }
+        XCTAssertEqual(summary.status, .failed, summary.message ?? "")
+        XCTAssertEqual(summary.failureKind, FailureKind.diskFull.rawValue, summary.message ?? "")
+        XCTAssertTrue(engine.requests.isEmpty, "nothing is downloaded")
+        // Merged video and audio: 2.2 times the estimate, as for the exact tier.
+        let required = ByteCountFormatter.string(fromByteCount: 2_200_000_000_000_000_000, countStyle: .file)
+        XCTAssertTrue(summary.message?.contains(required) == true, summary.message ?? "")
+    }
+
+    func testAnAutomatic4KLinkRunWithoutASizeDownloadsUnchecked() async throws {
+        let ffmpeg = try XCTUnwrap(
+            FFmpegBurner.locateAnyFFmpeg() ?? { throw XCTSkip("needs ffmpeg (Homebrew) to generate a test video") }()
+        )
+        let source = root.appendingPathComponent("source.mp4")
+        try await generateVideo(with: ffmpeg, to: source)
+        let tier = YtDlpEngine.videoTierFormatSelector(height: 2160)
+        let engine = FileEngine(video: source, formats: [FormatChoice(id: tier, label: "2160p")])
+        let options = try CLIRunOptions.parse(["https://example.com/watch/1", "--state-dir", stateDirectory.path])
+
+        let outcome = await CLIRunCommand.execute(options, environment: environment(engine: engine))
+
+        guard case .summary(let summary) = outcome else { return XCTFail("expected a summary") }
+        let downloaded = try XCTUnwrap(engine.requests.first, summary.message ?? "")
+        XCTAssertNotEqual(downloaded.formatID, tier)
+        XCTAssertNotNil(DownloadResolution(identifier: downloaded.formatID))
+    }
+
     // MARK: - Recorded jobs
 
     func testAFreshRunDoesNotOverwriteAnUnfinishedJob() async throws {
@@ -1122,7 +1161,12 @@ private final class FileEngine: DownloadEngine, @unchecked Sendable {
     private var stored: [DownloadRequest] = []
     var requests: [DownloadRequest] { lock.lock(); defer { lock.unlock() }; return stored }
 
-    init(video: URL) { self.video = video }
+    private let formats: [FormatChoice]
+
+    init(video: URL, formats: [FormatChoice] = [FormatChoice(id: "best", label: "best")]) {
+        self.video = video
+        self.formats = formats
+    }
 
     func resolveCandidates(for input: String) async throws -> [VideoCandidate] {
         [VideoCandidate(url: input, kind: .supported, title: input)]
@@ -1131,7 +1175,7 @@ private final class FileEngine: DownloadEngine, @unchecked Sendable {
         VideoInfo(
             sourceURL: url, videoID: "vid1", title: "Example title",
             durationText: "0:01", thumbnailURL: nil, uploader: nil,
-            formats: [FormatChoice(id: "best", label: "best")], subtitles: []
+            formats: formats, subtitles: []
         )
     }
     func download(_ request: DownloadRequest, control: TaskControlToken?,
