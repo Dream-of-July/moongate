@@ -89,10 +89,10 @@ public struct BurnOverlay: Sendable, Equatable {
             .flatMap(load)
     }
 
-    /// A text the placement would consider: shown (or left out only for lack
-    /// of room, which depends on the layout) and translated.
+    /// A text the placement would consider: shown (or left out only by the
+    /// placement, which depends on the layout and the other texts) and translated.
     private static func isDrawable(_ item: ScreenTextDocument.Item) -> Bool {
-        guard item.isShown || item.reason == .noRoom || item.reason == .capExceeded else { return false }
+        guard ScreenTextPlacement.isWanted(item) else { return false }
         return !(item.translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 

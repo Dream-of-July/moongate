@@ -55,7 +55,7 @@ final class PlaybackSession {
     private(set) var showsScreenText: Bool
     private(set) var showsGlosses: Bool
     /// The items as the last plan left them, in the document's order: which
-    /// found a place and which did not (`noRoom`, `capExceeded`). Empty
+    /// found a place and which did not (`noRoom`, `capExceeded`, `tooShort`). Empty
     /// until the labels were planned.
     private(set) var plannedScreenItems: [ScreenTextDocument.Item] = []
     /// Each cue's translation with its gloss, for the whole video.
