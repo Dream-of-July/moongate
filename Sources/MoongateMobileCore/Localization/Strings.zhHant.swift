@@ -713,6 +713,11 @@ extension LocalizationTables {
         L.Subtitles.copyCue: "複製",
         L.Subtitles.copyAllCues: "複製列表中的全部字幕",
         L.Subtitles.nowPlaying: "正在播放",
+        L.Subtitles.screenTextLayer: "畫面翻譯",
+        L.Subtitles.glossLayer: "名詞註釋",
+        L.Subtitles.layersMenu: "畫面翻譯與註釋",
+        L.Subtitles.layersHelp: "顯示畫面文字的譯文和名詞註釋",
+        L.Subtitles.layersUnavailableHelp: "這支影片沒有畫面翻譯和名詞註釋",
 
         // MARK: m3b
         L.Import.menuItem: "匯入影片…",

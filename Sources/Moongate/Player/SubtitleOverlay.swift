@@ -55,25 +55,24 @@ struct SubtitleOverlayFrame: Equatable {
     let verticalMargin: Double
     let alignsTop: Bool
 
-    /// nil when there is nothing to draw.
+    /// nil when there is nothing to draw. `glossedTranslation` is the cue's
+    /// translation with a term's explanation in it; it takes the place of the
+    /// translation where one is shown, and changes nothing else.
     static func make(
         cue: SubtitleDocument.Cue?,
         mode: SubtitleDisplayMode,
         appearance: SubtitleOverlayAppearance,
         videoSize: CGSize?,
         renderedSize: CGSize,
-        increasedContrast: Bool = false
+        increasedContrast: Bool = false,
+        glossedTranslation: String? = nil
     ) -> SubtitleOverlayFrame? {
         guard let cue, mode != .off, renderedSize.width > 0, renderedSize.height > 0 else { return nil }
-        let size = videoSize ?? renderedSize
-        let layout = SubtitleLayout(
-            videoWidth: Double(size.width),
-            videoHeight: Double(size.height),
-            fontScale: appearance.fontScale,
-            alignment: appearance.alignment,
-            primaryColorBGRHex: appearance.colorBGRHex
-        )
-        let text = mode.text(for: cue)
+        let layout = appearance.layout(videoSize: videoSize ?? renderedSize)
+        var text = mode.text(for: cue)
+        if let glossedTranslation, mode.showsGlosses, cue.shownTranslation != nil, text.translation != nil {
+            text.translation = glossedTranslation
+        }
         let height = Double(renderedSize.height)
         let lines = layout.lines(translation: text.translation, original: text.original).map { line in
             Line(
@@ -130,9 +129,26 @@ struct SubtitleOverlayFrame: Equatable {
 
 // MARK: - Drawing
 
-/// The current cue over the picture. Redrawn only when the cue, the mode or
-/// the picture's size changes.
+/// Everything drawn over the picture: the translations of on-screen text,
+/// and the current cue above them. Each layer reads the session on its own,
+/// so one changing does not redraw the other.
 struct SubtitleOverlayView: View {
+    let session: PlaybackSession
+    let appearance: SubtitleOverlayAppearance
+
+    var body: some View {
+        ZStack {
+            ScreenTextLayer(session: session, appearance: appearance)
+            SubtitleCueLayer(session: session, appearance: appearance)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The current cue. Redrawn only when the cue, the mode, its gloss or the
+/// picture's size changes.
+struct SubtitleCueLayer: View {
     let session: PlaybackSession
     let appearance: SubtitleOverlayAppearance
     @Environment(\.colorSchemeContrast) private var contrast
@@ -145,7 +161,8 @@ struct SubtitleOverlayView: View {
                 appearance: appearance,
                 videoSize: session.videoSize,
                 renderedSize: proxy.size,
-                increasedContrast: contrast == .increased
+                increasedContrast: contrast == .increased,
+                glossedTranslation: session.currentGlossedTranslation
             ) {
                 let fill = appearance.fillRGB
                 VStack(spacing: 0) {
@@ -168,7 +185,7 @@ struct SubtitleOverlayView: View {
 
 /// Black outline around the fill, like libass draws `Outline=1`: copies of the
 /// glyphs offset around a circle, faded as one layer so overlaps do not darken.
-private struct OutlinedSubtitleLine: View {
+struct OutlinedSubtitleLine: View {
     let line: SubtitleOverlayFrame.Line
     let fill: Color
 

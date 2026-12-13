@@ -760,6 +760,12 @@ public enum L {
         public static let copyCue = "L.Subtitles.CopyCue"
         public static let copyAllCues = "L.Subtitles.CopyAllCues"
         public static let nowPlaying = "L.Subtitles.NowPlaying"
+        /// The player's two extra layers and the menu that holds them.
+        public static let screenTextLayer = "L.Subtitles.ScreenTextLayer"
+        public static let glossLayer = "L.Subtitles.GlossLayer"
+        public static let layersMenu = "L.Subtitles.LayersMenu"
+        public static let layersHelp = "L.Subtitles.LayersHelp"
+        public static let layersUnavailableHelp = "L.Subtitles.LayersUnavailableHelp"
     }
 
     // MARK: m3b

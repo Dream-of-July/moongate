@@ -3,17 +3,29 @@ import MoongateCore
 
 /// Where one item's subtitle is read from: its latest version and the
 /// library folder its files are relative to. `key` changes whenever the
-/// version or its subtitle files change, so a cached read can be reused.
+/// version, its subtitle files or its screen text file change, so a cached
+/// read can be reused.
 struct SubtitleSource: Sendable, Equatable {
     let itemID: UUID
     let version: LibraryVersion
     let root: URL
     let key: String
+    /// The on-screen translations and term glosses of this version, when it
+    /// has a place for them: the file recorded with the version, else the one
+    /// that would sit beside the translated subtitle. The file may not exist.
+    let screenTextURL: URL?
 
+    /// What search reads and what makes an item have subtitles at all. The
+    /// screen text file is deliberately not one of them.
     static let subtitleRoles: Set<LibraryArtifactRole> = [.subtitleDocument, .translatedSubtitle, .sourceSubtitle]
 
     /// nil when the latest version lists no subtitle at all.
-    init?(item: LibraryItem, root: URL) {
+    /// `modificationDate` reads a file's date (tests pass their own).
+    init?(
+        item: LibraryItem,
+        root: URL,
+        modificationDate: (URL) -> Date? = SubtitleSource.fileModificationDate
+    ) {
         guard let version = item.latestVersion else { return nil }
         let paths = version.artifacts
             .filter { Self.subtitleRoles.contains($0.role) }
@@ -22,11 +34,21 @@ struct SubtitleSource: Sendable, Equatable {
         itemID = item.id
         self.version = version
         // `root` is the default folder; a version made in another one says so.
-        self.root = version.root(default: root)
+        let versionRoot = version.root(default: root)
+        self.root = versionRoot
         // A correction rewrites the files in place; its date tells a cached
         // read is stale.
         let revised = version.subtitlesRevisedAt.map { String($0.timeIntervalSinceReferenceDate) } ?? ""
-        key = ([version.id.uuidString, version.processing.configuration.targetLanguage ?? "", revised] + paths)
+        let screenTextURL = Self.screenTextURL(for: version, root: versionRoot)
+        self.screenTextURL = screenTextURL
+        // The screen text file is written and edited apart from the subtitle,
+        // so its own date is part of the key. Without the file the key is
+        // what it always was.
+        let screenText = screenTextURL.flatMap { url in
+            modificationDate(url).map { "screenText:\(url.path)@\($0.timeIntervalSinceReferenceDate)" }
+        }
+        key = ([version.id.uuidString, version.processing.configuration.targetLanguage ?? "", revised] + paths
+            + (screenText.map { [$0] } ?? []))
             .joined(separator: "|")
     }
 
@@ -34,6 +56,45 @@ struct SubtitleSource: Sendable, Equatable {
     func load() -> SubtitleDocument? {
         let root = root
         return SubtitleRevisionFiles.load(for: version, resolve: { LibraryFileLocation.url(for: $0, root: root) })?.document
+    }
+
+    /// Reads the screen text file; call it off the main thread. nil when
+    /// there is none or it cannot be trusted.
+    func loadScreenText() -> ScreenTextDocument? {
+        guard let screenTextURL,
+              let size = (try? screenTextURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+              size <= Self.maximumScreenTextFileSize else { return nil }
+        return ScreenTextDocument.load(from: screenTextURL)
+    }
+
+    /// Far above any real file (a long video's is a few hundred kilobytes).
+    static let maximumScreenTextFileSize = 16 * 1024 * 1024
+
+    /// Never outside the library folder: both candidates come from artifact
+    /// paths that `LibraryFileLocation` has checked.
+    static func screenTextURL(for version: LibraryVersion, root: URL) -> URL? {
+        let target = version.processing.configuration.targetLanguage?.lowercased()
+        let translated = version.artifacts.filter { $0.role == .translatedSubtitle }
+        // With several translations, the one in the version's target language.
+        let subtitle = translated.first { artifact in
+            target.map { artifact.relativePath.lowercased().hasSuffix(".\($0).srt") } ?? false
+        } ?? translated.first
+        let beside = subtitle
+            .flatMap { LibraryFileLocation.url(for: $0, root: root) }
+            .map(ScreenTextDocument.sidecarURL(forTranslatedSubtitle:))
+        let recorded = version.artifacts
+            .filter { $0.role == .screenText }
+            .compactMap { LibraryFileLocation.url(for: $0, root: root) }
+        return recorded.first { $0 == beside } ?? recorded.first ?? beside
+    }
+
+    static func fileModificationDate(_ url: URL) -> Date? {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        return Date(
+            timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec)
+                + TimeInterval(info.st_mtimespec.tv_nsec) / 1_000_000_000
+        )
     }
 }
 
