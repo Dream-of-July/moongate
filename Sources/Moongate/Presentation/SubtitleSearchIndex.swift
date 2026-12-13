@@ -61,10 +61,14 @@ struct SubtitleSource: Sendable, Equatable {
     /// Reads the screen text file; call it off the main thread. nil when
     /// there is none or it cannot be trusted.
     func loadScreenText() -> ScreenTextDocument? {
-        guard let screenTextURL,
-              let size = (try? screenTextURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
-              size <= Self.maximumScreenTextFileSize else { return nil }
-        return ScreenTextDocument.load(from: screenTextURL)
+        screenTextURL.flatMap(Self.loadScreenText(from:))
+    }
+
+    /// Reads a screen text file of a believable size.
+    static func loadScreenText(from url: URL) -> ScreenTextDocument? {
+        guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+              size <= maximumScreenTextFileSize else { return nil }
+        return ScreenTextDocument.load(from: url)
     }
 
     /// Far above any real file (a long video's is a few hundred kilobytes).

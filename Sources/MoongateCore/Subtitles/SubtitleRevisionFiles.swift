@@ -298,17 +298,24 @@ public enum SubtitleRevisionMark {
 
     /// The version's `subtitlesRevisedAt` after a save at `now`. With every
     /// cue back to what was produced, a burned video made before the first
-    /// correction matches again, so the mark goes.
+    /// correction matches again, so the mark goes, unless the on-screen text
+    /// or the glosses were edited after that video was made
+    /// (`screenTextEditedAt`, see `ScreenTextEditSave.outstandingEditDate`):
+    /// the picture still lacks that edit, and the mark stays at its date.
     public static func revisedAt(
         after document: SubtitleDocument,
         earliestBefore: Date?,
         version: LibraryVersion,
         now: Date,
+        screenTextEditedAt: Date? = nil,
         fileDate: (LibraryArtifact) -> Date? = { _ in nil }
     ) -> Date? {
         if document.hasRevisions { return now }
         guard let burn = newestBurn(in: version, fileDate: fileDate) else { return nil }
-        if let earliestBefore, burn < earliestBefore { return nil }
+        if let earliestBefore, burn < earliestBefore {
+            if let screenTextEditedAt, burn < screenTextEditedAt { return screenTextEditedAt }
+            return nil
+        }
         return now
     }
 }

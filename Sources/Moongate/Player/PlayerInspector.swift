@@ -4,7 +4,29 @@ import SwiftUI
 
 enum PlayerInspectorTab: String, CaseIterable {
     case transcript
+    /// The on-screen translations and term glosses, for a video that has them.
+    case screenText
     case info
+
+    /// The tabs to offer. Without screen text the inspector is what it
+    /// always was: the transcript and the information.
+    static func available(hasScreenText: Bool) -> [PlayerInspectorTab] {
+        hasScreenText ? [.transcript, .screenText, .info] : [.transcript, .info]
+    }
+
+    /// The tab to show for the remembered one: a video without screen text
+    /// shows its transcript instead.
+    func shown(hasScreenText: Bool) -> PlayerInspectorTab {
+        self == .screenText && !hasScreenText ? .transcript : self
+    }
+
+    var titleKey: String {
+        switch self {
+        case .transcript: return L.Subtitles.transcriptTab
+        case .screenText: return L.ScreenText.listTab
+        case .info: return L.Subtitles.infoTab
+        }
+    }
 }
 
 /// What the transcript may do to the subtitle (M3c): whether it can be
@@ -20,24 +42,32 @@ struct TranscriptEditing {
 struct PlayerInspector<Info: View>: View {
     let session: PlaybackSession
     var editing: TranscriptEditing = .readOnly
+    var screenTextEditing: ScreenTextEditing = .readOnly
     @ViewBuilder let info: () -> Info
     @AppStorage("player.inspectorTab") private var tab: PlayerInspectorTab = .transcript
     @EnvironmentObject private var localizer: Localizer
 
     var body: some View {
+        let hasScreenText = ScreenTextList.isAvailable(session.screenText)
         VStack(spacing: 0) {
-            Picker(localizer.t(L.Subtitles.inspectorPicker), selection: $tab) {
-                Text(localizer.t(L.Subtitles.transcriptTab)).tag(PlayerInspectorTab.transcript)
-                Text(localizer.t(L.Subtitles.infoTab)).tag(PlayerInspectorTab.info)
+            Picker(localizer.t(L.Subtitles.inspectorPicker), selection: Binding(
+                get: { tab.shown(hasScreenText: hasScreenText) },
+                set: { tab = $0 }
+            )) {
+                ForEach(PlayerInspectorTab.available(hasScreenText: hasScreenText), id: \.self) { tab in
+                    Text(localizer.t(tab.titleKey)).tag(tab)
+                }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .padding(.horizontal, Spacing.lg)
             .padding(.vertical, Spacing.sm)
 
-            switch tab {
+            switch tab.shown(hasScreenText: hasScreenText) {
             case .transcript:
                 TranscriptList(session: session, editing: editing)
+            case .screenText:
+                ScreenTextListView(session: session, editing: screenTextEditing)
             case .info:
                 info()
             }

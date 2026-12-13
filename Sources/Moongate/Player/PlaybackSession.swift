@@ -54,6 +54,10 @@ final class PlaybackSession {
     /// independent of the subtitle mode and of each other.
     private(set) var showsScreenText: Bool
     private(set) var showsGlosses: Bool
+    /// The items as the last plan left them, in the document's order: which
+    /// found a place and which did not (`noRoom`, `capExceeded`). Empty
+    /// until the labels were planned.
+    private(set) var plannedScreenItems: [ScreenTextDocument.Item] = []
     /// Each cue's translation with its gloss, for the whole video.
     private var glossTexts: [SubtitleDocument.CueKey: String] = [:]
 
@@ -79,6 +83,28 @@ final class PlaybackSession {
     /// How often the labels and the glosses were planned (tests).
     @ObservationIgnored private(set) var screenPlanCount = 0
     @ObservationIgnored private(set) var glossPlanCount = 0
+    /// Placing the labels of a long document runs off the main thread.
+    @ObservationIgnored private var screenPlanTask: Task<Void, Never>?
+    @ObservationIgnored private var screenPlanGeneration = 0
+    /// More items than this are placed off the main thread: placing compares
+    /// every label with every text on screen beside it.
+    static let backgroundPlanThreshold = 200
+    /// Places the labels; tests pass their own to see where it runs.
+    @ObservationIgnored var screenPlanner: @Sendable ([ScreenTextDocument.Item], SubtitleLayout) -> ScreenTextPlacement.Plan = {
+        ScreenTextPlacement.plan(items: $0, layout: $1)
+    }
+
+    /// The person's edits of the screen text on their way to the file.
+    @ObservationIgnored private var screenTextSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var screenTextNeedsSave = false
+    @ObservationIgnored private var screenTextSaver: ScreenTextSaver?
+    /// What the file holds while edits are being saved: shown again when a
+    /// save fails.
+    @ObservationIgnored private var savedScreenText: ScreenTextDocument?
+    /// The file `screenText` was read from: an edit is only written back to
+    /// that file. Nil for a document that was not read from the library.
+    @ObservationIgnored private(set) var screenTextOrigin: ScreenTextOrigin?
+    @ObservationIgnored private var savedScreenTextOrigin: ScreenTextOrigin?
 
     /// Set when the person picked a mode for this video; until then a newly
     /// loaded subtitle may still change the starting mode.
@@ -240,6 +266,7 @@ final class PlaybackSession {
     /// changed. Neither closure may touch the main actor.
     func loadSubtitle(
         key: String,
+        screenTextOrigin origin: ScreenTextOrigin? = nil,
         screenText loadScreenText: @escaping @Sendable () -> ScreenTextDocument? = { nil },
         _ load: @escaping @Sendable () -> SubtitleDocument?
     ) {
@@ -252,9 +279,20 @@ final class PlaybackSession {
             guard !Task.isCancelled else { return }
             guard let self else { return }
             self.loadTask = nil
-            self.screenText = loaded.1
+            // An edit on its way to the file is newer than what was read; the
+            // read is what a failed save goes back to.
+            let editing = self.hasPendingScreenTextEdits
+            if editing {
+                if let read = loaded.1 {
+                    self.savedScreenText = read
+                    self.savedScreenTextOrigin = origin
+                }
+            } else {
+                self.screenText = loaded.1
+                self.screenTextOrigin = origin
+            }
             self.applyDocument(loaded.0)
-            self.planLayers(screen: true, glosses: true)
+            self.planLayers(screen: !editing, glosses: true)
         }
     }
 
@@ -304,14 +342,37 @@ final class PlaybackSession {
     }
 
     private func planScreenLabels(_ layout: SubtitleLayout) {
-        if let screenText, !screenText.items.isEmpty {
-            screenPlanCount += 1
-            screenTimeline = ScreenTextTimeline(
-                labels: ScreenTextPlacement.plan(items: screenText.items, layout: layout).labels
-            )
-        } else {
-            screenTimeline = .empty
+        // Whatever was being placed is for an older document or layout.
+        screenPlanGeneration += 1
+        screenPlanTask?.cancel()
+        screenPlanTask = nil
+        guard let items = screenText?.items, !items.isEmpty else { return applyScreenPlan(nil) }
+        screenPlanCount += 1
+        guard items.count > Self.backgroundPlanThreshold else {
+            return applyScreenPlan(screenPlanner(items, layout))
         }
+        // The labels drawn now stay until the new ones are placed.
+        let generation = screenPlanGeneration
+        screenPlanTask = Task { [weak self] in
+            let planner = self?.screenPlanner
+            let plan = await Task.detached(priority: .userInitiated) {
+                planner?(items, layout)
+            }.value
+            guard let self, generation == self.screenPlanGeneration else { return }
+            self.screenPlanTask = nil
+            self.applyScreenPlan(plan)
+        }
+    }
+
+    /// Waits for labels being placed off the main thread (tests).
+    func settleScreenPlan() async {
+        while let task = screenPlanTask { await task.value }
+    }
+
+    private func applyScreenPlan(_ plan: ScreenTextPlacement.Plan?) {
+        screenTimeline = plan.map { ScreenTextTimeline(labels: $0.labels) } ?? .empty
+        let planned = plan?.items ?? []
+        if planned != plannedScreenItems { plannedScreenItems = planned }
         if hasScreenText != !screenTimeline.isEmpty { hasScreenText = !screenTimeline.isEmpty }
         // The labels may be other ones at the same positions: publish anew.
         activeScreenIndices = screenTimeline.activeIndices(at: currentTime)
@@ -328,6 +389,63 @@ final class PlaybackSession {
             glossTexts = PlayerGlosses.texts(document: document, glosses: glosses, layout: layout)
         }
         if hasGlosses != !glossTexts.isEmpty { hasGlosses = !glossTexts.isEmpty }
+    }
+
+    // MARK: Editing screen text
+
+    /// Writes a document to its file; false when it could not be saved.
+    typealias ScreenTextSaver = @MainActor (ScreenTextDocument) async -> Bool
+
+    /// An edit is being saved or waits to be.
+    var hasPendingScreenTextEdits: Bool { screenTextSaveTask != nil || screenTextNeedsSave }
+
+    /// Applies the person's edit: the picture and the list show it at once,
+    /// and `save` writes it in the background. Edits made while one is being
+    /// saved go out together in the next save. When a save fails, the screen
+    /// text goes back to what the file holds. False when the edit changes
+    /// nothing.
+    @discardableResult
+    func editScreenText(_ edit: ScreenTextEdit, save: @escaping ScreenTextSaver) -> Bool {
+        guard let current = screenText, let edited = edit.applied(to: current) else { return false }
+        if !hasPendingScreenTextEdits {
+            savedScreenText = current
+            savedScreenTextOrigin = screenTextOrigin
+        }
+        setScreenText(edited)
+        screenTextSaver = save
+        screenTextNeedsSave = true
+        saveScreenTextIfNeeded()
+        return true
+    }
+
+    private func saveScreenTextIfNeeded() {
+        guard screenTextSaveTask == nil, screenTextNeedsSave,
+              let document = screenText, let save = screenTextSaver else { return }
+        screenTextNeedsSave = false
+        screenTextSaveTask = Task { [weak self] in
+            let saved = await save(document)
+            guard let self else { return }
+            self.screenTextSaveTask = nil
+            if saved {
+                self.savedScreenText = document
+                self.saveScreenTextIfNeeded()
+            } else {
+                // Edits made meanwhile were built on the one that failed.
+                self.screenTextNeedsSave = false
+                self.screenTextOrigin = self.savedScreenTextOrigin
+                self.setScreenText(self.savedScreenText)
+            }
+            if !self.hasPendingScreenTextEdits {
+                self.savedScreenText = nil
+                self.savedScreenTextOrigin = nil
+                self.screenTextSaver = nil
+            }
+        }
+    }
+
+    /// Waits until every edit was saved or given up (tests).
+    func settleScreenTextEdits() async {
+        while let task = screenTextSaveTask { await task.value }
     }
 
     func setShowsScreenText(_ shows: Bool) {

@@ -34,6 +34,10 @@ enum SubtitleRevisionSave {
         /// The earliest first correction before this change.
         let earliestBefore: Date?
         let savedAt: Date
+        /// When the version's on-screen text or glosses were last edited by
+        /// the person, if they carry such edits: a burned video made before
+        /// then lacks them, whatever this save does to the cues.
+        var screenTextEditedAt: Date? = nil
     }
 
     /// Whether the transcript may be edited now: no task or export runs on
@@ -100,7 +104,14 @@ enum SubtitleRevisionSave {
             throw Failure.unavailable
         }
         let outcome = try SubtitleRevisionFiles.write(document, changed: changed, to: paths)
-        return Written(versionID: version.id, document: document, outcome: outcome, earliestBefore: earliest, savedAt: now)
+        // Read here, off the main thread, for `record`.
+        let screenTextEditedAt = SubtitleSource.screenTextURL(for: version, root: root).flatMap {
+            ScreenTextEditSave.outstandingEditDate(at: $0, load: SubtitleSource.loadScreenText(from:))
+        }
+        return Written(
+            versionID: version.id, document: document, outcome: outcome, earliestBefore: earliest, savedAt: now,
+            screenTextEditedAt: screenTextEditedAt
+        )
     }
 
     /// The item with the save recorded: the new subtitle document listed
@@ -126,13 +137,20 @@ enum SubtitleRevisionSave {
                 modifiedAt: values?.contentModificationDate
             ))
         }
+        let recordedBefore = version.subtitlesRevisedAt
         version.subtitlesRevisedAt = SubtitleRevisionMark.revisedAt(
             after: written.document,
             earliestBefore: written.earliestBefore,
             version: version,
             now: written.savedAt,
+            screenTextEditedAt: written.screenTextEditedAt,
             fileDate: fileDate
         )
+        // A change recorded after this save was written (an on-screen text
+        // edited meanwhile) is newer than anything this save knows.
+        if let recordedBefore, recordedBefore > written.savedAt {
+            version.subtitlesRevisedAt = max(version.subtitlesRevisedAt ?? recordedBefore, recordedBefore)
+        }
         updated.versions[index] = version
         return updated
     }
