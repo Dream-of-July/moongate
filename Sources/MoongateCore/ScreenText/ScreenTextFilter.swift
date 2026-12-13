@@ -196,11 +196,17 @@ public enum ScreenTextFilter {
     /// A show's or channel's own mark: a short text that comes back in the
     /// same place again and again over the video ("HUGE*" in a corner for most
     /// of a talk show), whatever its size. A text that is that mark plus a
-    /// word ("HUGE* CONVERSATIONS" on the title card) is the show's name, but
-    /// only while the mark itself is away: a title card replaces the corner
-    /// mark, while a text that only starts with it ("LIVE RESULTS" under a
-    /// "LIVE" bug) shows beside it. Both are hidden as a logo; nothing is
-    /// asked about them.
+    /// word is the show's name, but only while the mark itself is away (a
+    /// text that only starts with it, "LIVE RESULTS" under a "LIVE" bug,
+    /// shows beside it), and only where it takes the mark's place:
+    /// - where the mark stands, in letters of about its size (the corner mark
+    ///   grown by a word), or
+    /// - as the title card the mark gives way to, right before it comes back
+    ///   or right after it left ("HUGE* CONVERSATIONS" filling the picture
+    ///   half a second before "HUGE*" is back in the corner).
+    /// A content title elsewhere that happens to start with the mark, away
+    /// from those moments, is left to the model. Marks and names are hidden
+    /// as a logo; nothing is asked about them.
     static func brandingMembers(
         _ tracks: [ScreenTextTrack],
         context: Context,
@@ -215,7 +221,12 @@ public enum ScreenTextFilter {
         }
         var members = Set<Int>()
         // Each mark with the times it is on screen.
-        var brands: [(words: [String], shown: [(start: Double, end: Double)])] = []
+        var brands: [(words: [String], shown: [(start: Double, end: Double, box: ScreenTextBox, glyph: Double)])] = []
+        func glyph(_ index: Int) -> Double {
+            ScreenTextMetrics.glyphHeight(
+                box: tracks[index].box, text: tracks[index].text, aspect: context.aspect, constants: constants
+            )
+        }
         for index in short {
             var appearances = 0
             var presence = 0.0
@@ -229,7 +240,7 @@ public enum ScreenTextFilter {
             guard appearances >= constants.brandingMinimumAppearances,
                   presence >= constants.brandingPresence * context.videoDuration else { continue }
             members.insert(index)
-            let shown = (start: tracks[index].start, end: tracks[index].end)
+            let shown = (start: tracks[index].start, end: tracks[index].end, box: tracks[index].box, glyph: glyph(index))
             if let known = brands.firstIndex(where: { $0.words == words[index] }) {
                 brands[known].shown.append(shown)
             } else {
@@ -240,15 +251,36 @@ public enum ScreenTextFilter {
         for index in tracks.indices where !members.contains(index) {
             let text = words[index]
             let track = tracks[index]
+            let height = glyph(index)
             if brands.contains(where: { brand in
                 text.count > brand.words.count && text.count <= brand.words.count + constants.brandingExtraWords
                     && Array(text.prefix(brand.words.count)) == brand.words
                     && !brand.shown.contains { $0.start < track.end && track.start < $0.end }
+                    && takesTheMarksPlace(track, glyph: height, of: brand.shown, constants: constants)
             }) {
                 members.insert(index)
             }
         }
         return members
+    }
+
+    /// Whether a text stands in for a mark seen at `shown`: where it stands
+    /// in letters of about its size, or as the title card next to one of its
+    /// appearances in time.
+    private static func takesTheMarksPlace(
+        _ track: ScreenTextTrack,
+        glyph: Double,
+        of shown: [(start: Double, end: Double, box: ScreenTextBox, glyph: Double)],
+        constants: ScreenTextConstants
+    ) -> Bool {
+        shown.contains { mark in
+            let ratio = max(glyph, mark.glyph) / max(min(glyph, mark.glyph), 1e-9)
+            if track.box.intersects(mark.box), ratio <= constants.brandingVariantGlyphRatio { return true }
+            let beforeReturn = mark.start - track.end
+            let afterLeaving = track.start - mark.end
+            return (beforeReturn >= 0 && beforeReturn <= constants.brandingTitleCardGap)
+                || (afterLeaving >= 0 && afterLeaving <= constants.brandingTitleCardGap)
+        }
     }
 
     /// The words of a text in lower case, lines joined.

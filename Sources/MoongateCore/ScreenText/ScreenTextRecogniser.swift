@@ -229,9 +229,24 @@ public struct ScreenTextRecogniser: Sendable {
         control: TaskControlToken? = nil,
         onEvent: @escaping @Sendable (ScreenTextRecognitionEvent) -> Void = { _ in }
     ) async throws -> ScreenTextRecognition {
+        try await recognise(video: video, sourceLanguage: sourceLanguage, constants: constants, control: control) {
+            try await observations(in: video, sourceLanguage: sourceLanguage, control: control, onEvent: onEvent)
+        }
+    }
+
+    /// `recognise` with the scan handed in. A scan that was cancelled, even
+    /// one that came back whole just as the job was cancelled, is not cached.
+    func recognise(
+        video: URL,
+        sourceLanguage: String?,
+        constants: ScreenTextConstants,
+        control: TaskControlToken?,
+        scanning: () async throws -> Scan
+    ) async throws -> ScreenTextRecognition {
         let key = ScreenTextRecognitionCache.key(for: video, sourceLanguage: sourceLanguage)
         if let cache, let key, let cached = cache.load(key: key) { return cached }
-        let scan = try await observations(in: video, sourceLanguage: sourceLanguage, control: control, onEvent: onEvent)
+        let scan = try await scanning()
+        if Task.isCancelled || control?.isCancelled == true { throw MoongateError.cancelled }
         let recognition = ScreenTextRecognition(
             tracks: Self.tracks(from: scan, constants: constants, settings: settings),
             aspect: scan.aspect,
@@ -313,18 +328,49 @@ public struct ScreenTextRecogniser: Sendable {
         control: TaskControlToken?,
         onEvent: @escaping @Sendable (ScreenTextRecognitionEvent) -> Void
     ) async throws -> Scan {
+        let request = Self.makeRequest(sourceLanguage: sourceLanguage, settings: settings)
+        return try await scan(
+            reader: reader,
+            read: { image in try await Self.readText(in: image, request: request) },
+            control: control,
+            onEvent: onEvent
+        )
+    }
+
+    /// How long a cancelled job's token goes unnoticed by the readings in flight at most.
+    static let cancellationPollInterval: Duration = .milliseconds(50)
+
+    /// The scan with the reading of one frame handed in (Vision, or a stand-in in tests).
+    func scan(
+        reader: any ScreenTextFrameReading,
+        read: @escaping @Sendable (CGImage) async throws -> [ScreenTextFrameLine],
+        control: TaskControlToken?,
+        onEvent: @escaping @Sendable (ScreenTextRecognitionEvent) -> Void
+    ) async throws -> Scan {
         var sampler = ScreenTextSampler(settings: settings)
         var aspect = 16.0 / 9.0
         var frames = 0
         var lastTime = 0.0
         var prepared = false
-        let request = Self.makeRequest(sourceLanguage: sourceLanguage, settings: settings)
         let concurrent = max(1, settings.concurrentRecognitions)
+        let readLines = read
+        func isCancelled() -> Bool { Task.isCancelled || control?.isCancelled == true }
 
         // Readings run in tasks of their own, which do not inherit the scan's
-        // cancellation: cancelling the scan cancels them at once.
+        // cancellation: cancelling the scan, or the job's token, cancels them
+        // at once, and no reading starts after that.
         let readings = ScreenTextReadingTasks<[ScreenTextFrameLine]>()
         defer { readings.cancelAll() }
+        // The token has no way to call back: while readings may be in flight it is looked at often.
+        let watcher: Task<Void, Never>? = control.map { control in
+            Task {
+                while !Task.isCancelled {
+                    if control.isCancelled { readings.cancelAll(); return }
+                    try? await Task.sleep(for: Self.cancellationPollInterval)
+                }
+            }
+        }
+        defer { watcher?.cancel() }
         return try await withTaskCancellationHandler {
             // Frames in order, each with its reading while that runs. They reach
             // the sampler in this order, so the result is the same as reading one
@@ -337,7 +383,15 @@ public struct ScreenTextRecogniser: Sendable {
             func settle(through count: Int) async throws {
                 for _ in 0..<min(count, queue.count) {
                     let entry = queue[0]
-                    let lines = try await entry.reading?.value
+                    let lines: [ScreenTextFrameLine]?
+                    do {
+                        lines = try await entry.reading?.value
+                    } catch {
+                        // A reading cut short by the cancellation says only that.
+                        if isCancelled() { throw MoongateError.cancelled }
+                        throw error
+                    }
+                    if isCancelled() { throw MoongateError.cancelled }
                     if let reading = entry.reading { readings.forget(reading) }
                     queue.removeFirst()
                     if let lines {
@@ -353,7 +407,7 @@ public struct ScreenTextRecogniser: Sendable {
 
             while true {
                 try await control?.gate()
-                if Task.isCancelled || control?.isCancelled == true { throw MoongateError.cancelled }
+                if isCancelled() { throw MoongateError.cancelled }
                 guard let frame = try await reader.next() else { break }
                 if frames == 0, frame.image.height > 0 {
                     aspect = Double(frame.image.width) / Double(frame.image.height)
@@ -383,10 +437,11 @@ public struct ScreenTextRecogniser: Sendable {
                           let oldest = queue.firstIndex(where: { $0.reading != nil }) {
                         try await settle(through: oldest + 1)
                     }
+                    if isCancelled() { throw MoongateError.cancelled }
                     let image = frame.image
                     queue.append(QueuedFrame(
                         time: frame.time, grid: grid,
-                        reading: readings.start { try await Self.readText(in: image, request: request) }
+                        reading: readings.start { try await readLines(image) }
                     ))
                     lastRead = (frame.time, grid, nil)
                 } else {
@@ -394,7 +449,7 @@ public struct ScreenTextRecogniser: Sendable {
                 }
             }
             try await settle(through: queue.count)
-            if Task.isCancelled || control?.isCancelled == true { throw MoongateError.cancelled }
+            if isCancelled() { throw MoongateError.cancelled }
             guard frames > 0 else { throw ReaderGaveNothing(reason: reader.failureReason) }
             sampler.finish()
             onEvent(.progress(1))
@@ -932,13 +987,14 @@ public struct ScreenTextFrameGrabber: Sendable {
 
 /// Tasks started beside a scan that are all cancelled together: when the scan
 /// is cancelled (they do not inherit that) or when it ends. A task started
-/// after that is cancelled at once.
+/// after that never runs its work: it fails with `CancellationError` at once.
 final class ScreenTextReadingTasks<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var running: Set<Task<Value, Error>> = []
     private var cancelled = false
 
     func start(_ operation: @escaping @Sendable () async throws -> Value) -> Task<Value, Error> {
+        if lock.withLock({ cancelled }) { return Task { throw CancellationError() } }
         let task = Task(operation: operation)
         let cancelNow = lock.withLock {
             if !cancelled { running.insert(task) }

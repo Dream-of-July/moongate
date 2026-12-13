@@ -304,6 +304,52 @@ final class ScreenTextRecogniserTests: XCTestCase {
         } catch is CancellationError {}
     }
 
+    func testCancellingMidScanStartsNoMoreReadingsAndCachesNothing() async throws {
+        // Both ways a job is cancelled: its token (the cancel button) and its task.
+        for viaToken in [true, false] {
+            let video = directory.appendingPathComponent("stand-in-\(viaToken).mp4")
+            try Data("frames come from the stand-in reader".utf8).write(to: video)
+            let cache = ScreenTextRecognitionCache(directory: directory.appendingPathComponent("cache-\(viaToken)"))
+            let recogniser = ScreenTextRecogniser(cache: cache, locator: Self.noTools, decoder: .ffmpegOnly)
+            let control = TaskControlToken()
+            let readings = ReadingLog()
+            // Every frame looks different, so every 1.5 s one is read; each reading
+            // takes far longer than the test, unless it is cancelled.
+            let reader = ChangingFrames(count: 200)
+            let read: @Sendable (CGImage) async throws -> [ScreenTextFrameLine] = { _ in
+                readings.started()
+                try await Task.sleep(for: .seconds(30))
+                readings.ended()
+                return []
+            }
+
+            let job = Task {
+                try await recogniser.recognise(video: video, sourceLanguage: "en", constants: .standard, control: control) {
+                    try await recogniser.scan(reader: reader, read: read, control: control, onEvent: { _ in })
+                }
+            }
+            // Three readings at once, then the scan waits for the oldest.
+            try await readings.waitUntil(3)
+            let clock = ContinuousClock()
+            let begin = clock.now
+            if viaToken { control.cancel() } else { job.cancel() }
+            do {
+                _ = try await job.value
+                XCTFail("a cancelled scan gives no tracks")
+            } catch {
+                guard case MoongateError.cancelled = error else { return XCTFail("\(error)") }
+            }
+            XCTAssertLessThan(clock.now - begin, .seconds(5), "the readings in flight stopped with the job")
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(readings.count, 3, "no reading started after the cancellation")
+            XCTAssertEqual(readings.finished, 0, "the readings in flight were cut short")
+            XCTAssertLessThan(reader.handedOut, 200, "decoding stopped too")
+            XCTAssertNil(recogniser.cachedRecognition(video: video, sourceLanguage: "en"))
+            let written = (try? FileManager.default.contentsOfDirectory(atPath: cache.directory.path)) ?? []
+            XCTAssertTrue(written.isEmpty, "nothing was written to the cache: \(written)")
+        }
+    }
+
     func testASecondRunComesFromTheCacheWithoutReadingAnything() async throws {
         let clip = try await makeClip()
         let cache = ScreenTextRecognitionCache(directory: directory.appendingPathComponent("cache"))
@@ -640,4 +686,63 @@ private struct TwoFramesThenExit: ProcessRunning {
             status: status, signaled: signaled, endReason: .exited, stdout: nil, stderrTail: "", pipesLeftOpen: false
         )
     }
+}
+
+/// How many readings a stand-in reading started and finished.
+private final class ReadingLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var starts = 0
+    private var ends = 0
+    var count: Int { lock.withLock { starts } }
+    var finished: Int { lock.withLock { ends } }
+    func started() { lock.withLock { starts += 1 } }
+    func ended() { lock.withLock { ends += 1 } }
+
+    func waitUntil(_ wanted: Int, timeout: Duration = .seconds(10)) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        while count < wanted {
+            guard clock.now < deadline else { return XCTFail("only \(count) readings started") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+}
+
+/// Stands in for a decoder: frames twice a second, each brighter or darker
+/// than the one before, so every one the sampler may read is read.
+private final class ChangingFrames: ScreenTextFrameReading, @unchecked Sendable {
+    let duration: Double?
+    let failureReason: String? = nil
+    private let count: Int
+    private let lock = NSLock()
+    private var index = 0
+    private let images: [CGImage]
+
+    init(count: Int) {
+        self.count = count
+        duration = Double(count) * 0.5
+        images = [0.1, 0.9].compactMap { gray in
+            let context = CGContext(
+                data: nil, width: 64, height: 36, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+            )
+            context?.setFillColor(CGColor(gray: gray, alpha: 1))
+            context?.fill(CGRect(x: 0, y: 0, width: 64, height: 36))
+            return context?.makeImage()
+        }
+    }
+
+    var handedOut: Int { lock.withLock { index } }
+
+    func next() async throws -> ScreenTextFrame? {
+        let current: Int? = lock.withLock {
+            guard index < count else { return nil }
+            defer { index += 1 }
+            return index
+        }
+        guard let current else { return nil }
+        return ScreenTextFrame(time: Double(current) * 0.5, image: images[current % images.count])
+    }
+
+    func close() {}
 }

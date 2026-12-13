@@ -249,6 +249,35 @@ final class ScreenTextFilterTests: XCTestCase {
         XCTAssertEqual(candidates.map(\.hiddenReason), [.watermark, .watermark, .watermark, nil, nil])
     }
 
+    func testTheMarkGrownByAWordWhereTheMarkStandsIsTheShowsName() {
+        let marks = [track("HUGE*", 0, 60, box: brandCorner), track("HUGE*", 93, 240, box: brandCorner)]
+        // The corner mark with a word added, right-aligned where "HUGE*" sits,
+        // in letters of the same size, long after the mark left.
+        let variant = track("HUGE* LIVE", 70, 80, box: Box(x: 0.73, y: 0.894, width: 0.2241, height: 0.057))
+        let candidates = ScreenTextFilter.candidates(from: marks + [variant], context: context(duration: 240))
+        XCTAssertEqual(candidates.map(\.hiddenReason), [.watermark, .watermark, .watermark])
+
+        // Where the mark stands but in letters far larger: not the mark grown by a word.
+        let banner = track("HUGE* LIVE", 70, 80, box: Box(x: 0.5, y: 0.7, width: 0.48, height: 0.25))
+        XCTAssertNil(ScreenTextFilter.candidates(from: marks + [banner], context: context(duration: 240))[2].hiddenReason)
+    }
+
+    func testAContentTitleElsewhereThatStartsWithTheMarkIsKept() {
+        let marks = [track("HUGE*", 0, 60, box: brandCorner), track("HUGE*", 93, 240, box: brandCorner)]
+        // A title card about the content in the middle of the picture, while
+        // the corner mark is away but well clear of when it leaves or comes back.
+        let interview = track("HUGE* INTERVIEW", 70, 75, box: Box(x: 0.2, y: 0.35, width: 0.6, height: 0.2))
+        let candidates = ScreenTextFilter.candidates(from: marks + [interview], context: context(duration: 240))
+        XCTAssertEqual(candidates.map(\.hiddenReason), [.watermark, .watermark, nil])
+
+        // The same card as the title the mark gives way to, two seconds after it left: the show's name.
+        let opening = track("HUGE* INTERVIEW", 62, 66, box: interview.box)
+        XCTAssertEqual(
+            ScreenTextFilter.candidates(from: marks + [opening], context: context(duration: 240))[2].hiddenReason,
+            .watermark
+        )
+    }
+
     func testAGenericMarkDoesNotHideTheTextsThatStartWithIt() {
         // A "LIVE" bug in the corner for the whole news video, in two pieces,
         // too tall for a watermark.
