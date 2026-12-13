@@ -23,6 +23,9 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
     /// 画面翻译: also translate the important text in the picture. Only a task
     /// that translates its subtitles does it; see `applying(to:)`.
     var screenText: Bool
+    /// 名词注释: also explain the names a viewer probably does not know. Like
+    /// `screenText`, only a task that translates its subtitles does it.
+    var glosses: Bool
 
     init(
         quality: String = "best",
@@ -34,7 +37,8 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
         translationModel: String? = nil,
         subtitleStyle: SubtitleStyle = .bilingual,
         keepsSourceSubtitle: Bool = false,
-        screenText: Bool = false
+        screenText: Bool = false,
+        glosses: Bool = false
     ) {
         self.quality = quality
         self.outputFormat = outputFormat
@@ -46,6 +50,7 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
         self.subtitleStyle = subtitleStyle
         self.keepsSourceSubtitle = keepsSourceSubtitle
         self.screenText = screenText
+        self.glosses = glosses
     }
 
     /// The task should come out with a subtitle file, translated or not.
@@ -89,6 +94,7 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
         // The task's own choice, never the global settings': without translated
         // subtitles there is nothing to put the on-screen translation beside.
         snapshot.screenTextEnabled = screenText && subtitleMode.requiresTranslation
+        snapshot.glossesEnabled = glosses && subtitleMode.requiresTranslation
         snapshot.subtitleStyle = subtitleStyle
         if let transcriptionModel {
             snapshot.localASRModelID = transcriptionModel

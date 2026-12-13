@@ -36,6 +36,9 @@ public struct CLIRunOptions: Equatable, Sendable {
     /// `--screen-text`: also translate the important text in the picture (画面翻译).
     /// Only with a choice that translates.
     public var screenText: Bool
+    /// `--glosses`: also add short, web-checked explanations of names (名词注释).
+    /// Only with a choice that translates.
+    public var glosses: Bool
     public var allowPaid: Bool
     public var dryRun: Bool
 
@@ -46,6 +49,7 @@ public struct CLIRunOptions: Equatable, Sendable {
         translation: Translation = .settingsDefault,
         resumeJobID: UUID? = nil,
         screenText: Bool = false,
+        glosses: Bool = false,
         allowPaid: Bool = false,
         dryRun: Bool = false
     ) {
@@ -55,6 +59,7 @@ public struct CLIRunOptions: Equatable, Sendable {
         self.translation = translation
         self.resumeJobID = resumeJobID
         self.screenText = screenText
+        self.glosses = glosses
         self.allowPaid = allowPaid
         self.dryRun = dryRun
     }
@@ -83,6 +88,7 @@ public struct CLIRunOptions: Equatable, Sendable {
         var noTranslate = false
         var resumeJobID: UUID?
         var screenText = false
+        var glosses = false
         var allowPaid = false
         var dryRun = false
         var seen = Set<String>()
@@ -120,6 +126,8 @@ public struct CLIRunOptions: Equatable, Sendable {
                 resumeJobID = id
             case "--screen-text":
                 screenText = true
+            case "--glosses":
+                glosses = true
             case "--allow-paid":
                 allowPaid = true
             case "--dry-run":
@@ -143,8 +151,8 @@ public struct CLIRunOptions: Equatable, Sendable {
 
         if let resumeJobID {
             guard positional.isEmpty else { throw UsageError("--resume 继续的是已记录的任务，不要再写链接或文件。") }
-            guard choice == nil, translateTarget == nil, !noTranslate, !screenText else {
-                throw UsageError("--resume 沿用任务原来的选择，不能再改 --choice / --translate / --no-translate / --screen-text。")
+            guard choice == nil, translateTarget == nil, !noTranslate, !screenText, !glosses else {
+                throw UsageError("--resume 沿用任务原来的选择，不能再改 --choice / --translate / --no-translate / --screen-text / --glosses。")
             }
             return CLIRunOptions(
                 source: nil,
@@ -165,12 +173,16 @@ public struct CLIRunOptions: Equatable, Sendable {
         if screenText, resolvedChoice == .video || noTranslate {
             throw UsageError("--screen-text 是把画面里的文字也翻译出来，要和翻译一起用：--choice subtitles 或 burn，且不能加 --no-translate。")
         }
+        if glosses, resolvedChoice == .video || noTranslate {
+            throw UsageError("--glosses 是给译文里的专名加注释，要和翻译一起用：--choice subtitles 或 burn，且不能加 --no-translate。")
+        }
         return CLIRunOptions(
             source: source,
             stateDirectory: stateDirectory,
             choice: resolvedChoice,
             translation: resolvedChoice == .video ? .none : translation,
             screenText: screenText,
+            glosses: glosses,
             allowPaid: allowPaid,
             dryRun: dryRun
         )

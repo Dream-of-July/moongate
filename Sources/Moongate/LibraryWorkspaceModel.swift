@@ -2796,11 +2796,12 @@ private struct QueueLibrarySnapshot: Sendable {
         updatedAt = now
     }
 
-    /// The on-screen text step's own status while it runs. Every other phase is
-    /// described by its stage label, speed and remaining time, as before.
+    /// The on-screen text and term gloss steps' own status while they run. Every
+    /// other phase is described by its stage label, speed and remaining time, as before.
     @MainActor
     private static func screenTextStatus(for item: QueueManager.QueueItem) -> String? {
-        guard item.stage == .translating, item.progressPhase == .screenText, !item.isPaused,
+        guard item.stage == .translating, item.progressPhase == .screenText || item.progressPhase == .glosses,
+              !item.isPaused,
               let status = item.statusText else { return nil }
         let line = LinkFailureClassifier.sanitizedReason(status)
         return line.isEmpty ? nil : line

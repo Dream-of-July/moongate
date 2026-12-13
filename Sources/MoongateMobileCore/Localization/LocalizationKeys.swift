@@ -892,4 +892,17 @@ public enum L {
         public static let judgementConfirmTitle = "L.ScreenText.JudgementConfirmTitle"
         public static let judgementConfirmAction = "L.ScreenText.JudgementConfirmAction"
     }
+
+    /// Term glosses: short, web-checked explanations of names in the subtitles.
+    public enum Glosses {
+        public static let optionTitle = "L.Glosses.OptionTitle"
+        public static let optionHelp = "L.Glosses.OptionHelp"
+        /// Why the option cannot be turned on; also the reason in a task's note.
+        public static let unavailableReason = "L.Glosses.UnavailableReason"
+        public static let statusPicking = "L.Glosses.StatusPicking"
+        public static let statusVerifying = "L.Glosses.StatusVerifying"
+        public static let noteNotFinished = "L.Glosses.NoteNotFinished"
+        public static let noteResumeSkipped = "L.Glosses.NoteResumeSkipped"
+        public static let reasonNoSubtitleDocument = "L.Glosses.ReasonNoSubtitleDocument"
+    }
 }

@@ -819,5 +819,14 @@ extension LocalizationTables {
         L.ScreenText.judgementConfirmTitle: "畫面翻譯要上傳截圖嗎？",
         L.ScreenText.judgementConfirmAction: "允許上傳截圖",
         L.ScreenText.judgementHelp: "帶截圖判斷哪些文字重要會更準，截圖會上傳到你的翻譯服務。",
+
+        L.Glosses.optionTitle: "名詞註釋",
+        L.Glosses.optionHelp: "為人名、機構等加一句連網查證過的簡短說明",
+        L.Glosses.unavailableReason: "名詞註釋需要 DeepSeek 官方服務",
+        L.Glosses.statusPicking: "挑選要註釋的名詞…",
+        L.Glosses.statusVerifying: "連網查證名詞…",
+        L.Glosses.noteNotFinished: "名詞註釋沒完成：%@",
+        L.Glosses.noteResumeSkipped: "名詞註釋沒做完，重試可補做",
+        L.Glosses.reasonNoSubtitleDocument: "找不到這份譯文的字幕稿",
     ]
 }

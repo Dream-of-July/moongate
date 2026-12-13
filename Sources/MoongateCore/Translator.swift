@@ -2396,6 +2396,148 @@ private func parseAnthropicMessageReply(_ data: Data) throws -> ModelReply {
     return ModelReply(text: text, reachedOutputLimit: reply.stop_reason == "max_tokens")
 }
 
+// MARK: - 联网搜索的请求（名词注释）
+
+/// DeepSeek 服务端联网搜索只有这个模型支持。只在名词注释「联网查证」这一步用，
+/// 其余请求仍然用设置里配的模型。
+public let deepSeekWebSearchModel = "deepseek-flash"
+/// DeepSeek 服务端联网搜索工具的类型名。
+let deepSeekWebSearchToolType = "deepseek_web_search"
+
+/// 回复里的一条来源：链接、标题，以及它佐证的是回复正文的哪一段。
+struct WebSearchCitation: Sendable, Equatable {
+    var url: String
+    var title: String?
+    /// 在回复正文里的位置，按 Unicode 码位计（DeepSeek 的 `start_index` / `end_index`）。
+    /// 服务没给位置时为 nil。
+    var range: Range<Int>?
+}
+
+/// 带联网搜索的一次模型回复。`text` 保持原样（不去首尾空白），来源的位置才对得上。
+struct WebSearchModelReply: Sendable, Equatable {
+    var text: String
+    var citations: [WebSearchCitation]
+    var reachedOutputLimit: Bool
+
+    init(text: String, citations: [WebSearchCitation] = [], reachedOutputLimit: Bool = false) {
+        self.text = text
+        self.citations = citations
+        self.reachedOutputLimit = reachedOutputLimit
+    }
+}
+
+typealias WebSearchModelSender = @Sendable (
+    AppSettings,
+    String?,
+    String,
+    Int
+) async throws -> WebSearchModelReply
+
+/// DeepSeek Chat Completions + 服务端联网搜索工具：
+/// - 模型固定 `deepseek-flash`（只有它支持），关掉思考（联网搜索的「边想边搜」又慢又贵）；
+/// - `tools` 只有 `{"type":"deepseek_web_search"}`；
+/// - 不带 `response_format`：开着这类工具时，非 text 的 `response_format` 会被 400 拒绝，
+///   所以回复只能是纯文本，由调用方按行解析；
+/// - 不流式。
+/// 地址和凭证取自 `settings` 里翻译服务那一套；是不是 DeepSeek 官方由调用方先判断
+/// （`GlossAvailability`）。
+func makeDeepSeekWebSearchRequest(
+    settings: AppSettings,
+    system: String?,
+    input: String,
+    maxTokens: Int
+) throws -> URLRequest {
+    let token = normalizedToken(settings.translationAuthToken)
+    guard !token.isEmpty else {
+        throw MoongateError.translateFailed(TranslatorL10n.missingCredential)
+    }
+    let url = try endpointURL(baseURL: settings.translationBaseURL, endpointPath: "/v1/chat/completions")
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.timeoutInterval = 180
+    request.setValue("application/json", forHTTPHeaderField: "content-type")
+    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+
+    var messages: [[String: Any]] = []
+    if let system, !system.isEmpty {
+        messages.append(["role": "system", "content": system])
+    }
+    messages.append(["role": "user", "content": input])
+    request.httpBody = try multimodalBody([
+        "model": deepSeekWebSearchModel,
+        "messages": messages,
+        "tools": [["type": deepSeekWebSearchToolType]],
+        "thinking": ["type": "disabled"],
+        "max_tokens": maxTokens,
+    ])
+    return request
+}
+
+/// 解析带联网搜索的 Chat Completions 回复：正文在 `choices[0].message.content`，来源在
+/// `choices[0].message.annotations`，每条是 `{"type":"url_citation","url_citation":{url,title,
+/// start_index,end_index}}`（也接受字段直接平铺在条目上的写法）。没有来源时服务不带这个键。
+/// 这里不判断链接是否可信，只原样取出；由调用方校验。
+func parseDeepSeekWebSearchReply(_ data: Data) throws -> WebSearchModelReply {
+    guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let first = (root["choices"] as? [Any])?.first as? [String: Any] else {
+        throw MoongateError.translateFailed(CoreL10n.text(
+            en: "The service response does not match the OpenAI Chat Completions protocol. Check the service URL.",
+            zhHans: "服务响应不符合 OpenAI Chat Completions 协议，请检查服务地址。",
+            zhHant: "服務回應不符合 OpenAI Chat Completions 協定，請檢查服務地址。"
+        ))
+    }
+    let message = first["message"] as? [String: Any] ?? [:]
+    let text = message["content"] as? String ?? ""
+    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        throw MoongateError.translateFailed(CoreL10n.text(
+            en: "The OpenAI response did not contain text. Check the model or service URL.",
+            zhHans: "OpenAI 响应里没有文本内容，请检查模型或服务地址。",
+            zhHant: "OpenAI 回應裡沒有文字內容，請檢查模型或服務地址。"
+        ))
+    }
+    var citations: [WebSearchCitation] = []
+    for case let annotation as [String: Any] in message["annotations"] as? [Any] ?? [] {
+        guard annotation["type"] as? String == "url_citation" else { continue }
+        let fields = annotation["url_citation"] as? [String: Any] ?? annotation
+        guard let url = fields["url"] as? String else { continue }
+        var range: Range<Int>?
+        if let start = (fields["start_index"] as? NSNumber)?.intValue,
+           let end = (fields["end_index"] as? NSNumber)?.intValue,
+           start >= 0, end >= start {
+            range = start..<end
+        }
+        citations.append(WebSearchCitation(url: url, title: fields["title"] as? String, range: range))
+    }
+    return WebSearchModelReply(
+        text: text,
+        citations: citations,
+        reachedOutputLimit: first["finish_reason"] as? String == "length"
+    )
+}
+
+/// 发一条带联网搜索的请求。重试与错误映射见 `performModelRequest`。
+func sendDeepSeekWebSearchMessage(
+    settings: AppSettings,
+    system: String?,
+    input: String,
+    maxTokens: Int,
+    sleep: ModelRequestSleep = defaultModelRequestSleep
+) async throws -> WebSearchModelReply {
+    let request = try makeDeepSeekWebSearchRequest(
+        settings: settings, system: system, input: input, maxTokens: maxTokens
+    )
+    var parsed: WebSearchModelReply?
+    _ = try await performModelRequest(request, settings: settings, sleep: sleep) { data in
+        let reply = try parseDeepSeekWebSearchReply(data)
+        parsed = reply
+        return ModelReply(text: reply.text, reachedOutputLimit: reply.reachedOutputLimit)
+    }
+    guard let parsed else {
+        throw MoongateError.translateFailed(TranslatorL10n.unrecognizedResponse)
+    }
+    return parsed
+}
+
 // MARK: - 连接测试
 
 /// 设置面板「测试连接」：发一条迷你请求，返回模型回复文本。

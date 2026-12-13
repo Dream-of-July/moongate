@@ -98,6 +98,8 @@ public struct CLIRunEnvironment {
     /// The on-screen text step for `--screen-text` (tests pass one built from fakes).
     /// nil: the real one, keeping what it read under the state directory.
     public var screenTextStage: ScreenTextStage?
+    /// The term gloss step for `--glosses` (tests pass one built from fakes). nil: the real one.
+    public var glossStage: GlossStage?
     /// One progress line (stderr in the CLI).
     public var progress: @Sendable (String) -> Void
     /// How often the run looks at its task.
@@ -121,6 +123,7 @@ public struct CLIRunEnvironment {
         makeTranslator: @escaping (AppSettings) -> any SubtitleTranslator = { MoongateCore.makeTranslator(settings: $0) },
         makeBurner: @escaping () -> any SubtitleBurner = { MoongateCore.makeBurner() },
         screenTextStage: ScreenTextStage? = nil,
+        glossStage: GlossStage? = nil,
         progress: @escaping @Sendable (String) -> Void,
         pollNanoseconds: UInt64 = 100_000_000,
         installInterruptHandler: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void = { _ in }
@@ -132,6 +135,7 @@ public struct CLIRunEnvironment {
         self.makeTranslator = makeTranslator
         self.makeBurner = makeBurner
         self.screenTextStage = screenTextStage
+        self.glossStage = glossStage
         self.progress = progress
         self.pollNanoseconds = pollNanoseconds
         self.installInterruptHandler = installInterruptHandler
@@ -398,7 +402,9 @@ final class CLIRunSession {
         // everything else a run writes.
         runner.screenTextStage = environment.screenTextStage
             ?? ScreenTextStage(cacheDirectory: layout.screenTextCacheDirectory)
-        // `--resume --allow-paid` is the consent to pay for the on-screen text again.
+        if let glossStage = environment.glossStage { runner.glossStage = glossStage }
+        // `--resume --allow-paid` is the consent to pay for the on-screen text and the
+        // term glosses again.
         runner.confirmsScreenTextOnResume = allowPaid
         // A resumed job keeps its own choices but takes the current service setup (the
         // record keeps no addresses or tokens), like a retry in the app.
@@ -465,6 +471,7 @@ final class CLIRunSession {
         if let target { runSettings.translationTargetLanguage = target }
         let (mode, keepsSourceSubtitle) = options.choice.pipelineMode(translating: target != nil)
         runSettings.screenTextEnabled = options.screenText && mode.requiresTranslation
+        runSettings.glossesEnabled = options.glosses && mode.requiresTranslation
         let sourcePolicy = runSettings.subtitleRecognitionMode.sourcePolicy
 
         var subtitleLangs: [String] = []
@@ -547,6 +554,7 @@ final class CLIRunSession {
         if let target { runSettings.translationTargetLanguage = target }
         let (mode, keepsSourceSubtitle) = options.choice.pipelineMode(translating: target != nil)
         runSettings.screenTextEnabled = options.screenText && mode.requiresTranslation
+        runSettings.glossesEnabled = options.glosses && mode.requiresTranslation
         var tracks: [SubtitleChoice] = []
         var policy: SubtitleSourcePolicy = .autoBest
         if mode != .off || keepsSourceSubtitle {

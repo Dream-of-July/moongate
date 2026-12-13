@@ -231,6 +231,13 @@ struct AddPopover: View {
                     .toggleStyle(.checkbox)
                     .help(localizer.t(L.ScreenText.optionHelp))
             }
+            if popover.options.offersGlosses {
+                let availability = GlossAvailability.of(model.settings)
+                Toggle(localizer.t(L.Glosses.optionTitle), isOn: glossesBinding(availability))
+                    .toggleStyle(.checkbox)
+                    .disabled(!availability.isAvailable)
+                    .help(availability.reasonText ?? localizer.t(L.Glosses.optionHelp))
+            }
             Spacer(minLength: 0)
         }
         .controlSize(.small)
@@ -254,6 +261,15 @@ struct AddPopover: View {
         Binding(
             get: { popover.options.screenText },
             set: { popover.setScreenText($0, settings: model.settings) }
+        )
+    }
+
+    /// Off and disabled while the translation service cannot look things up;
+    /// what the person chose before is kept for when it can.
+    private func glossesBinding(_ availability: GlossAvailability) -> Binding<Bool> {
+        Binding(
+            get: { popover.options.glosses && availability.isAvailable },
+            set: { popover.options.glosses = $0 }
         )
     }
 

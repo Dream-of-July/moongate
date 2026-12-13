@@ -316,6 +316,178 @@ final class CLIRunCommandTests: XCTestCase {
         XCTAssertNotNil(ScreenTextStage.completedSidecar(forTranslatedSubtitle: translated))
     }
 
+    // MARK: - Term glosses
+
+    func testGlossesAreOffUnlessAskedAndNeedATranslation() throws {
+        let link = "https://example.com/v"
+        XCTAssertFalse(try CLIRunOptions.parse([link, "--state-dir", "/s", "--choice", "subtitles"]).glosses)
+        let asked = try CLIRunOptions.parse([link, "--state-dir", "/s", "--choice", "burn", "--glosses"])
+        XCTAssertTrue(asked.glosses)
+        XCTAssertFalse(asked.screenText, "Either can be on alone")
+        let both = try CLIRunOptions.parse([link, "--state-dir", "/s", "--choice", "burn", "--glosses", "--screen-text"])
+        XCTAssertTrue(both.glosses && both.screenText)
+
+        let mistakes: [[String]] = [
+            [link, "--state-dir", "/s", "--glosses"],
+            [link, "--state-dir", "/s", "--choice", "video", "--glosses"],
+            [link, "--state-dir", "/s", "--choice", "subtitles", "--no-translate", "--glosses"],
+            [link, "--state-dir", "/s", "--choice", "burn", "--glosses", "--glosses"],
+            ["--resume", UUID().uuidString, "--state-dir", "/s", "--glosses"],
+        ]
+        for arguments in mistakes {
+            XCTAssertThrowsError(try CLIRunOptions.parse(arguments), "\(arguments)") { error in
+                XCTAssertTrue(error is CLIRunOptions.UsageError, "\(error)")
+            }
+        }
+    }
+
+    func testGlossesWithDeepSeekAreAPaidStageOfTheirOwn() throws {
+        var options = CLIRunOptions(source: .link("https://a.com/v"), stateDirectory: stateDirectory,
+                                    choice: .burn, translation: .target("zh-Hans"), glosses: true)
+        let refused = CLIRunPlanner.plan(options: options, settings: deepSeekSettings(token: ""),
+                                         localRecognitionReady: false, cloudRecognitionConfigured: false)
+        XCTAssertEqual(refused.paidStages, ["translation", "glosses"])
+        XCTAssertEqual(refused.blocker, .paidStageNotAllowed)
+        XCTAssertTrue(refused.blockerMessage?.contains("glosses") == true)
+        let step = try XCTUnwrap(refused.steps.firstIndex { $0.contains("terms to gloss") })
+        XCTAssertTrue(refused.steps[step].hasSuffix("(paid)"))
+        XCTAssertGreaterThan(step, try XCTUnwrap(refused.steps.firstIndex { $0.hasPrefix("translate into") }))
+        XCTAssertLessThan(step, try XCTUnwrap(refused.steps.firstIndex(of: "burn the subtitles into the video")))
+
+        options.allowPaid = true
+        let allowed = CLIRunPlanner.plan(options: options, settings: deepSeekSettings(token: ""),
+                                         localRecognitionReady: false, cloudRecognitionConfigured: false)
+        XCTAssertEqual(allowed.paidStages, ["translation", "glosses"])
+        XCTAssertNil(allowed.blocker)
+
+        options.screenText = true
+        let both = CLIRunPlanner.plan(options: options, settings: deepSeekSettings(token: ""),
+                                      localRecognitionReady: false, cloudRecognitionConfigured: false)
+        XCTAssertEqual(both.paidStages, ["translation", "screenText", "glosses"], "After the on-screen text, before the burn")
+
+        options.screenText = false
+        options.glosses = false
+        let without = CLIRunPlanner.plan(options: options, settings: deepSeekSettings(token: ""),
+                                         localRecognitionReady: false, cloudRecognitionConfigured: false)
+        XCTAssertEqual(without.paidStages, ["translation"])
+        XCTAssertFalse(without.steps.contains { $0.contains("gloss") })
+    }
+
+    func testGlossesWithAnotherServiceAreSkippedInThePlan() throws {
+        var options = CLIRunOptions(source: .link("https://a.com/v"), stateDirectory: stateDirectory,
+                                    choice: .subtitles, translation: .target("zh-Hans"), glosses: true)
+        options.allowPaid = true
+        let plan = CLIRunPlanner.plan(options: options, settings: llmTranslationSettings(token: ""),
+                                      localRecognitionReady: false, cloudRecognitionConfigured: false)
+        XCTAssertEqual(plan.paidStages, ["translation"], "Nothing is paid for a step that will not run")
+        XCTAssertTrue(plan.steps.contains("skip the term glosses: they need DeepSeek's official service"), "\(plan.steps)")
+    }
+
+    func testDryRunShowsTheGlossStepAndRunsNothing() async throws {
+        try writeStateSettings(deepSeekSettings(token: "sk-plaintext-in-file"))
+        let options = try CLIRunOptions.parse([
+            "https://example.com/v", "--state-dir", stateDirectory.path, "--choice", "subtitles",
+            "--translate", "zh-Hans", "--glosses", "--dry-run",
+        ])
+        let engine = CountingEngine()
+        let outcome = await CLIRunCommand.execute(options, environment: environment(engine: engine))
+
+        guard case .plan(let plan) = outcome else { return XCTFail("expected a plan, got \(outcome)") }
+        XCTAssertTrue(plan.steps.contains { $0.contains("terms to gloss") }, "\(plan.steps)")
+        XCTAssertTrue(plan.paidStages.contains(CLIRunPlanner.glossesPaidStage))
+        XCTAssertTrue(outcome.json.contains("glosses"))
+        XCTAssertEqual(engine.calls, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stateDirectory.appendingPathComponent("jobs.json").path))
+    }
+
+    func testGlossesAreRefusedWithoutAllowPaid() async throws {
+        try writeStateSettings(deepSeekSettings(token: "sk-plaintext-in-file"))
+        let options = try CLIRunOptions.parse([
+            "https://example.com/v", "--state-dir", stateDirectory.path, "--choice", "subtitles",
+            "--translate", "zh-Hans", "--glosses",
+        ])
+        let engine = CountingEngine()
+        let outcome = await CLIRunCommand.execute(options, environment: environment(engine: engine))
+
+        guard case .summary(let summary) = outcome else { return XCTFail("expected a summary") }
+        XCTAssertEqual(summary.status, .refused)
+        XCTAssertEqual(summary.paidStages, ["translation", "glosses"])
+        XCTAssertEqual(outcome.exitCode, 3)
+        XCTAssertEqual(engine.calls, 0)
+    }
+
+    /// The translation is on disk, the glosses never finished: they are the only paid step left.
+    func testResumingWithOnlyTheGlossesLeftStillNeedsAllowPaid() async throws {
+        try writeStateSettings(deepSeekSettings(token: "sk-plaintext-in-file"))
+        let (record, translated) = try await writeRecordWithTranslationDone(
+            screenText: false, glosses: true, settings: deepSeekSettings(token: "")
+        )
+        let options = try CLIRunOptions.parse(["--resume", record.id.uuidString, "--state-dir", stateDirectory.path])
+
+        let plan = CLIRunPlanner.plan(
+            options: options, settings: deepSeekSettings(token: ""),
+            localRecognitionReady: false, cloudRecognitionConfigured: false, resumedRecord: record
+        )
+        XCTAssertEqual(plan.paidStages, [CLIRunPlanner.glossesPaidStage])
+        XCTAssertEqual(plan.blocker, .paidStageNotAllowed)
+
+        // And the command refuses it, asking nothing.
+        let pick = GlossFakeTextSender { _ in "1|山姆·奥特曼|人物" }
+        let search = GlossFakeSearchSender { _ in GlossFixtures.searchReply() }
+        var refusing = environment()
+        refusing.glossStage = GlossStage(pickSender: pick.send, searchSender: search.send)
+        let outcome = await CLIRunCommand.execute(options, environment: refusing)
+        guard case .summary(let summary) = outcome else { return XCTFail("expected a summary") }
+        XCTAssertEqual(summary.status, .refused)
+        XCTAssertEqual(summary.paidStages, [CLIRunPlanner.glossesPaidStage])
+        XCTAssertEqual(outcome.exitCode, 3)
+        XCTAssertEqual(pick.calls.count + search.calls.count, 0)
+
+        // The service was switched away from DeepSeek since: the step will be skipped, nothing is paid.
+        let switched = CLIRunPlanner.plan(
+            options: options, settings: llmTranslationSettings(token: ""),
+            localRecognitionReady: false, cloudRecognitionConfigured: false, resumedRecord: record
+        )
+        XCTAssertEqual(switched.paidStages, [])
+
+        // Once the glosses are finished, nothing paid is left.
+        var document = ScreenTextDocument(targetLanguage: "zh-Hans")
+        document.stages.glossed = .init(completedAt: Date())
+        try document.write(to: ScreenTextDocument.sidecarURL(forTranslatedSubtitle: translated))
+        let finished = CLIRunPlanner.plan(
+            options: options, settings: deepSeekSettings(token: ""),
+            localRecognitionReady: false, cloudRecognitionConfigured: false, resumedRecord: record
+        )
+        XCTAssertEqual(finished.paidStages, [])
+        XCTAssertNil(finished.blocker)
+        XCTAssertFalse(finished.steps.contains { $0.contains("gloss") })
+    }
+
+    /// `--resume --allow-paid` is the person's word that the glosses may be asked for (again).
+    func testResumeWithAllowPaidMakesTheGlosses() async throws {
+        try writeStateSettings(deepSeekSettings(token: "sk-plaintext-in-file"))
+        let (record, translated) = try await writeRecordWithTranslationDone(
+            screenText: false, glosses: true, settings: deepSeekSettings(token: "")
+        )
+        let options = try CLIRunOptions.parse([
+            "--resume", record.id.uuidString, "--state-dir", stateDirectory.path, "--allow-paid",
+        ])
+        let pick = GlossFakeTextSender { _ in "1|山姆·奥特曼|人物" }
+        let search = GlossFakeSearchSender { _ in GlossFixtures.searchReply() }
+        var allowing = environment()
+        allowing.glossStage = GlossStage(pickSender: pick.send, searchSender: search.send)
+
+        let outcome = try await executeWithin(options, environment: allowing)
+
+        guard case .summary(let summary) = outcome else { return XCTFail("expected a summary") }
+        XCTAssertEqual(summary.status, .done, summary.message ?? "")
+        XCTAssertEqual(pick.calls.count, 1)
+        XCTAssertEqual(search.calls.count, 1)
+        XCTAssertEqual(search.calls.first?.baseURL, "https://api.deepseek.com")
+        let sidecar = try XCTUnwrap(GlossStage.completedSidecar(forTranslatedSubtitle: translated))
+        XCTAssertEqual(ScreenTextDocument.load(from: sidecar)?.glosses.map(\.term), ["山姆·奥特曼"])
+    }
+
     // MARK: - Paid stages
 
     func testLLMTranslationIsRefusedWithoutAllowPaid() async throws {
@@ -696,7 +868,9 @@ final class CLIRunCommandTests: XCTestCase {
     }
 
     /// A local video force-quit after its (paid) translation was written.
-    private func writeRecordWithTranslationDone(screenText: Bool) async throws -> (JobRecord, URL) {
+    private func writeRecordWithTranslationDone(
+        screenText: Bool, glosses: Bool = false, settings baseSettings: AppSettings? = nil
+    ) async throws -> (JobRecord, URL) {
         let folder = stateDirectory.appendingPathComponent("downloads/talk", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let video = folder.appendingPathComponent("talk.mp4")
@@ -705,6 +879,8 @@ final class CLIRunCommandTests: XCTestCase {
         try ScreenTextPipelineTests.englishSubtitle.write(to: subtitle, atomically: true, encoding: .utf8)
         let translated = folder.appendingPathComponent("talk.local-asr.en.zh.srt")
         try "1\n00:00:00,000 --> 00:00:01,000\n你好\n".write(to: translated, atomically: true, encoding: .utf8)
+        // Glosses are anchored in the cue-by-cue document the translator writes.
+        if glosses { try GlossFixtures.writeDocument(besideTranslatedSubtitle: translated) }
 
         let source = "moongate-library://\(UUID().uuidString)"
         let track = SubtitleChoice(languageCode: "en", label: "English · Local recognition", sourceKind: .localASR)
@@ -719,10 +895,11 @@ final class CLIRunCommandTests: XCTestCase {
         let info = VideoInfo(sourceURL: source, videoID: "library-3", title: "talk", durationText: nil,
                              thumbnailURL: nil, uploader: nil,
                              formats: [FormatChoice(id: "best", label: "Best")], subtitles: [])
-        var settings = llmTranslationSettings(token: "")
+        var settings = baseSettings ?? llmTranslationSettings(token: "")
         settings.localASREnabled = true
         settings.translationTargetLanguage = "zh-Hans"
         settings.screenTextEnabled = screenText
+        settings.glossesEnabled = glosses
         let plan = QueueProgressPlan(shouldTranscode: false, shouldTranslate: true, shouldBurn: false)
         var item = PipelineItem(
             id: UUID(), libraryItemID: UUID(), libraryVersionID: UUID(),
@@ -807,6 +984,19 @@ final class CLIRunCommandTests: XCTestCase {
         settings.translationProvider = .anthropic
         settings.translationBaseURL = "https://llm.example.com"
         settings.translationModel = "model"
+        settings.translationAuthToken = token
+        settings.smartTranslationPromptsEnabled = false
+        return settings
+    }
+
+    /// DeepSeek's own endpoint on the OpenAI-compatible engine: the one service that can make glosses.
+    private func deepSeekSettings(token: String) -> AppSettings {
+        var settings = AppSettings()
+        settings.translationFollowsDefault = false
+        settings.translationEngine = .openAICompatible
+        settings.translationProvider = .openai
+        settings.translationBaseURL = "https://api.deepseek.com"
+        settings.translationModel = "deepseek-chat"
         settings.translationAuthToken = token
         settings.smartTranslationPromptsEnabled = false
         return settings
