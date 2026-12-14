@@ -23,6 +23,7 @@ extension SettingsView {
         } footer: {
             Text(localizer.t(L.Settings.clearLoginHelp))
         }
+        SettingsRemoteSection()
     }
 
     // MARK: 每个站点一行：状态 + 一个动作

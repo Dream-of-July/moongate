@@ -347,6 +347,30 @@ public enum L {
         public static let openTasksBeforeInstall = "L.Update.OpenTasksBeforeInstall"
     }
 
+    /// 设置里的 iPhone 分组：配对手机、已配对的手机。
+    public enum Remote {
+        public static let sectionTitle = "L.Remote.SectionTitle"
+        public static let pair = "L.Remote.Pair"
+        public static let footer = "L.Remote.Footer"
+        public static let lastSeen = "L.Remote.LastSeen"
+        public static let neverSeen = "L.Remote.NeverSeen"
+        public static let remove = "L.Remote.Remove"
+        public static let removeTitle = "L.Remote.RemoveTitle"
+        public static let removeMessage = "L.Remote.RemoveMessage"
+        public static let pairTitle = "L.Remote.PairTitle"
+        public static let scanHint = "L.Remote.ScanHint"
+        public static let expiresIn = "L.Remote.ExpiresIn"
+        public static let copyLink = "L.Remote.CopyLink"
+        public static let preparing = "L.Remote.Preparing"
+        public static let expired = "L.Remote.Expired"
+        public static let tryAgain = "L.Remote.TryAgain"
+        public static let paired = "L.Remote.Paired"
+        public static let problemNotReady = "L.Remote.ProblemNotReady"
+        public static let problemAnotherCopy = "L.Remote.ProblemAnotherCopy"
+        public static let problemKeychain = "L.Remote.ProblemKeychain"
+        public static let problemNetwork = "L.Remote.ProblemNetwork"
+    }
+
     /// 下载优先工作台的新建下载 sheet 专用文案。
     public enum Download {
         public static let linkPlaceholder = "L.Download.LinkPlaceholder"

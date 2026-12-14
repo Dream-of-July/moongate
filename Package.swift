@@ -7,6 +7,10 @@ var packageProducts: [Product] = [
     .executable(name: "moongate-cli", targets: ["moongate-cli"]),
 ]
 
+var packageDependencies: [Package.Dependency] = [
+    .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
+]
+
 var packageTargets: [Target] = [
     // 纯契约层：不依赖桌面 Process/Homebrew/AppKit/Windows 实现，供核心逻辑复用。
     .target(name: "MoongateMobileCore", path: "Sources/MoongateMobileCore"),
@@ -36,9 +40,36 @@ packageTargets.append(
         name: "Moongate",
         dependencies: [
             "MoongateCore",
+            "MoongateRemoteHost",
             .product(name: "Sparkle", package: "Sparkle"),
         ],
         path: "Sources/Moongate"
+    )
+)
+
+// The iPhone companion host. iroh (through the companion package) links only into
+// this module; the app reaches it through one adapter file (Remote/AppRemoteBridge.swift).
+packageDependencies.append(.package(path: "companion"))
+packageTargets.append(
+    .target(
+        name: "MoongateRemoteHost",
+        dependencies: [
+            "MoongateCore",
+            .product(name: "MoongateRemoteCore", package: "companion"),
+            .product(name: "MoongateRemoteKit", package: "companion"),
+        ],
+        path: "Sources/MoongateRemoteHost"
+    )
+)
+packageTargets.append(
+    .testTarget(
+        name: "MoongateRemoteHostTests",
+        dependencies: [
+            "MoongateRemoteHost",
+            "MoongateCore",
+            .product(name: "MoongateRemoteCore", package: "companion"),
+        ],
+        path: "Tests/MoongateRemoteHostTests"
     )
 )
 #endif
@@ -47,8 +78,6 @@ let package = Package(
     name: "Moongate",
     platforms: [.macOS("26.0")],
     products: packageProducts,
-    dependencies: [
-        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
-    ],
+    dependencies: packageDependencies,
     targets: packageTargets
 )
