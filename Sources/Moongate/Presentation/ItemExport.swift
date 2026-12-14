@@ -141,6 +141,20 @@ struct LibraryFileList: Equatable {
         let name: String
         let size: Int64?
         let removal: Removal?
+        /// Set only when another file of the version would show the same
+        /// title, so the two rows can be told apart. Empty otherwise.
+        var qualifier: [QualifierPart] = []
+    }
+
+    /// A short word after a file's title, from its name alone.
+    enum QualifierPart: Equatable, Hashable {
+        /// Downloaded with the video: the site's own or automatic subtitles.
+        case platform
+        case localRecognition
+        case cloudRecognition
+        case imported
+        /// The file's extension, upper-cased: `VTT`.
+        case fileType(String)
     }
 
     struct Version: Identifiable, Equatable {
@@ -201,7 +215,7 @@ struct LibraryFileList: Equatable {
                     removal: !isBusy && artifact.role == .export
                         ? .export(versionID: version.id, artifactID: artifact.id) : nil
                 )
-            }
+            }.distinguished()
             return Version(
                 id: version.id,
                 number: version.number,
@@ -214,6 +228,41 @@ struct LibraryFileList: Equatable {
             )
         }
         return LibraryFileList(versions: versions, totalSize: versions.reduce(0) { $0 + $1.totalSize })
+    }
+
+    /// Where a subtitle file came from, by the names the pipeline gives
+    /// its own files; anything else was downloaded with the video.
+    static func provenance(ofSubtitleNamed name: String) -> QualifierPart {
+        let lower = name.lowercased()
+        if lower.hasPrefix("imported-subtitle.") { return .imported }
+        if lower.contains(".local-asr.") { return .localRecognition }
+        if lower.contains(".cloud-asr.") { return .cloudRecognition }
+        return .platform
+    }
+
+    /// The qualifier for each file of a group that shares one title: where
+    /// a subtitle came from, else the file type, else both; the first that
+    /// tells every file apart. Empty for each when none does, so no row
+    /// gets a word that does not help.
+    static func qualifiers(forSameTitled files: [File]) -> [[QualifierPart]] {
+        guard files.count > 1 else { return files.map { _ in [] } }
+        let fileType = { (file: File) -> [QualifierPart] in
+            let ext = (file.name as NSString).pathExtension.uppercased()
+            return ext.isEmpty ? [] : [.fileType(ext)]
+        }
+        let provenance = { (file: File) -> [QualifierPart] in
+            file.role == .sourceSubtitle ? [Self.provenance(ofSubtitleNamed: file.name)] : []
+        }
+        let levels: [(File) -> [QualifierPart]] = [
+            provenance,
+            fileType,
+            { provenance($0) + fileType($0) },
+        ]
+        for level in levels {
+            let parts = files.map(level)
+            if !parts.contains(where: \.isEmpty), Set(parts).count == parts.count { return parts }
+        }
+        return files.map { _ in [] }
     }
 
     /// What a removal takes: the record without those files, and the files
@@ -500,5 +549,22 @@ enum LocalVideoImport {
             libraryVersionID: versionID,
             reuseExistingArtifacts: true
         )
+    }
+}
+
+extension Array where Element == LibraryFileList.File {
+    /// The same files, with a qualifier on those whose title another shares.
+    /// The title comes from the role (a thumbnail reads as any other file),
+    /// so files are grouped by it.
+    func distinguished() -> [LibraryFileList.File] {
+        var result = self
+        let groups = Dictionary(grouping: indices) { self[$0].role == .thumbnail ? .other : self[$0].role }
+        for (_, positions) in groups where positions.count > 1 {
+            let parts = LibraryFileList.qualifiers(forSameTitled: positions.map { self[$0] })
+            for (position, qualifier) in zip(positions, parts) {
+                result[position].qualifier = qualifier
+            }
+        }
+        return result
     }
 }

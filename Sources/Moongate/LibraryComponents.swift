@@ -324,6 +324,24 @@ enum LibraryDisplay {
         }
     }
 
+    /// The row title for a file: its kind, and the qualifier that tells it
+    /// from another file of the same kind, if it has one.
+    static func artifactLabel(_ file: LibraryFileList.File, localizer: Localizer) -> String {
+        let words = [artifactLabel(file.role, localizer: localizer)]
+            + file.qualifier.map { qualifierWord($0, localizer: localizer) }
+        return words.joined(separator: " · ")
+    }
+
+    static func qualifierWord(_ part: LibraryFileList.QualifierPart, localizer: Localizer) -> String {
+        switch part {
+        case .platform: return localizer.t(L.Library.artifactFromPlatform)
+        case .localRecognition: return localizer.t(L.Library.artifactFromLocalRecognition)
+        case .cloudRecognition: return localizer.t(L.Library.artifactFromCloudRecognition)
+        case .imported: return localizer.t(L.Library.artifactImported)
+        case .fileType(let type): return type
+        }
+    }
+
     static func artifactSymbol(_ role: LibraryArtifactRole) -> String {
         switch role {
         case .video, .renderedVideo, .export: return "film"
