@@ -92,7 +92,6 @@ final class M3bExportImportTests: XCTestCase {
             hasFile: { _ in true },
             hasSourceLink: { _ in false },
             isPinned: { _ in false },
-            canRemove: { _ in true },
             canTrash: { _ in true }
         )
         XCTAssertTrue(BrowseItemActions.evaluate([one], facts: facts).export.isEmpty, "No facts, no menu")

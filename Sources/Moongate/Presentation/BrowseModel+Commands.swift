@@ -17,7 +17,6 @@ struct BrowseCommandAvailability: Equatable {
         var exists: (UUID) -> Bool
         var isPinned: (UUID) -> Bool
         var hasFile: (UUID) -> Bool
-        var canRemove: (UUID) -> Bool
         var hasSourceLink: (UUID) -> Bool
     }
 
@@ -31,7 +30,6 @@ struct BrowseCommandAvailability: Equatable {
     var canCopySourceLink = false
     /// Nil when there is nothing to pin.
     var pinChange: PinChange?
-    var canRemove = false
 
     /// The page the window shows, which decides what the inspector toggle and
     /// Find are about.
@@ -62,10 +60,7 @@ struct BrowseCommandAvailability: Equatable {
         if !result.targets.isEmpty {
             result.pinChange = result.targets.contains { !facts.isPinned($0) } ? .pin : .unpin
         }
-        // Several videos leave the library in one step that one Undo takes
-        // back. Which of them may go to the Trash is decided by
-        // `BrowseItemActions`.
-        result.canRemove = result.targets.contains(where: facts.canRemove)
+        // Which of them may go to the Trash is decided by `BrowseItemActions`.
         return result
     }
 

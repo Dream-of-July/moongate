@@ -501,7 +501,6 @@ final class PlaybackResumeCommandTests: XCTestCase {
             hasFile: { $0 == done },
             hasSourceLink: { _ in false },
             isPinned: { _ in false },
-            canRemove: { $0 == done },
             canTrash: { $0 == done },
             hasSavedPosition: { saved.contains($0) }
         )

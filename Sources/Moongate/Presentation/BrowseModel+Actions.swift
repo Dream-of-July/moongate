@@ -24,9 +24,9 @@ enum BrowseItemCommand: Equatable {
     case copySourceLink
     case pin
     case unpin
-    /// Undoable: the files stay where they are.
-    case removeFromLibrary
-    /// Asks first; cannot be undone from the app.
+    /// The one way to delete videos: asks first, moves their files to the
+    /// Trash and removes their records; videos without files only lose
+    /// their records. Cannot be undone from the app.
     case moveToTrash
     /// Export: a subtitle file, through the save panel.
     case exportSubtitleFile
@@ -50,7 +50,7 @@ struct BrowseItemEntry: Equatable {
 /// What the main window offers for some videos, in three groups that menus
 /// separate with dividers. One video gets everything that applies to it;
 /// several get the commands that make sense together (retry, cancel,
-/// Finder, pin, remove, Trash), each acting on the videos it applies to.
+/// Finder, pin, Trash), each acting on the videos it applies to.
 struct BrowseItemActions: Equatable {
     /// What one video allows. Each answer is asked only when a command needs
     /// it, because some of them look at the disk.
@@ -64,7 +64,7 @@ struct BrowseItemActions: Equatable {
         var hasFile: (UUID) -> Bool
         var hasSourceLink: (UUID) -> Bool
         var isPinned: (UUID) -> Bool
-        var canRemove: (UUID) -> Bool
+        /// Nothing works on the video any more, so it can be deleted.
         var canTrash: (UUID) -> Bool
         /// What one video can export; looks at the disk.
         var exportOptions: (UUID) -> ItemExportOptions? = { _ in nil }
@@ -153,15 +153,9 @@ struct BrowseItemActions: Equatable {
         result.file.append(BrowseItemEntry(command: facts.isPinned(id) ? .unpin : .pin, targets: [id]))
         result.file.append(BrowseItemEntry(command: .showInfo, targets: [id]))
 
-        // Removing stays visible while a task runs, so it is clear why it
-        // cannot be used yet; files a task still writes to cannot go to the
-        // Trash at all.
-        result.removal.append(
-            BrowseItemEntry(command: .removeFromLibrary, targets: [id], isEnabled: facts.canRemove(id))
-        )
-        if facts.canTrash(id) {
-            result.removal.append(BrowseItemEntry(command: .moveToTrash, targets: [id]))
-        }
+        // Deleting stays visible while a task runs, so it is clear why it
+        // cannot be used yet: the task is cancelled first.
+        result.removal.append(BrowseItemEntry(command: .moveToTrash, targets: [id], isEnabled: facts.canTrash(id)))
         result.export = exportEntries(id, options: facts.exportOptions(id))
         return result
     }
@@ -190,14 +184,8 @@ struct BrowseItemActions: Equatable {
             result.file.append(BrowseItemEntry(command: .unpin, targets: pinned))
         }
 
-        let removable = ids.filter(facts.canRemove)
-        result.removal.append(
-            BrowseItemEntry(command: .removeFromLibrary, targets: removable, isEnabled: !removable.isEmpty)
-        )
         let trashable = ids.filter(facts.canTrash)
-        if !trashable.isEmpty {
-            result.removal.append(BrowseItemEntry(command: .moveToTrash, targets: trashable))
-        }
+        result.removal.append(BrowseItemEntry(command: .moveToTrash, targets: trashable, isEnabled: !trashable.isEmpty))
         return result
     }
 }
@@ -220,7 +208,6 @@ enum BrowseItemCall: Equatable {
     case revealFiles([UUID])
     case copySourceLink(UUID)
     case setPinned(Bool, [UUID])
-    case removeFromLibrary([UUID])
     /// The window asks before anything goes to the Trash.
     case confirmTrash([UUID])
     case exportSubtitleFile(UUID)
@@ -255,8 +242,6 @@ extension BrowseItemEntry {
             return [.setPinned(true, targets)]
         case .unpin:
             return [.setPinned(false, targets)]
-        case .removeFromLibrary:
-            return [.removeFromLibrary(targets)]
         case .moveToTrash:
             return [.confirmTrash(targets)]
         case .exportSubtitleFile:
@@ -284,7 +269,6 @@ extension BrowseItemCommand {
         case .copySourceLink: return localizer.t(L.Library.copySourceLink)
         case .pin: return localizer.t(L.Library.pin)
         case .unpin: return localizer.t(L.Library.unpin)
-        case .removeFromLibrary: return localizer.t(L.Library.removeFromLibrary)
         case .moveToTrash: return localizer.t(L.Library.moveToTrashEllipsis)
         case .exportSubtitleFile: return localizer.t(L.Export.subtitleFile)
         case .exportBurnedVideo: return localizer.t(L.Export.burnedVideo)
@@ -316,11 +300,10 @@ extension LibraryWorkspaceModel {
             hasFile: { [unowned self] in fileStatus(for: $0).revealURL != nil },
             hasSourceLink: { [unowned self] in copyableSourceLink(itemID: $0) != nil },
             isPinned: { [unowned self] in item(for: $0)?.isPinned == true },
-            canRemove: { [unowned self] in canRemoveFromLibrary(itemID: $0) },
-            // Files a running task still writes to cannot go to the Trash.
-            // Whether files exist is checked once, when Trash is chosen
-            // (LibraryWorkspaceModel.trashRequest), never while the menu redraws.
-            canTrash: { [unowned self] id in processing(for: id)?.state.isActive != true },
+            // Files a task or an export still uses cannot go to the Trash.
+            // Whether files exist is checked once, when the confirmation
+            // opens, never while the menu redraws.
+            canTrash: { [unowned self] in canMoveToTrash(itemID: $0) },
             exportOptions: { [unowned self] in exportOptions(for: $0) }
         )
     }
@@ -363,7 +346,6 @@ extension BrowseModel {
                 NSWorkspace.shared.activateFileViewerSelecting(urls)
             case .copySourceLink(let id): workspace.copySourceLink(itemID: id)
             case .setPinned(let pinned, let ids): setPinned(pinned, on: Set(ids))
-            case .removeFromLibrary(let ids): removeFromLibrary(Set(ids))
             case .confirmTrash(let ids): confirmTrash(ids)
             case .exportSubtitleFile(let id): workspace.exportSubtitleFile(itemID: id)
             case .exportBurnedVideo(let id): workspace.exportBurnedVideo(itemID: id)

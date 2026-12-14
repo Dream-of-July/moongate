@@ -192,27 +192,21 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     /// The single non-modal feedback channel of the workspace. It dismisses
-    /// itself; only removal offers an action.
+    /// itself.
     struct Toast: Identifiable, Equatable {
         enum Style: Equatable {
             case info
             case warning
         }
 
-        enum Action: Equatable {
-            case undoRemoval
-        }
-
         let id: UUID
         let message: String
         let style: Style
-        let action: Action?
 
-        init(message: String, style: Style = .info, action: Action? = nil) {
+        init(message: String, style: Style = .info) {
             id = UUID()
             self.message = message
             self.style = style
-            self.action = action
         }
     }
 
@@ -403,7 +397,6 @@ final class LibraryWorkspaceModel: ObservableObject {
     @Published private(set) var projectedItems: [LibraryProjectedItem] = []
     @Published private(set) var sidebarCounts: [LibraryFilter: Int] = [:]
     @Published private(set) var toast: Toast?
-    @Published private(set) var undoRemovalAvailable = false
     @Published private(set) var selectedFiles = FileStatus()
     /// False until the saved library has been read, so an empty state is
     /// never shown for a library that is still loading.
@@ -436,9 +429,6 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// Queue files by artifact id with their folder, kept until the library lists them.
     private var queueArtifactRootPaths: [UUID: String] = [:]
     private var relinkedArtifacts = RelinkedArtifacts()
-    /// The records of the last removal, in the order they were removed. One
-    /// Undo brings all of them back.
-    private var removedItemsForUndo: [MoongateCore.LibraryItem] = []
     /// Downloads of this session that are only in `envelope`, because the
     /// library file could not be used when they were added.
     private var unsavedItemIDs = Set<UUID>()
@@ -478,6 +468,12 @@ final class LibraryWorkspaceModel: ObservableObject {
     private var restoredExplicitSelection = false
     /// Subtitle text for search, read per item version.
     private let subtitleSearch = SubtitleSearchIndex()
+    /// The pending look for videos deleted outside the app.
+    private var deletedFilesCheck: Task<Void, Never>?
+    /// Watches the download folders for files that go away.
+    private lazy var folderWatcher = LibraryFolderWatcher { [weak self] in
+        self?.checkForDeletedFiles()
+    }
 
     init(model: ViewModel, store: LibraryStore = LibraryStore(), jobStore: JobStore? = nil) {
         self.appModel = model
@@ -519,6 +515,14 @@ final class LibraryWorkspaceModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.runPendingLibraryCommand() }
             .store(in: &notificationSubscriptions)
+        // Files may have been deleted, or a disk plugged in, while the app was in the background.
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.refreshFolderWatch()
+                self?.checkForDeletedFiles()
+            }
+            .store(in: &notificationSubscriptions)
 
         Task { [weak self] in
             await self?.bootstrap()
@@ -529,6 +533,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         queueSyncTask?.cancel()
         liveOverlayRefreshTask?.cancel()
         toastDismissTask?.cancel()
+        deletedFilesCheck?.cancel()
     }
 
     func sidebarCount(for filter: LibraryFilter) -> Int {
@@ -1080,25 +1085,20 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     // MARK: - Feedback
 
-    /// Shows a short, non-modal message that goes away by itself. A message
-    /// with an action stays a little longer.
-    /// Shows one transient notice. A removal's Undo stays up until it is used,
-    /// closed or replaced by the next removal; a plain notice that arrives in
-    /// the meantime shows for a few seconds and then hands Undo back.
-    func showToast(_ message: String, style: Toast.Style = .info, action: Toast.Action? = nil) {
+    /// Shows one short, non-modal notice that goes away by itself after a
+    /// few seconds. A newer notice replaces it.
+    func showToast(_ message: String, style: Toast.Style = .info) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let next = Toast(message: trimmed, style: style, action: action)
+        let next = Toast(message: trimmed, style: style)
         toast = next
         Self.announce(trimmed)
         toastDismissTask?.cancel()
-        toastDismissTask = nil
-        guard action == nil else { return }
         toastDismissTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard !Task.isCancelled, let self else { return }
             if self.toast?.id == next.id {
-                self.toast = self.pendingUndoToast()
+                self.toast = nil
             }
         }
     }
@@ -1111,36 +1111,15 @@ final class LibraryWorkspaceModel: ObservableObject {
         AccessibilityNotification.Announcement(announcement).post()
     }
 
-    /// The Undo notice for the last removal, while that undo is still possible.
-    private func pendingUndoToast() -> Toast? {
-        guard undoRemovalAvailable, !removedItemsForUndo.isEmpty else { return nil }
-        return Toast(message: Self.removalMessage(count: removedItemsForUndo.count), action: .undoRemoval)
-    }
-
     func dismissToast() {
         toastDismissTask?.cancel()
         toastDismissTask = nil
         toast = nil
     }
 
-    /// The notice's close button. Closing the Undo notice gives up that undo;
-    /// closing any other notice brings a pending Undo back.
+    /// The notice's close button.
     func closeToast() {
-        if toast?.action == .undoRemoval {
-            removedItemsForUndo = []
-            undoRemovalAvailable = false
-            dismissToast()
-        } else {
-            dismissToast()
-            toast = pendingUndoToast()
-        }
-    }
-
-    func performToastAction(_ action: Toast.Action) {
-        switch action {
-        case .undoRemoval:
-            undoRemoveFromLibrary()
-        }
+        dismissToast()
     }
 
     /// Presents a standard Finder picker for the particular artifact reported
@@ -1288,10 +1267,12 @@ final class LibraryWorkspaceModel: ObservableObject {
         appModel.queue.cancel(queueItem.id)
     }
 
-    /// Remove from Library is offered only when no live task still works on
-    /// the item, so it never stops a download behind the user's back.
-    func canRemoveFromLibrary(itemID: UUID) -> Bool {
-        !canCancelTask(for: itemID)
+    /// Move to Trash waits while a task or an export still works on the
+    /// video: the person cancels first, so deleting never stops a download
+    /// behind their back. A record saved as queued in an earlier session has
+    /// no task behind it and can go.
+    func canMoveToTrash(itemID: UUID) -> Bool {
+        !canCancelTask(for: itemID) && processing(for: itemID)?.state.isRunning != true
     }
 
     /// A failed task whose primary action is a fix (components, recognition,
@@ -1605,104 +1586,32 @@ final class LibraryWorkspaceModel: ObservableObject {
         }
     }
 
-    /// Removes only the durable index. The returned items stay in memory so
-    /// the UI can offer a genuine undo rather than pretending media was
-    /// erased. Several records leave in one step, so one Undo brings all of
-    /// them back. Items a task still works on are left alone: removal is
-    /// undoable, stopping a download is not. The user cancels first, then
-    /// removes.
-    func removeFromLibrary(itemIDs: [UUID]) {
-        var seen = Set<UUID>()
-        let targets = itemIDs.filter { seen.insert($0).inserted && canRemoveFromLibrary(itemID: $0) }
-        guard !targets.isEmpty else { return }
-        // Unsaved downloads exist only while the library cannot be opened,
-        // and then saved records cannot change anyway.
-        let unsaved = targets.filter { isUnsaved($0) }
-        guard unsaved.isEmpty else {
-            removeUnsavedItems(unsaved)
-            return
-        }
-        guard libraryAcceptsChanges() else { return }
-        Task { [weak self] in
-            guard let self else { return }
-            let result = await Self.removeRecords(targets, from: store)
-            // A removal that took nothing away, because it failed or because
-            // the records had already left (a second press while the first
-            // was saving), keeps the last Undo.
-            removedItemsForUndo = Self.undoAfterRemoval(previous: removedItemsForUndo, removed: result.removed)
-            if !result.removed.isEmpty {
-                undoRemovalAvailable = true
-                suppressedQueueLibraryItemIDs.formUnion(result.removed.map(\.id))
-            }
-            do {
-                try await reloadLibrary()
-            } catch {
-                libraryOperationFailed(error)
-                return
-            }
-            // A failed removal leaves the selection where it was.
-            if result.error == nil, let selectedItemID, targets.contains(selectedItemID) {
-                self.selectedItemID = nil
-            }
-            if let error = result.error {
-                libraryOperationFailed(error)
-            } else if !result.removed.isEmpty {
-                showToast(Self.removalMessage(count: result.removed.count), action: .undoRemoval)
-            }
-        }
-    }
-
-    /// Removes only the durable index of one item, the selected one unless
-    /// another is named.
-    func removeFromLibrary(itemID: UUID? = nil) {
-        guard let targetItemID = itemID ?? selectedItemID else { return }
-        removeFromLibrary(itemIDs: [targetItemID])
-    }
-
     /// Removes the records in one write: all of them leave, or, when saving
     /// fails, none does. One write also keeps a large selection from
-    /// rewriting the library file once per video.
+    /// rewriting the library file once per video. `onlyIf` is asked about
+    /// each record as it is stored now; one it turns down stays.
     nonisolated static func removeRecords(
         _ itemIDs: [UUID],
-        from store: LibraryStore
+        from store: LibraryStore,
+        onlyIf shouldRemove: @escaping @Sendable (MoongateCore.LibraryItem) -> Bool = { _ in true }
     ) async -> (removed: [MoongateCore.LibraryItem], error: Error?) {
         let found = RecordBox()
         do {
             try await store.mutate { library in
-                let wanted = Set(itemIDs)
+                let asked = Set(itemIDs)
                 var byID: [UUID: MoongateCore.LibraryItem] = [:]
-                for item in library.items where wanted.contains(item.id) && byID[item.id] == nil {
+                for item in library.items where asked.contains(item.id) && byID[item.id] == nil && shouldRemove(item) {
                     byID[item.id] = item
                 }
                 var seen = Set<UUID>()
                 found.items = itemIDs.compactMap { seen.insert($0).inserted ? byID[$0] : nil }
-                library.items.removeAll { wanted.contains($0.id) }
+                let leaving = Set(byID.keys)
+                library.items.removeAll { leaving.contains($0.id) }
             }
             return (found.items, nil)
         } catch {
             return ([], error)
         }
-    }
-
-    /// Puts removed records back in one write. A record that has the same id
-    /// by now, for example from a restored backup, is newer and stays as it
-    /// is, so trying again after a failure is safe.
-    nonisolated static func restoreRecords(_ items: [MoongateCore.LibraryItem], into store: LibraryStore) async throws {
-        try await store.mutate { library in
-            var present = Set(library.items.map(\.id))
-            for item in items where present.insert(item.id).inserted {
-                library.items.append(item)
-            }
-        }
-    }
-
-    /// What one Undo brings back after a removal: the records that just
-    /// left, or the previous ones when nothing left.
-    nonisolated static func undoAfterRemoval(
-        previous: [MoongateCore.LibraryItem],
-        removed: [MoongateCore.LibraryItem]
-    ) -> [MoongateCore.LibraryItem] {
-        removed.isEmpty ? previous : removed
     }
 
     /// Carries what `LibraryStore.mutate` found out of its closure.
@@ -1714,41 +1623,6 @@ final class LibraryWorkspaceModel: ObservableObject {
             get { lock.withLock { stored } }
             set { lock.withLock { stored = newValue } }
         }
-    }
-
-    nonisolated static func removalMessage(count: Int) -> String {
-        count > 1 ? CoreL10n.t(L.Library.removedCount, count) : CoreL10n.t(L.Library.removed)
-    }
-
-    func undoRemoveFromLibrary() {
-        let items = removedItemsForUndo
-        guard !items.isEmpty else { return }
-        let unsaved = items.filter { isUnsaved($0.id) }
-        let saved = items.filter { !isUnsaved($0.id) }
-        for item in unsaved where libraryItem(id: item.id) == nil {
-            envelope.items.append(item)
-        }
-        guard !saved.isEmpty else {
-            finishUndo(of: items)
-            return
-        }
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await Self.restoreRecords(saved, into: store)
-                try await reloadLibrary()
-                finishUndo(of: items)
-            } catch {
-                libraryOperationFailed(error)
-            }
-        }
-    }
-
-    /// The records follow their tasks again; the first one is selected.
-    private func finishUndo(of items: [MoongateCore.LibraryItem]) {
-        resumeQueueUpdates(for: items.map(\.id))
-        selectedItemID = items.first?.id
-        discardUndo()
     }
 
     /// Records that are back in the library follow their tasks again. What a
@@ -1763,30 +1637,9 @@ final class LibraryWorkspaceModel: ObservableObject {
         receiveQueue(appModel.queue.items)
     }
 
-    private func discardUndo() {
-        removedItemsForUndo = []
-        undoRemovalAvailable = false
-        if toast?.action == .undoRemoval {
-            dismissToast()
-        }
-    }
-
     /// Listed for this session only, because the library cannot be opened.
     func isUnsaved(_ itemID: UUID) -> Bool {
         accessProblem != nil && unsavedItemIDs.contains(itemID)
-    }
-
-    /// Downloads that were never written to the library only have to leave
-    /// the list of this session.
-    private func removeUnsavedItems(_ itemIDs: [UUID]) {
-        let items = itemIDs.compactMap { libraryItem(id: $0) }
-        guard !items.isEmpty else { return }
-        let ids = Set(items.map(\.id))
-        suppressedQueueLibraryItemIDs.formUnion(ids)
-        envelope.items.removeAll { ids.contains($0.id) }
-        removedItemsForUndo = items
-        undoRemovalAvailable = true
-        showToast(Self.removalMessage(count: items.count), action: .undoRemoval)
     }
 
     func importRecoveredVideos() {
@@ -1841,81 +1694,70 @@ final class LibraryWorkspaceModel: ObservableObject {
         libraryItem(id: itemID).flatMap { SubtitleSource(item: $0, root: ViewModel.appDownloadsDirectory) }
     }
 
-    /// The destructive operation is intentionally separate from index removal
-    /// and is called only after the Inspector's explicit confirmation dialog.
+    /// The one way to delete a video, called only after a confirmation
+    /// dialog. Its files that are still there go to the Trash, never deleted,
+    /// and its record leaves the library. A video without files (a download
+    /// that failed or never ran, or files already deleted by hand) only
+    /// loses its record. Folders the files leave empty go too. It cannot be
+    /// undone from the app: the files are in the Trash.
     func moveArtifactsToTrash(itemID: UUID? = nil) {
         guard let item = libraryItem(id: itemID ?? selectedItemID) else { return }
-        guard processing(for: item.id)?.state.isActive != true else {
+        guard canMoveToTrash(itemID: item.id) else {
             showToast(CoreL10n.t(L.Library.waitBeforeTrash), style: .warning)
             return
         }
         // Files never go to the Trash while their record cannot follow.
         guard isUnsaved(item.id) || libraryAcceptsChanges() else { return }
-        let urls = Array(Set(
-            item.versions
-                .flatMap(\.artifacts)
-                .compactMap(absoluteURL(for:))
-        ))
-        guard !urls.isEmpty else {
-            showToast(CoreL10n.t(L.Library.noFileToTrash), style: .warning)
-            return
-        }
-
-        let existingURLs = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
-        guard !existingURLs.isEmpty else {
-            showToast(CoreL10n.t(L.Library.fileMissingRemoveOnly), style: .warning)
-            return
-        }
+        let existingURLs = trashableFileURLs(for: item.id)
+        // Taken before anything moves: a folder is found by the files in it.
+        let folders = emptyFolderCandidates(for: [item.id])
 
         do {
             for url in existingURLs {
                 _ = try FileManager.default.trashItem(at: url, resultingItemURL: nil)
             }
-            // Finder's trash operation is destructive from the library's
-            // point of view: an index-only undo would restore a record whose
-            // media is still in the Trash. Keep undo exclusively for the
-            // non-destructive "从资料库移除" action.
-            removedItemsForUndo = []
-            undoRemovalAvailable = false
-            if toast?.action == .undoRemoval {
-                dismissToast()
-            }
-            suppressedQueueLibraryItemIDs.insert(item.id)
-            if isUnsaved(item.id) {
-                envelope.items.removeAll { $0.id == item.id }
-                return
-            }
-            Task { [weak self] in
-                guard let self else { return }
-                var isRemoved = false
-                do {
-                    _ = try await store.remove(itemID: item.id)
-                    isRemoved = true
-                    try await reloadLibrary()
-                    if selectedItemID == item.id {
-                        selectedItemID = nil
-                    }
-                } catch {
-                    // The record is still there, so its tasks are saved again
-                    // from the next queue change on.
-                    if !isRemoved {
-                        suppressedQueueLibraryItemIDs.remove(item.id)
-                        queueSynchronizationGate.invalidateAfterFailure()
-                    }
-                    showToast(CoreL10n.t(L.Library.movedToTrashRemoveFailed), style: .warning)
-                }
-            }
         } catch {
             showToast(CoreL10n.t(L.Library.partialTrashFailed), style: .warning)
+            return
+        }
+        EmptyFolderCleanup.removeEmptyFolders(folders)
+        suppressedQueueLibraryItemIDs.insert(item.id)
+        if isUnsaved(item.id) {
+            envelope.items.removeAll { $0.id == item.id }
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            var isRemoved = false
+            do {
+                _ = try await store.remove(itemID: item.id)
+                isRemoved = true
+                try await reloadLibrary()
+                if selectedItemID == item.id {
+                    selectedItemID = nil
+                }
+            } catch {
+                // The record is still there, so its tasks are saved again
+                // from the next queue change on.
+                if !isRemoved {
+                    suppressedQueueLibraryItemIDs.remove(item.id)
+                    queueSynchronizationGate.invalidateAfterFailure()
+                }
+                showToast(
+                    CoreL10n.t(existingURLs.isEmpty ? L.Library.updateFailed : L.Library.movedToTrashRemoveFailed),
+                    style: .warning
+                )
+            }
         }
     }
 
-    /// Moves the files of several videos to the Trash after one confirmation.
-    /// Every guard of the single-video path holds: running videos and videos
-    /// without files are skipped, nothing moves while the library cannot
-    /// follow, only files inside the downloads folder go, and they go to the
-    /// Trash, never deleted. The records of the videos whose files moved leave
-    /// in one write, and one message says what happened to all of them.
+    /// Deletes several videos after one confirmation. Every guard of the
+    /// single-video path holds: running videos are skipped, nothing moves
+    /// while the library cannot follow, only files inside the downloads
+    /// folder go, and they go to the Trash, never deleted. Videos without
+    /// files only lose their records. The records of every video whose
+    /// files all moved leave in one write, and one message says what
+    /// happened to all of them.
     func moveArtifactsToTrash(itemIDs: [UUID]) {
         var seen = Set<UUID>()
         let ids = itemIDs.filter { seen.insert($0).inserted && libraryItem(id: $0) != nil }
@@ -1928,28 +1770,28 @@ final class LibraryWorkspaceModel: ObservableObject {
         guard ids.allSatisfy({ isUnsaved($0) }) || libraryAcceptsChanges() else { return }
         let plan = Self.trashPlan(
             ids,
-            isRunning: { [unowned self] in processing(for: $0)?.state.isActive == true },
+            isRunning: { [unowned self] in !canMoveToTrash(itemID: $0) },
             files: { [unowned self] in trashableFileURLs(for: $0) }
         )
+        let folders = emptyFolderCandidates(for: plan.targets.map(\.id) + plan.withoutFile)
         let outcome = Self.trashFiles(of: plan.targets) { url in
             _ = try FileManager.default.trashItem(at: url, resultingItemURL: nil)
         }
         let summary = Self.trashSummary(plan: plan, outcome: outcome)
-        let style: Toast.Style = plan.running.isEmpty && plan.withoutFile.isEmpty && outcome.failed.isEmpty
-            ? .info : .warning
-        guard !outcome.moved.isEmpty else {
+        let style: Toast.Style = plan.running.isEmpty && outcome.failed.isEmpty ? .info : .warning
+        let leaving = outcome.moved + plan.withoutFile
+        guard !leaving.isEmpty else {
             showToast(summary, style: style)
             return
         }
-        // As for one video: an index-only undo would bring back records whose
-        // media is in the Trash.
-        discardUndo()
-        suppressedQueueLibraryItemIDs.formUnion(outcome.moved)
-        let unsaved = Set(outcome.moved.filter { isUnsaved($0) })
+        // A folder still holding a video whose files did not move stays anyway.
+        EmptyFolderCleanup.removeEmptyFolders(folders)
+        suppressedQueueLibraryItemIDs.formUnion(leaving)
+        let unsaved = Set(leaving.filter { isUnsaved($0) })
         if !unsaved.isEmpty {
             envelope.items.removeAll { unsaved.contains($0.id) }
         }
-        let saved = outcome.moved.filter { !unsaved.contains($0) }
+        let saved = leaving.filter { !unsaved.contains($0) }
         guard !saved.isEmpty else {
             showToast(summary, style: style)
             return
@@ -1978,20 +1820,17 @@ final class LibraryWorkspaceModel: ObservableObject {
         }
     }
 
-    /// The videos a Trash confirmation should ask about. One video keeps the
-    /// single-video path, whose messages explain a missing file. For several,
-    /// only videos that still have files are asked about; when none has any,
-    /// nothing is asked and the batch summary says why.
+    /// The videos a Trash confirmation asks about: those still in the
+    /// library, each once.
     func trashRequest(_ ids: [UUID]) -> [UUID] {
-        let request = Self.trashRequest(ids, hasFiles: { !trashableFileURLs(for: $0).isEmpty })
-        if request.reportsWithoutAsking { moveArtifactsToTrash(itemIDs: ids) }
-        return request.ask
+        var seen = Set<UUID>()
+        return ids.filter { seen.insert($0).inserted && libraryItem(id: $0) != nil }
     }
 
-    static func trashRequest(_ ids: [UUID], hasFiles: (UUID) -> Bool) -> (ask: [UUID], reportsWithoutAsking: Bool) {
-        guard ids.count > 1 else { return (ids, false) }
-        let withFiles = ids.filter(hasFiles)
-        return (withFiles, withFiles.isEmpty)
+    /// Whether any of these videos still has a file to move. Without one the
+    /// confirmation says that only the record goes.
+    func trashRequestHasFiles(_ ids: [UUID]) -> Bool {
+        ids.contains { !trashableFileURLs(for: $0).isEmpty }
     }
 
     /// The files Move to Trash takes from a video: those of every version
@@ -2004,15 +1843,31 @@ final class LibraryWorkspaceModel: ObservableObject {
             .sorted { $0.path < $1.path }
     }
 
-    /// Which of several videos can go to the Trash, and why the others cannot.
+    /// The folders the videos' files are in, inside the folder each file is
+    /// relative to, that may be removed once they are empty.
+    private func emptyFolderCandidates(for itemIDs: [UUID]) -> [EmptyFolderCleanup.Folder] {
+        var filesByRoot: [URL: [URL]] = [:]
+        for itemID in itemIDs {
+            for artifact in libraryItem(id: itemID)?.versions.flatMap(\.artifacts) ?? [] {
+                guard let url = absoluteURL(for: artifact) else { continue }
+                filesByRoot[root(of: artifact).standardizedFileURL, default: []].append(url)
+            }
+        }
+        return filesByRoot.flatMap { EmptyFolderCleanup.candidates(for: $0.value, root: $0.key) }
+    }
+
+    /// Which of several videos can be deleted, and how.
     struct TrashPlan: Equatable {
         struct Target: Equatable {
             let id: UUID
             let urls: [URL]
         }
 
+        /// Videos with files to move.
         var targets: [Target] = []
+        /// Videos a task or an export still works on; they stay.
         var running: [UUID] = []
+        /// Videos without files; only their records go.
         var withoutFile: [UUID] = []
     }
 
@@ -2063,15 +1918,122 @@ final class LibraryWorkspaceModel: ObservableObject {
         return outcome
     }
 
-    /// One message for the whole confirmation: how many moved, how many were
-    /// skipped and why, how many failed.
+    /// One message for the whole confirmation: how many moved, how many only
+    /// lost their records, how many were skipped and how many failed.
     nonisolated static func trashSummary(plan: TrashPlan, outcome: TrashOutcome) -> String {
         var parts: [String] = []
         if !outcome.moved.isEmpty { parts.append(CoreL10n.t(L.Library.trashMovedCount, outcome.moved.count)) }
-        if !plan.withoutFile.isEmpty { parts.append(CoreL10n.t(L.Library.trashSkippedNoFileCount, plan.withoutFile.count)) }
+        if !plan.withoutFile.isEmpty {
+            parts.append(CoreL10n.t(L.Library.trashRemovedWithoutFileCount, plan.withoutFile.count))
+        }
         if !plan.running.isEmpty { parts.append(CoreL10n.t(L.Library.trashSkippedRunningCount, plan.running.count)) }
         if !outcome.failed.isEmpty { parts.append(CoreL10n.t(L.Library.trashFailedCount, outcome.failed.count)) }
         return parts.joined(separator: " · ")
+    }
+
+    // MARK: Videos deleted outside the app
+
+    /// Looks a moment from now for videos whose files were deleted outside
+    /// the app, for example in Finder, and removes their records
+    /// (`DeletedVideoCheck` has the rule). A newer request replaces a pending
+    /// one, so a burst of file changes leads to one look.
+    func checkForDeletedFiles(afterNanoseconds delay: UInt64 = 1_000_000_000) {
+        deletedFilesCheck?.cancel()
+        deletedFilesCheck = Task { [weak self] in
+            if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
+            guard !Task.isCancelled, let self else { return }
+            await removeRecordsOfDeletedVideos()
+        }
+    }
+
+    private func removeRecordsOfDeletedVideos() async {
+        // Only an open library that can be saved to loses records.
+        guard bootstrapFinished, accessProblem == nil else { return }
+        let candidates = DeletedVideoCheck.candidates(
+            in: envelope.items,
+            isBusy: { [unowned self] in isBusyForDeletedFilesCheck($0) },
+            url: { [unowned self] in absoluteURL(for: $0) },
+            root: { [unowned self] in root(of: $0) }
+        )
+        guard !candidates.isEmpty else { return }
+        // Existence checks only, off the main thread.
+        let gone = await Task.detached(priority: .utility) {
+            Set(DeletedVideoCheck.deletedItemIDs(candidates))
+        }.value
+        // A task may have started, or the library closed, while the disk was looked at.
+        guard !gone.isEmpty, !Task.isCancelled, accessProblem == nil else { return }
+        var expected: [UUID: Set<UUID>] = [:]
+        for candidate in candidates where gone.contains(candidate.itemID) && !isBusyForDeletedFilesCheck(candidate.itemID) {
+            expected[candidate.itemID] = candidate.artifactIDs
+        }
+        guard !expected.isEmpty else { return }
+        let ids = candidates.map(\.itemID).filter { expected[$0] != nil }
+        let unchanged = expected
+        // A finished task still in memory must not bring a record back.
+        suppressedQueueLibraryItemIDs.formUnion(ids)
+        // Only records whose files are the ones that were checked leave.
+        let result = await Self.removeRecords(ids, from: store) { item in
+            unchanged[item.id] == Set(item.versions.flatMap(\.artifacts).map(\.id))
+        }
+        let removed = Set(result.removed.map(\.id))
+        let kept = ids.filter { !removed.contains($0) }
+        if !kept.isEmpty {
+            suppressedQueueLibraryItemIDs.subtract(kept)
+            queueSynchronizationGate.invalidateAfterFailure()
+        }
+        if let error = result.error {
+            libraryOperationFailed(error)
+            return
+        }
+        guard !removed.isEmpty else { return }
+        do {
+            try await reloadLibrary()
+        } catch {
+            libraryOperationFailed(error)
+            return
+        }
+        if removed.count > 1 {
+            showToast(CoreL10n.t(L.Library.deletedVideosRemovedCount, removed.count))
+        }
+    }
+
+    /// A video something still works on, or that is not saved, is never
+    /// removed because its files look gone: a download writes them, an export
+    /// or a subtitle correction uses them. A task stopped part way by a quit
+    /// may still be moving its files, so it waits for the person too.
+    private func isBusyForDeletedFilesCheck(_ itemID: UUID) -> Bool {
+        if !canMoveToTrash(itemID: itemID) { return true }
+        switch processing(for: itemID)?.state {
+        case .queued, .cancelling, .downloading, .transcribing, .translating, .transcoding, .burning, .interrupted:
+            return true
+        case .completed, .partialSuccess, .needsAttention, .failed, .cancelled, nil:
+            break
+        }
+        if revisingSubtitleItemIDs.contains(itemID) || isUnsaved(itemID) { return true }
+        if suppressedQueueLibraryItemIDs.contains(itemID) { return true }
+        if let live = queueItem(for: itemID) {
+            switch live.stage {
+            case .queued, .downloading, .translating, .burning, .cancelling: return true
+            case .done, .failed, .cancelled: break
+            }
+        }
+        return false
+    }
+
+    /// Watches the download folders the library's videos are in: the default
+    /// and the chosen one, and the folder of every version. Folders that are
+    /// not there (an unplugged disk) are watched again once the app becomes
+    /// active with them back.
+    private func refreshFolderWatch() {
+        guard bootstrapFinished, accessProblem == nil else {
+            folderWatcher.stop()
+            return
+        }
+        let defaultFolder = ViewModel.appDownloadsDirectory
+        var folders = DownloadsFolder.libraryFolders(current: appModel.downloadsDirectory, defaultURL: defaultFolder)
+            .map { $0.standardizedFileURL.path }
+        folders += envelope.items.flatMap(\.versions).compactMap(\.rootPath)
+        folderWatcher.watch(Array(Set(folders)).filter(DeletedVideoCheck.isReadableFolder))
     }
 
     // MARK: The video's own target-language subtitle
@@ -2298,6 +2260,8 @@ final class LibraryWorkspaceModel: ObservableObject {
         isLoaded = true
         receiveQueue(appModel.queue.items)
         runPendingLibraryCommand()
+        refreshFolderWatch()
+        checkForDeletedFiles(afterNanoseconds: 0)
     }
 
     /// Reads the library again after it could not be opened.
@@ -2332,6 +2296,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     func reloadLibrary() async throws {
         envelope = try await store.load()
         await refreshLibraryNotices()
+        refreshFolderWatch()
     }
 
     private func refreshLibraryNotices() async {
@@ -2491,15 +2456,8 @@ final class LibraryWorkspaceModel: ObservableObject {
                 let previousIDs = Set(envelope.items.map(\.id))
                 let count = try await store.importBackup(at: backup.url)
                 try await reloadLibrary()
-                // A video that is back can be saved to again, and undoing its
-                // removal has nothing left to do.
+                // A video that is back can be saved to again.
                 let restored = envelope.items.filter { !previousIDs.contains($0.id) }
-                let stillRemoved = removedItemsForUndo.filter { !Self.isBack($0, in: restored) }
-                if stillRemoved.isEmpty {
-                    if !removedItemsForUndo.isEmpty { discardUndo() }
-                } else {
-                    removedItemsForUndo = stillRemoved
-                }
                 resumeQueueUpdates(for: restored.map(\.id))
                 showToast(
                     Self.restoreResult(restored: count, unreadable: backup.unreadableItemCount),
@@ -2509,18 +2467,6 @@ final class LibraryWorkspaceModel: ObservableObject {
                 showToast(CoreL10n.t(L.Library.backupFailed), style: .warning)
             }
         }
-    }
-
-    /// Whether restored records include a removed one, under its own id or as
-    /// another record of the same files.
-    nonisolated static func isBack(
-        _ removed: MoongateCore.LibraryItem,
-        in restored: [MoongateCore.LibraryItem]
-    ) -> Bool {
-        if restored.contains(where: { $0.id == removed.id }) { return true }
-        let paths = Set(removed.versions.flatMap(\.artifacts).map(\.relativePath))
-        return !paths.isEmpty
-            && paths.isSubset(of: restored.flatMap(\.versions).flatMap(\.artifacts).map(\.relativePath))
     }
 
     static func restoreResult(restored: Int, unreadable: Int) -> String {

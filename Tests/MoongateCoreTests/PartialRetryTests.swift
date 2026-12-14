@@ -247,7 +247,6 @@ final class PartialRetryTests: XCTestCase {
                 hasFile: { _ in true },
                 hasSourceLink: { _ in true },
                 isPinned: { _ in false },
-                canRemove: { _ in true },
                 canTrash: { _ in true }
             )
         }

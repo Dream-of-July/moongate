@@ -78,10 +78,6 @@ struct FeedbackGlass: View {
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let action = toast.action {
-                Button(localizer.t(L.Library.undo)) { workspace.performToastAction(action) }
-                    .controlSize(.small)
-            }
             Button(localizer.t(L.Library.dismissNotice), systemImage: "xmark") { workspace.closeToast() }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)

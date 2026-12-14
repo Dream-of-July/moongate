@@ -206,6 +206,26 @@ final class LocalizerTests: XCTestCase {
         }
     }
 
+    /// Remove from Library went: Move to Trash is the one way to delete a
+    /// video, so its copy, its Undo and its dead-end notices went with it.
+    func testRetiredRemoveFromLibraryCopyIsGone() {
+        for key in [
+            "L.Library.RemoveFromLibrary", "L.Library.RemoveHint", "L.Library.Removed", "L.Library.RemovedCount",
+            "L.Library.RemoveSkippedBusy", "L.Library.Undo", "L.Library.NoFileToTrash",
+            "L.Library.FileMissingRemoveOnly", "L.Library.TrashSkippedNoFileCount",
+        ] {
+            for language in ResolvedLanguage.allCases {
+                XCTAssertEqual(LocalizedStrings.string(key, language: language), key, "\(key) should be removed")
+            }
+        }
+        for language in ResolvedLanguage.allCases {
+            for (key, value) in LocalizedStrings.table(for: language) {
+                XCTAssertFalse(value.contains("移出资料库") || value.contains("移出資料庫") || value.contains("Remove from Library"),
+                               "\(language.rawValue) \(key) still mentions the retired action: \(value)")
+            }
+        }
+    }
+
     /// One word per idea in the Chinese tables: 字幕压进画面, 本机识别, 云端识别, 下载组件,
     /// 字幕文件 (and the Traditional equivalents). Sentences stored in the library (queue
     /// status lines, the cloud setup line, the burn failure reason) keep their old wording,

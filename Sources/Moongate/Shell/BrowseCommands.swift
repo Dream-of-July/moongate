@@ -49,7 +49,6 @@ extension BrowseCommandTarget {
                 exists: { workspace.item(for: $0) != nil },
                 isPinned: { workspace.item(for: $0)?.isPinned == true },
                 hasFile: { browse.fileURL(for: $0) != nil },
-                canRemove: { workspace.canRemoveFromLibrary(itemID: $0) },
                 hasSourceLink: { workspace.copyableSourceLink(itemID: $0) != nil }
             )
         )
@@ -341,18 +340,15 @@ private struct BrowseVideoMenuItems: View {
 
         Divider()
 
-        Button(localizer.t(L.Library.removeFromLibrary)) {
-            // In a text field ⌘⌫ deletes to the start of the line.
-            guard !TextEditing.perform(#selector(NSResponder.deleteToBeginningOfLine(_:))) else { return }
-            target?.browse.removeFromLibrary(Set(availability.targets))
-        }
-        .keyboardShortcut(.delete, modifiers: .command)
-        .disabled(!availability.canRemove)
-
         // Several videos go together after one question, each video it
         // applies to; one still being worked on stays.
-        Button(localizer.t(L.Library.moveToTrashEllipsis)) { target?.run(actions.entry(.moveToTrash)) }
-            .disabled(actions.entry(.moveToTrash) == nil)
+        Button(localizer.t(L.Library.moveToTrashEllipsis)) {
+            // In a text field ⌘⌫ deletes to the start of the line.
+            guard !TextEditing.perform(#selector(NSResponder.deleteToBeginningOfLine(_:))) else { return }
+            target?.run(actions.entry(.moveToTrash))
+        }
+        .keyboardShortcut(.delete, modifiers: .command)
+        .disabled(actions.entry(.moveToTrash)?.isEnabled != true)
     }
 
     /// A fixed place in the menu, disabled when the videos do not allow it.

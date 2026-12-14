@@ -1,7 +1,7 @@
 import XCTest
 
 /// 资料库模型与仍在用的资料库视图（侧边栏、检查器、选项 Sheet、条目菜单）的源码扫描守护。
-/// 只钉产品与安全不变量：破坏性操作要确认且可撤销的才提供撤销、失败原因先脱敏再显示、
+/// 只钉产品与安全不变量：破坏性操作要确认、失败原因先脱敏再显示、
 /// 进度刷新不触盘不重排。旧三栏窗口已退役；浏览窗口的交互由 GridTests、CommandsTests、
 /// AddTests 和 MainWindowTests 的行为测试覆盖。布局细节不在此列。
 final class MacOSSplitLayoutBoundaryTests: XCTestCase {
@@ -133,27 +133,22 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
 
     // MARK: 移除与废纸篓
 
-    func testRemovalIsUndoableThroughTheSingleTransientToast() throws {
+    func testMoveToTrashIsTheOnlyWayToDeleteAVideo() throws {
         let model = try source("LibraryWorkspaceModel.swift")
-        let remove = try XCTUnwrap(body(of: "removeFromLibrary", in: model))
-        let undo = try XCTUnwrap(body(of: "undoRemoveFromLibrary", in: model))
-        let restoreRecords = try XCTUnwrap(body(of: "restoreRecords", in: model))
-        let finishUndo = try XCTUnwrap(body(of: "finishUndo", in: model))
         let synchronize = try XCTUnwrap(body(of: "synchronizeQueue", in: model))
         let toast = try XCTUnwrap(body(of: "showToast", in: model))
 
-        XCTAssertTrue(remove.contains("showToast(Self.removalMessage(count: result.removed.count), action: .undoRemoval)"))
-        XCTAssertTrue(remove.contains("suppressedQueueLibraryItemIDs.formUnion(result.removed.map(\\.id))"),
-                      "移出后，仍在内存里的任务不能把记录带回来")
-        XCTAssertTrue(remove.contains("self.selectedItemID = nil"), "移出选中项后回到空状态，不跳到另一条")
-        XCTAssertTrue(remove.contains("canRemoveFromLibrary(itemID: $0)"),
-                      "进行中的任务不能被移出资料库：移出可撤销，停止下载不可撤销")
-        XCTAssertFalse(remove.contains("cancelTask("), "移出资料库不能顺手停止下载")
-        XCTAssertTrue(undo.contains("Self.restoreRecords(saved, into: store)"))
-        XCTAssertTrue(restoreRecords.contains("where present.insert(item.id).inserted"),
-                      "撤销只补回缺少的记录，不覆盖已经回来的那一条")
-        XCTAssertTrue(undo.contains("finishUndo(of: items)"))
-        XCTAssertTrue(finishUndo.contains("resumeQueueUpdates(for: items.map(\\.id))"))
+        // 移出资料库没有了：删除只有移到废纸篓这一条路，也就没有只恢复记录的撤销。
+        for retired in [
+            "func removeFromLibrary(", "func undoRemoveFromLibrary(", "func canRemoveFromLibrary(",
+            "removedItemsForUndo", "undoRemovalAvailable", "case undoRemoval", "func restoreRecords(",
+        ] {
+            XCTAssertFalse(model.contains(retired), "\(retired) 应该已经删掉")
+        }
+        for (name, text) in try appSources() {
+            XCTAssertFalse(text.contains("L.Library.removeFromLibrary"), "\(name) 还在用“移出资料库”")
+            XCTAssertFalse(text.contains("RemovalUndo"), name)
+        }
         XCTAssertTrue(synchronize.contains("!suppressedQueueLibraryItemIDs.contains($0.libraryItemID)"))
         XCTAssertTrue(toast.contains("Task.sleep("), "提示会自己消失")
         XCTAssertFalse(model.contains("errorMessage"))
@@ -177,22 +172,25 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         XCTAssertFalse(menu.contains("moveArtifactsToTrash"), "菜单只请求确认")
         XCTAssertFalse(inspector.contains("moveArtifactsToTrash"), "检查器只请求确认")
         XCTAssertTrue(inspector.contains("requestTrash(item.id)"))
-        XCTAssertTrue(inspector.contains(".disabled(isActive)"), "任务还在用的文件不能移到废纸篓")
+        XCTAssertTrue(inspector.contains(".disabled(!workspace.canMoveToTrash(itemID: item.id))"),
+                      "任务还在用的文件不能移到废纸篓")
 
-        XCTAssertTrue(trash.contains("guard processing(for: item.id)?.state.isActive != true"),
+        XCTAssertTrue(trash.contains("guard canMoveToTrash(itemID: item.id) else {"),
                       "模型层也要拒绝进行中任务的废纸篓操作")
         let accepts = try XCTUnwrap(trash.range(of: "guard isUnsaved(item.id) || libraryAcceptsChanges() else { return }"))
         let trashing = try XCTUnwrap(trash.range(of: "FileManager.default.trashItem("))
         XCTAssertLessThan(accepts.lowerBound, trashing.lowerBound, "资料库打不开时，先拒绝，再谈动文件")
+        let folders = try XCTUnwrap(trash.range(of: "let folders = emptyFolderCandidates(for: [item.id])"))
+        let cleanup = try XCTUnwrap(trash.range(of: "EmptyFolderCleanup.removeEmptyFolders(folders)"))
+        XCTAssertLessThan(folders.lowerBound, trashing.lowerBound, "文件夹要在文件移走之前找出来")
+        XCTAssertLessThan(trashing.lowerBound, cleanup.lowerBound, "文件都移走了才清空文件夹")
         let failure = try XCTUnwrap(slice(trash, from: "// The record is still there", to: "movedToTrashRemoveFailed"))
         XCTAssertTrue(failure.contains("suppressedQueueLibraryItemIDs.remove(item.id)"),
                       "记录没移掉，它的任务结果就还要继续保存")
-        XCTAssertTrue(trash.contains("guard !existingURLs.isEmpty"))
+        XCTAssertFalse(trash.contains("noFileToTrash"), "没有文件就只删记录，不再走进死胡同")
         XCTAssertTrue(trash.contains("FileManager.default.trashItem(at: url, resultingItemURL: nil)"),
                       "只移到废纸篓，不直接删除")
         XCTAssertFalse(trash.contains("removeItem(at:"))
-        XCTAssertTrue(trash.contains("removedItemsForUndo = []"), "文件进了废纸篓就不能只恢复一条记录")
-        XCTAssertTrue(trash.contains("undoRemovalAvailable = false"))
         // The folder check itself is a behaviour test:
         // PlayerSubtitleTests.testLibraryFilesNeverResolveOutsideTheLibraryFolder.
         XCTAssertTrue(model.contains("LibraryFileLocation.url(for: artifact, root: root(of: artifact))"),
@@ -200,6 +198,27 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         // An artifact is resolved in its own version's folder; without one, the default folder
         // (behaviour: DownloadsFolderTests.testArtifactsResolveInTheirVersionsOwnFolder).
         XCTAssertTrue(model.contains("?? ViewModel.appDownloadsDirectory"))
+    }
+
+    func testVideosDeletedOutsideTheAppLeaveOnlyWhenNothingWorksOnThem() throws {
+        let model = try source("LibraryWorkspaceModel.swift")
+        let check = try XCTUnwrap(body(of: "removeRecordsOfDeletedVideos", in: model))
+        let busy = try XCTUnwrap(body(of: "isBusyForDeletedFilesCheck", in: model))
+        let bootstrap = try XCTUnwrap(body(of: "bootstrap", in: model))
+
+        XCTAssertTrue(check.contains("guard bootstrapFinished, accessProblem == nil else { return }"),
+                      "资料库打不开或还没读完时什么都不删")
+        XCTAssertTrue(check.contains("Task.detached(priority: .utility)"), "只在主线程外查文件在不在")
+        XCTAssertTrue(check.contains("suppressedQueueLibraryItemIDs.formUnion(ids)"),
+                      "内存里已完成的任务不能把记录带回来")
+        XCTAssertTrue(check.contains("unchanged[item.id] == Set(item.versions.flatMap(\\.artifacts).map(\\.id))"),
+                      "只删查过的那几个文件的记录，期间有新文件就留下")
+        XCTAssertFalse(check.contains("trashItem("), "用户删的文件，App 不再碰")
+        XCTAssertTrue(busy.contains("!canMoveToTrash(itemID: itemID)"))
+        XCTAssertTrue(busy.contains("case .queued, .downloading, .translating, .burning, .cancelling: return true"))
+        XCTAssertTrue(bootstrap.contains("checkForDeletedFiles(afterNanoseconds: 0)"), "资料库读完先看一次")
+        XCTAssertTrue(model.contains("publisher(for: NSApplication.didBecomeActiveNotification)"), "回到前台再看一次")
+        XCTAssertTrue(model.contains("LibraryFolderWatcher { [weak self] in"), "下载文件夹有文件被删时也会看")
     }
 
     func testMissingFileRecoveryUsesARealPickerAndSafelyRelinksTheArtifact() throws {
@@ -330,13 +349,13 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
 
     func testEditsWaitForALibraryThatOpensAndNeverWriteBackAWholeItem() throws {
         let model = try source("LibraryWorkspaceModel.swift")
-        for name in ["setPinned", "updateNote", "addTag", "removeTag", "relinkMissingArtifact", "removeFromLibrary"] {
+        for name in ["setPinned", "updateNote", "addTag", "removeTag", "relinkMissingArtifact", "moveArtifactsToTrash"] {
             XCTAssertTrue(try XCTUnwrap(body(of: name, in: model)).contains("libraryAcceptsChanges()"), name)
         }
         XCTAssertFalse(model.contains("store.upsert("), "内存里的整条记录可能比磁盘上的旧")
-        let remove = try XCTUnwrap(body(of: "removeFromLibrary", in: model))
-        XCTAssertTrue(remove.contains("removeUnsavedItems(unsaved)"),
-                      "没有存进资料库的下载可以直接移出列表")
+        let trash = try XCTUnwrap(body(of: "moveArtifactsToTrash", in: model))
+        XCTAssertTrue(trash.contains("envelope.items.removeAll { $0.id == item.id }"),
+                      "没有存进资料库的下载可以直接从列表删掉")
         XCTAssertTrue(try XCTUnwrap(body(of: "libraryOperationFailed", in: model)).contains("L.Library.cannotOpen"))
     }
 
@@ -356,15 +375,13 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         XCTAssertEqual(model.components(separatedBy: "AccessibilityNotification.Announcement(").count - 1, 1)
     }
 
-    func testVideosThatComeBackAreSavedAgainAndAStaleUndoIsDropped() throws {
+    func testVideosThatComeBackAreSavedAgain() throws {
         let model = try source("LibraryWorkspaceModel.swift")
         let restore = try XCTUnwrap(body(of: "restore", in: model))
         let resume = try XCTUnwrap(body(of: "resumeQueueUpdates", in: model))
         let replay = try XCTUnwrap(body(of: "replayQueue", in: model))
 
         XCTAssertTrue(restore.contains("resumeQueueUpdates(for: restored.map(\\.id))"))
-        XCTAssertTrue(restore.contains("Self.isBack($0, in: restored)"))
-        XCTAssertTrue(try XCTUnwrap(body(of: "finishUndo", in: model)).contains("resumeQueueUpdates(for: items.map(\\.id))"))
         XCTAssertTrue(resume.contains("suppressedQueueLibraryItemIDs.subtract(itemIDs)"))
         XCTAssertTrue(resume.contains("replayQueue()"))
         XCTAssertTrue(replay.contains("queueSynchronizationGate.invalidateAfterFailure()"))

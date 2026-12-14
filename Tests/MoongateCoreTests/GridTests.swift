@@ -171,29 +171,32 @@ final class GridTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(large.width, CoverSize.minimumWidths[CoverSize.largestStep])
     }
 
-    // MARK: Removing several
+    // MARK: Delete key
 
-    func testRemovableItemsFollowTheGridAndSkipBusyOnes() {
-        let cards = [card("a"), card("b"), card("c"), card("d")]
-        let ids: Set<UUID> = [cards[3].id, cards[0].id, cards[2].id]
-        XCTAssertEqual(
-            BrowseModel.removable(ids, in: cards, canRemove: { $0 != cards[2].id }),
-            [cards[0].id, cards[3].id]
-        )
-        XCTAssertEqual(BrowseModel.removable([], in: cards, canRemove: { _ in true }), [])
+    func testDeleteAsksAboutTheVideosMoveToTrashActsOn() {
+        let a = UUID(), b = UUID()
+        let entry = BrowseItemEntry(command: .moveToTrash, targets: [a, b])
+        XCTAssertEqual(BrowseModel.deleteKeyRequest(BrowseItemActions(removal: [entry])), .confirm([a, b]),
+                       "Delete asks first, as the menu does")
+        let busy = BrowseItemEntry(command: .moveToTrash, targets: [], isEnabled: false)
+        XCTAssertEqual(BrowseModel.deleteKeyRequest(BrowseItemActions(removal: [busy])), .busy,
+                       "Only videos still being worked on: a notice says why")
+        XCTAssertEqual(BrowseModel.deleteKeyRequest(BrowseItemActions()), .nothing)
     }
 
-    func testTheOpenVideoCanBeRemovedWhileTheFilterHidesIt() {
-        let cards = [card("a"), card("b")]
-        let hidden = UUID()
-        XCTAssertEqual(
-            BrowseModel.removable([hidden, cards[1].id], in: cards, canRemove: { _ in true }),
-            [cards[1].id, hidden],
-            "Shown videos first, then the hidden open one"
-        )
+    func testDeleteSkipsVideosStillBeingWorkedOn() {
+        let done = UUID(), running = UUID()
+        let actions = BrowseItemActions.evaluate([done, running], facts: BrowseItemActions.Facts(
+            primaryAction: { _ in nil }, offersSecondaryRetry: { _ in false }, canCancel: { $0 == running },
+            hasEditableQueuedOptions: { _ in false }, canReprocess: { _ in false }, hasFile: { _ in true },
+            hasSourceLink: { _ in false }, isPinned: { _ in false }, canTrash: { $0 != running }
+        ))
+        XCTAssertEqual(BrowseModel.deleteKeyRequest(actions), .confirm([done]))
     }
 
-    func testSeveralRecordsLeaveTogetherAndOneUndoBringsAllBack() async throws {
+    // MARK: Records leaving
+
+    func testSeveralRecordsLeaveTogether() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("MoongateGridTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -207,15 +210,23 @@ final class GridTests: XCTestCase {
         XCTAssertEqual(result.removed.map(\.id), [items[2].id, items[0].id], "An unknown id is skipped")
         let afterRemoval = try await store.load().items.map(\.id)
         XCTAssertEqual(afterRemoval, [items[1].id])
+    }
 
-        try await LibraryWorkspaceModel.restoreRecords(result.removed, into: store)
-        let afterUndo = try await store.load().items
-        XCTAssertEqual(Set(afterUndo.map(\.id)), Set(items.map(\.id)))
-        XCTAssertEqual(afterUndo.first { $0.id == items[2].id }?.title, "Three")
+    func testARecordTheCheckTurnsDownStays() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MoongateGridTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LibraryStore(directory: directory)
+        let items = ["One", "Two"].map(libraryItem)
+        try await store.save(LibraryEnvelope(items: items))
+        let keep = items[1].id
 
-        try await LibraryWorkspaceModel.restoreRecords(result.removed, into: store)
-        let afterRetry = try await store.load().items
-        XCTAssertEqual(afterRetry.count, 3, "Trying the undo again adds nothing twice")
+        let result = await LibraryWorkspaceModel.removeRecords(items.map(\.id), from: store) { $0.id != keep }
+        XCTAssertNil(result.error)
+        XCTAssertEqual(result.removed.map(\.id), [items[0].id])
+        let left = try await store.load().items.map(\.id)
+        XCTAssertEqual(left, [keep], "A record that changed since it was checked is kept")
     }
 
     func testAFailedRemovalTakesNothingAway() async throws {
@@ -233,7 +244,7 @@ final class GridTests: XCTestCase {
         try await store.save(LibraryEnvelope(items: items))
 
         let result = await LibraryWorkspaceModel.removeRecords(items.map(\.id), from: store)
-        XCTAssertEqual(result.removed, [], "Nothing is offered for Undo")
+        XCTAssertEqual(result.removed, [])
         XCTAssertNotNil(result.error)
         let left = try await store.load().items.map(\.id)
         XCTAssertEqual(left, items.map(\.id), "Every record is still there")
@@ -257,51 +268,15 @@ final class GridTests: XCTestCase {
         XCTAssertEqual(result.removed.map(\.id), [items[3].id, items[1].id], "Asked twice, given once")
         XCTAssertEqual(writes.next(), before + 2, "One write for the whole selection")
 
-        try await LibraryWorkspaceModel.restoreRecords(result.removed, into: store)
-        XCTAssertEqual(writes.next(), before + 4, "One write brings them all back")
-
         let nothing = await LibraryWorkspaceModel.removeRecords([UUID()], from: store)
         XCTAssertEqual(nothing.removed, [])
         XCTAssertNil(nothing.error)
-        XCTAssertEqual(writes.next(), before + 5, "Nothing to remove writes nothing")
-    }
-
-    func testRestoringKeepsARecordThatCameBackMeanwhile() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("MoongateGridTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = LibraryStore(directory: directory)
-        let items = ["One", "Two"].map(libraryItem)
-        try await store.save(LibraryEnvelope(items: items))
-        let result = await LibraryWorkspaceModel.removeRecords(items.map(\.id), from: store)
-
-        var newer = items[0]
-        newer.title = "One, from a backup"
-        try await store.insertIfAbsent(newer)
-        try await LibraryWorkspaceModel.restoreRecords(result.removed, into: store)
-        let restored = try await store.load().items
-        XCTAssertEqual(restored.count, 2)
-        XCTAssertEqual(restored.first { $0.id == items[0].id }?.title, "One, from a backup")
-    }
-
-    func testARemovalThatTookNothingKeepsTheLastUndo() {
-        let earlier = ["Earlier"].map(libraryItem)
-        let now = ["Now"].map(libraryItem)
-        XCTAssertEqual(LibraryWorkspaceModel.undoAfterRemoval(previous: earlier, removed: []), earlier,
-                       "A second press while the first was saving finds nothing to remove")
-        XCTAssertEqual(LibraryWorkspaceModel.undoAfterRemoval(previous: earlier, removed: now), now)
-    }
-
-    func testTheNoticeCountsSeveralVideos() {
-        XCTAssertEqual(LibraryWorkspaceModel.removalMessage(count: 1), CoreL10n.t(L.Library.removed))
-        XCTAssertEqual(LibraryWorkspaceModel.removalMessage(count: 3), CoreL10n.t(L.Library.removedCount, 3))
-        XCTAssertTrue(LibraryWorkspaceModel.removalMessage(count: 3).contains("3"))
+        XCTAssertEqual(writes.next(), before + 3, "Nothing to remove writes nothing")
     }
 
     // MARK: Trashing several
 
-    func testTrashTakesOnlyVideosWithFilesThatAreNotRunning() {
+    func testTrashTakesEveryVideoThatIsNotRunning() {
         let running = UUID()
         let fileless = UUID()
         let a = UUID()
@@ -319,21 +294,24 @@ final class GridTests: XCTestCase {
         XCTAssertEqual(plan.targets.map(\.id), [a, b], "Asked twice, taken once")
         XCTAssertEqual(plan.targets.last?.urls.count, 2)
         XCTAssertEqual(plan.running, [running])
-        XCTAssertEqual(plan.withoutFile, [fileless])
+        XCTAssertEqual(plan.withoutFile, [fileless], "No files: only its record goes")
     }
 
-    func testTrashAsksOnlyAboutVideosThatStillHaveFiles() {
-        let a = UUID(), b = UUID(), gone = UUID()
-        let hasFiles: (UUID) -> Bool = { $0 != gone }
-        let several = LibraryWorkspaceModel.trashRequest([a, gone, b], hasFiles: hasFiles)
-        XCTAssertEqual(several.ask, [a, b], "The dialog counts only videos with files")
-        XCTAssertFalse(several.reportsWithoutAsking)
-        let none = LibraryWorkspaceModel.trashRequest([gone, gone], hasFiles: hasFiles)
-        XCTAssertEqual(none.ask, [])
-        XCTAssertTrue(none.reportsWithoutAsking, "Nothing to move: say why instead of asking")
-        let one = LibraryWorkspaceModel.trashRequest([gone], hasFiles: hasFiles)
-        XCTAssertEqual(one.ask, [gone], "One video keeps the path that explains a missing file")
-        XCTAssertFalse(one.reportsWithoutAsking)
+    func testTheConfirmationSaysWhenOnlyRecordsGo() {
+        typealias Wording = TrashConfirmationWording
+        XCTAssertEqual(Wording.detailKey(several: false, hasFiles: true), L.Library.moveToTrashDetail)
+        XCTAssertEqual(Wording.detailKey(several: true, hasFiles: true), L.Library.moveSeveralToTrashDetail)
+        XCTAssertEqual(Wording.detailKey(several: false, hasFiles: false), L.Library.deleteRecordDetail)
+        XCTAssertEqual(Wording.detailKey(several: true, hasFiles: false), L.Library.deleteSeveralRecordsDetail)
+        XCTAssertEqual(Wording.buttonKey(hasFiles: true), L.Library.moveToTrash, "The action keeps its name")
+        XCTAssertEqual(Wording.buttonKey(hasFiles: false), L.Library.deleteRecord)
+
+        let chinese = Localizer(language: .zhHans)
+        XCTAssertEqual(Wording.title(count: 1, hasFiles: true, localizer: chinese), "将文件移到废纸篓？")
+        XCTAssertEqual(Wording.title(count: 1, hasFiles: false, localizer: chinese), "从资料库删除这个视频？")
+        XCTAssertEqual(Wording.title(count: 3, hasFiles: false, localizer: chinese), "从资料库删除 3 个视频？")
+        XCTAssertEqual(Wording.title(count: 2, hasFiles: true, localizer: Localizer(language: .en)),
+                       "Move the files of 2 videos to the Trash?")
     }
 
     func testSeveralVideosGoToTheTrashAndTheirRecordsLeaveInOneWrite() async throws {
@@ -382,11 +360,12 @@ final class GridTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: media.appendingPathComponent("three.mp4").path),
                       "A file that could not move stays")
 
-        let removal = await LibraryWorkspaceModel.removeRecords(outcome.moved, from: store)
+        // As `moveArtifactsToTrash(itemIDs:)` does: moved videos and videos without files leave.
+        let removal = await LibraryWorkspaceModel.removeRecords(outcome.moved + plan.withoutFile, from: store)
         XCTAssertNil(removal.error)
-        XCTAssertEqual(writes.next(), before + 2, "One write for every record whose files moved")
+        XCTAssertEqual(writes.next(), before + 2, "One write for every record that leaves")
         let left = try await store.load().items.map(\.id)
-        XCTAssertEqual(left, [items[2].id, items[3].id], "Failed and skipped videos keep their records")
+        XCTAssertEqual(left, [items[2].id], "Only the video whose file could not move keeps its record")
     }
 
     func testOneMessageSaysWhatHappenedToEveryVideo() {
@@ -399,7 +378,7 @@ final class GridTests: XCTestCase {
             LibraryWorkspaceModel.trashSummary(plan: plan, outcome: outcome),
             [
                 CoreL10n.t(L.Library.trashMovedCount, 2),
-                CoreL10n.t(L.Library.trashSkippedNoFileCount, 2),
+                CoreL10n.t(L.Library.trashRemovedWithoutFileCount, 2),
                 CoreL10n.t(L.Library.trashSkippedRunningCount, 1),
                 CoreL10n.t(L.Library.trashFailedCount, 1),
             ].joined(separator: " · ")
@@ -409,7 +388,8 @@ final class GridTests: XCTestCase {
             CoreL10n.t(L.Library.trashMovedCount, 6)
         )
         let english = Localizer(language: .en)
-        XCTAssertEqual(english.t(L.Library.trashSkippedNoFileCount, 2), "Skipped, no file: 2")
+        XCTAssertEqual(english.t(L.Library.trashRemovedWithoutFileCount, 2), "Deleted, no files: 2")
+        XCTAssertEqual(english.t(L.Library.deletedVideosRemovedCount, 3), "Removed 3 videos whose files were deleted")
     }
 
     // MARK: List columns

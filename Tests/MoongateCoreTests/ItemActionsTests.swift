@@ -37,7 +37,6 @@ final class ItemActionsTests: XCTestCase {
             hasFile: { $0 == done || $0 == fixable },
             hasSourceLink: { $0 == done },
             isPinned: { $0 == done },
-            canRemove: { $0 != running && $0 != queued },
             canTrash: { $0 != running && $0 != queued }
         )
     }
@@ -54,19 +53,20 @@ final class ItemActionsTests: XCTestCase {
         let result = actions([done])
         XCTAssertEqual(commands(result.task), [.primary(.play), .reprocess])
         XCTAssertEqual(commands(result.file), [.revealInFinder, .copySourceLink, .unpin, .showInfo])
-        XCTAssertEqual(commands(result.removal), [.removeFromLibrary, .moveToTrash])
+        XCTAssertEqual(commands(result.removal), [.moveToTrash], "One way to delete a video")
         XCTAssertTrue(result.all.allSatisfy(\.isEnabled))
         XCTAssertTrue(result.all.allSatisfy { $0.targets == [done] })
     }
 
-    func testARunningTaskCanBePausedAndCancelledButNotRemovedOrTrashed() {
+    func testARunningTaskCanBePausedAndCancelledButNotDeleted() {
         let result = actions([running])
         XCTAssertEqual(commands(result.task), [.primary(.pause), .cancel])
         XCTAssertEqual(result.entry(.revealInFinder)?.isEnabled, false, "No file yet")
         XCTAssertNil(result.entry(.copySourceLink))
         XCTAssertEqual(result.entry(.pin)?.isEnabled, true)
-        XCTAssertEqual(result.entry(.removeFromLibrary)?.isEnabled, false, "Cancel first; removing stays visible")
-        XCTAssertNil(result.entry(.moveToTrash), "Files a task writes to never go to the Trash")
+        XCTAssertEqual(result.entry(.moveToTrash)?.isEnabled, false,
+                       "Cancel first; deleting stays visible, and files a task writes to never go to the Trash")
+        XCTAssertEqual(result.entry(.moveToTrash)?.calls, [])
     }
 
     func testAQueuedTaskStartsAndChangesItsOptionsInsteadOfReprocessing() {
@@ -89,7 +89,7 @@ final class ItemActionsTests: XCTestCase {
         let expected: [BrowseItemCommand] = [
             .primary(.start), .primary(.pause), .primary(.updateComponents), .primary(.play),
             .retry, .cancel, .changeOptions, .reprocess, .showInfo,
-            .revealInFinder, .copySourceLink, .pin, .unpin, .removeFromLibrary, .moveToTrash,
+            .revealInFinder, .copySourceLink, .pin, .unpin, .moveToTrash,
         ]
         for command in expected {
             XCTAssertTrue(offered.contains(command), "\(command) is missing")
@@ -109,21 +109,20 @@ final class ItemActionsTests: XCTestCase {
         }
     }
 
-    func testPinningRemovingAndTrashingActOnTheVideosTheyApplyTo() {
+    func testPinningAndTrashingActOnTheVideosTheyApplyTo() {
         let result = actions([done, running, failed])
         XCTAssertEqual(result.entry(.pin)?.targets, [running, failed])
         XCTAssertEqual(result.entry(.unpin)?.targets, [done])
-        XCTAssertEqual(result.entry(.removeFromLibrary)?.targets, [done, failed])
         XCTAssertEqual(result.entry(.moveToTrash)?.targets, [done, failed])
+        XCTAssertEqual(result.entry(.moveToTrash)?.isEnabled, true)
         XCTAssertEqual(result.entry(.revealInFinder)?.targets, [done, running, failed])
         XCTAssertEqual(result.entry(.revealInFinder)?.isEnabled, true)
     }
 
-    func testSeveralRunningTasksCannotBeRemovedOrTrashed() {
+    func testSeveralRunningTasksCannotBeDeleted() {
         let result = actions([running, queued])
-        XCTAssertEqual(result.entry(.removeFromLibrary)?.isEnabled, false)
-        XCTAssertEqual(result.entry(.removeFromLibrary)?.targets, [])
-        XCTAssertNil(result.entry(.moveToTrash))
+        XCTAssertEqual(result.entry(.moveToTrash)?.isEnabled, false)
+        XCTAssertEqual(result.entry(.moveToTrash)?.targets, [])
         XCTAssertEqual(result.entry(.revealInFinder)?.isEnabled, false, "Neither has a file")
         XCTAssertNil(result.entry(.retry))
     }
@@ -154,19 +153,17 @@ final class ItemActionsTests: XCTestCase {
         XCTAssertEqual(calls(.copySourceLink, [a]), [.copySourceLink(a)])
         XCTAssertEqual(calls(.pin, [a, b]), [.setPinned(true, [a, b])])
         XCTAssertEqual(calls(.unpin, [a]), [.setPinned(false, [a])])
-        XCTAssertEqual(calls(.removeFromLibrary, [a, b]), [.removeFromLibrary([a, b])], "One step, one Undo")
         XCTAssertEqual(calls(.moveToTrash, [a, b]), [.confirmTrash([a, b])], "The window asks first")
     }
 
     func testADisabledOrEmptyEntryDoesNothing() {
-        XCTAssertEqual(BrowseItemEntry(command: .removeFromLibrary, targets: [done], isEnabled: false).calls, [])
-        XCTAssertEqual(BrowseItemEntry(command: .removeFromLibrary, targets: []).calls, [])
+        XCTAssertEqual(BrowseItemEntry(command: .moveToTrash, targets: [done], isEnabled: false).calls, [])
+        XCTAssertEqual(BrowseItemEntry(command: .moveToTrash, targets: []).calls, [])
     }
 
     func testTheOfferedEntriesRouteToTheirOwnVideos() {
         let result = actions([done, running, failed])
         XCTAssertEqual(result.entry(.moveToTrash)?.calls, [.confirmTrash([done, failed])])
-        XCTAssertEqual(result.entry(.removeFromLibrary)?.calls, [.removeFromLibrary([done, failed])])
         XCTAssertEqual(actions([fixable]).entry(.retry)?.calls, [.perform(.retry, fixable)])
         XCTAssertEqual(actions([running]).entry(.cancel)?.calls, [.cancelTask(running)])
     }

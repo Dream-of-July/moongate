@@ -19,7 +19,6 @@ final class CommandsTests: XCTestCase {
             exists: { !missing.contains($0) },
             isPinned: { $0 == a },
             hasFile: { $0 != b },
-            canRemove: { $0 != b },
             hasSourceLink: { $0 == a }
         )
     }
@@ -41,7 +40,6 @@ final class CommandsTests: XCTestCase {
         XCTAssertFalse(result.canReveal)
         XCTAssertFalse(result.canCopySourceLink)
         XCTAssertNil(result.pinChange)
-        XCTAssertFalse(result.canRemove)
         XCTAssertFalse(result.canGoBack)
         XCTAssertTrue(result.canShowActivity)
     }
@@ -53,17 +51,15 @@ final class CommandsTests: XCTestCase {
         XCTAssertTrue(pinned.canReveal)
         XCTAssertTrue(pinned.canCopySourceLink)
         XCTAssertEqual(pinned.pinChange, .unpin)
-        XCTAssertTrue(pinned.canRemove)
 
         let running = evaluate([b])
         XCTAssertTrue(running.canOpen, "A running task still has a page")
         XCTAssertFalse(running.canReveal)
         XCTAssertFalse(running.canCopySourceLink)
         XCTAssertEqual(running.pinChange, .pin)
-        XCTAssertFalse(running.canRemove, "A running task is cancelled before it is removed")
     }
 
-    func testSeveralVideosArePinnedAndRemovedTogether() {
+    func testSeveralVideosArePinnedTogether() {
         let result = evaluate([c, a])
         XCTAssertEqual(result.targets, [a, c], "In the library's order")
         XCTAssertNil(result.single)
@@ -71,7 +67,6 @@ final class CommandsTests: XCTestCase {
         XCTAssertTrue(result.canReveal)
         XCTAssertFalse(result.canCopySourceLink)
         XCTAssertEqual(result.pinChange, .pin, "One of them is not pinned yet")
-        XCTAssertTrue(result.canRemove, "All leave in one step that one Undo takes back")
 
         XCTAssertEqual(evaluate([b, c]).canReveal, true, "Revealed when any of them has a file")
         XCTAssertEqual(evaluate([b]).canReveal, false)
@@ -82,7 +77,7 @@ final class CommandsTests: XCTestCase {
             selection: [a, c], openItemID: nil, order: [a, b, c],
             facts: BrowseCommandAvailability.Facts(
                 exists: { _ in true }, isPinned: { _ in true }, hasFile: { _ in true },
-                canRemove: { _ in true }, hasSourceLink: { _ in true }
+                hasSourceLink: { _ in true }
             )
         )
         XCTAssertEqual(pinnedOnly.pinChange, .unpin)
@@ -91,7 +86,6 @@ final class CommandsTests: XCTestCase {
     func testVideosThatAreGoneAreNotActedOn() {
         let result = evaluate([a, c], missing: [c])
         XCTAssertEqual(result.targets, [a])
-        XCTAssertTrue(result.canRemove)
         XCTAssertTrue(evaluate([c], missing: [c]).targets.isEmpty)
         XCTAssertNil(evaluate([c], missing: [c]).pinChange)
     }
@@ -111,7 +105,6 @@ final class CommandsTests: XCTestCase {
         XCTAssertFalse(open.canOpen)
         XCTAssertFalse(open.canShowActivity, "The activity button is on the library page")
         XCTAssertEqual(open.targets, [a])
-        XCTAssertTrue(open.canRemove)
 
         // A selection left over from the grid does not change that.
         XCTAssertEqual(evaluate([c], open: a).targets, [a])
@@ -127,7 +120,6 @@ final class CommandsTests: XCTestCase {
         let result = evaluate([a], open: a, missing: [a])
         XCTAssertTrue(result.canGoBack)
         XCTAssertTrue(result.targets.isEmpty)
-        XCTAssertFalse(result.canRemove)
     }
 
     // MARK: Inspector toggle and Find on each page

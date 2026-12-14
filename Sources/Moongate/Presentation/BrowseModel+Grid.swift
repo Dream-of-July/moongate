@@ -148,32 +148,38 @@ extension BrowseModel {
         return true
     }
 
-    /// Removes the selected videos from the library in one step that one Undo
-    /// takes back. Videos a task still works on stay; when only those are
-    /// selected, a notice says why. Returns false when nothing was removed.
-    @discardableResult
-    func removeSelection() -> Bool { removeFromLibrary(selection) }
-
-    @discardableResult
-    func removeFromLibrary(_ ids: Set<UUID>) -> Bool {
-        let ids = ids.filter { workspace.item(for: $0) != nil }
-        guard !ids.isEmpty else { return false }
-        let removable = Self.removable(ids, in: cards) { workspace.canRemoveFromLibrary(itemID: $0) }
-        guard !removable.isEmpty else {
-            workspace.showToast(CoreL10n.t(L.Library.removeSkippedBusy), style: .warning)
-            return false
-        }
-        workspace.removeFromLibrary(itemIDs: removable)
-        return true
+    /// What Delete and Command-Delete do with the selected videos.
+    enum DeleteKeyRequest: Equatable {
+        /// No video is selected.
+        case nothing
+        /// Every selected video is still being worked on; a notice says so.
+        case busy
+        /// Ask before these go, as Move to Trash in the menu does.
+        case confirm([UUID])
     }
 
-    /// The ids that can leave the library, in the order the grid shows them.
-    /// The open video can be hidden by the filter and still be removed; such
-    /// ids follow the shown ones.
-    static func removable(_ ids: Set<UUID>, in cards: [ItemCard], canRemove: (UUID) -> Bool) -> [UUID] {
-        let shown = cards.map(\.id).filter(ids.contains)
-        let hidden = ids.subtracting(shown).sorted { $0.uuidString < $1.uuidString }
-        return (shown + hidden).filter(canRemove)
+    /// The same videos Move to Trash in the menu acts on: those not being
+    /// worked on, in the order the library shows them.
+    static func deleteKeyRequest(_ actions: BrowseItemActions) -> DeleteKeyRequest {
+        guard let entry = actions.entry(.moveToTrash) else { return .nothing }
+        guard entry.isEnabled, !entry.targets.isEmpty else { return .busy }
+        return .confirm(entry.targets)
+    }
+
+    /// Delete and Command-Delete: the selected videos are deleted after the
+    /// Trash confirmation. Returns false when nothing was asked.
+    @discardableResult
+    func trashSelection(confirm: ([UUID]) -> Void) -> Bool {
+        switch Self.deleteKeyRequest(itemActions(for: selection)) {
+        case .nothing:
+            return false
+        case .busy:
+            workspace.showToast(CoreL10n.t(L.Library.waitBeforeTrash), style: .warning)
+            return false
+        case .confirm(let ids):
+            confirm(ids)
+            return true
+        }
     }
 
     // MARK: Dragging out

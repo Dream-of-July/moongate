@@ -39,8 +39,6 @@ struct LibraryInspector: View {
         self._note = State(initialValue: NoteDraft(saved: item.note))
     }
 
-    private var isActive: Bool { processing?.state.isActive == true }
-
     var body: some View {
         Form {
             informationSection
@@ -307,24 +305,17 @@ struct LibraryInspector: View {
 
     // MARK: Removal
 
+    /// The one way to delete the video: its files go to the Trash and its
+    /// record leaves the library; without files only the record goes.
     private var removalSection: some View {
         Section {
-            Button(localizer.t(L.Library.removeFromLibrary)) {
-                workspace.removeFromLibrary(itemID: item.id)
-            }
-            .disabled(!workspace.canRemoveFromLibrary(itemID: item.id))
-            .help(localizer.t(L.Library.removeHint))
-            .accessibilityHint(localizer.t(L.Library.removeHint))
-
             // Files a running task still writes to cannot go to the Trash.
             Button(localizer.t(L.Library.moveToTrashEllipsis), role: .destructive) {
                 requestTrash(item.id)
             }
-            .disabled(isActive)
+            .disabled(!workspace.canMoveToTrash(itemID: item.id))
             .help(localizer.t(L.Library.trashHint))
             .accessibilityHint(localizer.t(L.Library.trashHint))
-        } footer: {
-            Text(localizer.t(L.Library.removeHint))
         }
     }
 }

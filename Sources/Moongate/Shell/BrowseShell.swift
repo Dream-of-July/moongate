@@ -11,6 +11,9 @@ struct BrowseShell: View {
     @StateObject private var browseHolder: BrowseModel
     /// The videos whose files wait for the Trash confirmation.
     @State private var trashItemIDs: [UUID] = []
+    /// Whether the videos the delete confirmation asks about still have files,
+    /// looked at once when it is asked for.
+    @State private var trashHasFiles = true
     @State private var isDropTargeted = false
     /// Files from Finder are over the window; they are imported, not downloaded.
     @State private var isFileDropTargeted = false
@@ -93,12 +96,11 @@ struct BrowseShell: View {
             guard workspace.isLoaded else { return }
             adds.restorePending(ownsFile: await workspace.jobStore.claimOwnership())
         }
-        .modifier(RemovalUndoSupport(workspace: workspace))
-        .modifier(BrowseDialogs(workspace: workspace, trashItemIDs: $trashItemIDs))
+        .modifier(BrowseDialogs(workspace: workspace, trashItemIDs: $trashItemIDs, trashHasFiles: trashHasFiles))
         .modifier(BrowseSceneRestoration(browse: browse, workspace: workspace))
         .focusedSceneValue(\.browseCommandTarget, BrowseCommandTarget(
             browse: browse, workspace: workspace,
-            requestTrash: { trashItemIDs = workspace.trashRequest($0) },
+            requestTrash: { requestTrash($0) },
             showActivity: { showsActivity = true },
             importVideos: { chooseVideosToImport() }
         ))
@@ -241,7 +243,7 @@ struct BrowseShell: View {
                 open: { id in
                     if let entry = adds.entry(id) { openPendingAdd(entry) } else { browse.open(id) }
                 },
-                remove: { removeSelected(browse) },
+                remove: { trashSelected(browse) },
                 paste: pasteLinks,
                 fileURL: { adds.contains($0) ? nil : browse.fileURL(for: $0) },
                 dragURL: { adds.contains($0) ? nil : browse.dragFileURL(for: $0) },
@@ -256,7 +258,7 @@ struct BrowseShell: View {
         case .list:
             CoverList(
                 browse: browse,
-                remove: { removeSelected(browse) },
+                remove: { trashSelected(browse) },
                 paste: pasteLinks,
                 menu: { AnyView(menu(for: $0, browse)) },
                 pending: addCards,
@@ -341,7 +343,7 @@ struct BrowseShell: View {
             let entries = exportEntries
             Menu {
                 BrowseExportMenuItems(entries: entries) { entry in
-                    browseHolder.run(entry, confirmTrash: { trashItemIDs = workspace.trashRequest($0) })
+                    browseHolder.run(entry, confirmTrash: { requestTrash($0) })
                 }
             } label: {
                 Label(localizer.t(L.Export.menu), systemImage: "square.and.arrow.up.on.square")
@@ -393,18 +395,25 @@ struct BrowseShell: View {
                 actions: browse.itemActions(for: ids),
                 componentsOutdated: { workspace.componentsAreOutdated(for: $0) }
             ) { entry in
-                browse.run(entry, confirmTrash: { trashItemIDs = workspace.trashRequest($0) })
+                browse.run(entry, confirmTrash: { requestTrash($0) })
             }
         }
     }
 
-    /// All selected videos leave in one step that one Undo takes back.
+    /// Opens the delete confirmation for these videos.
+    private func requestTrash(_ ids: [UUID]) {
+        let ids = workspace.trashRequest(ids)
+        trashHasFiles = workspace.trashRequestHasFiles(ids)
+        trashItemIDs = ids
+    }
+
+    /// Delete: the selected videos are deleted after the Trash confirmation.
     /// Selected links that are still being added are simply dropped.
-    private func removeSelected(_ browse: BrowseModel) {
+    private func trashSelected(_ browse: BrowseModel) {
         let pending = adds.selected
         pending.forEach(adds.remove)
         if !browse.selection.isEmpty {
-            browse.removeSelection()
+            browse.trashSelection { requestTrash($0) }
         } else if pending.isEmpty {
             NSSound.beep()
         }
@@ -450,7 +459,7 @@ struct BrowseShell: View {
         if let item = workspace.selectedItem {
             LibraryInspector(
                 item: item, processing: workspace.selectedProcessing, workspace: workspace,
-                requestTrash: { trashItemIDs = [$0] }
+                requestTrash: { requestTrash([$0]) }
             )
             .id(item.id)
         } else {
@@ -564,6 +573,7 @@ extension LibraryDisplay {
 private struct BrowseDialogs: ViewModifier {
     @ObservedObject var workspace: LibraryWorkspaceModel
     @Binding var trashItemIDs: [UUID]
+    let trashHasFiles: Bool
     @EnvironmentObject private var localizer: Localizer
 
     func body(content: Content) -> some View {
@@ -596,24 +606,46 @@ private struct BrowseDialogs: ViewModifier {
                 }
             }
             .confirmationDialog(
-                trashTitle,
+                TrashConfirmationWording.title(count: trashItemIDs.count, hasFiles: trashHasFiles, localizer: localizer),
                 isPresented: Binding(get: { !trashItemIDs.isEmpty }, set: { if !$0 { trashItemIDs = [] } }),
                 titleVisibility: .visible,
                 presenting: trashItemIDs
             ) { ids in
                 // Only the videos the dialog was opened for, never the selection.
-                Button(localizer.t(L.Library.moveToTrash), role: .destructive) {
+                Button(localizer.t(TrashConfirmationWording.buttonKey(hasFiles: trashHasFiles)), role: .destructive) {
                     workspace.moveArtifactsToTrash(itemIDs: ids)
                 }
                 Button(localizer.t(L.Common.cancel), role: .cancel) {}
             } message: { ids in
-                Text(localizer.t(ids.count > 1 ? L.Library.moveSeveralToTrashDetail : L.Library.moveToTrashDetail))
+                Text(localizer.t(TrashConfirmationWording.detailKey(several: ids.count > 1, hasFiles: trashHasFiles)))
             }
     }
+}
 
-    private var trashTitle: String {
-        trashItemIDs.count > 1
-            ? localizer.t(L.Library.moveSeveralToTrashConfirmation, trashItemIDs.count)
-            : localizer.t(L.Library.moveToTrashConfirmation)
+/// The wording of the delete confirmation. Videos with files are asked about
+/// as Move to Trash; videos without any only lose their records, and the
+/// dialog says that instead.
+enum TrashConfirmationWording {
+    @MainActor
+    static func title(count: Int, hasFiles: Bool, localizer: Localizer) -> String {
+        switch (count > 1, hasFiles) {
+        case (true, true): return localizer.t(L.Library.moveSeveralToTrashConfirmation, count)
+        case (false, true): return localizer.t(L.Library.moveToTrashConfirmation)
+        case (true, false): return localizer.t(L.Library.deleteSeveralRecordsConfirmation, count)
+        case (false, false): return localizer.t(L.Library.deleteRecordConfirmation)
+        }
+    }
+
+    static func detailKey(several: Bool, hasFiles: Bool) -> String {
+        switch (several, hasFiles) {
+        case (true, true): return L.Library.moveSeveralToTrashDetail
+        case (false, true): return L.Library.moveToTrashDetail
+        case (true, false): return L.Library.deleteSeveralRecordsDetail
+        case (false, false): return L.Library.deleteRecordDetail
+        }
+    }
+
+    static func buttonKey(hasFiles: Bool) -> String {
+        hasFiles ? L.Library.moveToTrash : L.Library.deleteRecord
     }
 }

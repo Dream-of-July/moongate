@@ -463,8 +463,6 @@ public enum L {
         public static let recoveryAdditional = "L.Library.RecoveryAdditional"
         public static let notNow = "L.Library.NotNow"
         public static let recoverToLibrary = "L.Library.RecoverToLibrary"
-        public static let removed = "L.Library.Removed"
-        public static let undo = "L.Library.Undo"
         public static let dismissNotice = "L.Library.DismissNotice"
         public static let play = "L.Library.Play"
         public static let revealInFinder = "L.Library.RevealInFinder"
@@ -476,7 +474,6 @@ public enum L {
         public static let reprocessTitle = "L.Library.ReprocessTitle"
         public static let pin = "L.Library.Pin"
         public static let unpin = "L.Library.Unpin"
-        public static let removeFromLibrary = "L.Library.RemoveFromLibrary"
         public static let alreadyPinned = "L.Library.AlreadyPinned"
         public static let videoMoved = "L.Library.VideoMoved"
         public static let videoMovedDetail = "L.Library.VideoMovedDetail"
@@ -499,7 +496,6 @@ public enum L {
         public static let add = "L.Library.Add"
         public static let note = "L.Library.Note"
         public static let pinVideo = "L.Library.PinVideo"
-        public static let removeHint = "L.Library.RemoveHint"
         public static let trashHint = "L.Library.TrashHint"
         public static let queuedOptionsDetail = "L.Library.QueuedOptionsDetail"
         public static let reprocessOptionsDetail = "L.Library.ReprocessOptionsDetail"
@@ -559,14 +555,21 @@ public enum L {
         public static let reprocessNoChange = "L.Library.ReprocessNoChange"
         public static let reprocessRequiresOriginal = "L.Library.ReprocessRequiresOriginal"
         public static let waitBeforeTrash = "L.Library.WaitBeforeTrash"
-        public static let noFileToTrash = "L.Library.NoFileToTrash"
-        public static let fileMissingRemoveOnly = "L.Library.FileMissingRemoveOnly"
         public static let movedToTrashRemoveFailed = "L.Library.MovedToTrashRemoveFailed"
         public static let partialTrashFailed = "L.Library.PartialTrashFailed"
         public static let trashMovedCount = "L.Library.TrashMovedCount"
-        public static let trashSkippedNoFileCount = "L.Library.TrashSkippedNoFileCount"
         public static let trashSkippedRunningCount = "L.Library.TrashSkippedRunningCount"
         public static let trashFailedCount = "L.Library.TrashFailedCount"
+        /// Several videos deleted at once: how many had no files and only lost their records.
+        public static let trashRemovedWithoutFileCount = "L.Library.TrashRemovedWithoutFileCount"
+        /// Records removed because their files were deleted outside the app.
+        public static let deletedVideosRemovedCount = "L.Library.DeletedVideosRemovedCount"
+        /// The delete confirmation for videos that have no local files.
+        public static let deleteRecord = "L.Library.DeleteRecord"
+        public static let deleteRecordConfirmation = "L.Library.DeleteRecordConfirmation"
+        public static let deleteRecordDetail = "L.Library.DeleteRecordDetail"
+        public static let deleteSeveralRecordsConfirmation = "L.Library.DeleteSeveralRecordsConfirmation"
+        public static let deleteSeveralRecordsDetail = "L.Library.DeleteSeveralRecordsDetail"
         public static let cannotCreateReprocess = "L.Library.CannotCreateReprocess"
         public static let updateFailed = "L.Library.UpdateFailed"
         public static let loginRequiredGeneric = "L.Library.LoginRequiredGeneric"
@@ -624,8 +627,6 @@ public enum L {
         public static let unreadableItems = "L.Library.UnreadableItems"
         public static let allUnreadable = "L.Library.AllUnreadable"
         // MARK: grid
-        public static let removedCount = "L.Library.RemovedCount"
-        public static let removeSkippedBusy = "L.Library.RemoveSkippedBusy"
 
         // MARK: commands
         public static let menuVideo = "L.Library.MenuVideo"

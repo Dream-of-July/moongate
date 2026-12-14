@@ -740,27 +740,6 @@ final class LibraryForwardCompatibilityTests: XCTestCase {
         XCTAssertEqual(try differingPaths(items(in: read()), [unreadable]), [])
     }
 
-    func testRemovedVideoIsRecognisedAmongRestoredOnes() throws {
-        func video(_ id: String, _ paths: [String]) throws -> MoongateCore.LibraryItem {
-            let artifacts = try paths.map { try LibraryArtifact(role: .video, relativePath: $0) }
-            return MoongateCore.LibraryItem(
-                id: try XCTUnwrap(UUID(uuidString: id)),
-                title: "Video",
-                versions: [LibraryVersion(
-                    number: 1,
-                    processing: ProcessingSummary(state: .completed, stage: .complete, progress: 1),
-                    artifacts: artifacts
-                )]
-            )
-        }
-        let removed = try video(itemA, ["a.mp4"])
-        XCTAssertTrue(LibraryWorkspaceModel.isBack(removed, in: [try video(itemA, ["other.mp4"])]))
-        XCTAssertTrue(LibraryWorkspaceModel.isBack(removed, in: [try video(itemB, ["a.mp4", "a.srt"])]))
-        XCTAssertFalse(LibraryWorkspaceModel.isBack(removed, in: [try video(itemB, ["b.mp4"])]))
-        XCTAssertFalse(LibraryWorkspaceModel.isBack(try video(itemA, []), in: [try video(itemB, ["b.mp4"])]))
-        XCTAssertFalse(LibraryWorkspaceModel.isBack(removed, in: []))
-    }
-
     // MARK: Finding videos on disk
 
     func testDiskScanSkipsDownloadIntermediatesOnly() async throws {
