@@ -77,6 +77,16 @@ public struct LyricsCandidate: Codable, Sendable, Equatable {
             .filter { !$0.isEmpty }
     }
 
+    /// A JSON array of records; a record that does not decode is skipped. Nil when
+    /// the data is not an array at all.
+    public static func lenientList(from data: Data) -> [LyricsCandidate]? {
+        struct Lossy: Decodable {
+            let value: LyricsCandidate?
+            init(from decoder: Decoder) throws { value = try? LyricsCandidate(from: decoder) }
+        }
+        return (try? JSONDecoder().decode([Lossy].self, from: data))?.compactMap(\.value)
+    }
+
     /// `[00:17.12] line` → `line`; also strips word timestamps `<00:17.12>`.
     static func strippingTimestamps(_ synced: String) -> String {
         synced.components(separatedBy: .newlines).map { line -> String in

@@ -108,17 +108,9 @@ public enum CLILyricsCheck {
 
     /// Reads LRCLIB's response: an array of records, or one record.
     public static func candidates(fromJSON data: Data) throws -> [LyricsCandidate] {
-        let decoder = JSONDecoder()
-        if let list = try? decoder.decode([LossyCandidate].self, from: data) {
-            return list.compactMap(\.value)
-        }
-        if let single = try? decoder.decode(LyricsCandidate.self, from: data) { return [single] }
+        if let list = LyricsCandidate.lenientList(from: data) { return list }
+        if let single = try? JSONDecoder().decode(LyricsCandidate.self, from: data) { return [single] }
         throw CLIRunOptions.UsageError("歌词 JSON 读不懂：要 LRCLIB /api/search 的数组或 /api/get 的单条记录。")
-    }
-
-    struct LossyCandidate: Decodable {
-        let value: LyricsCandidate?
-        init(from decoder: Decoder) throws { value = try? LyricsCandidate(from: decoder) }
     }
 
     #if canImport(Darwin)
