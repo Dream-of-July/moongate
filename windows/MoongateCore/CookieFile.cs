@@ -70,8 +70,26 @@ public static class NetscapeCookieFile
                 stream.Write(System.Text.Encoding.UTF8.GetBytes(string.Join('\n', lines) + "\n"));
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(temporary, fullPath, overwrite: true);
-            ownsTemporaryFile = false;
+            try
+            {
+                File.Move(temporary, fullPath, overwrite: true);
+                ownsTemporaryFile = false;
+            }
+            catch (Exception error) when (OperatingSystem.IsWindows()
+                && error is IOException or UnauthorizedAccessException
+                && File.Exists(fullPath))
+            {
+                // Windows 不允许替换一个仍被别的程序打开着的文件（比如 yt-dlp 正在读旧的 cookies）。
+                // 先短暂重试，仍然不行就原地改写：失去原子性，但新的登录态能写进去。
+                if (!TryMoveWithRetries(temporary, fullPath))
+                {
+                    OverwriteInPlace(temporary, fullPath);
+                }
+                else
+                {
+                    ownsTemporaryFile = false;
+                }
+            }
         }
         finally
         {
@@ -80,6 +98,33 @@ public static class NetscapeCookieFile
                 try { File.Delete(temporary); } catch { /* 保留最初的写入错误。 */ }
             }
         }
+    }
+
+    private static bool TryMoveWithRetries(string temporary, string target)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            Thread.Sleep(50);
+            try
+            {
+                File.Move(temporary, target, overwrite: true);
+                return true;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+        return false;
+    }
+
+    private static void OverwriteInPlace(string temporary, string target)
+    {
+        var bytes = File.ReadAllBytes(temporary);
+        using var stream = new FileStream(target, FileMode.Open, FileAccess.Write,
+            FileShare.ReadWrite | FileShare.Delete);
+        stream.SetLength(0);
+        stream.Write(bytes);
+        stream.Flush(flushToDisk: true);
     }
 
     /// <summary>删除 cookies 文件（清除登录态）；文件不存在时静默忽略。</summary>
