@@ -242,7 +242,40 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
         return trimmed
     }
 
-    private static func managedModelPath(
+    /// The recognition model a reprocess asks for. `chosen` is the model in the options
+    /// the person confirmed, `recorded` the one the earlier version names. A model the
+    /// person picked stays as it is: an unknown or missing pick is left pathless, so the
+    /// task waits with a message instead of running another model. A recorded value the
+    /// person did not touch that this Mac cannot run (a deleted model, the old "Whisper"
+    /// placeholder, a cloud model's name) becomes nil: the task takes the current model.
+    static func reprocessTranscriptionModel(
+        chosen: String?,
+        recorded: String?,
+        settings: AppSettings,
+        manifest: ASRModelManifest = .recommendedWhisperCpp,
+        store: ASRModelStore? = nil
+    ) -> String? {
+        guard let chosen = nonEmpty(chosen) else { return nil }
+        guard chosen == nonEmpty(recorded) else { return chosen }
+        return canRun(modelID: chosen, settings: settings, manifest: manifest, store: store) ? chosen : nil
+    }
+
+    /// Whether a task asking for this model would find a file to run: the model the
+    /// settings already point at, or an installed, verified managed model.
+    static func canRun(
+        modelID: String,
+        settings: AppSettings,
+        manifest: ASRModelManifest = .recommendedWhisperCpp,
+        store: ASRModelStore? = nil
+    ) -> Bool {
+        if modelID == settings.localASRModelID,
+           !settings.localASRModelPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        return managedModelPath(id: modelID, manifest: manifest, store: store) != nil
+    }
+
+    static func managedModelPath(
         id: String,
         manifest: ASRModelManifest,
         store: ASRModelStore?

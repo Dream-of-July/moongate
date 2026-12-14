@@ -103,6 +103,11 @@ public final class PipelineRunner {
         /// 仅在对应引擎真正被调用后写入。配置模型与实际调用模型
         /// 分开保存，避免资料库把待开始草稿误标为已执行的模型。
         public var executedModels: LibraryActualModels = .init()
+        /// The recognition model that made the recognized subtitle this task starts
+        /// from (a reprocess, or a retry that keeps its files). nil when the task
+        /// recognizes speech itself or starts from no recognized subtitle. The
+        /// library names it when no recognition ran in this task.
+        public var inheritedTranscriptionModel: String? = nil
         public var isPaused: Bool
         /// 下载已 100%、正在合并/转码/字幕转换（progress 为 nil 但仍处于 .downloading）。
         /// UI 据此显示「处理中…」而非「下载中…」（避免像卡死）。
@@ -781,6 +786,7 @@ public final class PipelineRunner {
         libraryVersionID: UUID,
         reuseExistingArtifacts: Bool,
         playbackConversionKeptOriginal: Bool = false,
+        inheritedTranscriptionModel: String? = nil,
         startImmediately: Bool = true
     ) -> UUID {
         let id = UUID()
@@ -814,6 +820,7 @@ public final class PipelineRunner {
         if reuseExistingArtifacts, playbackConversionKeptOriginal {
             item.playbackConversionNote = CoreL10n.t(L.Queue.playbackConversionKeptOriginal)
         }
+        item.inheritedTranscriptionModel = Self.nonEmptyModel(inheritedTranscriptionModel)
         items.append(item)
         if startImmediately {
             _ = beginRun(id: id)
@@ -2727,6 +2734,11 @@ public final class PipelineRunner {
             $0.partialFailure = false
             $0.needsLogin = nil
             $0.failure = nil
+            // Kept files keep their recognized subtitle, so the model that made it is
+            // still the one to name; a fresh run recognizes again and names its own.
+            $0.inheritedTranscriptionModel = skipDownload
+                ? (old.executedModels.transcription ?? old.inheritedTranscriptionModel)
+                : nil
             $0.executedModels = .init()
             $0.cloudRecognitionSubtitle = nil
             $0.translatedSubtitle = nil
@@ -2796,6 +2808,7 @@ public final class PipelineRunner {
             $0.needsLogin = nil
             $0.timingWarning = false
             $0.executedModels = .init()
+            $0.inheritedTranscriptionModel = nil
             $0.cloudRecognitionSubtitle = nil
             $0.translatedSubtitle = nil
             $0.screenTextNote = nil
@@ -3361,6 +3374,7 @@ public final class PipelineRunner {
         resumed.cloudRecognitionSubtitle = existing(record.cloudRecognitionSubtitle)
         resumed.translatedSubtitle = existing(record.translatedSubtitle)
         resumed.executedModels = record.executedModels
+        resumed.inheritedTranscriptionModel = hasVideo ? record.inheritedTranscriptionModel : nil
         // Kept on the item, so a task killed again before its paid stage still asks.
         let startedBefore = Set(record.paidStagesStarted)
         resumed.paidStagesStarted = startedBefore
@@ -4224,6 +4238,13 @@ public final class PipelineRunner {
         case "srt": return 1
         default: return 2
         }
+    }
+
+    private nonisolated static func nonEmptyModel(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 
     private nonisolated static func isLocalASRSubtitle(_ fileName: String) -> Bool {

@@ -190,6 +190,24 @@ final class QueuePipelineSeamTests: XCTestCase {
         }
     }
 
+    /// A retry that keeps the files keeps the recognized subtitle, so it keeps naming the
+    /// model that made it.
+    func testARetryThatKeepsTheSubtitleKeepsNamingItsModel() async throws {
+        let translator = FakeTranslator(fails: false)
+        let queue = makeQueue(translator: translator, burner: FakeBurner())
+        let (id, _) = try enqueue(in: queue, mode: .srtOnly, name: "inherit", inheritedTranscriptionModel: "whisper.cpp:small-q5_1")
+
+        XCTAssertTrue(queue.start(id: id))
+        var item = try await waitFor(id, in: queue) { $0.stage == .done }
+        XCTAssertEqual(LibraryWorkspaceModel.recordedProcessing(for: item).configuration.transcriptionModel, "whisper.cpp:small-q5_1")
+
+        queue.retry(id)
+        item = try await waitFor(id, in: queue) { $0.stage == .done && $0.task == nil }
+        XCTAssertEqual(translator.callCount, 2)
+        XCTAssertEqual(item.inheritedTranscriptionModel, "whisper.cpp:small-q5_1")
+        XCTAssertEqual(LibraryWorkspaceModel.recordedProcessing(for: item).configuration.transcriptionModel, "whisper.cpp:small-q5_1")
+    }
+
     // MARK: - Fixtures
 
     private func makeQueue(translator: FakeTranslator, burner: FakeBurner) -> QueueManager {
@@ -204,7 +222,8 @@ final class QueuePipelineSeamTests: XCTestCase {
     private func enqueue(
         in queue: QueueManager,
         mode: ChineseSubtitleMode,
-        name: String = "video"
+        name: String = "video",
+        inheritedTranscriptionModel: String? = nil
     ) throws -> (UUID, URL) {
         let video = directory.appendingPathComponent("\(name).mp4")
         try Data().write(to: video)
@@ -237,6 +256,7 @@ final class QueuePipelineSeamTests: XCTestCase {
             libraryItemID: UUID(),
             libraryVersionID: UUID(),
             reuseExistingArtifacts: true,
+            inheritedTranscriptionModel: inheritedTranscriptionModel,
             startImmediately: false
         )
         return (id, video)

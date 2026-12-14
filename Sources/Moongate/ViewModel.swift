@@ -1400,6 +1400,16 @@ final class ViewModel: ObservableObject {
         guard let sourceVersion = item.latestVersion else {
             throw MoongateError.analyzeFailed(CoreL10n.t(L.Download.reprocessVersionMissing))
         }
+        // A recorded model the person left as it was, that this Mac cannot run (deleted,
+        // a placeholder, a cloud model's name): recognize with the current model instead
+        // of leaving the task waiting for a file that is gone. A model the person picked
+        // is kept as it is, even when it is not installed.
+        var configuration = configuration
+        configuration.transcriptionModel = QueuedProcessingConfiguration.reprocessTranscriptionModel(
+            chosen: configuration.transcriptionModel,
+            recorded: sourceVersion.processing.configuration.transcriptionModel,
+            settings: settings
+        )
         let refreshesSourceVideo = plan.steps.contains(.refreshVideo)
         let sourceURL: String
         if refreshesSourceVideo {
@@ -1516,19 +1526,23 @@ final class ViewModel: ObservableObject {
         // A source-quality refresh downloads a new video into vN. Keep only
         // reusable subtitles there; copying v1's video would create an
         // unindexed duplicate once the fresh download completes.
+        // Recognizing again starts without the earlier recognized subtitles: the pipeline
+        // reuses any it finds, and the new model's result would never be made.
         let artifactURLsByID = Dictionary(uniqueKeysWithValues: existingArtifacts.map { ($0.0.id, $0.1) })
         let artifactsToCopy: [URL]
         if refreshesSourceVideo {
             artifactsToCopy = existingArtifacts.compactMap { artifact, url in
+                if requiresASR, ReprocessWorkspace.isRecognitionOutput(artifact) { return nil }
                 switch artifact.role {
-                case .video, .renderedVideo, .export: nil
-                case .sourceSubtitle, .translatedSubtitle, .subtitleDocument, .screenText, .thumbnail, .other: url
+                case .video, .renderedVideo, .export: return nil
+                case .sourceSubtitle, .translatedSubtitle, .subtitleDocument, .screenText, .thumbnail, .other: return url
                 }
             }
         } else {
             artifactsToCopy = ReprocessWorkspace.localReprocessArtifacts(
                 from: sourceVersion,
-                requiresCleanVideo: needsBurn
+                requiresCleanVideo: needsBurn,
+                dropsRecognizedSubtitles: requiresASR
             ).compactMap { artifactURLsByID[$0.id] }
         }
         let isolatedFiles = try ReprocessWorkspace.copyArtifacts(artifactsToCopy, to: versionDirectory)
@@ -1657,7 +1671,9 @@ final class ViewModel: ObservableObject {
             reuseExistingArtifacts: reuseExistingArtifacts,
             // The new version reuses the same video only when it does not refresh it.
             playbackConversionKeptOriginal: reuseExistingArtifacts
-                && sourceVersion.playbackConversionKeptOriginal == true
+                && sourceVersion.playbackConversionKeptOriginal == true,
+            // Without recognizing again, the subtitle is the one the earlier model made.
+            inheritedTranscriptionModel: requiresASR ? nil : sourceVersion.processing.configuration.transcriptionModel
         )
         enqueueNotice = CoreL10n.t(L.Download.reprocessTaskCreated, item.title)
         return taskID

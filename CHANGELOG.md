@@ -37,6 +37,14 @@ The macOS app can now translate text in the picture and explain unfamiliar names
 - On-screen name cards in Japanese videos are no longer lost when the recognition is unsure of them, and a card is no longer split into several back-to-back pieces.
 - The add panel keeps its toggles on one line, and the file list in the info panel says where each subtitle file came from.
 
+### Recognition models
+
+- Reprocessing an item so that its speech is recognised again really recognises it again, instead of reusing the earlier subtitles; the earlier version keeps them.
+- The library names the model that made an item's subtitles, also when a reprocess only translated or restyled them.
+- Reprocessing an item whose model has since been deleted uses the current model instead of waiting for the old one.
+- A model download that continues where it left off only needs free space for the rest.
+- The app no longer reads the whole recognition model at every launch to check it.
+
 ### Other changes
 
 - On-screen translations shown at the same time are limited to what can be read in that time. In fast cuts, the less important and the longer ones are left out; translations you edited or turned on yourself are always kept.

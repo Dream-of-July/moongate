@@ -11,9 +11,15 @@ public enum ReprocessWorkspace {
     /// Older v1 records did not distinguish the two video roles; for those,
     /// a completed burn stores the rendered file first and the clean source
     /// last, so use the trailing video as the compatibility fallback.
+    ///
+    /// `dropsRecognizedSubtitles` is for a reprocess that recognizes speech
+    /// again: the subtitles the earlier recognition made (and their
+    /// translation and subtitle document) are left behind, otherwise the
+    /// pipeline would find the old recognized file and reuse it.
     public static func localReprocessArtifacts(
         from version: LibraryVersion,
-        requiresCleanVideo: Bool
+        requiresCleanVideo: Bool,
+        dropsRecognizedSubtitles: Bool = false
     ) -> [LibraryArtifact] {
         let videos = version.artifacts.filter {
             $0.role == .video || $0.role == .renderedVideo
@@ -37,11 +43,26 @@ public enum ReprocessWorkspace {
         // it would leave an unrecorded copy of a large file in vN.
         var result = version.artifacts.filter {
             $0.role != .video && $0.role != .renderedVideo && $0.role != .export
+                && !(dropsRecognizedSubtitles && isRecognitionOutput($0))
         }
         if let inputVideo {
             result.insert(inputVideo, at: 0)
         }
         return result
+    }
+
+    /// A subtitle, its translation or its subtitle document made from speech
+    /// recognition (on this Mac or in the cloud). On-screen text is read from
+    /// the picture, not recognized from speech, and is never one: reading it
+    /// again would cost another paid pass for the same result.
+    public static func isRecognitionOutput(_ artifact: LibraryArtifact) -> Bool {
+        switch artifact.role {
+        case .sourceSubtitle, .translatedSubtitle, .subtitleDocument:
+            let name = URL(fileURLWithPath: artifact.relativePath).lastPathComponent.lowercased()
+            return name.contains(".local-asr.") || name.contains(".cloud-asr.")
+        case .video, .renderedVideo, .thumbnail, .export, .screenText, .other:
+            return false
+        }
     }
 
     /// The subtitle track a reprocess hands the pipeline. `file` is the subtitle

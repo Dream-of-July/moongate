@@ -3085,12 +3085,14 @@ private struct QueueLibrarySnapshot: Sendable {
         }
 
         let actualSource = item.resolvedSubtitleSource?.selectedKind ?? item.request.primarySubtitleTrack?.sourceKind
+        // The model that made this version's recognized subtitle: the one this task ran,
+        // or, when it reused a recognized subtitle (a new style, a new translation), the
+        // one that made that subtitle. Never the model the settings name now: a reprocess
+        // that did not recognize again must not claim a model it never ran.
         let requestedTranscriptionModel: String?
         switch actualSource {
-        case .localASR:
-            requestedTranscriptionModel = item.settings.localASRModelID.isEmpty ? "Whisper" : item.settings.localASRModelID
-        case .cloudASR:
-            requestedTranscriptionModel = item.settings.cloudASRModel.isEmpty ? nil : item.settings.cloudASRModel
+        case .localASR, .cloudASR:
+            requestedTranscriptionModel = item.executedModels.transcription ?? item.inheritedTranscriptionModel
         default:
             requestedTranscriptionModel = nil
         }

@@ -212,6 +212,161 @@ final class QueueManagerLifecycleTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: subtitle, encoding: .utf8), replanned)
     }
 
+    /// Reprocessing with another recognition model: the new version starts from the
+    /// files a reprocess that recognizes again copies, so recognition really runs, the
+    /// subtitle is the new model's, and the library names the model that ran.
+    func testReprocessWithAnotherModelRecognizesAgainAndRecordsThatModel() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("queue-reprocess-model-\(UUID().uuidString)", isDirectory: true)
+        let v1 = root.appendingPathComponent("v1", isDirectory: true)
+        try FileManager.default.createDirectory(at: v1, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data().write(to: v1.appendingPathComponent("Talk.mp4"))
+        try healthyLocalASRSubtitle().write(to: v1.appendingPathComponent("Talk.local-asr.en.srt"), atomically: true, encoding: .utf8)
+        try "1\n00:00:00,000 --> 00:00:01,000\n旧的\n".write(
+            to: v1.appendingPathComponent("Talk.local-asr.en.zh-Hans.srt"), atomically: true, encoding: .utf8
+        )
+        let version = LibraryVersion(
+            number: 1,
+            processing: ProcessingSummary(
+                state: .completed, stage: .complete, progress: 1,
+                configuration: .init(subtitleMode: "off", subtitleSource: "localASR", transcriptionModel: "whisper.cpp:small-q5_1")
+            ),
+            artifacts: [
+                try LibraryArtifact(role: .video, relativePath: "Talk.mp4"),
+                try LibraryArtifact(role: .sourceSubtitle, relativePath: "Talk.local-asr.en.srt"),
+                try LibraryArtifact(role: .translatedSubtitle, relativePath: "Talk.local-asr.en.zh-Hans.srt"),
+            ]
+        )
+        let toCopy = ReprocessWorkspace.localReprocessArtifacts(
+            from: version, requiresCleanVideo: false, dropsRecognizedSubtitles: true
+        ).map { v1.appendingPathComponent($0.relativePath) }
+        let v2 = try ReprocessWorkspace.createVersionDirectory(beside: v1, versionNumber: 2)
+        let files = try ReprocessWorkspace.copyArtifacts(toCopy, to: v2)
+        XCTAssertEqual(files.map(\.lastPathComponent), ["Talk.mp4"])
+
+        let track = ReprocessWorkspace.subtitleTrack(kind: .localASR, file: nil, finishedTranslationLanguage: nil)
+        let request = DownloadRequest(
+            url: "moongate-library://\(UUID().uuidString)",
+            videoID: "library-model-change",
+            formatID: "best",
+            subtitleLangs: [],
+            autoSubtitleLangs: [],
+            subtitleTracks: [track],
+            primarySubtitleTrackID: track.id,
+            preferredSubtitleLanguageCode: track.languageCode,
+            subtitleSourcePolicy: .forceLocalASR,
+            destinationDirectory: v2
+        )
+        var settings = AppSettings(localASREnabled: true)
+        settings.localASRModelID = "whisper.cpp:large-v3-q5_0"
+        let generator = TaggedLocalASRGenerator(tag: "large")
+        let queue = QueueManager(
+            engine: ControlledDownloadEngine(mode: .immediate(makeDownloadResult())),
+            localASRGenerator: generator
+        )
+        let id = queue.enqueueReprocess(
+            info: makeVideoInfo(),
+            request: request,
+            chineseMode: .off,
+            settings: settings,
+            existingFiles: files,
+            libraryItemID: UUID(),
+            libraryVersionID: UUID(),
+            reuseExistingArtifacts: true,
+            startImmediately: false
+        )
+
+        XCTAssertTrue(queue.start(id: id))
+        try await waitForStage(.done, id: id, in: queue)
+
+        let completed = try XCTUnwrap(queue.items.first { $0.id == id })
+        XCTAssertEqual(generator.callCount, 1, "the new model must recognize the speech")
+        let subtitle = try XCTUnwrap(completed.resultFiles.first { $0.lastPathComponent.contains(".local-asr.") })
+        XCTAssertEqual(subtitle.deletingLastPathComponent().standardizedFileURL, v2.standardizedFileURL)
+        XCTAssertTrue(try String(contentsOf: subtitle, encoding: .utf8).contains("large"))
+        XCTAssertEqual(
+            LibraryWorkspaceModel.recordedProcessing(for: completed).configuration.transcriptionModel,
+            "whisper.cpp:large-v3-q5_0"
+        )
+    }
+
+    /// A reprocess that keeps the recognized subtitle (a new style, a new translation)
+    /// names the model that made it, not the model the settings name now.
+    func testReprocessThatReusesTheSubtitleRecordsTheModelThatMadeIt() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("queue-reprocess-inherit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let video = directory.appendingPathComponent("Talk.mp4")
+        try Data().write(to: video)
+        let subtitle = directory.appendingPathComponent("Talk.local-asr.en.srt")
+        try healthyLocalASRSubtitle().write(to: subtitle, atomically: true, encoding: .utf8)
+        let track = SubtitleChoice(languageCode: "en", label: "English · Local recognition", sourceKind: .localASR)
+        let request = DownloadRequest(
+            url: "moongate-library://\(UUID().uuidString)",
+            videoID: "library-model-inherit",
+            formatID: "best",
+            subtitleLangs: [],
+            autoSubtitleLangs: [],
+            subtitleTracks: [track],
+            primarySubtitleTrackID: track.id,
+            preferredSubtitleLanguageCode: "en",
+            subtitleSourcePolicy: .forceLocalASR,
+            destinationDirectory: directory
+        )
+        var settings = AppSettings(localASREnabled: true)
+        settings.localASRModelID = "whisper.cpp:large-v3-q5_0"
+        let generator = TaggedLocalASRGenerator(tag: "unused")
+        let queue = QueueManager(
+            engine: ControlledDownloadEngine(mode: .immediate(makeDownloadResult())),
+            localASRGenerator: generator
+        )
+        let id = queue.enqueueReprocess(
+            info: makeVideoInfo(),
+            request: request,
+            chineseMode: .off,
+            settings: settings,
+            existingFiles: [video, subtitle],
+            libraryItemID: UUID(),
+            libraryVersionID: UUID(),
+            reuseExistingArtifacts: true,
+            inheritedTranscriptionModel: "whisper.cpp:small-q5_1",
+            startImmediately: false
+        )
+
+        XCTAssertTrue(queue.start(id: id))
+        try await waitForStage(.done, id: id, in: queue)
+        let completed = try XCTUnwrap(queue.items.first { $0.id == id })
+        XCTAssertEqual(generator.callCount, 0)
+        XCTAssertNil(completed.executedModels.transcription)
+        XCTAssertEqual(
+            LibraryWorkspaceModel.recordedProcessing(for: completed).configuration.transcriptionModel,
+            "whisper.cpp:small-q5_1"
+        )
+    }
+
+    /// No recognition ran and none is inherited: no model is named (never a placeholder).
+    func testATaskThatHasNotRecognizedYetNamesNoModel() {
+        let queue = QueueManager(engine: ControlledDownloadEngine(mode: .immediate(makeDownloadResult())))
+        var settings = AppSettings(localASREnabled: true)
+        settings.localASRModelID = ""
+        let track = SubtitleChoice(languageCode: "en", label: "English · Local recognition", sourceKind: .localASR)
+        var request = makeRequest()
+        request = DownloadRequest(
+            url: request.url, videoID: request.videoID, formatID: request.formatID,
+            subtitleLangs: [], autoSubtitleLangs: [], subtitleTracks: [track],
+            primarySubtitleTrackID: track.id, preferredSubtitleLanguageCode: "en",
+            subtitleSourcePolicy: .forceLocalASR, destinationDirectory: request.destinationDirectory
+        )
+        let id = queue.enqueue(info: makeVideoInfo(), request: request, chineseMode: .srtOnly, settings: settings, startImmediately: false)
+        let item = try? XCTUnwrap(queue.items.first { $0.id == id })
+        XCTAssertNotNil(item)
+        if let item {
+            XCTAssertNil(LibraryWorkspaceModel.recordedProcessing(for: item).configuration.transcriptionModel)
+        }
+    }
+
     func testRetryClearsPreviousExecutedModelsBeforeNewAttemptStarts() async throws {
         let engine = ControlledDownloadEngine(mode: .suspended(makeDownloadResult()))
         let queue = QueueManager(engine: engine)

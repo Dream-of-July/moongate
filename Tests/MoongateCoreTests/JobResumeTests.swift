@@ -107,6 +107,26 @@ final class JobResumeTests: XCTestCase {
             .playbackConversionKeptOriginal, true)
     }
 
+    /// The model behind a reused recognized subtitle survives a force quit; a record that
+    /// has none writes no key, so older files and builds are unchanged.
+    func testAResumedTaskKeepsTheModelOfItsInheritedSubtitle() async throws {
+        let runner = makeRunner(engine: RecordingEngine(directory: directory))
+        let video = try writeVideo()
+        var record = try makeRecord(stage: .downloading, mode: .off, artifacts: [video])
+        let plain = try XCTUnwrap(String(data: JSONEncoder().encode(record), encoding: .utf8))
+        XCTAssertFalse(plain.contains("inheritedTranscriptionModel"))
+
+        record.inheritedTranscriptionModel = "whisper.cpp:small-q5_1"
+        let decoded = try JSONDecoder().decode(JobRecord.self, from: JSONEncoder().encode(record))
+        XCTAssertEqual(decoded.inheritedTranscriptionModel, "whisper.cpp:small-q5_1")
+
+        XCTAssertTrue(runner.resume(record: decoded))
+        let item = try XCTUnwrap(runner.items.first)
+        XCTAssertEqual(item.inheritedTranscriptionModel, "whisper.cpp:small-q5_1")
+        XCTAssertEqual(JobRecord(item: { var copy = item; copy.stage = .translating; return copy }())?
+            .inheritedTranscriptionModel, "whisper.cpp:small-q5_1")
+    }
+
     func testAResumedTaskWithoutTheNoteHasNone() async throws {
         let runner = makeRunner(engine: RecordingEngine(directory: directory))
         let video = try writeVideo()

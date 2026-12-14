@@ -1180,6 +1180,103 @@ final class ASRContractsTests: XCTestCase {
         XCTAssertEqual(try store.status(for: model).state, .badHash)
     }
 
+    /// A relaunch (a fresh memo) does not hash an unchanged model again: the digest is kept
+    /// beside the models. A changed size or modification date still means hashing again.
+    func testVerifiedModelHashesSurviveARelaunchUntilTheFileChanges() throws {
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory
+            .appendingPathComponent("moongate-asr-memo-persist-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: directory) }
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("ggml-memo.bin")
+        try Data("model-A".utf8).write(to: file)
+        let digest = try ASRModelStore.sha256(of: file)
+
+        let firstLaunch = ModelHashMemo()
+        XCTAssertEqual(try ASRModelStore.memoizedSHA256(of: file, memo: firstLaunch), digest)
+        XCTAssertTrue(fm.fileExists(atPath: directory.appendingPathComponent(ModelHashMemo.fileName).path))
+
+        let relaunch = ModelHashMemo()
+        let key = try ModelHashMemo.key(for: file)
+        XCTAssertEqual(relaunch.value(for: key, in: directory), digest, "found without hashing")
+
+        // Touched: another modification date is another key.
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: file.path)
+        XCTAssertNil(ModelHashMemo().value(for: try ModelHashMemo.key(for: file), in: directory))
+        // Grown: another size, and the old digest is gone for good.
+        try Data("model-A, longer".utf8).write(to: file)
+        let grown = try ASRModelStore.sha256(of: file)
+        XCTAssertEqual(try ASRModelStore.memoizedSHA256(of: file, memo: relaunch), grown)
+        let afterGrowth = ModelHashMemo()
+        XCTAssertEqual(afterGrowth.value(for: try ModelHashMemo.key(for: file), in: directory), grown)
+        XCTAssertNil(afterGrowth.value(for: key, in: directory))
+    }
+
+    /// The installer has just hashed the staged file; the installed file is not read again.
+    func testInstallerSeedsTheVerifiedHashOfTheFileItMovedIntoPlace() async throws {
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory
+            .appendingPathComponent("moongate-asr-memo-seed-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: directory) }
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let payload = Data("seeded model payload".utf8)
+        let source = directory.appendingPathComponent("hash-source.bin")
+        try payload.write(to: source)
+        let sha = try ASRModelStore.sha256(of: source)
+        try fm.removeItem(at: source)
+        let model = try ASRModelInfo(
+            id: "whisper.cpp:seed", displayName: "Seed", fileName: "ggml-seed.bin",
+            downloadURL: XCTUnwrap(URL(string: "https://example.com/ggml-seed.bin")),
+            sizeBytes: Int64(payload.count), sha256: sha, memoryRequiredMB: 64,
+            license: "MIT", sourceDescription: "fixture"
+        )
+        let store = ASRModelStore(directoryURL: directory, availableCapacityProvider: { _ in 1 << 20 })
+        let installer = ASRModelInstaller(
+            manifest: ASRModelManifest(models: [model]),
+            store: store,
+            downloader: FakeASRModelDownloadClient(payload: payload)
+        )
+
+        _ = try await installer.installModel(id: model.id) { _ in }
+
+        let key = try ModelHashMemo.key(for: store.installedURL(for: model))
+        XCTAssertEqual(ModelHashMemo().value(for: key, in: directory), sha)
+    }
+
+    /// A partial download is continued, so only the missing bytes need room.
+    func testDiskSpaceCheckCountsOnlyWhatAPartialDownloadStillNeeds() throws {
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory
+            .appendingPathComponent("moongate-asr-disk-partial-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: directory) }
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let model = try ASRModelInfo(
+            id: "whisper.cpp:partial", displayName: "Partial", fileName: "ggml-partial.bin",
+            downloadURL: XCTUnwrap(URL(string: "https://example.com/ggml-partial.bin")),
+            sizeBytes: 3_000, sha256: String(repeating: "a", count: 64), memoryRequiredMB: 64,
+            license: "MIT", sourceDescription: "fixture"
+        )
+        // 3 000 bytes in all, 2 500 already here, 1 000 free.
+        let store = ASRModelStore(directoryURL: directory, availableCapacityProvider: { _ in 1_000 })
+        XCTAssertEqual(store.requiredFreeBytes(for: model), 3_150)
+        XCTAssertEqual(try store.status(for: model).state, .insufficientDiskSpace)
+
+        let staged = store.stagedURL(for: model)
+        try Data(repeating: 1, count: 2_500).write(to: staged)
+        // Bytes nobody can say belong to this file are not counted.
+        XCTAssertEqual(store.resumableBytes(for: model), 0)
+        XCTAssertEqual(try store.status(for: model).state, .insufficientDiskSpace)
+
+        let info = ASRModelDownloadResumeInfo(validator: "\"v1\"", totalBytes: 3_000)
+        try JSONEncoder().encode(info).write(to: ASRModelDownloadResumeInfo.url(forPartialFile: staged))
+        XCTAssertEqual(store.resumableBytes(for: model), 2_500)
+        XCTAssertEqual(store.requiredFreeBytes(for: model), 525)
+        XCTAssertEqual(try store.status(for: model).state, .notInstalled, "the rest fits: it can continue")
+
+        let tight = ASRModelStore(directoryURL: directory, availableCapacityProvider: { _ in 500 })
+        XCTAssertEqual(try tight.status(for: model).state, .insufficientDiskSpace)
+    }
+
     func testModelStoreReportsHashDiskAndDeleteState() throws {
         let fm = FileManager.default
         let directory = fm.temporaryDirectory

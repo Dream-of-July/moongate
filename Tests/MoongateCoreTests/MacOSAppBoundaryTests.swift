@@ -268,6 +268,22 @@ final class MacOSAppBoundaryTests: XCTestCase {
         )
     }
 
+    /// Recognizing again never hands the pipeline the earlier recognized subtitles (it
+    /// would reuse them), on both copy paths; a reprocess that keeps them says which model
+    /// made them; an untouched model that cannot run falls back before the task is built.
+    func testReprocessThatRecognizesAgainLeavesTheOldRecognitionBehind() throws {
+        let source = try viewModelSource()
+        let body = try XCTUnwrap(functionBody(prefix: "func enqueueLibraryReprocess", in: source))
+
+        XCTAssertTrue(body.contains("dropsRecognizedSubtitles: requiresASR"))
+        XCTAssertTrue(body.contains("if requiresASR, ReprocessWorkspace.isRecognitionOutput(artifact) { return nil }"))
+        XCTAssertTrue(body.contains("inheritedTranscriptionModel: requiresASR ? nil : sourceVersion.processing.configuration.transcriptionModel"))
+
+        let fallback = try XCTUnwrap(body.range(of: "QueuedProcessingConfiguration.reprocessTranscriptionModel("))
+        let configuration = try XCTUnwrap(body.range(of: "let taskConfiguration = QueuedProcessingConfiguration("))
+        XCTAssertLessThan(fallback.lowerBound, configuration.lowerBound)
+    }
+
     func testAbortConfirmationExplainsChoicesWithoutChangingButtonsOrReturnMapping() throws {
         let source = try appSource()
         let body = try XCTUnwrap(functionBody(prefix: "private func confirmAbortDownload", in: source))

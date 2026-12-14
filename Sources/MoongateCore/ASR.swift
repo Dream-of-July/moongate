@@ -6824,7 +6824,7 @@ public struct ASRModelStore: Sendable {
         let url = installedURL(for: model)
         let availableBytes = try availableCapacityProvider(directoryURL)
         guard fm.fileExists(atPath: url.path) else {
-            let state: ASRModelInstallState = if let availableBytes, availableBytes < model.sizeBytes {
+            let state: ASRModelInstallState = if let availableBytes, availableBytes < requiredFreeBytes(for: model) {
                 .insufficientDiskSpace
             } else {
                 .notInstalled
@@ -6854,6 +6854,19 @@ public struct ASRModelStore: Sendable {
         )
     }
 
+    /// Free space a download of this model needs: the bytes still missing (a partial
+    /// download from an earlier attempt is continued, not fetched again) and 5% more.
+    public func requiredFreeBytes(for model: ASRModelInfo) -> Int64 {
+        let remaining = max(model.sizeBytes - resumableBytes(for: model), 0)
+        return remaining + (remaining + 19) / 20
+    }
+
+    /// The bytes of a partial download the next attempt continues from: 0 unless the
+    /// partial file is known to belong to this very file (the downloader's own rule).
+    public func resumableBytes(for model: ASRModelInfo) -> Int64 {
+        ASRModelDownloadResumeInfo.resumableBytes(ofPartialFile: stagedURL(for: model), totalBytes: model.sizeBytes)
+    }
+
     public func delete(model: ASRModelInfo) throws {
         try validateFileName(model.fileName)
         let fm = FileManager.default
@@ -6864,26 +6877,29 @@ public struct ASRModelStore: Sendable {
         }
     }
 
-    /// Hashing a model takes a noticeable fraction of a second, and `status(for:)` runs whenever
-    /// Settings or a queued task asks whether recognition is ready, often several times while
-    /// drawing one view. The result is reused while the file's identity, size and modification
-    /// date stay the same; any rewrite, replacement or truncation changes one of them.
-    static func memoizedSHA256(of url: URL) throws -> String {
-        let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .fileResourceIdentifierKey])
-        let identity = values.fileResourceIdentifier.map { String(describing: $0) } ?? ""
-        let key = [
-            url.standardizedFileURL.path,
-            identity,
-            String(values.fileSize ?? -1),
-            String(values.contentModificationDate?.timeIntervalSinceReferenceDate ?? -1),
-        ].joined(separator: "|")
-        if let cached = verifiedHashes.value(for: key) { return cached }
+    /// Hashing a model takes a noticeable fraction of a second (seconds for the largest), and
+    /// `status(for:)` runs whenever Settings or a queued task asks whether recognition is
+    /// ready, often several times while drawing one view, and once on the main thread at
+    /// launch. The result is reused while the file's identity, size and modification date
+    /// stay the same; any rewrite, replacement or truncation changes one of them. The memo
+    /// is kept beside the models, so a relaunch does not hash them again.
+    static func memoizedSHA256(of url: URL, memo: ModelHashMemo = verifiedHashes) throws -> String {
+        let key = try ModelHashMemo.key(for: url)
+        let directory = url.standardizedFileURL.deletingLastPathComponent()
+        if let cached = memo.value(for: key, in: directory) { return cached }
         let digest = try sha256(of: url)
-        verifiedHashes.store(digest, for: key)
+        memo.store(digest, for: key, in: directory)
         return digest
     }
 
-    private static let verifiedHashes = ModelHashMemo()
+    /// Records a digest just computed for a file that was then moved into place (the
+    /// installer hashes the staged file), so the next status check does not hash it again.
+    static func seedVerifiedHash(_ digest: String, for url: URL, memo: ModelHashMemo = verifiedHashes) {
+        guard let key = try? ModelHashMemo.key(for: url) else { return }
+        memo.store(digest.lowercased(), for: key, in: url.standardizedFileURL.deletingLastPathComponent())
+    }
+
+    static let verifiedHashes = ModelHashMemo()
 
     public static func sha256(of url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
@@ -6914,19 +6930,79 @@ public struct ASRModelStore: Sendable {
     }
 }
 
-/// Thread-safe memo for `ASRModelStore.memoizedSHA256(of:)`.
+/// Thread-safe memo for `ASRModelStore.memoizedSHA256(of:)`. Each models folder keeps its
+/// verified digests in a hidden file, read the first time the folder is asked about and
+/// written again whenever a digest is added. A missing or unreadable file only means the
+/// models are hashed once more.
 final class ModelHashMemo: @unchecked Sendable {
+    static let fileName = ".verified-hashes.json"
+
+    private struct Stored: Codable {
+        var digests: [String: String]
+    }
+
     private let lock = NSLock()
     private var digests: [String: String] = [:]
+    private var loadedDirectories: Set<String> = []
 
-    func value(for key: String) -> String? {
+    /// path | inode | volume | size | modification date. The inode and volume survive a
+    /// relaunch and a restart; a replaced file gets a new inode.
+    static func key(for url: URL) throws -> String {
+        let path = url.standardizedFileURL.path
+        let attributes = try FileManager.default.attributesOfItem(atPath: path)
+        let inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        let volume = (attributes[.systemNumber] as? NSNumber)?.uint64Value ?? 0
+        let size = (attributes[.size] as? NSNumber)?.int64Value ?? -1
+        let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? -1
+        return [path, String(inode), String(volume), String(size), String(modified)].joined(separator: "|")
+    }
+
+    func value(for key: String, in directory: URL) -> String? {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded(directory)
         return digests[key]
     }
 
-    func store(_ digest: String, for key: String) {
+    func store(_ digest: String, for key: String, in directory: URL) {
         lock.lock(); defer { lock.unlock() }
+        loadIfNeeded(directory)
+        // One digest per file: the entries of its earlier states go.
+        if let path = key.split(separator: "|", maxSplits: 1).first.map(String.init) {
+            digests = digests.filter { $0.key == key || !$0.key.hasPrefix(path + "|") }
+        }
         digests[key] = digest
+        persist(directory)
+    }
+
+    private func loadIfNeeded(_ directory: URL) {
+        let folder = Self.folderPath(directory)
+        guard loadedDirectories.insert(folder).inserted else { return }
+        let url = directory.appendingPathComponent(Self.fileName, isDirectory: false)
+        guard let data = try? Data(contentsOf: url),
+              let stored = try? JSONDecoder().decode(Stored.self, from: data) else { return }
+        for (key, digest) in stored.digests where key.hasPrefix(folder + "/") && digests[key] == nil {
+            digests[key] = digest
+        }
+    }
+
+    private func persist(_ directory: URL) {
+        let folder = Self.folderPath(directory)
+        let fm = FileManager.default
+        // Only this folder's files, and only those still there.
+        let entries = digests.filter { key, _ in
+            guard key.hasPrefix(folder + "/"),
+                  let path = key.split(separator: "|", maxSplits: 1).first else { return false }
+            return fm.fileExists(atPath: String(path))
+        }
+        guard fm.fileExists(atPath: folder),
+              let data = try? JSONEncoder().encode(Stored(digests: entries)) else { return }
+        try? data.write(to: directory.appendingPathComponent(Self.fileName, isDirectory: false), options: .atomic)
+    }
+
+    private static func folderPath(_ directory: URL) -> String {
+        var path = directory.standardizedFileURL.path
+        while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+        return path
     }
 }
 
@@ -6977,6 +7053,19 @@ struct ASRModelDownloadResumeInfo: Codable, Equatable, Sendable {
 
     static func url(forPartialFile url: URL) -> URL {
         url.appendingPathExtension("resume")
+    }
+
+    /// The bytes of a partial file a download of `totalBytes` continues from. 0 when
+    /// nothing says which file these bytes belong to, or it is not this one.
+    static func resumableBytes(ofPartialFile url: URL, totalBytes: Int64) -> Int64 {
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+        guard size > 0, size <= totalBytes,
+              let data = try? Data(contentsOf: Self.url(forPartialFile: url)),
+              let info = try? JSONDecoder().decode(Self.self, from: data),
+              info.totalBytes == totalBytes else {
+            return 0
+        }
+        return size
     }
 
     static func validator(from response: HTTPURLResponse) -> String? {
@@ -7226,7 +7315,7 @@ public struct ASRModelInstaller: Sendable {
             throw ASRModelInstallerError.insufficientDiskSpace(
                 modelID: model.id,
                 availableBytes: currentStatus.availableBytes,
-                requiredBytes: model.sizeBytes
+                requiredBytes: store.requiredFreeBytes(for: model)
             )
         }
 
@@ -7259,6 +7348,8 @@ public struct ASRModelInstaller: Sendable {
             }
             try fm.moveItem(at: stagedURL, to: installedURL)
             try? fm.removeItem(at: resumeInfoURL)
+            // Just verified: the status check below need not read the whole file again.
+            ASRModelStore.seedVerifiedHash(actualSha256, for: installedURL)
             progress(ASRProgress(
                 phase: .modelDownload,
                 completedUnits: Double(model.sizeBytes),

@@ -81,6 +81,53 @@ final class QueuedProcessingConfigurationTests: XCTestCase {
         XCTAssertEqual(applied.localASRModelPath, "/private/models/current.bin")
     }
 
+    /// Reprocess: a recorded model the person left alone that cannot run here becomes
+    /// "the current model"; a model the person picked is kept, installed or not.
+    func testReprocessFallsBackToTheCurrentModelOnlyForAnUntouchedModelThatCannotRun() throws {
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory
+            .appendingPathComponent("reprocess-model-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: directory) }
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let source = directory.appendingPathComponent("source.bin")
+        try Data("installed".utf8).write(to: source)
+        let sha = try ASRModelStore.sha256(of: source)
+        try fm.removeItem(at: source)
+        func model(_ id: String, _ file: String, _ sha: String) throws -> ASRModelInfo {
+            try ASRModelInfo(
+                id: id, displayName: id, fileName: file,
+                downloadURL: XCTUnwrap(URL(string: "https://huggingface.co/x/y/resolve/main/\(file)")),
+                sizeBytes: 9, sha256: sha, memoryRequiredMB: 64, license: "MIT", sourceDescription: "fixture"
+            )
+        }
+        let installed = try model("whisper.cpp:installed", "ggml-installed.bin", sha)
+        let deleted = try model("whisper.cpp:deleted", "ggml-deleted.bin", String(repeating: "b", count: 64))
+        let manifest = ASRModelManifest(models: [installed, deleted])
+        let store = ASRModelStore(directoryURL: directory, availableCapacityProvider: { _ in 1 << 20 })
+        try Data("installed".utf8).write(to: store.installedURL(for: installed))
+        var settings = AppSettings()
+        settings.localASRModelID = "whisper.cpp:current"
+        settings.localASRModelPath = "/models/current.bin"
+
+        func resolve(chosen: String?, recorded: String?) -> String? {
+            QueuedProcessingConfiguration.reprocessTranscriptionModel(
+                chosen: chosen, recorded: recorded, settings: settings, manifest: manifest, store: store
+            )
+        }
+        // Untouched and runnable: kept.
+        XCTAssertEqual(resolve(chosen: installed.id, recorded: installed.id), installed.id)
+        XCTAssertEqual(resolve(chosen: "whisper.cpp:current", recorded: "whisper.cpp:current"), "whisper.cpp:current")
+        // Untouched and not runnable here: the current model.
+        for recorded in [deleted.id, "Whisper", "whisper-1", "sidecar:local-precise", "whisper.cpp:a → whisper-1"] {
+            XCTAssertNil(resolve(chosen: recorded, recorded: recorded), recorded)
+        }
+        // Picked by the person: as it is, so a missing pick waits instead of running another model.
+        XCTAssertEqual(resolve(chosen: deleted.id, recorded: installed.id), deleted.id)
+        XCTAssertEqual(resolve(chosen: installed.id, recorded: "whisper-1"), installed.id)
+        XCTAssertNil(resolve(chosen: nil, recorded: installed.id))
+        XCTAssertNil(resolve(chosen: "  ", recorded: nil))
+    }
+
     func testDefaultsAndLibraryProjectionRetainTheQueuedConfiguration() {
         var settings = AppSettings()
         settings.translationModel = "translator"

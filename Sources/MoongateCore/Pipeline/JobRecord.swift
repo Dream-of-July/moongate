@@ -259,6 +259,10 @@ public struct JobRecord: Codable, Equatable, Sendable {
     /// Set while the task waits for Continue before a paid stage.
     public var awaitingConfirmation: PaidStage?
     public var executedModels: LibraryActualModels
+    /// The recognition model behind the recognized subtitle the task started from
+    /// (see `PipelineItem.inheritedTranscriptionModel`). nil is left out of the file,
+    /// and builds that predate the key ignore it.
+    public var inheritedTranscriptionModel: String?
     /// The classified failure, without its detail line.
     public var failure: Failure?
     /// The runner's generation (retries) when the record was written.
@@ -270,7 +274,8 @@ public struct JobRecord: Codable, Equatable, Sendable {
         case request, info, subtitleMode, settings, stage, phase, isPaused, isConversionPending
         case playbackConversionKeptOriginal
         case artifacts, downloadedVideo, conversionOutput, cloudRecognitionSubtitle, translatedSubtitle
-        case paidStagesStarted, awaitingConfirmation, executedModels, failure, attempt, updatedAt
+        case paidStagesStarted, awaitingConfirmation, executedModels, inheritedTranscriptionModel
+        case failure, attempt, updatedAt
     }
 
     /// Settings a resumed run keeps from its own start. Service addresses, models'
@@ -344,6 +349,7 @@ public struct JobRecord: Codable, Equatable, Sendable {
         paidStagesStarted = started.sorted { $0.rawValue < $1.rawValue }
         awaitingConfirmation = item.awaitingPaidConfirmation
         executedModels = item.executedModels
+        inheritedTranscriptionModel = item.inheritedTranscriptionModel
         failure = item.failure?.persisted
         attempt = item.generation
         // Whole seconds: the value survives the file exactly.
