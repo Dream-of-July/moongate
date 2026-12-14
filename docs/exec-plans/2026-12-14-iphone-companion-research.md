@@ -135,7 +135,7 @@
 1. **路线太重。** 原方案一上来就做原生 App、自建 TLS 和配对、引入 SwiftNIO。对一个人用的 App 太重，改成下面的分层路线。
 2. **VPN 名额冲突。**
    - 【实】iOS 同一时间只能开一个 VPN（https://tailscale.com/kb/1105/other-vpns）。
-   - 这台 Mac 装了 Shadowrocket，手机上很可能也开着代理。
+   - 这台 Mac 开着代理，手机上很可能也开着。
    - 开 Tailscale 就要先关代理，所以"在外面实时看"要做取舍。
 3. **加链接必须走现有入口。**
    - 【实】`QueueManager.enqueue` 收的是已经解析好的视频信息；真正的"添加下载"入口是 `ViewModel.startNewDownloads(from:configuration:)`，它会解析、查重、选格式和字幕来源。

@@ -198,6 +198,8 @@ MOONGATE_BUILD_TIMESTAMP="$BUILD_TIMESTAMP" \
 printf 'APPL????' > "$TMP_APP/Contents/PkgInfo"
 
 if [[ "$MOONGATE_SIGN_IDENTITY" == - ]]; then echo "==> 临时签名"; else echo "==> 本机证书签名"; fi
+# 去掉调试符号表：里面有构建机的绝对路径（含用户名），发出去的 App 不该带着。
+/usr/bin/strip -S "$TMP_APP/Contents/MacOS/Moongate"
 codesign --force --deep --sign "$MOONGATE_SIGN_IDENTITY" "$TMP_APP/Contents/Frameworks/Sparkle.framework"
 codesign --force --sign "$MOONGATE_SIGN_IDENTITY" "$TMP_APP"
 

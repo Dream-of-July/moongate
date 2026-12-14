@@ -44,6 +44,11 @@ final class BuildProvenanceTests: XCTestCase {
             script.range(of: "codesign --force --sign \"$MOONGATE_SIGN_IDENTITY\" \"$TMP_APP\"")
         )
         XCTAssertLessThan(stampRange.lowerBound, signingRange.lowerBound, "The signature must cover the stamp")
+        let stripRange = try XCTUnwrap(
+            script.range(of: "/usr/bin/strip -S \"$TMP_APP/Contents/MacOS/Moongate\""),
+            "The shipped binary must not carry the build machine's source paths"
+        )
+        XCTAssertLessThan(stripRange.lowerBound, signingRange.lowerBound, "Stripping after signing breaks the signature")
         XCTAssertTrue(script.contains("APP_VERSION=\"${MOONGATE_VERSION:-$(<\"$PROJ_DIR/VERSION\")}\""))
         XCTAssertTrue(script.contains("APP_BUILD_NUMBER=\"${MOONGATE_BUILD_NUMBER:-$(<\"$PROJ_DIR/BUILD_NUMBER\")}\""))
     }
