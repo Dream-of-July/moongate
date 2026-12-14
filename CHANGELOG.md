@@ -6,7 +6,7 @@ This project follows semantic versioning (major.minor.patch).
 
 ## 0.9.5
 
-The macOS app can now translate text in the picture and explain unfamiliar names. Both are off by default and only apply to downloads with translated subtitles. Windows is unchanged.
+The macOS app can now translate text in the picture and explain unfamiliar names. Both are off by default and only apply to downloads with translated subtitles. Windows gets no new features, only the fixes marked below.
 
 ### On-screen text translation
 
@@ -24,6 +24,16 @@ The macOS app can now translate text in the picture and explain unfamiliar names
 
 - The player's side panel has a Screen Text page: hide or show each translation, edit it, remove a note, or open its source. Changes show at once; a burned copy made earlier is marked as missing the latest changes.
 - If either step fails, the video and subtitles still finish normally, with a short note on the item.
+
+### Other changes
+
+- On-screen translations shown at the same time are limited to what can be read in that time. In fast cuts, the less important and the longer ones are left out; translations you edited or turned on yourself are always kept.
+- Cancelling a task stops reading on-screen text at once.
+- 2K and 4K Automatic downloads prefer H.265. When a video only offers AV1 or VP9 at that size and this Mac can't decode it, the app converts it to H.265 after downloading so it plays in the app. If conversion fails the original is kept, and the item says so, also after a restart.
+- Downloads at 1440p or 4K with Prefer HDR no longer fail with an internal error from the download component. (Windows too.)
+- The command line checks free disk space again for Automatic downloads.
+- Cookies are only sent to the sites they belong to, and reading a web page for a video link has a size and time limit. (Windows too.)
+- Subtitle files with impossible times are handled safely instead of stopping the app. (Windows too.)
 
 ## 0.9.0
 
