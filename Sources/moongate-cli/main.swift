@@ -34,6 +34,7 @@ let usageText = """
   moongate-cli readability-pass <srt路径> --target <语言> [--bilingual] [--lyrics] -o <输出srt>   （对已有译文字幕跑一遍可读性整理，不调用任何服务）
   moongate-cli local-asr-srt --asr-words <json> --language <lang> --out <srt路径> [--file-name <原视频名>] [--timing-profile speech|lyrics|japaneseLyrics|anime] [--silencedetect-log <ffmpeg日志>]
   moongate-cli burn <视频> <srt> [--max-height N | --keep-resolution]
+  moongate-cli \(CLILyricsCheck.usage)   （只看参考歌词会怎么对齐、改哪几句，不写任何文件）
   moongate-cli ping-llm [--provider anthropic|openai] [--engine 引擎] [--base 服务地址] [--model 模型] [--token 凭证]
   moongate-cli run <链接或本地视频> --state-dir <目录> [--choice video|subtitles|burn] [--translate <语言>|--no-translate] [--screen-text] [--glosses] [--allow-paid] [--dry-run]
   moongate-cli run --resume <任务ID> --state-dir <目录> [--allow-paid] [--dry-run]
@@ -700,6 +701,22 @@ do {
 
     case "components":
         try await runComponents(Array(cliArguments.dropFirst()))
+
+    case "lyrics-check":
+        let options: CLILyricsCheck.Options
+        do {
+            options = try CLILyricsCheck.parse(Array(cliArguments.dropFirst()))
+        } catch {
+            printErr("\(error.localizedDescription)\n" + usageText)
+            exit(2)
+        }
+        #if canImport(Darwin)
+        let report = try await CLILyricsCheck.run(options)
+        print(options.json ? CLILyricsCheck.json(report) : CLILyricsCheck.text(report))
+        #else
+        printErr("lyrics-check 只在 macOS 上可用。")
+        exit(1)
+        #endif
 
     case "run":
         let options: CLIRunOptions
