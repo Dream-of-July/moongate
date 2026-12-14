@@ -301,6 +301,7 @@ final class WordingTests: XCTestCase {
         // "Show检查器"; every title the new menus show comes from the tables.
         let keys = [
             L.Library.showInfo, L.Library.hideInfo, L.Subtitles.showTranscript, L.Subtitles.hideTranscript,
+            L.Library.showInspector, L.Library.hideInspector,
             L.Library.showActivity, L.Library.viewInfo,
             L.Library.menuVideo, L.Library.viewAsGrid, L.Library.viewAsList, L.Library.goBack,
             L.Library.openItem, L.Library.largerCovers, L.Library.smallerCovers, L.Library.showAllVideos,

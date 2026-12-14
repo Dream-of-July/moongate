@@ -410,6 +410,8 @@ extension LocalizationTables {
         L.Library.selectedCount: "已選取 %d 個",
         L.Library.showInfo: "顯示簡介",
         L.Library.hideInfo: "隱藏簡介",
+        L.Library.showInspector: "顯示檢查器",
+        L.Library.hideInspector: "隱藏檢查器",
         L.Library.noSelectedVideo: "未選取",
         L.Library.missingVideoRecord: "影片已不在資料庫中",
         L.Library.missingVideoRecordDetail: "請關閉此視窗後重新選取影片。",

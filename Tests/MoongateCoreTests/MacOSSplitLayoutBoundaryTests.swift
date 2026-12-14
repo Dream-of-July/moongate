@@ -401,6 +401,16 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         XCTAssertTrue(search.contains("clearSelectionIfHiddenByProjection()"))
     }
 
+    func testAnInspectorRequestGoesWhenTheInspectorCloses() throws {
+        let model = try source("LibraryWorkspaceModel.swift")
+        let toggle = try XCTUnwrap(slice(model, from: "@Published var showInspector", to: "@Published var searchPresented"))
+        XCTAssertTrue(toggle.contains("didSet { if !showInspector { inspectorRequest = nil } }"), "关掉检查器时，没被取走的请求一起作废")
+        let post = try XCTUnwrap(body(of: "post", in: model))
+        XCTAssertTrue(post.contains("request.lifetime"), "聚焦请求过期后作废，光标不会突然跳进搜索框")
+        let info = try XCTUnwrap(body(of: "showInformation", in: model))
+        XCTAssertTrue(info.contains("page.infoRequest"), "播放页上的显示简介打开信息标签")
+    }
+
     // MARK: 无障碍
 
     func testIconOnlyControlsCarryLabels() throws {

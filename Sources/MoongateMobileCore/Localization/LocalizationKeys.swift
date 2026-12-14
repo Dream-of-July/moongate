@@ -447,6 +447,9 @@ public enum L {
         /// The library inspector's toggle: the selected video's information.
         public static let showInfo = "L.Library.ShowInfo"
         public static let hideInfo = "L.Library.HideInfo"
+        /// The View menu's inspector item, on every page (Finder: ⌥⌘I).
+        public static let showInspector = "L.Library.ShowInspector"
+        public static let hideInspector = "L.Library.HideInspector"
         public static let noSelectedVideo = "L.Library.NoSelectedVideo"
         public static let missingVideoRecord = "L.Library.MissingVideoRecord"
         public static let missingVideoRecordDetail = "L.Library.MissingVideoRecordDetail"

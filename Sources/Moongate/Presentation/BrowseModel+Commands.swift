@@ -127,24 +127,45 @@ enum BrowsePage: Equatable {
         }
     }
 
+    /// The View menu item that shows and hides the inspector. As in Finder it
+    /// is 显示检查器 (⌥⌘I) on every page, apart from Video ▸ 显示简介 (⌘I);
+    /// the toolbar button is the one named for what the page shows in it.
+    static func inspectorMenuTitleKey(isShown: Bool) -> String {
+        isShown ? L.Library.hideInspector : L.Library.showInspector
+    }
+
     /// What the player's inspector is asked when the inspector toggle shows
     /// it here: the toggle is named for the transcript, so it shows that tab.
-    var requestOnShowingInspector: TranscriptRequest? {
-        self == .player ? TranscriptRequest(focusesSearch: false) : nil
+    var requestOnShowingInspector: InspectorRequest? {
+        self == .player ? InspectorRequest(tab: .transcript, focusesSearch: false) : nil
     }
 
     /// What Find asks of the player's inspector here; nil means the
     /// library's search field takes it.
-    var findRequest: TranscriptRequest? {
-        self == .player ? TranscriptRequest(focusesSearch: true) : nil
+    var findRequest: InspectorRequest? {
+        self == .player ? InspectorRequest(tab: .transcript, focusesSearch: true) : nil
+    }
+
+    /// What Show Info asks of the player's inspector here: its information
+    /// tab. In the library the inspector holds nothing else.
+    var infoRequest: InspectorRequest? {
+        self == .player ? InspectorRequest(tab: .info, focusesSearch: false) : nil
     }
 }
 
-/// A request to the player's inspector: show the transcript and, for Find,
-/// put the cursor in its search field. The inspector takes it back once done.
-struct TranscriptRequest: Equatable, Identifiable {
+/// A request to the player's inspector: show a tab and, for Find, put the
+/// cursor in the transcript's search field. The inspector takes it back once
+/// done.
+struct InspectorRequest: Equatable, Identifiable {
     let id = UUID()
+    let tab: PlayerInspectorTab
     let focusesSearch: Bool
+
+    /// How long a focus request may wait for its search field (the
+    /// transcript may still be loading, or have none). Later than that the
+    /// cursor would jump into the field by surprise. Other requests are
+    /// taken at once.
+    var lifetime: Duration? { focusesSearch ? .seconds(2) : nil }
 }
 
 extension BrowseModel {

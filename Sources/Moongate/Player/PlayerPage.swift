@@ -62,8 +62,8 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
         .inspector(isPresented: $workspace.showInspector) {
             PlayerInspector(
                 session: session, editing: transcriptEditing, screenTextEditing: screenTextEditing,
-                request: workspace.transcriptRequest,
-                consumeRequest: { [workspace] id in workspace.consumeTranscriptRequest(id: id) },
+                request: workspace.inspectorRequest,
+                consumeRequest: { [workspace] id in workspace.consumeInspectorRequest(id: id) },
                 info: info
             )
                 .inspectorColumnWidth(min: 260, ideal: 320, max: 420)

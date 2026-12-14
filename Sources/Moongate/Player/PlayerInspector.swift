@@ -43,8 +43,9 @@ struct PlayerInspector<Info: View>: View {
     let session: PlaybackSession
     var editing: TranscriptEditing = .readOnly
     var screenTextEditing: ScreenTextEditing = .readOnly
-    /// From the inspector toggle or Find: show the transcript, perhaps search it.
-    var request: TranscriptRequest?
+    /// From the inspector toggle, Find or Show Info: show a tab, perhaps
+    /// search the transcript.
+    var request: InspectorRequest?
     var consumeRequest: (UUID) -> Void = { _ in }
     @ViewBuilder let info: () -> Info
     @AppStorage("player.inspectorTab") private var tab: PlayerInspectorTab = .transcript
@@ -70,7 +71,7 @@ struct PlayerInspector<Info: View>: View {
             case .transcript:
                 TranscriptList(
                     session: session, editing: editing,
-                    searchRequest: request?.focusesSearch == true ? request : nil,
+                    searchRequest: request.flatMap { $0.tab == .transcript && $0.focusesSearch ? $0 : nil },
                     consumeSearchRequest: consumeRequest
                 )
             case .screenText:
@@ -82,7 +83,7 @@ struct PlayerInspector<Info: View>: View {
         // Also when the request is what opened the inspector.
         .onChange(of: request, initial: true) { _, request in
             guard let request else { return }
-            tab = .transcript
+            tab = request.tab
             // A search request is taken by the search field once it has focus.
             if !request.focusesSearch { consumeRequest(request.id) }
         }
@@ -94,7 +95,7 @@ struct TranscriptList: View {
     let session: PlaybackSession
     var editing: TranscriptEditing = .readOnly
     /// Find on the player page: the search field takes focus, then gives it back.
-    var searchRequest: TranscriptRequest?
+    var searchRequest: InspectorRequest?
     var consumeSearchRequest: (UUID) -> Void = { _ in }
     /// The cue being corrected, with its fields.
     @State private var draft: TranscriptEditDraft?

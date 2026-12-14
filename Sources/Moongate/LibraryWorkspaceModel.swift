@@ -366,7 +366,10 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
     /// A macOS inspector is opt-in. The system command and toolbar button share
     /// this single binding through SwiftUI's `.inspector(isPresented:)`.
-    @Published var showInspector = false
+    @Published var showInspector = false {
+        // A request no one took goes when the inspector closes.
+        didSet { if !showInspector { inspectorRequest = nil } }
+    }
     /// Bound to the library's search field; the Find command sets it.
     @Published var searchPresented = false
     /// The page the main window shows; the window keeps it current. The
@@ -374,11 +377,11 @@ final class LibraryWorkspaceModel: ObservableObject {
     var page: BrowsePage = .library {
         didSet {
             // A request no one took stays with the page it was made on.
-            if page != oldValue { transcriptRequest = nil }
+            if page != oldValue { inspectorRequest = nil }
         }
     }
-    /// For the player's inspector: show the transcript, perhaps search it.
-    @Published private(set) var transcriptRequest: TranscriptRequest?
+    /// For the player's inspector: show a tab, perhaps search the transcript.
+    @Published private(set) var inspectorRequest: InspectorRequest?
     @Published var processingSheet: ProcessingSheet?
     /// A one-way request from a list context-menu action to the AVKit stage.
     /// Its nonce makes repeated explicit plays of the same item distinguishable.
@@ -1341,13 +1344,24 @@ final class LibraryWorkspaceModel: ObservableObject {
     func toggleInspector() {
         showInspector.toggle()
         if showInspector, let request = page.requestOnShowingInspector {
-            transcriptRequest = request
+            post(request)
         }
     }
 
-    func consumeTranscriptRequest(id: UUID) {
-        guard transcriptRequest?.id == id else { return }
-        transcriptRequest = nil
+    func consumeInspectorRequest(id: UUID) {
+        guard inspectorRequest?.id == id else { return }
+        inspectorRequest = nil
+    }
+
+    /// Hands a request to the player's inspector. One with a lifetime is
+    /// dropped once that has passed without the inspector taking it.
+    private func post(_ request: InspectorRequest) {
+        inspectorRequest = request
+        guard let lifetime = request.lifetime else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: lifetime)
+            self?.consumeInspectorRequest(id: request.id)
+        }
     }
 
     func showInformation(for itemID: UUID? = nil) {
@@ -1355,6 +1369,10 @@ final class LibraryWorkspaceModel: ObservableObject {
             selectedItemID = itemID
         }
         showInspector = true
+        // On a video's page the inspector also holds the transcript.
+        if let request = page.infoRequest {
+            post(request)
+        }
     }
 
     func showQueuedOptions(for itemID: UUID) {
@@ -1429,7 +1447,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     func presentSearch() {
         if let request = page.findRequest {
             showInspector = true
-            transcriptRequest = request
+            post(request)
             return
         }
         guard searchPresented else {

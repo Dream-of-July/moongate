@@ -160,9 +160,10 @@ private struct BrowseViewMenuItems: View {
 
         Divider()
 
-        // Named as the toolbar button is: 简介 in the library, 字幕稿 on a video's page.
-        let inspectorToggle = availability.page.inspectorToggle(isShown: target?.workspace.showInspector == true)
-        Button(localizer.t(inspectorToggle.titleKey)) {
+        // As in Finder: 显示检查器 here on every page, 显示简介 (⌘I) in the Video
+        // menu. The toolbar button is the one named for the page's content.
+        let inspectorTitle = BrowsePage.inspectorMenuTitleKey(isShown: target?.workspace.showInspector == true)
+        Button(localizer.t(inspectorTitle)) {
             target?.workspace.toggleInspector()
         }
         .keyboardShortcut("i", modifiers: [.command, .option])

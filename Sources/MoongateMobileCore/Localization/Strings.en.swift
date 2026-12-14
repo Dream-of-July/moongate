@@ -409,6 +409,8 @@ extension LocalizationTables {
         L.Library.selectedCount: "Selected: %d",
         L.Library.showInfo: "Show Info",
         L.Library.hideInfo: "Hide Info",
+        L.Library.showInspector: "Show Inspector",
+        L.Library.hideInspector: "Hide Inspector",
         L.Library.noSelectedVideo: "No Selection",
         L.Library.missingVideoRecord: "This video is no longer in the library",
         L.Library.missingVideoRecordDetail: "Close this window, then select a video again.",

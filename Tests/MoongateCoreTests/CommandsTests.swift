@@ -156,6 +156,26 @@ final class CommandsTests: XCTestCase {
         XCTAssertEqual(evaluate([a], open: nil).page, .library, "Going back names it for the library again")
     }
 
+    func testTheViewMenuItemIsTheInspectorOnEveryPageAsInFinder() {
+        func title(shown: Bool, _ language: ResolvedLanguage) -> String {
+            LocalizedStrings.string(BrowsePage.inspectorMenuTitleKey(isShown: shown), language: language)
+        }
+        XCTAssertEqual(title(shown: false, .zhHans), "显示检查器")
+        XCTAssertEqual(title(shown: true, .zhHans), "隐藏检查器")
+        XCTAssertEqual(title(shown: false, .zhHant), "顯示檢查器")
+        XCTAssertEqual(title(shown: true, .zhHant), "隱藏檢查器")
+        XCTAssertEqual(title(shown: false, .en), "Show Inspector")
+        XCTAssertEqual(title(shown: true, .en), "Hide Inspector")
+
+        // Video ▸ 显示简介 (⌘I) is another item; the two never share a name.
+        for language in [ResolvedLanguage.zhHans, .zhHant, .en] {
+            let viewInfo = LocalizedStrings.string(L.Library.viewInfo, language: language)
+            XCTAssertNotEqual(title(shown: false, language), viewInfo, "\(language)")
+            XCTAssertNotEqual(title(shown: true, language), viewInfo, "\(language)")
+        }
+        XCTAssertEqual(LocalizedStrings.string(L.Library.viewInfo, language: .zhHans), "显示简介")
+    }
+
     func testFindSearchesTheTranscriptOnAVideosPageAndTheLibraryElsewhere() throws {
         XCTAssertNil(BrowsePage.library.findRequest, "In the library Find goes to the library's search field")
 
@@ -166,7 +186,24 @@ final class CommandsTests: XCTestCase {
         // Showing the inspector with the player's toggle opens the transcript, without taking focus.
         let show = try XCTUnwrap(BrowsePage.player.requestOnShowingInspector)
         XCTAssertFalse(show.focusesSearch)
+        XCTAssertEqual(show.tab, .transcript)
+        XCTAssertEqual(find.tab, .transcript)
         XCTAssertNil(BrowsePage.library.requestOnShowingInspector)
+    }
+
+    func testShowInfoOnAVideosPageOpensTheInformationTab() throws {
+        // The player's inspector also holds the transcript; Show Info asks for its information.
+        let info = try XCTUnwrap(BrowsePage.player.infoRequest)
+        XCTAssertEqual(info.tab, .info)
+        XCTAssertFalse(info.focusesSearch)
+        XCTAssertNil(BrowsePage.library.infoRequest, "The library's inspector holds only the information")
+    }
+
+    func testOnlyAFocusRequestExpires() throws {
+        // A Find made while the transcript is loading must not grab the cursor much later.
+        XCTAssertEqual(try XCTUnwrap(BrowsePage.player.findRequest).lifetime, .seconds(2))
+        XCTAssertNil(try XCTUnwrap(BrowsePage.player.requestOnShowingInspector).lifetime)
+        XCTAssertNil(try XCTUnwrap(BrowsePage.player.infoRequest).lifetime)
     }
 
     // MARK: Restoration

@@ -409,6 +409,8 @@ extension LocalizationTables {
         L.Library.selectedCount: "已选 %d 个",
         L.Library.showInfo: "显示简介",
         L.Library.hideInfo: "隐藏简介",
+        L.Library.showInspector: "显示检查器",
+        L.Library.hideInspector: "隐藏检查器",
         L.Library.noSelectedVideo: "未选择",
         L.Library.missingVideoRecord: "视频已不在资料库中",
         L.Library.missingVideoRecordDetail: "请关闭此窗口后重新选择视频。",
