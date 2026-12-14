@@ -8,12 +8,18 @@ public struct ScreenTextObservation: Sendable, Equatable {
     public var box: ScreenTextBox
     /// 0–1.
     public var confidence: Double
+    /// false when this frame was not read itself: the sampler took the line
+    /// to be there from the readings around it. Only frames that were read
+    /// count as sightings of an unsure text
+    /// (`ScreenTextConstants.lowConfidenceMinimumSightings`).
+    public var wasRead: Bool
 
-    public init(time: Double, text: String, box: ScreenTextBox, confidence: Double) {
+    public init(time: Double, text: String, box: ScreenTextBox, confidence: Double, wasRead: Bool = true) {
         self.time = time
         self.text = text
         self.box = box
         self.confidence = confidence
+        self.wasRead = wasRead
     }
 }
 
@@ -84,22 +90,61 @@ public enum ScreenTextTracker {
     ///   in one frame is on screen until about the next one, so a track ends
     ///   this long after its last sample: a text seen in three frames half a
     ///   second apart lasts 1.5 s, not 1 s. 0 ends a track at its last sample.
+    ///
+    /// Texts the recogniser is unsure of (under `minimumConfidence`, down to
+    /// `lowConfidenceFloor`) are kept when they were read again: each unsure
+    /// line is first followed on its own, and one read in fewer than
+    /// `lowConfidenceMinimumSightings` frames is dropped before anything is
+    /// grouped, so it cannot widen, join or reword the texts beside it. A
+    /// track with no line at `minimumConfidence` that was read in fewer
+    /// frames is dropped as well.
     public static func tracks(
         from observations: [ScreenTextObservation],
         constants: ScreenTextConstants = .standard,
         frameInterval: Double = 0
     ) -> [ScreenTextTrack] {
         let usable = observations.filter {
-            $0.time.isFinite && $0.confidence.isFinite && $0.confidence >= constants.minimumConfidence
+            $0.time.isFinite && $0.confidence.isFinite && $0.confidence >= constants.lowConfidenceFloor
                 && $0.box.isUsable && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-        let frames = Dictionary(grouping: usable, by: \.time).sorted { $0.key < $1.key }
+        let unrepeated = Set(
+            link(usable, groupingLines: false, constants: constants)
+                .filter { $0.isUnsure(constants) }
+                .flatMap(\.members)
+        )
+        let repeated = usable.indices.filter { !unrepeated.contains($0) }.map { usable[$0] }
+
+        let extra = frameInterval.isFinite ? max(0, frameInterval) : 0
+        return link(repeated, groupingLines: true, constants: constants)
+            .filter { !$0.isUnsure(constants) }
+            .map { $0.track(extendedBy: extra) }
+            .sorted {
+                $0.start != $1.start ? $0.start < $1.start
+                    : $0.box.y != $1.box.y ? $0.box.y < $1.box.y : $0.box.x < $1.box.x
+            }
+    }
+
+    /// Follows the blocks of each frame over the frames. `groupingLines`
+    /// false makes every line a block of its own.
+    private static func link(
+        _ observations: [ScreenTextObservation],
+        groupingLines: Bool,
+        constants: ScreenTextConstants
+    ) -> [Builder] {
+        let frames = Dictionary(grouping: observations.indices, by: { observations[$0].time }).sorted { $0.key < $1.key }
 
         var builders: [Builder] = []
-        for (time, lines) in frames {
-            let found = blocks(in: lines, constants: constants)
-            // Every pairing of a block with a track that is still open, best first.
-            var pairings: [(score: Double, block: Int, builder: Int)] = []
+        for (time, indices) in frames {
+            let found = groupingLines
+                ? blocks(in: indices.map { (index: $0, line: observations[$0]) }, constants: constants)
+                : indices.map { Block(observations[$0], index: $0) }.sorted {
+                    $0.box.y != $1.box.y ? $0.box.y < $1.box.y : $0.box.x < $1.box.x
+                }
+            // Every pairing of a block with a track that is still open, best
+            // first; a block with a line the recogniser is sure of before
+            // one without, so an unsure reading never takes a sure text's
+            // track away from it.
+            var pairings: [(sure: Bool, score: Double, block: Int, builder: Int)] = []
             for (builderIndex, builder) in builders.enumerated()
             where time - builder.lastTime <= constants.linkMaximumGap {
                 for (blockIndex, block) in found.enumerated() {
@@ -107,11 +152,13 @@ public enum ScreenTextTracker {
                     guard overlap >= constants.linkBoxIoU else { continue }
                     let similarity = linkSimilarity(block, builder, constants: constants)
                     guard similarity >= constants.linkTextSimilarity else { continue }
-                    pairings.append((similarity + overlap, blockIndex, builderIndex))
+                    let sure = block.bestConfidence >= constants.minimumConfidence
+                    pairings.append((sure, similarity + overlap, blockIndex, builderIndex))
                 }
             }
             pairings.sort {
-                $0.score != $1.score ? $0.score > $1.score
+                $0.sure != $1.sure ? $0.sure
+                    : $0.score != $1.score ? $0.score > $1.score
                     : $0.builder != $1.builder ? $0.builder < $1.builder : $0.block < $1.block
             }
             var takenBlocks = Set<Int>()
@@ -126,12 +173,7 @@ public enum ScreenTextTracker {
                 builders.append(Builder(block, at: time))
             }
         }
-
-        let extra = frameInterval.isFinite ? max(0, frameInterval) : 0
-        return builders.map { $0.track(extendedBy: extra) }.sorted {
-            $0.start != $1.start ? $0.start < $1.start
-                : $0.box.y != $1.box.y ? $0.box.y < $1.box.y : $0.box.x < $1.box.x
-        }
+        return builders
     }
 
     /// How alike a block and a track's reading are. A block that has a line
@@ -157,44 +199,71 @@ public enum ScreenTextTracker {
         var text: String
         var normalizedText: [Character]
         var box: ScreenTextBox
+        /// Mean of the lines.
         var confidence: Double
+        /// The surest line's.
+        var bestConfidence: Double
+        /// Whether the frame was read (not filled in by the sampler).
+        var wasRead: Bool
+        /// Indices of the lines in the observations being linked.
+        var members: [Int]
+
+        init(_ line: ScreenTextObservation, index: Int) {
+            self.init(lines: [(index, line)])
+        }
+
+        init(lines: [(index: Int, line: ScreenTextObservation)]) {
+            text = lines.map { $0.line.text.trimmingCharacters(in: .whitespacesAndNewlines) }.joined(separator: "\n")
+            normalizedText = ScreenTextMetrics.normalized(text)
+            box = lines.dropFirst().reduce(lines[0].line.box) { $0.union($1.line.box) }
+            confidence = lines.map(\.line.confidence).reduce(0, +) / Double(lines.count)
+            bestConfidence = lines.map(\.line.confidence).max() ?? 0
+            wasRead = lines.contains { $0.line.wasRead }
+            members = lines.map(\.index)
+        }
     }
 
     /// Lines of one frame that belong together (a chat bubble, a sign with
-    /// several lines), each group as one block.
-    static func blocks(in lines: [ScreenTextObservation], constants: ScreenTextConstants) -> [Block] {
+    /// several lines), each group as one block. Lines the recogniser is sure
+    /// of are grouped first, as if no other line were there; an unsure line
+    /// then joins at most one of those groups, so it never makes one block of
+    /// two sure texts.
+    static func blocks(
+        in lines: [(index: Int, line: ScreenTextObservation)],
+        constants: ScreenTextConstants
+    ) -> [Block] {
         let ordered = lines.sorted {
-            $0.box.y != $1.box.y ? $0.box.y < $1.box.y : $0.box.x < $1.box.x
+            $0.line.box.y != $1.line.box.y ? $0.line.box.y < $1.line.box.y : $0.line.box.x < $1.line.box.x
         }
+        let sure = ordered.map { $0.line.confidence >= constants.minimumConfidence }
         var group = Array(ordered.indices)
+        /// Per root: whether its group has a sure line.
+        var hasSure = sure
         func root(_ index: Int) -> Int {
             var index = index
             while group[index] != index { index = group[index] }
             return index
         }
-        for first in ordered.indices {
-            for second in ordered.indices where second > first {
-                let upper = ordered[first].box
-                let lower = ordered[second].box
-                let gap = max(0, max(upper.y, lower.y) - min(upper.maxY, lower.maxY))
-                guard gap < constants.blockLineGapRatio * min(upper.height, lower.height),
-                      upper.horizontalOverlap(lower) > 0 else { continue }
-                let (a, b) = (root(first), root(second))
-                if a != b { group[max(a, b)] = min(a, b) }
+        for sureOnly in [true, false] {
+            for first in ordered.indices {
+                for second in ordered.indices where second > first {
+                    // Pairs of sure lines are joined in the first round, every other pair in the second.
+                    guard (sure[first] && sure[second]) == sureOnly else { continue }
+                    let upper = ordered[first].line.box
+                    let lower = ordered[second].line.box
+                    let gap = max(0, max(upper.y, lower.y) - min(upper.maxY, lower.maxY))
+                    guard gap < constants.blockLineGapRatio * min(upper.height, lower.height),
+                          upper.horizontalOverlap(lower) > 0 else { continue }
+                    let (a, b) = (root(first), root(second))
+                    guard a != b, sureOnly || !(hasSure[a] && hasSure[b]) else { continue }
+                    group[max(a, b)] = min(a, b)
+                    hasSure[min(a, b)] = hasSure[a] || hasSure[b]
+                }
             }
         }
-        var members: [Int: [ScreenTextObservation]] = [:]
+        var members: [Int: [(index: Int, line: ScreenTextObservation)]] = [:]
         for index in ordered.indices { members[root(index), default: []].append(ordered[index]) }
-        return members.keys.sorted().map { key in
-            let lines = members[key] ?? []
-            let text = lines.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }.joined(separator: "\n")
-            return Block(
-                text: text,
-                normalizedText: ScreenTextMetrics.normalized(text),
-                box: lines.dropFirst().reduce(lines[0].box) { $0.union($1.box) },
-                confidence: lines.map(\.confidence).reduce(0, +) / Double(lines.count)
-            )
-        }
+        return members.keys.sorted().map { Block(lines: members[$0] ?? []) }
     }
 
     // MARK: Tracks
@@ -202,6 +271,12 @@ public enum ScreenTextTracker {
     private struct Builder {
         var samples: [ScreenTextTrack.Sample] = []
         var confidences: [Double] = []
+        /// The surest line of any sample.
+        var bestConfidence = 0.0
+        /// Samples of frames that were read.
+        var readCount = 0
+        /// Indices of every line taken in.
+        var members: [Int] = []
         /// Lines of each sample's block.
         var lineCounts: [Int] = []
         /// Confidence each reading collected, and when it was first seen.
@@ -219,6 +294,9 @@ public enum ScreenTextTracker {
         mutating func add(_ block: Block, at time: Double) {
             samples.append(ScreenTextTrack.Sample(time: time, box: block.box))
             confidences.append(block.confidence)
+            bestConfidence = max(bestConfidence, block.bestConfidence)
+            if block.wasRead { readCount += 1 }
+            members += block.members
             lineCounts.append(ScreenTextMetrics.lineCount(block.text))
             let entry = readings[block.text] ?? (0, readings.count)
             readings[block.text] = (entry.weight + block.confidence, entry.order)
@@ -229,6 +307,11 @@ public enum ScreenTextTracker {
                 reading = best.key
                 normalizedReading = ScreenTextMetrics.normalized(best.key)
             }
+        }
+
+        /// No line at `minimumConfidence`, and read in too few frames.
+        func isUnsure(_ constants: ScreenTextConstants) -> Bool {
+            bestConfidence < constants.minimumConfidence && readCount < constants.lowConfidenceMinimumSightings
         }
 
         func track(extendedBy frameInterval: Double) -> ScreenTextTrack {

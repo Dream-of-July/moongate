@@ -4,8 +4,10 @@ import XCTest
 final class ScreenTextTrackerTests: XCTestCase {
     private typealias Box = ScreenTextBox
 
-    private func seen(_ time: Double, _ text: String, _ box: Box, _ confidence: Double = 0.9) -> ScreenTextObservation {
-        ScreenTextObservation(time: time, text: text, box: box, confidence: confidence)
+    private func seen(
+        _ time: Double, _ text: String, _ box: Box, _ confidence: Double = 0.9, read: Bool = true
+    ) -> ScreenTextObservation {
+        ScreenTextObservation(time: time, text: text, box: box, confidence: confidence, wasRead: read)
     }
 
     private let sign = Box(x: 0.1, y: 0.1, width: 0.3, height: 0.05)
@@ -216,5 +218,123 @@ final class ScreenTextTrackerTests: XCTestCase {
             seen(0.5, "EXIT", Box(x: 0.1, y: 0.1, width: 0.3, height: 0.09)),
         ])
         XCTAssertEqual(other.map(\.text), ["SALE\nTODAY ONLY", "EXIT"])
+    }
+
+    // MARK: Unsure readings (2026-12-14)
+
+    // Vision gave a Japanese music video's name cards 0.3 in every reading,
+    // and 1 to digits it made out of the picture. Boxes as read there.
+    private let nameLine = Box(x: 0.062, y: 0.781, width: 0.173, height: 0.083)
+    private let voiceLine = Box(x: 0.050, y: 0.887, width: 0.242, height: 0.072)
+
+    func testATextReadUnsureAgainAndAgainIsOneTrack() {
+        // Read every 1.5 s, filled in between.
+        let times = stride(from: 7.5, through: 12.0, by: 0.5).map { $0 }
+        let tracks = ScreenTextTracker.tracks(
+            from: times.map { seen($0, "ヤニねこ", nameLine, 0.3, read: $0.truncatingRemainder(dividingBy: 1.5) == 0) },
+            frameInterval: 0.5
+        )
+        XCTAssertEqual(tracks.map(\.text), ["ヤニねこ"])
+        XCTAssertEqual(tracks[0].start, 7.5)
+        XCTAssertEqual(tracks[0].end, 12.5)
+        XCTAssertEqual(tracks[0].samples.count, 10)
+        XCTAssertEqual(tracks[0].meanConfidence, 0.3, accuracy: 1e-12)
+
+        // On screen for two seconds: read twice, filled in between.
+        let twice = ScreenTextTracker.tracks(from: [48, 48.5, 49, 49.5, 50].map {
+            seen($0, "アルねこ", nameLine, 0.3, read: $0 == 48 || $0 == 49.5)
+        })
+        XCTAssertEqual(twice.count, 1, "two readings are enough")
+        XCTAssertEqual(twice[0].samples.map(\.time), [48, 48.5, 49, 49.5, 50])
+    }
+
+    func testASingleUnsureReadingIsStillDropped() {
+        XCTAssertEqual(ScreenTextTracker.tracks(from: [seen(4.5, "Sine snm", nameLine, 0.3)]), [])
+        // Filled in over the frames around it on a still picture, it is still one reading.
+        let filled = ScreenTextTracker.tracks(from: [
+            seen(9, "wmtl", nameLine, 0.3, read: false),
+            seen(9.5, "wmtl", nameLine, 0.3, read: false),
+            seen(10, "wmtl", nameLine, 0.3),
+            seen(10.5, "wmtl", nameLine, 0.3, read: false),
+        ])
+        XCTAssertEqual(filled, [])
+        // Two unsure readings of different texts in one place are two single readings.
+        XCTAssertEqual(ScreenTextTracker.tracks(from: [seen(0, "wmtl", nameLine, 0.3), seen(0.5, "Boi2 UY", nameLine, 0.3)]), [])
+        // Under the floor nothing counts, however often it is read.
+        XCTAssertEqual(ScreenTextTracker.tracks(from: [0, 1.5, 3].map { seen($0, "OPEN", sign, 0.29) }), [])
+    }
+
+    func testASingleSureReadingIsKeptAsBefore() {
+        let tracks = ScreenTextTracker.tracks(from: [
+            seen(96, "Nol", Box(x: 0.796, y: 0.637, width: 0.046, height: 0.037), 0.5),
+            seen(132, "9934", Box(x: 0.629, y: 0.844, width: 0.035, height: 0.115), 1),
+        ])
+        XCTAssertEqual(tracks.map(\.text), ["Nol", "9934"])
+        XCTAssertEqual(tracks.map(\.samples.count), [1, 1])
+
+        // A sure nameLine with an unsure line under it, both read once: the nameLine, as before.
+        let card = ScreenTextTracker.tracks(from: [seen(37.5, "カンサイねこ", nameLine, 0.5), seen(37.5, "Cv 清水彩香", voiceLine, 0.3)])
+        XCTAssertEqual(card.map(\.text), ["カンサイねこ"])
+        XCTAssertEqual(card[0].box, nameLine)
+        XCTAssertEqual(card[0].meanConfidence, 0.5)
+    }
+
+    func testATwoLineNameCardReadUnsureIsOneTrackWithBothLines() {
+        let times = stride(from: 15.0, through: 18.0, by: 0.5).map { $0 }
+        let tracks = ScreenTextTracker.tracks(from: times.flatMap { time -> [ScreenTextObservation] in
+            let read = time.truncatingRemainder(dividingBy: 1.5) == 0
+            return [
+                seen(time, "ヤクねこ", nameLine, 0.3, read: read),
+                seen(time, time < 16.5 ? "Cv 松岡美里" : "CV 松岡美里", voiceLine, 0.3, read: read),
+            ]
+        }, frameInterval: 0.5)
+        XCTAssertEqual(tracks.count, 1)
+        XCTAssertEqual(tracks[0].text, "ヤクねこ\nCV 松岡美里", "the reading most frames agree on")
+        XCTAssertEqual(tracks[0].start, 15)
+        XCTAssertEqual(tracks[0].end, 18.5)
+        XCTAssertEqual(tracks[0].box, nameLine.union(voiceLine))
+
+        // The sure nameLine of a card keeps the unsure line under it when that is read again.
+        let mixed = ScreenTextTracker.tracks(from: [37.5, 38, 38.5, 39].flatMap {
+            [seen($0, "カンサイねこ", nameLine, 0.5), seen($0, "Cv 清水彩香", voiceLine, 0.3, read: $0 == 37.5 || $0 == 39)]
+        })
+        XCTAssertEqual(mixed.map(\.text), ["カンサイねこ\nCv 清水彩香"])
+    }
+
+    func testAnUnsureLineReadOnceLeavesTheSureTextBesideItAsItWas() {
+        let open = [0, 0.5, 1].map { seen($0, "OPEN", sign) }
+        // Right under the sign in one frame, tall enough to move the block's centre.
+        let junk = seen(0.5, "S tni, Th 1 tin", Box(x: 0.1, y: 0.16, width: 0.3, height: 0.3), 0.3)
+        XCTAssertEqual(ScreenTextTracker.tracks(from: open + [junk]), ScreenTextTracker.tracks(from: open))
+    }
+
+    func testAnUnsureLineNeverMakesOneTextOfTwoSureOnes() {
+        let upper = Box(x: 0.1, y: 0.1, width: 0.3, height: 0.05)
+        let lower = Box(x: 0.1, y: 0.22, width: 0.3, height: 0.05)
+        // Close to both (gaps 0.01), while they are too far apart for one block (0.07).
+        let between = Box(x: 0.1, y: 0.16, width: 0.3, height: 0.05)
+        let sure = [0, 0.5, 1].flatMap { [seen($0, "SALE", upper), seen($0, "TODAY ONLY", lower)] }
+        XCTAssertEqual(ScreenTextTracker.tracks(from: sure).map(\.text), ["SALE", "TODAY ONLY"])
+        let tracks = ScreenTextTracker.tracks(from: sure + [0, 0.5, 1].map { seen($0, "50% OFF", between, 0.3) })
+        XCTAssertEqual(tracks.map(\.text), ["SALE\n50% OFF", "TODAY ONLY"], "it joins the first of them only")
+        XCTAssertEqual(tracks.map(\.samples.count), [3, 3])
+    }
+
+    func testAnUnsureReadingNeverTakesASureTextsTrack() {
+        // The sure "OPEN" moves half its width; an unsure "OPEN", read twice,
+        // takes the half it left. Both overlap the last box as much (IoU 0.5)
+        // and are as alike, and do not touch each other.
+        let wide = Box(x: 0.125, y: 0.5, width: 0.5, height: 0.0625)
+        let left = Box(x: 0.125, y: 0.5, width: 0.25, height: 0.0625)
+        let right = Box(x: 0.375, y: 0.5, width: 0.25, height: 0.0625)
+        let tracks = ScreenTextTracker.tracks(from: [
+            seen(0, "OPEN", wide),
+            seen(0.5, "OPEN", right), seen(0.5, "OPEN", left, 0.3),
+            seen(1, "OPEN", right), seen(1, "OPEN", left, 0.3),
+        ])
+        XCTAssertEqual(tracks.count, 2)
+        let sure = tracks.first { $0.samples.first?.time == 0 }
+        XCTAssertEqual(sure?.samples.map(\.box), [wide, right, right], "the sure text stays one track")
+        XCTAssertEqual(tracks.first { $0 != sure }?.samples.map(\.box), [left, left])
     }
 }
