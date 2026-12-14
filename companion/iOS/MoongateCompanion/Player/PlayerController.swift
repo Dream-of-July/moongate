@@ -36,14 +36,23 @@ enum SubtitlePreferences {
         get { SubtitleSize(rawValue: UserDefaults.standard.string(forKey: "subtitleSize") ?? "") ?? .standard }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "subtitleSize") }
     }
+}
 
-    static func label(_ mode: SubtitleMode) -> String {
-        switch mode {
-        case .bilingual: return "双语"
-        case .original: return "仅原文"
-        case .translation: return "仅中文"
-        case .off: return "关闭"
-        }
+/// A subtitle line ready to draw, with the language its glyphs follow, so
+/// Japanese kanji do not come out in Chinese forms.
+struct ShownLine: Hashable {
+    var role: SubtitleLine.Role
+    var text: String
+    var language: Locale.Language?
+}
+
+/// AVFoundation calls back on threads it picks; the controller's state
+/// lives on the main actor.
+private func onMain(_ body: @escaping @MainActor () -> Void) {
+    if Thread.isMainThread {
+        MainActor.assumeIsolated(body)
+    } else {
+        DispatchQueue.main.async { MainActor.assumeIsolated(body) }
     }
 }
 
@@ -55,22 +64,35 @@ enum SubtitlePreferences {
 final class PlayerController: NSObject {
     let item: RemoteItem
     let file: RemoteFile
-    let subtitles: RemoteSubtitles?
+    /// Nil until they arrive when they were not cached (see `loadSubtitles`).
+    private(set) var subtitles: RemoteSubtitles?
+    private(set) var isLoadingSubtitles = false
     @ObservationIgnored let player: AVPlayer
 
     private(set) var isPlaying = false
-    private(set) var isBuffering = true
-    private(set) var hasStarted = false
+    /// Waiting for data for more than a moment; the short wait at every
+    /// start does not count, so nothing flickers.
+    private(set) var isBuffering = false
+    /// From opening, or from a rebuild, until the picture can show at the
+    /// start point.
+    private(set) var isPreparing = true
     private(set) var currentTime: Double = 0
     private(set) var duration: Double
+    /// One plain sentence; set only after a quiet rebuild has failed too.
     private(set) var failure: String?
+    /// The cue on the picture now; nil between cues.
     private(set) var cueIndex: Int?
+    /// The last cue that has begun: the rolling list keeps it lit through
+    /// the pause before the next one.
+    private(set) var transcriptIndex: Int?
     private(set) var isPictureInPictureActive = false
     private(set) var isPictureInPicturePossible = false
     /// While dragging the scrubber: the time under the finger.
     var scrubTime: Double?
     /// The picture's own size, for laying subtitles over it.
     private(set) var presentationSize: CGSize = .zero
+    /// The person wants it playing, even while it loads or recovers.
+    private(set) var wantsPlay = false
 
     var rate: Float = 1 {
         didSet {
@@ -80,74 +102,172 @@ final class PlayerController: NSObject {
         }
     }
 
+    /// What is shown now. Setting it is the person's choice, remembered for
+    /// the next video; the mode resolved for this video's subtitles is not.
     var subtitleMode: SubtitleMode {
-        didSet { SubtitlePreferences.mode = subtitleMode }
+        get { shownMode }
+        set {
+            shownMode = newValue
+            SubtitlePreferences.mode = newValue
+        }
     }
+
+    private var shownMode: SubtitleMode
 
     var subtitleSize: SubtitleSize {
         didSet { SubtitlePreferences.size = subtitleSize }
     }
 
+    /// 双语, the original, the translation, 关闭; just 关闭 when there are none.
     var availableModes: [SubtitleMode] { SubtitleMode.available(for: subtitles) }
 
-    var currentLines: [SubtitleLine] {
-        guard let subtitles, let cueIndex else { return [] }
-        return subtitleMode.lines(for: subtitles.cues[cueIndex])
+    /// The play button shows pause while a start or a rebuild is on its way.
+    var intendsToPlay: Bool { isPlaying || (isPreparing && wantsPlay) }
+
+    /// Worth a spinner: loading, and not failed or playing in the small window.
+    var isLoading: Bool { (isPreparing || isBuffering) && failure == nil && !isPictureInPictureActive }
+
+    /// "双语", "日语", "中文", "关闭".
+    func modeName(_ mode: SubtitleMode) -> String {
+        RemoteWording.modeName(mode, original: originalLanguage, translation: translationLanguage)
     }
 
+    /// The lines over the picture now, laid out as the Mac does.
+    var currentLines: [ShownLine] {
+        guard let subtitles, let cueIndex, subtitles.cues.indices.contains(cueIndex) else { return [] }
+        let cue = subtitles.cues[cueIndex]
+        return shownMode.lines(for: cue).map { tag($0, in: cue) }
+    }
+
+    /// One cue in the rolling list. Bilingual puts the original first and
+    /// its translation under it, as Music shows translated lyrics.
+    func transcriptLines(at index: Int) -> [ShownLine] {
+        guard let subtitles, subtitles.cues.indices.contains(index) else { return [] }
+        let cue = subtitles.cues[index]
+        var lines = shownMode.lines(for: cue)
+        if shownMode == .bilingual, lines.count == 2 {
+            lines = [SubtitleLine(role: .main, text: lines[1].text), SubtitleLine(role: .secondary, text: lines[0].text)]
+        }
+        return lines.map { tag($0, in: cue) }
+    }
+
+    private var originalLanguage: String? { subtitles?.originalLanguage ?? item.subtitleTracks.first?.originalLanguage }
+    private var translationLanguage: String? { subtitles?.targetLanguage ?? item.subtitleTracks.first?.targetLanguage }
+
+    private func tag(_ line: SubtitleLine, in cue: RemoteCue) -> ShownLine {
+        let code = line.text == cue.original ? originalLanguage : translationLanguage
+        return ShownLine(role: line.role, text: line.text, language: code.map { Locale.Language(identifier: $0) })
+    }
+
+    /// A working address again after the bridge restarted; set by the
+    /// launcher, used when the item is rebuilt.
+    @ObservationIgnored var freshURL: (() async -> URL)?
+
     @ObservationIgnored private let positions: PositionStore
-    @ObservationIgnored private var timeObserver: Any?
-    @ObservationIgnored private var observations: [NSKeyValueObservation] = []
-    @ObservationIgnored private var pip: AVPictureInPictureController?
-    @ObservationIgnored private var lastSaved = Date.distantPast
-    @ObservationIgnored private var commandTargets: [Any] = []
+    @ObservationIgnored private var url: URL
     @ObservationIgnored private var artwork: UIImage?
+    @ObservationIgnored private var timeObserver: Any?
+    @ObservationIgnored private var playerObservations: [NSKeyValueObservation] = []
+    @ObservationIgnored private var itemObservations: [NSKeyValueObservation] = []
+    @ObservationIgnored private var itemTokens: [NSObjectProtocol] = []
+    @ObservationIgnored private var appTokens: [NSObjectProtocol] = []
+    @ObservationIgnored private var pip: AVPictureInPictureController?
+    @ObservationIgnored private var pipObservation: NSKeyValueObservation?
+    /// A layer from a newly shown screen, waiting for the small window to close.
+    @ObservationIgnored private var pendingLayer: AVPlayerLayer?
+    @ObservationIgnored private var commandTargets: [Any] = []
+    @ObservationIgnored private var subtitleTask: Task<Void, Never>?
+    @ObservationIgnored private var bufferingTask: Task<Void, Never>?
+    @ObservationIgnored private var lastSaved = Date.distantPast
     @ObservationIgnored private var ended = false
-    /// Called when Picture in Picture asks to bring the full player back.
-    @ObservationIgnored var restoreInterface: (() -> Void)?
+    /// Played to the end: the position is no longer worth keeping.
+    @ObservationIgnored private var finished = false
+    /// Where to land once the item is ready; `exact` for a tap on a line.
+    @ObservationIgnored private var pendingStart: (time: Double, exact: Bool)?
+    @ObservationIgnored private var lastGoodTime: Double = 0
+    @ObservationIgnored private var quietRetries = 0
+    @ObservationIgnored private var isRecovering = false
+    @ObservationIgnored private var recoveredAt: Double?
 
     init(item: RemoteItem, file: RemoteFile, url: URL, subtitles: RemoteSubtitles?, positions: PositionStore, artwork: UIImage?) {
         self.item = item
         self.file = file
+        self.url = url
         self.subtitles = subtitles
         self.positions = positions
         self.artwork = artwork
         duration = item.duration ?? 0
-        subtitleMode = SubtitlePreferences.mode.resolved(for: subtitles)
+        shownMode = SubtitlePreferences.mode.resolved(for: subtitles)
         subtitleSize = SubtitlePreferences.size
-        let playerItem = AVPlayerItem(asset: AVURLAsset(url: url))
-        // Enough to ride out a short stall without buffering minutes of 4K
-        // over a slow link before the first frame.
-        playerItem.preferredForwardBufferDuration = 10
-        player = AVPlayer(playerItem: playerItem)
+        player = AVPlayer()
         player.allowsExternalPlayback = false
         player.preventsDisplaySleepDuringVideoPlayback = true
         super.init()
-        observe(playerItem)
+        observePlayer()
+        load(Self.makeItem(url))
+        // Also covers a video going on in Picture in Picture after its screen closed.
+        appTokens = [
+            NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                onMain { self?.savePosition() }
+            },
+        ]
+    }
+
+    // MARK: Subtitles
+
+    /// Fetches the subtitles while the video already plays, and switches them
+    /// on as they arrive.
+    func loadSubtitles(_ load: @escaping @MainActor () async -> RemoteSubtitles?) {
+        subtitleTask?.cancel()
+        isLoadingSubtitles = true
+        subtitleTask = Task { [weak self] in
+            let loaded = await load()
+            guard let self, !Task.isCancelled, !self.ended else { return }
+            self.isLoadingSubtitles = false
+            guard let loaded else { return }
+            self.subtitles = loaded
+            self.shownMode = SubtitlePreferences.mode.resolved(for: loaded)
+            self.updateCue(self.currentTime)
+        }
     }
 
     // MARK: Transport
 
     func play() {
+        if failure != nil { return retry() }
+        wantsPlay = true
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
-        if duration > 0, currentTime >= duration - 1 { seek(to: 0) }
+        if duration > 0, currentTime >= duration - 1 {
+            finished = false
+            seek(to: 0)
+        }
+        // A resume seek is on its way; playing now would flash the start.
+        guard pendingStart == nil else { return }
         player.playImmediately(atRate: rate)
     }
 
     func pause() {
+        wantsPlay = false
         player.pause()
         savePosition()
     }
 
-    func togglePlay() { isPlaying ? pause() : play() }
+    func togglePlay() { intendsToPlay ? pause() : play() }
 
+    /// Exact: a tap on a line, a skip, the scrubber or the lock screen.
     func seek(to seconds: Double) {
         let clamped = max(0, min(seconds, duration > 0 ? duration - 0.5 : seconds))
         currentTime = clamped
         updateCue(clamped)
+        if isPreparing || player.currentItem?.status != .readyToPlay {
+            // Not ready yet: land there first, rather than play from 0 and jump.
+            pendingStart = (clamped, true)
+            if player.rate != 0 { player.pause() }
+            return
+        }
         player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updateNowPlaying() }
+            onMain { self?.updateNowPlaying() }
         }
     }
 
@@ -155,21 +275,45 @@ final class PlayerController: NSObject {
 
     /// Starts at the saved position, or the given time.
     func start(at seconds: Double?) {
-        if let seconds, seconds > 0 { seek(to: seconds) }
         installRemoteCommands()
-        play()
+        if let seconds, seconds > 0 {
+            pendingStart = (seconds, false)
+            currentTime = seconds
+            updateCue(seconds)
+            wantsPlay = true
+            if player.currentItem?.status == .readyToPlay { becameReady() }
+        } else {
+            play()
+        }
+    }
+
+    /// The 重试 button: one more go from where it stopped. If that fails
+    /// too, the card comes back at once.
+    func retry() {
+        guard failure != nil else { return }
+        failure = nil
+        wantsPlay = true
+        quietRetries = 1
+        recover(after: 0)
     }
 
     /// Stops for good: saves the position and lets go of the system hooks.
     func end() {
         guard !ended else { return }
-        ended = true
         savePosition()
+        ended = true
+        subtitleTask?.cancel()
+        bufferingTask?.cancel()
         player.pause()
         pip?.stopPictureInPicture()
+        pipObservation = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
-        observations = []
+        playerObservations = []
+        itemObservations = []
+        for token in itemTokens + appTokens { NotificationCenter.default.removeObserver(token) }
+        itemTokens = []
+        appTokens = []
         let center = MPRemoteCommandCenter.shared()
         for target in commandTargets {
             center.playCommand.removeTarget(target)
@@ -187,17 +331,27 @@ final class PlayerController: NSObject {
 
     // MARK: Picture in Picture
 
+    /// One Picture in Picture controller for the whole video; a screen shown
+    /// again after a rotation or a restore hands it its new layer.
     func attach(_ layer: AVPlayerLayer) {
-        guard pip == nil || pip?.playerLayer !== layer, AVPictureInPictureController.isPictureInPictureSupported() else { return }
-        let controller = AVPictureInPictureController(playerLayer: layer)
-        controller?.canStartPictureInPictureAutomaticallyFromInline = true
-        controller?.delegate = self
+        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        if let pip {
+            guard pip.contentSource?.playerLayer !== layer else { return }
+            // Swapping the source while the small window is up would cut it off.
+            if pip.isPictureInPictureActive {
+                pendingLayer = layer
+            } else {
+                pip.contentSource = .init(playerLayer: layer)
+            }
+            return
+        }
+        let controller = AVPictureInPictureController(contentSource: .init(playerLayer: layer))
+        controller.canStartPictureInPictureAutomaticallyFromInline = true
+        controller.delegate = self
         pip = controller
-        if let controller {
-            observations.append(controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] c, _ in
-                let possible = c.isPictureInPicturePossible
-                MainActor.assumeIsolated { self?.isPictureInPicturePossible = possible }
-            })
+        pipObservation = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] c, _ in
+            let possible = c.isPictureInPicturePossible
+            onMain { self?.isPictureInPicturePossible = possible }
         }
     }
 
@@ -206,64 +360,187 @@ final class PlayerController: NSObject {
         pip.isPictureInPictureActive ? pip.stopPictureInPicture() : pip.startPictureInPicture()
     }
 
-    // MARK: Observation
+    // MARK: Items
 
-    private func observe(_ playerItem: AVPlayerItem) {
-        let interval = CMTime(seconds: 0.1, preferredTimescale: 600)
-        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            MainActor.assumeIsolated { self?.tick(time.seconds) }
-        }
-        observations.append(player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
-            let status = player.timeControlStatus
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.isPlaying = status != .paused
-                self.isBuffering = status == .waitingToPlayAtSpecifiedRate
-                if status == .playing { self.hasStarted = true }
-                self.updateNowPlaying()
-            }
-        })
-        observations.append(playerItem.observe(\.status, options: [.new]) { [weak self] item, _ in
-            let failed = item.status == .failed
-            let seconds = item.duration.seconds
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if failed { self.failure = "这个视频现在放不了，请稍后再试" }
-                if seconds.isFinite, seconds > 0 { self.duration = seconds }
-                self.updateNowPlaying()
-            }
-        })
-        observations.append(playerItem.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
-            let size = item.presentationSize
-            MainActor.assumeIsolated {
-                if size.width > 0, size.height > 0 { self?.presentationSize = size }
-            }
-        })
-        NotificationCenter.default.addObserver(self, selector: #selector(didPlayToEnd), name: AVPlayerItem.didPlayToEndTimeNotification, object: playerItem)
+    private static func makeItem(_ url: URL) -> AVPlayerItem {
+        let item = AVPlayerItem(asset: AVURLAsset(url: url))
+        // Enough to ride out a short stall without buffering minutes of 4K
+        // over a slow link before the first frame.
+        item.preferredForwardBufferDuration = 10
+        return item
     }
 
-    @objc private nonisolated func didPlayToEnd() {
-        MainActor.assumeIsolated {
-            savePosition()
-            isPlaying = false
+    private func load(_ playerItem: AVPlayerItem) {
+        itemObservations = []
+        for token in itemTokens { NotificationCenter.default.removeObserver(token) }
+        itemObservations = [
+            playerItem.observe(\.status, options: [.new]) { [weak self] item, _ in
+                let status = item.status
+                let seconds = item.duration.seconds
+                onMain { self?.statusChanged(status, duration: seconds) }
+            },
+            playerItem.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
+                let size = item.presentationSize
+                onMain {
+                    if size.width > 0, size.height > 0, self?.presentationSize != size { self?.presentationSize = size }
+                }
+            },
+        ]
+        let center = NotificationCenter.default
+        itemTokens = [
+            center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: playerItem, queue: .main) { [weak self] _ in
+                onMain { self?.reachedEnd() }
+            },
+            center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: playerItem, queue: .main) { [weak self] _ in
+                onMain { self?.itemFailed() }
+            },
+        ]
+        player.replaceCurrentItem(with: playerItem)
+    }
+
+    private func statusChanged(_ status: AVPlayerItem.Status, duration seconds: Double) {
+        guard !ended else { return }
+        if seconds.isFinite, seconds > 0 { duration = seconds }
+        switch status {
+        case .readyToPlay: becameReady()
+        case .failed: itemFailed()
+        default: break
+        }
+        updateNowPlaying()
+    }
+
+    private func becameReady() {
+        guard let start = pendingStart else {
+            isPreparing = false
+            if wantsPlay, player.timeControlStatus == .paused { player.playImmediately(atRate: rate) }
+            return
+        }
+        pendingStart = nil
+        // A resume lands on a nearby keyframe: a quick start beats frame
+        // accuracy. A tap on a line asked for that exact line.
+        let before = start.exact ? CMTime.zero : CMTime(seconds: 2, preferredTimescale: 600)
+        player.seek(to: CMTime(seconds: start.time, preferredTimescale: 600), toleranceBefore: before, toleranceAfter: .zero) { [weak self] _ in
+            onMain {
+                guard let self, !self.ended else { return }
+                self.isPreparing = false
+                if self.wantsPlay { self.player.playImmediately(atRate: self.rate) }
+                self.updateNowPlaying()
+            }
+        }
+    }
+
+    /// A dropped connection fails the item for good (AVPlayerItem cannot be
+    /// reused), so build a new one at the last good time, once, quietly.
+    private func itemFailed() {
+        guard !ended, failure == nil, !isRecovering else { return }
+        if quietRetries < 1 {
+            quietRetries += 1
+            recover(after: 1.5)
+        } else {
+            isPreparing = false
+            failure = "视频没有加载出来"
+        }
+    }
+
+    private func recover(after delay: Double) {
+        isRecovering = true
+        isPreparing = true
+        let resumeAt = lastGoodTime
+        Task { [weak self] in
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            guard let self, !self.ended else { return }
+            if let freshURL = self.freshURL { self.url = await freshURL() }
+            guard !self.ended else { return }
+            self.isRecovering = false
+            self.recoveredAt = resumeAt
+            self.pendingStart = resumeAt > 0 ? (resumeAt, false) : nil
+            if resumeAt > 0 { self.currentTime = resumeAt }
+            self.load(Self.makeItem(self.url))
+        }
+    }
+
+    private func reachedEnd() {
+        guard !ended else { return }
+        wantsPlay = false
+        finished = true
+        positions.markWatched(item.id)
+        updateNowPlaying()
+        PlayerPresenter.shared.finished(self)
+    }
+
+    // MARK: Observation
+
+    private func observePlayer() {
+        let interval = CMTime(seconds: 0.1, preferredTimescale: 600)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            let seconds = time.seconds
+            onMain { self?.tick(seconds) }
+        }
+        playerObservations = [
+            player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
+                let status = player.timeControlStatus
+                onMain {
+                    guard let self, !self.ended else { return }
+                    let wasPlaying = self.isPlaying
+                    self.isPlaying = status != .paused
+                    self.bufferingChanged(waiting: status == .waitingToPlayAtSpecifiedRate)
+                    // Paused from anywhere (the PiP window, headphones, a call): keep the place.
+                    if wasPlaying, status == .paused { self.savePosition() }
+                    self.updateNowPlaying()
+                }
+            },
+        ]
+    }
+
+    private func bufferingChanged(waiting: Bool) {
+        guard waiting else {
+            bufferingTask?.cancel()
+            bufferingTask = nil
+            if isBuffering { isBuffering = false }
+            return
+        }
+        guard !isBuffering, bufferingTask == nil else { return }
+        bufferingTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let self, !Task.isCancelled else { return }
+            self.bufferingTask = nil
+            if self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate { self.isBuffering = true }
         }
     }
 
     private func tick(_ seconds: Double) {
-        guard seconds.isFinite, scrubTime == nil else { return }
+        guard seconds.isFinite, scrubTime == nil, pendingStart == nil, !isPreparing else { return }
         currentTime = seconds
         updateCue(seconds)
+        if player.currentItem?.status == .readyToPlay { lastGoodTime = seconds }
+        // Playing well again after a rebuild: a later drop gets its own quiet retry.
+        if let recoveredAt, seconds > recoveredAt + 10 {
+            quietRetries = 0
+            self.recoveredAt = nil
+        }
         if isPlaying, Date().timeIntervalSince(lastSaved) > 5 { savePosition() }
     }
 
     private func updateCue(_ seconds: Double) {
         let index = subtitles?.index(at: seconds)
         if index != cueIndex { cueIndex = index }
+        let started = subtitles.flatMap { Self.lastStarted($0.cues, at: seconds) }
+        if started != transcriptIndex { transcriptIndex = started }
+    }
+
+    private static func lastStarted(_ cues: [RemoteCue], at time: Double) -> Int? {
+        var lo = 0, hi = cues.count - 1
+        var found: Int?
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            if cues[mid].start <= time { found = mid; lo = mid + 1 } else { hi = mid - 1 }
+        }
+        return found
     }
 
     private func savePosition() {
         lastSaved = Date()
-        guard duration > 0, currentTime > 0 else { return }
+        guard !finished, duration > 0, currentTime > 0 else { return }
         positions.record(itemID: item.id, seconds: currentTime, duration: duration)
     }
 
@@ -307,20 +584,25 @@ final class PlayerController: NSObject {
 
 extension PlayerController: AVPictureInPictureControllerDelegate {
     nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
-        MainActor.assumeIsolated { isPictureInPictureActive = true }
+        onMain { [weak self] in self?.isPictureInPictureActive = true }
     }
 
     nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
-        MainActor.assumeIsolated {
-            isPictureInPictureActive = false
+        onMain { [weak self] in
+            guard let self else { return }
+            self.isPictureInPictureActive = false
+            if let layer = self.pendingLayer {
+                self.pendingLayer = nil
+                self.pip?.contentSource = .init(playerLayer: layer)
+            }
             // Closed from the small window with the full player gone: done.
-            if PlayerPresenter.shared.controller !== self { end() }
+            if PlayerPresenter.shared.controller !== self { self.end() }
         }
     }
 
     nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
-        MainActor.assumeIsolated {
-            PlayerPresenter.shared.restore(self)
+        onMain { [weak self] in
+            if let self { PlayerPresenter.shared.restore(self) }
             completionHandler(true)
         }
     }

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 /// Which video is on the player screen. The root view presents the player
 /// whenever `controller` is set. A video that goes on in Picture in Picture
@@ -13,14 +14,16 @@ final class PlayerPresenter {
     private(set) var controller: PlayerController?
     @ObservationIgnored private var background: PlayerController?
 
+    /// Shows `next`, replacing whatever was playing, on screen or in the
+    /// small window.
     func present(_ next: PlayerController) {
-        background?.end()
+        if let background, background !== next { background.end() }
         background = nil
         if let current = controller, current !== next { current.end() }
         controller = next
     }
 
-    /// The player screen closed.
+    /// The player screen closed: by the person, or at the end of the video.
     func close() {
         guard let current = controller else { return }
         controller = nil
@@ -29,6 +32,7 @@ final class PlayerPresenter {
         } else {
             current.end()
         }
+        Self.turnUpright()
     }
 
     /// Picture in Picture asked for the full player.
@@ -36,5 +40,21 @@ final class PlayerPresenter {
         guard self.controller == nil else { return }
         if background === controller { background = nil }
         self.controller = controller
+    }
+
+    /// The video played to its end: back to where it was opened, like the
+    /// TV app. In the small window it stays, so the person decides.
+    func finished(_ ended: PlayerController) {
+        guard !ended.isPictureInPictureActive, controller === ended else { return }
+        close()
+    }
+
+    /// Browse screens are portrait only: turn back on the way out, also when
+    /// the player closes sideways.
+    private static func turnUpright() {
+        OrientationLock.set(.portrait)
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+              scene.effectiveGeometry.interfaceOrientation.isLandscape else { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
     }
 }

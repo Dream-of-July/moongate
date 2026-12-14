@@ -2,12 +2,13 @@ import MoongateRemoteCore
 import SwiftUI
 import UIKit
 
-/// Picks the file, fetches the subtitles and opens the player. One per
-/// screen that can start playback.
+/// Picks the file and opens the player at once; the subtitles follow as
+/// soon as the Mac sends them. One per screen that can start playback.
 @MainActor
 @Observable
 final class PlaybackLauncher {
     private(set) var isStarting = false
+    /// Why this video cannot play, in plain words; nil when it can.
     private(set) var message: String?
 
     func play(_ item: RemoteItem, model: AppModel, from start: Double? = nil, subtitles cached: RemoteSubtitles? = nil) {
@@ -20,16 +21,24 @@ final class PlaybackLauncher {
             isStarting = true
             Task {
                 defer { isStarting = false }
-                var subs: RemoteSubtitles? = nil
-                if soft {
-                    if let cached { subs = cached } else { subs = await model.subtitles(for: item) }
-                }
+                // Instant when it is listening; rebinds when the system took
+                // the socket away while the app was suspended.
+                let bridge = model.bridge
+                try? await bridge.start()
                 let at = start ?? ResumePolicy.startTime(stored: model.positions.position(for: item.id), duration: item.duration ?? 0)
+                // A burned copy already shows its subtitles: drawing them again would double them.
                 let controller = PlayerController(
-                    item: item, file: file, url: model.bridge.url(for: file),
-                    subtitles: subs, positions: model.positions,
+                    item: item, file: file, url: bridge.url(for: file),
+                    subtitles: soft ? cached : nil, positions: model.positions,
                     artwork: model.covers.cached(item, width: 640) ?? model.covers.cached(item, width: 1280)
                 )
+                controller.freshURL = {
+                    try? await bridge.start()
+                    return bridge.url(for: file)
+                }
+                if soft, cached == nil, !item.subtitleTracks.isEmpty {
+                    controller.loadSubtitles { await model.subtitles(for: item) }
+                }
                 UIImpactFeedbackGenerator(style: .soft).impactOccurred()
                 PlayerPresenter.shared.present(controller)
                 controller.start(at: at)
