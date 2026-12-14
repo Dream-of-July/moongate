@@ -57,14 +57,6 @@ public enum CoreL10n {
             return t(L.Core.readinessNeedsLanguageDownload)
         case .unsupportedLanguagePair:
             return t(L.Core.readinessUnsupportedLanguagePair)
-        case .appleIntelligenceUnavailable:
-            return t(L.Core.readinessAppleIntelligenceUnavailable)
-        case .modelUnavailable:
-            return t(L.Core.readinessModelUnavailable)
-        case .needsExecutionAdapter:
-            return t(L.Core.readinessNeedsExecutionAdapter)
-        case .pccUnavailable:
-            return t(L.Core.readinessPCCUnavailable)
         }
     }
 

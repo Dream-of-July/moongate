@@ -36,7 +36,7 @@ enum BrowseAccessibility {
     static func coverValue(_ card: ItemCard, localizer: Localizer) -> String {
         var parts = [card.failure?.message ?? card.status.text]
         if let activity = card.activity {
-            if let progress = activity.progress, !activity.isPaused {
+            if let progress = activity.shownProgress, !activity.isPaused {
                 parts.append(percent(progress))
             }
             parts.append(activity.detail)

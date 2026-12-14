@@ -56,7 +56,7 @@ struct CoverCell: View {
     @ViewBuilder
     private var progress: some View {
         if let activity = card.activity {
-            ProgressView(value: activity.progress)
+            ProgressView(value: activity.shownProgress)
                 .progressViewStyle(.linear)
                 .tint(activity.isPaused ? Color.secondary : Color.accentColor)
                 .padding(.horizontal, Spacing.lg)

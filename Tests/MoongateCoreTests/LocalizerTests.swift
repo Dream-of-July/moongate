@@ -256,6 +256,21 @@ final class LocalizerTests: XCTestCase {
         }
     }
 
+    /// The four translation engines removed on 2026-12-12 took their readiness copy with
+    /// them: no remaining engine can report these states, so no screen can show them.
+    func testRetiredTranslationEngineCopyIsGone() {
+        for key in [
+            "L.Core.ReadinessAppleIntelligenceUnavailable", "L.Core.ReadinessModelUnavailable",
+            "L.Core.ReadinessNeedsExecutionAdapter", "L.Core.ReadinessPCCUnavailable",
+            "L.Settings.AppleActionOpenAppleIntelligenceSettings",
+            "L.Settings.AppleActionOpenAppleIntelligenceSettingsHelp",
+        ] {
+            for language in ResolvedLanguage.allCases {
+                XCTAssertEqual(LocalizedStrings.string(key, language: language), key, "\(key) should be removed")
+            }
+        }
+    }
+
     /// The agreed term is 下载组件 / 下載元件, and the line the queue fails with when
     /// preparation fails must still be recognised as "components missing" in every language.
     func testComponentCopyUsesTheAgreedTermAndKeepsTheMissingMarker() {

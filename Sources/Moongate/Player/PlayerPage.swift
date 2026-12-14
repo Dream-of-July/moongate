@@ -119,7 +119,7 @@ struct PlayerPage<Info: View>: View {
         let details = workspace.queueDetails(for: itemID)
         return VStack(spacing: Spacing.xl) {
             if LibraryDisplay.showsProgress(processing), let processing {
-                ProgressView(value: processing.progress)
+                ProgressView(value: details?.isProgressIndeterminate == true ? nil : processing.progress)
                     .progressViewStyle(.linear)
                     .tint(details?.isPaused == true ? Color.secondary : Color.accentColor)
                     .frame(width: 280)

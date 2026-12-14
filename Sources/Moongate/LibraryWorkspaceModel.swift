@@ -154,10 +154,30 @@ final class LibraryWorkspaceModel: ObservableObject {
         /// What the on-screen text step (画面翻译) says it is doing right now, such as
         /// preparing the recogniser on first use. nil in every other phase.
         var phaseStatus: String? = nil
+        /// The task is working but cannot say how far it is, such as while the system
+        /// prepares its text-recognition model on first use. Bars then animate instead of
+        /// standing still at the last value; the recorded progress itself is unchanged.
+        var isProgressIndeterminate: Bool = false
         /// What the on-screen text step left behind on a task that finished fine:
         /// why it did not complete, or that only text was sent. One sanitized line,
         /// in memory only.
         var screenTextNote: String? = nil
+    }
+
+    /// Whether the bars should animate rather than show a fraction. Only the on-screen
+    /// text step needs it: before its first frame is read, the system may spend a minute
+    /// or more preparing its recognition model (or the task waits for the step's slot),
+    /// and the phase reports no fraction yet. Once reading reports progress, or the
+    /// person pauses the task, the bar shows the fraction again. Other phases are
+    /// unchanged.
+    static func progressIsIndeterminate(
+        stage: QueueManager.ItemStage,
+        phase: QueueProgressPhase?,
+        phaseProgress: Double?,
+        isPaused: Bool
+    ) -> Bool {
+        guard case .translating = stage, phase == .screenText, !isPaused else { return false }
+        return phaseProgress == nil
     }
 
     /// The live details the workspace shows for one queue item.
@@ -2779,6 +2799,7 @@ private struct QueueLibrarySnapshot: Sendable {
     let queuedReadiness: LibraryWorkspaceModel.QueuedReadinessRecovery?
     let componentActivity: ComponentService.Activity?
     let phaseStatus: String?
+    let isProgressIndeterminate: Bool
     let screenTextNote: String?
     /// The task's 2K/4K playback conversion failed and the original was kept.
     /// Saved on the version, so the library still says so after a restart.
@@ -2810,6 +2831,12 @@ private struct QueueLibrarySnapshot: Sendable {
         queuedReadiness = LibraryWorkspaceModel.queuedReadiness(for: item)
         componentActivity = item.componentActivity
         phaseStatus = Self.screenTextStatus(for: item)
+        isProgressIndeterminate = LibraryWorkspaceModel.progressIsIndeterminate(
+            stage: item.stage,
+            phase: item.progressPhase,
+            phaseProgress: item.progress,
+            isPaused: item.isPaused
+        )
         screenTextNote = Self.screenTextNote(for: item)
         playbackConversionKeptOriginal = item.playbackConversionNote != nil
         createdAt = now
@@ -3037,6 +3064,7 @@ private extension LibraryWorkspaceModel.LiveQueueDetails {
             queuedReadiness: snapshot.queuedReadiness,
             componentActivity: snapshot.componentActivity,
             phaseStatus: snapshot.phaseStatus,
+            isProgressIndeterminate: snapshot.isProgressIndeterminate,
             screenTextNote: snapshot.screenTextNote
         )
     }

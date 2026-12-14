@@ -94,7 +94,7 @@ struct CoverList: View {
             TableColumn(localizer.t(L.Library.columnStatus)) { card in
                 if let activity = card.activity {
                     HStack(spacing: Spacing.md) {
-                        ProgressView(value: activity.progress)
+                        ProgressView(value: activity.shownProgress)
                             .progressViewStyle(.linear)
                             .frame(width: 72)
                             .accessibilityLabel(card.status.text)

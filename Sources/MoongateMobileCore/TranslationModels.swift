@@ -335,10 +335,6 @@ public struct TranslationReadinessIssue: Codable, Sendable, Equatable {
         case needsRuntimeVerification
         case needsLanguageDownload
         case unsupportedLanguagePair
-        case appleIntelligenceUnavailable
-        case modelUnavailable
-        case needsExecutionAdapter
-        case pccUnavailable
     }
 
     public var kind: Kind
@@ -367,7 +363,6 @@ public struct TranslationReadiness: Codable, Sendable, Equatable {
 public enum AppleTranslationSetupActionKind: String, Codable, Sendable, Equatable, CaseIterable {
     case refreshReadiness
     case openLanguageSettings
-    case openAppleIntelligenceSettings
     case chooseDifferentEngine
 }
 
@@ -451,24 +446,6 @@ private struct AppleTranslationSetupGuidanceBuilder {
         case .unsupportedLanguagePair:
             addStep("当前源语言和目标语言组合不支持，请换一个语言组合或改用 API 兼容引擎。")
             addAction(.chooseDifferentEngine)
-        case .appleIntelligenceUnavailable:
-            addStep("先确认这台 Mac 和当前系统版本支持 Apple Intelligence。")
-            addStep("到系统设置中启用 Apple Intelligence；系统侧开关由你控制。")
-            addStep("本机 Apple Intelligence 暂不可用时，可以改用 API 兼容引擎继续翻译。")
-            addAction(.openAppleIntelligenceSettings)
-        case .modelUnavailable:
-            addStep("到系统设置 > Apple Intelligence 与 Siri 查看模型准备状态；App 不会自动下载或替换模型。")
-            addStep("本机 Apple Intelligence 暂不可用时，可以改用 API 兼容引擎继续翻译。")
-            addAction(.openAppleIntelligenceSettings)
-            addAction(.refreshReadiness)
-        case .needsExecutionAdapter:
-            addStep("当前系统能力可能已就绪，但此版本没有可用于该状态的翻译执行路径。")
-            addStep("请先改用其他可运行的翻译引擎。")
-            addAction(.chooseDifferentEngine)
-        case .pccUnavailable:
-            addStep("Private Cloud Compute 暂未提供可用于本 App 的公开运行时接口。")
-            addStep("请先改用 Apple Translation 或 API 兼容引擎。")
-            addAction(.chooseDifferentEngine)
         case .needsConfiguration:
             addStep(fallbackMessage)
         }
@@ -501,8 +478,6 @@ private struct AppleTranslationSetupGuidanceBuilder {
         case .refreshReadiness:
             return "重新检测"
         case .openLanguageSettings:
-            return "打开系统设置"
-        case .openAppleIntelligenceSettings:
             return "打开系统设置"
         case .chooseDifferentEngine:
             return "改用 API 兼容引擎"
@@ -552,14 +527,6 @@ private extension TranslationReadinessIssue.Kind {
             return "需要先下载对应语言。"
         case .unsupportedLanguagePair:
             return "当前语言组合暂不支持。"
-        case .appleIntelligenceUnavailable:
-            return "当前设备或系统不可用 Apple Intelligence。"
-        case .modelUnavailable:
-            return "当前模型不可用。"
-        case .needsExecutionAdapter:
-            return "此版本暂不能直接用于字幕翻译。"
-        case .pccUnavailable:
-            return "Private Cloud Compute 当前不可用。"
         }
     }
 }

@@ -3667,81 +3667,53 @@ final class TranslationSettingsTests: XCTestCase {
         XCTAssertTrue(guidance.steps.contains("当前源语言和目标语言组合不支持，请换一个语言组合或改用 API 兼容引擎。"))
     }
 
-    func testAppleTranslationSetupGuidanceExplainsUnavailableExecutionPath() throws {
+    func testAppleTranslationSetupGuidanceListsEachStepAndActionOnceAndEncodesNoSettingsURL() throws {
         let guidance = AppleTranslationSetupGuidance.make(
             engine: .appleTranslationLowLatency,
             readiness: TranslationReadiness(issues: [
-                TranslationReadinessIssue(kind: .needsExecutionAdapter),
-                TranslationReadinessIssue(kind: .needsExecutionAdapter)
+                TranslationReadinessIssue(kind: .unsupportedLanguagePair),
+                TranslationReadinessIssue(kind: .unsupportedLanguagePair)
             ])
         )
         let data = try JSONEncoder().encode(guidance)
         let encoded = try XCTUnwrap(String(data: data, encoding: .utf8))
 
         XCTAssertEqual(guidance.actions.map(\.kind), [.chooseDifferentEngine])
-        XCTAssertTrue(guidance.steps.contains("当前系统能力可能已就绪，但此版本没有可用于该状态的翻译执行路径。"))
-        XCTAssertTrue(guidance.steps.contains("请先改用其他可运行的翻译引擎。"))
+        XCTAssertEqual(guidance.steps, ["当前源语言和目标语言组合不支持，请换一个语言组合或改用 API 兼容引擎。"])
         XCTAssertFalse(encoded.contains("systemSettingsURL"))
     }
 
-    func testAppleFoundationSetupGuidanceExplainsIntelligenceAndModelReadiness() {
-        let guidance = AppleTranslationSetupGuidance.make(
-            engine: .appleTranslationLowLatency,
-            readiness: TranslationReadiness(issues: [
-                TranslationReadinessIssue(kind: .appleIntelligenceUnavailable),
-                TranslationReadinessIssue(kind: .modelUnavailable)
-            ])
+    /// The four removed engines (2026-12-12) were the only source of the Apple Intelligence,
+    /// model, execution-path and Private Cloud Compute readiness states. An old settings file
+    /// naming any of them still decodes, and its readiness only ever reports a state the
+    /// remaining engines can produce, with guidance that never mentions the removed engines.
+    func testRetiredEngineSettingsOnlyReportReachableReadinessStates() throws {
+        let reachable: Set<TranslationReadinessIssue.Kind> = [
+            .needsConfiguration, .needsRuntimeVerification, .needsLanguageDownload, .unsupportedLanguagePair,
+        ]
+        XCTAssertEqual(Set(TranslationReadinessIssue.Kind.allCases), reachable)
+        XCTAssertEqual(
+            Set(AppleTranslationSetupActionKind.allCases),
+            [.refreshReadiness, .openLanguageSettings, .chooseDifferentEngine]
         )
-
-        XCTAssertEqual(guidance.title, "完成 Apple Translation 设置")
-        XCTAssertEqual(guidance.actions.map(\.kind), [.openAppleIntelligenceSettings, .refreshReadiness])
-        XCTAssertTrue(guidance.steps.contains("先确认这台 Mac 和当前系统版本支持 Apple Intelligence。"))
-        XCTAssertTrue(guidance.steps.contains("到系统设置中启用 Apple Intelligence；系统侧开关由你控制。"))
-        XCTAssertTrue(guidance.steps.contains("到系统设置 > Apple Intelligence 与 Siri 查看模型准备状态；App 不会自动下载或替换模型。"))
-        XCTAssertTrue(guidance.steps.contains("本机 Apple Intelligence 暂不可用时，可以改用 API 兼容引擎继续翻译。"))
-    }
-
-    func testAppleFoundationModelUnavailableGuidanceOpensSettingsBeforeRefresh() {
-        let guidance = AppleTranslationSetupGuidance.make(
-            engine: .appleTranslationLowLatency,
-            readiness: TranslationReadiness(issues: [
-                TranslationReadinessIssue(kind: .modelUnavailable)
-            ])
-        )
-        let stepText = guidance.steps.joined(separator: "\n")
-
-        XCTAssertEqual(guidance.actions.map(\.kind), [.openAppleIntelligenceSettings, .refreshReadiness])
-        XCTAssertTrue(guidance.steps.contains("到系统设置 > Apple Intelligence 与 Siri 查看模型准备状态；App 不会自动下载或替换模型。"))
-        XCTAssertTrue(guidance.steps.contains("本机 Apple Intelligence 暂不可用时，可以改用 API 兼容引擎继续翻译。"))
-        XCTAssertFalse(stepText.contains("Private Cloud Compute"))
-        XCTAssertFalse(stepText.contains("Cloud Pro"))
-        XCTAssertFalse(stepText.contains("云端可运行"))
-    }
-
-    func testAppleFoundationUnavailableGuidanceIncludesAPICompatibleFallback() {
-        let guidance = AppleTranslationSetupGuidance.make(
-            engine: .appleTranslationLowLatency,
-            readiness: TranslationReadiness(issues: [
-                TranslationReadinessIssue(kind: .appleIntelligenceUnavailable)
-            ])
-        )
-
-        XCTAssertEqual(guidance.actions.map(\.kind), [.openAppleIntelligenceSettings])
-        XCTAssertTrue(guidance.steps.contains("本机 Apple Intelligence 暂不可用时，可以改用 API 兼容引擎继续翻译。"))
-    }
-
-    func testAppleFoundationPCCSetupGuidanceStaysUnavailable() {
-        let guidance = AppleTranslationSetupGuidance.make(
-            engine: .appleTranslationLowLatency,
-            readiness: TranslationReadiness(issues: [
-                TranslationReadinessIssue(kind: .pccUnavailable)
-            ])
-        )
-
-        XCTAssertEqual(guidance.actions.map(\.kind), [.chooseDifferentEngine])
-        XCTAssertTrue(guidance.steps.contains("Private Cloud Compute 暂未提供可用于本 App 的公开运行时接口。"))
-        XCTAssertTrue(guidance.steps.contains("请先改用 Apple Translation 或 API 兼容引擎。"))
-        XCTAssertFalse(guidance.steps.joined().contains("本地 Apple Intelligence"))
+        for raw in Self.retiredEngineRawValues {
+            let settings = try decodeSettings(#"{"translationEngine":"\#(raw)","aiEngine":"\#(raw)","targetLanguage":"zh-Hans"}"#)
+            XCTAssertEqual(settings.effectiveTranslationConfig.engine, .appleTranslationLowLatency, raw)
+            for target in ["zh-Hans", ""] {
+                let readiness = settings.translationReadiness(
+                    context: TranslationContext(sourceLanguage: "en", targetLanguage: target)
+                )
+                XCTAssertFalse(readiness.issues.isEmpty, raw)
+                XCTAssertTrue(Set(readiness.issues.map(\.kind)).isSubset(of: reachable), raw)
+                let guidance = AppleTranslationSetupGuidance.make(
+                    engine: settings.effectiveTranslationConfig.engine, readiness: readiness
+                )
+                let text = ([guidance.title] + guidance.steps).joined(separator: "\n")
+                for word in ["Apple Intelligence", "Private Cloud Compute", "Cloud Pro", "高保真"] {
+                    XCTAssertFalse(text.contains(word), "\(raw): \(word)")
+                }
+            }
+        }
     }
 
     private func decodeSettings(_ json: String) throws -> AppSettings {
