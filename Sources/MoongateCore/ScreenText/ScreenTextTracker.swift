@@ -99,6 +99,9 @@ public enum ScreenTextTracker {
     /// in other frames, so a single unsure reading cannot widen, join or
     /// reword any text. A track with no line at `minimumConfidence` that was
     /// read in fewer frames is dropped as well.
+    ///
+    /// Pieces of one text that follow each other in one place are joined
+    /// last (`joined(_:constants:)`).
     public static func tracks(
         from observations: [ScreenTextObservation],
         constants: ScreenTextConstants = .standard,
@@ -118,7 +121,7 @@ public enum ScreenTextTracker {
         let repeated = usable.indices.filter { !unrepeated.contains($0) }.map { usable[$0] }
 
         let extra = frameInterval.isFinite ? max(0, frameInterval) : 0
-        return link(repeated, groupingLines: true, constants: constants)
+        return joined(link(repeated, groupingLines: true, constants: constants), constants: constants)
             .filter { !$0.isUnsure(constants) }
             .map { $0.track(extendedBy: extra) }
             .sorted {
@@ -191,16 +194,60 @@ public enum ScreenTextTracker {
     /// question, the next did not) is the same text when every line of the
     /// shorter one is in the longer one.
     private static func linkSimilarity(_ block: Block, _ builder: Builder, constants: ScreenTextConstants) -> Double {
-        let whole = ScreenTextMetrics.similarity(block.normalizedText, builder.normalizedReading)
+        similarity(block.text, block.normalizedText, builder.reading, builder.normalizedReading, constants: constants)
+    }
+
+    /// `linkSimilarity` of two texts, each with its `ScreenTextMetrics.normalized` form.
+    private static func similarity(
+        _ text: String, _ normalized: [Character],
+        _ otherText: String, _ otherNormalized: [Character],
+        constants: ScreenTextConstants
+    ) -> Double {
+        let whole = ScreenTextMetrics.similarity(normalized, otherNormalized)
         guard whole < constants.linkTextSimilarity else { return whole }
-        let blockLines = block.text.split(separator: "\n").map(String.init)
-        let readingLines = builder.reading.split(separator: "\n").map(String.init)
+        let blockLines = text.split(separator: "\n").map(String.init)
+        let readingLines = otherText.split(separator: "\n").map(String.init)
         guard blockLines.count != readingLines.count, !blockLines.isEmpty, !readingLines.isEmpty else { return whole }
         let (fewer, more) = blockLines.count < readingLines.count ? (blockLines, readingLines) : (readingLines, blockLines)
         let contained = fewer.allSatisfy { line in
             more.contains { ScreenTextMetrics.similarity(line, $0) >= constants.linkTextSimilarity }
         }
         return contained ? constants.linkTextSimilarity : whole
+    }
+
+    /// Joins tracks of one text that follow each other in one place: the
+    /// later one starts after the earlier one's last sample, within
+    /// `linkMaximumGap`, with a reading as alike as linking asks
+    /// (`linkSimilarity`) and its first block over the earlier one's last
+    /// (`joinBoxIoU`). Linking compares the sure lines of blocks where both
+    /// have some, so a block whose second line turns sure or unsure from
+    /// one frame to the next starts a new track in the same place. The same
+    /// text elsewhere, or there at the same time, stays apart. Chains are
+    /// joined: tracks are taken in the order they start, and each joins the
+    /// best of the tracks before it, already joined, it follows.
+    private static func joined(_ builders: [Builder], constants: ScreenTextConstants) -> [Builder] {
+        let order = builders.indices.sorted {
+            builders[$0].firstTime != builders[$1].firstTime ? builders[$0].firstTime < builders[$1].firstTime : $0 < $1
+        }
+        var result: [Builder] = []
+        for index in order {
+            let piece = builders[index]
+            var best: (score: Double, target: Int)?
+            for (target, earlier) in result.enumerated() {
+                let gap = piece.firstTime - earlier.lastTime
+                guard gap > 0, gap <= constants.linkMaximumGap else { continue }
+                let overlap = piece.firstBox.intersectionOverUnion(earlier.lastBox)
+                guard overlap >= constants.joinBoxIoU else { continue }
+                let alike = similarity(
+                    piece.reading, piece.normalizedReading, earlier.reading, earlier.normalizedReading,
+                    constants: constants
+                )
+                guard alike >= constants.linkTextSimilarity else { continue }
+                if best.map({ alike + overlap > $0.score }) ?? true { best = (alike + overlap, target) }
+            }
+            if let best { result[best.target].append(piece) } else { result.append(piece) }
+        }
+        return result
     }
 
     // MARK: Blocks
@@ -300,6 +347,8 @@ public enum ScreenTextTracker {
         var reading = ""
         var normalizedReading: [Character] = []
 
+        var firstTime: Double { samples[0].time }
+        var firstBox: ScreenTextBox { samples[0].box }
         var lastTime: Double { samples[samples.count - 1].time }
         var lastBox: ScreenTextBox { samples[samples.count - 1].box }
         var lastAnchorBox: ScreenTextBox? { anchors[anchors.count - 1] }
@@ -318,6 +367,28 @@ public enum ScreenTextTracker {
             lineCounts.append(ScreenTextMetrics.lineCount(block.text))
             let entry = readings[block.text] ?? (0, readings.count)
             readings[block.text] = (entry.weight + block.confidence, entry.order)
+            chooseReading()
+        }
+
+        /// Takes in a track that starts after this one's last sample, as if
+        /// its blocks had been added one by one.
+        mutating func append(_ later: Builder) {
+            samples += later.samples
+            anchors += later.anchors
+            confidences += later.confidences
+            bestConfidence = max(bestConfidence, later.bestConfidence)
+            readCount += later.readCount
+            members += later.members
+            lineCounts += later.lineCounts
+            for (text, entry) in later.readings.sorted(by: { $0.value.order < $1.value.order }) {
+                let existing = readings[text] ?? (0, readings.count)
+                readings[text] = (existing.weight + entry.weight, existing.order)
+            }
+            chooseReading()
+        }
+
+        /// The reading with the most confidence collected; on a tie, the one seen first.
+        private mutating func chooseReading() {
             let best = readings.max {
                 $0.value.weight != $1.value.weight ? $0.value.weight < $1.value.weight : $0.value.order > $1.value.order
             }
@@ -334,22 +405,14 @@ public enum ScreenTextTracker {
 
         func track(extendedBy frameInterval: Double) -> ScreenTextTrack {
             let boxes = samples.map(\.box)
-            let median = ScreenTextBox(
-                x: ScreenTextMetrics.median(boxes.map(\.x)),
-                y: ScreenTextMetrics.median(boxes.map(\.y)),
-                width: ScreenTextMetrics.median(boxes.map(\.width)),
-                height: ScreenTextMetrics.median(boxes.map(\.height))
-            )
+            let median = Self.median(boxes)
             // Movement is measured on the sure lines where there are some, so
-            // an unsure line coming and going does not make a text move.
+            // an unsure line coming and going does not make a text move, and
+            // on the whole blocks, so a line turning sure (the sure lines'
+            // box takes it in) does not either: the stiller of the two counts.
+            // This holds for every track, joined from pieces or linked whole.
             let anchored = zip(boxes, anchors).map { $1 ?? $0 }
-            let anchorMedian = ScreenTextBox(
-                x: ScreenTextMetrics.median(anchored.map(\.x)),
-                y: ScreenTextMetrics.median(anchored.map(\.y)),
-                width: ScreenTextMetrics.median(anchored.map(\.width)),
-                height: ScreenTextMetrics.median(anchored.map(\.height))
-            )
-            let centre = anchored.map { max(abs($0.midX - anchorMedian.midX), abs($0.midY - anchorMedian.midY)) }.max() ?? 0
+            let centre = min(Self.centreDrift(anchored), Self.centreDrift(boxes))
             // Growth is compared among samples with as many lines: a block that
             // caught one line more is taller without having grown.
             let heightChange = Dictionary(grouping: zip(boxes, lineCounts), by: \.1).values.map { group in
@@ -366,6 +429,22 @@ public enum ScreenTextTracker {
                 drift: ScreenTextTrack.Drift(centre: centre, heightChange: heightChange),
                 meanConfidence: confidences.reduce(0, +) / Double(confidences.count)
             )
+        }
+
+        /// The median of every side.
+        private static func median(_ boxes: [ScreenTextBox]) -> ScreenTextBox {
+            ScreenTextBox(
+                x: ScreenTextMetrics.median(boxes.map(\.x)),
+                y: ScreenTextMetrics.median(boxes.map(\.y)),
+                width: ScreenTextMetrics.median(boxes.map(\.width)),
+                height: ScreenTextMetrics.median(boxes.map(\.height))
+            )
+        }
+
+        /// The farthest a centre is from the median box's.
+        private static func centreDrift(_ boxes: [ScreenTextBox]) -> Double {
+            let middle = median(boxes)
+            return boxes.map { max(abs($0.midX - middle.midX), abs($0.midY - middle.midY)) }.max() ?? 0
         }
     }
 }

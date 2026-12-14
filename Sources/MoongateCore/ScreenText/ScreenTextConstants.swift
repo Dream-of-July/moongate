@@ -29,6 +29,14 @@ public struct ScreenTextConstants: Sendable, Equatable {
     public var linkBoxIoU = 0.5
     /// A track survives this many seconds without being seen.
     public var linkMaximumGap = 1.0
+    /// Tracks of one text that follow each other within `linkMaximumGap`
+    /// are one text when their whole blocks, the last of the one and the
+    /// first of the next, overlap at least this much (IoU). Linking compares
+    /// only the sure lines of a block, so a name card whose second line
+    /// flips between sure and unsure is cut into pieces in one place; this
+    /// joins them. Stricter than `linkBoxIoU`: the same text close by is
+    /// left as it was.
+    public var joinBoxIoU = 0.7
 
     // MARK: Filtering
 

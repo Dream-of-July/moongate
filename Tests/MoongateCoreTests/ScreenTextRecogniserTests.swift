@@ -85,8 +85,8 @@ final class ScreenTextRecogniserTests: XCTestCase {
         XCTAssertEqual(tracks.map(\.end), [2.5, 9.2])
         XCTAssertEqual(tracks[0].duration, 1.5, "three frames half a second apart")
         XCTAssertEqual(
-            ScreenTextRecognitionSettings.recogniserVersion, 3,
-            "tracks of version 1 end a frame early; version 2 dropped every unsure text"
+            ScreenTextRecognitionSettings.recogniserVersion, 4,
+            "tracks of version 1 end a frame early; version 2 dropped every unsure text; version 3 cut name cards into pieces"
         )
     }
 

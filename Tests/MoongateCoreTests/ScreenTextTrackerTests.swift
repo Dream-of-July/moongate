@@ -374,4 +374,150 @@ final class ScreenTextTrackerTests: XCTestCase {
         XCTAssertEqual(sure?.samples.map(\.box), [wide, right, right], "the sure text stays one track")
         XCTAssertEqual(tracks.first { $0 != sure }?.samples.map(\.box), [left, left])
     }
+
+    // MARK: Pieces of one text (2026-12-14)
+
+    /// The カンサイねこ card as read there: the name line sure in every
+    /// reading, the line under it sure only in the reading at 39 s, read
+    /// every 1.5 s and filled in between.
+    private func kansaiCard() -> [ScreenTextObservation] {
+        let names: [Double: Box] = [
+            37.5: Box(x: 0.060, y: 0.785, width: 0.265, height: 0.079),
+            39.0: Box(x: 0.060, y: 0.785, width: 0.263, height: 0.074),
+            40.5: Box(x: 0.060, y: 0.783, width: 0.265, height: 0.078),
+            42.0: Box(x: 0.060, y: 0.783, width: 0.263, height: 0.078),
+        ]
+        let voice = Box(x: 0.050, y: 0.886, width: 0.205, height: 0.073)
+        return stride(from: 37.5, through: 42.0, by: 0.5).flatMap { time -> [ScreenTextObservation] in
+            let reading = names.keys.filter { $0 <= time }.max() ?? 37.5
+            let read = time == reading
+            return [
+                seen(time, "カンサイねこ", names[reading] ?? voice, 0.5, read: read),
+                seen(time, "Cv 清水彩香", time == 42 ? Box(x: 0.050, y: 0.888, width: 0.204, height: 0.073) : voice,
+                     reading == 39 ? 0.5 : 0.3, read: read),
+            ]
+        }
+    }
+
+    func testANameCardWhoseSecondLineTurnsSureAndBackIsOneTrack() throws {
+        let tracks = ScreenTextTracker.tracks(from: kansaiCard(), frameInterval: 0.5)
+        XCTAssertEqual(tracks.map(\.text), ["カンサイねこ\nCv 清水彩香"], "one track, not three back to back")
+        let card = try XCTUnwrap(tracks.first)
+        XCTAssertEqual(card.start, 37.5)
+        XCTAssertEqual(card.end, 42.5)
+        XCTAssertEqual(card.samples.map(\.time), stride(from: 37.5, through: 42.0, by: 0.5).map { $0 })
+        XCTAssertEqual(card.meanConfidence, (7 * 0.4 + 3 * 0.5) / 10, accuracy: 1e-12)
+        XCTAssertLessThan(card.drift.centre, 0.01, "a line turning sure does not make the card move")
+        XCTAssertLessThan(card.drift.heightChange, 0.1)
+        XCTAssertLessThanOrEqual(card.drift.centre, ScreenTextConstants.standard.movingCentreDrift)
+        XCTAssertEqual(ScreenTextTracker.tracks(from: kansaiCard().reversed(), frameInterval: 0.5), tracks)
+
+        var unjoined = ScreenTextConstants.standard
+        unjoined.joinBoxIoU = .infinity
+        XCTAssertEqual(
+            ScreenTextTracker.tracks(from: kansaiCard(), constants: unjoined, frameInterval: 0.5).map(\.start), [37.5, 39, 40.5],
+            "linking alone cuts it where the line under the name turns sure and back"
+        )
+    }
+
+    func testPiecesInDifferentPlacesStayApart() {
+        // The same card, then the same text lower down, back to back.
+        let lower = kansaiCard().map { observation -> ScreenTextObservation in
+            var moved = observation
+            moved.time += 5
+            moved.box.y -= 0.3
+            return moved
+        }
+        let tracks = ScreenTextTracker.tracks(from: kansaiCard() + lower, frameInterval: 0.5)
+        XCTAssertEqual(tracks.map(\.start), [37.5, 42.5])
+        XCTAssertEqual(tracks.map(\.end), [42.5, 47.5])
+
+        // Two of one text at the same time, side by side, are two.
+        let side = Box(x: 0.6, y: 0.1, width: 0.3, height: 0.05)
+        let two = ScreenTextTracker.tracks(from: [0, 0.5, 1].flatMap { [seen($0, "EXIT", sign), seen($0, "EXIT", side)] })
+        XCTAssertEqual(two.map(\.samples.count), [3, 3])
+    }
+
+    func testPiecesTooFarApartInTimeStayApart() {
+        // A card whose line under it turns sure after a gap longer than a track survives.
+        let before = [0, 0.5].flatMap { [seen($0, "NAME", sign, 0.5), seen($0, "voice", Box(x: 0.1, y: 0.16, width: 0.3, height: 0.05), 0.3)] }
+        let after = [1.6, 2.1].flatMap { [seen($0, "NAME", sign, 0.5), seen($0, "voice", Box(x: 0.1, y: 0.16, width: 0.3, height: 0.05), 0.5)] }
+        let tracks = ScreenTextTracker.tracks(from: before + after)
+        XCTAssertEqual(tracks.map(\.text), ["NAME\nvoice", "NAME\nvoice"])
+        XCTAssertEqual(tracks.map(\.start), [0, 1.6])
+    }
+
+    func testAChainOfPiecesIsOneTrack() throws {
+        // The line under the name turns sure, unsure, sure and unsure again:
+        // five pieces back to back, each shorter than linking would bridge.
+        let voice = Box(x: 0.1, y: 0.16, width: 0.3, height: 0.05)
+        let times = stride(from: 0.0, through: 4.5, by: 0.5).map { $0 }
+        let observations = times.flatMap { time -> [ScreenTextObservation] in
+            [seen(time, "NAME", sign, 0.5), seen(time, "voice", voice, Int(time) % 2 == 1 ? 0.5 : 0.3)]
+        }
+        let tracks = ScreenTextTracker.tracks(from: observations, frameInterval: 0.5)
+        XCTAssertEqual(tracks.count, 1)
+        let track = try XCTUnwrap(tracks.first)
+        XCTAssertEqual(track.text, "NAME\nvoice")
+        XCTAssertEqual(track.start, 0)
+        XCTAssertEqual(track.end, 5)
+        XCTAssertEqual(track.samples.count, 10)
+        XCTAssertEqual(track.drift.centre, 0, accuracy: 1e-12)
+
+        var unjoined = ScreenTextConstants.standard
+        unjoined.joinBoxIoU = .infinity
+        XCTAssertEqual(ScreenTextTracker.tracks(from: observations, constants: unjoined).map(\.start), [0, 1, 2, 3, 4])
+    }
+
+    func testTheWeightedMajorityReadsJoinedPieces() throws {
+        // Three pieces; the misreading is the heavier in the first only.
+        let voice = Box(x: 0.1, y: 0.16, width: 0.3, height: 0.05)
+        func card(_ time: Double, _ name: String, voiceSure: Bool) -> [ScreenTextObservation] {
+            [seen(time, name, sign, 0.5), seen(time, "voice", voice, voiceSure ? 0.5 : 0.3)]
+        }
+        let tracks = ScreenTextTracker.tracks(from: card(0, "NAME0", voiceSure: false) + card(0.5, "NAME0", voiceSure: false)
+            + card(1, "NAME", voiceSure: true) + card(1.5, "NAME", voiceSure: true)
+            + card(2, "NAME", voiceSure: false))
+        XCTAssertEqual(tracks.map(\.text), ["NAME\nvoice"], "0.5 + 0.5 + 0.4 against 0.4 + 0.4")
+        XCTAssertEqual(try XCTUnwrap(tracks.first).samples.count, 5)
+    }
+
+    func testALineTurningSureInATrackThatIsNotCutDoesNotMoveIt() throws {
+        // Three lines standing still; the first two always sure, the third
+        // turning sure and back. The sure lines' box grows down and shrinks
+        // (centre 0.155 / 0.185), still overlapping enough to link, so the
+        // track is never cut: the drift is the whole block's, which is still.
+        let lines = (0..<3).map { Box(x: 0.1, y: 0.1 + 0.06 * Double($0), width: 0.3, height: 0.05) }
+        let times = stride(from: 0.0, through: 2.5, by: 0.5).map { $0 }
+        let observations = times.enumerated().flatMap { frame, time -> [ScreenTextObservation] in
+            [seen(time, "NAME", lines[0]), seen(time, "title", lines[1]),
+             seen(time, "voice", lines[2], frame % 2 == 1 ? 0.5 : 0.3)]
+        }
+        var unjoined = ScreenTextConstants.standard
+        unjoined.joinBoxIoU = .infinity
+        XCTAssertEqual(
+            ScreenTextTracker.tracks(from: observations, constants: unjoined, frameInterval: 0.5).map(\.samples.count), [6],
+            "linking alone keeps it one track"
+        )
+        let tracks = ScreenTextTracker.tracks(from: observations, frameInterval: 0.5)
+        XCTAssertEqual(tracks.map(\.text), ["NAME\ntitle\nvoice"])
+        let track = try XCTUnwrap(tracks.first)
+        XCTAssertEqual(track.samples.count, 6)
+        XCTAssertEqual(track.drift.centre, 0, accuracy: 1e-12, "not the sure lines' 0.015")
+        XCTAssertEqual(track.drift.heightChange, 0, accuracy: 1e-12)
+    }
+
+    func testSureTextsWithoutPiecesAreAsBefore() {
+        // Every line sure: linking already gives these tracks; joining leaves them.
+        let lower = Box(x: 0.1, y: 0.3, width: 0.3, height: 0.05)
+        let observations = [0, 0.5, 1, 1.5].flatMap { [seen($0, "OPEN", sign), seen($0, "EXIT", lower, 0.7)] }
+            + [3, 3.5].map { seen($0, "OPEN", sign) }
+            + [4, 4.5].map { seen($0, "SALE", sign, 0.6) }
+        let tracks = ScreenTextTracker.tracks(from: observations, frameInterval: 0.5)
+        XCTAssertEqual(tracks.map(\.text), ["OPEN", "EXIT", "OPEN", "SALE"])
+        XCTAssertEqual(tracks.map(\.start), [0, 0, 3, 4])
+        XCTAssertEqual(tracks.map(\.end), [2, 2, 4, 5])
+        XCTAssertEqual(tracks.map(\.samples.count), [4, 4, 2, 2])
+        XCTAssertEqual(tracks.map(\.drift), Array(repeating: ScreenTextTrack.Drift(), count: 4))
+    }
 }

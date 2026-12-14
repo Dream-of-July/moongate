@@ -8,7 +8,9 @@ public struct ScreenTextRecognitionSettings: Sendable, Equatable {
     /// 2: a track lasts until the frame after the last one it was seen in.
     /// 3: a text read under `ScreenTextConstants.minimumConfidence` stays when
     /// it was read again (tracks of version 2 lack such name cards).
-    public static let recogniserVersion = 3
+    /// 4: pieces of one text back to back in one place are one track
+    /// (`ScreenTextConstants.joinBoxIoU`).
+    public static let recogniserVersion = 4
 
     /// Seconds between sampled frames (2 a second).
     public var sampleInterval = 0.5
