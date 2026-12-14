@@ -31,7 +31,7 @@ The macOS app can now translate text in the picture and explain unfamiliar names
 - Cancelling a task stops reading on-screen text at once.
 - While the Mac prepares text recognition for the first time (a minute or two), the progress bar moves instead of looking stuck.
 - After a restart, an item that failed because of the network, outdated download components or a full disk still says which, with the right button. Update Download Components updates them and then retries.
-- Downloads to an external or second disk are no longer refused for lack of space when there is enough.
+- Downloads to a disk other than the startup disk are no longer refused for lack of space when there is enough.
 - 2K and 4K Automatic downloads prefer H.265. When a video only offers AV1 or VP9 at that size and this Mac can't decode it, the app converts it to H.265 after downloading so it plays in the app. If conversion fails the original is kept, and the item says so, also after a restart.
 - Downloads at 1440p or 4K with Prefer HDR no longer fail with an internal error from the download component. (Windows too.)
 - The command line checks free disk space again for Automatic downloads.
