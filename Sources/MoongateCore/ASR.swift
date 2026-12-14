@@ -7114,9 +7114,31 @@ struct ASRModelDownloadResumeInfo: Codable, Equatable, Sendable {
 /// usable is known about the partial file. The caller verifies the finished file.
 public struct URLSessionASRModelDownloadClient: ASRModelDownloadClient {
     private let session: URLSession
+    private let hostPolicy: ModelDownloadHostPolicy
 
-    public init(session: URLSession = .shared) {
+    /// Downloads only over https, from the hosts `hostPolicy` allows, redirects included.
+    public init(session: URLSession = .shared, hostPolicy: ModelDownloadHostPolicy = .anyHTTPS) {
         self.session = session
+        self.hostPolicy = hostPolicy
+    }
+
+    /// Checks every redirect against the host policy; one that fails it is not followed,
+    /// and the redirect answer then counts as a failed download.
+    final class RedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+        let policy: ModelDownloadHostPolicy
+
+        init(policy: ModelDownloadHostPolicy) {
+            self.policy = policy
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest
+        ) async -> URLRequest? {
+            policy.permits(request.url) ? request : nil
+        }
     }
 
     public func downloadModel(
@@ -7149,6 +7171,10 @@ public struct URLSessionASRModelDownloadClient: ASRModelDownloadClient {
             return
         }
 
+        guard hostPolicy.permits(model.downloadURL) else {
+            throw URLError(.unsupportedURL)
+        }
+        let redirectGuard = RedirectGuard(policy: hostPolicy)
         var request = URLRequest(url: model.downloadURL)
         if existingBytes > 0 {
             request.setValue("bytes=\(existingBytes)-", forHTTPHeaderField: "Range")
@@ -7156,7 +7182,7 @@ public struct URLSessionASRModelDownloadClient: ASRModelDownloadClient {
                 request.setValue(validator, forHTTPHeaderField: "If-Range")
             }
         }
-        var (bytes, response) = try await session.bytes(for: request)
+        var (bytes, response) = try await session.bytes(for: request, delegate: redirectGuard)
         var startOffset: Int64 = 0
         if existingBytes > 0 {
             if let http = response as? HTTPURLResponse, http.statusCode == 206,
@@ -7171,7 +7197,7 @@ public struct URLSessionASRModelDownloadClient: ASRModelDownloadClient {
             } else {
                 // A range that cannot be satisfied or does not fit: ask again for everything.
                 bytes.task.cancel()
-                (bytes, response) = try await session.bytes(for: URLRequest(url: model.downloadURL))
+                (bytes, response) = try await session.bytes(for: URLRequest(url: model.downloadURL), delegate: redirectGuard)
                 startOffset = 0
             }
         }

@@ -96,6 +96,7 @@ struct SettingsView: View {
     @StateObject var recognitionModels = RecognitionModelList()
     @State var pendingModelDeletion: RecognitionModelRow?
     @State var modelImportInProgress = false
+    @State var modelLinkImport: RecognitionModelLinkImport?
 
     // MARK: 账号
     @State var siteLoginStates: [String: CookieExportVerdict] = [:]

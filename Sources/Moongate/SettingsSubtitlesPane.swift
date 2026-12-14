@@ -425,6 +425,10 @@ extension SettingsView {
 
     /// Retry asks again for the model whose download failed, for whatever it was for.
     func retryLocalRecognitionInstall() {
+        if let metadata = localRecognitionDownload.request?.addedFromLink {
+            downloadRecognitionModelFromLink(metadata)
+            return
+        }
         guard let modelID = localRecognitionDownload.modelID else {
             installRecommendedLocalRecognitionModel()
             return
@@ -433,7 +437,7 @@ extension SettingsView {
         installLocalRecognitionModel(id: modelID, origin: origin)
     }
 
-    private func clearLocalRecognitionInstallFailure() {
+    func clearLocalRecognitionInstallFailure() {
         if localRecognitionDownload.phase == .failed {
             localRecognitionDownload.acknowledge()
         }

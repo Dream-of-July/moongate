@@ -339,3 +339,342 @@ public enum CustomASRModelImporter {
         return nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOSPC)
     }
 }
+
+// MARK: - Adding a model from a Hugging Face link
+
+/// A link to a `.bin` file on huggingface.co, as copied from the file page or its
+/// download button: `https://huggingface.co/<org>/<repo>/(resolve|blob)/<rev>/<path>.bin`.
+public struct HuggingFaceModelLink: Equatable, Sendable {
+    public static let host = "huggingface.co"
+
+    public let repository: String
+    /// Percent-encoded, as it appears in the link.
+    public let revision: String
+    /// Percent-encoded path of the file in the repository.
+    public let filePath: String
+
+    public init(repository: String, revision: String, filePath: String) {
+        self.repository = repository
+        self.revision = revision
+        self.filePath = filePath
+    }
+
+    /// The file itself (`resolve`, never the `blob` page).
+    public var resolveURL: URL {
+        URL(string: "https://\(Self.host)/\(repository)/resolve/\(revision)/\(filePath)")!
+    }
+
+    public var fileName: String {
+        let last = filePath.split(separator: "/").last.map(String.init) ?? filePath
+        return last.removingPercentEncoding ?? last
+    }
+
+    /// The same file at one commit, so a download that continues later gets the same bytes.
+    public func pinned(toCommit commit: String) -> HuggingFaceModelLink {
+        HuggingFaceModelLink(repository: repository, revision: commit, filePath: filePath)
+    }
+
+    /// `blob` becomes `resolve` and `?download=true` is dropped; any other query, a
+    /// fragment, `..`, another host, http, or a file that is not `.bin` is refused.
+    public static func parse(_ text: String) -> HuggingFaceModelLink? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = URLComponents(string: trimmed),
+              components.scheme?.lowercased() == "https",
+              components.host?.lowercased() == host,
+              components.user == nil, components.password == nil,
+              components.port == nil || components.port == 443,
+              components.fragment == nil else {
+            return nil
+        }
+        if let query = components.queryItems ?? (components.percentEncodedQuery == nil ? nil : []) {
+            guard query.count == 1, query[0].name == "download", query[0].value == "true" else { return nil }
+        }
+        let parts = components.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        // "", org, repo, kind, revision, path...
+        guard parts.count >= 6, parts[0].isEmpty, parts[3] == "resolve" || parts[3] == "blob" else { return nil }
+        let names = parts[1...2]
+        guard names.allSatisfy(isRepositoryName) else { return nil }
+        let revision = parts[4]
+        let path = Array(parts[5...])
+        guard isSafeSegment(revision, allowsSlash: true), path.allSatisfy({ isSafeSegment($0, allowsSlash: false) }),
+              let last = path.last?.removingPercentEncoding, last.lowercased().hasSuffix(".bin"), last.count > 4 else {
+            return nil
+        }
+        return HuggingFaceModelLink(
+            repository: names.joined(separator: "/"),
+            revision: revision,
+            filePath: path.joined(separator: "/")
+        )
+    }
+
+    private static func isRepositoryName(_ text: String) -> Bool {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")
+        return !text.isEmpty && text != "." && text != ".."
+            && text.unicodeScalars.allSatisfy(allowed.contains)
+    }
+
+    private static func isSafeSegment(_ encoded: String, allowsSlash: Bool) -> Bool {
+        guard let decoded = encoded.removingPercentEncoding, !decoded.isEmpty,
+              !decoded.contains("\\"), !decoded.contains("?"), !decoded.contains("#") else {
+            return false
+        }
+        if decoded.contains("/") && !allowsSlash { return false }
+        return decoded.split(separator: "/", omittingEmptySubsequences: false)
+            .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+    }
+}
+
+/// What Hugging Face says about a linked file before anything is downloaded.
+public struct HuggingFaceModelMetadata: Equatable, Sendable {
+    /// Pinned to the commit Hugging Face answered with, when it named one.
+    public let link: HuggingFaceModelLink
+    public let sizeBytes: Int64
+    public let sha256: String
+
+    public init(link: HuggingFaceModelLink, sizeBytes: Int64, sha256: String) {
+        self.link = link
+        self.sizeBytes = sizeBytes
+        self.sha256 = sha256
+    }
+
+    public var modelID: String { CustomASRModelID.make(sha256: sha256) }
+
+    /// The model the installer downloads: resumed, checked against the SHA-256, and
+    /// placed as `custom/<sha16>.bin`.
+    public var modelInfo: ASRModelInfo {
+        let id = modelID
+        let fileName = String(id.dropFirst(CustomASRModelID.prefix.count)) + ".bin"
+        return ASRModelInfo(
+            id: id,
+            displayName: (link.fileName as NSString).deletingPathExtension,
+            fileName: fileName,
+            downloadURL: link.resolveURL,
+            sizeBytes: sizeBytes,
+            sha256: sha256,
+            memoryRequiredMB: Int((Double(sizeBytes) * 1.3 / 1_048_576).rounded(.up)) + 512,
+            license: "",
+            sourceDescription: CustomASRModelSource.huggingFace.rawValue
+        )
+    }
+}
+
+public enum HuggingFaceLinkError: Error, Equatable, Sendable {
+    case invalidLink
+    case needsLogin
+    case notFound
+    /// No SHA-256 to check the download against.
+    case noChecksum
+    case tooLarge
+    case tooSmall
+    case network
+}
+
+/// Where model files may be downloaded from: https only, and for added models only
+/// Hugging Face and its download hosts.
+public struct ModelDownloadHostPolicy: Equatable, Sendable {
+    /// nil: any host (built-in models, pinned by SHA-256 in the app).
+    public let allowedDomains: [String]?
+
+    public init(allowedDomains: [String]?) {
+        self.allowedDomains = allowedDomains
+    }
+
+    public static let anyHTTPS = ModelDownloadHostPolicy(allowedDomains: nil)
+    public static let huggingFace = ModelDownloadHostPolicy(allowedDomains: ["huggingface.co", "hf.co"])
+
+    public func permits(_ url: URL?) -> Bool {
+        guard let url, url.scheme?.lowercased() == "https", let host = url.host?.lowercased(), !host.isEmpty else {
+            return false
+        }
+        guard let allowedDomains else { return true }
+        return allowedDomains.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+}
+
+/// Asks Hugging Face for a file's size and SHA-256 with one HEAD request, before
+/// anything is downloaded. Redirects on huggingface.co itself (a renamed repository) are
+/// followed; the first one to another host is where the answer is read.
+public struct HuggingFaceModelMetadataClient: Sendable {
+    public static let timeout: TimeInterval = 15
+    static let maximumRedirects = 5
+
+    private let session: URLSession
+    private let userAgent: String
+
+    public init(session: URLSession = HuggingFaceModelMetadataClient.makeSession(), userAgent: String) {
+        self.session = session
+        self.userAgent = userAgent
+    }
+
+    /// No cookies, no cache, no stored credentials.
+    public static func makeSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = timeout
+        configuration.timeoutIntervalForResource = timeout
+        return URLSession(configuration: configuration)
+    }
+
+    public func metadata(
+        for link: HuggingFaceModelLink,
+        maximumFileSize: Int64 = CustomASRModelImporter.maximumFileSize,
+        minimumFileSize: Int64 = CustomASRModelImporter.minimumFileSize
+    ) async throws -> HuggingFaceModelMetadata {
+        var url = link.resolveURL
+        for _ in 0...Self.maximumRedirects {
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.timeout)
+            request.httpMethod = "HEAD"
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            let response: URLResponse
+            do {
+                (_, response) = try await session.data(for: request, delegate: RefuseRedirects.shared)
+            } catch {
+                if error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
+                throw HuggingFaceLinkError.network
+            }
+            guard let http = response as? HTTPURLResponse else { throw HuggingFaceLinkError.network }
+            switch http.statusCode {
+            case 300..<400:
+                guard let location = http.value(forHTTPHeaderField: "Location"),
+                      let target = URL(string: location, relativeTo: url)?.absoluteURL else {
+                    throw HuggingFaceLinkError.network
+                }
+                if target.host?.lowercased() == url.host?.lowercased() {
+                    guard target.scheme?.lowercased() == "https" else { throw HuggingFaceLinkError.network }
+                    url = target
+                    continue
+                }
+                return try Self.metadata(from: http, link: link, maximum: maximumFileSize, minimum: minimumFileSize)
+            case 200..<300:
+                return try Self.metadata(from: http, link: link, maximum: maximumFileSize, minimum: minimumFileSize)
+            case 401, 403:
+                throw Self.isMissing(http) ? HuggingFaceLinkError.notFound : HuggingFaceLinkError.needsLogin
+            case 404, 410:
+                throw HuggingFaceLinkError.notFound
+            default:
+                throw HuggingFaceLinkError.network
+            }
+        }
+        throw HuggingFaceLinkError.network
+    }
+
+    /// Hugging Face answers 401 for a repository that does not exist as well as for one
+    /// that needs a sign-in; its error code tells them apart.
+    static func isMissing(_ response: HTTPURLResponse) -> Bool {
+        let code = response.value(forHTTPHeaderField: "X-Error-Code") ?? ""
+        return ["RepoNotFound", "EntryNotFound", "RevisionNotFound"].contains(code)
+    }
+
+    static func metadata(
+        from response: HTTPURLResponse,
+        link: HuggingFaceModelLink,
+        maximum: Int64,
+        minimum: Int64
+    ) throws -> HuggingFaceModelMetadata {
+        guard let sha256 = sha256(fromETag: response.value(forHTTPHeaderField: "X-Linked-ETag")),
+              let sizeText = response.value(forHTTPHeaderField: "X-Linked-Size"),
+              let size = Int64(sizeText.trimmingCharacters(in: .whitespaces)), size > 0 else {
+            throw HuggingFaceLinkError.noChecksum
+        }
+        if size > maximum { throw HuggingFaceLinkError.tooLarge }
+        if size < minimum { throw HuggingFaceLinkError.tooSmall }
+        let commit = response.value(forHTTPHeaderField: "X-Repo-Commit")?.trimmingCharacters(in: .whitespaces).lowercased()
+        let pinned = commit.flatMap { isHex($0, length: 40) ? link.pinned(toCommit: $0) : nil } ?? link
+        return HuggingFaceModelMetadata(link: pinned, sizeBytes: size, sha256: sha256)
+    }
+
+    /// `"d757…"` or `W/"d757…"` → the 64 hex digits, or nil.
+    static func sha256(fromETag etag: String?) -> String? {
+        guard var value = etag?.trimmingCharacters(in: .whitespaces) else { return nil }
+        if value.hasPrefix("W/") { value.removeFirst(2) }
+        value = value.trimmingCharacters(in: CharacterSet(charactersIn: "\"")).lowercased()
+        return isHex(value, length: 64) ? value : nil
+    }
+
+    static func isHex(_ text: String, length: Int) -> Bool {
+        text.count == length && text.unicodeScalars.allSatisfy { CharacterSet(charactersIn: "0123456789abcdef").contains($0) }
+    }
+
+    /// Every redirect comes back to `metadata(for:)`, which decides.
+    final class RefuseRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+        static let shared = RefuseRedirects()
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest
+        ) async -> URLRequest? {
+            nil
+        }
+    }
+}
+
+public enum HuggingFaceModelImporter {
+    /// Free space the download needs, after what an earlier attempt already has.
+    public static func requiredFreeBytes(for metadata: HuggingFaceModelMetadata, modelsDirectory: URL) -> Int64 {
+        ASRModelStore(directoryURL: customDirectory(modelsDirectory)).requiredFreeBytes(for: metadata.modelInfo)
+    }
+
+    /// Whether the volume has that space now.
+    public static func hasRoom(
+        for metadata: HuggingFaceModelMetadata,
+        modelsDirectory: URL,
+        availableCapacityProvider: (@Sendable (URL) throws -> Int64?)? = nil
+    ) -> Bool {
+        let store = ASRModelStore(directoryURL: customDirectory(modelsDirectory), availableCapacityProvider: availableCapacityProvider)
+        return (try? store.status(for: metadata.modelInfo).state) != .insufficientDiskSpace
+    }
+
+    /// A download the person gave up on after it failed: its partial file goes.
+    public static func discardPartialDownload(of metadata: HuggingFaceModelMetadata, modelsDirectory: URL) {
+        let staged = ASRModelStore(directoryURL: customDirectory(modelsDirectory)).stagedURL(for: metadata.modelInfo)
+        try? FileManager.default.removeItem(at: staged)
+        try? FileManager.default.removeItem(at: ASRModelDownloadResumeInfo.url(forPartialFile: staged))
+    }
+
+    static func customDirectory(_ modelsDirectory: URL) -> URL {
+        modelsDirectory.appendingPathComponent(ASRModelLibrary.customFolderName, isDirectory: true)
+    }
+
+    /// Downloads the file through the model installer (resumable, checked against the
+    /// SHA-256 Hugging Face gave), checks it is a whisper.cpp model, and lists it last.
+    /// A file that is not a model is deleted.
+    public static func install(
+        _ metadata: HuggingFaceModelMetadata,
+        modelsDirectory: URL,
+        downloader: any ASRModelDownloadClient = URLSessionASRModelDownloadClient(hostPolicy: .huggingFace),
+        availableCapacityProvider: (@Sendable (URL) throws -> Int64?)? = nil,
+        now: Date = Date(),
+        progress: @escaping @Sendable (ASRProgress) -> Void
+    ) async throws -> ASRModelStatus {
+        let library = ASRModelLibrary.withAddedModels(directoryURL: modelsDirectory, builtIn: ASRModelManifest(models: []))
+        let model = metadata.modelInfo
+        let store = ASRModelStore(directoryURL: library.customDirectoryURL, availableCapacityProvider: availableCapacityProvider)
+        let installer = ASRModelInstaller(
+            manifest: ASRModelManifest(models: [model]),
+            store: store,
+            downloader: downloader
+        )
+        let status = try await installer.installModel(id: model.id, progress: progress)
+        let header: GGMLModelHeader
+        do {
+            header = try GGMLModelHeader.read(status.installedURL)
+        } catch {
+            try? FileManager.default.removeItem(at: status.installedURL)
+            throw CustomASRModelError.notAModel
+        }
+        let existing = library.registry.load().first { $0.id == model.id }
+        try library.registry.upsert(CustomASRModelRecord(
+            id: model.id,
+            displayName: existing?.displayName ?? model.displayName,
+            fileName: model.fileName,
+            sizeBytes: model.sizeBytes,
+            sha256: model.sha256,
+            source: existing?.source ?? .huggingFace,
+            sourceURL: existing?.sourceURL ?? metadata.link.resolveURL.absoluteString,
+            header: .init(header),
+            addedAt: existing?.addedAt ?? now
+        ))
+        return status
+    }
+}

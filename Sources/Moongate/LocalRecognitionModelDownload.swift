@@ -29,6 +29,8 @@ final class LocalRecognitionModelDownload: ObservableObject {
         var capabilityRequest: LocalRecognitionCapabilitySetupRequest?
         var targetMode: SubtitleRecognitionMode
         var origin: Origin = .capabilitySetup
+        /// A model added from a Hugging Face link: what Retry downloads again.
+        var addedFromLink: HuggingFaceModelMetadata?
     }
 
     enum Phase: Equatable {

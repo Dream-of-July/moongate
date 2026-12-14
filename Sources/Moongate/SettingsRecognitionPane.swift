@@ -56,6 +56,9 @@ extension SettingsView {
                 ForEach(customRecognitionModelRows(snapshot)) { row in
                     recognitionModelRow(row)
                 }
+                if let metadata = pendingLinkDownload(snapshot) {
+                    pendingLinkDownloadRow(metadata)
+                }
             }
             HStack(spacing: Spacing.md) {
                 Spacer(minLength: 0)
@@ -68,6 +71,10 @@ extension SettingsView {
                     Button(localizer.t(L.Models.addFile)) {
                         chooseRecognitionModelFile()
                     }
+                    Button(localizer.t(L.Models.addLink)) {
+                        modelLinkImport = RecognitionModelLinkImport()
+                    }
+                    .disabled(localRecognitionDownload.isRunning)
                 }
                 .fixedSize()
                 .disabled(modelImportInProgress)
@@ -77,6 +84,166 @@ extension SettingsView {
         } footer: {
             Text(localizer.t(L.Models.customFooter))
         }
+        .sheet(isPresented: modelLinkImportBinding) {
+            RecognitionModelLinkSheet(
+                state: Binding(
+                    get: { modelLinkImport ?? RecognitionModelLinkImport() },
+                    set: { modelLinkImport = $0 }
+                ),
+                requiredSpace: { formattedModelSize(HuggingFaceModelImporter.requiredFreeBytes(for: $0, modelsDirectory: localASRModelStoreURL)) },
+                downloadIsBusy: localRecognitionDownload.isRunning,
+                check: checkRecognitionModelLink,
+                download: { metadata in
+                    modelLinkImport = nil
+                    downloadRecognitionModelFromLink(metadata)
+                },
+                cancel: { modelLinkImport = nil }
+            )
+            .environmentObject(localizer)
+        }
+    }
+
+    private var modelLinkImportBinding: Binding<Bool> {
+        Binding(
+            get: { modelLinkImport != nil },
+            set: { if !$0 { modelLinkImport = nil } }
+        )
+    }
+
+    // MARK: Hugging Face 链接
+
+    /// 先只问大小和校验和（HEAD），确认后才下载。同一个文件已经添加过的，直接切过去。
+    func checkRecognitionModelLink(_ text: String) {
+        guard let link = HuggingFaceModelLink.parse(text) else {
+            modelLinkImport?.phase = .failed(L.Models.linkInvalid)
+            return
+        }
+        modelLinkImport?.phase = .checking
+        let directory = localASRModelStoreURL
+        let userAgent = "Moongate/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0")"
+        Task { @MainActor in
+            let result: Result<HuggingFaceModelMetadata, Error>
+            do {
+                result = .success(try await HuggingFaceModelMetadataClient(userAgent: userAgent).metadata(for: link))
+            } catch {
+                result = .failure(error)
+            }
+            // Closed, or the link was edited while checking: this answer is stale.
+            guard modelLinkImport?.phase == .checking, modelLinkImport?.text == text else { return }
+            switch result {
+            case .success(let metadata):
+                let library = ASRModelLibrary.withAddedModels(directoryURL: directory, builtIn: ASRModelManifest(models: []))
+                if let path = library.installedPath(id: metadata.modelID) {
+                    modelLinkImport = nil
+                    draft = RecognitionModelChoice.settings(
+                        draft,
+                        afterModelListDownload: .init(modelID: metadata.modelID, installedPath: path)
+                    )
+                    return
+                }
+                modelLinkImport?.phase = HuggingFaceModelImporter.hasRoom(for: metadata, modelsDirectory: directory)
+                    ? .confirming(metadata)
+                    : .failed(L.Models.importNoSpace)
+            case .failure(let error):
+                modelLinkImport?.phase = .failed(Self.linkMessageKey(for: error))
+            }
+        }
+    }
+
+    nonisolated static func linkMessageKey(for error: Error) -> String {
+        switch error as? HuggingFaceLinkError {
+        case .invalidLink?: return L.Models.linkInvalid
+        case .needsLogin?: return L.Models.linkNeedsLogin
+        case .notFound?: return L.Models.linkNotFound
+        case .noChecksum?: return L.Models.linkNoChecksum
+        case .tooLarge?: return L.Models.linkTooLarge
+        case .tooSmall?: return L.Models.importNotModel
+        case .network?, nil: return L.Models.linkNetwork
+        }
+    }
+
+    /// 走和内置模型同一个下载：关掉设置也会下完，可以取消、失败可以重试，下完切到这个模型。
+    func downloadRecognitionModelFromLink(_ metadata: HuggingFaceModelMetadata) {
+        guard !localRecognitionDownload.isRunning else { return }
+        clearLocalRecognitionInstallFailure()
+        model.settingsNotice = nil
+        let storeURL = localASRModelStoreURL
+        let model = model
+        localRecognitionDownload.start(
+            modelID: metadata.modelID,
+            request: .init(
+                capabilityRequest: nil,
+                targetMode: localRecognitionTargetMode,
+                origin: .modelList,
+                addedFromLink: metadata
+            ),
+            install: { _, progress in
+                do {
+                    return try await HuggingFaceModelImporter.install(metadata, modelsDirectory: storeURL, progress: progress)
+                } catch CustomASRModelError.notAModel {
+                    await MainActor.run { model.settingsNotice = CoreL10n.t(L.Models.importNotModel) }
+                    throw CustomASRModelError.notAModel
+                }
+            },
+            finishUnattended: { outcome, request in
+                Self.applyFinishedLocalRecognitionDownload(outcome, request: request, to: model)
+            }
+        )
+    }
+
+    /// The link download in progress or failed, until its model is in the list.
+    private func pendingLinkDownload(_ snapshot: RecognitionModelList.Snapshot) -> HuggingFaceModelMetadata? {
+        let download = localRecognitionDownload
+        guard let metadata = download.request?.addedFromLink, download.modelID == metadata.modelID else { return nil }
+        switch download.phase {
+        case .downloading, .cancelling, .failed:
+            return metadata
+        case .idle, .finished:
+            return nil
+        }
+    }
+
+    private func pendingLinkDownloadRow(_ metadata: HuggingFaceModelMetadata) -> some View {
+        let download = localRecognitionDownload
+        return LabeledContent {
+            switch download.phase {
+            case .downloading(let fraction):
+                HStack(spacing: Spacing.sm) {
+                    ProgressView(value: fraction ?? 0)
+                        .frame(width: 96)
+                    cancelDownloadButton { cancelLocalRecognitionInstall() }
+                }
+            case .failed:
+                HStack(spacing: Spacing.sm) {
+                    Button(localizer.t(L.Common.retry)) {
+                        retryLocalRecognitionInstall()
+                    }
+                    cancelDownloadButton {
+                        localRecognitionDownload.acknowledge()
+                        HuggingFaceModelImporter.discardPartialDownload(of: metadata, modelsDirectory: localASRModelStoreURL)
+                    }
+                }
+            case .cancelling, .idle, .finished:
+                ProgressView().controlSize(.small)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: Spacing.xxs) {
+                Text(metadata.modelInfo.displayName)
+                Text("\(localizer.t(L.Models.noteCustomLink)) · \(formattedModelSize(metadata.sizeBytes))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func cancelDownloadButton(_ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(localizer.t(L.Models.cancelDownload))
+        .help(localizer.t(L.Models.cancelDownload))
     }
 
     private func customRecognitionModelRows(_ snapshot: RecognitionModelList.Snapshot) -> [RecognitionModelRow] {
@@ -134,7 +301,7 @@ extension SettingsView {
         }
     }
 
-    static func importMessageKey(for error: Error) -> String {
+    nonisolated static func importMessageKey(for error: Error) -> String {
         switch error as? CustomASRModelError {
         case .notAModel?, .tooSmall?, .tooLarge?:
             return L.Models.importNotModel
@@ -264,15 +431,7 @@ extension SettingsView {
             HStack(spacing: Spacing.sm) {
                 ProgressView(value: fraction ?? 0)
                     .frame(width: 96)
-                Button {
-                    cancelLocalRecognitionInstall()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(localizer.t(L.Models.cancelDownload))
-                .help(localizer.t(L.Models.cancelDownload))
+                cancelDownloadButton { cancelLocalRecognitionInstall() }
             }
         } else if isThisDownload, download.phase == .cancelling {
             ProgressView().controlSize(.small)
@@ -366,5 +525,122 @@ extension SettingsView {
         }
         localASRModelCatalogVersion += 1
         storageSizes["asrModels"] = nil
+    }
+}
+
+// MARK: - 从 Hugging Face 链接添加
+
+/// The link sheet: paste, check (size and checksum only), confirm, then download.
+struct RecognitionModelLinkImport: Equatable {
+    enum Phase: Equatable {
+        case editing
+        case checking
+        case confirming(HuggingFaceModelMetadata)
+        /// A localization key.
+        case failed(String)
+    }
+
+    var text = ""
+    var phase: Phase = .editing
+}
+
+struct RecognitionModelLinkSheet: View {
+    @EnvironmentObject private var localizer: Localizer
+    @Binding var state: RecognitionModelLinkImport
+    let requiredSpace: (HuggingFaceModelMetadata) -> String
+    let downloadIsBusy: Bool
+    let check: (String) -> Void
+    let download: (HuggingFaceModelMetadata) -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.md) {
+            Text(localizer.t(L.Models.linkTitle))
+                .font(.headline)
+            if case .confirming(let metadata) = state.phase {
+                VStack(alignment: .leading, spacing: Spacing.xs) {
+                    Text(metadata.modelInfo.displayName)
+                        .fontWeight(.medium)
+                    Text(localizer.t(
+                        L.Models.linkConfirm,
+                        ByteCountFormatter.string(fromByteCount: metadata.sizeBytes, countStyle: .file),
+                        requiredSpace(metadata)
+                    ))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                TextField(localizer.t(L.Models.linkField), text: textBinding, prompt: Text("https://huggingface.co/…"))
+                    .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
+                    .disabled(state.phase == .checking)
+                    .onSubmit(proceed)
+                statusLine
+            }
+            HStack {
+                Spacer(minLength: 0)
+                Button(localizer.t(L.Common.cancel), action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                Button(primaryTitle, action: proceed)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canProceed)
+            }
+        }
+        .padding(Spacing.xl)
+        .frame(width: 440)
+    }
+
+    @ViewBuilder
+    private var statusLine: some View {
+        switch state.phase {
+        case .checking:
+            HStack(spacing: Spacing.sm) {
+                ProgressView().controlSize(.small)
+                Text(localizer.t(L.Models.linkChecking))
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        case .failed(let key):
+            Text(localizer.t(key))
+                .font(.callout)
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+        case .editing, .confirming:
+            Text(localizer.t(L.Models.linkHint))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var textBinding: Binding<String> {
+        Binding(
+            get: { state.text },
+            set: {
+                state.text = $0
+                if case .failed = state.phase { state.phase = .editing }
+            }
+        )
+    }
+
+    private var primaryTitle: String {
+        if case .confirming = state.phase { return localizer.t(L.Models.download) }
+        return localizer.t(L.Models.linkContinue)
+    }
+
+    private var canProceed: Bool {
+        switch state.phase {
+        case .confirming: return !downloadIsBusy
+        case .checking: return false
+        case .editing, .failed: return !state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    private func proceed() {
+        guard canProceed else { return }
+        if case .confirming(let metadata) = state.phase {
+            download(metadata)
+        } else {
+            check(state.text)
+        }
     }
 }
