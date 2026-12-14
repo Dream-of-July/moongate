@@ -21,69 +21,6 @@ struct MainTabs: View {
     }
 }
 
-/// Shared toolbar: the Mac's state, which opens the device sheet.
-struct MacToolbar: ToolbarContent {
-    @Environment(AppModel.self) private var model
-    @Binding var showingMac: Bool
-
-    var body: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            Button { showingMac = true } label: {
-                Image(systemName: "laptopcomputer")
-                    .overlay(alignment: .bottomTrailing) {
-                        Circle()
-                            .fill(dotColor)
-                            .frame(width: 7, height: 7)
-                            .offset(x: 3, y: 2)
-                    }
-            }
-            .accessibilityLabel(accessibilityText)
-        }
-    }
-
-    private var dotColor: Color {
-        switch model.link {
-        case .online: return .green
-        case .connecting: return .orange
-        case .offline, .unpaired: return .gray
-        }
-    }
-
-    private var accessibilityText: String {
-        switch model.link {
-        case .online: return "Mac 已连接"
-        case .connecting: return "正在连接 Mac"
-        case .offline, .unpaired: return "Mac 不在线"
-        }
-    }
-}
-
-/// One line at the top when the Mac cannot be reached; the cached library
-/// stays browsable under it.
-struct OfflineNotice: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        if case .offline = model.link {
-            HStack(spacing: 10) {
-                Image(systemName: "wifi.slash")
-                Text("Mac 未连接").lineLimit(1)
-                Spacer(minLength: 4)
-                Button("重试") { model.connect() }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
-            }
-            .font(.footnote)
-            .padding(.leading, 14)
-            .padding(.trailing, 8)
-            .padding(.vertical, 8)
-            .glassEffect(.regular, in: .capsule)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 4)
-        }
-    }
-}
-
 /// Destinations every tab pushes the same way.
 struct ItemNavigation: ViewModifier {
     let namespace: Namespace.ID

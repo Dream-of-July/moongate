@@ -1,9 +1,33 @@
 import AVFoundation
 import MoongateRemoteCore
 import SwiftUI
+import UIKit
+
+/// Browse screens stay upright, like Music and the TV app; only the player
+/// turns. The player widens the mask while it is on screen.
+@MainActor
+enum OrientationLock {
+    nonisolated(unsafe) private(set) static var mask: UIInterfaceOrientationMask = .portrait
+
+    static func set(_ newMask: UIInterfaceOrientationMask) {
+        mask = newMask
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            for window in scene.windows {
+                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+        }
+    }
+}
+
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        OrientationLock.mask
+    }
+}
 
 @main
 struct MoongateCompanionApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = AppModel()
     @Environment(\.scenePhase) private var scenePhase
 

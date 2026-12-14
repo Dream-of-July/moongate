@@ -38,7 +38,10 @@ struct PlayerScreen: View {
             .onChange(of: landscape) { _, _ in showControls() }
         }
         .preferredColorScheme(.dark)
-        .onAppear { showControls() }
+        .onAppear {
+            OrientationLock.set(.allButUpsideDown)
+            showControls()
+        }
         .onChange(of: controller.isPlaying) { _, playing in
             if playing { scheduleHide() } else { showControls(autoHide: false) }
         }
@@ -166,10 +169,12 @@ struct PlayerScreen: View {
 
     private func close() {
         hideTask?.cancel()
-        let wasLandscape = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.effectiveGeometry.interfaceOrientation.isLandscape == true
         PlayerPresenter.shared.close()
-        if wasLandscape, UIDevice.current.orientation.isPortrait || !UIDevice.current.orientation.isValidInterfaceOrientation {
-            rotate(to: .portrait)
+        // Browse screens are portrait only: turn back on the way out.
+        OrientationLock.set(.portrait)
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+           scene.effectiveGeometry.interfaceOrientation.isLandscape {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
         }
     }
 
@@ -180,7 +185,8 @@ struct PlayerScreen: View {
         // phone still works.
         Task {
             try? await Task.sleep(for: .milliseconds(600))
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .allButUpsideDown)) { _ in }
+            guard PlayerPresenter.shared.controller != nil else { return }
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: OrientationLock.mask)) { _ in }
         }
     }
 }
