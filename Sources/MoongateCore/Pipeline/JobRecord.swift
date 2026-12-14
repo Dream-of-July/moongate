@@ -243,6 +243,11 @@ public struct JobRecord: Codable, Equatable, Sendable {
     public var playbackConversionKeptOriginal: Bool?
     public var artifacts: [Artifact]
     public var downloadedVideo: String?
+    /// The H.265 file a playback conversion that ran in the background finished, while
+    /// the task had not taken it into its files yet. A resumed task takes it (when it is
+    /// still there and is H.265) instead of converting again. nil (left out of the file)
+    /// otherwise; builds that predate the key ignore it.
+    public var conversionOutput: String?
     /// The cloud-recognition subtitle this task already paid for.
     public var cloudRecognitionSubtitle: String?
     /// The translated subtitle this task already paid for.
@@ -264,7 +269,7 @@ public struct JobRecord: Codable, Equatable, Sendable {
         case id, libraryItemID, libraryVersionID, kind, title, sourceURLIsReplayable
         case request, info, subtitleMode, settings, stage, phase, isPaused, isConversionPending
         case playbackConversionKeptOriginal
-        case artifacts, downloadedVideo, cloudRecognitionSubtitle, translatedSubtitle
+        case artifacts, downloadedVideo, conversionOutput, cloudRecognitionSubtitle, translatedSubtitle
         case paidStagesStarted, awaitingConfirmation, executedModels, failure, attempt, updatedAt
     }
 
@@ -320,6 +325,7 @@ public struct JobRecord: Codable, Equatable, Sendable {
             return Artifact(role: role, path: file.path, size: size)
         }
         downloadedVideo = item.downloadedVideo?.path
+        conversionOutput = item.conversionOutput?.path
         cloudRecognitionSubtitle = item.cloudRecognitionSubtitle?.path
         translatedSubtitle = item.translatedSubtitle?.path
         var started = item.paidStagesStarted

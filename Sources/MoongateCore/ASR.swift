@@ -4924,19 +4924,31 @@ public struct ProcessASRAudioExtractor: ASRAudioExtractor {
             withIntermediateDirectories: true
         )
         progress(ASRProgress(phase: .audioExtract, completedUnits: 0, totalUnits: 1))
+        // ffmpeg writes beside the final name, and the file moves there only once it is
+        // complete: a run killed half-way never leaves a short file that the next run would
+        // reuse as done (the generator reuses a wav that exists).
+        let partialURL = plan.outputURL.deletingLastPathComponent().appendingPathComponent(
+            ".\(plan.outputURL.deletingPathExtension().lastPathComponent).\(UUID().uuidString).partial.\(plan.outputURL.pathExtension)"
+        )
+        let writing = ASRAudioExtractionPlan(ffmpegURL: plan.ffmpegURL, inputURL: plan.inputURL, outputURL: partialURL)
+        defer { try? FileManager.default.removeItem(at: partialURL) }
         let result = try await LocalRecognitionProcess.run(
-            executableURL: plan.ffmpegURL,
-            arguments: plan.arguments,
-            outputURL: plan.outputURL,
+            executableURL: writing.ffmpegURL,
+            arguments: writing.arguments,
+            outputURL: writing.outputURL,
             control: control,
             watchdog: watchdog
         )
         guard result.status == 0 else {
             throw ASRAudioExtractorError.processFailed(status: result.status, stderrTail: result.stderrTail)
         }
-        guard FileManager.default.fileExists(atPath: plan.outputURL.path) else {
+        guard FileManager.default.fileExists(atPath: partialURL.path) else {
             throw ASRAudioExtractorError.missingOutput(plan.outputURL)
         }
+        if FileManager.default.fileExists(atPath: plan.outputURL.path) {
+            try? FileManager.default.removeItem(at: plan.outputURL)
+        }
+        try FileManager.default.moveItem(at: partialURL, to: plan.outputURL)
         progress(ASRProgress(phase: .audioExtract, completedUnits: 1, totalUnits: 1))
         return plan.outputURL
     }

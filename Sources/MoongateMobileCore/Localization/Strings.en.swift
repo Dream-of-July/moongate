@@ -473,6 +473,7 @@ extension LocalizationTables {
         L.Library.transcribing: "Recognizing subtitles",
         L.Library.translating: "Translating subtitles",
         L.Library.transcoding: "Converting",
+        L.Library.backgroundConversion: "Converting %d%%",
         L.Library.burning: "Burning in subtitles",
         L.Library.partialSuccess: "Video saved, subtitles incomplete",
         L.Library.interrupted: "Interrupted",

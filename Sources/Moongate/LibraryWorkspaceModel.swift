@@ -165,6 +165,9 @@ final class LibraryWorkspaceModel: ObservableObject {
         /// The target language of the video's own subtitle the person has not chosen
         /// about yet (use it, or translate with AI). nil: nothing to ask.
         var platformSubtitleQuestion: String? = nil
+        /// How far the 2K/4K playback conversion is while it runs behind another step.
+        /// nil while none does (the conversion in front shows as the stage itself).
+        var backgroundConversionFraction: Double? = nil
     }
 
     /// Whether the bars should animate rather than show a fraction. Only the on-screen
@@ -2968,6 +2971,7 @@ private struct QueueLibrarySnapshot: Sendable {
     let isProgressIndeterminate: Bool
     let screenTextNote: String?
     let platformSubtitleQuestion: String?
+    let backgroundConversionFraction: Double?
     /// The task's 2K/4K playback conversion failed and the original was kept.
     /// Saved on the version, so the library still says so after a restart.
     let playbackConversionKeptOriginal: Bool
@@ -3006,6 +3010,7 @@ private struct QueueLibrarySnapshot: Sendable {
         )
         screenTextNote = Self.screenTextNote(for: item)
         platformSubtitleQuestion = Self.platformSubtitleQuestion(for: item)
+        backgroundConversionFraction = item.progressPhase == .transcode ? nil : item.backgroundConversionProgress
         playbackConversionKeptOriginal = item.playbackConversionNote != nil
         createdAt = now
         updatedAt = now
@@ -3252,7 +3257,8 @@ private extension LibraryWorkspaceModel.LiveQueueDetails {
             phaseStatus: snapshot.phaseStatus,
             isProgressIndeterminate: snapshot.isProgressIndeterminate,
             screenTextNote: snapshot.screenTextNote,
-            platformSubtitleQuestion: snapshot.platformSubtitleQuestion
+            platformSubtitleQuestion: snapshot.platformSubtitleQuestion,
+            backgroundConversionFraction: snapshot.backgroundConversionFraction
         )
     }
 }

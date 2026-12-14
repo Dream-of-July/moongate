@@ -176,6 +176,43 @@ public enum QueueProgressEstimator {
         return max(previous, computed)
     }
 
+    /// The same, with phases that run beside the current one (the 2K/4K playback
+    /// conversion while subtitles are recognised or translated). Each counts with its own
+    /// fraction: one ordered before the current phase is taken out of "already done"
+    /// first, one ordered after it only adds. The current phase itself is never counted
+    /// twice. Without concurrent phases this is exactly the overload above.
+    public static func taskOverallProgress(
+        workPlan: TaskWorkPlan,
+        currentPhase: QueueProgressPhase?,
+        phaseProgress: Double?,
+        concurrentPhaseProgress: [QueueProgressPhase: Double],
+        previousOverallProgress: Double?
+    ) -> Double? {
+        guard !concurrentPhaseProgress.isEmpty else {
+            return taskOverallProgress(
+                workPlan: workPlan,
+                currentPhase: currentPhase,
+                phaseProgress: phaseProgress,
+                previousOverallProgress: previousOverallProgress
+            )
+        }
+        guard workPlan.totalUnits > 0 else { return previousOverallProgress }
+        guard let currentPhase,
+              let index = workPlan.phases.firstIndex(where: { $0.phase == currentPhase }) else {
+            return previousOverallProgress
+        }
+        let current = normalizedFraction(phaseProgress) ?? 0
+        var doneUnits = workPlan.phases[..<index].map(\.units).reduce(0, +)
+        for (offset, phase) in workPlan.phases.enumerated() where offset != index {
+            guard let fraction = normalizedFraction(concurrentPhaseProgress[phase.phase]) else { continue }
+            if offset < index { doneUnits -= phase.units }
+            doneUnits += fraction * phase.units
+        }
+        let computed = min(max((doneUnits + current * workPlan.phases[index].units) / workPlan.totalUnits, 0), 1)
+        guard let previous = normalizedFraction(previousOverallProgress) else { return computed }
+        return max(previous, computed)
+    }
+
     public static func parseEtaSeconds(_ text: String?) -> Double? {
         guard let raw = text?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty,

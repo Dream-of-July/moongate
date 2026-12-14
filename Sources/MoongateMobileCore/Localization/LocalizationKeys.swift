@@ -512,6 +512,8 @@ public enum L {
         public static let transcribing = "L.Library.Transcribing"
         public static let translating = "L.Library.Translating"
         public static let transcoding = "L.Library.Transcoding"
+        /// The 2K/4K playback conversion behind the step in front, with its percentage.
+        public static let backgroundConversion = "L.Library.BackgroundConversion"
         public static let burning = "L.Library.Burning"
         public static let partialSuccess = "L.Library.PartialSuccess"
         public static let interrupted = "L.Library.Interrupted"

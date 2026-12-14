@@ -91,6 +91,15 @@ public final class PipelineRunner {
         /// A conversion started and has not finished. A retry then converts
         /// the file that is already here instead of downloading it again.
         public var isConversionPending = false
+        /// How far the 2K/4K playback conversion is (0...1) while it runs behind another
+        /// step: subtitles are recognised and translated meanwhile. nil while no
+        /// conversion runs in the background, and while the task waits for it in front.
+        /// In memory only.
+        public var backgroundConversionProgress: Double? = nil
+        /// The H.265 file a background playback conversion finished before the task took
+        /// it into its files (it does so at its next step). The job record keeps it, so a
+        /// task resumed after a force quit takes it instead of converting again.
+        public var conversionOutput: URL? = nil
         /// 仅在对应引擎真正被调用后写入。配置模型与实际调用模型
         /// 分开保存，避免资料库把待开始草稿误标为已执行的模型。
         public var executedModels: LibraryActualModels = .init()
@@ -170,7 +179,10 @@ public final class PipelineRunner {
             return KeepAwakeTracker.TaskActivity(
                 id: id,
                 isRunning: isWorking && !isPaused,
-                stage: "\(stage)/\(progressPhase?.rawValue ?? "")/\(isPostDownloadProcessing)",
+                stage: "\(stage)/\(progressPhase?.rawValue ?? "")/\(isPostDownloadProcessing)"
+                    // A conversion behind another step counts as progress too: the step in
+                    // front may wait for a slot for longer than the stall limit.
+                    + (backgroundConversionProgress.map { "/conversion \(Int(($0 * 100).rounded(.down)))" } ?? ""),
                 progress: progress,
                 transferTicks: transferTicks
             )
@@ -203,7 +215,7 @@ public final class PipelineRunner {
     /// A single pipeline attempt. The queue item stays editable only until this
     /// context is created; later updates must not leak into an already-started
     /// Task, including one that has not yet reached its first await.
-    private struct RunContext {
+    struct RunContext {
         let id: UUID
         let generation: Int
         let control: TaskControlToken
@@ -222,7 +234,7 @@ public final class PipelineRunner {
     /// ASR can be reconfigured in Settings while another item is running.
     /// Keep the concrete generators in the run context so that a started task
     /// never changes model or transport half-way through its pipeline.
-    private struct ASRRunResources {
+    struct ASRRunResources {
         let local: (any LocalASRSubtitleGenerator)?
         let cloud: (any CloudASRSubtitleGenerator)?
         let localModelLabel: String?
@@ -261,7 +273,7 @@ public final class PipelineRunner {
     }
 
     private let engine: any DownloadEngine
-    private lazy var downloadPool = StageSlotPool { [weak self] in self?.maxConcurrentDownloads ?? 3 }
+    lazy var downloadPool = StageSlotPool { [weak self] in self?.maxConcurrentDownloads ?? 3 }
     private lazy var burnPool = StageSlotPool { [weak self] in self?.effectiveBurnCapacity ?? 2 }
     /// 翻译并发固定 2（每项内部还有 3 路分块并行，再高容易撞网关限流）。
     private lazy var translatePool = StageSlotPool { 2 }
@@ -269,14 +281,21 @@ public final class PipelineRunner {
     private lazy var screenTextPool = StageSlotPool { 1 }
     /// 正在占用槽位的项（暂停让位 / 阶段结束释放用）。带代际：重试后旧流水线的
     /// 延迟释放不得动新代际刚领到的槽位。
-    private var holdingPool: [UUID: (generation: Int, pool: StageSlotPool)] = [:]
+    var holdingPool: [UUID: (generation: Int, pool: StageSlotPool)] = [:]
     /// 暂停时让出的槽位池：恢复时需先重新领到槽位再 SIGCONT。
-    private var resumePool: [UUID: (generation: Int, pool: StageSlotPool)] = [:]
+    var resumePool: [UUID: (generation: Int, pool: StageSlotPool)] = [:]
+    /// The 2K/4K playback conversion each running task has behind its other steps (see
+    /// `PipelineRunner+BackgroundConversion.swift`).
+    var backgroundConversions: [UUID: BackgroundPlaybackConversion] = [:]
+    /// The download slot a background conversion holds, like `holdingPool` for the steps
+    /// in front, and the one it gave up while its task is paused, like `resumePool`.
+    var conversionHolding: [UUID: (generation: Int, pool: StageSlotPool)] = [:]
+    var conversionResumePool: [UUID: (generation: Int, pool: StageSlotPool)] = [:]
     /// Which tasks delivered a downloaded file. A second download of the same
     /// video may reuse the file of an earlier one.
     private var downloadedBy: [URL: Set<UUID>] = [:]
-    private var progressPhaseStarts: [UUID: (generation: Int, phase: QueueProgressPhase, startedAt: Date)] = [:]
-    private var phaseDurationSamples: [QueueProgressPhase: [Double]] = [:]
+    var progressPhaseStarts: [UUID: (generation: Int, phase: QueueProgressPhase, startedAt: Date)] = [:]
+    var phaseDurationSamples: [QueueProgressPhase: [Double]] = [:]
     private var localASRGenerator: (any LocalASRSubtitleGenerator)?
     private var cloudASRGenerator: (any CloudASRSubtitleGenerator)?
     private let localASRRunProvider: ((AppSettings) -> (any LocalASRSubtitleGenerator)?)?
@@ -450,12 +469,12 @@ public final class PipelineRunner {
 
     // MARK: - 槽位辅助
 
-    private func runMatches(_ context: RunContext) -> Bool {
+    func runMatches(_ context: RunContext) -> Bool {
         guard let current = item(context.id) else { return false }
         return current.generation == context.generation && current.control === context.control
     }
 
-    private func isRunActive(id: UUID, generation: Int, control: TaskControlToken) -> Bool {
+    func isRunActive(id: UUID, generation: Int, control: TaskControlToken) -> Bool {
         guard let current = item(id) else { return false }
         return current.generation == generation
             && current.control === control
@@ -464,10 +483,10 @@ public final class PipelineRunner {
     }
 
     /// Returns false for an obsolete or cancelled attempt. Cancellation is
-    /// settled by runPipeline's outer defer, after any nested slot release has
+    /// settled by runPipelineAndSettle, after any nested slot release has
     /// converged, so the visible state cannot outrun the actual pipeline.
     @discardableResult
-    private func ensureRunActive(_ context: RunContext) -> Bool {
+    func ensureRunActive(_ context: RunContext) -> Bool {
         isRunActive(id: context.id, generation: context.generation, control: context.control)
     }
 
@@ -601,7 +620,7 @@ public final class PipelineRunner {
         )
     }
 
-    private static func workPlan(
+    static func workPlan(
         for request: DownloadRequest,
         mode: ChineseSubtitleMode,
         settings: AppSettings? = nil,
@@ -966,7 +985,7 @@ public final class PipelineRunner {
         notifiedTerminalIDs.remove(id)
         let task = Task { [weak self] in
             guard let self else { return }
-            await self.runPipeline(context)
+            await self.runPipelineAndSettle(context)
         }
         update(id) { $0.task = task }
         return true
@@ -1013,17 +1032,23 @@ public final class PipelineRunner {
         return started
     }
 
-    /// Runs one immutable configuration snapshot for a queue generation.
-    private func runPipeline(_ context: RunContext) async {
-        defer {
-            // Nested stage defers run first; don't expose a terminal cancel
-            // until the pool bookkeeping for this run has converged.
-            releaseSlot(context.id, generation: context.generation)
-            if resumePool[context.id]?.generation == context.generation {
-                resumePool.removeValue(forKey: context.id)
-            }
-            settleRunCancellationIfNeeded(context)
+    /// Runs one immutable configuration snapshot for a queue generation, then settles it.
+    private func runPipelineAndSettle(_ context: RunContext) async {
+        await self.runPipeline(context)
+        // Every end of the run waited for a background playback conversion; one still
+        // running here belongs to a cancelled or replaced run. It stops before the cancel
+        // shows, so the visible state cannot outrun its ffmpeg either.
+        await endBackgroundConversion(context)
+        // Nested stage defers ran first; don't expose a terminal cancel
+        // until the pool bookkeeping for this run has converged.
+        releaseSlot(context.id, generation: context.generation)
+        if resumePool[context.id]?.generation == context.generation {
+            resumePool.removeValue(forKey: context.id)
         }
+        settleRunCancellationIfNeeded(context)
+    }
+
+    private func runPipeline(_ context: RunContext) async {
         guard ensureRunActive(context), let info = item(context.id)?.info else { return }
         let id = context.id
         let control = context.control
@@ -1046,6 +1071,7 @@ public final class PipelineRunner {
                     workPlan: $0.workPlan,
                     currentPhase: .download,
                     phaseProgress: 1,
+                    concurrentPhaseProgress: Self.concurrentPhaseProgress(of: $0),
                     previousOverallProgress: $0.overallProgress
                 )
                 $0.clearProgress()
@@ -1082,8 +1108,10 @@ public final class PipelineRunner {
                 // before its H.265 label was changed.
                 await relabelHEVCIfNeeded(downloadFiles, control: control)
                 guard ensureRunActive(context) else { return }
-                // …or before its 2K/4K playback conversion finished.
-                if item(id)?.isConversionPending == true {
+                // …or before its 2K/4K playback conversion finished. One that finished in
+                // the background before a force quit is taken as it is.
+                if item(id)?.isConversionPending == true,
+                   !(await adoptFinishedConversionOutput(&downloadFiles, context: context)) {
                     do {
                         try await acquireSlot(
                             downloadPool,
@@ -1091,9 +1119,13 @@ public final class PipelineRunner {
                             waitingText: CoreL10n.t(L.Queue.waitingForDownloadSlot)
                         )
                         defer { releaseSlot(id, generation: generation) }
-                        downloadFiles = try await convertForPlaybackIfNeeded(
-                            downloadFiles, context: context, control: control
-                        )
+                        if convertsPlaybackInBackground(context) {
+                            try await startPlaybackConversionIfNeeded(downloadFiles, context: context)
+                        } else {
+                            downloadFiles = try await convertForPlaybackIfNeeded(
+                                downloadFiles, context: context, control: control
+                            )
+                        }
                     } catch {
                         finishPipelineFailure(id: id, generation: generation, error: error)
                         return
@@ -1139,9 +1171,15 @@ public final class PipelineRunner {
                 if !Transcoder.needsProcessing(request.outputFormat) {
                     await relabelHEVCIfNeeded(downloadFiles, control: control)
                     guard ensureRunActive(context) else { return }
-                    downloadFiles = try await convertForPlaybackIfNeeded(
-                        downloadFiles, context: context, control: control
-                    )
+                    if convertsPlaybackInBackground(context) {
+                        // Recognising and translating the subtitles start right away; the
+                        // steps that read the picture wait for the conversion.
+                        try await startPlaybackConversionIfNeeded(downloadFiles, context: context)
+                    } else {
+                        downloadFiles = try await convertForPlaybackIfNeeded(
+                            downloadFiles, context: context, control: control
+                        )
+                    }
                 }
                 // Downloads and isolated reprocesses share this path, so a
                 // non-original output is converted exactly once in either case.
@@ -1187,10 +1225,13 @@ public final class PipelineRunner {
         } catch {
             guard runMatches(context) else { return }
             if let required = error as? PaidStageConfirmationRequired {
+                await abandonPlaybackConversion(&downloadFiles, context: context)
+                guard runMatches(context) else { return }
                 settleAwaitingConfirmation(id, generation: generation, stage: required.stage,
                                            files: item(id)?.resultFiles ?? downloadFiles)
                 return
             }
+            guard await joinPlaybackConversion(&downloadFiles, context: context) else { return }
             settlePartial(
                 id,
                 generation: generation,
@@ -1208,6 +1249,7 @@ public final class PipelineRunner {
 
         // 完全不处理字幕：直接完成。下载源字幕 SRT 仍要走来源解析和任务详情披露。
         guard mode != .off || shouldResolveSourceOnly else {
+            guard await joinPlaybackConversion(&downloadFiles, context: context) else { return }
             finishDone(id, generation: generation, files: downloadFiles, statusText: nil)
             return
         }
@@ -1224,6 +1266,7 @@ public final class PipelineRunner {
             preferredTrack: primarySubtitleTrack,
             excludingTargetTrack: request.platformTargetTrack
         ) else {
+            guard await joinPlaybackConversion(&downloadFiles, context: context) else { return }
             finishDone(
                 id, generation: generation, files: downloadFiles,
                 statusText: mode == .burnOriginal
@@ -1263,6 +1306,8 @@ public final class PipelineRunner {
             guard runMatches(context) else { return }
             if let required = error as? PaidStageConfirmationRequired {
                 // The files the run had before this step: Continue replays the same decision.
+                await abandonPlaybackConversion(&downloadFiles, context: context)
+                guard runMatches(context) else { return }
                 settleAwaitingConfirmation(id, generation: generation, stage: required.stage,
                                            files: item(id)?.resultFiles ?? downloadFiles)
                 return
@@ -1272,8 +1317,12 @@ public final class PipelineRunner {
                 return
             }
         }
+        // Nothing from here on reads the original video before the steps that wait for
+        // the conversion: a conversion that finished meanwhile is taken now.
+        applyFinishedPlaybackConversion(&downloadFiles, context: context)
 
         if shouldResolveSourceOnly {
+            guard await joinPlaybackConversion(&downloadFiles, context: context) else { return }
             finishDone(id, generation: generation, files: downloadFiles, statusText: nil)
             return
         }
@@ -1289,6 +1338,8 @@ public final class PipelineRunner {
 
         // 直接烧录模式：跳过翻译，把所选源字幕原样压进视频（无论语言、无需配置翻译服务）。
         if mode == .burnOriginal {
+            // The burn reads the picture: it waits for the conversion.
+            guard await joinPlaybackConversion(&downloadFiles, context: context) else { return }
             guard let video = downloadFiles.first(where: {
                 Self.videoExtensions.contains($0.pathExtension.lowercased())
             }) else {
@@ -1317,6 +1368,8 @@ public final class PipelineRunner {
             target: settings.translationTargetLanguage
         )
         if sourceMatchesTarget {
+            // Both ends below (finishing, or burning) wait for the conversion.
+            guard await joinPlaybackConversion(&downloadFiles, context: context) else { return }
             // srtOnly：原目标语言字幕即结果；若源是 VTT，先转成 SRT，保持模式语义。
             guard mode == .burnIn else {
                 do {
@@ -1354,7 +1407,18 @@ public final class PipelineRunner {
         // 也不算付费步骤。还没选就停在这里等（不影响其他任务）；文件没下载到时照常 AI 翻译。
         var platformTranslation: URL?
         var platformTranslationReused = false
-        switch preparePlatformTranslation(sourceSubtitle: sourceSubtitle, downloadFiles: downloadFiles, context: context) {
+        var platformOutcome = preparePlatformTranslation(
+            sourceSubtitle: sourceSubtitle, downloadFiles: downloadFiles, context: context
+        )
+        if case .waitForChoice = platformOutcome, hasUntakenPlaybackConversion(context) {
+            // Converting gave the person time to answer before the task got here. It still
+            // does: the task waits for the conversion, then looks at the choice again.
+            guard await joinPlaybackConversion(&downloadFiles, context: context) else { return }
+            platformOutcome = preparePlatformTranslation(
+                sourceSubtitle: sourceSubtitle, downloadFiles: downloadFiles, context: context
+            )
+        }
+        switch platformOutcome {
         case .notApplicable:
             break
         case .waitForChoice:
@@ -1364,6 +1428,7 @@ public final class PipelineRunner {
             platformTranslation = translated
             platformTranslationReused = reused
         case .unavailable(let reason):
+            guard await joinPlaybackConversion(&downloadFiles, context: context) else { return }
             settlePartial(
                 id, generation: generation, files: item(id)?.resultFiles ?? downloadFiles,
                 error: MoongateError.translateFailed(reason), phase: CoreL10n.t(L.Queue.phaseTranslation)
@@ -1381,6 +1446,8 @@ public final class PipelineRunner {
             case .reuse(let translated):
                 reusedTranslation = translated
             case .needsConfirmation:
+                await abandonPlaybackConversion(&downloadFiles, context: context)
+                guard runMatches(context) else { return }
                 settleAwaitingConfirmation(id, generation: generation, stage: .translation,
                                            files: item(id)?.resultFiles ?? downloadFiles)
                 return
@@ -1452,12 +1519,21 @@ public final class PipelineRunner {
             }
         } catch {
             guard runMatches(context) else { return }
+            // Partly done only once the conversion ended, with the files it leaves.
+            guard await joinPlaybackConversion(&downloadFiles, context: context) else { return }
             settlePartial(id, generation: generation, files: downloadFiles, error: error, phase: CoreL10n.t(L.Queue.phaseTranslation))
             return
         }
         }
+        applyFinishedPlaybackConversion(&downloadFiles, context: context)
 
         // 2b. 画面翻译（开了才做）。这一步怎么失败都不影响任务：视频和字幕照常完成。
+        // Reading the picture waits for the conversion: it reads (and caches by) the
+        // final file. Without the step the conversion keeps running beside the glosses.
+        if settings.screenTextEnabled,
+           ScreenTextStage.completedSidecar(forTranslatedSubtitle: zhSrt) == nil {
+            guard await joinPlaybackConversion(&downloadFiles, context: context) else { return }
+        }
         guard await translateScreenTextIfNeeded(
             translatedSubtitle: zhSrt,
             sourceSubtitle: sourceSubtitle,
@@ -1474,8 +1550,10 @@ public final class PipelineRunner {
             title: info.title,
             context: context
         ) else { return }
+        applyFinishedPlaybackConversion(&downloadFiles, context: context)
 
-        // 3. 烧录（仅 burnIn）
+        // 3. 烧录（仅 burnIn）。Finishing and burning both wait for the conversion.
+        guard await joinPlaybackConversion(&downloadFiles, context: context) else { return }
         guard mode == .burnIn else {
             finishDone(id, generation: generation, files: item(id)?.resultFiles ?? downloadFiles, statusText: nil)
             return
@@ -2298,7 +2376,7 @@ public final class PipelineRunner {
         progressPhaseStarts.removeValue(forKey: id)
     }
 
-    private func completeProgressPhase(
+    func completeProgressPhase(
         _ id: UUID,
         generation: Int,
         phase expectedPhase: QueueProgressPhase,
@@ -2319,7 +2397,7 @@ public final class PipelineRunner {
         phaseDurationSamples[expectedPhase] = samples
     }
 
-    private func applyProgress(
+    func applyProgress(
         _ item: inout QueueItem,
         id: UUID,
         generation: Int,
@@ -2337,6 +2415,7 @@ public final class PipelineRunner {
             workPlan: item.workPlan,
             currentPhase: phase,
             phaseProgress: normalized,
+            concurrentPhaseProgress: Self.concurrentPhaseProgress(of: item),
             previousOverallProgress: item.overallProgress
         )
         item.speedText = speedText
@@ -2487,6 +2566,8 @@ public final class PipelineRunner {
                 resumePool[id] = holding
             }
         }
+        // A playback conversion behind the steps in front gives up its slot too.
+        pauseConversionLane(id, generation: target.generation)
         update(id) { $0.isPaused = true }
         return true
     }
@@ -2502,6 +2583,8 @@ public final class PipelineRunner {
             // 没让过位（翻译阶段 / 排队中暂停）：直接恢复，acquire 循环或 gate 会接着走。
             guard target.control.resume() else { return false }
             update(id) { $0.isPaused = false }
+            // The steps in front go on now; a background conversion once it has its slot.
+            resumeConversionLane(id, generation: target.generation)
             return true
         }
         // 让过位的：先重新领到槽位再 SIGCONT，避免恢复瞬间超出并发上限。
@@ -2527,6 +2610,7 @@ public final class PipelineRunner {
                 // 等槽期间被取消：流水线任务自会收敛，这里不动状态。
             }
         }
+        resumeConversionLane(id, generation: generation)
         return true
     }
 
@@ -2549,9 +2633,12 @@ public final class PipelineRunner {
             $0.componentActivity = nil
         }
         resumePool.removeValue(forKey: id)
+        conversionResumePool.removeValue(forKey: id)
         clearProgressTracking(id)
+        // The token reaches a background conversion's own token too.
         target.control.cancel()
         target.task?.cancel()
+        backgroundConversions[id]?.task?.cancel()
         // 还在排队等槽位的，唤出来让 acquire 循环抛出取消。
         wakeFromAllPools(id)
     }
@@ -2564,9 +2651,11 @@ public final class PipelineRunner {
             return
         }
         resumePool.removeValue(forKey: id)
+        conversionResumePool.removeValue(forKey: id)
         clearProgressTracking(id)
         target.control.cancel()
         target.task?.cancel()
+        backgroundConversions[id]?.task?.cancel()
         wakeFromAllPools(id)
         notifiedTerminalIDs.remove(id)
         items.removeAll { $0.id == id }
@@ -2596,6 +2685,7 @@ public final class PipelineRunner {
         }
         // 旧 control 若仍登记着进程，确保释放；清掉旧代际的槽位记账。
         resumePool.removeValue(forKey: id)
+        conversionResumePool.removeValue(forKey: id)
         clearProgressTracking(id)
         old.control.cancel()
         old.task?.cancel()
@@ -2646,7 +2736,9 @@ public final class PipelineRunner {
             if !skipDownload {
                 $0.resultFiles = []
                 $0.downloadedVideo = nil
+                $0.conversionOutput = nil
             }
+            $0.backgroundConversionProgress = nil
             // Kept while waiting, so cancelling before the conversion starts
             // does not lose it.
             $0.isConversionPending = canResumeConversion
@@ -2668,6 +2760,7 @@ public final class PipelineRunner {
         guard hasVideo else { return }
 
         resumePool.removeValue(forKey: id)
+        conversionResumePool.removeValue(forKey: id)
         clearProgressTracking(id)
         old.control.cancel()
         old.task?.cancel()
@@ -2823,14 +2916,15 @@ public final class PipelineRunner {
     /// so no other process is signalled. Nothing it was doing is worth waiting for: this
     /// app no longer reads its output.
     private func prepareResumedRun(_ plan: PipelineResumePlan, context: RunContext) async {
-        if let writer = plan.orphanedWriter, writerIsRunning(writer) {
+        let orphans = ([plan.orphanedWriter].compactMap { $0 } + plan.otherOrphanedWriters).filter(writerIsRunning)
+        if !orphans.isEmpty {
             let waiting = CoreL10n.text(
                 en: "Waiting for this task's earlier process to stop…",
                 zhHans: "正在等这个任务上次留下的进程结束…",
                 zhHant: "正在等這個任務上次留下的程序結束…"
             )
             update(context.id, generation: context.generation) { $0.statusText = waiting }
-            await stopOrphanedWriter(writer, context: context)
+            await stopOrphanedWriters(orphans, context: context)
             update(context.id, generation: context.generation) {
                 if $0.statusText == waiting { $0.statusText = nil }
             }
@@ -2844,19 +2938,23 @@ public final class PipelineRunner {
     /// Continue (a paused orphan cannot react otherwise), interrupt, and end the process
     /// tree if it is still there after `orphanedWriterKillAfterNanoseconds`. Returns once it
     /// is gone or the run was cancelled.
-    private func stopOrphanedWriter(_ writer: ProcessIdentity, context: RunContext) async {
+    private func stopOrphanedWriters(_ writers: [ProcessIdentity], context: RunContext) async {
         let signal = signalOrphanedWriter
         await Task.detached {
-            signal(writer, SIGCONT)
-            signal(writer, SIGINT)
+            for writer in writers {
+                signal(writer, SIGCONT)
+                signal(writer, SIGINT)
+            }
         }.value
         let start = DispatchTime.now().uptimeNanoseconds
         var forced = false
-        while writerIsRunning(writer), ensureRunActive(context) {
+        while ensureRunActive(context) {
+            let running = writers.filter(writerIsRunning)
+            if running.isEmpty { break }
             if !forced, DispatchTime.now().uptimeNanoseconds - start >= orphanedWriterKillAfterNanoseconds {
                 forced = true
-                // Still the same process: `writerIsRunning` compares pid, start time and path.
-                await Task.detached { signal(writer, SIGKILL) }.value
+                // Still the same processes: `writerIsRunning` compares pid, start time and path.
+                await Task.detached { for writer in running { signal(writer, SIGKILL) } }.value
             }
             try? await Task.sleep(nanoseconds: orphanedWriterPollNanoseconds)
         }
@@ -3245,6 +3343,8 @@ public final class PipelineRunner {
         )
         resumed.downloadedVideo = hasVideo ? existing(record.downloadedVideo) : nil
         resumed.isConversionPending = hasVideo && record.isConversionPending
+        // A background conversion that finished before the quit, not yet taken.
+        resumed.conversionOutput = resumed.isConversionPending ? existing(record.conversionOutput) : nil
         // The kept original is still on disk only when the video is; a fresh download
         // converts again and sets the note itself.
         if hasVideo, record.playbackConversionKeptOriginal == true {
@@ -3256,10 +3356,14 @@ public final class PipelineRunner {
         // Kept on the item, so a task killed again before its paid stage still asks.
         let startedBefore = Set(record.paidStagesStarted)
         resumed.paidStagesStarted = startedBefore
+        // Every writer the earlier process left running: the conversion and recognition
+        // may both have been running then.
+        let orphanedWriters = writerLock?.orphanedWriters ?? []
         resumed.resumePlan = PipelineResumePlan(
             paidStagesConfirmed: false,
-            orphanedWriter: writerLock?.hasOrphanedWriter == true ? writerLock?.writer : nil,
-            paidStagesStartedBefore: startedBefore
+            orphanedWriter: orphanedWriters.first,
+            paidStagesStartedBefore: startedBefore,
+            otherOrphanedWriters: Array(orphanedWriters.dropFirst())
         )
         if let video = resumed.downloadedVideo {
             downloadedBy[video.standardizedFileURL, default: []].insert(record.id)
@@ -3290,7 +3394,7 @@ public final class PipelineRunner {
         items.firstIndex { $0.id == id }
     }
 
-    private func item(_ id: UUID) -> QueueItem? {
+    func item(_ id: UUID) -> QueueItem? {
         guard let i = index(of: id) else { return nil }
         return items[i]
     }
@@ -3303,7 +3407,7 @@ public final class PipelineRunner {
     }
 
     /// 代际校验版：仅当当前 generation 与捕获值一致时才写回，作废重试后的陈旧回调。
-    private func update(_ id: UUID, generation: Int, _ mutate: (inout QueueItem) -> Void) {
+    func update(_ id: UUID, generation: Int, _ mutate: (inout QueueItem) -> Void) {
         guard let i = index(of: id), items[i].generation == generation else { return }
         mutate(&items[i])
         notifyQueueCompletionIfNeeded()
@@ -3347,7 +3451,7 @@ public final class PipelineRunner {
         ))
     }
 
-    private func isCancellation(_ error: Error) -> Bool {
+    func isCancellation(_ error: Error) -> Bool {
         if case MoongateError.cancelled = error { return true }
         return error is CancellationError
     }
@@ -4131,15 +4235,20 @@ public struct PipelineResumePlan: Equatable, Sendable {
     public var orphanedWriter: ProcessIdentity?
     /// Paid stages the task had started before the force quit. Only these ask first.
     public var paidStagesStartedBefore: Set<JobRecord.PaidStage>
+    /// More writers left behind beside `orphanedWriter` (a playback conversion ran beside
+    /// recognition). The run stops them all.
+    public var otherOrphanedWriters: [ProcessIdentity]
 
     public init(
         paidStagesConfirmed: Bool,
         orphanedWriter: ProcessIdentity?,
-        paidStagesStartedBefore: Set<JobRecord.PaidStage> = []
+        paidStagesStartedBefore: Set<JobRecord.PaidStage> = [],
+        otherOrphanedWriters: [ProcessIdentity] = []
     ) {
         self.paidStagesConfirmed = paidStagesConfirmed
         self.orphanedWriter = orphanedWriter
         self.paidStagesStartedBefore = paidStagesStartedBefore
+        self.otherOrphanedWriters = otherOrphanedWriters
     }
 }
 

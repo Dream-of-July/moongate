@@ -50,17 +50,31 @@ public struct ProcessIdentity: Codable, Equatable, Sendable {
 public struct JobWriterLock: Codable, Equatable, Sendable {
     public var owner: ProcessIdentity?
     public var writer: ProcessIdentity
+    /// Writers that ran at the same time as `writer`: the 2K/4K playback conversion runs
+    /// beside local recognition. nil (left out of the file) with a single writer, as
+    /// before; builds that predate the key ignore it.
+    public var otherWriters: [ProcessIdentity]?
 
-    public init(owner: ProcessIdentity?, writer: ProcessIdentity) {
+    public init(owner: ProcessIdentity?, writer: ProcessIdentity, otherWriters: [ProcessIdentity]? = nil) {
         self.owner = owner
         self.writer = writer
+        self.otherWriters = otherWriters?.isEmpty == true ? nil : otherWriters
     }
 
-    /// The writer from an earlier app process still runs: a second writer must not start.
+    /// Every writer the lock names, `writer` first.
+    public var writers: [ProcessIdentity] { [writer] + (otherWriters ?? []) }
+
+    /// The writers from an earlier app process that still run, `writer` first. Writers
+    /// started by this very process are not orphans.
+    public var orphanedWriters: [ProcessIdentity] {
+        if let owner, owner == ProcessIdentity.currentProcess { return [] }
+        return writers.filter(\.isRunning)
+    }
+
+    /// A writer from an earlier app process still runs: a second writer must not start.
     /// A writer started by this very process is not an orphan.
     public var hasOrphanedWriter: Bool {
-        if let owner, owner == ProcessIdentity.currentProcess { return false }
-        return writer.isRunning
+        !orphanedWriters.isEmpty
     }
 
     /// Another copy of the app still runs this job.

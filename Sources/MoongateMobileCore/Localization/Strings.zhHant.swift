@@ -474,6 +474,7 @@ extension LocalizationTables {
         L.Library.transcribing: "正在辨識字幕",
         L.Library.translating: "正在翻譯字幕",
         L.Library.transcoding: "正在轉換格式",
+        L.Library.backgroundConversion: "轉換格式 %d%%",
         L.Library.burning: "正在把字幕壓進畫面",
         L.Library.partialSuccess: "影片已儲存，字幕未完成",
         L.Library.interrupted: "已中斷",

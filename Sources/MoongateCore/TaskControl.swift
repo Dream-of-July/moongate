@@ -16,8 +16,16 @@ let SIGKILL: Int32 = 9
 /// Windows 上进程级暂停不可用（SIGSTOP/SIGCONT 为 no-op），取消仍有效。
 public final class TaskControlToken: @unchecked Sendable {
     private let lock = NSLock()
-    private var paused = false
+    /// Paused through this token itself (`pause()` / `resume()`).
+    private var ownPaused = false
+    /// A linked child (`makeLinkedChild()`): its parent is paused. Always false for a
+    /// token without a parent.
+    private var parentPaused = false
+    /// What every gate, signal and `isPaused` goes by. Read under `lock`.
+    private var paused: Bool { ownPaused || parentPaused }
     private var cancelled = false
+    /// Children made by `makeLinkedChild()`; held weakly, a finished child just drops out.
+    private var children: [WeakChild] = []
     /// 当前阶段正在运行的子进程 pid（下载/烧录阶段非 0）
     private var activePID: Int32 = 0
     /// 暂停态下等待恢复的续延（翻译阶段用）；带票据以支持 Task 取消时摘除
@@ -27,6 +35,10 @@ public final class TaskControlToken: @unchecked Sendable {
     /// 串行保证 pause→resume 连点时信号顺序不乱。
     private static let signalQueue = DispatchQueue(label: "moongate.taskcontrol.signal", qos: .userInitiated)
 
+    private struct WeakChild {
+        weak var token: TaskControlToken?
+    }
+
     public init() {}
 
     public var isPaused: Bool { lock.lock(); defer { lock.unlock() }; return paused }
@@ -34,6 +46,62 @@ public final class TaskControlToken: @unchecked Sendable {
     /// The child process the current stage runs, or 0. The job record notes it, so a
     /// resumed run can tell an orphan left by a force quit from a dead process.
     public var currentPID: Int32 { lock.lock(); defer { lock.unlock() }; return activePID }
+
+    /// Every child process running for this token now: those of its linked children
+    /// first, then its own. Empty when none runs. With no linked child this is
+    /// `[currentPID]` or nothing.
+    public var currentPIDs: [Int32] {
+        lock.lock()
+        let own = activePID
+        let linked = children.compactMap(\.token)
+        lock.unlock()
+        return linked.flatMap(\.currentPIDs) + (own != 0 ? [own] : [])
+    }
+
+    /// A token for work that runs beside this token's own (the background playback
+    /// conversion). Pausing, resuming and cancelling this token reach the child too;
+    /// cancelling the child leaves this token alone. The child has its own pause on top:
+    /// it is paused while either it or this token is, so it can stay paused after this
+    /// token resumes (until its slot is back). Made from a paused or cancelled token, it
+    /// starts paused or cancelled.
+    public func makeLinkedChild() -> TaskControlToken {
+        let child = TaskControlToken()
+        lock.lock()
+        // Nobody else holds the child yet, and the lock order is always parent → child.
+        child.lock.lock()
+        child.parentPaused = paused
+        child.cancelled = cancelled
+        child.lock.unlock()
+        children.removeAll { $0.token == nil }
+        children.append(WeakChild(token: child))
+        lock.unlock()
+        return child
+    }
+
+    /// The parent's pause reaches a linked child. Signals and waiters follow the change
+    /// of the child's effective pause only.
+    private func setParentPaused(_ value: Bool) {
+        lock.lock()
+        guard !cancelled else { lock.unlock(); return }
+        let wasPaused = paused
+        parentPaused = value
+        let isPausedNow = paused
+        let pid = activePID
+        var pending: [(id: UUID, continuation: CheckedContinuation<Void, Never>)] = []
+        if wasPaused, !isPausedNow {
+            pending = waiters
+            waiters.removeAll()
+        }
+        let linked = children.compactMap(\.token)
+        lock.unlock()
+        guard wasPaused != isPausedNow else { return }
+        if pid != 0 {
+            let signal = isPausedNow ? SIGSTOP : SIGCONT
+            Self.signalQueue.async { Self.signalTree(pid, signal) }
+        }
+        for waiter in pending { waiter.continuation.resume() }
+        for child in linked { child.setParentPaused(isPausedNow) }
+    }
 
     /// 子进程启动后登记其 pid；阶段结束传 0 注销。
     public func setActivePID(_ pid: Int32) {
@@ -49,29 +117,41 @@ public final class TaskControlToken: @unchecked Sendable {
     @discardableResult
     public func pause() -> Bool {
         lock.lock()
-        guard !cancelled, !paused else { lock.unlock(); return false }
-        paused = true
+        guard !cancelled, !ownPaused else { lock.unlock(); return false }
+        let wasPaused = paused
+        ownPaused = true
         let pid = activePID
+        let linked = children.compactMap(\.token)
         lock.unlock()
-        if pid != 0 {
+        if pid != 0, !wasPaused {
             Self.signalQueue.async { Self.signalTree(pid, SIGSTOP) }
         }
+        for child in linked { child.setParentPaused(true) }
         return true
     }
 
     @discardableResult
     public func resume() -> Bool {
         lock.lock()
-        guard paused else { lock.unlock(); return false }
-        paused = false
+        guard ownPaused else { lock.unlock(); return false }
+        ownPaused = false
+        // A linked child whose parent is still paused stays paused.
+        let isPausedNow = paused
         let pid = activePID
-        let pending = waiters
-        waiters.removeAll()
+        var pending: [(id: UUID, continuation: CheckedContinuation<Void, Never>)] = []
+        if !isPausedNow {
+            pending = waiters
+            waiters.removeAll()
+        }
+        let linked = children.compactMap(\.token)
         lock.unlock()
-        if pid != 0 {
+        if pid != 0, !isPausedNow {
             Self.signalQueue.async { Self.signalTree(pid, SIGCONT) }
         }
         for waiter in pending { waiter.continuation.resume() }
+        if !isPausedNow {
+            for child in linked { child.setParentPaused(false) }
+        }
         return true
     }
 
@@ -83,8 +163,11 @@ public final class TaskControlToken: @unchecked Sendable {
         waiters.removeAll()
         // 取消时若处于暂停态，先 SIGCONT 让进程能响应后续 SIGINT/SIGKILL
         let wasPaused = paused
-        paused = false
+        ownPaused = false
+        parentPaused = false
+        let linked = children.compactMap(\.token)
         lock.unlock()
+        for child in linked { child.cancel() }
         if pid != 0 {
             Self.signalQueue.async {
                 if wasPaused { Self.signalTree(pid, SIGCONT) }

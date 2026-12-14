@@ -250,6 +250,10 @@ enum LibraryDisplay {
         // The on-screen text step says what it is doing (its first run prepares the
         // recogniser for a minute or more, with nothing else to show).
         if let status = details.phaseStatus, !status.isEmpty { parts.append(status) }
+        // The playback conversion runs behind this step (the stage says the step in front).
+        if let fraction = details.backgroundConversionFraction {
+            parts.append(localizer.t(L.Library.backgroundConversion, Int((fraction * 100).rounded(.down))))
+        }
         if let speed = details.speedText, !speed.isEmpty { parts.append(speed) }
         if let seconds = details.remainingSeconds {
             let minutes = max(1, Int((seconds / 60).rounded(.up)))

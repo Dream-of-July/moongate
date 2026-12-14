@@ -108,19 +108,25 @@ public final class PipelineJobRecorder {
 
     // MARK: - Writer locks
 
-    private var writerPIDs: [UUID: Int32] = [:]
+    private var writerPIDs: [UUID: [Int32]] = [:]
 
-    /// Notes which process writes a job's files as soon as it starts, without the
-    /// debounce: an orphan left by a force quit is found through this lock.
+    /// Notes which processes write a job's files as soon as they start, without the
+    /// debounce: an orphan left by a force quit is found through this lock. A task runs
+    /// two at once while its playback conversion runs beside recognition; both are noted.
     private func observeWriters(_ items: [PipelineItem]) {
         var seen = Set<UUID>()
         for item in items where JobRecord.recordedStage(of: item) != nil {
             seen.insert(item.id)
-            let pid = item.control.currentPID
-            guard pid != 0, writerPIDs[item.id] != pid else { continue }
-            writerPIDs[item.id] = pid
-            guard let writer = ProcessIdentity.current(pid: pid) else { continue }
-            let lock = JobWriterLock(owner: ProcessIdentity.currentProcess, writer: writer)
+            let pids = item.control.currentPIDs
+            guard !pids.isEmpty, writerPIDs[item.id] != pids else { continue }
+            writerPIDs[item.id] = pids
+            let identities = pids.compactMap { ProcessIdentity.current(pid: $0) }
+            guard let writer = identities.first else { continue }
+            let lock = JobWriterLock(
+                owner: ProcessIdentity.currentProcess,
+                writer: writer,
+                otherWriters: Array(identities.dropFirst())
+            )
             let store = store
             let id = item.id
             let previous = writeChain
