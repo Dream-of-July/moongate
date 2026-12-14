@@ -475,10 +475,15 @@ public struct AddRequest: Codable, Equatable, Sendable {
     /// Set only after the phone showed the paid steps from `previewAdd` and
     /// the person confirmed them with an explicit action.
     public var paidStepsConfirmed: Bool
+    /// The paid steps the person saw and confirmed. If the Mac would now pay
+    /// for more (its settings changed), the add is refused and the phone asks
+    /// again.
+    public var confirmedPaidSteps: [AddPreview.PaidStep]
 
     public init(
         links: [String], output: Output, targetLanguage: String?, resolution: String? = nil,
-        screenText: Bool = false, glosses: Bool = false, paidStepsConfirmed: Bool = false
+        screenText: Bool = false, glosses: Bool = false, paidStepsConfirmed: Bool = false,
+        confirmedPaidSteps: [AddPreview.PaidStep] = []
     ) {
         self.links = links
         self.output = output
@@ -487,6 +492,23 @@ public struct AddRequest: Codable, Equatable, Sendable {
         self.screenText = screenText
         self.glosses = glosses
         self.paidStepsConfirmed = paidStepsConfirmed
+        self.confirmedPaidSteps = confirmedPaidSteps
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case links, output, targetLanguage, resolution, screenText, glosses, paidStepsConfirmed, confirmedPaidSteps
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        links = try c.decode([String].self, forKey: .links)
+        output = try c.decode(Output.self, forKey: .output)
+        targetLanguage = try c.decodeIfPresent(String.self, forKey: .targetLanguage)
+        resolution = try c.decodeIfPresent(String.self, forKey: .resolution)
+        screenText = try c.decodeIfPresent(Bool.self, forKey: .screenText) ?? false
+        glosses = try c.decodeIfPresent(Bool.self, forKey: .glosses) ?? false
+        paidStepsConfirmed = try c.decodeIfPresent(Bool.self, forKey: .paidStepsConfirmed) ?? false
+        confirmedPaidSteps = try c.decodeIfPresent([AddPreview.PaidStep].self, forKey: .confirmedPaidSteps) ?? []
     }
 }
 

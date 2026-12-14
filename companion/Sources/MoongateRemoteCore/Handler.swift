@@ -151,7 +151,8 @@ public final class RemoteRequestHandler: Sendable {
             // Never trust the phone's flag alone: ask what would be paid now,
             // with the Mac's settings at this moment.
             let preview = try await source.previewAdd(add, device: device)
-            if !preview.paidSteps.isEmpty, !add.paidStepsConfirmed {
+            if !preview.paidSteps.isEmpty,
+               !add.paidStepsConfirmed || !Set(preview.paidSteps).isSubset(of: Set(add.confirmedPaidSteps)) {
                 throw RemoteFailure(.needsPaidConfirmation, "这次会用到付费服务，需要在手机上单独确认")
             }
             return try json(try await source.add(add, device: device))

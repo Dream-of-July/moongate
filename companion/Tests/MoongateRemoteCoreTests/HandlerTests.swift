@@ -92,8 +92,13 @@ final class HandlerTests: XCTestCase {
         XCTAssertEqual(refused, .needsPaidConfirmation)
         XCTAssertTrue(source.added.isEmpty)
 
-        var confirmed = request
-        confirmed.paidStepsConfirmed = true
+        var flagOnly = request
+        flagOnly.paidStepsConfirmed = true
+        let unnamed = failureCode(await handler.handle(.add(flagOnly), from: "phone"))
+        XCTAssertEqual(unnamed, .needsPaidConfirmation, "the confirmed steps must be named")
+
+        var confirmed = flagOnly
+        confirmed.confirmedPaidSteps = [.translation]
         guard case .json = await handler.handle(.add(confirmed), from: "phone") else { return XCTFail("add") }
         XCTAssertEqual(source.added.first?.links, ["https://youtu.be/x"])
     }
@@ -144,6 +149,18 @@ final class HandlerTests: XCTestCase {
             return XCTFail("cancel")
         }
         XCTAssertEqual(source.controls.map(\.action), [.retry, .cancel])
+    }
+
+    func testPaidAddRefusedWhenStepsGrewAfterConfirmation() async {
+        await pairPhone()
+        source.paid = [.translation, .cloudRecognition]
+        let request = AddRequest(links: ["https://example.com/v"], output: .subtitleFile, targetLanguage: "zh-Hans",
+                                 paidStepsConfirmed: true, confirmedPaidSteps: [.translation])
+        let grown = failureCode(await handler.handle(.add(request), from: "phone"))
+        XCTAssertEqual(grown, .needsPaidConfirmation)
+        var all = request
+        all.confirmedPaidSteps = [.translation, .cloudRecognition]
+        guard case .json = await handler.handle(.add(all), from: "phone") else { return XCTFail("confirmed add") }
     }
 
     func testOldControlJSONDecodesWithoutPaidFlag() throws {
