@@ -337,8 +337,22 @@ public enum CLIRunPlanner {
         if mode.requiresTranslation, let target {
             let paid = PipelineRunner.translationCostsMoney(runSettings)
             let engine = runSettings.effectiveTranslationConfig.engine
-            plan.steps.append("translate into \(target) with \(engine.cliValue)\(paid ? " (paid)" : "")")
-            if paid { plan.paidStages.append(JobRecord.PaidStage.translation.rawValue) }
+            if options.platformSubtitles == .use, case .link? = options.source {
+                // Whether the video has its own subtitle is known only after reading the
+                // link; without --allow-paid a video without one stops before anything starts.
+                let otherwise: String
+                if !paid {
+                    otherwise = "translate with \(engine.cliValue)"
+                } else if options.allowPaid {
+                    otherwise = "translate with \(engine.cliValue) (paid)"
+                } else {
+                    otherwise = "stop, since translating needs --allow-paid"
+                }
+                plan.steps.append("use the video's own \(target) subtitles (uploaded, not automatic) as the translation; without them, \(otherwise)")
+            } else {
+                plan.steps.append("translate into \(target) with \(engine.cliValue)\(paid ? " (paid)" : "")")
+                if paid { plan.paidStages.append(JobRecord.PaidStage.translation.rawValue) }
+            }
             if options.screenText {
                 // Asking the model about the texts costs what translating costs.
                 plan.steps.append("read the text in the picture on this Mac and translate what matters\(paid ? " (paid)" : "")")
@@ -387,8 +401,25 @@ public enum CLIRunPlanner {
         }
         if record.subtitleMode.requiresTranslation, !exists(record.translatedSubtitle) {
             let paid = PipelineRunner.translationCostsMoney(runSettings)
-            plan.steps.append("translate\(paid ? " (paid)" : "")")
-            if paid { plan.paidStages.append(JobRecord.PaidStage.translation.rawValue) }
+            if request.platformTargetUse == .platform {
+                // The video's own subtitle is the translation. Only a task allowed to fall
+                // back to AI, without that file on disk any more, may pay.
+                let fileKept = request.platformTargetTrack.map { track in
+                    record.artifacts.contains { artifact in
+                        let url = URL(fileURLWithPath: artifact.path)
+                        return !TranslationLanguage.isTranslatedSubtitleFileName(url.lastPathComponent)
+                            && ["srt", "vtt"].contains(url.pathExtension.lowercased())
+                            && PipelineRunner.langCode(of: url) == track.languageCode.lowercased()
+                            && FileManager.default.fileExists(atPath: url.path)
+                    }
+                } ?? false
+                let mayPay = paid && request.platformTargetAllowsAIFallback && !fileKept
+                plan.steps.append("use the video's own subtitles as the translation\(mayPay ? "; without them, translate (paid)" : "")")
+                if mayPay { plan.paidStages.append(JobRecord.PaidStage.translation.rawValue) }
+            } else {
+                plan.steps.append("translate\(paid ? " (paid)" : "")")
+                if paid { plan.paidStages.append(JobRecord.PaidStage.translation.rawValue) }
+            }
         }
         if record.subtitleMode.requiresTranslation, runSettings.screenTextEnabled,
            !screenTextIsDone(translatedSubtitle: record.translatedSubtitle) {

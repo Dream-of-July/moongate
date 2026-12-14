@@ -326,6 +326,12 @@ final class CLIRunSession {
                 case nil:
                     return CLIRunSummary(status: .notStarted, message: "没有要处理的链接或文件。")
                 }
+            } catch let missing as PlatformSubtitlesUnavailable {
+                return CLIRunSummary(
+                    status: .refused,
+                    message: "这个视频没有上传者提供的 \(missing.language) 字幕，要翻译得用付费服务。加 --allow-paid 再试，或改用 --platform-subtitles ai --allow-paid。",
+                    paidStages: [JobRecord.PaidStage.translation.rawValue]
+                )
             } catch {
                 if interrupted { return interruptedSummary() }
                 return Self.summary(forStartError: error)
@@ -516,13 +522,24 @@ final class CLIRunSession {
                 localASRAvailable: local != nil,
                 cloudASRAvailable: cloudAvailable
             )
-            if let track = decision.selectedTrack {
-                tracks = [track]
-                if track.sourceKind == .platformAuto {
-                    autoSubtitleLangs = [track.languageCode]
-                } else if track.sourceKind == .manual {
-                    subtitleLangs = [track.languageCode]
-                }
+            // `--platform-subtitles use`: the video's own target-language subtitle comes
+            // with the source and is the translation. Without `--allow-paid` the task may
+            // not fall back to a paid translation when that file does not arrive.
+            let translationCostsMoney = PipelineRunner.translationCostsMoney(runSettings)
+            let planned = PlatformTargetSubtitle.requestedTracks(
+                source: decision.selectedTrack,
+                choices: choices,
+                targetLanguageCode: runSettings.translationTargetLanguage,
+                mode: mode,
+                preference: options.platformSubtitles == .use ? .usePlatform : .aiTranslate,
+                aiFallbackAllowed: options.allowPaid || !translationCostsMoney
+            )
+            tracks = planned.tracks
+            subtitleLangs = planned.subtitleLangs
+            autoSubtitleLangs = planned.autoSubtitleLangs
+            if options.platformSubtitles == .use, mode.requiresTranslation, translationCostsMoney, !options.allowPaid,
+               !tracks.contains(where: { $0.metadata[PlatformTargetSubtitle.roleKey] == PlatformTargetSubtitle.roleValue }) {
+                throw PlatformSubtitlesUnavailable(language: runSettings.translationTargetLanguage)
             }
         }
         let request = DownloadRequest(
@@ -541,6 +558,12 @@ final class CLIRunSession {
             outputFormat: .original
         )
         return runner.enqueue(info: info, request: request, chineseMode: mode, settings: runSettings)
+    }
+
+    /// `--platform-subtitles use` without `--allow-paid`, and the video has no uploaded
+    /// subtitle in the target language: translating would cost money, so nothing starts.
+    struct PlatformSubtitlesUnavailable: Error {
+        let language: String
     }
 
     /// Like the app's import: the file is copied (cloned on APFS) into its own folder, never

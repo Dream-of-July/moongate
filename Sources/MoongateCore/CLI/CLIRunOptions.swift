@@ -20,6 +20,15 @@ public struct CLIRunOptions: Equatable, Sendable {
         case localFile(URL)
     }
 
+    /// `--platform-subtitles`: what to do when the video has its own (uploaded) subtitle in
+    /// the target language.
+    public enum PlatformSubtitles: String, Equatable, Sendable {
+        /// Use it as the translation: no translation service, nothing to pay.
+        case use
+        /// Translate with AI as usual (the default).
+        case ai
+    }
+
     public enum Translation: Equatable, Sendable {
         /// Neither `--translate` nor `--no-translate`: the target language of the settings.
         case settingsDefault
@@ -39,6 +48,8 @@ public struct CLIRunOptions: Equatable, Sendable {
     /// `--glosses`: also add short, web-checked explanations of names (名词注释).
     /// Only with a choice that translates.
     public var glosses: Bool
+    /// `--platform-subtitles use|ai`. Only with a link and a choice that translates.
+    public var platformSubtitles: PlatformSubtitles
     public var allowPaid: Bool
     public var dryRun: Bool
 
@@ -50,6 +61,7 @@ public struct CLIRunOptions: Equatable, Sendable {
         resumeJobID: UUID? = nil,
         screenText: Bool = false,
         glosses: Bool = false,
+        platformSubtitles: PlatformSubtitles = .ai,
         allowPaid: Bool = false,
         dryRun: Bool = false
     ) {
@@ -60,6 +72,7 @@ public struct CLIRunOptions: Equatable, Sendable {
         self.resumeJobID = resumeJobID
         self.screenText = screenText
         self.glosses = glosses
+        self.platformSubtitles = platformSubtitles
         self.allowPaid = allowPaid
         self.dryRun = dryRun
     }
@@ -89,6 +102,7 @@ public struct CLIRunOptions: Equatable, Sendable {
         var resumeJobID: UUID?
         var screenText = false
         var glosses = false
+        var platformSubtitles: PlatformSubtitles?
         var allowPaid = false
         var dryRun = false
         var seen = Set<String>()
@@ -128,6 +142,12 @@ public struct CLIRunOptions: Equatable, Sendable {
                 screenText = true
             case "--glosses":
                 glosses = true
+            case "--platform-subtitles":
+                let raw = try value(for: argument)
+                guard let parsed = PlatformSubtitles(rawValue: raw) else {
+                    throw UsageError("未知的 --platform-subtitles：\(raw)（支持 use / ai）")
+                }
+                platformSubtitles = parsed
             case "--allow-paid":
                 allowPaid = true
             case "--dry-run":
@@ -151,8 +171,8 @@ public struct CLIRunOptions: Equatable, Sendable {
 
         if let resumeJobID {
             guard positional.isEmpty else { throw UsageError("--resume 继续的是已记录的任务，不要再写链接或文件。") }
-            guard choice == nil, translateTarget == nil, !noTranslate, !screenText, !glosses else {
-                throw UsageError("--resume 沿用任务原来的选择，不能再改 --choice / --translate / --no-translate / --screen-text / --glosses。")
+            guard choice == nil, translateTarget == nil, !noTranslate, !screenText, !glosses, platformSubtitles == nil else {
+                throw UsageError("--resume 沿用任务原来的选择，不能再改 --choice / --translate / --no-translate / --screen-text / --glosses / --platform-subtitles。")
             }
             return CLIRunOptions(
                 source: nil,
@@ -176,6 +196,14 @@ public struct CLIRunOptions: Equatable, Sendable {
         if glosses, resolvedChoice == .video || noTranslate {
             throw UsageError("--glosses 是给译文里的专名加注释，要和翻译一起用：--choice subtitles 或 burn，且不能加 --no-translate。")
         }
+        if platformSubtitles != nil {
+            guard resolvedChoice != .video, !noTranslate else {
+                throw UsageError("--platform-subtitles 决定要不要用视频自带的译文语言字幕，要和翻译一起用：--choice subtitles 或 burn，且不能加 --no-translate。")
+            }
+            guard case .link = source else {
+                throw UsageError("--platform-subtitles 只对链接有用：本地视频没有平台自带的字幕。")
+            }
+        }
         return CLIRunOptions(
             source: source,
             stateDirectory: stateDirectory,
@@ -183,6 +211,7 @@ public struct CLIRunOptions: Equatable, Sendable {
             translation: resolvedChoice == .video ? .none : translation,
             screenText: screenText,
             glosses: glosses,
+            platformSubtitles: platformSubtitles ?? .ai,
             allowPaid: allowPaid,
             dryRun: dryRun
         )
