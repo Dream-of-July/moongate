@@ -6,7 +6,9 @@ import Foundation
 public struct ScreenTextRecognitionSettings: Sendable, Equatable {
     /// Part of the cache key: bump it when the same video would give other tracks.
     /// 2: a track lasts until the frame after the last one it was seen in.
-    public static let recogniserVersion = 2
+    /// 3: a text read under `ScreenTextConstants.minimumConfidence` stays when
+    /// it was read again (tracks of version 2 lack such name cards).
+    public static let recogniserVersion = 3
 
     /// Seconds between sampled frames (2 a second).
     public var sampleInterval = 0.5
@@ -143,7 +145,7 @@ public struct ScreenTextSampler: Sendable {
         let reading = Reading(time: time, grid: grid, lines: lines)
         resolvePending(next: reading)
         recognitionCount += 1
-        for line in lines { emit(line, at: time) }
+        for line in lines { emit(line, at: time, wasRead: true) }
         last = reading
     }
 
@@ -167,13 +169,13 @@ public struct ScreenTextSampler: Sendable {
             if let match {
                 // Read before and after: there all along.
                 matchedNext.insert(match)
-                for frame in pending { emit(line, at: frame.time) }
+                for frame in pending { emit(line, at: frame.time, wasRead: false) }
             } else {
                 // Gone by the next reading: there until the cells under it change.
                 for frame in pending {
                     guard Self.regionDifference(frame.grid, previous.grid, box: line.box, settings: settings)
                         <= settings.regionChangeThreshold else { break }
-                    emit(line, at: frame.time)
+                    emit(line, at: frame.time, wasRead: false)
                 }
             }
         }
@@ -184,13 +186,15 @@ public struct ScreenTextSampler: Sendable {
             for frame in pending.reversed() {
                 guard Self.regionDifference(frame.grid, next.grid, box: line.box, settings: settings)
                     <= settings.regionChangeThreshold else { break }
-                emit(line, at: frame.time)
+                emit(line, at: frame.time, wasRead: false)
             }
         }
     }
 
-    private mutating func emit(_ line: ScreenTextFrameLine, at time: Double) {
-        observations.append(ScreenTextObservation(time: time, text: line.text, box: line.box, confidence: line.confidence))
+    private mutating func emit(_ line: ScreenTextFrameLine, at time: Double, wasRead: Bool) {
+        observations.append(ScreenTextObservation(
+            time: time, text: line.text, box: line.box, confidence: line.confidence, wasRead: wasRead
+        ))
     }
 
     // MARK: Comparisons

@@ -6,8 +6,19 @@ import Foundation
 public struct ScreenTextConstants: Sendable, Equatable {
     // MARK: Tracking
 
-    /// Observations the recogniser is less sure of than this are dropped.
+    /// A text the recogniser is less sure of than this in every observation
+    /// is kept only when it was read again (`lowConfidenceMinimumSightings`).
     public var minimumConfidence = 0.5
+    /// Observations less sure than this are dropped. Vision's accurate
+    /// recogniser gives only a few values, and they do not follow how right a
+    /// reading is: in a Japanese music video it read every name card the same
+    /// at 0.3 again and again, and gave 1 to digits it made out of the picture.
+    public var lowConfidenceFloor = 0.3
+    /// A text under `minimumConfidence` stays when it was read in at least
+    /// this many frames, each line on its own: a single unsure reading is
+    /// mostly something made out of the picture, a repeated one is text.
+    /// Frames the sampler filled in between two readings do not count.
+    public var lowConfidenceMinimumSightings = 2
     /// Two lines of one frame are one block when the gap between them is
     /// smaller than this share of the smaller line's height and they overlap
     /// horizontally.

@@ -84,7 +84,10 @@ final class ScreenTextRecogniserTests: XCTestCase {
         XCTAssertEqual(tracks.map(\.text), ["EXIT", "OPEN"])
         XCTAssertEqual(tracks.map(\.end), [2.5, 9.2])
         XCTAssertEqual(tracks[0].duration, 1.5, "three frames half a second apart")
-        XCTAssertEqual(ScreenTextRecognitionSettings.recogniserVersion, 2, "tracks of version 1 end a frame early")
+        XCTAssertEqual(
+            ScreenTextRecognitionSettings.recogniserVersion, 3,
+            "tracks of version 1 end a frame early; version 2 dropped every unsure text"
+        )
     }
 
     func testASmallFlickerIsNotAChange() {
@@ -122,6 +125,7 @@ final class ScreenTextRecogniserTests: XCTestCase {
             sampler.observations.map(\.time).sorted(), [1.0, 1.5, 2.0, 2.5, 3.0, 3.5],
             "There from the frame the cells under it changed to the last frame they looked the same"
         )
+        XCTAssertEqual(sampler.observations.filter(\.wasRead).map(\.time).sorted(), [1.5, 3.0], "only these were read")
         let tracks = ScreenTextTracker.tracks(from: sampler.observations)
         XCTAssertEqual(tracks.count, 1)
         XCTAssertEqual(tracks.first?.start, 1.0)
