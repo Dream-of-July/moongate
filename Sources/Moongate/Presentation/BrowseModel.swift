@@ -220,7 +220,8 @@ final class BrowseModel: ObservableObject {
             state: processing?.state,
             attention: processing?.attention?.resolvedKind,
             linkFailure: details?.failureKind,
-            failure: details?.classifiedFailure?.kind
+            // Without a live task (after a restart) the cause the record kept decides.
+            failure: details?.classifiedFailure?.kind ?? processing?.attention?.currentFailure?.kind
         ).map { kind in
             Failure(
                 kind: kind,

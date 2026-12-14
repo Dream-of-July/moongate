@@ -567,6 +567,7 @@ public enum L {
         public static let cloudRecognitionUnavailableDetail = "L.Library.CloudRecognitionUnavailableDetail"
         public static let interruptedDetail = "L.Library.InterruptedDetail"
         public static let processingFailedDetail = "L.Library.ProcessingFailedDetail"
+        public static let diskFullDetail = "L.Library.DiskFullDetail"
         public static let needsReviewDetail = "L.Library.NeedsReviewDetail"
         public static let paused = "L.Library.Paused"
         public static let waitingForSlot = "L.Library.WaitingForSlot"

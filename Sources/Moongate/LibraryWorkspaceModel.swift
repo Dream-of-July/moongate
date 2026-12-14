@@ -689,15 +689,22 @@ final class LibraryWorkspaceModel: ObservableObject {
             return libraryItem(id: itemID)?.source?.supportsRestart == true ? .restart : .downloadAgain
         case .retry, .review:
             if hasLiveTask { return .retry }
-            return Self.savedRetryAction(canRedoMissingSteps: savedPartialRetry(for: itemID) != nil)
+            return Self.savedRetryAction(
+                canRedoMissingSteps: savedPartialRetry(for: itemID) != nil,
+                failure: attention.currentFailure
+            )
         }
     }
 
     /// What Retry means for a saved record whose task is gone. A video that
     /// is still on disk only needs its missing subtitle steps run again;
-    /// otherwise the link is opened in New Download.
-    nonisolated static func savedRetryAction(canRedoMissingSteps: Bool) -> ItemAction {
-        canRedoMissingSteps ? .retry : .downloadAgain
+    /// otherwise the link is opened in New Download. Outdated download components
+    /// would fail that again, so they are updated first, as for a live task.
+    nonisolated static func savedRetryAction(
+        canRedoMissingSteps: Bool, failure: MoongateCore.Failure? = nil
+    ) -> ItemAction {
+        if failure?.kind == .componentOutdated { return .updateComponents }
+        return canRedoMissingSteps ? .retry : .downloadAgain
     }
 
     /// The processing record the library keeps for a queue task as it is now.

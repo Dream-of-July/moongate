@@ -124,11 +124,25 @@ public enum BurnSpaceCheck {
     /// holds `url` (or its nearest existing parent).
     public static func availableCapacity(_ url: URL) -> Int64? {
         guard let existing = nearestExisting(url),
-              let values = try? existing.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
-              let capacity = values.volumeAvailableCapacityForImportantUsage else {
+              let values = try? existing.resourceValues(
+                  forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
+              ) else {
             return nil
         }
-        return capacity
+        return capacity(
+            importantUsage: values.volumeAvailableCapacityForImportantUsage,
+            plain: values.volumeAvailableCapacity
+        )
+    }
+
+    /// The free space to check against. The startup disk answers the "important usage"
+    /// question (it counts purgeable space as free); other disks can answer 0 there: a
+    /// 40 MB disk image did, as HFS+, APFS and exFAT alike, with 39 MB free. That 0 is
+    /// not "full", so the plain free space, which every disk reports, is used then.
+    static func capacity(importantUsage: Int64?, plain: Int?) -> Int64? {
+        if let importantUsage, importantUsage > 0 { return importantUsage }
+        if let plain { return Int64(plain) }
+        return importantUsage
     }
 
     public static func volumeIdentifier(_ url: URL) -> String? {
