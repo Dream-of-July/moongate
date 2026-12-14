@@ -1,0 +1,139 @@
+import XCTest
+@testable import MoongateRemoteCore
+
+final class FakeSource: RemoteHostSource, @unchecked Sendable {
+    var hostName = "Mac"
+    var hostVersion = "test"
+    var capabilities: Set<HostCapability> = Set(HostCapability.allCases)
+    var paid: [AddPreview.PaidStep] = []
+    var tasks: [String: RemoteTask] = [:]
+    var added: [AddRequest] = []
+    var controls: [ControlRequest] = []
+
+    func librarySnapshot() async throws -> LibrarySnapshot { LibrarySnapshot(revision: "r1", items: []) }
+    func subtitles(itemID: String) async throws -> RemoteSubtitles { throw RemoteFailure(.notFound, "no") }
+    func cover(itemID: String, maxPixelWidth: Int) async throws -> Data { Data([UInt8(maxPixelWidth % 256)]) }
+    func file(id: String) async throws -> ServedFile {
+        guard id == "f1" else { throw RemoteFailure(.notFound, "no") }
+        return ServedFile(url: URL(fileURLWithPath: "/dev/null"), size: 100)
+    }
+    func events() -> AsyncStream<RemoteEvent> { AsyncStream { $0.finish() } }
+    func previewAdd(_ request: AddRequest, device: PairedDevice) async throws -> AddPreview {
+        AddPreview(links: request.links, paidSteps: request.targetLanguage == nil ? [] : paid, paidService: "DeepSeek")
+    }
+    func add(_ request: AddRequest, device: PairedDevice) async throws -> AddReply {
+        added.append(request)
+        return AddReply(started: request.links)
+    }
+    func control(_ request: ControlRequest, device: PairedDevice) async throws { controls.append(request) }
+    func task(id: String) async -> RemoteTask? { tasks[id] }
+}
+
+final class HandlerTests: XCTestCase {
+    var source: FakeSource!
+    var gate: PairingGate!
+    var handler: RemoteRequestHandler!
+
+    override func setUp() {
+        source = FakeSource()
+        gate = PairingGate(store: MemoryDeviceStore())
+        handler = RemoteRequestHandler(source: source, gate: gate)
+    }
+
+    func pairPhone() async {
+        let code = gate.openWindow().code
+        let reply = await handler.handle(.pair(PairRequest(code: code, deviceName: "Phone", deviceModel: "iPhone")), from: "phone")
+        guard case .json = reply else { return XCTFail("pairing failed") }
+    }
+
+    func failureCode(_ reply: RemoteReply) -> RemoteFailure.Code? {
+        if case let .failure(f) = reply { return f.code }
+        return nil
+    }
+
+    func testUnpairedDeviceGetsOnlyHelloAndPair() async throws {
+        guard case let .json(data) = await handler.handle(.hello(Hello(appVersion: "1", deviceName: "x", deviceModel: "y", decoders: [])), from: "stranger") else {
+            return XCTFail("hello must answer")
+        }
+        XCTAssertFalse(try RemoteJSON.decoder.decode(HelloReply.self, from: data).paired)
+        for r: RemoteRequest in [.library, .subscribe, .read(fileID: "f1", offset: 0, length: 1), .cover(itemID: "i", maxPixelWidth: 100)] {
+            let code = failureCode(await handler.handle(r, from: "stranger"))
+            XCTAssertEqual(code, .notPaired, "\(r)")
+        }
+    }
+
+    func testPairedDeviceReadsClampedRanges() async {
+        await pairPhone()
+        guard case let .file(_, offset, length) = await handler.handle(.read(fileID: "f1", offset: 90, length: 50), from: "phone") else {
+            return XCTFail("read")
+        }
+        XCTAssertEqual(offset, 90)
+        XCTAssertEqual(length, 10)
+        let past = failureCode(await handler.handle(.read(fileID: "f1", offset: 101, length: 1), from: "phone"))
+        XCTAssertEqual(past, .outOfRange)
+        let negative = failureCode(await handler.handle(.read(fileID: "f1", offset: -1, length: 1), from: "phone"))
+        XCTAssertEqual(negative, .badRequest)
+        let missing = failureCode(await handler.handle(.read(fileID: "../../etc/passwd", offset: 0, length: 1), from: "phone"))
+        XCTAssertEqual(missing, .notFound)
+    }
+
+    func testMissingCapabilityIsUnsupported() async {
+        await pairPhone()
+        source.capabilities = [.library]
+        let code = failureCode(await handler.handle(.add(AddRequest(links: ["https://a.com/v"], output: .videoOnly, targetLanguage: nil)), from: "phone"))
+        XCTAssertEqual(code, .unsupported)
+    }
+
+    func testPaidAddNeedsExplicitConfirmation() async {
+        await pairPhone()
+        source.paid = [.translation]
+        let request = AddRequest(links: [" https://youtu.be/x ", "https://youtu.be/x", "ftp://no", "javascript:alert(1)"], output: .burnIn, targetLanguage: "zh-Hans")
+        let refused = failureCode(await handler.handle(.add(request), from: "phone"))
+        XCTAssertEqual(refused, .needsPaidConfirmation)
+        XCTAssertTrue(source.added.isEmpty)
+
+        var confirmed = request
+        confirmed.paidStepsConfirmed = true
+        guard case .json = await handler.handle(.add(confirmed), from: "phone") else { return XCTFail("add") }
+        XCTAssertEqual(source.added.first?.links, ["https://youtu.be/x"])
+    }
+
+    func testFreeAddNeedsNoConfirmation() async {
+        await pairPhone()
+        source.paid = [.translation]
+        guard case .json = await handler.handle(.add(AddRequest(links: ["https://youtu.be/x"], output: .videoOnly, targetLanguage: nil)), from: "phone") else {
+            return XCTFail("add")
+        }
+        XCTAssertEqual(source.added.count, 1)
+    }
+
+    func testResumeNeverApprovesPayment() async {
+        await pairPhone()
+        source.tasks["t"] = RemoteTask(id: "t", title: "v", state: .waiting, phase: "等待确认", attention: .paidConfirmation, actions: [.resume, .retry, .confirmPaid, .cancel])
+        for action in [RemoteTask.Action.resume, .retry] {
+            let code = failureCode(await handler.handle(.control(ControlRequest(taskID: "t", action: action)), from: "phone"))
+            XCTAssertEqual(code, .needsPaidConfirmation)
+        }
+        XCTAssertTrue(source.controls.isEmpty)
+        guard case .json = await handler.handle(.control(ControlRequest(taskID: "t", action: .confirmPaid)), from: "phone") else {
+            return XCTFail("confirm")
+        }
+        XCTAssertEqual(source.controls.map(\.action), [.confirmPaid])
+    }
+
+    func testConfirmPaidOnlyWhenAsked() async {
+        await pairPhone()
+        source.tasks["t"] = RemoteTask(id: "t", title: "v", state: .running, phase: "下载", actions: [.pause, .cancel, .confirmPaid])
+        let code = failureCode(await handler.handle(.control(ControlRequest(taskID: "t", action: .confirmPaid)), from: "phone"))
+        XCTAssertEqual(code, .refused)
+        let notOffered = failureCode(await handler.handle(.control(ControlRequest(taskID: "t", action: .retry)), from: "phone"))
+        XCTAssertEqual(notOffered, .refused)
+    }
+
+    func testUnpairForgetsDevice() async {
+        await pairPhone()
+        _ = await handler.handle(.unpair, from: "phone")
+        let code = failureCode(await handler.handle(.library, from: "phone"))
+        XCTAssertEqual(code, .notPaired)
+    }
+}
