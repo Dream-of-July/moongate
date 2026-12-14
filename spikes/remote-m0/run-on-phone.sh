@@ -1,7 +1,9 @@
 #!/bin/zsh
 # Builds the M0 iPhone app and installs it on a connected iPhone.
 # Needs: an Apple ID in Xcode › Settings › Accounts (a free one is fine),
-# the phone connected and unlocked, Developer Mode on.
+# the phone connected and unlocked, Developer Mode on. Building for the
+# phone itself (not generic iOS) registers it in the free team's profile;
+# otherwise the install fails with 0xe8008012.
 # Usage: zsh run-on-phone.sh [device name or UDID]   (TEAM=XXXXXXXXXX to pick a team)
 set -euo pipefail
 here=${0:A:h}
@@ -17,7 +19,7 @@ device=${1:-$(xcrun devicectl list devices 2>/dev/null | awk '/iPhone/ && /avail
 cd "$src/App"
 xcodebuild -project M0Phone.xcodeproj -scheme M0Phone -configuration Release \
   -destination "id=$device" -derivedDataPath "$HOME/Library/Caches/vdl-build-m0-ios-device" \
-  -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" build | grep -E "error:|warning: .*[Pp]rovision|BUILD"
+  -allowProvisioningUpdates -allowProvisioningDeviceRegistration DEVELOPMENT_TEAM="$team" build | grep -E "error:|warning: .*[Pp]rovision|BUILD"
 app="$HOME/Library/Caches/vdl-build-m0-ios-device/Build/Products/Release-iphoneos/M0Phone.app"
 xcrun devicectl device install app --device "$device" "$app"
 xcrun devicectl device process launch --device "$device" com.moongate.m0.qy7 || echo "已装好。第一次打开前要在 iPhone 的 设置 › 通用 › VPN与设备管理 里信任开发者。"
