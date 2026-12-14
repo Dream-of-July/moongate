@@ -382,6 +382,48 @@ final class PlaybackResumeSessionTests: XCTestCase {
         XCTAssertEqual(session.resumeNotice?.seconds, 200, "Says where it went")
     }
 
+    func testAFileThatComesBackMuchLaterOpensPaused() throws {
+        // The file was missing, or could not play here, for a minute: no sound by surprise.
+        let (session, clock) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.itemBecameReady(duration: 600)
+        session.startPlayback()
+        clock.time = 200
+        session.setVideo(nil, hasBurnedSubtitles: false)
+        clock.now += PlaybackSession.playsOnAcrossGap + 50
+
+        session.setVideo(URL(fileURLWithPath: "/nonexistent-burned.mp4"), hasBurnedSubtitles: true)
+        session.itemBecameReady(duration: 600)
+        XCTAssertEqual(clock.seeks, [200], "Still where it was")
+        XCTAssertEqual(try XCTUnwrap(session.player).rate, 0, "Paused: it came back long after")
+    }
+
+    func testHidingTheWindowBetweenTwoFilesKeepsItPaused() throws {
+        let (session, clock) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.itemBecameReady(duration: 600)
+        session.startPlayback()
+        clock.time = 200
+        session.setVideo(nil, hasBurnedSubtitles: false)
+        NotificationCenter.default.post(name: MainWindowPresenter.didHide, object: nil)
+
+        session.setVideo(URL(fileURLWithPath: "/nonexistent-burned.mp4"), hasBurnedSubtitles: true)
+        session.itemBecameReady(duration: 600)
+        XCTAssertEqual(clock.seeks, [200])
+        XCTAssertEqual(try XCTUnwrap(session.player).rate, 0, "The window is hidden: no sound")
+    }
+
+    func testHidingTheWindowWhileTheStartIsSetKeepsItPaused() throws {
+        leftAt(90)
+        let (session, clock) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.startPlayback()
+        NotificationCenter.default.post(name: MainWindowPresenter.didHide, object: nil)
+        session.itemBecameReady(duration: 600)
+        XCTAssertEqual(clock.seeks, [90])
+        XCTAssertEqual(try XCTUnwrap(session.player).rate, 0, "The window is hidden: no sound")
+    }
+
     func testAPlacePickedBetweenTwoFilesIsWhereTheNextOneStarts() throws {
         let (session, clock) = makeSession()
         session.setVideo(url, hasBurnedSubtitles: false)

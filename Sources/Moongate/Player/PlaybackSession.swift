@@ -156,6 +156,12 @@ final class PlaybackSession {
     /// playable yet (a new file is checked first): the next file goes on
     /// from there.
     @ObservationIgnored private var carriedOverGap: PendingStart?
+    /// When the last file closed with none to follow yet; nil while one is open.
+    @ObservationIgnored private var gapStartedAt: Date?
+    /// A file that was playing goes on playing in the next one only when that
+    /// one comes within this many seconds (it was being checked). Later (the
+    /// file was missing or could not play here for a while) it opens paused.
+    static let playsOnAcrossGap: TimeInterval = 10
     /// Playback was asked for while the start was being set; it begins after.
     @ObservationIgnored private var playsAfterStart = false
     /// Tells a finished seek whether it is still the one that counts.
@@ -227,12 +233,18 @@ final class PlaybackSession {
         resumeNotice = nil
         guard let url else {
             player = nil
-            pauseWhenHidden = nil
+            stopWhenHidden(nil)
             pendingStart = nil
             // Kept with `playsAfterStart` for the file that comes next.
             carriedOverGap = carried
+            gapStartedAt = now()
             return
         }
+        // Back after a long while without a file: it opens where it was, paused.
+        if let gapStartedAt, now().timeIntervalSince(gapStartedAt) > Self.playsOnAcrossGap {
+            playsAfterStart = false
+        }
+        gapStartedAt = nil
         let player = AVPlayer(url: url)
         self.player = player
         pendingStart = carried ?? storedStart()
@@ -240,16 +252,27 @@ final class PlaybackSession {
         if pendingStart == nil { playsAfterStart = false }
         lastTime = 0
         observePosition(of: player)
-        // Hiding the window keeps the page alive, so it has to stop the sound
-        // itself. Playback stays paused when the window returns.
-        pauseWhenHidden = NotificationCenter.default
-            .publisher(for: MainWindowPresenter.didHide)
-            .sink { [weak player] _ in player?.pause() }
+        stopWhenHidden(player)
         presentationObservation = player.currentItem?.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
             let size = item.presentationSize
             Task { @MainActor [weak self] in self?.updateVideoSize(size) }
         }
         addTimeObserver()
+    }
+
+    /// Hiding the window keeps the page alive, so it has to stop the sound
+    /// itself. Playback stays paused when the window returns, also when a
+    /// start was still being set or the next file had not come yet.
+    private func stopWhenHidden(_ player: AVPlayer?) {
+        pauseWhenHidden = NotificationCenter.default
+            .publisher(for: MainWindowPresenter.didHide)
+            .sink { [weak self, weak player] _ in
+                // Posted on the main thread by MainWindowPresenter.
+                MainActor.assumeIsolated {
+                    self?.playsAfterStart = false
+                    player?.pause()
+                }
+            }
     }
 
     func updateVideoSize(_ size: CGSize) {
@@ -285,6 +308,7 @@ final class PlaybackSession {
         // The page is gone: coming back starts from the remembered place,
         // paused, rather than playing on by surprise.
         carriedOverGap = nil
+        gapStartedAt = nil
         playsAfterStart = false
     }
 
