@@ -120,5 +120,25 @@
       "lowConfidence": 35
     },
     "autoBestRegenerateBelow": "usable"
+  },
+  "musicTitleMarkers": {
+    "_comment": "MusicTitleMarkers 的 CJK 音乐视频标题标记唯一真值(识别档 recognitionProfile 与时序档 SubtitleTimingProfileDetector 共用)。另有独立词「mv」规则(两侧非 ASCII 字母/数字)。Swift 与 C# 各断言本端列表等于此处。",
+    "markers": [
+      "ミュージックビデオ", "ミュージッククリップ", "music clip", "lyric video",
+      "主題歌", "弾き語り", "合唱",
+      "音乐录影带", "音樂錄影帶", "歌曲", "主题曲", "主題曲", "片头曲", "片頭曲", "片尾曲", "翻唱",
+      "뮤직비디오", "노래", "커버"
+    ]
+  },
+  "vadFallback": {
+    "_comment": "ASRVADFallbackPolicy(开 VAD 识别把音频整段丢掉时关 VAD 重跑一次)的常量唯一真值。重跑:音频>=minimumAudioSeconds 且 覆盖<lostAudioCoverageCeiling 且 token/分钟<lostAudioWordsPerMinuteCeiling;采用:覆盖增量>=minimumCoverageGain(占音频时长) 且 token>=max(VAD×minimumWordGainFactor, VAD+minimumAdditionalWords) 且 不同片段>=minimumDistinctSegments 且 无 hallucinationIssues。",
+    "minimumAudioSeconds": 30,
+    "lostAudioCoverageCeiling": 0.2,
+    "lostAudioWordsPerMinuteCeiling": 12,
+    "minimumCoverageGain": 0.25,
+    "minimumWordGainFactor": 3,
+    "minimumAdditionalWords": 24,
+    "minimumDistinctSegments": 3,
+    "hallucinationIssues": ["autoLanguageMismatch", "lowDiversity", "lowSegmentDiversity", "nearEmptyTranscript", "phraseLoop", "repetitionLoop", "scriptMismatch"]
   }
 }

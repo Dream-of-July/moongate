@@ -966,7 +966,8 @@ public static class SubtitleTimingProfileDetector
     public static SubtitleTimingProfile Detect(string fileName, IReadOnlyList<SubtitleCue> cues, string? languageCode = null)
     {
         var lower = fileName.ToLowerInvariant();
-        if (LyricsFilenameKeywords.Any(lower.Contains))
+        // 音乐标记先于动漫标记判定：「TVアニメ『…』ミュージックビデオ」是歌，不是番剧对白。
+        if (LyricsFilenameKeywords.Any(lower.Contains) || MusicTitleMarkers.ContainsMusicMarker(lower))
         {
             return LooksJapanese(lower, languageCode, cues) ? SubtitleTimingProfile.JapaneseLyrics : SubtitleTimingProfile.Lyrics;
         }
@@ -4312,6 +4313,7 @@ public static class AsrPromptBuilder
             "live", "lyrics", "lyric", "歌詞", "歌ってみた", "cover", "ライブ", "ライヴ",
         ];
         return markers.Any(marker => title.Contains(marker, StringComparison.Ordinal))
+            || MusicTitleMarkers.ContainsMusicMarker(title)
             || LooksLikeOfficialArtistTitleRelease(title)
             ? AsrRecognitionProfile.LyricsHighQuality
             : AsrRecognitionProfile.Speech;
@@ -4326,6 +4328,186 @@ public static class AsrPromptBuilder
         }
         string[] artistTitleSeparators = [" ⧸ ", " / ", " ／ ", " - ", " – ", " — ", " | ", "｜"];
         return artistTitleSeparators.Any(separator => title.Contains(separator, StringComparison.Ordinal));
+    }
+}
+
+/// <summary>
+/// 中日韩等语言的音乐视频标题标记（识别档与时序档共用）。原有标记几乎全是英文，「TVアニメ『…』ミュージックビデオ」
+/// 这类日文 MV 会被当成演讲、开着 VAD 识别，silero 把演唱判为非语音，178 秒的歌只剩一句。这里补常见的 CJK 说法，
+/// 并把「mv」作为独立词识别（前后不是 ASCII 字母/数字）。刻意不收裸 "op"/"ed"/"song"/"歌" 与「插曲」这类宽词。
+/// 列表唯一真值在 Tests/fixtures/whisper-timing-constants.json 的 musicTitleMarkers 段，两端契约断言。
+/// 跨端镜像：Swift MusicTitleMarkers。<c>lower</c> 须为已小写的标题/文件名。
+/// </summary>
+public static class MusicTitleMarkers
+{
+    internal static readonly string[] Markers =
+    [
+        "ミュージックビデオ", "ミュージッククリップ", "music clip", "lyric video",
+        "主題歌", "弾き語り", "合唱",
+        "音乐录影带", "音樂錄影帶", "歌曲", "主题曲", "主題曲", "片头曲", "片頭曲", "片尾曲", "翻唱",
+        "뮤직비디오", "노래", "커버",
+    ];
+
+    public static bool ContainsMusicMarker(string lower) =>
+        Markers.Any(marker => lower.Contains(marker, StringComparison.Ordinal)) || ContainsStandaloneMv(lower);
+
+    /// <summary>「mv」两侧都不是 ASCII 字母/数字（或在串首/串尾）。纯字符扫描，与 Swift 逐字符一致。</summary>
+    internal static bool ContainsStandaloneMv(string lower)
+    {
+        var n = lower.Length;
+        for (var i = 0; i + 1 < n; i++)
+        {
+            if (lower[i] != 'm' || lower[i + 1] != 'v') continue;
+            var beforeOk = i == 0 || !IsAsciiAlphanumeric(lower[i - 1]);
+            var afterOk = i + 2 >= n || !IsAsciiAlphanumeric(lower[i + 2]);
+            if (beforeOk && afterOk) return true;
+        }
+        return false;
+    }
+
+    private static bool IsAsciiAlphanumeric(char c) =>
+        c is >= '0' and <= '9' or >= 'a' and <= 'z' or >= 'A' and <= 'Z';
+}
+
+/// <summary>一次识别结果里「听到了多少」的统计，用于判断 VAD 是否把音频整段丢了。镜像 Swift ASRRecognizedContentStats。</summary>
+public sealed record AsrRecognizedContentStats
+{
+    public required double SpeechSpanSeconds { get; init; }
+    public required int WordCount { get; init; }
+    public required int DistinctSegmentTextCount { get; init; }
+    public IReadOnlyList<string> QualityIssues { get; init; } = [];
+
+    public static AsrRecognizedContentStats From(AsrTranscript transcript, IReadOnlyList<string> qualityIssues)
+    {
+        var intervals = transcript.Segments.Count > 0
+            ? transcript.Segments.Select(segment => (Start: segment.StartSeconds, End: segment.EndSeconds)).ToList()
+            : transcript.Words.Select(word => (Start: word.StartSeconds, End: word.EndSeconds)).ToList();
+        var ordered = intervals.Where(interval => interval.End > interval.Start).OrderBy(interval => interval.Start).ToList();
+        var span = 0.0;
+        (double Start, double End)? current = null;
+        foreach (var interval in ordered)
+        {
+            if (current is { } open && interval.Start <= open.End)
+            {
+                current = (open.Start, Math.Max(open.End, interval.End));
+            }
+            else
+            {
+                if (current is { } closed) span += closed.End - closed.Start;
+                current = interval;
+            }
+        }
+        if (current is { } last) span += last.End - last.Start;
+        var distinct = transcript.Segments
+            .Select(segment => segment.Text.Trim().ToLowerInvariant())
+            .Where(text => text.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .Count();
+        return new AsrRecognizedContentStats
+        {
+            SpeechSpanSeconds = span,
+            WordCount = transcript.Words.Count,
+            DistinctSegmentTextCount = distinct,
+            QualityIssues = qualityIssues,
+        };
+    }
+}
+
+/// <summary>
+/// 与标题无关的安全网：开着 VAD 识别后，若结果明显「把音频丢了」，关掉 VAD 再识别一次，且只在关 VAD 的结果明显更多、
+/// 又不是幻觉时才采用。阈值依据与取舍见 Swift ASRVADFallbackPolicy（「なんもねえ」178 s：开 VAD 覆盖 0.5%、3 token；
+/// 关 VAD 覆盖 79%、268 token；英文访谈 60 s 开 VAD 覆盖≈100%、182 token/分钟）。不因 IsLowConfidence 拒绝。
+/// 常量唯一真值在 Tests/fixtures/whisper-timing-constants.json 的 vadFallback 段，两端契约断言。
+/// </summary>
+public static class AsrVadFallbackPolicy
+{
+    internal const double MinimumAudioSeconds = 30;
+    internal const double LostAudioCoverageCeiling = 0.2;
+    internal const double LostAudioWordsPerMinuteCeiling = 12;
+    internal const double MinimumCoverageGain = 0.25;
+    internal const double MinimumWordGainFactor = 3;
+    internal const int MinimumAdditionalWords = 24;
+    internal const int MinimumDistinctSegments = 3;
+    internal static readonly HashSet<string> HallucinationIssues = new(StringComparer.Ordinal)
+    {
+        "phraseLoop", "repetitionLoop", "lowDiversity", "lowSegmentDiversity",
+        "nearEmptyTranscript", "autoLanguageMismatch", "scriptMismatch",
+    };
+
+    /// <summary>开 VAD 的结果是否像是把音频整段丢了（值得关 VAD 重跑一次）。</summary>
+    public static bool ShouldRetryWithoutVad(double audioDurationSeconds, AsrRecognizedContentStats vadResult)
+    {
+        if (!double.IsFinite(audioDurationSeconds) || audioDurationSeconds < MinimumAudioSeconds) return false;
+        var coverage = vadResult.SpeechSpanSeconds / audioDurationSeconds;
+        var wordsPerMinute = vadResult.WordCount / (audioDurationSeconds / 60);
+        return coverage < LostAudioCoverageCeiling && wordsPerMinute < LostAudioWordsPerMinuteCeiling;
+    }
+
+    /// <summary>关 VAD 的结果是否明显更好、且不是幻觉。</summary>
+    public static bool ShouldAcceptVadOffResult(
+        double audioDurationSeconds,
+        AsrRecognizedContentStats vadResult,
+        AsrRecognizedContentStats vadOffResult)
+    {
+        if (!double.IsFinite(audioDurationSeconds) || audioDurationSeconds <= 0) return false;
+        var coverageGain = (vadOffResult.SpeechSpanSeconds - vadResult.SpeechSpanSeconds) / audioDurationSeconds;
+        var requiredWords = Math.Max(
+            (int)Math.Ceiling(vadResult.WordCount * MinimumWordGainFactor),
+            vadResult.WordCount + MinimumAdditionalWords);
+        return coverageGain >= MinimumCoverageGain
+            && vadOffResult.WordCount >= requiredWords
+            && vadOffResult.DistinctSegmentTextCount >= MinimumDistinctSegments
+            && !vadOffResult.QualityIssues.Any(HallucinationIssues.Contains);
+    }
+}
+
+/// <summary>读本地 ffmpeg 产出的 PCM WAV 时长（只读文件头，不解码）。镜像 Swift ASRWAVInfo。</summary>
+public static class AsrWavInfo
+{
+    public static double? DurationSeconds(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            var header = new byte[4096];
+            var count = stream.Read(header, 0, header.Length);
+            if (count < 12) return null;
+            string Ascii(int offset) => System.Text.Encoding.ASCII.GetString(header, offset, 4);
+            uint UInt32At(int offset) => System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(offset, 4));
+            if (Ascii(0) != "RIFF" || Ascii(8) != "WAVE") return null;
+            var fileSize = stream.Length;
+            var offset = 12;
+            uint? byteRate = null;
+            while (offset + 8 <= count)
+            {
+                var id = Ascii(offset);
+                var size = UInt32At(offset + 4);
+                var body = offset + 8;
+                if (id == "fmt " && body + 12 <= count)
+                {
+                    byteRate = UInt32At(body + 8);
+                }
+                else if (id == "data")
+                {
+                    if (byteRate is not { } rate || rate == 0) return null;
+                    long dataBytes = size;
+                    var available = fileSize - body;
+                    if (dataBytes == 0 || dataBytes == uint.MaxValue || dataBytes > available) dataBytes = available;
+                    if (dataBytes <= 0) return null;
+                    return (double)dataBytes / rate;
+                }
+                offset = body + (int)size + (int)(size & 1);
+            }
+            return null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 }
 
@@ -4563,6 +4745,12 @@ public sealed class WhisperCppLocalAsrSubtitleGenerator : ILocalAsrSubtitleGener
             transcript = await _recognizer.TranscribeAsync(request, progress, control, ct).ConfigureAwait(false);
             qualitySummary = QualitySummary(transcript, request, languageHintCode);
         }
+        var fallback = await VadFallbackIfNeededAsync(
+            transcript, qualitySummary, request, videoFile, audioPath, languageHintCode, progress, control, ct).ConfigureAwait(false);
+        if (fallback is { } chosen)
+        {
+            (transcript, request, qualitySummary) = chosen;
+        }
         // 严重质量问题（重复循环 / 自动语言误判）不再让整个任务失败——whisper 是 fallback，硬失败只会让
         // 用户一无所得（近期被感知为"识别变差"的回归）。改为照常产出字幕并透传 qualitySummary，由 Queue 给出
         // 诚实的"识别可能不可靠"提示。
@@ -4573,13 +4761,69 @@ public sealed class WhisperCppLocalAsrSubtitleGenerator : ILocalAsrSubtitleGener
         return new GeneratedLocalAsrSource(output, qualitySummary);
     }
 
-    private AsrRequest MakeRequest(string videoFile, string audioPath, string languageCode)
+    /// <summary>
+    /// 与标题无关的 VAD 安全网（见 <see cref="AsrVadFallbackPolicy"/>）。只在本次真的用了 VAD（档位开启且 VAD 模型存在）时考虑；
+    /// 关 VAD 的结果按自己的缓存键（vad=false）缓存。返回 null 表示没有重跑；否则返回最终采用的结果，并在 BackendDiagnostics
+    /// 记 vadFallback（used / rejected / failed）。internal 供测试直接检查诊断字段。镜像 Swift vadFallbackIfNeeded。
+    /// </summary>
+    internal async Task<(AsrTranscript Transcript, AsrRequest Request, LocalAsrConfidenceSummary QualitySummary)?> VadFallbackIfNeededAsync(
+        AsrTranscript transcript,
+        LocalAsrConfidenceSummary qualitySummary,
+        AsrRequest request,
+        string videoFile,
+        string audioPath,
+        string? languageHintCode,
+        Action<AsrProgress> progress,
+        TaskControlToken? control,
+        CancellationToken ct)
+    {
+        if (!request.VadEnabled
+            || string.IsNullOrWhiteSpace(request.VadModelPath)
+            || !File.Exists(request.VadModelPath)
+            || AsrWavInfo.DurationSeconds(audioPath) is not { } audioDuration)
+        {
+            return null;
+        }
+        var vadStats = AsrRecognizedContentStats.From(transcript, qualitySummary.QualityIssues);
+        if (!AsrVadFallbackPolicy.ShouldRetryWithoutVad(audioDuration, vadStats)) return null;
+        ct.ThrowIfCancellationRequested();
+        if (control is not null) await control.GateAsync(ct).ConfigureAwait(false);
+        var offRequest = MakeRequest(videoFile, audioPath, request.LanguageCode ?? "auto", vadEnabledOverride: false);
+        AsrTranscript offTranscript;
+        try
+        {
+            offTranscript = await _recognizer.TranscribeAsync(offRequest, progress, control, ct).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is not OperationCanceledException
+            && error is not MoongateException { Kind: MoongateErrorKind.Cancelled })
+        {
+            ct.ThrowIfCancellationRequested();
+            if (control is not null) await control.GateAsync(ct).ConfigureAwait(false);
+            // 第二遍失败不让任务失败：退回开 VAD 的结果，与改动前一致。
+            return (WithDiagnostic(transcript, "failed"), request, qualitySummary);
+        }
+        var offSummary = QualitySummary(offTranscript, offRequest, languageHintCode);
+        var offStats = AsrRecognizedContentStats.From(offTranscript, offSummary.QualityIssues);
+        if (AsrVadFallbackPolicy.ShouldAcceptVadOffResult(audioDuration, vadStats, offStats))
+        {
+            return (WithDiagnostic(offTranscript, "used"), offRequest, offSummary);
+        }
+        return (WithDiagnostic(transcript, "rejected"), request, qualitySummary);
+    }
+
+    private static AsrTranscript WithDiagnostic(AsrTranscript transcript, string vadFallback) =>
+        transcript with
+        {
+            BackendDiagnostics = new Dictionary<string, string>(transcript.BackendDiagnostics) { ["vadFallback"] = vadFallback },
+        };
+
+    private AsrRequest MakeRequest(string videoFile, string audioPath, string languageCode, bool? vadEnabledOverride = null)
     {
         var recognitionProfile = AsrPromptBuilder.RecognitionProfile(videoFile, languageCode);
         var prompt = _promptProvider?.Invoke(videoFile, languageCode);
         var maxTextContextTokens = AsrPromptBuilder.MaxTextContextTokens(videoFile, languageCode, recognitionProfile);
         // VAD 对演讲/对白安全但对歌唱/音乐灾难性失效（silero 把演唱人声判为非语音、丢大部分音频）→ 歌词档关闭。
-        var vadEnabled = AsrPromptBuilder.VadEnabled(recognitionProfile);
+        var vadEnabled = vadEnabledOverride ?? AsrPromptBuilder.VadEnabled(recognitionProfile);
         return new AsrRequest
         {
             AudioPath = audioPath,

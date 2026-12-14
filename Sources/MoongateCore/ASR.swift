@@ -1276,7 +1276,9 @@ public enum SubtitleTimingProfileDetector {
         languageCode: String? = nil
     ) -> SubtitleTimingProfile {
         let lower = fileName.lowercased()
-        if lyricsFilenameKeywords.contains(where: { lower.contains($0) }) {
+        // 音乐标记先于动漫标记判定：「TVアニメ『…』ミュージックビデオ」是歌，不是番剧对白。
+        if lyricsFilenameKeywords.contains(where: { lower.contains($0) })
+            || MusicTitleMarkers.containsMusicMarker(lower) {
             return looksJapanese(fileName: lower, languageCode: languageCode, cues: cues) ? .japaneseLyrics : .lyrics
         }
         let earlyJapaneseContent = looksJapanese(fileName: lower, languageCode: languageCode, cues: cues)
@@ -4615,6 +4617,7 @@ public enum ASRPromptBuilder {
             "live", "lyrics", "lyric", "歌詞", "歌ってみた", "cover", "ライブ", "ライヴ"
         ]
         return strongMusicMarkers.contains(where: { title.contains($0) })
+            || MusicTitleMarkers.containsMusicMarker(title)
             || looksLikeOfficialArtistTitleRelease(title)
             ? .lyricsHighQuality
             : .speech
@@ -4625,6 +4628,208 @@ public enum ASRPromptBuilder {
         guard officialMarkers.contains(where: { title.contains($0) }) else { return false }
         let artistTitleSeparators = [" ⧸ ", " / ", " ／ ", " - ", " – ", " — ", " | ", "｜"]
         return artistTitleSeparators.contains(where: { title.contains($0) })
+    }
+}
+
+/// 中日韩等语言的音乐视频标题标记（识别档与时序档共用）。原有标记几乎全是英文（"music video" /
+/// " mv" / "lyrics"…），「TVアニメ『…』ミュージックビデオ」这类日文 MV 会被当成演讲、开着 VAD 识别，
+/// silero 把演唱判为非语音，178 秒的歌只剩一句。这里补常见的 CJK 说法，并把「mv」作为独立词识别
+/// （前后不是 ASCII 字母/数字，覆盖 【MV】/[MV]/(MV)/官方MV/MV】）。刻意不收裸 "op"/"ed"/"song"/"歌"、
+/// 以及「插曲」（中文常作"小插曲"=小意外）这类会把讲座/vlog 误判成歌曲的宽词。
+/// 列表唯一真值在 `Tests/fixtures/whisper-timing-constants.json` 的 `musicTitleMarkers` 段，两端契约断言。
+/// 跨端镜像：windows/MoongateCore/Asr.cs `MusicTitleMarkers`。`lower` 须为已小写的标题/文件名。
+public enum MusicTitleMarkers {
+    static let markers = [
+        "ミュージックビデオ", "ミュージッククリップ", "music clip", "lyric video",
+        "主題歌", "弾き語り", "合唱",
+        "音乐录影带", "音樂錄影帶", "歌曲", "主题曲", "主題曲", "片头曲", "片頭曲", "片尾曲", "翻唱",
+        "뮤직비디오", "노래", "커버"
+    ]
+
+    public static func containsMusicMarker(_ lower: String) -> Bool {
+        markers.contains(where: { lower.contains($0) }) || containsStandaloneMV(lower)
+    }
+
+    /// 「mv」两侧都不是 ASCII 字母/数字（或在串首/串尾）。纯字符扫描、无正则，Swift / C# 逐字符一致。
+    static func containsStandaloneMV(_ lower: String) -> Bool {
+        let chars = Array(lower)
+        let n = chars.count
+        guard n >= 2 else { return false }
+        for i in 0..<(n - 1) where chars[i] == "m" && chars[i + 1] == "v" {
+            let beforeOK = i == 0 || !isASCIIAlphanumeric(chars[i - 1])
+            let afterOK = i + 2 >= n || !isASCIIAlphanumeric(chars[i + 2])
+            if beforeOK && afterOK { return true }
+        }
+        return false
+    }
+
+    private static func isASCIIAlphanumeric(_ c: Character) -> Bool {
+        guard c.unicodeScalars.count == 1, let s = c.unicodeScalars.first else { return false }
+        let v = s.value
+        return (0x30...0x39).contains(v) || (0x61...0x7A).contains(v) || (0x41...0x5A).contains(v)
+    }
+}
+
+/// 一次识别结果里「听到了多少」的统计，用于判断 VAD 是否把音频整段丢了。
+public struct ASRRecognizedContentStats: Equatable, Sendable {
+    /// 识别片段时间区间的并集长度（秒）。
+    public let speechSpanSeconds: Double
+    /// 识别出的词/token 数。
+    public let wordCount: Int
+    /// 去重后的片段文本数（防「同一句幻觉重复」）。
+    public let distinctSegmentTextCount: Int
+    /// 已有质量评估给出的问题列表（LocalASRConfidence.qualityIssues）。
+    public let qualityIssues: [String]
+
+    public init(speechSpanSeconds: Double, wordCount: Int, distinctSegmentTextCount: Int, qualityIssues: [String]) {
+        self.speechSpanSeconds = speechSpanSeconds
+        self.wordCount = wordCount
+        self.distinctSegmentTextCount = distinctSegmentTextCount
+        self.qualityIssues = qualityIssues
+    }
+
+    public init(transcript: ASRTranscript, qualityIssues: [String]) {
+        var intervals: [(Double, Double)] = transcript.segments.map { ($0.startSeconds, $0.endSeconds) }
+        if intervals.isEmpty {
+            intervals = transcript.words.map { ($0.startSeconds, $0.endSeconds) }
+        }
+        intervals = intervals.filter { $0.1 > $0.0 }.sorted { $0.0 < $1.0 }
+        var span = 0.0
+        var current: (Double, Double)?
+        for interval in intervals {
+            if let open = current, interval.0 <= open.1 {
+                current = (open.0, max(open.1, interval.1))
+            } else {
+                if let open = current { span += open.1 - open.0 }
+                current = interval
+            }
+        }
+        if let open = current { span += open.1 - open.0 }
+        let distinct = Set(transcript.segments.map {
+            $0.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }.filter { !$0.isEmpty })
+        self.init(
+            speechSpanSeconds: span,
+            wordCount: transcript.words.count,
+            distinctSegmentTextCount: distinct.count,
+            qualityIssues: qualityIssues
+        )
+    }
+}
+
+/// 与标题无关的安全网：开着 VAD 识别后，若结果明显「把音频丢了」（典型：标题没写 MV 的歌曲，silero
+/// 把演唱判为非语音），关掉 VAD 再识别一次，且只在关 VAD 的结果明显更多、又不是幻觉时才采用。
+///
+/// 阈值依据（实测）：「なんもねえ」178 s 日文歌，开 VAD 只剩 1 段 0.86 s、3 个 token（覆盖 0.5%、
+/// ≈1 token/分钟）；关 VAD 20 段、覆盖 139.9 s（79%）、268 个 token。英文访谈前 60 s 开 VAD 覆盖
+/// 59.8 s（≈100%）、182 token/分钟。正常演讲哪怕只有 1/5 时间在说话也远超 12 token/分钟，所以
+/// 「覆盖 < 20% 且 < 12 token/分钟」两条同时成立才重跑，正常演讲不会触发。采用条件要求覆盖至少多出
+/// 音频时长的 25%、token 至少 3 倍且多 24 个、至少 3 句不同的片段，并且没有重复循环/近空/语言或文字不符这类幻觉信号——安静视频关 VAD 常见的
+/// 「ご視聴ありがとうございました」式重复幻觉会被这些条件挡下。**不**因 isLowConfidence 拒绝：演唱的
+/// 词概率天然偏低，低置信已有「识别可能不可靠」的诚实提示兜底，拒掉只会退回到一句话的结果。
+/// 常量唯一真值在 `Tests/fixtures/whisper-timing-constants.json` 的 `vadFallback` 段，两端契约断言。
+/// 跨端镜像：windows/MoongateCore/Asr.cs `AsrVadFallbackPolicy`。
+public enum ASRVADFallbackPolicy {
+    static let minimumAudioSeconds = 30.0
+    static let lostAudioCoverageCeiling = 0.2
+    static let lostAudioWordsPerMinuteCeiling = 12.0
+    static let minimumCoverageGain = 0.25
+    static let minimumWordGainFactor = 3.0
+    static let minimumAdditionalWords = 24
+    static let minimumDistinctSegments = 3
+    static let hallucinationIssues: Set<String> = [
+        "phraseLoop", "repetitionLoop", "lowDiversity", "lowSegmentDiversity",
+        "nearEmptyTranscript", "autoLanguageMismatch", "scriptMismatch"
+    ]
+
+    /// 开 VAD 的结果是否像是把音频整段丢了（值得关 VAD 重跑一次）。
+    public static func shouldRetryWithoutVAD(
+        audioDurationSeconds: Double,
+        vadResult: ASRRecognizedContentStats
+    ) -> Bool {
+        guard audioDurationSeconds.isFinite, audioDurationSeconds >= minimumAudioSeconds else { return false }
+        let coverage = vadResult.speechSpanSeconds / audioDurationSeconds
+        let wordsPerMinute = Double(vadResult.wordCount) / (audioDurationSeconds / 60)
+        return coverage < lostAudioCoverageCeiling && wordsPerMinute < lostAudioWordsPerMinuteCeiling
+    }
+
+    /// 关 VAD 的结果是否明显更好、且不是幻觉。
+    public static func shouldAcceptVADOffResult(
+        audioDurationSeconds: Double,
+        vadResult: ASRRecognizedContentStats,
+        vadOffResult: ASRRecognizedContentStats
+    ) -> Bool {
+        guard audioDurationSeconds.isFinite, audioDurationSeconds > 0 else { return false }
+        let coverageGain = (vadOffResult.speechSpanSeconds - vadResult.speechSpanSeconds) / audioDurationSeconds
+        let requiredWords = max(
+            Int((Double(vadResult.wordCount) * minimumWordGainFactor).rounded(.up)),
+            vadResult.wordCount + minimumAdditionalWords
+        )
+        return coverageGain >= minimumCoverageGain
+            && vadOffResult.wordCount >= requiredWords
+            && vadOffResult.distinctSegmentTextCount >= minimumDistinctSegments
+            && !vadOffResult.qualityIssues.contains(where: { hallucinationIssues.contains($0) })
+    }
+}
+
+/// 读本地 ffmpeg 产出的 PCM WAV 时长（只读文件头，不解码）。
+public enum ASRWAVInfo {
+    public static func durationSeconds(of url: URL) -> Double? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 4096), header.count >= 12 else { return nil }
+        let bytes = [UInt8](header)
+        func ascii(_ offset: Int) -> String {
+            String(bytes: bytes[offset..<(offset + 4)], encoding: .ascii) ?? ""
+        }
+        func uint32(_ offset: Int) -> UInt32 {
+            UInt32(bytes[offset]) | UInt32(bytes[offset + 1]) << 8
+                | UInt32(bytes[offset + 2]) << 16 | UInt32(bytes[offset + 3]) << 24
+        }
+        guard ascii(0) == "RIFF", ascii(8) == "WAVE" else { return nil }
+        let fileSize = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value
+        var offset = 12
+        var byteRate: UInt32?
+        while offset + 8 <= bytes.count {
+            let id = ascii(offset)
+            let size = uint32(offset + 4)
+            let body = offset + 8
+            if id == "fmt ", body + 12 <= bytes.count {
+                byteRate = uint32(body + 8)
+            } else if id == "data" {
+                guard let byteRate, byteRate > 0 else { return nil }
+                var dataBytes = Int64(size)
+                if let fileSize {
+                    let available = fileSize - Int64(body)
+                    if dataBytes == 0 || dataBytes == Int64(UInt32.max) || dataBytes > available {
+                        dataBytes = available
+                    }
+                }
+                guard dataBytes > 0 else { return nil }
+                return Double(dataBytes) / Double(byteRate)
+            }
+            offset = body + Int(size) + Int(size & 1)
+        }
+        return nil
+    }
+}
+
+public extension ASRTranscript {
+    func addingBackendDiagnostics(_ extra: [String: String]) -> ASRTranscript {
+        ASRTranscript(
+            id: id,
+            languageCode: languageCode,
+            languageConfidence: languageConfidence,
+            durationSeconds: durationSeconds,
+            words: words,
+            sourceModelID: sourceModelID,
+            backendKind: backendKind,
+            segments: segments,
+            rawText: rawText,
+            backendDiagnostics: backendDiagnostics.merging(extra) { _, new in new },
+            qualitySummary: qualitySummary,
+            createdAt: createdAt
+        )
     }
 }
 
@@ -4852,6 +5057,21 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
                 languageHintCode: languageHintCode
             )
         }
+        if let fallback = try await vadFallbackIfNeeded(
+            transcript: transcript,
+            qualitySummary: qualitySummary,
+            request: request,
+            videoFile: videoFile,
+            audioURL: audioURL,
+            promptMetadata: promptMetadata,
+            languageHintCode: languageHintCode,
+            control: control,
+            progress: progress
+        ) {
+            transcript = fallback.transcript
+            request = fallback.request
+            qualitySummary = fallback.qualitySummary
+        }
         // 严重质量问题（重复循环 / 自动语言误判）**不再让整个任务失败**——whisper 是 fallback，
         // 没有更好的源可换，硬失败只会让用户一无所得（这是近期被感知为"识别变差"的回归）。改为照常产出
         // 字幕，并把 qualitySummary 透传出去，由 QueueManager 给出诚实的"识别可能不可靠"提示，让用户决定。
@@ -4873,11 +5093,68 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
             confidence: qualitySummary)
     }
 
+    /// 与标题无关的 VAD 安全网（见 `ASRVADFallbackPolicy`）。只在本次真的用了 VAD（档位开启且 VAD 模型
+    /// 存在）时考虑；关 VAD 的结果按自己的缓存键（vad=false）缓存，重跑同一视频时两遍都直接命中缓存。
+    /// 返回 nil 表示没有重跑；否则返回最终采用的结果（并在 backendDiagnostics 记 vadFallback：
+    /// used / rejected / failed）。internal 供测试直接检查诊断字段。
+    func vadFallbackIfNeeded(
+        transcript: ASRTranscript,
+        qualitySummary: LocalASRConfidenceSummary,
+        request: ASRRequest,
+        videoFile: URL,
+        audioURL: URL,
+        promptMetadata: ASRPromptMetadata?,
+        languageHintCode: String?,
+        control: TaskControlToken?,
+        progress: @escaping @Sendable (ASRProgress) -> Void
+    ) async throws -> (transcript: ASRTranscript, request: ASRRequest, qualitySummary: LocalASRConfidenceSummary)? {
+        guard request.vadEnabled,
+              let vadModelPath = request.vadModelPath,
+              FileManager.default.fileExists(atPath: vadModelPath),
+              let audioDuration = ASRWAVInfo.durationSeconds(of: audioURL) else {
+            return nil
+        }
+        let vadStats = ASRRecognizedContentStats(transcript: transcript, qualityIssues: qualitySummary.qualityIssues)
+        guard ASRVADFallbackPolicy.shouldRetryWithoutVAD(audioDurationSeconds: audioDuration, vadResult: vadStats) else {
+            return nil
+        }
+        try Task.checkCancellation()
+        try await control?.gate()
+        let offRequest = makeRequest(
+            videoFile: videoFile,
+            audioURL: audioURL,
+            languageCode: request.languageCode ?? "auto",
+            promptMetadata: promptMetadata,
+            vadEnabledOverride: false
+        )
+        let offTranscript: ASRTranscript
+        do {
+            offTranscript = try await recognizer.transcribe(offRequest, control: control, progress: progress)
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw error }
+            if case MoongateError.cancelled = error { throw error }
+            try await control?.gate()
+            // 第二遍失败不让任务失败：退回开 VAD 的结果，与改动前一致。
+            return (transcript.addingBackendDiagnostics(["vadFallback": "failed"]), request, qualitySummary)
+        }
+        let offSummary = self.qualitySummary(for: offTranscript, request: offRequest, languageHintCode: languageHintCode)
+        let offStats = ASRRecognizedContentStats(transcript: offTranscript, qualityIssues: offSummary.qualityIssues)
+        if ASRVADFallbackPolicy.shouldAcceptVADOffResult(
+            audioDurationSeconds: audioDuration,
+            vadResult: vadStats,
+            vadOffResult: offStats
+        ) {
+            return (offTranscript.addingBackendDiagnostics(["vadFallback": "used"]), offRequest, offSummary)
+        }
+        return (transcript.addingBackendDiagnostics(["vadFallback": "rejected"]), request, qualitySummary)
+    }
+
     private func makeRequest(
         videoFile: URL,
         audioURL: URL,
         languageCode: String,
-        promptMetadata: ASRPromptMetadata?
+        promptMetadata: ASRPromptMetadata?,
+        vadEnabledOverride: Bool? = nil
     ) -> ASRRequest {
         let recognitionProfile = ASRPromptBuilder.recognitionProfile(videoURL: videoFile, languageCode: languageCode)
         let prompt = promptProvider?(videoFile, languageCode, promptMetadata)
@@ -4894,7 +5171,7 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
         )
         // VAD 对**演讲/对白**安全（实测全程覆盖、转写几乎不变），但对**歌唱/音乐**灾难性失效——silero 把
         // 演唱人声+伴奏判为非语音，丢掉大部分音频（实测 群青 130s→仅 1 段 47s 残片）。因此歌词档关闭 VAD。
-        let vadEnabled = ASRPromptBuilder.vadEnabled(for: recognitionProfile)
+        let vadEnabled = vadEnabledOverride ?? ASRPromptBuilder.vadEnabled(for: recognitionProfile)
         return ASRRequest(
             audioURL: audioURL,
             languageCode: languageCode,
