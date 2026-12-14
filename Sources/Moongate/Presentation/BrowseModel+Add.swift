@@ -305,14 +305,14 @@ final class AddPopoverModel {
     }
 
     /// Only what is wrong whatever the video: a service that is not filled
-    /// in, or one that cannot run on this Mac. Whether Apple Translation has
-    /// the language pair depends on the video's language, which is known only
-    /// after the link is read, so that is still reported by the run.
+    /// in. Whether Apple Translation has the language pair depends on the
+    /// video's language, which is known only after the link is read, so that
+    /// is still reported by the run.
     static func translationSetupProblem(in settings: AppSettings) -> String? {
         let readiness = settings.translationReadiness(
             context: settings.makeTranslationContext(sourceLanguage: nil)
         )
-        let blocking = readiness.issues.filter { $0.kind == .needsConfiguration || $0.kind == .pccUnavailable }
+        let blocking = readiness.issues.filter { $0.kind == .needsConfiguration }
         guard !blocking.isEmpty else { return nil }
         return blocking.map(\.message).joined(separator: " ")
     }

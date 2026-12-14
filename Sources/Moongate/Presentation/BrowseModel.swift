@@ -24,10 +24,17 @@ struct ItemCard: Identifiable, Equatable {
     var note: String? = nil
 
     struct Activity: Equatable {
+        /// The last known amount; totals such as the toolbar's keep using it.
         let progress: Double?
         let isPaused: Bool
         /// Speed and remaining time, or empty.
         let detail: String
+        /// Working, but how far is unknown right now (see
+        /// `LiveQueueDetails.isProgressIndeterminate`).
+        var isIndeterminate = false
+
+        /// What a bar shows: nil animates it.
+        var shownProgress: Double? { isIndeterminate ? nil : progress }
     }
 }
 
@@ -211,7 +218,8 @@ final class BrowseModel: ObservableObject {
             activity = ItemCard.Activity(
                 progress: processing.progress,
                 isPaused: isPaused,
-                detail: isPaused ? "" : LibraryDisplay.liveDetail(details, localizer: localizer)
+                detail: isPaused ? "" : LibraryDisplay.liveDetail(details, localizer: localizer),
+                isIndeterminate: !isPaused && details?.isProgressIndeterminate == true
             )
         } else if let exporting {
             activity = exporting

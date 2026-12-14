@@ -123,7 +123,7 @@ private struct ActivityRow: View {
                     .font(.callout.weight(.medium))
                     .lineLimit(1)
                 if let activity = card.activity {
-                    ProgressView(value: activity.progress)
+                    ProgressView(value: activity.shownProgress)
                         .progressViewStyle(.linear)
                         .tint(activity.isPaused ? Color.secondary : Color.accentColor)
                     Text(activity.detail.isEmpty ? card.status.text : activity.detail)

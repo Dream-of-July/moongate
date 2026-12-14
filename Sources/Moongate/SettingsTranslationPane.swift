@@ -295,15 +295,8 @@ extension SettingsView {
                     openSystemSettings(pane: "com.apple.Localization-Settings.extension")
                 }
                 .help(localizer.t(L.Settings.appleActionOpenLanguageSettingsHelp))
-            case .some(.appleIntelligenceUnavailable), .some(.modelUnavailable):
-                Button(localizer.t(L.Settings.appleActionOpenAppleIntelligenceSettings)) {
-                    openSystemSettings(pane: "com.apple.Siri-Settings.extension")
-                }
-                .help(localizer.t(L.Settings.appleActionOpenAppleIntelligenceSettingsHelp))
             case .some(.needsRuntimeVerification),
                  .some(.unsupportedLanguagePair),
-                 .some(.needsExecutionAdapter),
-                 .some(.pccUnavailable),
                  .some(.needsConfiguration),
                  .none:
                 Button(localizer.t(L.Settings.appleActionRefresh)) {
@@ -361,20 +354,12 @@ extension SettingsView {
         switch kind {
         case .needsConfiguration:
             return 0
-        case .pccUnavailable:
-            return 1
-        case .appleIntelligenceUnavailable:
-            return 2
         case .unsupportedLanguagePair:
-            return 3
+            return 1
         case .needsRuntimeVerification:
-            return 4
+            return 2
         case .needsLanguageDownload:
-            return 5
-        case .modelUnavailable:
-            return 6
-        case .needsExecutionAdapter:
-            return 7
+            return 3
         }
     }
 

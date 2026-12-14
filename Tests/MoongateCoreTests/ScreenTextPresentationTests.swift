@@ -103,6 +103,83 @@ final class ScreenTextPresentationTests: XCTestCase {
         XCTAssertFalse(LibraryDisplay.liveDetail(details, localizer: localizer).contains("internal"))
     }
 
+    // MARK: Indeterminate progress while the recogniser is prepared
+
+    /// The first reading by a new build waits a minute or more while the system prepares
+    /// its recognition model. The phase has no fraction then, so the bars animate instead
+    /// of standing at the last value; everything else keeps showing a fraction.
+    func testOnlyTheScreenTextStepWithoutAFractionIsIndeterminate() {
+        typealias Case = (QueueManager.ItemStage, QueueProgressPhase?, Double?, Bool, Bool, String)
+        let cases: [Case] = [
+            (.translating, .screenText, nil, false, true, "preparing or waiting: no fraction yet"),
+            (.translating, .screenText, 0, false, false, "reading reported its first fraction"),
+            (.translating, .screenText, 0.42, false, false, "reading"),
+            (.translating, .screenText, nil, true, false, "paused keeps the frozen bar"),
+            (.translating, .translate, nil, false, false, "subtitle translation is unchanged"),
+            (.translating, .glosses, nil, false, false, "term notes are unchanged"),
+            (.translating, nil, nil, false, false, "no phase yet"),
+            (.downloading, .screenText, nil, false, false, "only while the step runs"),
+            (.done, .screenText, nil, false, false, "finished"),
+            (.failed("x"), .screenText, nil, false, false, "failed"),
+        ]
+        for (stage, phase, fraction, paused, expected, label) in cases {
+            XCTAssertEqual(
+                LibraryWorkspaceModel.progressIsIndeterminate(
+                    stage: stage, phase: phase, phaseProgress: fraction, isPaused: paused
+                ),
+                expected,
+                label
+            )
+        }
+    }
+
+    func testWhileTheRecogniserIsPreparedTheBarAnimatesAndTotalsKeepTheirValue() {
+        var item = makeItem()
+        item.stage = .translating
+        item.progressPhase = .screenText
+        item.progress = nil
+        item.overallProgress = 0.6
+        item.statusText = CoreL10n.t(L.ScreenText.statusPreparing)
+
+        XCTAssertTrue(LibraryWorkspaceModel.liveDetails(for: item).isProgressIndeterminate)
+        let activity = card(for: item).activity
+        XCTAssertEqual(activity?.isIndeterminate, true)
+        XCTAssertNil(activity?.shownProgress, "The bar animates")
+        XCTAssertEqual(activity?.progress ?? 0, 0.6, accuracy: 0.0001, "The toolbar total does not drop back")
+        XCTAssertFalse(
+            BrowseAccessibility.coverValue(card(for: item), localizer: localizer).contains("60%"),
+            "VoiceOver does not read out a stale amount"
+        )
+        // The Dock reads the task's own progress, which keeps its last value.
+        XCTAssertEqual(item.dockProgressTask.overallProgress, 0.6)
+    }
+
+    func testOnceReadingReportsProgressTheBarShowsTheFractionAgain() {
+        var item = makeItem()
+        item.stage = .translating
+        item.progressPhase = .screenText
+        item.progress = 0.3
+        item.overallProgress = 0.65
+        item.statusText = CoreL10n.t(L.ScreenText.statusRecognising)
+
+        XCTAssertFalse(LibraryWorkspaceModel.liveDetails(for: item).isProgressIndeterminate)
+        let activity = card(for: item).activity
+        XCTAssertEqual(activity?.isIndeterminate, false)
+        XCTAssertEqual(activity?.shownProgress ?? 0, 0.65, accuracy: 0.0001)
+    }
+
+    func testAPausedTaskKeepsItsFrozenBarWhilePreparing() {
+        var item = makeItem()
+        item.stage = .translating
+        item.progressPhase = .screenText
+        item.progress = nil
+        item.overallProgress = 0.6
+        item.isPaused = true
+
+        XCTAssertFalse(LibraryWorkspaceModel.liveDetails(for: item).isProgressIndeterminate)
+        XCTAssertEqual(card(for: item).activity?.shownProgress ?? 0, 0.6, accuracy: 0.0001)
+    }
+
     // MARK: Fixtures
 
     private func card(for item: QueueManager.QueueItem) -> ItemCard {
