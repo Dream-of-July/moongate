@@ -301,9 +301,6 @@ private struct ArtworkHeader: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let item: RemoteItem
 
-    /// How far the backdrop reaches past the cover, where it fades out.
-    private let fade: CGFloat = 28
-
     var body: some View {
         // Sized by the width offered, never by the image: a cover that
         // sizes itself keeps its landscape width after a rotation.
@@ -311,7 +308,6 @@ private struct ArtworkHeader: View {
             .aspectRatio(Theme.cardAspect, contentMode: .fit)
             .overlay { CoverImage(item: item, points: 430) }
             .clipped()
-            .padding(.bottom, fade)
             .background { backdrop }
             .accessibilityHidden(true)
     }
@@ -327,13 +323,6 @@ private struct ArtworkHeader: View {
                 }
             }
             .clipped()
-            .mask {
-                VStack(spacing: 0) {
-                    Color.black
-                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: fade)
-                }
-            }
             // Reach above the page: under the navigation bar, and further
             // when the page is pulled down.
             .padding(.top, -600)
