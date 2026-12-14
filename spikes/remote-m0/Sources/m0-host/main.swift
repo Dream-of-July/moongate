@@ -234,14 +234,21 @@ func probe(url: String, compareFolder: URL?) async throws {
     var key = Data(count: 32)
     _ = key.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
     let t0 = Date()
-    let c = try await M0Client.connect(pairing, secretKey: key)
+    let c = try await M0Client.connect(pairing, secretKey: key, relayOnly: ProcessInfo.processInfo.environment["M0_RELAY_ONLY"] == "1")
     print(String(format: "连接用时 %.0f ms，线路 %@", Date().timeIntervalSince(t0) * 1000, c.route.description))
     let info = try await c.info()
     print("Mac「\(info.host)」，\(info.files.count) 个视频")
     var pings: [Double] = []
     for _ in 0..<10 { pings.append(try await c.ping()) }
     print(String(format: "往返 平均 %.1f ms，最慢 %.1f ms", pings.reduce(0, +) / Double(pings.count), pings.max() ?? 0))
-    print(String(format: "速度 %.1f MB/s（32 MB）", try await c.speed(bytes: 32 << 20)))
+    // Several short rounds: the first ones usually run over the relay,
+    // later ones over the direct path once hole punching succeeds.
+    let started = Date()
+    for _ in 0..<6 {
+        let before = c.route.kind
+        let mbps = try await c.speed(bytes: 4 << 20)
+        print(String(format: "速度 %.1f MB/s（4 MB，第 %.1f 秒，线路 %@→%@）", mbps, Date().timeIntervalSince(started), before, c.route.kind))
+    }
     print("线路 \(c.route)")
     if let f = info.files.first(where: { $0.size > 8 << 20 }) {
         let off = f.size / 2, len: UInt64 = 3 << 20

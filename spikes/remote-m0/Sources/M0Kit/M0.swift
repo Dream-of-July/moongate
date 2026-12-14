@@ -118,8 +118,11 @@ public final class M0Client: @unchecked Sendable {
         self.endpoint = endpoint; self.connection = connection; self.pairing = pairing
     }
 
-    public static func connect(_ pairing: M0Pairing, secretKey: Data) async throws -> M0Client {
-        let addr = try EndpointTicket.fromString(str: pairing.ticket).endpointAddr()
+    /// `relayOnly` drops the direct addresses from the ticket, so the
+    /// connection starts on the relay (hole punching may still upgrade it).
+    public static func connect(_ pairing: M0Pairing, secretKey: Data, relayOnly: Bool = false) async throws -> M0Client {
+        let full = try EndpointTicket.fromString(str: pairing.ticket).endpointAddr()
+        let addr = relayOnly ? EndpointAddr(id: full.id(), relayUrl: full.relayUrl(), addresses: []) : full
         let ep = try await Endpoint.bind(options: EndpointOptions(secretKey: secretKey, alpns: [M0.alpn]))
         do {
             let conn = try await m0WithTimeout(20, "连接") { try await ep.connect(addr: addr, alpn: M0.alpn) }
