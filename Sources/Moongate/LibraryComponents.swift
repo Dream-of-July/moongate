@@ -403,11 +403,21 @@ extension LibraryWorkspaceModel {
     /// The video's task failed because a download component is outdated, not missing. The
     /// same classified failure that makes `updateComponents` its action.
     func componentsAreOutdated(for itemID: UUID) -> Bool {
-        if queueItem(for: itemID) == nil {
-            // After a restart: the cause the saved record kept.
-            return processing(for: itemID)?.attention?.currentFailure?.kind == .componentOutdated
+        Self.componentsAreOutdated(
+            hasLiveTask: queueItem(for: itemID) != nil,
+            liveFailureKind: liveQueueDetails[itemID]?.failureKind,
+            saved: processing(for: itemID)
+        )
+    }
+
+    /// A live task answers with its failure; after a restart the cause the saved record kept.
+    static func componentsAreOutdated(
+        hasLiveTask: Bool, liveFailureKind: LinkFailureKind?, saved: ProcessingSummary?
+    ) -> Bool {
+        if !hasLiveTask {
+            return saved?.attention?.currentFailure?.kind == .componentOutdated
         }
-        return liveQueueDetails[itemID]?.failureKind == .componentOutdated
+        return liveFailureKind == .componentOutdated
     }
 }
 

@@ -554,6 +554,36 @@ final class ScreenTextPlacementTests: XCTestCase {
         XCTAssertTrue(perMinute.labels.map(\.itemID).contains("m8"))
     }
 
+    func testThePersonsOwnTextsGoPastTheLimits() {
+        let constants = ScreenTextConstants.standard
+        XCTAssertEqual(constants.maximumSimultaneousLabels, 3)
+        XCTAssertEqual(constants.maximumLabelsPerMinute, 8)
+        let mine = { (item: Item) -> Item in
+            var item = item
+            item.reason = .userShown
+            item.userEdited = true
+            return item
+        }
+        // Four at once, with room for each: one more than may be on screen.
+        let atOnce = [0.05, 0.2, 0.35, 0.5].enumerated().map {
+            item("i\($0.offset)", Box(x: 0.2, y: $0.element, width: 0.2, height: 0.05), importance: 3)
+        }
+        // Nine within a minute: one more than a minute may hold.
+        let inAMinute = (0..<9).map { item("m\($0)", sign, start: Double($0) * 5, end: Double($0) * 5 + 3) }
+
+        for (picked, limit) in [(atOnce, "at once"), (inAMinute, "per minute")] {
+            let theirs = ScreenTextPlacement.plan(items: picked.map(mine), layout: layout)
+            XCTAssertEqual(theirs.items.filter { $0.reason == .capExceeded }.count, 0, limit)
+            XCTAssertEqual(theirs.items.map(\.reason), Array(repeating: .userShown, count: picked.count), limit)
+            XCTAssertEqual(theirs.labels.map(\.itemID).sorted(), picked.map(\.id).sorted(), limit)
+
+            // The same texts picked by the selection: one is held back.
+            let chosen = ScreenTextPlacement.plan(items: picked, layout: layout)
+            XCTAssertEqual(chosen.items.filter { $0.reason == .capExceeded }.count, 1, limit)
+            XCTAssertEqual(chosen.labels.count, picked.count - 1, limit)
+        }
+    }
+
     func testAShownItemWithoutATranslationIsNotShown() {
         let items = [
             item("none", sign, nil),

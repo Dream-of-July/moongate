@@ -72,6 +72,83 @@ final class SavedFailureAfterRestartTests: XCTestCase {
         }
     }
 
+    func testALiveTaskStillAnswersWithItsOwnFailure() {
+        let saved = ProcessingSummary(
+            state: .failed, stage: .recovery, progress: 0,
+            attention: ProcessingAttention(
+                kind: .processingFailed, primaryAction: .retry, stage: .recovery,
+                failure: MoongateCore.Failure(kind: .componentOutdated)
+            )
+        )
+        XCTAssertTrue(LibraryWorkspaceModel.componentsAreOutdated(hasLiveTask: false, liveFailureKind: nil, saved: saved))
+        XCTAssertFalse(LibraryWorkspaceModel.componentsAreOutdated(hasLiveTask: true, liveFailureKind: .network, saved: saved))
+        XCTAssertTrue(LibraryWorkspaceModel.componentsAreOutdated(hasLiveTask: true, liveFailureKind: .componentOutdated, saved: nil))
+        XCTAssertFalse(LibraryWorkspaceModel.componentsAreOutdated(hasLiveTask: false, liveFailureKind: nil, saved: nil))
+    }
+
+    // MARK: Updating components for a saved record
+
+    /// 「更新下载组件」 on a saved record must lead somewhere: with no queue task to retry,
+    /// the components are updated and the retry (New Download with the link) runs.
+    func testUpdatingComponentsForASavedRecordThenOpensNewDownload() async {
+        let manager = FakeComponentManager()
+        manager.updateNowOutcome = [.ytDlp: .updated(from: "2025.01.01", to: "2026.12.06")]
+        let model = ViewModel(updater: UpdateService(startsUpdater: false), components: ComponentService(manager: manager))
+        let link = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+
+        let retried = await model.repairComponents(
+            after: MoongateCore.Failure(kind: .componentOutdated, stage: .download, component: .ytDlp)
+        ) {
+            // What the workspace runs afterwards for a saved record without its video.
+            XCTAssertEqual(LibraryWorkspaceModel.savedRetryAction(canRedoMissingSteps: false), .downloadAgain)
+            model.presentNewDownload(prefilledWith: link)
+        }
+
+        XCTAssertTrue(retried)
+        XCTAssertEqual(manager.updateNowKinds, [.outdatedDownloader])
+        XCTAssertEqual(model.newDownloadCarryover?.text, link)
+        XCTAssertFalse(model.showDependencySetup, "no sheet when the app updated them itself")
+    }
+
+    /// The app may have updated yt-dlp at launch already, so the saved cause is stale:
+    /// "already the latest" still retries.
+    func testComponentsAlreadyUpdatedSinceTheFailureStillRetry() async {
+        let manager = FakeComponentManager()
+        manager.updateNowOutcome = [.ytDlp: .alreadyCurrent(version: "2026.12.06")]
+        let model = ViewModel(updater: UpdateService(startsUpdater: false), components: ComponentService(manager: manager))
+        var retries = 0
+
+        let retried = await model.repairComponents(after: MoongateCore.Failure(kind: .componentOutdated)) { retries += 1 }
+
+        XCTAssertTrue(retried)
+        XCTAssertEqual(retries, 1)
+        XCTAssertFalse(model.showDependencySetup)
+    }
+
+    func testAFailedUpdateOpensTheComponentSheetInstead() async {
+        let manager = FakeComponentManager()
+        manager.updateNowOutcome = [.ytDlp: .failed("offline")]
+        let model = ViewModel(updater: UpdateService(startsUpdater: false), components: ComponentService(manager: manager))
+        var retries = 0
+
+        let retried = await model.repairComponents(after: MoongateCore.Failure(kind: .componentOutdated)) { retries += 1 }
+
+        XCTAssertFalse(retried)
+        XCTAssertEqual(retries, 0)
+        XCTAssertTrue(model.showDependencySetup)
+    }
+
+    func testWithoutComponentManagementTheSheetIsTheFix() async {
+        let model = ViewModel(updater: UpdateService(startsUpdater: false), components: .disabled)
+        var retries = 0
+
+        let retried = await model.repairComponents(after: MoongateCore.Failure(kind: .componentOutdated)) { retries += 1 }
+
+        XCTAssertFalse(retried)
+        XCTAssertEqual(retries, 0)
+        XCTAssertTrue(model.showDependencySetup)
+    }
+
     // MARK: Free space
 
     func testADiskThatDoesNotAnswerImportantUsageReportsItsPlainFreeSpace() {
@@ -135,10 +212,23 @@ final class SavedFailureAfterRestartTests: XCTestCase {
         let reread = try JSONDecoder().decode(LibraryItem.self, from: JSONEncoder().encode(saved))
         let processing = try XCTUnwrap(reread.latestVersion?.processing)
         XCTAssertEqual(processing.state, .failed)
-        XCTAssertEqual(processing.attention?.currentFailure?.kind, failure.kind, "the cause is on disk")
-        // Without a live task and without a video, the workspace asks the record.
-        let action = LibraryWorkspaceModel.savedRetryAction(
-            canRedoMissingSteps: false, failure: processing.attention?.currentFailure
+        let attention = try XCTUnwrap(processing.attention)
+        XCTAssertEqual(attention.currentFailure?.kind, failure.kind, "the cause is on disk")
+        // The saved attention asks for a retry, which is what lets the saved cause decide.
+        XCTAssertEqual(attention.resolvedPrimaryAction, .retry, failure.kind.rawValue)
+        // Without a live task and without a video, the workspace asks the record, the way
+        // `primaryAction(for:)` does (through `attentionAction`).
+        let action = LibraryWorkspaceModel.attentionAction(
+            attention,
+            hasLiveTask: false,
+            supportsRestart: reread.source?.supportsRestart == true,
+            canRedoMissingSteps: { false }
+        )
+        // What the menu, the activity button and the player read for the button title.
+        XCTAssertEqual(
+            LibraryWorkspaceModel.componentsAreOutdated(hasLiveTask: false, liveFailureKind: nil, saved: processing),
+            failure.kind == .componentOutdated,
+            failure.kind.rawValue
         )
         return BrowseModel.card(for: reread, processing: processing, details: nil, action: action, localizer: localizer)
     }

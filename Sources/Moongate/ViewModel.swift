@@ -1958,6 +1958,38 @@ final class ViewModel: ObservableObject {
         showDependencySetup = true
     }
 
+    /// The same fix for a saved record whose task is gone (after a restart). There is no
+    /// queue task to retry, so yt-dlp and deno are updated here and `retry` then runs once,
+    /// also when they were already the latest (the app may have updated them since). A repair
+    /// the app cannot do itself, or one that failed, opens the component sheet instead.
+    /// Returns whether `retry` ran.
+    @discardableResult
+    func repairComponents(
+        after failure: MoongateCore.Failure?,
+        thenRetry retry: @MainActor () -> Void
+    ) async -> Bool {
+        let components = components
+        guard components.isEnabled,
+              let failure,
+              let repair = DownloadComponentRepair.repair(
+                  for: failure, ffmpegMissing: { components.isMergingFFmpegMissing() }
+              ),
+              repair.isAutomatic else {
+            showDependencySetup = true
+            return false
+        }
+        switch await components.repairOutcome(repair) {
+        case .changed, .unchanged:
+            retry()
+            return true
+        case .failed:
+            showDependencySetup = true
+            return false
+        case .cancelled:
+            return false
+        }
+    }
+
     // MARK: - 设置与站点登录
 
     /// 保存设置；失败时把原因写进 settingsNotice。

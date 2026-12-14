@@ -1883,7 +1883,7 @@ private enum TranslatorL10n {
     }
 
     static var smartPromptNeedsSummaryModel: String {
-        CoreL10n.text(en: "AI translation planning requires a summary model that can generate text. Choose a cloud API or local Apple Intelligence in AI summary settings.", zhHans: "AI 翻译规划需要可生成文本的总结模型，请在 AI 总结设置里选择云端 API 或本地 Apple Intelligence。", zhHant: "AI 翻譯規劃需要可生成文字的摘要模型，請在 AI 摘要設定裡選擇雲端 API 或本機 Apple Intelligence。")
+        CoreL10n.text(en: "Translation planning needs an API service that can generate text. Set one up in Settings › Subtitles & Translation, or turn translation planning off.", zhHans: "翻译规划需要能生成文本的 API 服务。请在设置 › 字幕与翻译里配置，或关闭翻译规划。", zhHant: "翻譯規劃需要能生成文字的 API 服務。請在設定 › 字幕與翻譯裡設定，或關閉翻譯規劃。")
     }
 
     static var smartAnalysisInvalid: String {

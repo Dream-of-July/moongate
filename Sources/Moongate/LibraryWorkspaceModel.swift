@@ -422,6 +422,8 @@ final class LibraryWorkspaceModel: ObservableObject {
     private var unsavedItemIDs = Set<UUID>()
     private var reportedDamagedFileURL: URL?
     private var toastDismissTask: Task<Void, Never>?
+    /// Saved records whose outdated download components are being updated.
+    private var savedComponentRepairs: Set<UUID> = []
     /// An index-only removal must not be resurrected by a still-resident
     /// QueueItem on its next progress update. This is session-scoped because
     /// QueueItem itself is intentionally not restored across app launches.
@@ -693,12 +695,29 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     private func attentionAction(for itemID: UUID, hasLiveTask: Bool) -> ItemAction? {
         guard let attention = processing(for: itemID)?.attention else { return nil }
+        return Self.attentionAction(
+            attention,
+            hasLiveTask: hasLiveTask,
+            supportsRestart: libraryItem(id: itemID)?.source?.supportsRestart == true,
+            canRedoMissingSteps: { self.savedPartialRetry(for: itemID) != nil }
+        )
+    }
+
+    /// What a record's typed attention asks for. `hasLiveTask`: a queue task is behind it;
+    /// otherwise the saved record is all that is left (after a restart).
+    /// `canRedoMissingSteps` is asked only for a saved record that needs a retry.
+    static func attentionAction(
+        _ attention: ProcessingAttention,
+        hasLiveTask: Bool,
+        supportsRestart: Bool,
+        canRedoMissingSteps: () -> Bool
+    ) -> ItemAction {
         switch attention.resolvedPrimaryAction {
         case .login:
             // A saved record has no task waiting for the sign-in. Opening New
             // Download with its link lets that flow sign in and continue.
             if hasLiveTask { return .login }
-            return libraryItem(id: itemID)?.source?.supportsRestart == true ? .downloadAgain : .login
+            return supportsRestart ? .downloadAgain : .login
         case .locateFile:
             return .locateFile
         case .prepareLocalRecognition:
@@ -706,11 +725,11 @@ final class LibraryWorkspaceModel: ObservableObject {
         case .configureCloudRecognition:
             return .configureCloudRecognition
         case .restart:
-            return libraryItem(id: itemID)?.source?.supportsRestart == true ? .restart : .downloadAgain
+            return supportsRestart ? .restart : .downloadAgain
         case .retry, .review:
             if hasLiveTask { return .retry }
-            return Self.savedRetryAction(
-                canRedoMissingSteps: savedPartialRetry(for: itemID) != nil,
+            return savedRetryAction(
+                canRedoMissingSteps: canRedoMissingSteps(),
                 failure: attention.currentFailure
             )
         }
@@ -719,7 +738,8 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// What Retry means for a saved record whose task is gone. A video that
     /// is still on disk only needs its missing subtitle steps run again;
     /// otherwise the link is opened in New Download. Outdated download components
-    /// would fail that again, so they are updated first, as for a live task.
+    /// would fail that again, so they are updated first, as for a live task; once
+    /// they are, the same action without the failure runs (`updateComponentsThenRetry`).
     nonisolated static func savedRetryAction(
         canRedoMissingSteps: Bool, failure: MoongateCore.Failure? = nil
     ) -> ItemAction {
@@ -810,8 +830,12 @@ final class LibraryWorkspaceModel: ObservableObject {
         case .updateComponents:
             // yt-dlp / deno: the task is retried and updates the components first.
             // ffmpeg (from Homebrew): the component sheet.
+            // A saved record (after a restart): the app updates them, then retries.
+            // Without component management the sheet is the only fix.
             if let queueItem = queueItem(for: itemID) {
                 appModel.repairComponents(forQueueItem: queueItem.id)
+            } else if appModel.components.isEnabled {
+                updateComponentsThenRetry(itemID: itemID)
             } else {
                 appModel.showDependencySetup = true
             }
@@ -846,6 +870,28 @@ final class LibraryWorkspaceModel: ObservableObject {
             return
         }
         appModel.openSettings(paneID: "servicesAccounts")
+    }
+
+    /// A saved record (no queue task, after a restart) that failed on outdated download
+    /// components: updates them, then runs what Retry means for it without that failure,
+    /// so New Download opens with the link (or the missing steps run again). One update
+    /// per video at a time; a repeated click while it runs does nothing.
+    private func updateComponentsThenRetry(itemID: UUID) {
+        guard !savedComponentRepairs.contains(itemID) else { return }
+        let failure = processing(for: itemID)?.attention?.currentFailure
+        savedComponentRepairs.insert(itemID)
+        showToast(CoreL10n.t(L.Components.updating))
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.savedComponentRepairs.remove(itemID) }
+            await self.appModel.repairComponents(after: failure) { [weak self] in
+                guard let self else { return }
+                let retry = Self.savedRetryAction(
+                    canRedoMissingSteps: self.savedPartialRetry(for: itemID) != nil
+                )
+                self.perform(retry, itemID: itemID)
+            }
+        }
     }
 
     /// Opens New Download with the saved link filled in. Nothing starts until
