@@ -25,6 +25,18 @@ The macOS app can now translate text in the picture and explain unfamiliar names
 - The player's side panel has a Screen Text page: hide or show each translation, edit it, remove a note, or open its source. Changes show at once; a burned copy made earlier is marked as missing the latest changes.
 - If either step fails, the video and subtitles still finish normally, with a short note on the item.
 
+### Playback and the window
+
+- Videos open where you left off, with a short Play from Beginning button in the corner for a few seconds; Play from Beginning is also in the Video menu and the item's context menu. Partly watched covers show a thin line. Very short and finished viewings start from the beginning.
+- The toolbar follows macOS conventions: plain Add button, search at the trailing end on the library only, and an Info button at the far right (Show Transcript on a video's page). On a video's page, ⌘F searches the transcript and ⌘I opens the info tab. The View menu item is Show Inspector again.
+
+### Subtitles
+
+- When a video already has uploader subtitles in your target language, Moongate asks whether to use them or translate with AI (Settings › Subtitles & Translation can always use them or always translate). The question appears in the item's panel and does not stop the download; only that task waits at the translation step. Bilingual subtitles pair the video's own translation with the original by time, or show only the translation when they don't line up. Answers survive a restart. (macOS only.)
+- Songs whose speech detection dropped almost everything are recognised again without it; music-video titles in Chinese, Japanese and Korean are recognised as music.
+- On-screen name cards in Japanese videos are no longer lost when the recognition is unsure of them, and a card is no longer split into several back-to-back pieces.
+- The add panel keeps its toggles on one line, and the file list in the info panel says where each subtitle file came from.
+
 ### Other changes
 
 - On-screen translations shown at the same time are limited to what can be read in that time. In fast cuts, the less important and the longer ones are left out; translations you edited or turned on yourself are always kept.
