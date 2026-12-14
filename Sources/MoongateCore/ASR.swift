@@ -1482,6 +1482,15 @@ public struct SubtitleTimingThresholds: Equatable, Sendable {
     public let breathGapBreakSeconds: Double
 }
 
+/// Version of `LocalASRSubtitleTimingPlanner`. Bump it when the planner turns the same cached
+/// transcript into different cues: unedited source subtitles written by an older planner are then
+/// re-planned from the transcript cache when they are next used (`LocalASRSourcePlanStore`).
+/// 1: everything before versions were recorded. 2: Japanese lyric loops counted without overlaps
+/// and keep their first occurrence.
+public enum LocalASRCuePlanner {
+    public static let version = 2
+}
+
 enum LocalASRSubtitleTimingPlanner {
     static let minimumCueSeconds = 0.3
     private static let sentenceTailSeconds = 0.45
@@ -4330,9 +4339,17 @@ public protocol LocalASRSubtitleGenerator: Sendable {
         control: TaskControlToken?,
         progress: @escaping @Sendable (ASRProgress) -> Void
     ) async throws -> GeneratedLocalASRSource
+
+    /// Called before an existing source subtitle is reused: re-plans it from the transcript cache
+    /// when an older cue planner wrote it and nobody changed it since. No recognition runs.
+    func refreshStaleSourceSubtitle(_ subtitle: URL) -> LocalASRSourceRefreshOutcome
 }
 
 public extension LocalASRSubtitleGenerator {
+    func refreshStaleSourceSubtitle(_ subtitle: URL) -> LocalASRSourceRefreshOutcome {
+        .notTracked
+    }
+
     func generateSourceSubtitle(
         videoFile: URL,
         languageCode: String,
@@ -5012,6 +5029,9 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
     public let workDirectoryURL: URL
     public let modelID: String
     public let vadModelURL: URL?
+    /// The recognizer's transcript cache. When set, each written source subtitle is linked to the
+    /// cached transcript it came from, so a later planner fix can re-plan it without whisper.
+    public let planStore: LocalASRSourcePlanStore?
 
     private let recognizer: any SpeechRecognizer
     private let promptProvider: PromptProvider?
@@ -5026,7 +5046,8 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
         vadModelURL: URL? = nil,
         promptProvider: PromptProvider? = nil,
         audioActivityDetector: any ASRAudioActivityDetector = ProcessASRAudioActivityDetector(),
-        audioExtractor: any ASRAudioExtractor = ProcessASRAudioExtractor()
+        audioExtractor: any ASRAudioExtractor = ProcessASRAudioExtractor(),
+        transcriptCacheStore: ASRTranscriptCacheStore? = nil
     ) {
         self.ffmpegURL = ffmpegURL
         self.workDirectoryURL = workDirectoryURL
@@ -5036,6 +5057,20 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
         self.promptProvider = promptProvider
         self.audioActivityDetector = audioActivityDetector
         self.audioExtractor = audioExtractor
+        self.planStore = transcriptCacheStore.map(LocalASRSourcePlanStore.init(cacheStore:))
+    }
+
+    public func refreshStaleSourceSubtitle(_ subtitle: URL) -> LocalASRSourceRefreshOutcome {
+        guard let planStore else { return .notTracked }
+        let outcome = planStore.refreshIfStale(subtitle)
+        if outcome != .upToDate {
+            // No file names: they carry the video title.
+            DiagnosticLog.shared.info(
+                "sourceSubtitleRefresh=\(outcome.rawValue) planner=\(LocalASRCuePlanner.version)",
+                category: "local-asr"
+            )
+        }
+        return outcome
     }
 
     public func generateSourceSubtitle(
@@ -5085,6 +5120,7 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
             }
             return try await finishSourceSubtitle(
                 transcript: rescued.transcript,
+                request: rescued.request,
                 qualitySummary: rescued.qualitySummary,
                 videoFile: videoFile,
                 audioURL: audioURL,
@@ -5137,6 +5173,7 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
         // 字幕，并把 qualitySummary 透传出去，由 QueueManager 给出诚实的"识别可能不可靠"提示，让用户决定。
         return try await finishSourceSubtitle(
             transcript: transcript,
+            request: request,
             qualitySummary: qualitySummary,
             videoFile: videoFile,
             audioURL: audioURL,
@@ -5147,6 +5184,7 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
 
     private func finishSourceSubtitle(
         transcript: ASRTranscript,
+        request: ASRRequest,
         qualitySummary: LocalASRConfidenceSummary,
         videoFile: URL,
         audioURL: URL,
@@ -5165,6 +5203,15 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
             videoURL: videoFile,
             audioActivity: audioActivity
         )
+        if let planStore, let cacheKey = request.cacheKey {
+            // Best effort: without a record the subtitle is just never re-planned automatically.
+            _ = try? planStore.recordPlannedSubtitle(
+                outputURL,
+                transcriptCacheKey: cacheKey,
+                videoFileName: videoFile.lastPathComponent,
+                audioActivity: audioActivity
+            )
+        }
         progress(ASRProgress(phase: .subtitleSegment, completedUnits: 1, totalUnits: 1))
         return GeneratedLocalASRSource(
             url: outputURL,
@@ -5514,11 +5561,14 @@ public enum LocalASRGeneratorFactory {
         }()
 
         let asrDirectory = supportDirectoryURL.appendingPathComponent("asr", isDirectory: true)
+        let transcriptCacheStore = ASRTranscriptCacheStore(
+            directoryURL: asrDirectory.appendingPathComponent("cache", isDirectory: true)
+        )
         let recognizer = WhisperCppSpeechRecognizer(
             runtime: ASRRuntimeInfo(executableURL: runtimeURL),
             modelURL: modelURL,
             outputDirectoryURL: asrDirectory.appendingPathComponent("transcripts-work", isDirectory: true),
-            cacheStore: ASRTranscriptCacheStore(directoryURL: asrDirectory.appendingPathComponent("cache", isDirectory: true)),
+            cacheStore: transcriptCacheStore,
             nowProvider: nowProvider
         )
         return WhisperCppLocalASRSubtitleGenerator(
@@ -5534,7 +5584,8 @@ public enum LocalASRGeneratorFactory {
                     recognitionProfile: ASRPromptBuilder.recognitionProfile(videoURL: videoURL, languageCode: languageCode),
                     metadata: metadata
                 )
-            }
+            },
+            transcriptCacheStore: transcriptCacheStore
         )
     }
 

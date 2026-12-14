@@ -3883,11 +3883,23 @@ public final class PipelineRunner {
         guard let languageCode = Self.localASRLanguageCode(in: request) else {
             return files
         }
-        if let existing = Self.existingLocalASRSubtitle(in: files, languageCode: languageCode),
-           Self.existingLocalASRSubtitleIsUsable(existing, languageCode: languageCode, request: request) {
-            var nextFiles = files
-            if !nextFiles.contains(existing) { nextFiles.append(existing) }
-            return nextFiles
+        if let existing = Self.existingLocalASRSubtitle(in: files, languageCode: languageCode) {
+            // A cue-planner fix reaches subtitles made before it: an unedited one is re-planned from
+            // the transcript cache (no recognition). Not on a resumed run, which may reuse a
+            // translation made from the subtitle as it is.
+            if let localASRGenerator = asr.local, item(id)?.resumePlan == nil {
+                _ = await Task.detached(priority: .utility) {
+                    localASRGenerator.refreshStaleSourceSubtitle(existing)
+                }.value
+                guard isRunActive(id: id, generation: generation, control: control) else {
+                    throw MoongateError.cancelled
+                }
+            }
+            if Self.existingLocalASRSubtitleIsUsable(existing, languageCode: languageCode, request: request) {
+                var nextFiles = files
+                if !nextFiles.contains(existing) { nextFiles.append(existing) }
+                return nextFiles
+            }
         }
         guard let localASRGenerator = asr.local,
               let videoFile = files.first(where: { Self.videoExtensions.contains($0.pathExtension.lowercased()) }) else {

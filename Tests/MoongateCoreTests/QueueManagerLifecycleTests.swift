@@ -157,6 +157,61 @@ final class QueueManagerLifecycleTests: XCTestCase {
         XCTAssertEqual(downloadCallCount, 0)
     }
 
+    func testLocalASRReprocessRefreshesStaleSourceSubtitleBeforeReusingIt() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("queue-local-asr-refresh-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let video = directory.appendingPathComponent("refreshed-local-asr.mp4")
+        try Data().write(to: video)
+        let subtitle = directory.appendingPathComponent("refreshed-local-asr.local-asr.en.srt")
+        try healthyLocalASRSubtitle().write(to: subtitle, atomically: true, encoding: .utf8)
+        let replanned = healthyLocalASRSubtitle()
+            .replacingOccurrences(of: "short introduction", with: "brief introduction")
+
+        let track = SubtitleChoice(
+            languageCode: "en",
+            label: "English · Local recognition",
+            sourceKind: .localASR
+        )
+        let request = DownloadRequest(
+            url: "https://example.com/refresh-local-asr",
+            videoID: "queue-lifecycle-refresh",
+            formatID: "best",
+            subtitleLangs: [],
+            autoSubtitleLangs: [],
+            subtitleTracks: [track],
+            primarySubtitleTrackID: track.id,
+            preferredSubtitleLanguageCode: "en",
+            subtitleSourcePolicy: .forceLocalASR,
+            destinationDirectory: directory
+        )
+        let generator = RefreshingLocalASRGenerator(replannedText: replanned)
+        let engine = ControlledDownloadEngine(mode: .immediate(makeDownloadResult()))
+        let queue = QueueManager(engine: engine, localASRGenerator: generator)
+        let id = queue.enqueueReprocess(
+            info: makeVideoInfo(),
+            request: request,
+            chineseMode: .off,
+            settings: AppSettings(localASREnabled: true),
+            existingFiles: [video, subtitle],
+            libraryItemID: UUID(),
+            libraryVersionID: UUID(),
+            reuseExistingArtifacts: true,
+            startImmediately: false
+        )
+
+        XCTAssertTrue(queue.start(id: id))
+        try await waitForStage(.done, id: id, in: queue)
+
+        let completed = try XCTUnwrap(queue.items.first { $0.id == id })
+        XCTAssertTrue(completed.resultFiles.contains(subtitle))
+        XCTAssertEqual(generator.refreshedSubtitles, [subtitle])
+        XCTAssertEqual(generator.generateCallCount, 0, "re-planning must not run recognition again")
+        XCTAssertEqual(try String(contentsOf: subtitle, encoding: .utf8), replanned)
+    }
+
     func testRetryClearsPreviousExecutedModelsBeforeNewAttemptStarts() async throws {
         let engine = ControlledDownloadEngine(mode: .suspended(makeDownloadResult()))
         let queue = QueueManager(engine: engine)
@@ -702,6 +757,42 @@ private final class SleepingLocalASRGenerator: LocalASRSubtitleGenerator, @unche
     ) async throws -> GeneratedLocalASRSource {
         try await Task.sleep(nanoseconds: 60_000_000_000)
         throw CancellationError()
+    }
+}
+
+/// Stands in for the whisper generator: re-plans an existing subtitle by writing new text.
+private final class RefreshingLocalASRGenerator: LocalASRSubtitleGenerator, @unchecked Sendable {
+    private let replannedText: String
+    private let lock = NSLock()
+    private var storedRefreshed: [URL] = []
+    private var storedGenerateCallCount = 0
+
+    init(replannedText: String) {
+        self.replannedText = replannedText
+    }
+
+    var refreshedSubtitles: [URL] { lock.withLock { storedRefreshed } }
+    var generateCallCount: Int { lock.withLock { storedGenerateCallCount } }
+
+    func refreshStaleSourceSubtitle(_ subtitle: URL) -> LocalASRSourceRefreshOutcome {
+        lock.withLock { storedRefreshed.append(subtitle) }
+        do {
+            try replannedText.write(to: subtitle, atomically: true, encoding: .utf8)
+            return .refreshed
+        } catch {
+            return .transcriptUnavailable
+        }
+    }
+
+    func generateSourceSubtitle(
+        videoFile: URL,
+        languageCode: String,
+        promptMetadata: ASRPromptMetadata?,
+        control: TaskControlToken?,
+        progress: @escaping @Sendable (ASRProgress) -> Void
+    ) async throws -> GeneratedLocalASRSource {
+        lock.withLock { storedGenerateCallCount += 1 }
+        throw MoongateError.cancelled
     }
 }
 

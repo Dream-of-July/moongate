@@ -4049,6 +4049,105 @@ final class ASRContractsTests: XCTestCase {
         XCTAssertEqual(progressRecorder.events.last, ASRProgress(phase: .subtitleSegment, completedUnits: 1, totalUnits: 1))
     }
 
+    func testWhisperCppLocalASRSubtitleGeneratorRecordsPlanAndReplansStaleSubtitleWithoutWhisper() async throws {
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory
+            .appendingPathComponent("moongate-asr-generator-plan-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: directory) }
+        let workDirectory = directory.appendingPathComponent("work", isDirectory: true)
+        let outputDirectory = directory.appendingPathComponent("out", isDirectory: true)
+        let cacheStore = ASRTranscriptCacheStore(directoryURL: directory.appendingPathComponent("cache", isDirectory: true))
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let video = directory.appendingPathComponent("clip.mp4")
+        let ffmpeg = directory.appendingPathComponent("ffmpeg")
+        let model = directory.appendingPathComponent("ggml-test.bin")
+        let runtime = directory.appendingPathComponent("whisper-cli")
+        try Data("video fixture".utf8).write(to: video)
+        try Data("#!/bin/sh\n".utf8).write(to: ffmpeg)
+        try Data("model fixture".utf8).write(to: model)
+        try Data("#!/bin/sh\n".utf8).write(to: runtime)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: ffmpeg.path)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: runtime.path)
+
+        let audioExtractor = RecordingASRAudioExtractor { plan, _ in
+            try FileManager.default.createDirectory(
+                at: plan.outputURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try Data("wav fixture".utf8).write(to: plan.outputURL)
+            return plan.outputURL
+        }
+        let runner = RecordingASRCommandRunner { plan, _ in
+            try FileManager.default.createDirectory(
+                at: plan.outputJSONURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try Data("""
+            {
+              "result": { "language": "ja" },
+              "transcription": [
+                {
+                  "text": " 梅雨 が 明ける",
+                  "offsets": { "from": 0, "to": 1500 },
+                  "tokens": [
+                    { "text": " 梅雨", "offsets": { "from": 0, "to": 600 } },
+                    { "text": " が", "offsets": { "from": 600, "to": 800 } },
+                    { "text": " 明ける。", "offsets": { "from": 800, "to": 1500 } }
+                  ]
+                }
+              ]
+            }
+            """.utf8).write(to: plan.outputJSONURL)
+            return ASRCommandResult(status: 0, stderrTail: "")
+        }
+        let recognizer = WhisperCppSpeechRecognizer(
+            runtime: ASRRuntimeInfo(executableURL: runtime),
+            modelURL: model,
+            outputDirectoryURL: outputDirectory,
+            cacheStore: cacheStore,
+            commandRunner: runner,
+            nowProvider: { Date(timeIntervalSince1970: 1_785_400_200) }
+        )
+        let generator = WhisperCppLocalASRSubtitleGenerator(
+            ffmpegURL: ffmpeg,
+            workDirectoryURL: workDirectory,
+            recognizer: recognizer,
+            modelID: "whisper.cpp:test",
+            audioExtractor: audioExtractor,
+            transcriptCacheStore: cacheStore
+        )
+
+        let outputURL = try await generator.generateSourceSubtitle(
+            videoFile: video,
+            languageCode: "ja",
+            control: nil
+        ) { _ in }.url
+        let planned = try Data(contentsOf: outputURL)
+        let planStore = LocalASRSourcePlanStore(cacheStore: cacheStore)
+        let record = try XCTUnwrap(planStore.record(forSubtitleData: planned))
+        XCTAssertEqual(record.cuePlannerVersion, LocalASRCuePlanner.version)
+        XCTAssertEqual(record.transcriptCacheKey, runner.plans.first?.request.cacheKey)
+        XCTAssertEqual(record.videoFileName, "clip.mp4")
+        XCTAssertEqual(generator.refreshStaleSourceSubtitle(outputURL), .upToDate)
+        XCTAssertEqual(try Data(contentsOf: outputURL), planned)
+
+        // The same subtitle as an older planner would have written it.
+        let older = Data("1\n00:00:00,000 --> 00:00:01,500\n梅雨が\n\n".utf8)
+        try older.write(to: outputURL)
+        try XCTUnwrap(planStore.recordPlannedSubtitle(
+            outputURL,
+            transcriptCacheKey: record.transcriptCacheKey,
+            videoFileName: "clip.mp4",
+            audioActivity: nil,
+            plannerVersion: LocalASRCuePlanner.version - 1
+        ))
+
+        XCTAssertEqual(generator.refreshStaleSourceSubtitle(outputURL), .refreshed)
+        XCTAssertEqual(try Data(contentsOf: outputURL), planned)
+        XCTAssertEqual(runner.callCount, 1, "re-planning reads the transcript cache; whisper must not run again")
+        XCTAssertEqual(generator.refreshStaleSourceSubtitle(outputURL), .upToDate)
+    }
+
     func testWhisperCppLocalASRSubtitleGeneratorReusesAutoTranscriptCache() async throws {
         let fm = FileManager.default
         let directory = fm.temporaryDirectory
