@@ -206,7 +206,32 @@ struct AddPopover: View {
 
     // MARK: Language and quality
 
+    /// Pickers on one row, the checkboxes on their own row under them: next
+    /// to the pickers there was no room, so a title wrapped ("画面 / 翻译"),
+    /// and the English titles are longer still.
     private var secondaryOptions: some View {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
+            pickerRow
+            if popover.options.offersScreenText || popover.options.offersGlosses {
+                toggleRow
+            }
+        }
+        .controlSize(.small)
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .alert(
+            localizer.t(L.ScreenText.consentTitle),
+            isPresented: $popover.isAskingScreenTextConsent
+        ) {
+            Button(localizer.t(L.ScreenText.consentAllow)) { answerScreenTextConsent(.allowScreenshots) }
+            Button(localizer.t(L.ScreenText.consentTextOnly)) { answerScreenTextConsent(.textOnly) }
+            Button(localizer.t(L.ScreenText.consentCancel), role: .cancel) {}
+        } message: {
+            Text(localizer.t(L.ScreenText.consentMessage))
+        }
+    }
+
+    private var pickerRow: some View {
         HStack(spacing: Spacing.xl) {
             Picker(localizer.t(L.Add.translateInto), selection: $popover.options.targetLanguage) {
                 ForEach(
@@ -226,32 +251,29 @@ struct AddPopover: View {
                 }
                 .fixedSize()
             }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var toggleRow: some View {
+        HStack(spacing: Spacing.xl) {
             if popover.options.offersScreenText {
                 Toggle(localizer.t(L.ScreenText.optionTitle), isOn: screenTextBinding)
                     .toggleStyle(.checkbox)
+                    .lineLimit(1)
+                    .fixedSize()
                     .help(localizer.t(L.ScreenText.optionHelp))
             }
             if popover.options.offersGlosses {
                 let availability = GlossAvailability.of(model.settings)
                 Toggle(localizer.t(L.Glosses.optionTitle), isOn: glossesBinding(availability))
                     .toggleStyle(.checkbox)
+                    .lineLimit(1)
+                    .fixedSize()
                     .disabled(!availability.isAvailable)
                     .help(availability.reasonText ?? localizer.t(L.Glosses.optionHelp))
             }
             Spacer(minLength: 0)
-        }
-        .controlSize(.small)
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .alert(
-            localizer.t(L.ScreenText.consentTitle),
-            isPresented: $popover.isAskingScreenTextConsent
-        ) {
-            Button(localizer.t(L.ScreenText.consentAllow)) { answerScreenTextConsent(.allowScreenshots) }
-            Button(localizer.t(L.ScreenText.consentTextOnly)) { answerScreenTextConsent(.textOnly) }
-            Button(localizer.t(L.ScreenText.consentCancel), role: .cancel) {}
-        } message: {
-            Text(localizer.t(L.ScreenText.consentMessage))
         }
     }
 

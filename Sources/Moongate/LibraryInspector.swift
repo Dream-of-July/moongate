@@ -198,7 +198,7 @@ struct LibraryInspector: View {
             }
         } label: {
             Label(
-                LibraryDisplay.artifactLabel(file.role, localizer: localizer),
+                LibraryDisplay.artifactLabel(file, localizer: localizer),
                 systemImage: LibraryDisplay.artifactSymbol(file.role)
             )
             .help(file.name)
