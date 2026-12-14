@@ -350,6 +350,7 @@ final class QueueManager: ObservableObject {
         reuseExistingArtifacts: Bool,
         playbackConversionKeptOriginal: Bool = false,
         inheritedTranscriptionModel: String? = nil,
+        declinesLyricsReference: Bool = false,
         startImmediately: Bool = true
     ) -> UUID {
         runner.enqueueReprocess(
@@ -363,6 +364,7 @@ final class QueueManager: ObservableObject {
             reuseExistingArtifacts: reuseExistingArtifacts,
             playbackConversionKeptOriginal: playbackConversionKeptOriginal,
             inheritedTranscriptionModel: inheritedTranscriptionModel,
+            declinesLyricsReference: declinesLyricsReference,
             startImmediately: startImmediately
         )
     }

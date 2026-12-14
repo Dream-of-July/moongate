@@ -18,6 +18,8 @@ struct LibraryInspector: View {
     @State private var tagInput = ""
     /// The export or older version waiting for the Trash confirmation.
     @State private var pendingRemoval: PendingRemoval?
+    /// What the subtitle document records about the song lyrics this version used.
+    @State private var lyricsReference: SubtitleDocument.LyricsReference?
     @EnvironmentObject private var localizer: Localizer
 
     struct PendingRemoval: Equatable {
@@ -66,6 +68,9 @@ struct LibraryInspector: View {
         .onChange(of: item.note) { _, saved in
             note.savedNoteChanged(to: saved)
         }
+        .task(id: lyricsReferenceKey) {
+            lyricsReference = lyricsReferenceKey == nil ? nil : await workspace.lyricsReferenceRecord(itemID: item.id)
+        }
         .onDisappear {
             if note.isEdited { workspace.updateNote(note.text, itemID: item.id) }
         }
@@ -102,6 +107,7 @@ struct LibraryInspector: View {
                 LabeledContent(localizer.t(L.Models.inspectorRecognition), value: recognitionModel)
             }
             platformSubtitleRows
+            lyricsReferenceRows
             if workspace.burnedVideoLacksRevisions(itemID: item.id) {
                 LabeledContent {
                     Button(localizer.t(L.Revisions.regenerate)) { workspace.exportBurnedVideo(itemID: item.id) }
@@ -154,6 +160,32 @@ struct LibraryInspector: View {
                 .controlSize(.small)
             } label: {
                 Text(localizer.t(L.PlatformSubtitles.sourceLabel))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// Which version's lyrics record to read: nil when the latest version used none.
+    private var lyricsReferenceKey: String? {
+        guard let version = item.latestVersion, version.processing.configuration.usedLyricsReference else { return nil }
+        return [version.id.uuidString, version.processing.configuration.lyricsReference ?? ""].joined(separator: "|")
+    }
+
+    /// The translation was checked against a song's public lyrics: how many lines that
+    /// changed, and a way to translate again without them.
+    @ViewBuilder
+    private var lyricsReferenceRows: some View {
+        if lyricsReferenceKey != nil {
+            LabeledContent {
+                if workspace.canRetranslateWithoutLyrics(itemID: item.id) {
+                    Button(localizer.t(L.Lyrics.retranslateWithout)) {
+                        workspace.retranslateWithoutLyrics(itemID: item.id)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            } label: {
+                Text(LyricsReferenceWording.inspectorLine(lyricsReference, localizer: localizer))
                     .foregroundStyle(.secondary)
             }
         }

@@ -13,8 +13,13 @@ struct TranscriptRow: Identifiable, Equatable {
     let primary: String
     /// The original under a translation, when both are shown.
     let secondary: String?
-    /// The person corrected this cue (M3c).
+    /// The person corrected this cue (M3c). Putting back the text before a lyrics
+    /// correction, and nothing else, does not count: the line reads as recognized.
     var isRevised = false
+    /// The cue has a correction to revert (还原), shown as edited or not.
+    var hasRevision = false
+    /// The original line was taken from the song's public lyrics (参考公开歌词).
+    var isFromLyrics = false
 
     var lines: [String] { [primary] + (secondary.map { [$0] } ?? []) }
 }
@@ -111,7 +116,9 @@ enum Transcript {
                 time: timeLabel(cue.start),
                 primary: primary,
                 secondary: lines.count > 1 ? lines[1] : nil,
-                isRevised: cue.isRevised
+                isRevised: cue.isRevised && !cue.isRestoredFromLyrics,
+                hasRevision: cue.isRevised,
+                isFromLyrics: cue.isFromLyrics
             )
         }
     }

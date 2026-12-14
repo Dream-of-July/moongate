@@ -154,7 +154,11 @@ struct TranscriptList: View {
                 Button(localizer.t(L.Revisions.edit)) { if let single { beginEditing(single.id) } }
                     .disabled(single == nil || !editing.canEdit)
                 Button(localizer.t(L.Revisions.restore)) { if let single { restore(single.id) } }
-                    .disabled(single?.isRevised != true || !editing.canEdit)
+                    .disabled(single?.hasRevision != true || !editing.canEdit)
+                if single?.isFromLyrics == true {
+                    Button(localizer.t(L.Lyrics.restorePreCorrection)) { if let single { restorePreCorrection(single.id) } }
+                        .disabled(!editing.canEdit)
+                }
                 Button(localizer.t(L.Revisions.restoreAll)) { confirmingRestoreAll = true }
                     .disabled(session.document?.hasRevisions != true || !editing.canEdit)
                 Divider()
@@ -291,7 +295,8 @@ struct TranscriptList: View {
                 row: row,
                 isCurrent: isCurrent,
                 nowPlaying: localizer.t(L.Subtitles.nowPlaying),
-                edited: localizer.t(L.Revisions.edited)
+                edited: localizer.t(L.Revisions.edited),
+                fromLyrics: localizer.t(L.Lyrics.transcriptMark)
             )
         }
     }
@@ -314,6 +319,27 @@ struct TranscriptList: View {
         case .discard:
             draft = nil
         }
+    }
+
+    /// Puts back the line as it read before the lyrics correction, keeping any
+    /// translation edit. Saved as a correction, so a burned video says it lacks it;
+    /// Undo (⌘Z) goes back to the lyric text. The translation stays the one made
+    /// from the lyric text: translating again without lyrics is the inspector's.
+    private func restorePreCorrection(_ index: Int) {
+        guard let document = session.document, let key = document.key(at: index) else { return }
+        let cue = document.cues[index]
+        guard let recognized = cue.recognized, cue.isFromLyrics else { return }
+        let previous = cue.revision
+        save(.edit(key, original: recognized, translation: cue.shownTranslation))
+        let save = editing.save
+        undoManager?.registerUndo(withTarget: session) { _ in
+            if let previous {
+                save(.edit(key, original: previous.original ?? cue.original, translation: previous.translation ?? cue.translation))
+            } else {
+                save(.restore(key))
+            }
+        }
+        undoManager?.setActionName(localizer.t(L.Lyrics.restorePreCorrection))
     }
 
     /// Reverts one line; Undo (⌘Z) puts the correction back.
@@ -350,6 +376,7 @@ private struct TranscriptRowView: View {
     let isCurrent: Bool
     let nowPlaying: String
     let edited: String
+    let fromLyrics: String
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.md) {
@@ -359,6 +386,11 @@ private struct TranscriptRowView: View {
                     .foregroundStyle(.secondary)
                 if row.isRevised {
                     Text(edited)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if row.isFromLyrics {
+                    Text(fromLyrics)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -377,7 +409,11 @@ private struct TranscriptRowView: View {
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
-        .accessibilityValue([isCurrent ? nowPlaying : nil, row.isRevised ? edited : nil].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue(
+            [isCurrent ? nowPlaying : nil, row.isRevised ? edited : nil, row.isFromLyrics ? fromLyrics : nil]
+                .compactMap { $0 }
+                .joined(separator: ", ")
+        )
     }
 }
 

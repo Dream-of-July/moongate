@@ -12,7 +12,20 @@ extension SettingsView {
         platformSubtitlesSection
         screenTextSection
         recognitionSection
+        lyricsReferenceSection
         cloudRecognitionServiceSection
+    }
+
+    // MARK: 参考公开歌词
+
+    /// 识别出来的歌曲在翻译前查一下公开歌词。不花钱、不上传声音，打开时不弹确认框；
+    /// 发出去的只有歌名和频道名，说明写在分区下面，不和「本机识别不上传」那句放在一起。
+    private var lyricsReferenceSection: some View {
+        Section {
+            Toggle(localizer.t(L.Lyrics.settingToggle), isOn: $draft.lyricsReferenceEnabled)
+        } footer: {
+            Text(localizer.t(L.Lyrics.settingFooter))
+        }
     }
 
     // MARK: 视频自带译文语言的字幕

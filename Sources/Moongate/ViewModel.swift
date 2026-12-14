@@ -1514,6 +1514,10 @@ final class ViewModel: ObservableObject {
             subtitleStyle: taskSettings.subtitleStyle
         )
         taskSettings = taskConfiguration.applying(to: taskSettings)
+        // "Translate again without lyrics", or a version made that way: no lyrics, whatever
+        // the setting says. A recorded "lrclib:" is only where earlier lyrics came from.
+        let declinesLyricsReference = configuration.declinesLyricsReference
+        if declinesLyricsReference { taskSettings.lyricsReferenceEnabled = false }
         guard let sourceVideo = existingArtifacts.first(where: {
             QueueManager.videoExtensions.contains($0.1.pathExtension.lowercased())
         })?.1 else {
@@ -1673,7 +1677,8 @@ final class ViewModel: ObservableObject {
             playbackConversionKeptOriginal: reuseExistingArtifacts
                 && sourceVersion.playbackConversionKeptOriginal == true,
             // Without recognizing again, the subtitle is the one the earlier model made.
-            inheritedTranscriptionModel: requiresASR ? nil : sourceVersion.processing.configuration.transcriptionModel
+            inheritedTranscriptionModel: requiresASR ? nil : sourceVersion.processing.configuration.transcriptionModel,
+            declinesLyricsReference: declinesLyricsReference
         )
         enqueueNotice = CoreL10n.t(L.Download.reprocessTaskCreated, item.title)
         return taskID

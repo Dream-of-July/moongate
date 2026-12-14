@@ -103,6 +103,8 @@ enum DiagnosticsReport {
                   "Burn always H.264: \(settings.burnAlwaysH264)",
                   "Burn height limit: \(settings.maxBurnHeight.map(String.init) ?? "none")",
                   "Subtitle style: \(settings.subtitleStyle)",
+                  // Only whether it is on: never a song, a query or the lyrics cache.
+                  "Lyrics reference: \(settings.lyricsReferenceEnabled ? "on" : "off")",
                   ""]
 
         lines += ["[Credentials]",

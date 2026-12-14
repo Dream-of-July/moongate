@@ -1493,6 +1493,8 @@ final class LibraryWorkspaceModel: ObservableObject {
         // translation comes from: the planner translates again, and never recognizes
         // speech again (a recognized source stays as it is).
         if original.translationSource != draft.translationSource { changes.insert(.translationModel) }
+        // Translating with or without public lyrics: only the translation runs again.
+        if original.lyricsReference != draft.lyricsReference { changes.insert(.translationModel) }
         if original.outputFormat != draft.outputFormat { changes.insert(.outputFormat) }
         if original.quality != draft.quality { changes.insert(.quality) }
         return changes
@@ -2101,6 +2103,51 @@ final class LibraryWorkspaceModel: ObservableObject {
         var draft = version.processing.configuration
         draft.translationSource = nil
         return draft
+    }
+
+    /// A finished version whose translation was checked against a song's public lyrics
+    /// can be translated again without them, as a new version. Recognition is reused.
+    func canRetranslateWithoutLyrics(itemID: UUID) -> Bool {
+        guard let version = libraryItem(id: itemID)?.latestVersion,
+              version.processing.configuration.usedLyricsReference else { return false }
+        switch version.processing.state {
+        case .completed, .partialSuccess: break
+        default: return false
+        }
+        if let live = queueItem(for: itemID) {
+            switch live.stage {
+            case .queued, .downloading, .translating, .burning, .cancelling: return false
+            case .done, .failed, .cancelled: break
+            }
+        }
+        return reprocessPlan(itemID: itemID, draft: Self.withoutLyricsDraft(version.processing.configuration)) != nil
+    }
+
+    func retranslateWithoutLyrics(itemID: UUID) {
+        guard let version = libraryItem(id: itemID)?.latestVersion, canRetranslateWithoutLyrics(itemID: itemID) else { return }
+        let draft = Self.withoutLyricsDraft(version.processing.configuration)
+        Task { @MainActor in
+            if case .failure(let message) = await createReprocessTask(itemID: itemID, configuration: draft) {
+                showToast(message, style: .warning)
+            }
+        }
+    }
+
+    /// The same version asked to leave the lyrics out: only the translation runs again.
+    static func withoutLyricsDraft(_ configuration: LibraryProcessingConfiguration) -> LibraryProcessingConfiguration {
+        var draft = configuration
+        draft.lyricsReference = LibraryProcessingConfiguration.lyricsReferenceOff
+        return draft
+    }
+
+    /// What the latest version's subtitle document says about the lyrics it was checked
+    /// against: which record, how many lines were changed, whether the version may differ.
+    /// Read off the main thread; nil when the version used none or the file is unreadable.
+    func lyricsReferenceRecord(itemID: UUID) async -> SubtitleDocument.LyricsReference? {
+        guard let item = libraryItem(id: itemID),
+              item.latestVersion?.processing.configuration.usedLyricsReference == true,
+              let source = SubtitleSource(item: item, root: ViewModel.appDownloadsDirectory) else { return nil }
+        return await Task.detached(priority: .utility) { source.load()?.lyricsReference }.value
     }
 
     /// The QueueManager receives a new task/version identity, so this action
@@ -2985,8 +3032,14 @@ private struct QueueLibrarySnapshot: Sendable {
 
     /// The on-screen text and term gloss steps' own status while they run. Every
     /// other phase is described by its stage label, speed and remaining time, as before.
+    /// The lookup of a song's public lyrics says so too while LRCLIB is asked, a
+    /// second or two before the translation takes its slot.
     @MainActor
     private static func screenTextStatus(for item: QueueManager.QueueItem) -> String? {
+        if !item.isPaused, item.stage == .downloading || item.stage == .translating, let status = item.statusText,
+           status == CoreL10n.t(L.Lyrics.searching) {
+            return status
+        }
         guard item.stage == .translating, item.progressPhase == .screenText || item.progressPhase == .glosses,
               !item.isPaused,
               let status = item.statusText else { return nil }
@@ -3012,10 +3065,18 @@ private struct QueueLibrarySnapshot: Sendable {
     /// The note the on-screen text step left on a task that otherwise finished fine,
     /// after the one a failed 2K/4K playback conversion left (the original was kept).
     /// A partly finished task already carries them in its failure reason.
+    /// Last, that the translation was checked against a song's public lyrics, only when
+    /// it really was (a lookup that found nothing says nothing).
     @MainActor
     private static func screenTextNote(for item: QueueManager.QueueItem) -> String? {
+        let lyricsNote = item.lyricsReferenceSource == nil
+            ? nil
+            : CoreL10n.t(L.Lyrics.inspectorChanged, item.lyricsChangedCueCount ?? 0)
         guard item.stage == .done, !item.partialFailure,
-              let note = PipelineRunner.statusText(item.playbackConversionNote, withNote: item.screenTextNote)
+              let note = PipelineRunner.statusText(
+                  PipelineRunner.statusText(item.playbackConversionNote, withNote: item.screenTextNote),
+                  withNote: lyricsNote
+              )
         else { return nil }
         let line = LinkFailureClassifier.sanitizedReason(note)
         return line.isEmpty ? nil : line
@@ -3112,7 +3173,10 @@ private struct QueueLibrarySnapshot: Sendable {
             targetLanguage: item.chineseMode.requiresTranslation ? item.settings.translationTargetLanguage : nil,
             subtitleStyle: item.chineseMode == .off ? nil : item.settings.subtitleStyle.rawValue,
             quality: item.request.formatID,
-            translationSource: item.usedPlatformTranslation ? PlatformTargetSubtitle.librarySourceValue : nil
+            translationSource: item.usedPlatformTranslation ? PlatformTargetSubtitle.librarySourceValue : nil,
+            // The lyrics this translation was checked against, or the person's "without lyrics".
+            lyricsReference: item.lyricsReferenceSource
+                ?? (item.declinesLyricsReference ? LibraryProcessingConfiguration.lyricsReferenceOff : nil)
         )
         let usesLocalRecognition = actualSource == .localASR || item.request.subtitleSourcePolicy == .forceLocalASR
         let usesCloudRecognition = actualSource == .cloudASR || item.request.subtitleSourcePolicy == .cloudASR

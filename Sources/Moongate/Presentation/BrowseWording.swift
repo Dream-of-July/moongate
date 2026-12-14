@@ -26,7 +26,23 @@ enum BrowseWording {
         if configuration?.usesPlatformTranslation == true, mode.requiresTranslation {
             return outcome + " · " + localizer.t(L.PlatformSubtitles.sourceLabel)
         }
+        // The translation was checked against the song's public lyrics.
+        if configuration?.usedLyricsReference == true, mode.requiresTranslation {
+            return outcome + " · " + localizer.t(L.Lyrics.sourceLabel)
+        }
         return outcome
+    }
+}
+
+/// How the inspector names a translation that was checked against public lyrics.
+enum LyricsReferenceWording {
+    /// "参考了 LRCLIB 歌词 · 改字 N 句", and "· 版本可能不同" when the lyrics' length is
+    /// far from the video's. Without the record (the file could not be read) only the source.
+    @MainActor
+    static func inspectorLine(_ reference: SubtitleDocument.LyricsReference?, localizer: Localizer) -> String {
+        guard let reference else { return localizer.t(L.Lyrics.sourceLabel) }
+        let line = localizer.t(L.Lyrics.inspectorChanged, reference.changedCueCount)
+        return reference.versionMismatch ? line + " · " + localizer.t(L.Lyrics.versionMayDiffer) : line
     }
 }
 

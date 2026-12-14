@@ -267,6 +267,10 @@ extension SettingsView {
             .appendingPathComponent("cache", isDirectory: true)
     }
 
+    /// LRCLIB's answers for songs (参考公开歌词). Counted and cleared with the
+    /// recognition cache: both are rebuilt when needed.
+    private var lyricsCacheURL: URL { LyricsReferenceStage.defaultCacheDirectory }
+
     /// Unfinished tasks that would still run one of the models in the models folder.
     private var localRecognitionFilesAreInUse: Bool {
         !ASRModelUsage.tasks(usingModelsIn: localASRModelStoreURL, in: model.queue.items).isEmpty
@@ -284,11 +288,12 @@ extension SettingsView {
         let modelsDir: URL = localASRModelStoreURL
         let vadDir: URL = localASRVADStoreURL
         let cacheDir: URL = recognitionCacheURL
+        let lyricsCacheDir: URL = lyricsCacheURL
         let result: [String: Int64] = await Task.detached(priority: .userInitiated) {
             var sizes: [String: Int64] = [:]
             let modelsSize: Int64 = Self.directorySize(modelsDir)
             let vadSize: Int64 = Self.directorySize(vadDir)
-            let cacheSize: Int64 = Self.directorySize(cacheDir)
+            let cacheSize: Int64 = Self.directorySize(cacheDir) + Self.directorySize(lyricsCacheDir)
             sizes["support"] = max(Self.directorySize(supportDir) - modelsSize - vadSize - cacheSize, 0)
             sizes["asrModels"] = modelsSize
             sizes["vad"] = vadSize
@@ -375,11 +380,11 @@ extension SettingsView {
         }
     }
 
-    /// 识别结果的缓存可以随时清掉：之后需要时会重新生成。
+    /// 识别结果和查过的歌词都可以随时清掉：之后需要时会重新生成、重新查。
     private func clearRecognitionCache() {
-        let cacheDirectory: URL = recognitionCacheURL
         do {
-            if FileManager.default.fileExists(atPath: cacheDirectory.path) {
+            for cacheDirectory in [recognitionCacheURL, lyricsCacheURL]
+            where FileManager.default.fileExists(atPath: cacheDirectory.path) {
                 try FileManager.default.removeItem(at: cacheDirectory)
             }
             storageSizes["cache"] = 0

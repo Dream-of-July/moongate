@@ -111,6 +111,7 @@ final class DiagnosticsExportTests: XCTestCase {
             "Local recognition model: large-v3",
             "Local recognition runtime file: whisper-cli",
             "Local recognition model file: ggml-large-v3.bin",
+            "Lyrics reference: on",
             "Translation service credential: 已设置",
             "AI service credential: 未设置",
             "Cloud recognition credential: 已设置",
