@@ -365,7 +365,7 @@ final class PlatformTargetSubtitleTests: XCTestCase {
         XCTAssertEqual(translator.calls, 0)
         XCTAssertTrue(burner.subtitles.isEmpty)
         let record = try XCTUnwrap(JobRecord(item: waiting))
-        XCTAssertEqual(record.stage, .awaitingConfirmation, "It is kept, so a force quit asks again")
+        XCTAssertEqual(record.stage, .awaitingConfirmation, "It is kept, so a force quit asks again (see testAWaitingTaskAsksAgainAfterAForceQuit)")
         XCTAssertNil(record.awaitingConfirmation)
 
         XCTAssertTrue(runner.choosePlatformTargetSubtitle(id, use: .platform))
@@ -493,15 +493,308 @@ final class PlatformTargetSubtitleTests: XCTestCase {
         XCTAssertFalse(ViewModel.subtitleFile(URL(fileURLWithPath: "/v/video.en.srt"), isIn: "zh-Hans"))
     }
 
+    // MARK: Waiting across a force quit
+
+    func testAWaitingTaskAsksAgainAfterAForceQuit() async throws {
+        let first = makeRunner(translator: CountingTranslator())
+        let id = try enqueue(in: first, use: .ask, mode: .burnIn, settings: GlossFixtures.settings())
+        XCTAssertTrue(first.start(id: id))
+        let waiting = try await waitFor(id, in: first) { $0.awaitingSubtitleSourceChoice }
+        let record = try XCTUnwrap(JobRecord(item: waiting))
+        XCTAssertTrue(record.isAwaitingSubtitleSourceChoice)
+
+        // What the library saved for it while it waited.
+        let processing = LibraryWorkspaceModel.recordedProcessing(for: waiting, at: Date(timeIntervalSince1970: 100))
+        XCTAssertEqual(processing.state, .needsAttention)
+        let library = LibraryItem(
+            id: record.libraryItemID,
+            title: "video",
+            versions: [LibraryVersion(id: record.libraryVersionID, number: 1, processing: processing)]
+        )
+        let envelope = LibraryEnvelope(items: [library])
+        XCTAssertEqual(JobResumeSelection.resumable([record], in: envelope).map(\.id), [record.id])
+
+        // A record whose subtitle was already chosen is not taken for a waiting one.
+        var other = record
+        other.request = JobRecord(item: pipelineItem(request: makeRequest(use: .platform)))!.request
+        XCTAssertFalse(other.isAwaitingSubtitleSourceChoice)
+        XCTAssertTrue(JobResumeSelection.resumable([other], in: envelope).isEmpty)
+
+        // The next launch: nothing runs, the question is back, and the answer carries on.
+        let translator = CountingTranslator()
+        let burner = RecordingBurner()
+        let notices = NoticeRecorder()
+        let next = makeRunner(translator: translator, burner: burner, notifier: notices)
+        XCTAssertTrue(next.resume(record: record))
+        let asked = try XCTUnwrap(next.items.first { $0.id == record.id })
+        XCTAssertTrue(asked.awaitingSubtitleSourceChoice)
+        XCTAssertEqual(asked.stage, .failed(CoreL10n.t(L.PlatformSubtitles.waitingForChoice)))
+        XCTAssertNil(asked.awaitingPaidConfirmation)
+        XCTAssertTrue(notices.received.isEmpty, "It was announced before the quit")
+        XCTAssertEqual(translator.calls, 0)
+
+        XCTAssertTrue(next.choosePlatformTargetSubtitle(record.id, use: .platform))
+        let done = try await waitFor(record.id, in: next) {
+            $0.stage == .done || ($0.stage.isFailed && !$0.awaitingSubtitleSourceChoice)
+        }
+        XCTAssertEqual(done.stage, .done)
+        XCTAssertEqual(translator.calls, 0)
+        XCTAssertEqual(burner.subtitles.map(\.lastPathComponent), ["video.en.zh-Hans.srt"])
+    }
+
+    func testAWaitingTaskIsAnnounced() async throws {
+        let notices = NoticeRecorder()
+        let runner = makeRunner(translator: CountingTranslator(), notifier: notices)
+        let id = try enqueue(in: runner, use: .ask, mode: .srtOnly, settings: GlossFixtures.settings())
+        XCTAssertTrue(runner.start(id: id))
+        _ = try await waitFor(id, in: runner) { $0.awaitingSubtitleSourceChoice }
+
+        let notice = try XCTUnwrap(notices.received.last)
+        XCTAssertEqual(notice.completedCount, 0)
+        XCTAssertEqual(notice.waitingForChoiceCount, 1)
+        XCTAssertEqual(notice.failedCount, 0, "Waiting is not failing")
+        XCTAssertEqual(notice.titles, ["video"])
+
+        let notifier = SystemQueueCompletionNotifier(settingsProvider: { AppSettings() }, canPost: { false })
+        XCTAssertEqual(notifier.title(for: notice), CoreL10n.t(L.PlatformSubtitles.waitingForChoice))
+        XCTAssertEqual(notifier.body(for: notice), "video")
+        let batch = QueueCompletionNotification(
+            completedCount: 2, partialFailureCount: 0, failedCount: 0, cancelledCount: 0,
+            titles: ["a", "b"], libraryItemIDs: [UUID(), UUID()], waitingForChoiceCount: 1
+        )
+        XCTAssertTrue(notifier.body(for: batch).hasSuffix(CoreL10n.t(L.PlatformSubtitles.waitingAlso, 1)))
+        let several = QueueCompletionNotification(
+            completedCount: 0, partialFailureCount: 0, failedCount: 0, cancelledCount: 0,
+            titles: ["a", "b"], libraryItemIDs: [UUID(), UUID()], waitingForChoiceCount: 2
+        )
+        XCTAssertEqual(notifier.body(for: several), CoreL10n.t(L.PlatformSubtitles.waitingCount, 2))
+    }
+
+    // MARK: Picking the source when both files are there
+
+    private func files(_ names: [String]) throws -> [URL] {
+        try names.map { name in
+            let url = directory.appendingPathComponent(name)
+            try Fixture.english.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        }
+    }
+
+    func testTheSourceIsNeverTheVideosOwnTargetFile() throws {
+        // zh-TW source (normalised to zh-Hant) with an uploaded Simplified track.
+        let taiwan = try files(["v.zh-Hans.srt", "v.zh-TW.srt"])
+        XCTAssertEqual(PipelineRunner.pickSourceSubtitle(
+            from: taiwan, preferredLang: "zh-Hant",
+            preferredTrack: track("zh-TW", .manual),
+            excludingTargetTrack: PlatformTargetSubtitle.marked(track("zh-Hans", .manual), use: .platform)
+        )?.lastPathComponent, "v.zh-TW.srt")
+
+        // zh-CN source, English target: "en" sorts first.
+        let mainland = try files(["v.en.srt", "v.zh-CN.srt"])
+        XCTAssertEqual(PipelineRunner.pickSourceSubtitle(
+            from: mainland, preferredLang: "zh-Hans",
+            preferredTrack: track("zh-CN", .manual),
+            excludingTargetTrack: PlatformTargetSubtitle.marked(track("en", .manual), use: .ask)
+        )?.lastPathComponent, "v.zh-CN.srt")
+
+        // An old code (iw, read as he) beside an English target.
+        let hebrew = try files(["v.en.srt", "v.iw.srt"])
+        XCTAssertEqual(PipelineRunner.pickSourceSubtitle(
+            from: hebrew, preferredLang: "he",
+            preferredTrack: track("iw", .manual),
+            excludingTargetTrack: PlatformTargetSubtitle.marked(track("en", .manual), use: .platform)
+        )?.lastPathComponent, "v.iw.srt")
+
+        // Even the last fallback leaves the target alone.
+        let onlyTarget = try files(["w.en.srt"])
+        XCTAssertNil(PipelineRunner.pickSourceSubtitle(
+            from: onlyTarget, preferredLang: "xx",
+            preferredTrack: track("xx", .manual),
+            excludingTargetTrack: PlatformTargetSubtitle.marked(track("en", .manual), use: .platform)
+        ))
+        // Without a target track nothing changes.
+        XCTAssertEqual(PipelineRunner.pickSourceSubtitle(
+            from: onlyTarget, preferredLang: "xx", preferredTrack: track("xx", .manual)
+        )?.lastPathComponent, "w.en.srt")
+    }
+
+    func testAZhTWSourceWithASimplifiedTrackUsesThatTrack() async throws {
+        let translator = CountingTranslator()
+        let runner = makeRunner(translator: translator)
+        let video = directory.appendingPathComponent("video.mp4")
+        try Data().write(to: video)
+        let source = directory.appendingPathComponent("video.zh-TW.srt")
+        try Fixture.english.write(to: source, atomically: true, encoding: .utf8)
+        let target = directory.appendingPathComponent("video.zh-Hans.srt")
+        try Fixture.chinese.write(to: target, atomically: true, encoding: .utf8)
+        let sourceTrack = SubtitleChoice(languageCode: "zh-TW", label: "zh-TW", sourceKind: .manual, provider: "youtube")
+        let targetTrack = PlatformTargetSubtitle.marked(
+            SubtitleChoice(languageCode: "zh-Hans", label: "zh-Hans", sourceKind: .manual, provider: "youtube"), use: .platform
+        )
+        let request = DownloadRequest(
+            url: "https://www.youtube.com/watch?v=tw", videoID: "tw", formatID: "best",
+            subtitleLangs: ["zh-TW", "zh-Hans"], autoSubtitleLangs: [],
+            subtitleTracks: [sourceTrack, targetTrack], primarySubtitleTrackID: sourceTrack.id,
+            preferredSubtitleLanguageCode: "zh-Hant", subtitleSourcePolicy: .autoBest,
+            destinationDirectory: directory, preferredTitle: "video"
+        )
+        let id = runner.enqueueReprocess(
+            info: VideoInfo(
+                sourceURL: request.url, videoID: request.videoID, title: "video", durationText: nil,
+                thumbnailURL: nil, uploader: nil, formats: [FormatChoice(id: "best", label: "Best")], subtitles: []
+            ),
+            request: request, chineseMode: .srtOnly, settings: GlossFixtures.settings(),
+            existingFiles: [video, target, source], libraryItemID: UUID(), libraryVersionID: UUID(),
+            reuseExistingArtifacts: true, startImmediately: false
+        )
+        XCTAssertTrue(runner.start(id: id))
+        let item = try await waitFor(id, in: runner) { $0.stage == .done || $0.stage.isFailed }
+        XCTAssertEqual(item.stage, .done)
+        XCTAssertEqual(translator.calls, 0, "The Simplified file is the translation, not the source")
+        XCTAssertTrue(item.usedPlatformTranslation)
+        XCTAssertTrue(item.resultFiles.contains(directory.appendingPathComponent("video.zh-TW.zh-Hans.srt")))
+    }
+
+    // MARK: Editing a queued task
+
+    func testEditingAQueuedTaskKeepsOrReplansTheTargetTrack() throws {
+        let model = ViewModel(updater: UpdateService(startsUpdater: false))
+        let english = track("en", .manual)
+        let simplified = track("zh-Hans", .manual)
+        let traditional = track("zh-Hant", .manual)
+        let info = VideoInfo(
+            sourceURL: "https://www.youtube.com/watch?v=abc", videoID: "abc", title: "video", durationText: nil,
+            thumbnailURL: nil, uploader: nil, formats: [FormatChoice(id: "best", label: "Best")],
+            subtitles: [english, simplified, traditional]
+        )
+        var settings = GlossFixtures.settings()
+        settings.translationTargetLanguage = "zh-Hans"
+        let source = english
+        let request = DownloadRequest(
+            url: info.sourceURL, videoID: info.videoID, formatID: "best",
+            subtitleLangs: ["en", "zh-Hans"], autoSubtitleLangs: [],
+            subtitleTracks: [source, PlatformTargetSubtitle.marked(simplified, use: .platform)],
+            primarySubtitleTrackID: source.id, preferredSubtitleLanguageCode: "en",
+            subtitleSourcePolicy: .autoBest, destinationDirectory: directory, preferredTitle: "video"
+        )
+        let id = model.queue.enqueue(info: info, request: request, chineseMode: .burnIn, settings: settings, startImmediately: false)
+        func current() throws -> DownloadRequest { try XCTUnwrap(model.queue.items.first { $0.id == id }).request }
+
+        // Another style: the answer stays.
+        XCTAssertTrue(model.updateQueuedTaskConfiguration(id: id, configuration: LibraryProcessingConfiguration(
+            subtitleMode: ChineseSubtitleMode.burnIn.rawValue, targetLanguage: "zh-Hans", subtitleStyle: SubtitleStyle.chineseOnly.rawValue
+        )))
+        XCTAssertEqual(try current().platformTargetTrack?.languageCode, "zh-Hans")
+        XCTAssertEqual(try current().platformTargetUse, .platform)
+        XCTAssertEqual(try current().primarySubtitleTrack?.languageCode, "en")
+        XCTAssertEqual(try current().subtitleLangs, ["en", "zh-Hans"])
+
+        // A target the video also carries: planned afresh, so it asks.
+        XCTAssertTrue(model.updateQueuedTaskConfiguration(id: id, configuration: LibraryProcessingConfiguration(
+            subtitleMode: ChineseSubtitleMode.burnIn.rawValue, targetLanguage: "zh-Hant"
+        )))
+        XCTAssertEqual(try current().platformTargetTrack?.languageCode, "zh-Hant")
+        XCTAssertEqual(try current().platformTargetUse, .ask)
+        XCTAssertEqual(try current().subtitleLangs, ["en", "zh-Hant"])
+
+        // One it does not carry: nothing to ask, only the source is downloaded.
+        XCTAssertTrue(model.updateQueuedTaskConfiguration(id: id, configuration: LibraryProcessingConfiguration(
+            subtitleMode: ChineseSubtitleMode.burnIn.rawValue, targetLanguage: "ja"
+        )))
+        XCTAssertNil(try current().platformTargetTrack)
+        XCTAssertEqual(try current().subtitleTracks.map(\.languageCode), ["en"])
+        XCTAssertEqual(try current().subtitleLangs, ["en"])
+        model.queue.remove(id)
+    }
+
+    // MARK: The library
+
+    func testTranslatingAgainWithAIDoesNotRecognizeSpeechAgain() {
+        // The quality gate had replaced the site's automatic captions with local recognition.
+        let previous = LibraryProcessingConfiguration(
+            subtitleMode: ChineseSubtitleMode.burnIn.rawValue,
+            subtitleSource: SubtitleSourceKind.localASR.rawValue,
+            targetLanguage: "zh-Hans",
+            translationSource: PlatformTargetSubtitle.librarySourceValue
+        )
+        var draft = previous
+        draft.translationSource = nil
+        let changes = LibraryWorkspaceModel.changedFields(original: previous, draft: draft)
+        XCTAssertEqual(changes, [.translationModel])
+        let plan = ReprocessPlanner.plan(for: ReprocessRequest(
+            sourceVersionID: UUID(), changedFields: changes, configuration: draft, previousConfiguration: previous
+        ))
+        XCTAssertEqual(plan.steps, [.translate, .burn])
+    }
+
+    func testTheCoverSaysQuietlyThatAChoiceIsOpen() {
+        var item = pipelineItem(request: makeRequest(use: .ask))
+        item.chineseMode = .burnIn
+        let localizer = Localizer(language: .zhHans)
+        let pending = localizer.t(L.PlatformSubtitles.choicePending)
+        XCTAssertEqual(pending, "待选字幕来源")
+
+        // Downloading: one more part of the progress line, in the running tone.
+        let downloading = card(for: item, localizer: localizer)
+        XCTAssertTrue(downloading.activity?.detail.contains(pending) == true, downloading.activity?.detail ?? "")
+        XCTAssertEqual(downloading.status.tone, .active)
+        XCTAssertNil(downloading.failure)
+
+        // Not started yet: the line under the cover.
+        item.stage = .queued
+        let queued = card(for: item, localizer: localizer)
+        XCTAssertEqual(queued.note, pending)
+        XCTAssertEqual(queued.status.tone, .normal)
+
+        // Answered: nothing more to say.
+        item.request = item.request.withPlatformTargetUse(.platform)
+        XCTAssertNil(card(for: item, localizer: localizer).note)
+        item.stage = .downloading
+        XCTAssertFalse(card(for: item, localizer: localizer).activity?.detail.contains(pending) == true)
+    }
+
+    private func card(for item: PipelineItem, localizer: Localizer) -> ItemCard {
+        let now = Date(timeIntervalSince1970: 100)
+        let processing = LibraryWorkspaceModel.recordedProcessing(for: item, at: now)
+        let library = LibraryItem(title: item.title, versions: [LibraryVersion(number: 1, processing: processing)])
+        return BrowseModel.card(
+            for: library, processing: processing, details: LibraryWorkspaceModel.liveDetails(for: item), localizer: localizer
+        )
+    }
+
+    // MARK: The command line, again
+
+    func testTheCommandLineListsTheFallbackItMayPayFor() throws {
+        let link = "https://www.youtube.com/watch?v=abc"
+        var settings = GlossFixtures.settings()
+        settings.translationTargetLanguage = "zh-Hans"
+        XCTAssertTrue(PipelineRunner.translationCostsMoney(settings))
+        let paid = try CLIRunOptions.parse([link, "--state-dir", "/s", "--choice", "burn", "--platform-subtitles", "use", "--allow-paid"])
+        let plan = CLIRunPlanner.plan(options: paid, settings: settings, localRecognitionReady: false, cloudRecognitionConfigured: false)
+        XCTAssertEqual(plan.paidStages, ["translation"])
+        XCTAssertNil(plan.blocker)
+
+        let target = PlatformTargetSubtitle.marked(track("zh-Hans", .manual), use: .platform)
+        XCTAssertFalse(CLIRunSession.wouldPayToTranslate(mode: .burnIn, tracks: [track("en", .manual), target], targetLanguage: "zh-Hans"))
+        XCTAssertTrue(CLIRunSession.wouldPayToTranslate(mode: .burnIn, tracks: [track("en", .manual)], targetLanguage: "zh-Hans"))
+        XCTAssertFalse(
+            CLIRunSession.wouldPayToTranslate(mode: .burnIn, tracks: [track("zh-Hans", .manual)], targetLanguage: "zh-Hans"),
+            "The source already is the target: nothing is translated, so nothing is refused"
+        )
+        XCTAssertFalse(CLIRunSession.wouldPayToTranslate(mode: .burnOriginal, tracks: [track("en", .manual)], targetLanguage: "zh-Hans"))
+    }
+
     // MARK: Fixtures
 
     private func makeRunner(
         translator: CountingTranslator,
         burner: RecordingBurner = RecordingBurner(),
-        pick: GlossFakeTextSender = GlossFakeTextSender { _ in "" }
+        pick: GlossFakeTextSender = GlossFakeTextSender { _ in "" },
+        notifier: (any QueueCompletionNotifying)? = nil
     ) -> PipelineRunner {
         let runner = PipelineRunner(
             engine: NoDownloadEngine(),
+            completionNotifier: notifier,
             makeTranslator: { _ in translator },
             makeBurner: { burner },
             needsHEVCRelabel: { _ in false }
@@ -757,4 +1050,10 @@ private struct NoDownloadEngine: DownloadEngine {
     }
     func fetchSubtitleText(url: String, preferredLanguages: [String], control: TaskControlToken?) async throws -> String? { nil }
     func invalidateInfoCache(for url: String) {}
+}
+
+@MainActor
+private final class NoticeRecorder: QueueCompletionNotifying {
+    var received: [QueueCompletionNotification] = []
+    func queueDidComplete(_ notification: QueueCompletionNotification) { received.append(notification) }
 }

@@ -1489,6 +1489,13 @@ final class LibraryWorkspaceModel: ObservableObject {
         draft: LibraryProcessingConfiguration
     ) -> Set<ReprocessChangedField> {
         guard let original = libraryItem(id: itemID)?.latestVersion?.processing.configuration else { return [] }
+        return Self.changedFields(original: original, draft: draft)
+    }
+
+    nonisolated static func changedFields(
+        original: LibraryProcessingConfiguration,
+        draft: LibraryProcessingConfiguration
+    ) -> Set<ReprocessChangedField> {
         var changes = Set<ReprocessChangedField>()
         if original.subtitleMode != draft.subtitleMode { changes.insert(.subtitleMode) }
         if original.subtitleStyle != draft.subtitleStyle { changes.insert(.subtitleStyle) }
@@ -1496,9 +1503,10 @@ final class LibraryWorkspaceModel: ObservableObject {
         if original.translationModel != draft.translationModel { changes.insert(.translationModel) }
         if original.transcriptionModel != draft.transcriptionModel { changes.insert(.transcriptionModel) }
         if original.subtitleSource != draft.subtitleSource { changes.insert(.subtitleSource) }
-        // Leaving the video's own subtitle for an AI translation changes where the
-        // subtitles come from, so the planner translates again.
-        if original.translationSource != draft.translationSource { changes.insert(.subtitleSource) }
+        // Leaving the video's own subtitle for an AI translation changes only where the
+        // translation comes from: the planner translates again, and never recognizes
+        // speech again (a recognized source stays as it is).
+        if original.translationSource != draft.translationSource { changes.insert(.translationModel) }
         if original.outputFormat != draft.outputFormat { changes.insert(.outputFormat) }
         if original.quality != draft.quality { changes.insert(.quality) }
         return changes
@@ -3014,12 +3022,9 @@ private struct QueueLibrarySnapshot: Sendable {
         return line.isEmpty ? nil : line
     }
 
-    /// The note the on-screen text step left on a task that otherwise finished fine,
-    /// after the one a failed 2K/4K playback conversion left (the original was kept).
-    /// A partly finished task already carries them in its failure reason.
-    @MainActor
     /// Asked from the moment the link is read until the task ends, while the person has
     /// not chosen. A task that ended otherwise (failed, cancelled) asks nothing.
+    @MainActor
     private static func platformSubtitleQuestion(for item: QueueManager.QueueItem) -> String? {
         guard item.request.platformTargetUse == .ask, item.chineseMode.requiresTranslation else { return nil }
         switch item.stage {
@@ -3032,6 +3037,10 @@ private struct QueueLibrarySnapshot: Sendable {
         }
     }
 
+    /// The note the on-screen text step left on a task that otherwise finished fine,
+    /// after the one a failed 2K/4K playback conversion left (the original was kept).
+    /// A partly finished task already carries them in its failure reason.
+    @MainActor
     private static func screenTextNote(for item: QueueManager.QueueItem) -> String? {
         guard item.stage == .done, !item.partialFailure,
               let note = PipelineRunner.statusText(item.playbackConversionNote, withNote: item.screenTextNote)

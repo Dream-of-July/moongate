@@ -897,5 +897,8 @@ extension LocalizationTables {
         L.PlatformSubtitles.languageZhHans: "简体中文",
         L.PlatformSubtitles.languageZhHant: "繁体中文",
         L.PlatformSubtitles.languageEnglish: "英文",
+        L.PlatformSubtitles.choicePending: "待选字幕来源",
+        L.PlatformSubtitles.waitingCount: "%d 个任务等你选择字幕来源",
+        L.PlatformSubtitles.waitingAlso: "另有 %d 个等你选择字幕来源",
     ]
 }

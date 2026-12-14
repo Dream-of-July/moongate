@@ -349,6 +349,8 @@ public enum CLIRunPlanner {
                     otherwise = "stop, since translating needs --allow-paid"
                 }
                 plan.steps.append("use the video's own \(target) subtitles (uploaded, not automatic) as the translation; without them, \(otherwise)")
+                // The AI fallback may run, and it is paid.
+                if paid, options.allowPaid { plan.paidStages.append(JobRecord.PaidStage.translation.rawValue) }
             } else {
                 plan.steps.append("translate into \(target) with \(engine.cliValue)\(paid ? " (paid)" : "")")
                 if paid { plan.paidStages.append(JobRecord.PaidStage.translation.rawValue) }

@@ -853,10 +853,23 @@ final class ViewModel: ObservableObject {
             return false
         }
         let subtitleTrack = queuedSubtitleTrack(for: configuration, from: item.request)
-        let subtitleTracks = configuration.picksSubtitleSource
+        var subtitleTracks = configuration.picksSubtitleSource
             ? subtitleTrack.map { [$0] } ?? [] : []
-        let subtitleLangs = subtitleTrack?.sourceKind == .manual ? [subtitleTrack!.languageCode] : []
+        var subtitleLangs = subtitleTrack?.sourceKind == .manual ? [subtitleTrack!.languageCode] : []
         let autoSubtitleLangs = subtitleTrack?.sourceKind == .platformAuto ? [subtitleTrack!.languageCode] : []
+        let taskSettings = configuration.applying(to: item.settings)
+        // The video's own target-language subtitle follows the edit, as a new task plans it.
+        if configuration.picksSubtitleSource, let subtitleTrack,
+           let target = Self.queuedPlatformTargetTrack(
+               source: subtitleTrack,
+               choices: availableSubtitleChoices(for: item.info),
+               mode: configuration.subtitleMode,
+               settings: taskSettings,
+               previous: item.request
+           ) {
+            subtitleTracks.append(target)
+            subtitleLangs.append(target.languageCode)
+        }
         let request = DownloadRequest(
             url: item.request.url,
             videoID: item.request.videoID,
@@ -881,8 +894,36 @@ final class ViewModel: ObservableObject {
             id: id,
             request: request,
             mode: configuration.subtitleMode,
-            settings: configuration.applying(to: item.settings)
+            settings: taskSettings
         )
+    }
+
+    /// The platform target track an edited queued task keeps, re-planned from the edit
+    /// like a new task (`plannedSubtitleTracks`). The same track keeps the answer the
+    /// task already had; another target language is planned afresh from the task's own
+    /// preference; nil when the video has nothing in it or no translation is needed.
+    nonisolated static func queuedPlatformTargetTrack(
+        source: SubtitleChoice,
+        choices: [SubtitleChoice],
+        mode: ChineseSubtitleMode,
+        settings: AppSettings,
+        previous request: DownloadRequest
+    ) -> SubtitleChoice? {
+        let candidate = PlatformTargetSubtitle.requestedTracks(
+            source: source,
+            choices: choices,
+            targetLanguageCode: settings.translationTargetLanguage,
+            mode: mode,
+            preference: .ask
+        ).tracks.dropFirst().first
+        if let candidate, let previous = request.platformTargetTrack, let use = request.platformTargetUse,
+           candidate.id == previous.id {
+            return PlatformTargetSubtitle.marked(
+                candidate, use: use, aiFallbackAllowed: request.platformTargetAllowsAIFallback
+            )
+        }
+        return plannedSubtitleTracks(source: source, choices: choices, mode: mode, settings: settings)
+            .tracks.dropFirst().first
     }
 
     /// Applies a recovery choice to one deferred task only. It never changes
@@ -1060,8 +1101,10 @@ final class ViewModel: ObservableObject {
         case .importedFile:
             return request.subtitleTracks.first(where: { $0.sourceKind == .importedFile })
         case .forcePlatform, .preferPlatform:
+            // Never the video's own target-language subtitle: that one is the translation.
             return request.subtitleTracks.first(where: {
-                $0.sourceKind == .manual || $0.sourceKind == .platformAuto || $0.sourceKind == .hlsManifest
+                ($0.sourceKind == .manual || $0.sourceKind == .platformAuto || $0.sourceKind == .hlsManifest)
+                    && $0.metadata[PlatformTargetSubtitle.roleKey] != PlatformTargetSubtitle.roleValue
             })
         case .autoBest:
             return request.primarySubtitleTrack

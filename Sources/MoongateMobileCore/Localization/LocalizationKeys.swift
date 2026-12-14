@@ -986,5 +986,8 @@ public enum L {
         public static let languageZhHans = "L.PlatformSubtitles.LanguageZhHans"
         public static let languageZhHant = "L.PlatformSubtitles.LanguageZhHant"
         public static let languageEnglish = "L.PlatformSubtitles.LanguageEnglish"
+        public static let choicePending = "L.PlatformSubtitles.ChoicePending"
+        public static let waitingCount = "L.PlatformSubtitles.WaitingCount"
+        public static let waitingAlso = "L.PlatformSubtitles.WaitingAlso"
     }
 }

@@ -10,6 +10,9 @@ public struct QueueCompletionNotification: Equatable {
     public let libraryItemIDs: [UUID]
     /// 第一个完成的视频的封面，和点击通知后打开的条目一致。
     public var coverURL: URL? = nil
+    /// Tasks that stopped to ask which subtitle to use (not failed). With nothing
+    /// completed, `titles` and `libraryItemIDs` are theirs.
+    public var waitingForChoiceCount: Int = 0
 
     public init(
         completedCount: Int,
@@ -18,8 +21,10 @@ public struct QueueCompletionNotification: Equatable {
         cancelledCount: Int,
         titles: [String],
         libraryItemIDs: [UUID],
-        coverURL: URL? = nil
+        coverURL: URL? = nil,
+        waitingForChoiceCount: Int = 0
     ) {
+        self.waitingForChoiceCount = waitingForChoiceCount
         self.completedCount = completedCount
         self.partialFailureCount = partialFailureCount
         self.failedCount = failedCount

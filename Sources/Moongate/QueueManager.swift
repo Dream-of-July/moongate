@@ -111,7 +111,11 @@ final class SystemQueueCompletionNotifier: QueueCompletionNotifying {
         }
     }
 
-    private func title(for notification: QueueCompletionNotification) -> String {
+    func title(for notification: QueueCompletionNotification) -> String {
+        // Nothing finished: the tasks stopped to ask which subtitle to use.
+        if notification.completedCount == 0, notification.waitingForChoiceCount > 0 {
+            return CoreL10n.t(L.PlatformSubtitles.waitingForChoice)
+        }
         if notification.completedCount == 1 {
             return CoreL10n.text(en: "Download complete", zhHans: "下载完成", zhHant: "下載完成")
         }
@@ -122,7 +126,18 @@ final class SystemQueueCompletionNotifier: QueueCompletionNotifying {
         )
     }
 
-    private func body(for notification: QueueCompletionNotification) -> String {
+    func body(for notification: QueueCompletionNotification) -> String {
+        let waiting = notification.waitingForChoiceCount
+        if notification.completedCount == 0, waiting > 0 {
+            if waiting == 1, let title = notification.titles.first { return title }
+            return CoreL10n.t(L.PlatformSubtitles.waitingCount, waiting)
+        }
+        let finished = finishedBody(for: notification)
+        guard waiting > 0 else { return finished }
+        return finished + "\n" + CoreL10n.t(L.PlatformSubtitles.waitingAlso, waiting)
+    }
+
+    private func finishedBody(for notification: QueueCompletionNotification) -> String {
         if notification.completedCount == 1, let title = notification.titles.first {
             return title
         }

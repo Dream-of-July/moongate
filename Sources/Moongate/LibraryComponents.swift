@@ -245,6 +245,8 @@ enum LibraryDisplay {
         guard let details else { return localizer.t(L.Library.estimating) }
         if let activity = details.componentActivity { return activity.line(localizer) }
         var parts: [String] = []
+        // The person has not said yet which subtitle to use; the task runs on meanwhile.
+        if details.platformSubtitleQuestion != nil { parts.append(localizer.t(L.PlatformSubtitles.choicePending)) }
         // The on-screen text step says what it is doing (its first run prepares the
         // recogniser for a minute or more, with nothing else to show).
         if let status = details.phaseStatus, !status.isEmpty { parts.append(status) }
@@ -263,7 +265,8 @@ enum LibraryDisplay {
     /// What a finished video still has to say: the on-screen text step did not
     /// complete, or sent text only, or the 2K/4K playback conversion kept the
     /// original. nil while it runs or when it needs attention, where the status
-    /// and the failure already speak.
+    /// and the failure already speak. A task not started yet that will ask which
+    /// subtitle to use says that instead.
     ///
     /// The live task, when there is one, says it all. Without one (after a
     /// restart, or once the queue forgot the task) only what the version saved
@@ -274,6 +277,11 @@ enum LibraryDisplay {
         version: MoongateCore.LibraryVersion?,
         localizer: Localizer
     ) -> String? {
+        // A task not started yet that will ask which subtitle to use says so quietly.
+        if processing?.state == .queued, details?.platformSubtitleQuestion != nil,
+           queuedReadinessDetail(details, localizer: localizer) == nil {
+            return localizer.t(L.PlatformSubtitles.choicePending)
+        }
         guard processing?.state == .completed else { return nil }
         if let details {
             guard let note = details.screenTextNote, !note.isEmpty else { return nil }

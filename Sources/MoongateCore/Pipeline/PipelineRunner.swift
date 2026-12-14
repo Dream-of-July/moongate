@@ -1221,7 +1221,8 @@ public final class PipelineRunner {
         guard var sourceSubtitle = Self.pickSourceSubtitle(
             from: downloadFiles,
             preferredLang: preferredLang,
-            preferredTrack: primarySubtitleTrack
+            preferredTrack: primarySubtitleTrack,
+            excludingTargetTrack: request.platformTargetTrack
         ) else {
             finishDone(
                 id, generation: generation, files: downloadFiles,
@@ -3269,6 +3270,14 @@ public final class PipelineRunner {
             settleAwaitingConfirmation(record.id, generation: resumed.generation, stage: stage, files: resumed.resultFiles)
             return true
         }
+        if record.isAwaitingSubtitleSourceChoice {
+            // It already stopped to ask which subtitle to use: ask again, run nothing. The
+            // answer carries on from the files it kept (`choosePlatformTargetSubtitle`).
+            // It was announced when it stopped, so launching says nothing about it.
+            notifiedTerminalIDs.insert(record.id)
+            settleAwaitingSubtitleSourceChoice(record.id, generation: resumed.generation, files: resumed.resultFiles)
+            return true
+        }
         if beginRun(id: record.id), record.isPaused {
             _ = pause(record.id)
         }
@@ -3312,7 +3321,14 @@ public final class PipelineRunner {
             if case .done = $0.stage { return true }
             return false
         }
-        guard !completedItems.isEmpty else { return }
+        // A task waiting for the person to pick its subtitles is announced too: with
+        // "ask" as the default, an unattended add would otherwise stall in silence.
+        let waitingItems = terminalItems.filter {
+            if case .failed = $0.stage { return $0.awaitingSubtitleSourceChoice }
+            return false
+        }
+        guard !completedItems.isEmpty || !waitingItems.isEmpty else { return }
+        let shownItems = completedItems.isEmpty ? waitingItems : completedItems
 
         let failedCount = terminalItems.filter {
             if case .failed = $0.stage { return !$0.awaitingSubtitleSourceChoice }
@@ -3324,9 +3340,10 @@ public final class PipelineRunner {
             partialFailureCount: completedItems.filter(\.partialFailure).count,
             failedCount: failedCount,
             cancelledCount: cancelledCount,
-            titles: completedItems.map(\.title),
-            libraryItemIDs: completedItems.map(\.libraryItemID),
-            coverURL: completedItems.first?.thumbnailURL
+            titles: shownItems.map(\.title),
+            libraryItemIDs: shownItems.map(\.libraryItemID),
+            coverURL: shownItems.first?.thumbnailURL,
+            waitingForChoiceCount: waitingItems.count
         ))
     }
 
@@ -4008,13 +4025,27 @@ public final class PipelineRunner {
     /// 按主字幕来源挑翻译源字幕：大小写不敏感、允许前缀匹配。
     /// preferredTrack 命中时先按来源类型筛选，同语言 local ASR 和平台字幕不再互相抢源；
     /// 没有主来源时回退第一个非译文字幕，避免把上次译文当源二次翻译。
-    private static func pickSourceSubtitle(
+    /// 下载的文件名保留站点的原始语言码（`v.zh-TW.srt`），而 preferredLang 是归一后的
+    /// （`zh-Hant`），所以先按主来源的原始语言码找。一并下载的平台目标语言字幕
+    /// （`excludingTargetTrack`）是译文，任何一步（包括最后的回退）都不会被当成源。
+    nonisolated static func pickSourceSubtitle(
         from files: [URL],
         preferredLang: String?,
-        preferredTrack: SubtitleChoice? = nil
+        preferredTrack: SubtitleChoice? = nil,
+        excludingTargetTrack targetTrack: SubtitleChoice? = nil
     ) -> URL? {
+        let targetCode = targetTrack.map {
+            $0.languageCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
         let subtitleFiles = files
             .filter { ["srt", "vtt"].contains($0.pathExtension.lowercased()) }
+            .filter { file in
+                guard let targetCode, !targetCode.isEmpty else { return true }
+                let name = file.lastPathComponent
+                let isPlatformFile = !TranslationLanguage.isTranslatedSubtitleFileName(name)
+                    && !isLocalASRSubtitle(name) && !isCloudASRSubtitle(name) && !isImportedSubtitle(name)
+                return !(isPlatformFile && langCode(of: file) == targetCode)
+            }
             .sorted { subtitleSourceRank($0) < subtitleSourceRank($1) }
         if let preferredTrack, preferredTrack.sourceKind == .importedFile {
             if let importedPath = preferredTrack.metadata["path"],
@@ -4029,7 +4060,15 @@ public final class PipelineRunner {
                 return imported
             }
         }
-        if let lang = preferredLang?.lowercased(), !lang.isEmpty {
+        var languages: [String] = []
+        if let raw = preferredTrack?.languageCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !raw.isEmpty {
+            languages.append(raw)
+        }
+        if let lang = preferredLang?.lowercased(), !lang.isEmpty, !languages.contains(lang) {
+            languages.append(lang)
+        }
+        for lang in languages {
             let matches = subtitleFiles.filter { file in
                 guard let code = langCode(of: file) else { return false }
                 return code == lang || code.hasPrefix(lang + "-") || lang.hasPrefix(code + "-")
@@ -4052,7 +4091,7 @@ public final class PipelineRunner {
         return nonTranslated.first ?? subtitleFiles.first
     }
 
-    private static func subtitleSourceRank(_ file: URL) -> Int {
+    private nonisolated static func subtitleSourceRank(_ file: URL) -> Int {
         if isCloudASRSubtitle(file.lastPathComponent) { return -3 }
         if isImportedSubtitle(file.lastPathComponent) { return -2 }
         if isLocalASRSubtitle(file.lastPathComponent) { return -1 }

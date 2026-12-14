@@ -2,8 +2,8 @@ import Foundation
 
 /// Which job records to resume at launch. A record counts only while the library still
 /// shows its version as the item's latest one and as active (or, for a task that waits for
-/// Continue, as failed). Every other active item is marked interrupted, as before job
-/// records existed.
+/// Continue, as failed; for one that waits for the person to pick its subtitles, as needing
+/// attention). Every other active item is marked interrupted, as before job records existed.
 public enum JobResumeSelection {
     public static func resumable(_ records: [JobRecord], in envelope: LibraryEnvelope) -> [JobRecord] {
         records.filter { record in
@@ -12,10 +12,26 @@ public enum JobResumeSelection {
                   latest.id == record.libraryVersionID else { return false }
             let state = latest.processing.state
             if record.stage == .awaitingConfirmation {
-                return record.awaitingConfirmation != nil && (state == .failed || state.isActive)
+                if record.awaitingConfirmation != nil {
+                    return state == .failed || state.isActive
+                }
+                return record.isAwaitingSubtitleSourceChoice
+                    && (state == .needsAttention || state == .failed || state.isActive)
             }
             return state.isActive
         }
+    }
+}
+
+extension JobRecord {
+    /// The task stopped before translating until the person says which subtitle to use
+    /// (see `JobRecord.recordedStage`): no paid stage waits, and the video's own
+    /// target-language subtitle is still undecided.
+    public var isAwaitingSubtitleSourceChoice: Bool {
+        stage == .awaitingConfirmation
+            && awaitingConfirmation == nil
+            && subtitleMode.requiresTranslation
+            && request.downloadRequest.platformTargetUse == .ask
     }
 }
 

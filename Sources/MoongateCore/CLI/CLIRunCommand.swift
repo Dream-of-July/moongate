@@ -537,8 +537,8 @@ final class CLIRunSession {
             tracks = planned.tracks
             subtitleLangs = planned.subtitleLangs
             autoSubtitleLangs = planned.autoSubtitleLangs
-            if options.platformSubtitles == .use, mode.requiresTranslation, translationCostsMoney, !options.allowPaid,
-               !tracks.contains(where: { $0.metadata[PlatformTargetSubtitle.roleKey] == PlatformTargetSubtitle.roleValue }) {
+            if options.platformSubtitles == .use, translationCostsMoney, !options.allowPaid,
+               Self.wouldPayToTranslate(mode: mode, tracks: tracks, targetLanguage: runSettings.translationTargetLanguage) {
                 throw PlatformSubtitlesUnavailable(language: runSettings.translationTargetLanguage)
             }
         }
@@ -564,6 +564,21 @@ final class CLIRunSession {
     /// subtitle in the target language: translating would cost money, so nothing starts.
     struct PlatformSubtitlesUnavailable: Error {
         let language: String
+    }
+
+    /// Whether this task would need a translation service: it translates, has no
+    /// platform target subtitle to use, and its source is not already in the target
+    /// language (then the source is the result and nothing is translated).
+    static func wouldPayToTranslate(mode: ChineseSubtitleMode, tracks: [SubtitleChoice], targetLanguage: String) -> Bool {
+        guard mode.requiresTranslation else { return false }
+        if tracks.contains(where: { $0.metadata[PlatformTargetSubtitle.roleKey] == PlatformTargetSubtitle.roleValue }) {
+            return false
+        }
+        if let source = tracks.first?.languageCode,
+           TranslationLanguage.matches(source: LanguageCatalog.normalize(source), target: targetLanguage) {
+            return false
+        }
+        return true
     }
 
     /// Like the app's import: the file is copied (cloned on APFS) into its own folder, never

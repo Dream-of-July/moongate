@@ -897,5 +897,8 @@ extension LocalizationTables {
         L.PlatformSubtitles.languageZhHans: "Simplified Chinese",
         L.PlatformSubtitles.languageZhHant: "Traditional Chinese",
         L.PlatformSubtitles.languageEnglish: "English",
+        L.PlatformSubtitles.choicePending: "Subtitles to choose",
+        L.PlatformSubtitles.waitingCount: "%d waiting for you to choose subtitles",
+        L.PlatformSubtitles.waitingAlso: "%d more waiting for you to choose subtitles",
     ]
 }
