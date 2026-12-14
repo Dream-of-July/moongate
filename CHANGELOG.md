@@ -51,6 +51,15 @@ The macOS app can now translate text in the picture and explain unfamiliar names
 - Add your own whisper.cpp model from a file (Recognition › Custom Models › Add…). The file is checked, copied into the app's models folder and can be used and deleted like the others. A file that isn't a whisper.cpp model is refused with a short note.
 - Add a model from a Hugging Face link (Add… › From Hugging Face Link…). The app first asks Hugging Face for the file's size and checksum and shows how much it will download; the download then resumes like the built-in ones, is checked against that checksum, and only comes from Hugging Face over https. Files that need a sign-in or can't be checked are not downloaded.
 
+### Public lyrics as a reference
+
+- For a song whose subtitles were recognised on this Mac or in the cloud, Moongate looks up its public lyrics on LRCLIB before translating, sending only the title and channel name; no audio is uploaded. When nothing is found, the network is down or the lyrics don't look like this song, it translates as before, with the same result.
+- The lyrics are used only when it is very likely the same song: lines that read almost the same take the lyrics' spelling, with the same timing and the same number of lines, and the translation sees the nearby lyric lines as a reference. Where the lyrics differ from what is sung, the recognised text wins.
+- Corrected lines are marked Lyrics in the transcript, and Restore Text Before Correction puts one back. The info panel says how many lines changed, and when the version may differ, with Translate Again Without Lyrics.
+- Settings › Subtitles & Translation can turn it off; it is on by default. The subtitle cache in Storage & Components includes the lyrics looked up.
+- On the command line, `moongate-cli run --lyrics-reference on|off`.
+- macOS only.
+
 ### Other changes
 
 - On-screen translations shown at the same time are limited to what can be read in that time. In fast cuts, the less important and the longer ones are left out; translations you edited or turned on yourself are always kept.
