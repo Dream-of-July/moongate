@@ -214,9 +214,21 @@ enum LibraryDisplay {
             return reason
         }
         if let attention = processing.attention {
-            return attentionDetail(attention, localizer: localizer)
+            return savedFailureDetail(attention, localizer: localizer)
+                ?? attentionDetail(attention, localizer: localizer)
         }
         return localizer.t(L.Library.processingFailedDetail)
+    }
+
+    /// A saved record keeps the classified cause, never the tool's sentence. These causes
+    /// still say what helps after a restart; any other one reads as a plain failure.
+    static func savedFailureDetail(_ attention: ProcessingAttention, localizer: Localizer) -> String? {
+        switch attention.currentFailure?.kind {
+        case .network?: return localizer.t(L.Download.failureNetwork)
+        case .componentOutdated?: return localizer.t(L.Download.failureComponentOutdated)
+        case .diskFull?: return localizer.t(L.Library.diskFullDetail)
+        default: return nil
+        }
     }
 
     // MARK: Progress
@@ -391,7 +403,11 @@ extension LibraryWorkspaceModel {
     /// The video's task failed because a download component is outdated, not missing. The
     /// same classified failure that makes `updateComponents` its action.
     func componentsAreOutdated(for itemID: UUID) -> Bool {
-        liveQueueDetails[itemID]?.failureKind == .componentOutdated
+        if queueItem(for: itemID) == nil {
+            // After a restart: the cause the saved record kept.
+            return processing(for: itemID)?.attention?.currentFailure?.kind == .componentOutdated
+        }
+        return liveQueueDetails[itemID]?.failureKind == .componentOutdated
     }
 }
 

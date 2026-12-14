@@ -1905,10 +1905,11 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             ) + "\n" + rawLine
         }
         if isLikelyDiskFullError(stderrTail) {
+            // No folder named: the save location can be any folder on any disk.
             return CoreL10n.text(
-                en: "Your disk ran out of space while saving the video. Free up space (the Downloads/Moongate folder holds finished videos) and click Retry.",
-                zhHans: "保存视频时磁盘空间不足。请清理磁盘后再点「重试」（下载产物在「下载/Moongate」文件夹里）。",
-                zhHant: "儲存影片時磁碟空間不足。請清理磁碟後再點「重試」（下載產物在「下載/Moongate」資料夾裡）。"
+                en: "Your disk ran out of space while saving the video. Free up space and click Retry.",
+                zhHans: "保存视频时磁盘空间不足。请清理磁盘后再点「重试」。",
+                zhHant: "儲存影片時磁碟空間不足。請清理磁碟後再點「重試」。"
             ) + "\n" + rawLine
         }
         if isLikelyWritePermissionError(stderrTail) {

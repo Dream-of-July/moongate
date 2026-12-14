@@ -529,6 +529,7 @@ extension LocalizationTables {
         L.Library.cloudRecognitionUnavailableDetail: "設定雲端辨識後重試。",
         L.Library.interruptedDetail: "上次結束時這個任務還沒完成。",
         L.Library.processingFailedDetail: "任務未完成，請重試。",
+        L.Library.diskFullDetail: "磁碟空間不足。清出空間後再試一次。",
         L.Library.needsReviewDetail: "繼續前請檢查此任務。",
         L.Library.paused: "已暫停",
         L.Library.waitingForSlot: "排隊中",

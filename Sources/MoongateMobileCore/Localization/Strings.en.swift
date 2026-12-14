@@ -528,6 +528,7 @@ extension LocalizationTables {
         L.Library.cloudRecognitionUnavailableDetail: "Set up cloud recognition, then try again.",
         L.Library.interruptedDetail: "This task had not finished when the app last quit.",
         L.Library.processingFailedDetail: "The task did not finish. Try again.",
+        L.Library.diskFullDetail: "The disk ran out of space. Free up some space, then try again.",
         L.Library.needsReviewDetail: "Review this task before continuing.",
         L.Library.paused: "Paused",
         L.Library.waitingForSlot: "Waiting in queue",
