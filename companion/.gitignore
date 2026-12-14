@@ -1,0 +1,5 @@
+.build/
+!iOS/MoongateCompanion.xcodeproj/
+iOS/MoongateCompanion.xcodeproj/project.xcworkspace/
+*.xcuserstate
+xcuserdata/

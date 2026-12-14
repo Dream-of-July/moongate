@@ -63,17 +63,46 @@ public enum SubtitleMode: String, Codable, Sendable, CaseIterable {
         return modes.first ?? .off
     }
 
-    /// Lines to draw for one cue, top to bottom.
-    public func lines(for cue: RemoteCue) -> [String] {
+    /// Lines to draw for one cue, top to bottom, the way the Mac lays them
+    /// out: the translation above, the original under it, smaller.
+    public func lines(for cue: RemoteCue) -> [SubtitleLine] {
         let translation = cue.translation.flatMap { $0.isEmpty ? nil : $0 }
         switch self {
         case .off: return []
-        case .original: return [cue.original]
-        case .translation: return [translation ?? cue.original]
+        case .original: return [SubtitleLine(role: .main, text: cue.original)]
+        case .translation: return [SubtitleLine(role: .main, text: translation ?? cue.original)]
         case .bilingual:
-            guard let translation, translation != cue.original else { return [cue.original] }
-            return [cue.original, translation]
+            guard let translation, translation != cue.original else { return [SubtitleLine(role: .main, text: cue.original)] }
+            return [SubtitleLine(role: .main, text: translation), SubtitleLine(role: .secondary, text: cue.original)]
         }
+    }
+}
+
+public struct SubtitleLine: Equatable, Hashable, Sendable {
+    public enum Role: Sendable {
+        /// Full size and opacity.
+        case main
+        /// The original under a translation: 80 % of the size, 80 % opaque.
+        case secondary
+    }
+
+    public var role: Role
+    public var text: String
+
+    public init(role: Role, text: String) {
+        self.role = role
+        self.text = text
+    }
+
+    /// Font size as a share of the picture height: 13/288 at 16:9, as on the Mac.
+    public static func fontSize(role: Role, pictureHeight: Double) -> Double {
+        let main = pictureHeight * 13 / 288
+        return role == .main ? main : main * 0.8
+    }
+
+    /// Outline width: 1/288 of the picture height.
+    public static func outlineWidth(pictureHeight: Double) -> Double {
+        max(1, pictureHeight / 288)
     }
 }
 

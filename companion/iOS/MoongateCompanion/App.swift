@@ -1,0 +1,77 @@
+import AVFoundation
+import MoongateRemoteCore
+import SwiftUI
+
+@main
+struct MoongateCompanionApp: App {
+    @State private var model = AppModel()
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environment(model)
+                .onOpenURL { model.pair(with: $0.absoluteString) }
+                .task {
+                    try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+                    model.start()
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active { model.becameActive() }
+                }
+        }
+    }
+}
+
+struct RootView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if model.pairing == nil {
+            PairingView()
+        } else {
+            MainTabs()
+        }
+    }
+}
+
+enum Format {
+    static func duration(_ seconds: Double?) -> String? {
+        guard let seconds, seconds.isFinite, seconds > 0 else { return nil }
+        let s = Int(seconds.rounded())
+        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    /// "1 小时 8 分钟" for a detail page.
+    static func longDuration(_ seconds: Double?) -> String? {
+        guard let seconds, seconds.isFinite, seconds > 0 else { return nil }
+        let m = Int((seconds / 60).rounded())
+        if m < 1 { return "\(Int(seconds)) 秒" }
+        return m >= 60 ? "\(m / 60) 小时 \(m % 60) 分钟" : "\(m) 分钟"
+    }
+
+    static func size(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    static func resolution(_ video: VideoTrackInfo?) -> String? {
+        guard let v = video else { return nil }
+        let short = min(v.width, v.height)
+        switch short {
+        case 2000...: return "4K"
+        case 1400...: return "2K"
+        case 1000...: return "1080p"
+        case 700...: return "720p"
+        default: return "\(short)p"
+        }
+    }
+
+    static func language(_ code: String?) -> String? {
+        guard let code else { return nil }
+        return Locale(identifier: "zh-Hans").localizedString(forIdentifier: code) ?? code
+    }
+
+    static func date(_ date: Date) -> String {
+        date.formatted(.dateTime.year().month().day())
+    }
+}

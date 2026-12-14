@@ -153,11 +153,14 @@ final class SubtitleTests: XCTestCase {
     }
 
     func testLines() {
-        XCTAssertEqual(SubtitleMode.bilingual.lines(for: subs.cues[0]), ["一", "yi"])
+        XCTAssertEqual(SubtitleMode.bilingual.lines(for: subs.cues[0]), [SubtitleLine(role: .main, text: "yi"), SubtitleLine(role: .secondary, text: "一")])
         // Same text twice shows once.
-        XCTAssertEqual(SubtitleMode.bilingual.lines(for: subs.cues[1]), ["二"])
-        XCTAssertEqual(SubtitleMode.translation.lines(for: subs.cues[2]), ["三"])
+        XCTAssertEqual(SubtitleMode.bilingual.lines(for: subs.cues[1]), [SubtitleLine(role: .main, text: "二")])
+        XCTAssertEqual(SubtitleMode.translation.lines(for: subs.cues[2]), [SubtitleLine(role: .main, text: "三")])
+        XCTAssertEqual(SubtitleMode.original.lines(for: subs.cues[0]), [SubtitleLine(role: .main, text: "一")])
         XCTAssertEqual(SubtitleMode.off.lines(for: subs.cues[0]), [])
+        XCTAssertEqual(SubtitleLine.fontSize(role: .main, pictureHeight: 288), 13)
+        XCTAssertEqual(SubtitleLine.fontSize(role: .secondary, pictureHeight: 288), 10.4, accuracy: 0.001)
     }
 
     func testAvailableModes() {
