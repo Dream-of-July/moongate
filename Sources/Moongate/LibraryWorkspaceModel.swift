@@ -1625,6 +1625,15 @@ final class LibraryWorkspaceModel: ObservableObject {
         }
     }
 
+    /// The records `removeRecords` turned down, collected inside its closure.
+    private final class ChangedRecords: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids = Set<UUID>()
+
+        func insert(_ id: UUID) { lock.withLock { _ = ids.insert(id) } }
+        func contains(_ id: UUID) -> Bool { lock.withLock { ids.contains(id) } }
+    }
+
     /// Records that are back in the library follow their tasks again. What a
     /// task did in the meantime was seen but not saved, so it is sent again.
     private func resumeQueueUpdates(for itemIDs: [UUID]) {
@@ -1962,21 +1971,27 @@ final class LibraryWorkspaceModel: ObservableObject {
         }.value
         // A task may have started, or the library closed, while the disk was looked at.
         guard !gone.isEmpty, !Task.isCancelled, accessProblem == nil else { return }
-        var expected: [UUID: Set<UUID>] = [:]
+        var expected: [UUID: Set<String>] = [:]
         for candidate in candidates where gone.contains(candidate.itemID) && !isBusyForDeletedFilesCheck(candidate.itemID) {
-            expected[candidate.itemID] = candidate.artifactIDs
+            expected[candidate.itemID] = candidate.recordedFiles
         }
         guard !expected.isEmpty else { return }
         let ids = candidates.map(\.itemID).filter { expected[$0] != nil }
         let unchanged = expected
+        let changed = ChangedRecords()
         // A finished task still in memory must not bring a record back.
         suppressedQueueLibraryItemIDs.formUnion(ids)
-        // Only records whose files are the ones that were checked leave.
+        // Only records that still point at the files that were checked leave.
         let result = await Self.removeRecords(ids, from: store) { item in
-            unchanged[item.id] == Set(item.versions.flatMap(\.artifacts).map(\.id))
+            let same = unchanged[item.id] == DeletedVideoCheck.recordedFiles(of: item)
+            if !same { changed.insert(item.id) }
+            return same
         }
         let removed = Set(result.removed.map(\.id))
-        let kept = ids.filter { !removed.contains($0) }
+        // Records that stayed follow their tasks again. One that had already
+        // left (an earlier look removed it) stays suppressed, so a task in
+        // memory cannot bring it back.
+        let kept = result.error == nil ? ids.filter { changed.contains($0) } : ids.filter { !removed.contains($0) }
         if !kept.isEmpty {
             suppressedQueueLibraryItemIDs.subtract(kept)
             queueSynchronizationGate.invalidateAfterFailure()

@@ -123,20 +123,49 @@ enum EmptyFolderCleanup {
 /// - a record with a file path that leaves its folder,
 /// - a record whose folder (the download folder its paths are relative to)
 ///   is missing or cannot be read: an unplugged disk, a renamed folder or a
-///   folder the app may not read would make every file look gone.
+///   folder the app may not read would make every file look gone,
+/// - a record whose folder was made after its files were last recorded in
+///   it: the folder was renamed or moved away and a new one with the same
+///   name appeared (a later download makes it again, a library brought to
+///   another Mac before its videos), so its files are not gone, just not
+///   in this folder,
+/// - a record whose folder changed while it was looked at (a disk ejected
+///   part way through).
 enum DeletedVideoCheck {
+    /// A folder a candidate's paths are relative to.
+    struct Root: Sendable, Equatable {
+        let url: URL
+        /// The latest time the record says its files were in this folder
+        /// (when a version in it was last updated). A folder made after this
+        /// cannot be the one the files were in.
+        let filesRecordedBy: Date
+    }
+
     struct Candidate: Sendable, Equatable {
         let itemID: UUID
-        /// Every artifact of every version, so the removal can confirm nothing
-        /// was added in the meantime.
-        let artifactIDs: Set<UUID>
+        /// Every artifact of every version with its path and folder, so the
+        /// removal can confirm the record still points at the files that
+        /// were checked (nothing added, nothing relinked meanwhile).
+        let recordedFiles: Set<String>
         let files: [URL]
         /// The folders the files are relative to.
-        let roots: [URL]
+        let roots: [Root]
     }
 
     /// The roles that make a record a downloaded video.
     static let videoRoles: Set<LibraryArtifactRole> = [.video, .renderedVideo, .export]
+
+    /// How much later than its record a download folder may have been made
+    /// and still count as the same folder: the first download makes the
+    /// default folder a moment after its record starts.
+    static let folderCreationSlack: TimeInterval = 10 * 60
+
+    /// What a record points at: each artifact's id, path and folder.
+    static func recordedFiles(of item: LibraryItem) -> Set<String> {
+        Set(item.versions.flatMap { version in
+            version.artifacts.map { "\($0.id.uuidString)|\(version.rootPath ?? "")|\($0.relativePath)" }
+        })
+    }
 
     /// The records worth checking, with what to check. Reads no disk.
     static func candidates(
@@ -149,41 +178,84 @@ enum DeletedVideoCheck {
             let artifacts = item.versions.flatMap(\.artifacts)
             guard artifacts.contains(where: { videoRoles.contains($0.role) }), !isBusy(item.id) else { return nil }
             var files: [URL] = []
-            var roots: [URL] = []
-            var seenRoots = Set<String>()
-            for artifact in artifacts {
-                guard let file = url(artifact) else { return nil }
-                files.append(file)
-                let folder = root(artifact)
-                if seenRoots.insert(folder.standardizedFileURL.path).inserted { roots.append(folder) }
+            var roots: [Root] = []
+            var rootIndex: [String: Int] = [:]
+            for version in item.versions {
+                let recordedAt = max(version.createdAt, version.processing.updatedAt)
+                for artifact in version.artifacts {
+                    guard let file = url(artifact) else { return nil }
+                    files.append(file)
+                    let folder = root(artifact)
+                    let key = folder.standardizedFileURL.path
+                    if let index = rootIndex[key] {
+                        if recordedAt > roots[index].filesRecordedBy {
+                            roots[index] = Root(url: roots[index].url, filesRecordedBy: recordedAt)
+                        }
+                    } else {
+                        rootIndex[key] = roots.count
+                        roots.append(Root(url: folder, filesRecordedBy: recordedAt))
+                    }
+                }
             }
-            return Candidate(itemID: item.id, artifactIDs: Set(artifacts.map(\.id)), files: files, roots: roots)
+            return Candidate(itemID: item.id, recordedFiles: recordedFiles(of: item), files: files, roots: roots)
         }
     }
 
     /// The candidates whose files are all gone from folders that can be read.
     static func deletedItemIDs(_ candidates: [Candidate]) -> [UUID] {
-        var readable: [String: Bool] = [:]
-        func canRead(_ folder: URL) -> Bool {
+        var identities: [String: FolderIdentity?] = [:]
+        func identity(_ folder: URL) -> FolderIdentity? {
             let path = folder.standardizedFileURL.path
-            if let known = readable[path] { return known }
-            let answer = isReadableFolder(path)
-            readable[path] = answer
+            if let known = identities[path] { return known }
+            let answer = folderIdentity(path)
+            identities[path] = answer
             return answer
         }
-        return candidates.filter { candidate in
-            candidate.roots.allSatisfy(canRead) && candidate.files.allSatisfy { isGone($0.path) }
+        let gone = candidates.filter { candidate in
+            candidate.roots.allSatisfy { root in
+                guard let folder = identity(root.url) else { return false }
+                return folder.createdAt <= root.filesRecordedBy.addingTimeInterval(folderCreationSlack)
+            } && candidate.files.allSatisfy { isGone($0.path) }
+        }
+        // Looked at again: a disk ejected or a folder swapped while the files
+        // were checked makes every file look gone.
+        var unchanged: [String: Bool] = [:]
+        return gone.filter { candidate in
+            candidate.roots.allSatisfy { root in
+                let path = root.url.standardizedFileURL.path
+                if let known = unchanged[path] { return known }
+                let answer = folderIdentity(path).map { $0 == identities[path] ?? nil } ?? false
+                unchanged[path] = answer
+                return answer
+            }
         }
         .map(\.itemID)
     }
 
+    /// Which folder is at a path: its disk, its inode and when it was made.
+    struct FolderIdentity: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let createdAt: Date
+    }
+
+    /// The folder at `path` when it exists, is a folder and can be listed.
+    static func folderIdentity(_ path: String) -> FolderIdentity? {
+        var info = stat()
+        guard stat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        guard let directory = opendir(path) else { return nil }
+        closedir(directory)
+        let birth = info.st_birthtimespec
+        return FolderIdentity(
+            device: info.st_dev,
+            inode: info.st_ino,
+            createdAt: Date(timeIntervalSince1970: TimeInterval(birth.tv_sec) + TimeInterval(birth.tv_nsec) / 1e9)
+        )
+    }
+
     /// The folder exists, is a folder, and can be listed.
     static func isReadableFolder(_ path: String) -> Bool {
-        var info = stat()
-        guard stat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else { return false }
-        guard let directory = opendir(path) else { return false }
-        closedir(directory)
-        return true
+        folderIdentity(path) != nil
     }
 
     /// Only "no such file" counts as gone; any other error means the file

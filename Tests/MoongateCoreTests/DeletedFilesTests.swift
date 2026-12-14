@@ -318,8 +318,60 @@ final class DeletedVideoCheckTests: XCTestCase {
             in: [item], isBusy: { _ in false },
             url: { LibraryFileLocation.url(for: $0, root: self.root) }, root: { _ in self.root }
         )
-        XCTAssertEqual(candidates.first?.artifactIDs, Set(item.versions.flatMap(\.artifacts).map(\.id)))
+        XCTAssertEqual(candidates.first?.recordedFiles, DeletedVideoCheck.recordedFiles(of: item))
+        XCTAssertEqual(candidates.first?.recordedFiles.count, 2)
         XCTAssertEqual(candidates.first?.roots.count, 1)
+    }
+
+    func testARelinkedFileChangesWhatTheRecordPointsAt() throws {
+        // Locate File keeps the artifact's id and changes its path: the
+        // removal must see that the record no longer points at what was checked.
+        let item = try video([(.video, "Talk/talk.mp4")])
+        let original = try XCTUnwrap(item.versions.first?.artifacts.first)
+        let relinked = try LibraryArtifact(id: original.id, role: .video, relativePath: "Moved/talk.mp4")
+        var moved = item
+        moved.versions[0].artifacts = [relinked]
+        XCTAssertNotEqual(DeletedVideoCheck.recordedFiles(of: item), DeletedVideoCheck.recordedFiles(of: moved))
+        var otherFolder = item
+        otherFolder.versions[0].rootPath = base.appendingPathComponent("Other").path
+        XCTAssertNotEqual(DeletedVideoCheck.recordedFiles(of: item), DeletedVideoCheck.recordedFiles(of: otherFolder))
+    }
+
+    func testAFolderMadeAfterTheRecordIsNotTheOneItsFilesWereIn() throws {
+        // The download folder was renamed or moved away and a later download
+        // (or a library brought to another Mac) made a new, empty one.
+        let lastUpdated = Date().addingTimeInterval(-3 * 24 * 3600)
+        let artifact = try LibraryArtifact(role: .video, relativePath: "Talk/talk.mp4")
+        let item = MoongateCore.LibraryItem(
+            title: "Talk",
+            versions: [LibraryVersion(
+                number: 1,
+                processing: ProcessingSummary(state: .completed, stage: .complete, progress: 1, updatedAt: lastUpdated),
+                artifacts: [artifact],
+                createdAt: lastUpdated,
+                rootPath: root.path
+            )],
+            createdAt: lastUpdated,
+            updatedAt: lastUpdated
+        )
+        XCTAssertEqual(deleted([item]), [], "The folder is newer than the record: its files may be elsewhere")
+
+        // The same record in a folder that already existed back then does leave.
+        let old = base.appendingPathComponent("Old", isDirectory: true)
+        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.creationDate: lastUpdated.addingTimeInterval(-60)], ofItemAtPath: old.path)
+        var inOld = item
+        inOld.versions[0].rootPath = old.path
+        XCTAssertEqual(deleted([inOld]), [inOld.id])
+    }
+
+    func testAReplacedFolderHasAnotherIdentity() throws {
+        let before = try XCTUnwrap(DeletedVideoCheck.folderIdentity(root.path))
+        XCTAssertEqual(DeletedVideoCheck.folderIdentity(root.path), before, "The same folder looks the same")
+        try FileManager.default.moveItem(at: root, to: base.appendingPathComponent("Renamed"))
+        XCTAssertNil(DeletedVideoCheck.folderIdentity(root.path))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        XCTAssertNotEqual(DeletedVideoCheck.folderIdentity(root.path), before, "A new folder under the old name is another folder")
     }
 
     func testOnlyRemovalsWakeTheCheck() {

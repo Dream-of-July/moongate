@@ -211,8 +211,10 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         XCTAssertTrue(check.contains("Task.detached(priority: .utility)"), "只在主线程外查文件在不在")
         XCTAssertTrue(check.contains("suppressedQueueLibraryItemIDs.formUnion(ids)"),
                       "内存里已完成的任务不能把记录带回来")
-        XCTAssertTrue(check.contains("unchanged[item.id] == Set(item.versions.flatMap(\\.artifacts).map(\\.id))"),
-                      "只删查过的那几个文件的记录，期间有新文件就留下")
+        XCTAssertTrue(check.contains("unchanged[item.id] == DeletedVideoCheck.recordedFiles(of: item)"),
+                      "只删查过的那几个文件的记录，期间有新文件或重新定位过就留下")
+        XCTAssertTrue(check.contains("ids.filter { changed.contains($0) }"),
+                      "已被上一次删掉的记录不能解除屏蔽，免得内存里的任务把它带回来")
         XCTAssertFalse(check.contains("trashItem("), "用户删的文件，App 不再碰")
         XCTAssertTrue(busy.contains("!canMoveToTrash(itemID: itemID)"))
         XCTAssertTrue(busy.contains("case .queued, .downloading, .translating, .burning, .cancelling: return true"))
