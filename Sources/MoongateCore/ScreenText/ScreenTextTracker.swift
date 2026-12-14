@@ -92,12 +92,13 @@ public enum ScreenTextTracker {
     ///   second apart lasts 1.5 s, not 1 s. 0 ends a track at its last sample.
     ///
     /// Texts the recogniser is unsure of (under `minimumConfidence`, down to
-    /// `lowConfidenceFloor`) are kept when they were read again: each unsure
-    /// line is first followed on its own, and one read in fewer than
-    /// `lowConfidenceMinimumSightings` frames is dropped before anything is
-    /// grouped, so it cannot widen, join or reword the texts beside it. A
-    /// track with no line at `minimumConfidence` that was read in fewer
-    /// frames is dropped as well.
+    /// `lowConfidenceFloor`) are kept when they were read again: every line
+    /// is first followed on its own, and the unsure lines of a text that
+    /// were read in fewer than `lowConfidenceMinimumSightings` frames are
+    /// dropped before anything is grouped, even when the text was read sure
+    /// in other frames, so a single unsure reading cannot widen, join or
+    /// reword any text. A track with no line at `minimumConfidence` that was
+    /// read in fewer frames is dropped as well.
     public static func tracks(
         from observations: [ScreenTextObservation],
         constants: ScreenTextConstants = .standard,
@@ -107,11 +108,13 @@ public enum ScreenTextTracker {
             $0.time.isFinite && $0.confidence.isFinite && $0.confidence >= constants.lowConfidenceFloor
                 && $0.box.isUsable && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-        let unrepeated = Set(
-            link(usable, groupingLines: false, constants: constants)
-                .filter { $0.isUnsure(constants) }
-                .flatMap(\.members)
-        )
+        var unrepeated = Set<Int>()
+        for builder in link(usable, groupingLines: false, constants: constants) {
+            let unsure = builder.members.filter { usable[$0].confidence < constants.minimumConfidence }
+            if unsure.filter({ usable[$0].wasRead }).count < constants.lowConfidenceMinimumSightings {
+                unrepeated.formUnion(unsure)
+            }
+        }
         let repeated = usable.indices.filter { !unrepeated.contains($0) }.map { usable[$0] }
 
         let extra = frameInterval.isFinite ? max(0, frameInterval) : 0
@@ -137,7 +140,7 @@ public enum ScreenTextTracker {
         for (time, indices) in frames {
             let found = groupingLines
                 ? blocks(in: indices.map { (index: $0, line: observations[$0]) }, constants: constants)
-                : indices.map { Block(observations[$0], index: $0) }.sorted {
+                : indices.map { Block(observations[$0], index: $0, minimumConfidence: constants.minimumConfidence) }.sorted {
                     $0.box.y != $1.box.y ? $0.box.y < $1.box.y : $0.box.x < $1.box.x
                 }
             // Every pairing of a block with a track that is still open, best
@@ -148,7 +151,14 @@ public enum ScreenTextTracker {
             for (builderIndex, builder) in builders.enumerated()
             where time - builder.lastTime <= constants.linkMaximumGap {
                 for (blockIndex, block) in found.enumerated() {
-                    let overlap = block.box.intersectionOverUnion(builder.lastBox)
+                    // Where both have a sure line, those lines are compared:
+                    // an unsure line coming or going beside a sure text
+                    // changes the block's box, not the text.
+                    let overlap = if let anchor = block.anchorBox, let last = builder.lastAnchorBox {
+                        anchor.intersectionOverUnion(last)
+                    } else {
+                        block.box.intersectionOverUnion(builder.lastBox)
+                    }
                     guard overlap >= constants.linkBoxIoU else { continue }
                     let similarity = linkSimilarity(block, builder, constants: constants)
                     guard similarity >= constants.linkTextSimilarity else { continue }
@@ -203,21 +213,25 @@ public enum ScreenTextTracker {
         var confidence: Double
         /// The surest line's.
         var bestConfidence: Double
+        /// Around the lines at `minimumConfidence`; nil when there are none.
+        var anchorBox: ScreenTextBox?
         /// Whether the frame was read (not filled in by the sampler).
         var wasRead: Bool
         /// Indices of the lines in the observations being linked.
         var members: [Int]
 
-        init(_ line: ScreenTextObservation, index: Int) {
-            self.init(lines: [(index, line)])
+        init(_ line: ScreenTextObservation, index: Int, minimumConfidence: Double) {
+            self.init(lines: [(index, line)], minimumConfidence: minimumConfidence)
         }
 
-        init(lines: [(index: Int, line: ScreenTextObservation)]) {
+        init(lines: [(index: Int, line: ScreenTextObservation)], minimumConfidence: Double) {
             text = lines.map { $0.line.text.trimmingCharacters(in: .whitespacesAndNewlines) }.joined(separator: "\n")
             normalizedText = ScreenTextMetrics.normalized(text)
             box = lines.dropFirst().reduce(lines[0].line.box) { $0.union($1.line.box) }
             confidence = lines.map(\.line.confidence).reduce(0, +) / Double(lines.count)
             bestConfidence = lines.map(\.line.confidence).max() ?? 0
+            let sure = lines.filter { $0.line.confidence >= minimumConfidence }
+            anchorBox = sure.first.map { first in sure.dropFirst().reduce(first.line.box) { $0.union($1.line.box) } }
             wasRead = lines.contains { $0.line.wasRead }
             members = lines.map(\.index)
         }
@@ -263,13 +277,15 @@ public enum ScreenTextTracker {
         }
         var members: [Int: [(index: Int, line: ScreenTextObservation)]] = [:]
         for index in ordered.indices { members[root(index), default: []].append(ordered[index]) }
-        return members.keys.sorted().map { Block(lines: members[$0] ?? []) }
+        return members.keys.sorted().map { Block(lines: members[$0] ?? [], minimumConfidence: constants.minimumConfidence) }
     }
 
     // MARK: Tracks
 
     private struct Builder {
         var samples: [ScreenTextTrack.Sample] = []
+        /// Each sample's `Block.anchorBox`.
+        var anchors: [ScreenTextBox?] = []
         var confidences: [Double] = []
         /// The surest line of any sample.
         var bestConfidence = 0.0
@@ -286,6 +302,7 @@ public enum ScreenTextTracker {
 
         var lastTime: Double { samples[samples.count - 1].time }
         var lastBox: ScreenTextBox { samples[samples.count - 1].box }
+        var lastAnchorBox: ScreenTextBox? { anchors[anchors.count - 1] }
 
         init(_ block: Block, at time: Double) {
             add(block, at: time)
@@ -293,6 +310,7 @@ public enum ScreenTextTracker {
 
         mutating func add(_ block: Block, at time: Double) {
             samples.append(ScreenTextTrack.Sample(time: time, box: block.box))
+            anchors.append(block.anchorBox)
             confidences.append(block.confidence)
             bestConfidence = max(bestConfidence, block.bestConfidence)
             if block.wasRead { readCount += 1 }
@@ -322,7 +340,16 @@ public enum ScreenTextTracker {
                 width: ScreenTextMetrics.median(boxes.map(\.width)),
                 height: ScreenTextMetrics.median(boxes.map(\.height))
             )
-            let centre = boxes.map { max(abs($0.midX - median.midX), abs($0.midY - median.midY)) }.max() ?? 0
+            // Movement is measured on the sure lines where there are some, so
+            // an unsure line coming and going does not make a text move.
+            let anchored = zip(boxes, anchors).map { $1 ?? $0 }
+            let anchorMedian = ScreenTextBox(
+                x: ScreenTextMetrics.median(anchored.map(\.x)),
+                y: ScreenTextMetrics.median(anchored.map(\.y)),
+                width: ScreenTextMetrics.median(anchored.map(\.width)),
+                height: ScreenTextMetrics.median(anchored.map(\.height))
+            )
+            let centre = anchored.map { max(abs($0.midX - anchorMedian.midX), abs($0.midY - anchorMedian.midY)) }.max() ?? 0
             // Growth is compared among samples with as many lines: a block that
             // caught one line more is taller without having grown.
             let heightChange = Dictionary(grouping: zip(boxes, lineCounts), by: \.1).values.map { group in

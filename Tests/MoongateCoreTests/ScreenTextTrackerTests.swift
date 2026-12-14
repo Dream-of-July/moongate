@@ -227,7 +227,7 @@ final class ScreenTextTrackerTests: XCTestCase {
     private let nameLine = Box(x: 0.062, y: 0.781, width: 0.173, height: 0.083)
     private let voiceLine = Box(x: 0.050, y: 0.887, width: 0.242, height: 0.072)
 
-    func testATextReadUnsureAgainAndAgainIsOneTrack() {
+    func testATextReadUnsureAgainAndAgainIsOneTrack() throws {
         // Read every 1.5 s, filled in between.
         let times = stride(from: 7.5, through: 12.0, by: 0.5).map { $0 }
         let tracks = ScreenTextTracker.tracks(
@@ -235,17 +235,18 @@ final class ScreenTextTrackerTests: XCTestCase {
             frameInterval: 0.5
         )
         XCTAssertEqual(tracks.map(\.text), ["ヤニねこ"])
-        XCTAssertEqual(tracks[0].start, 7.5)
-        XCTAssertEqual(tracks[0].end, 12.5)
-        XCTAssertEqual(tracks[0].samples.count, 10)
-        XCTAssertEqual(tracks[0].meanConfidence, 0.3, accuracy: 1e-12)
+        let track = try XCTUnwrap(tracks.first)
+        XCTAssertEqual(track.start, 7.5)
+        XCTAssertEqual(track.end, 12.5)
+        XCTAssertEqual(track.samples.count, 10)
+        XCTAssertEqual(track.meanConfidence, 0.3, accuracy: 1e-12)
 
         // On screen for two seconds: read twice, filled in between.
         let twice = ScreenTextTracker.tracks(from: [48, 48.5, 49, 49.5, 50].map {
             seen($0, "アルねこ", nameLine, 0.3, read: $0 == 48 || $0 == 49.5)
         })
         XCTAssertEqual(twice.count, 1, "two readings are enough")
-        XCTAssertEqual(twice[0].samples.map(\.time), [48, 48.5, 49, 49.5, 50])
+        XCTAssertEqual(try XCTUnwrap(twice.first).samples.map(\.time), [48, 48.5, 49, 49.5, 50])
     }
 
     func testASingleUnsureReadingIsStillDropped() {
@@ -264,7 +265,7 @@ final class ScreenTextTrackerTests: XCTestCase {
         XCTAssertEqual(ScreenTextTracker.tracks(from: [0, 1.5, 3].map { seen($0, "OPEN", sign, 0.29) }), [])
     }
 
-    func testASingleSureReadingIsKeptAsBefore() {
+    func testASingleSureReadingIsKeptAsBefore() throws {
         let tracks = ScreenTextTracker.tracks(from: [
             seen(96, "Nol", Box(x: 0.796, y: 0.637, width: 0.046, height: 0.037), 0.5),
             seen(132, "9934", Box(x: 0.629, y: 0.844, width: 0.035, height: 0.115), 1),
@@ -275,11 +276,12 @@ final class ScreenTextTrackerTests: XCTestCase {
         // A sure nameLine with an unsure line under it, both read once: the nameLine, as before.
         let card = ScreenTextTracker.tracks(from: [seen(37.5, "カンサイねこ", nameLine, 0.5), seen(37.5, "Cv 清水彩香", voiceLine, 0.3)])
         XCTAssertEqual(card.map(\.text), ["カンサイねこ"])
-        XCTAssertEqual(card[0].box, nameLine)
-        XCTAssertEqual(card[0].meanConfidence, 0.5)
+        let name = try XCTUnwrap(card.first)
+        XCTAssertEqual(name.box, nameLine)
+        XCTAssertEqual(name.meanConfidence, 0.5)
     }
 
-    func testATwoLineNameCardReadUnsureIsOneTrackWithBothLines() {
+    func testATwoLineNameCardReadUnsureIsOneTrackWithBothLines() throws {
         let times = stride(from: 15.0, through: 18.0, by: 0.5).map { $0 }
         let tracks = ScreenTextTracker.tracks(from: times.flatMap { time -> [ScreenTextObservation] in
             let read = time.truncatingRemainder(dividingBy: 1.5) == 0
@@ -289,10 +291,11 @@ final class ScreenTextTrackerTests: XCTestCase {
             ]
         }, frameInterval: 0.5)
         XCTAssertEqual(tracks.count, 1)
-        XCTAssertEqual(tracks[0].text, "ヤクねこ\nCV 松岡美里", "the reading most frames agree on")
-        XCTAssertEqual(tracks[0].start, 15)
-        XCTAssertEqual(tracks[0].end, 18.5)
-        XCTAssertEqual(tracks[0].box, nameLine.union(voiceLine))
+        let card = try XCTUnwrap(tracks.first)
+        XCTAssertEqual(card.text, "ヤクねこ\nCV 松岡美里", "the reading most frames agree on")
+        XCTAssertEqual(card.start, 15)
+        XCTAssertEqual(card.end, 18.5)
+        XCTAssertEqual(card.box, nameLine.union(voiceLine))
 
         // The sure nameLine of a card keeps the unsure line under it when that is read again.
         let mixed = ScreenTextTracker.tracks(from: [37.5, 38, 38.5, 39].flatMap {
@@ -306,6 +309,40 @@ final class ScreenTextTrackerTests: XCTestCase {
         // Right under the sign in one frame, tall enough to move the block's centre.
         let junk = seen(0.5, "S tni, Th 1 tin", Box(x: 0.1, y: 0.16, width: 0.3, height: 0.3), 0.3)
         XCTAssertEqual(ScreenTextTracker.tracks(from: open + [junk]), ScreenTextTracker.tracks(from: open))
+    }
+
+    func testAnUnsureMisreadingOfASureTextReadOnceLeavesItAsItWas() {
+        // A still picture is read every few seconds and filled in between,
+        // so one unsure reading can stand for more frames than the sure one.
+        let sure = seen(0, "WELCOME HOME", sign, 1)
+        let misread = [0.5, 1, 1.5, 2].map { seen($0, "WELC0ME H0ME", sign, 0.3, read: $0 == 0.5) }
+        XCTAssertEqual(
+            ScreenTextTracker.tracks(from: [sure] + misread, frameInterval: 0.5),
+            ScreenTextTracker.tracks(from: [sure], frameInterval: 0.5)
+        )
+    }
+
+    func testAnUnsureLineUnderASureTextForAWhileDoesNotCutItUp() throws {
+        let under = Box(x: 0.1, y: 0.155, width: 0.3, height: 0.05)
+        let times = stride(from: 0.0, through: 6.0, by: 0.5).map { $0 }
+        let sale = times.map { seen($0, "SALE", sign, 1) }
+        // Read three times from 1.5 s to 4.5 s, filled in between.
+        let offer = times.filter { $0 >= 1.5 && $0 <= 4.5 }.map {
+            seen($0, "50% OFF", under, 0.3, read: [1.5, 3, 4.5].contains($0))
+        }
+        let tracks = ScreenTextTracker.tracks(from: sale + offer, frameInterval: 0.5)
+        XCTAssertEqual(tracks.map(\.text), ["SALE"], "one track, read as most frames have it")
+        let track = try XCTUnwrap(tracks.first)
+        XCTAssertEqual(track.start, 0)
+        XCTAssertEqual(track.end, 6.5)
+        XCTAssertEqual(track.samples.count, 13)
+        XCTAssertEqual(track.drift.centre, 0, "the line under it does not make the sign move")
+
+        // Seen every other frame, it does not make a second, overlapping track.
+        let flicker = [0.5, 1.5, 2.5].map { seen($0, "50% OFF", under, 0.3) }
+        let flickering = ScreenTextTracker.tracks(from: [0, 0.5, 1, 1.5, 2, 2.5, 3].map { seen($0, "SALE", sign, 1) } + flicker)
+        XCTAssertEqual(flickering.count, 1)
+        XCTAssertEqual(try XCTUnwrap(flickering.first).samples.count, 7)
     }
 
     func testAnUnsureLineNeverMakesOneTextOfTwoSureOnes() {
