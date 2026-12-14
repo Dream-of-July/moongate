@@ -183,6 +183,11 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
         refreshed.screenTextJudgement = current.screenTextJudgement
         refreshed.screenTextScreenshotConsentAccepted = current.screenTextScreenshotConsentAccepted
 
+        // Looking up public lyrics sends the title and channel name to LRCLIB. Turning it
+        // off reaches retries and resumed tasks too, including records from builds that
+        // had no such setting (they read as on). A task's own "off" stays off.
+        if !current.lyricsReferenceEnabled { refreshed.lyricsReferenceEnabled = false }
+
         let previous = task.effectiveTranslationConfig
         let now = current.effectiveTranslationConfig
         if previous.isCloudConfigurationComplete,

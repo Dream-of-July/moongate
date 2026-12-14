@@ -309,6 +309,28 @@ final class QueuedProcessingConfigurationTests: XCTestCase {
         XCTAssertTrue(refreshed.isTranslationConfigured)
     }
 
+    func testRetryRefreshTurnsTheLyricsLookupOffWhenTheSettingIsNowOff() throws {
+        // A record from a build without the setting reads as on.
+        let oldRecordSettings = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"subtitleStyle":"bilingual"}"#.utf8))
+        XCTAssertTrue(oldRecordSettings.lyricsReferenceEnabled)
+
+        var currentOff = AppSettings()
+        currentOff.lyricsReferenceEnabled = false
+        XCTAssertFalse(QueuedProcessingConfiguration.refreshingServiceSettings(
+            of: oldRecordSettings, from: currentOff
+        ).lyricsReferenceEnabled)
+
+        // Current on never switches a task's own "off" back on.
+        var taskOff = AppSettings()
+        taskOff.lyricsReferenceEnabled = false
+        XCTAssertFalse(QueuedProcessingConfiguration.refreshingServiceSettings(
+            of: taskOff, from: AppSettings()
+        ).lyricsReferenceEnabled)
+        XCTAssertTrue(QueuedProcessingConfiguration.refreshingServiceSettings(
+            of: AppSettings(), from: AppSettings()
+        ).lyricsReferenceEnabled)
+    }
+
     func testTaskTranslationModelKeepsTheServiceTheDefaultSetupUses() {
         var settings = AppSettings()
         settings.aiEngine = .openAICompatible
