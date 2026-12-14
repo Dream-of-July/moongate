@@ -1,0 +1,225 @@
+import Foundation
+#if canImport(MoongateCore)
+import MoongateCore
+#endif
+
+/// How a recognition model is named and described. Product names ("Tiny", "Large v3")
+/// stay as they are in every language; only the descriptions are localized.
+struct RecognitionModelPresentation: Equatable {
+    let id: String
+    /// A product name, or a localization key when `nameIsKey`.
+    let name: String
+    let nameIsKey: Bool
+    let languageKey: String
+    let noteKey: String
+    /// Older variants stay out of the list unless they are already installed.
+    let listedByDefault: Bool
+
+    func displayName(_ t: (String) -> String) -> String {
+        nameIsKey ? t(name) : name
+    }
+
+    /// "Multilingual · Balanced".
+    func summary(_ t: (String) -> String) -> String {
+        "\(t(languageKey)) · \(t(noteKey))"
+    }
+
+    /// Built-in models in the order they are listed: smallest first.
+    static let builtIn: [RecognitionModelPresentation] = [
+        .init(id: "whisper.cpp:tiny-q5_1", name: "Tiny", nameIsKey: false,
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteFastest, listedByDefault: true),
+        .init(id: "whisper.cpp:tiny-q8_0", name: "Tiny q8_0", nameIsKey: false,
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteFastest, listedByDefault: false),
+        .init(id: "whisper.cpp:base-q5_1", name: "Base", nameIsKey: false,
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteVeryFast, listedByDefault: true),
+        .init(id: "whisper.cpp:base-q8_0", name: "Base q8_0", nameIsKey: false,
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteVeryFast, listedByDefault: false),
+        .init(id: "whisper.cpp:small-q5_1", name: "Small", nameIsKey: false,
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteBalanced, listedByDefault: true),
+        .init(id: "whisper.cpp:small-q8_0", name: "Small q8_0", nameIsKey: false,
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteBalanced, listedByDefault: false),
+        .init(id: "whisper.cpp:small.en-q5_1", name: "Small", nameIsKey: false,
+              languageKey: L.Models.languageEnglish, noteKey: L.Models.noteBalanced, listedByDefault: false),
+        .init(id: "whisper.cpp:medium-q5_0", name: "Medium", nameIsKey: false,
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteMoreAccurate, listedByDefault: true),
+        .init(id: "whisper.cpp:large-v3-turbo-q5_0", name: "Large v3 Turbo", nameIsKey: false,
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteAccurateFast, listedByDefault: true),
+        .init(id: "whisper.cpp:large-v3-q5_0", name: "Large v3", nameIsKey: false,
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteMostAccurate, listedByDefault: true),
+        .init(id: "whisper.cpp:large-v3", name: L.Models.nameLargeV3Full, nameIsKey: true,
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteMostAccurateSlowest, listedByDefault: true),
+    ]
+
+    static func builtIn(id: String) -> RecognitionModelPresentation? {
+        builtIn.first { $0.id == id }
+    }
+
+    /// The name to show for a recorded model id: a built-in name, an added model's own
+    /// name, or nil when the id names nothing the person would recognize (the old
+    /// "Whisper" placeholder, cloud model names, combined labels).
+    static func displayName(
+        forModelID id: String?,
+        custom: [ASRModelInfo],
+        _ t: (String) -> String
+    ) -> String? {
+        guard let id = id?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return nil }
+        if let builtIn = builtIn(id: id) { return builtIn.displayName(t) }
+        if let added = custom.first(where: { $0.id == id }) { return added.displayName }
+        return nil
+    }
+
+    /// Whether this Mac's memory is tight for the model: more than 60% of it.
+    static func isMemoryTight(
+        requiredMB: Int,
+        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
+    ) -> Bool {
+        guard physicalMemoryBytes > 0 else { return false }
+        let physicalMB = Double(physicalMemoryBytes) / 1_048_576
+        return Double(requiredMB) > physicalMB * 0.6
+    }
+
+    /// Added models carry no memory figure: estimated from the file size.
+    static func estimatedMemoryMB(fileSizeBytes: Int64) -> Int {
+        Int((Double(fileSizeBytes) * 1.3 / 1_048_576).rounded(.up)) + 512
+    }
+
+    /// The model this Mac should start with, by its memory. Unchanged from the first
+    /// version: the recommendation waits for an evaluation of the larger models.
+    static func recommendedModelID(physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory) -> String {
+        let memoryGB = physicalMemoryBytes / (1024 * 1024 * 1024)
+        if memoryGB >= 32 { return "whisper.cpp:large-v3-turbo-q5_0" }
+        if memoryGB >= 8 { return "whisper.cpp:small-q5_1" }
+        if memoryGB >= 4 { return "whisper.cpp:base-q5_1" }
+        return "whisper.cpp:tiny-q5_1"
+    }
+}
+
+/// One line of the model list on the Recognition page.
+struct RecognitionModelRow: Identifiable, Equatable {
+    let entry: ASRModelCatalogEntry
+    let name: String
+    /// "Multilingual · Balanced · 190 MB"; on a Mac with little memory for the model the
+    /// middle part says so instead.
+    let summary: String
+    let isRecommended: Bool
+    let isMemoryTight: Bool
+    let isCustom: Bool
+
+    var id: String { entry.id }
+
+    /// The built-in models to list: the current set, plus older variants already installed.
+    static func builtInRows(
+        entries: [ASRModelCatalogEntry],
+        recommendedID: String,
+        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory,
+        t: (String) -> String,
+        formatSize: (Int64) -> String
+    ) -> [RecognitionModelRow] {
+        RecognitionModelPresentation.builtIn.compactMap { presentation in
+            guard let entry = entries.first(where: { $0.id == presentation.id }),
+                  presentation.listedByDefault || entry.isInstalled else { return nil }
+            let tight = RecognitionModelPresentation.isMemoryTight(
+                requiredMB: entry.memoryRequiredMB, physicalMemoryBytes: physicalMemoryBytes
+            )
+            let note = tight ? t(L.Models.lowMemory) : t(presentation.noteKey)
+            return RecognitionModelRow(
+                entry: entry,
+                name: presentation.displayName(t),
+                summary: "\(t(presentation.languageKey)) · \(note) · \(formatSize(entry.sizeBytes))",
+                isRecommended: entry.id == recommendedID && !tight,
+                isMemoryTight: tight,
+                isCustom: false
+            )
+        }
+    }
+
+    /// Models the person added, in the order they were added.
+    static func customRows(
+        entries: [ASRModelCatalogEntry],
+        custom: [ASRModelInfo],
+        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory,
+        t: (String) -> String,
+        formatSize: (Int64) -> String
+    ) -> [RecognitionModelRow] {
+        custom.compactMap { model in
+            guard let entry = entries.first(where: { $0.id == model.id }) else { return nil }
+            let tight = RecognitionModelPresentation.isMemoryTight(
+                requiredMB: RecognitionModelPresentation.estimatedMemoryMB(fileSizeBytes: model.sizeBytes),
+                physicalMemoryBytes: physicalMemoryBytes
+            )
+            let source = model.sourceDescription == CustomASRModelSource.huggingFace.rawValue
+                ? t(L.Models.noteCustomLink)
+                : t(L.Models.noteCustomFile)
+            let note = tight ? t(L.Models.lowMemory) : source
+            return RecognitionModelRow(
+                entry: entry,
+                name: model.displayName,
+                summary: "\(note) · \(formatSize(model.sizeBytes))",
+                isRecommended: false,
+                isMemoryTight: tight,
+                isCustom: true
+            )
+        }
+    }
+}
+
+/// What changes in the settings when a model is downloaded or deleted.
+enum RecognitionModelChoice {
+    /// A download started from the model list finished. It becomes the model in use,
+    /// unless subtitles come only from the video sites: that choice is left alone, and so
+    /// is how subtitles are made.
+    static func settings(_ settings: AppSettings, afterModelListDownload outcome: LocalRecognitionModelDownload.Outcome) -> AppSettings {
+        guard settings.subtitleRecognitionMode != .platformOnly else { return settings }
+        var updated = settings
+        updated.localASRModelID = outcome.modelID
+        updated.localASRModelPath = outcome.installedPath
+        updated.localASREnabled = true
+        return updated
+    }
+
+    /// The model to switch to when the one in use is deleted: the recommended one if it
+    /// is installed, else the largest that fits this Mac's memory, else the smallest left.
+    static func replacement(
+        afterDeleting id: String,
+        installed: [ASRModelCatalogEntry],
+        custom: [ASRModelInfo] = [],
+        recommendedID: String,
+        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
+    ) -> ASRModelCatalogEntry? {
+        let remaining = installed.filter { $0.isInstalled && $0.id != id }
+        if let recommended = remaining.first(where: { $0.id == recommendedID }) { return recommended }
+        func requiredMB(_ entry: ASRModelCatalogEntry) -> Int {
+            custom.contains { $0.id == entry.id }
+                ? RecognitionModelPresentation.estimatedMemoryMB(fileSizeBytes: entry.sizeBytes)
+                : entry.memoryRequiredMB
+        }
+        let fitting = remaining.filter {
+            !RecognitionModelPresentation.isMemoryTight(requiredMB: requiredMB($0), physicalMemoryBytes: physicalMemoryBytes)
+        }
+        if let largest = fitting.max(by: { $0.sizeBytes < $1.sizeBytes }) { return largest }
+        return remaining.min(by: { $0.sizeBytes < $1.sizeBytes })
+    }
+
+    /// The settings after deleting a model: nothing changes unless it was the one in use.
+    /// Then the replacement takes over; with none left, recognition on this Mac is off.
+    static func settings(
+        _ settings: AppSettings,
+        afterDeleting id: String,
+        replacement: ASRModelCatalogEntry?
+    ) -> AppSettings {
+        guard settings.localASRModelID == id else { return settings }
+        var updated = settings
+        if let replacement {
+            updated.localASRModelID = replacement.id
+            updated.localASRModelPath = replacement.installedURL.path
+            return updated
+        }
+        updated.localASRModelID = ""
+        updated.localASRModelPath = ""
+        updated.localASREnabled = false
+        if updated.subtitleRecognitionMode == .alwaysLocal {
+            updated.subtitleRecognitionMode = .automatic
+        }
+        return updated
+    }
+}

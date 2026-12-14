@@ -19,8 +19,16 @@ final class LocalRecognitionModelDownload: ObservableObject {
     /// What the download was started for, so its result lands in the right place
     /// whether or not the Settings window is still there.
     struct Request: Equatable {
+        /// Where the download was asked for. Setting up recognition for the first time may
+        /// change how subtitles are made; picking a model in the model list never does.
+        enum Origin: Equatable {
+            case capabilitySetup
+            case modelList
+        }
+
         var capabilityRequest: LocalRecognitionCapabilitySetupRequest?
         var targetMode: SubtitleRecognitionMode
+        var origin: Origin = .capabilitySetup
     }
 
     enum Phase: Equatable {
@@ -38,6 +46,9 @@ final class LocalRecognitionModelDownload: ObservableObject {
     ) async throws -> ASRModelStatus
 
     @Published private(set) var phase: Phase = .idle
+    /// The model being downloaded, or the one whose download failed (Retry asks for it
+    /// again). nil once the download is over.
+    @Published private(set) var modelID: String?
     private(set) var request: Request?
 
     private var task: Task<Void, Never>?
@@ -65,6 +76,7 @@ final class LocalRecognitionModelDownload: ObservableObject {
         let runID = runID
         self.request = request
         self.finishUnattended = finishUnattended
+        self.modelID = modelID
         phase = .downloading(progress: 0)
         task = Task { [weak self] in
             do {
@@ -94,7 +106,8 @@ final class LocalRecognitionModelDownload: ObservableObject {
         task.cancel()
     }
 
-    /// A newer request (another task asked for the same files) replaces the old one.
+    /// A newer request (another task asked for the same files) replaces the old one. The
+    /// file being downloaded stays the same.
     func retarget(_ request: Request) {
         guard isRunning else { return }
         self.request = request
@@ -116,6 +129,7 @@ final class LocalRecognitionModelDownload: ObservableObject {
         case .finished, .failed:
             phase = .idle
             request = nil
+            modelID = nil
         case .idle, .downloading, .cancelling:
             break
         }
@@ -137,6 +151,7 @@ final class LocalRecognitionModelDownload: ObservableObject {
         let apply = finishUnattended
         self.request = nil
         finishUnattended = nil
+        modelID = nil
         phase = .idle
         if let request { apply?(outcome, request) }
     }
@@ -145,7 +160,10 @@ final class LocalRecognitionModelDownload: ObservableObject {
         guard runID == self.runID else { return }
         task = nil
         finishUnattended = nil
-        if phase == .idle { request = nil }
+        if phase == .idle {
+            request = nil
+            modelID = nil
+        }
         self.phase = phase
     }
 }

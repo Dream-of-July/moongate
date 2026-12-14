@@ -127,8 +127,8 @@ extension SettingsView {
 
     // MARK: 没有字幕时怎么办
 
-    /// 这里只说结果：要不要在这台 Mac 上生成字幕、现在能不能用。
-    /// 背后用到的文件和组件不在这里展示。
+    /// 这里只说结果：要不要在这台 Mac 上生成字幕、现在能不能用、用的是哪个模型。
+    /// 背后用到的文件和组件不在这里展示；模型的下载和管理在「语音识别」页。
     private var recognitionSection: some View {
         Section {
             Picker(localizer.t(L.Settings.subtitleRecognitionMode), selection: localRecognitionModeBinding) {
@@ -160,6 +160,16 @@ extension SettingsView {
                     text: localizer.t(localRecognitionStatusKey),
                     tone: localRecognitionIsAvailable && !localRecognitionDownload.isRunning ? .positive : .neutral
                 )
+            }
+            // 选哪个模型、下载和删除都在「语音识别」页；这里只说现在用的是哪个。
+            LabeledContent(localizer.t(L.Models.rowTitle)) {
+                HStack(spacing: Spacing.md) {
+                    Text(currentRecognitionModelName)
+                        .foregroundStyle(.secondary)
+                    Button(localizer.t(L.Models.manage)) {
+                        selectedPane = .recognition
+                    }
+                }
             }
         } header: {
             Text(localizer.t(L.Settings.localASRSection))
@@ -379,23 +389,28 @@ extension SettingsView {
         }
     }
 
+    /// First-time setup installs the model recommended for this Mac.
     func installRecommendedLocalRecognitionModel() {
-        guard !localRecognitionDownload.isRunning,
-              let entry = recommendedModelForDevice() else {
-            return
-        }
+        guard let entry = recommendedModelForDevice() else { return }
+        installLocalRecognitionModel(id: entry.id, origin: .capabilitySetup)
+    }
+
+    /// One download at a time, whether it was asked for by first-time setup or from the
+    /// model list; `origin` decides what the finished download changes.
+    func installLocalRecognitionModel(id modelID: String, origin: LocalRecognitionModelDownload.Request.Origin) {
+        guard !localRecognitionDownload.isRunning else { return }
         clearLocalRecognitionInstallFailure()
         let storeURL = localASRModelStoreURL
         let model = model
         localRecognitionDownload.start(
-            modelID: entry.id,
+            modelID: modelID,
             request: .init(
-                capabilityRequest: localRecognitionCapabilityRequest,
-                targetMode: localRecognitionTargetMode
+                capabilityRequest: origin == .capabilitySetup ? localRecognitionCapabilityRequest : nil,
+                targetMode: localRecognitionTargetMode,
+                origin: origin
             ),
             install: { modelID, progress in
-                let store = ASRModelStore(directoryURL: storeURL)
-                let installer = ASRModelInstaller(manifest: .recommendedWhisperCpp, store: store)
+                let installer = ASRModelLibrary(directoryURL: storeURL).installer()
                 return try await installer.installModel(id: modelID, progress: progress)
             },
             finishUnattended: { outcome, request in
@@ -408,8 +423,14 @@ extension SettingsView {
         localRecognitionDownload.cancel()
     }
 
+    /// Retry asks again for the model whose download failed, for whatever it was for.
     func retryLocalRecognitionInstall() {
-        installRecommendedLocalRecognitionModel()
+        guard let modelID = localRecognitionDownload.modelID else {
+            installRecommendedLocalRecognitionModel()
+            return
+        }
+        let origin = localRecognitionDownload.request?.origin ?? .capabilitySetup
+        installLocalRecognitionModel(id: modelID, origin: origin)
     }
 
     private func clearLocalRecognitionInstallFailure() {
@@ -438,6 +459,13 @@ extension SettingsView {
     /// 下载在设置开着时完成：写进草稿并启用，和以前一样。
     private func applyFinishedLocalRecognitionDownloadIfNeeded() {
         guard case .finished(let outcome) = localRecognitionDownload.phase else { return }
+        if localRecognitionDownload.request?.origin == .modelList {
+            localRecognitionDownload.acknowledge()
+            draft = RecognitionModelChoice.settings(draft, afterModelListDownload: outcome)
+            localASRModelCatalogVersion += 1
+            storageSizes["asrModels"] = nil
+            return
+        }
         if let request = localRecognitionDownload.request {
             localRecognitionCapabilityRequest = request.capabilityRequest
             localRecognitionTargetMode = request.targetMode
@@ -463,6 +491,13 @@ extension SettingsView {
     ) {
         // 保存前先补齐凭证，否则空的密钥会被当成删除写回去。
         model.hydrateCredentials()
+        if request.origin == .modelList {
+            let updated = RecognitionModelChoice.settings(model.settings, afterModelListDownload: outcome)
+            guard updated != model.settings else { return }
+            model.settings = updated
+            _ = model.saveSettings()
+            return
+        }
         var settings = model.settings
         settings.localASRModelID = outcome.modelID
         settings.localASRModelPath = outcome.installedPath
@@ -520,17 +555,23 @@ extension SettingsView {
     func recommendedModelForDevice() -> ASRModelCatalogEntry? {
         let entries = unsortedLocalASRModelCatalogEntries
         guard !entries.isEmpty else { return nil }
-        let memoryGB = ProcessInfo.processInfo.physicalMemory / (1024 * 1024 * 1024)
-        let preferredID = if memoryGB >= 32 {
-            "whisper.cpp:large-v3-turbo-q5_0"
-        } else if memoryGB >= 8 {
-            "whisper.cpp:small-q5_1"
-        } else if memoryGB >= 4 {
-            "whisper.cpp:base-q5_1"
-        } else {
-            "whisper.cpp:tiny-q5_1"
-        }
+        let preferredID = RecognitionModelPresentation.recommendedModelID()
         return entries.first(where: { $0.id == preferredID }) ?? entries.first
+    }
+
+    /// The model in use, by name. Not "Whisper" or a file location: the person picks
+    /// models by these names on the Recognition page.
+    var currentRecognitionModelName: String {
+        let id = draft.localASRModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let name = RecognitionModelPresentation.displayName(
+            forModelID: id,
+            custom: recognitionModels.snapshot?.custom ?? [],
+            { localizer.t($0) }
+        ) {
+            return name
+        }
+        let file = draft.localASRModelPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        return file.isEmpty ? localizer.t(L.Models.noModel) : URL(fileURLWithPath: file).lastPathComponent
     }
 
     var localASRModelReady: Bool {

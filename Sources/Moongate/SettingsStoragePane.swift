@@ -194,6 +194,11 @@ extension SettingsView {
                     deleteAllLocalRecognitionAssets()
                 }
                 Button(localizer.t(L.Common.cancel), role: .cancel) {}
+            } message: {
+                // 和「语音识别」页删除单个模型同一套判断：还有任务要用时先说清楚后果。
+                if localRecognitionFilesAreInUse {
+                    Text(localizer.t(L.Models.storageInUse))
+                }
             }
             storageRow(
                 title: localizer.t(L.Settings.storageCache),
@@ -260,6 +265,11 @@ extension SettingsView {
         AppSettings.supportDirectory
             .appendingPathComponent("asr", isDirectory: true)
             .appendingPathComponent("cache", isDirectory: true)
+    }
+
+    /// Unfinished tasks that would still run one of the models in the models folder.
+    private var localRecognitionFilesAreInUse: Bool {
+        !ASRModelUsage.tasks(usingModelsIn: localASRModelStoreURL, in: model.queue.items).isEmpty
     }
 
     private var localRecognitionStorageBytes: Int64 {

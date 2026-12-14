@@ -118,7 +118,9 @@ final class ASRContractsTests: XCTestCase {
                 "whisper.cpp:small-q8_0",
                 "whisper.cpp:small.en-q5_1",
                 "whisper.cpp:medium-q5_0",
-                "whisper.cpp:large-v3-turbo-q5_0"
+                "whisper.cpp:large-v3-turbo-q5_0",
+                "whisper.cpp:large-v3-q5_0",
+                "whisper.cpp:large-v3"
             ]
         )
         XCTAssertTrue(manifest.models.allSatisfy { $0.license == "MIT" })
@@ -164,6 +166,23 @@ final class ASRContractsTests: XCTestCase {
         XCTAssertEqual(turbo.sha256, "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2")
         XCTAssertEqual(turbo.downloadURL.absoluteString, "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin")
         XCTAssertGreaterThanOrEqual(turbo.memoryRequiredMB, 3_072)
+
+        let large = try XCTUnwrap(manifest.models.first { $0.id == "whisper.cpp:large-v3-q5_0" })
+        XCTAssertEqual(large.fileName, "ggml-large-v3-q5_0.bin")
+        XCTAssertEqual(large.sizeBytes, 1_081_140_203)
+        XCTAssertEqual(large.sha256, "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1")
+        XCTAssertEqual(large.downloadURL.absoluteString, "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-q5_0.bin")
+        XCTAssertGreaterThanOrEqual(large.memoryRequiredMB, 3_584)
+
+        let full = try XCTUnwrap(manifest.models.first { $0.id == "whisper.cpp:large-v3" })
+        XCTAssertEqual(full.fileName, "ggml-large-v3.bin")
+        XCTAssertEqual(full.sizeBytes, 3_095_033_483)
+        XCTAssertEqual(full.sha256, "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2")
+        XCTAssertEqual(full.downloadURL.absoluteString, "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin")
+        XCTAssertGreaterThanOrEqual(full.memoryRequiredMB, 5_120)
+
+        XCTAssertEqual(Set(manifest.models.map(\.id)).count, manifest.models.count, "ids are unique")
+        XCTAssertEqual(Set(manifest.models.map(\.fileName)).count, manifest.models.count, "file names are unique")
     }
 
     func testRecommendedWhisperCppVADManifestUsesVerifiedHuggingFaceMetadata() throws {
@@ -3486,6 +3505,11 @@ final class ASRContractsTests: XCTestCase {
         XCTAssertEqual(WhisperDTWPreset.preset(forModelID: "whisper.cpp:small.en-q5_1"), "small.en")
         XCTAssertEqual(WhisperDTWPreset.preset(forModelID: "whisper.cpp:medium-q5_0"), "medium")
         XCTAssertEqual(WhisperDTWPreset.preset(forModelID: "whisper.cpp:large-v3-turbo-q5_0"), "large.v3.turbo")
+        XCTAssertEqual(WhisperDTWPreset.preset(forModelID: "whisper.cpp:large-v3-q5_0"), "large.v3")
+        XCTAssertEqual(WhisperDTWPreset.preset(forModelID: "whisper.cpp:large-v3"), "large.v3")
+        // An imported model's architecture is unknown: no alignment heads are guessed.
+        XCTAssertNil(WhisperDTWPreset.preset(forModelID: "custom:0123456789abcdef"))
+        XCTAssertNil(WhisperDTWPreset.preset(forModelID: "custom:base0000aaaa1111"))
         XCTAssertNil(WhisperDTWPreset.preset(forModelID: "whisper.cpp:test"))
         XCTAssertNil(WhisperDTWPreset.preset(forModelID: "whisper.cpp:gigantic-q5_0"))
     }

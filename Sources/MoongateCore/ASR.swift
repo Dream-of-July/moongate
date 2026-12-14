@@ -606,6 +606,30 @@ public struct ASRModelManifest: Codable, Equatable, Sendable {
             memoryRequiredMB: 3_072,
             license: "MIT",
             sourceDescription: "ggerganov/whisper.cpp on Hugging Face"
+        ),
+        // Size and SHA-256 from the Hugging Face file metadata (x-linked-size and
+        // x-linked-etag of the resolve URL). Memory is a conservative estimate.
+        ASRModelInfo(
+            id: "whisper.cpp:large-v3-q5_0",
+            displayName: "Whisper large-v3 q5_0",
+            fileName: "ggml-large-v3-q5_0.bin",
+            downloadURL: URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-q5_0.bin")!,
+            sizeBytes: 1_081_140_203,
+            sha256: "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
+            memoryRequiredMB: 3_584,
+            license: "MIT",
+            sourceDescription: "ggerganov/whisper.cpp on Hugging Face"
+        ),
+        ASRModelInfo(
+            id: "whisper.cpp:large-v3",
+            displayName: "Whisper large-v3",
+            fileName: "ggml-large-v3.bin",
+            downloadURL: URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin")!,
+            sizeBytes: 3_095_033_483,
+            sha256: "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
+            memoryRequiredMB: 5_120,
+            license: "MIT",
+            sourceDescription: "ggerganov/whisper.cpp on Hugging Face"
         )
     ])
 
@@ -4135,6 +4159,8 @@ public enum WhisperDTWPreset {
     ]
 
     public static func preset(forModelID modelID: String) -> String? {
+        // An imported model may be a fine-tune with other alignment heads: none is guessed.
+        if modelID.hasPrefix(CustomASRModelID.prefix) { return nil }
         var name = modelID
         if let colon = name.lastIndex(of: ":") {
             name = String(name[name.index(after: colon)...])
@@ -7262,7 +7288,8 @@ public struct ASRModelCatalog: Sendable {
         self.entries = try manifest.models.map { model in
             ASRModelCatalogEntry(model: model, status: try store.status(for: model))
         }
-        self.modelsByID = Dictionary(uniqueKeysWithValues: manifest.models.map { ($0.id, $0) })
+        // An id listed twice keeps its first entry instead of stopping the app.
+        self.modelsByID = Dictionary(manifest.models.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     public func entry(id: String) -> ASRModelCatalogEntry? {
@@ -7289,7 +7316,8 @@ public struct ASRModelInstaller: Sendable {
         store: ASRModelStore,
         downloader: any ASRModelDownloadClient = URLSessionASRModelDownloadClient()
     ) {
-        self.modelsByID = Dictionary(uniqueKeysWithValues: manifest.models.map { ($0.id, $0) })
+        // An id listed twice keeps its first entry instead of stopping the app.
+        self.modelsByID = Dictionary(manifest.models.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         self.store = store
         self.downloader = downloader
     }

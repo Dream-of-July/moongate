@@ -74,8 +74,8 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
 
     // MARK: 分区
 
-    func testFivePagesAreGroupedFormsAndEveryOldDeepLinkStillLands() throws {
-        XCTAssertEqual(SettingsPane.allCases, [.general, .subtitlesTranslation, .servicesAccounts, .storage, .about])
+    func testSixPagesAreGroupedFormsAndEveryOldDeepLinkStillLands() throws {
+        XCTAssertEqual(SettingsPane.allCases, [.general, .subtitlesTranslation, .recognition, .servicesAccounts, .storage, .about])
 
         // 主窗口、旧版本和队列恢复动作用这些标识直达设置：每一个都要落到对应的那一页。
         let expected: [String: SettingsPane] = [
@@ -83,6 +83,7 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
             "subtitles": .subtitlesTranslation, "localSpeech": .subtitlesTranslation,
             "subtitlesLanguage": .subtitlesTranslation, "aiServices": .subtitlesTranslation,
             "translation": .subtitlesTranslation, "subtitlesTranslation": .subtitlesTranslation,
+            "recognition": .recognition, "recognitionModels": .recognition,
             "siteLogin": .servicesAccounts, "servicesAccounts": .servicesAccounts,
             "components": .storage, "storage": .storage,
             "updates": .about, "about": .about,
@@ -101,21 +102,22 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
         XCTAssertTrue(source.contains("self._updater = ObservedObject(wrappedValue: model.updater)"))
         XCTAssertFalse(source.contains("UpdateService()"), "设置复用主程序的更新器，不另建一个")
 
-        // 五个标签页，每页一张系统分组表单。
+        // 六个标签页，每页一张系统分组表单。
         let root = try XCTUnwrap(body(of: "settingsRoot", in: source))
         XCTAssertTrue(root.contains("TabView(selection: paneSelection)"))
         XCTAssertTrue(root.contains("ForEach(SettingsPane.allCases)"))
         let form = try XCTUnwrap(body(of: "settingsPaneForm", in: source))
         XCTAssertTrue(form.contains("Form {"))
         XCTAssertTrue(form.contains(".formStyle(.grouped)"))
-        for pane in ["generalPane", "subtitlesPane", "translationPane", "accountsPane", "storagePane", "aboutPane"] {
+        for pane in ["generalPane", "subtitlesPane", "translationPane", "recognitionModelsPane", "accountsPane",
+                     "storagePane", "aboutPane"] {
             XCTAssertTrue(form.contains(pane), pane)
         }
 
         // 每页至少有一段说明文字（Section footer），而不是一排没有解释的开关。
         for file in ["SettingsGeneralPane.swift", "SettingsDownloadPane.swift", "SettingsSubtitlesPane.swift",
-                     "SettingsTranslationPane.swift", "SettingsAccountsPane.swift", "SettingsStoragePane.swift",
-                     "SettingsAboutPane.swift"] {
+                     "SettingsTranslationPane.swift", "SettingsRecognitionPane.swift", "SettingsAccountsPane.swift",
+                     "SettingsStoragePane.swift", "SettingsAboutPane.swift"] {
             XCTAssertTrue(try settingsFile(file).contains("} footer: {"), file)
         }
     }

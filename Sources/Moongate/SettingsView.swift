@@ -6,10 +6,11 @@ import AppKit
 import MoongateCore
 #endif
 
-/// 设置窗口的五页。rawValue 同时是 `ViewModel.openSettings(paneID:)` 接受的标识。
+/// 设置窗口的六页。rawValue 同时是 `ViewModel.openSettings(paneID:)` 接受的标识。
 enum SettingsPane: String, CaseIterable, Identifiable {
     case general
     case subtitlesTranslation
+    case recognition
     case servicesAccounts
     case storage
     case about
@@ -20,6 +21,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "gearshape"
         case .subtitlesTranslation: return "captions.bubble"
+        case .recognition: return "waveform"
         case .servicesAccounts: return "person.crop.circle"
         case .storage: return "externaldrive"
         case .about: return "info.circle"
@@ -31,18 +33,20 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .general: return localizer.t(L.Settings.paneGeneral)
         case .subtitlesTranslation: return localizer.t(L.Settings.paneSubtitlesTranslation)
+        case .recognition: return localizer.t(L.Models.paneTitle)
         case .servicesAccounts: return localizer.t(L.Settings.paneAccounts)
         case .storage: return localizer.t(L.Settings.paneStorageComponents)
         case .about: return localizer.t(L.Settings.aboutSection)
         }
     }
 
-    /// 旧版分区标识仍然有效：统一映射到现在的五页。
+    /// 旧版分区标识仍然有效：统一映射到现在的六页。
     init?(deepLinkID: String) {
         switch deepLinkID {
         case "general", "videoOutput", "downloadOutput": self = .general
         case "subtitles", "localSpeech", "subtitlesLanguage", "aiServices", "translation", "subtitlesTranslation":
             self = .subtitlesTranslation
+        case "recognition", "recognitionModels": self = .recognition
         case "siteLogin", "servicesAccounts": self = .servicesAccounts
         case "components", "storage": self = .storage
         case "updates", "about": self = .about
@@ -57,7 +61,7 @@ struct SettingsLoginRequest: Identifiable, Equatable {
     var id: String { site }
 }
 
-/// 独立设置窗口：顶部五个标签页，每页一张系统分组表单。
+/// 独立设置窗口：顶部六个标签页，每页一张系统分组表单。
 /// 草稿只是输入缓冲：普通设置短暂防抖后保存；凭证改动要由明确动作（保存、回车、离开输入框、
 /// 切换分区、关闭窗口）提交。各分区的内容在 Settings*Pane.swift 里。
 struct SettingsView: View {
@@ -88,6 +92,9 @@ struct SettingsView: View {
     @State var localRecognitionTargetMode: SubtitleRecognitionMode = .alwaysLocal
     @State var pendingCloudRecognitionTaskID: UUID?
     @FocusState var cloudASRAuthTokenFocused: Bool
+    /// 「语音识别」页的模型列表，在后台读出；删除前先确认。
+    @StateObject var recognitionModels = RecognitionModelList()
+    @State var pendingModelDeletion: RecognitionModelRow?
 
     // MARK: 账号
     @State var siteLoginStates: [String: CookieExportVerdict] = [:]
@@ -369,6 +376,8 @@ struct SettingsView: View {
             case .subtitlesTranslation:
                 subtitlesPane
                 translationPane
+            case .recognition:
+                recognitionModelsPane
             case .servicesAccounts:
                 accountsPane
             case .storage:

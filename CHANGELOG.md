@@ -44,6 +44,9 @@ The macOS app can now translate text in the picture and explain unfamiliar names
 - Reprocessing an item whose model has since been deleted uses the current model instead of waiting for the old one.
 - A model download that continues where it left off only needs free space for the rest.
 - The app no longer reads the whole recognition model at every launch to check it.
+- Settings has a new Recognition page listing the recognition models: download one, switch to it, or delete it, and see how much space they take. Two larger models are new: Large v3 (most accurate, slower) and Large v3 Full (most accurate, slowest). A model that needs more memory than this Mac comfortably has says so.
+- Subtitles & Translation shows the model in use, with Manage… to open the Recognition page.
+- A model a task still needs can't be deleted, and deleting all recognition files in Storage & Components says first when tasks still need them.
 
 ### Other changes
 
