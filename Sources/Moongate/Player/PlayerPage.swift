@@ -4,13 +4,15 @@ import SwiftUI
 /// One video on the whole page, with soft subtitles over the clean picture
 /// and its transcript in the inspector. What cannot play here shows its
 /// cover, one sentence, and the button that helps.
-struct PlayerPage<Info: View>: View {
+struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
     let itemID: UUID
     let browse: BrowseModel
     @ObservedObject var workspace: LibraryWorkspaceModel
     let appearance: SubtitleOverlayAppearance
     /// The video's information, as the library's inspector shows it.
     @ViewBuilder let info: () -> Info
+    /// Share, Export and the transcript's toggle, shared with the library page.
+    @ToolbarContentBuilder let itemTools: () -> ItemTools
     @State private var session = PlaybackSession()
     @EnvironmentObject private var localizer: Localizer
 
@@ -41,10 +43,21 @@ struct PlayerPage<Info: View>: View {
         .navigationTitle(item?.title ?? "")
         .navigationSubtitle(item.flatMap(LibraryDisplay.sourceSite) ?? "")
         .onExitCommand { browse.path = [] }
-        .toolbar { subtitleTools }
+        // The whole toolbar in one place, so its order is the one written:
+        // subtitles | share, export | transcript.
+        .toolbar {
+            subtitleTools
+            ToolbarSpacer(.fixed)
+            itemTools()
+        }
+        // The library's search filters the library; here the transcript has its own.
+        .toolbar(removing: .search)
         .inspector(isPresented: $workspace.showInspector) {
             PlayerInspector(
-                session: session, editing: transcriptEditing, screenTextEditing: screenTextEditing, info: info
+                session: session, editing: transcriptEditing, screenTextEditing: screenTextEditing,
+                request: workspace.transcriptRequest,
+                consumeRequest: { [workspace] id in workspace.consumeTranscriptRequest(id: id) },
+                info: info
             )
                 .inspectorColumnWidth(min: 260, ideal: 320, max: 420)
         }
@@ -99,10 +112,8 @@ struct PlayerPage<Info: View>: View {
 
     @ToolbarContentBuilder
     private var subtitleTools: some ToolbarContent {
-        ToolbarItem {
+        ToolbarItemGroup {
             SubtitleModePicker(session: session)
-        }
-        ToolbarItem {
             SubtitleLayersMenu(session: session)
         }
     }

@@ -68,6 +68,10 @@ final class MacOSAppBoundaryTests: XCTestCase {
             XCTAssertFalse(text.contains("LibraryWorkspaceView"))
             XCTAssertFalse(text.contains("InspectorCommands()"), "检查器开关由 BrowseCommands 提供")
         }
+        // HIG Toolbars 把强调样式留给"完成"这类确认动作；资料库工具栏的"＋"是普通单色按钮（12-14 决定）。
+        let shell = try String(contentsOf: packageRoot()
+            .appendingPathComponent("Sources/Moongate/Shell/BrowseShell.swift"))
+        XCTAssertFalse(shell.contains(".glassProminent"), "主窗口工具栏不用强调色按钮")
     }
 
     func testRootPresentsOneSheetAtATimeAndLosesNone() throws {

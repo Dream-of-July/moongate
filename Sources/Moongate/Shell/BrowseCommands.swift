@@ -157,8 +157,9 @@ private struct BrowseViewMenuItems: View {
 
         Divider()
 
-        let showsInspector = target?.workspace.showInspector == true
-        Button(localizer.t(showsInspector ? L.Library.hideInspector : L.Library.showInspector)) {
+        // Named as the toolbar button is: 简介 in the library, 字幕稿 on a video's page.
+        let inspectorToggle = availability.page.inspectorToggle(isShown: target?.workspace.showInspector == true)
+        Button(localizer.t(inspectorToggle.titleKey)) {
             target?.workspace.toggleInspector()
         }
         .keyboardShortcut("i", modifiers: [.command, .option])

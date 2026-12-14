@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Foundation
+import MoongateMobileCore
 import XCTest
 @testable import Moongate
 
@@ -127,6 +128,45 @@ final class CommandsTests: XCTestCase {
         XCTAssertTrue(result.canGoBack)
         XCTAssertTrue(result.targets.isEmpty)
         XCTAssertFalse(result.canRemove)
+    }
+
+    // MARK: Inspector toggle and Find on each page
+
+    func testTheInspectorToggleIsNamedForWhatEachPageShowsInIt() {
+        func title(_ page: BrowsePage, shown: Bool, _ language: ResolvedLanguage) -> String {
+            LocalizedStrings.string(page.inspectorToggle(isShown: shown).titleKey, language: language)
+        }
+        // The library's inspector holds the video's information.
+        XCTAssertEqual(evaluate([a]).page, .library)
+        XCTAssertEqual(BrowsePage.library.inspectorToggle(isShown: false).systemImage, "info")
+        XCTAssertEqual(title(.library, shown: false, .zhHans), "显示简介")
+        XCTAssertEqual(title(.library, shown: true, .zhHans), "隐藏简介")
+        XCTAssertEqual(title(.library, shown: false, .en), "Show Info")
+        XCTAssertEqual(title(.library, shown: true, .zhHant), "隱藏簡介")
+
+        // A video's page shows its transcript there; the menu item follows the page.
+        let open = evaluate([a], open: a)
+        XCTAssertEqual(open.page, .player)
+        XCTAssertEqual(open.page.inspectorToggle(isShown: true).systemImage, "text.quote")
+        XCTAssertEqual(title(.player, shown: false, .zhHans), "显示字幕稿")
+        XCTAssertEqual(title(.player, shown: true, .zhHans), "隐藏字幕稿")
+        XCTAssertEqual(title(.player, shown: false, .en), "Show Transcript")
+        XCTAssertEqual(title(.player, shown: false, .zhHant), "顯示字幕稿")
+
+        XCTAssertEqual(evaluate([a], open: nil).page, .library, "Going back names it for the library again")
+    }
+
+    func testFindSearchesTheTranscriptOnAVideosPageAndTheLibraryElsewhere() throws {
+        XCTAssertNil(BrowsePage.library.findRequest, "In the library Find goes to the library's search field")
+
+        let find = try XCTUnwrap(BrowsePage.player.findRequest, "On a video's page there is no library search")
+        XCTAssertTrue(find.focusesSearch, "Find puts the cursor in the transcript's search field")
+        XCTAssertNotEqual(BrowsePage.player.findRequest, find, "Pressing Find again is a new request")
+
+        // Showing the inspector with the player's toggle opens the transcript, without taking focus.
+        let show = try XCTUnwrap(BrowsePage.player.requestOnShowingInspector)
+        XCTAssertFalse(show.focusesSearch)
+        XCTAssertNil(BrowsePage.library.requestOnShowingInspector)
     }
 
     // MARK: Restoration

@@ -90,6 +90,7 @@ final class BrowseModel: ObservableObject {
     var path: [PlayerRoute] = [] {
         didSet {
             guard path != oldValue else { return }
+            workspace.page = BrowsePage(openItemID: openItemID)
             dropHiddenSelection()
             shareSelection()
         }

@@ -43,6 +43,9 @@ struct PlayerInspector<Info: View>: View {
     let session: PlaybackSession
     var editing: TranscriptEditing = .readOnly
     var screenTextEditing: ScreenTextEditing = .readOnly
+    /// From the inspector toggle or Find: show the transcript, perhaps search it.
+    var request: TranscriptRequest?
+    var consumeRequest: (UUID) -> Void = { _ in }
     @ViewBuilder let info: () -> Info
     @AppStorage("player.inspectorTab") private var tab: PlayerInspectorTab = .transcript
     @EnvironmentObject private var localizer: Localizer
@@ -65,12 +68,23 @@ struct PlayerInspector<Info: View>: View {
 
             switch tab.shown(hasScreenText: hasScreenText) {
             case .transcript:
-                TranscriptList(session: session, editing: editing)
+                TranscriptList(
+                    session: session, editing: editing,
+                    searchRequest: request?.focusesSearch == true ? request : nil,
+                    consumeSearchRequest: consumeRequest
+                )
             case .screenText:
                 ScreenTextListView(session: session, editing: screenTextEditing)
             case .info:
                 info()
             }
+        }
+        // Also when the request is what opened the inspector.
+        .onChange(of: request, initial: true) { _, request in
+            guard let request else { return }
+            tab = .transcript
+            // A search request is taken by the search field once it has focus.
+            if !request.focusesSearch { consumeRequest(request.id) }
         }
     }
 }
@@ -79,6 +93,9 @@ struct PlayerInspector<Info: View>: View {
 struct TranscriptList: View {
     let session: PlaybackSession
     var editing: TranscriptEditing = .readOnly
+    /// Find on the player page: the search field takes focus, then gives it back.
+    var searchRequest: TranscriptRequest?
+    var consumeSearchRequest: (UUID) -> Void = { _ in }
     /// The cue being corrected, with its fields.
     @State private var draft: TranscriptEditDraft?
     @State private var query = ""
@@ -236,6 +253,16 @@ struct TranscriptList: View {
         .background(.quaternary.opacity(0.6), in: Capsule())
         .padding(.horizontal, Spacing.lg)
         .padding(.bottom, Spacing.sm)
+        // The field exists once the transcript has loaded; a request made
+        // before then waits for it.
+        .task(id: searchRequest?.id) {
+            guard let request = searchRequest else { return }
+            // The inspector may still be sliding in.
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            searchFocused = true
+            consumeSearchRequest(request.id)
+        }
     }
 
     private func scroll(_ proxy: ScrollViewProxy, to index: Int) {

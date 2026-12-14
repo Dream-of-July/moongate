@@ -361,8 +361,18 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// A macOS inspector is opt-in. The system command and toolbar button share
     /// this single binding through SwiftUI's `.inspector(isPresented:)`.
     @Published var showInspector = false
-    /// Bound to the toolbar search field; the Find command sets it.
+    /// Bound to the library's search field; the Find command sets it.
     @Published var searchPresented = false
+    /// The page the main window shows; the window keeps it current. The
+    /// inspector toggle and Find act on what that page shows.
+    var page: BrowsePage = .library {
+        didSet {
+            // A request no one took stays with the page it was made on.
+            if page != oldValue { transcriptRequest = nil }
+        }
+    }
+    /// For the player's inspector: show the transcript, perhaps search it.
+    @Published private(set) var transcriptRequest: TranscriptRequest?
     @Published var processingSheet: ProcessingSheet?
     /// A one-way request from a list context-menu action to the AVKit stage.
     /// Its nonce makes repeated explicit plays of the same item distinguishable.
@@ -1320,6 +1330,14 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     func toggleInspector() {
         showInspector.toggle()
+        if showInspector, let request = page.requestOnShowingInspector {
+            transcriptRequest = request
+        }
+    }
+
+    func consumeTranscriptRequest(id: UUID) {
+        guard transcriptRequest?.id == id else { return }
+        transcriptRequest = nil
     }
 
     func showInformation(for itemID: UUID? = nil) {
@@ -1396,8 +1414,14 @@ final class LibraryWorkspaceModel: ObservableObject {
         playbackRequest = nil
     }
 
-    /// Moves keyboard focus to the toolbar search field.
+    /// Find: moves keyboard focus to the library's search field, or on a
+    /// video's page to the search field of its transcript.
     func presentSearch() {
+        if let request = page.findRequest {
+            showInspector = true
+            transcriptRequest = request
+            return
+        }
         guard searchPresented else {
             searchPresented = true
             return

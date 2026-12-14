@@ -33,6 +33,10 @@ struct BrowseCommandAvailability: Equatable {
     var pinChange: PinChange?
     var canRemove = false
 
+    /// The page the window shows, which decides what the inspector toggle and
+    /// Find are about.
+    var page: BrowsePage = .library
+
     /// The one video a single-item command acts on.
     var single: UUID? { targets.count == 1 ? targets.first : nil }
 
@@ -47,6 +51,7 @@ struct BrowseCommandAvailability: Equatable {
             .filter(facts.exists)
         let single = result.single
 
+        result.page = BrowsePage(openItemID: openItemID)
         result.canGoBack = openItemID != nil
         // The activity button and the library's own tools live on the library
         // page, not on the full page.
@@ -71,6 +76,59 @@ struct BrowseCommandAvailability: Equatable {
         let rest = selection.subtracting(shown).sorted { $0.uuidString < $1.uuidString }
         return shown + rest
     }
+}
+
+// MARK: - Pages
+
+/// The two pages of the main window, as the inspector and Find see them.
+/// In the library the inspector holds the selected video's information and
+/// Find goes to the library's search field. On a video's own page the
+/// toolbar has no library search: the inspector's toggle is about the
+/// transcript, and Find searches that transcript.
+enum BrowsePage: Equatable {
+    case library
+    case player
+
+    init(openItemID: UUID?) {
+        self = openItemID == nil ? .library : .player
+    }
+
+    /// The inspector's toolbar button and its View menu item.
+    struct InspectorToggle: Equatable {
+        let titleKey: String
+        let systemImage: String
+    }
+
+    func inspectorToggle(isShown: Bool) -> InspectorToggle {
+        switch self {
+        case .library:
+            return InspectorToggle(titleKey: isShown ? L.Library.hideInfo : L.Library.showInfo, systemImage: "info")
+        case .player:
+            return InspectorToggle(
+                titleKey: isShown ? L.Subtitles.hideTranscript : L.Subtitles.showTranscript,
+                systemImage: "text.quote"
+            )
+        }
+    }
+
+    /// What the player's inspector is asked when the inspector toggle shows
+    /// it here: the toggle is named for the transcript, so it shows that tab.
+    var requestOnShowingInspector: TranscriptRequest? {
+        self == .player ? TranscriptRequest(focusesSearch: false) : nil
+    }
+
+    /// What Find asks of the player's inspector here; nil means the
+    /// library's search field takes it.
+    var findRequest: TranscriptRequest? {
+        self == .player ? TranscriptRequest(focusesSearch: true) : nil
+    }
+}
+
+/// A request to the player's inspector: show the transcript and, for Find,
+/// put the cursor in its search field. The inspector takes it back once done.
+struct TranscriptRequest: Equatable, Identifiable {
+    let id = UUID()
+    let focusesSearch: Bool
 }
 
 extension BrowseModel {

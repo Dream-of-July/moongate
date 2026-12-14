@@ -444,8 +444,9 @@ public enum L {
         public static let columnSite = "L.Library.ColumnSite"
         public static let columnAdded = "L.Library.ColumnAdded"
         public static let selectedCount = "L.Library.SelectedCount"
-        public static let showInspector = "L.Library.ShowInspector"
-        public static let hideInspector = "L.Library.HideInspector"
+        /// The library inspector's toggle: the selected video's information.
+        public static let showInfo = "L.Library.ShowInfo"
+        public static let hideInfo = "L.Library.HideInfo"
         public static let noSelectedVideo = "L.Library.NoSelectedVideo"
         public static let missingVideoRecord = "L.Library.MissingVideoRecord"
         public static let missingVideoRecordDetail = "L.Library.MissingVideoRecordDetail"
@@ -750,6 +751,9 @@ public enum L {
         public static let noSubtitleHelp = "L.Subtitles.NoSubtitleHelp"
         public static let inspectorPicker = "L.Subtitles.InspectorPicker"
         public static let transcriptTab = "L.Subtitles.TranscriptTab"
+        /// The player inspector's toggle: the video's transcript.
+        public static let showTranscript = "L.Subtitles.ShowTranscript"
+        public static let hideTranscript = "L.Subtitles.HideTranscript"
         public static let infoTab = "L.Subtitles.InfoTab"
         public static let searchTranscript = "L.Subtitles.SearchTranscript"
         public static let clearSearch = "L.Subtitles.ClearSearch"

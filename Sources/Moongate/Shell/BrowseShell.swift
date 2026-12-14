@@ -48,10 +48,11 @@ struct BrowseShell: View {
                             // the transcript beside the video's information.
                             PlayerPage(
                                 itemID: id, browse: browse, workspace: workspace,
-                                appearance: SubtitleOverlayAppearance(settings: model.settings)
-                            ) { inspectorPage }
+                                appearance: SubtitleOverlayAppearance(settings: model.settings),
+                                info: { inspectorPage },
+                                itemTools: { itemTools(on: .player) }
+                            )
                                 .id(id)
-                                .toolbar { itemTools }
                         }
                     }
             }
@@ -60,12 +61,6 @@ struct BrowseShell: View {
         .onDrop(of: [.fileURL], isTargeted: $isFileDropTargeted) { providers in
             receiveDroppedFiles(providers)
         }
-        .searchable(
-            text: $workspace.searchText,
-            isPresented: $workspace.searchPresented,
-            placement: .toolbar,
-            prompt: Text(localizer.t(L.Library.searchVideos))
-        )
         .overlay(alignment: .bottom) {
             FeedbackGlass(
                 workspace: workspace,
@@ -214,8 +209,17 @@ struct BrowseShell: View {
             .navigationSubtitle(subtitle(browse))
             .toolbar {
                 libraryTools(browse)
-                itemTools
+                ToolbarSpacer(.fixed)
+                itemTools(on: .library)
             }
+            // On the library page only: it filters the library, and a video's
+            // page searches its own transcript instead.
+            .searchable(
+                text: $workspace.searchText,
+                isPresented: $workspace.searchPresented,
+                placement: .toolbar,
+                prompt: Text(localizer.t(L.Library.searchVideos))
+            )
     }
 
     @ViewBuilder
@@ -273,18 +277,19 @@ struct BrowseShell: View {
 
     // MARK: Toolbar
 
+    /// The library's own tools, after the title: how the library is shown,
+    /// then its tasks. Plain symbols, as HIG Toolbars asks; tint is for a
+    /// confirming action such as Done, which this page does not have.
     @ToolbarContentBuilder
     private func libraryTools(_ browse: BrowseModel) -> some ToolbarContent {
         @Bindable var browse = browse
-        ToolbarItem {
+        ToolbarItemGroup {
             Picker(localizer.t(L.Library.showAs), selection: $browse.layout) {
                 Label(localizer.t(L.Library.layoutGrid), systemImage: "square.grid.2x2").tag(BrowseLayout.grid)
                 Label(localizer.t(L.Library.layoutList), systemImage: "list.bullet").tag(BrowseLayout.list)
             }
             .pickerStyle(.segmented)
             .help(localizer.t(L.Library.showAs))
-        }
-        ToolbarItem {
             Menu {
                 Picker(localizer.t(L.Library.sortBy), selection: $browse.order) {
                     Text(localizer.t(L.Library.sortRecent)).tag(BrowseOrder.recent)
@@ -299,12 +304,9 @@ struct BrowseShell: View {
             .help(localizer.t(L.Library.sortBy))
         }
         ToolbarSpacer(.fixed)
-        ToolbarItem {
+        ToolbarItemGroup {
             ActivityButton(browse: browse, workspace: workspace, isPresented: $showsActivity)
-        }
-        ToolbarItem {
             Button(localizer.t(L.Library.newDownload), systemImage: "plus") { presentAdd(with: nil) }
-                .buttonStyle(.glassProminent)
                 .help(localizer.t(L.Library.newDownloadHelp))
                 .popover(isPresented: addIsPresented, arrowEdge: .bottom) {
                     if let addPopover {
@@ -318,14 +320,16 @@ struct BrowseShell: View {
                     }
                 }
         }
-        ToolbarSpacer(.fixed)
     }
 
-    /// About the selected or open video. Disabled instead of removed without
-    /// one, so nothing moves when the selection changes.
+    /// About the selected or open video, on both pages: Share and Export,
+    /// then the library's search field on the library page, and last the
+    /// inspector's toggle, the trailing counterpart of the sidebar's.
+    /// Disabled instead of removed without a video, so nothing moves when
+    /// the selection changes.
     @ToolbarContentBuilder
-    private var itemTools: some ToolbarContent {
-        ToolbarItem {
+    private func itemTools(on page: BrowsePage) -> some ToolbarContent {
+        ToolbarItemGroup {
             if let url = workspace.selectedFiles.revealURL {
                 ShareLink(item: url) { shareLabel }
                     .help(localizer.t(L.Library.share))
@@ -334,8 +338,6 @@ struct BrowseShell: View {
                     .disabled(true)
                     .help(localizer.t(L.Library.share))
             }
-        }
-        ToolbarItem {
             let entries = exportEntries
             Menu {
                 BrowseExportMenuItems(entries: entries) { entry in
@@ -348,10 +350,15 @@ struct BrowseShell: View {
             .disabled(!entries.contains(where: \.isEnabled))
             .help(localizer.t(L.Export.toolbarHelp))
         }
+        ToolbarSpacer(.fixed)
+        if page == .library {
+            DefaultToolbarItem(kind: .search, placement: .automatic)
+            ToolbarSpacer(.fixed)
+        }
         ToolbarItem {
-            let title = localizer.t(workspace.showInspector ? L.Library.hideInspector : L.Library.showInspector)
-            Button(title, systemImage: "sidebar.trailing") { workspace.toggleInspector() }
-                .help(title)
+            let toggle = page.inspectorToggle(isShown: workspace.showInspector)
+            Button(localizer.t(toggle.titleKey), systemImage: toggle.systemImage) { workspace.toggleInspector() }
+                .help(localizer.t(toggle.titleKey))
         }
     }
 
