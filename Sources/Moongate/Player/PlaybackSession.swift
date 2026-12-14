@@ -152,6 +152,10 @@ final class PlaybackSession {
     @ObservationIgnored private var positions: PlaybackPositionStore?
     @ObservationIgnored private(set) var positionItemID: UUID?
     @ObservationIgnored private var pendingStart: PendingStart?
+    /// The place carried from a file that closed while the next one is not
+    /// playable yet (a new file is checked first): the next file goes on
+    /// from there.
+    @ObservationIgnored private var carriedOverGap: PendingStart?
     /// Playback was asked for while the start was being set; it begins after.
     @ObservationIgnored private var playsAfterStart = false
     /// Tells a finished seek whether it is still the one that counts.
@@ -207,8 +211,9 @@ final class PlaybackSession {
             if !modeWasChosen { applyInitialMode() }
         }
         guard url != self.url else { return }
-        // Another file of the same video goes on where this one was.
-        let carried = carriedStart()
+        // Another file of the same video goes on where this one was, also
+        // when there was a moment without a playable file in between.
+        let carried = carriedStart() ?? carriedOverGap
         savePosition(commits: true)
         removeTimeObserver()
         presentationObservation = nil
@@ -224,12 +229,14 @@ final class PlaybackSession {
             player = nil
             pauseWhenHidden = nil
             pendingStart = nil
-            playsAfterStart = false
+            // Kept with `playsAfterStart` for the file that comes next.
+            carriedOverGap = carried
             return
         }
         let player = AVPlayer(url: url)
         self.player = player
         pendingStart = carried ?? storedStart()
+        carriedOverGap = nil
         if pendingStart == nil { playsAfterStart = false }
         lastTime = 0
         observePosition(of: player)
@@ -275,6 +282,10 @@ final class PlaybackSession {
         loadTask?.cancel()
         loadTask = nil
         detachView()
+        // The page is gone: coming back starts from the remembered place,
+        // paused, rather than playing on by surprise.
+        carriedOverGap = nil
+        playsAfterStart = false
     }
 
     private func addTimeObserver() {
@@ -353,7 +364,7 @@ final class PlaybackSession {
             switch PlaybackResumePolicy.resume(position, duration: duration) {
             case .resume(let seconds): target = seconds
             case .discard: if let positions, let positionItemID { positions.remove(positionItemID) }
-            case .keep: break
+            case .keep: if let positions, let positionItemID { positions.markLengthUnknown(positionItemID) }
             }
         case .carried:
             target = duration.map { min(pending.seconds, $0) } ?? pending.seconds
@@ -497,6 +508,10 @@ final class PlaybackSession {
             pendingStart = nil
             startGeneration += 1
             beginPlaybackIfAsked()
+        }
+        // Between two files: the next one starts at the picked place.
+        if carriedOverGap != nil {
+            carriedOverGap = PendingStart(seconds: target, origin: .carried)
         }
         resumeNotice = nil
         updateTime(target)

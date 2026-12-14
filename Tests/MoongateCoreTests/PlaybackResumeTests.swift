@@ -120,6 +120,48 @@ final class PlaybackPositionStoreTests: XCTestCase {
         XCTAssertEqual(Array(raw.keys), [id.uuidString])
         XCTAssertEqual(Set(raw[id.uuidString]!.keys), ["seconds", "duration", "savedAt"])
     }
+
+    func testOneUnreadableEntryDoesNotTakeTheOthers() throws {
+        let good = UUID(), newer = UUID(), older = UUID()
+        let json = """
+        {
+          "\(good.uuidString)": {"seconds": 90, "duration": 600, "savedAt": 0},
+          "\(newer.uuidString)": {"seconds": 120, "duration": 600, "savedAt": 0, "someLaterField": "x"},
+          "\(older.uuidString)": {"seconds": 60, "duration": 600, "savedAt": 0},
+          "\(UUID().uuidString)": {"seconds": "ninety", "duration": 600, "savedAt": 0},
+          "\(UUID().uuidString)": {"seconds": 90, "duration": 0, "savedAt": 0},
+          "\(UUID().uuidString)": [1, 2, 3],
+          "not-an-id": {"seconds": 90, "duration": 600, "savedAt": 0}
+        }
+        """
+        defaults.set(Data(json.utf8), forKey: PlaybackPositionStore.key)
+        let store = PlaybackPositionStore(defaults: defaults)
+        XCTAssertEqual(store.count, 3, "Only the broken entries go")
+        XCTAssertEqual(store.position(for: good)?.seconds, 90)
+        XCTAssertEqual(store.position(for: newer)?.seconds, 120, "A field added later does not break reading")
+        XCTAssertEqual(store.position(for: older)?.lengthWasUnknown, false, "Saved before the flag existed")
+
+        defaults.set(Data("[1, 2]".utf8), forKey: PlaybackPositionStore.key)
+        XCTAssertEqual(PlaybackPositionStore(defaults: defaults).count, 0, "Not a dictionary: nothing")
+    }
+
+    func testOnlyAPlaceThatWouldResumeIsOfferedAsResume() throws {
+        let store = PlaybackPositionStore(defaults: defaults)
+        let id = UUID()
+        XCTAssertFalse(store.resumes(id), "Nothing remembered")
+        store.record(90, duration: 600, for: id, commits: true)
+        XCTAssertTrue(store.resumes(id))
+
+        let revision = store.revision
+        store.markLengthUnknown(id)
+        XCTAssertFalse(store.resumes(id), "It started at the beginning last time: say Play, not Resume")
+        XCTAssertEqual(store.position(for: id)?.seconds, 90, "The place is kept for a later try")
+        XCTAssertEqual(store.revision, revision + 1, "The menus are told")
+        XCTAssertEqual(PlaybackPositionStore(defaults: defaults).resumes(id), false, "Also after a relaunch")
+
+        store.record(100, duration: 600, for: id, commits: true)
+        XCTAssertTrue(store.resumes(id), "A later save with a known length is a fresh place")
+    }
 }
 
 @MainActor
@@ -216,6 +258,7 @@ final class PlaybackResumeSessionTests: XCTestCase {
         session.itemBecameReady(duration: nil)
         XCTAssertEqual(clock.seeks, [])
         XCTAssertEqual(store.position(for: itemID)?.seconds, 90)
+        XCTAssertFalse(store.resumes(itemID), "The menu no longer promises to resume it")
     }
 
     func testPlayFromBeginningForgetsThePlaceAndPlays() throws {
@@ -298,6 +341,58 @@ final class PlaybackResumeSessionTests: XCTestCase {
         XCTAssertEqual(clock.seeks, [200])
         XCTAssertEqual(player.rate, 1, "Was playing, plays on")
         XCTAssertNil(session.resumeNotice, "Nothing to say: it never stopped")
+    }
+
+    func testAFileThatIsCheckedFirstStillGoesOnWhereTheFirstWas() throws {
+        // A new file is checked before it plays: for a moment there is no file.
+        let (session, clock) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.itemBecameReady(duration: 600)
+        session.startPlayback()
+        clock.time = 200
+
+        session.setVideo(nil, hasBurnedSubtitles: true)
+        XCTAssertNil(session.player)
+        XCTAssertEqual(store.position(for: itemID)?.seconds, 200, "Saved before the switch")
+        session.detachView() // The picture leaves while the spinner shows.
+
+        session.setVideo(URL(fileURLWithPath: "/nonexistent-burned.mp4"), hasBurnedSubtitles: true)
+        let player = try XCTUnwrap(session.player)
+        XCTAssertEqual(player.rate, 0, "Not from zero")
+        session.itemBecameReady(duration: 600)
+        XCTAssertEqual(clock.seeks, [200])
+        XCTAssertEqual(player.rate, 1, "Was playing, plays on")
+        XCTAssertNil(session.resumeNotice, "Nothing to say: it never stopped")
+        XCTAssertEqual(store.position(for: itemID)?.seconds, 200)
+    }
+
+    func testLeavingThePageBetweenTwoFilesDoesNotPlayLater() throws {
+        let (session, clock) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.itemBecameReady(duration: 600)
+        session.startPlayback()
+        clock.time = 200
+        session.setVideo(nil, hasBurnedSubtitles: false)
+        session.close()
+
+        session.setVideo(URL(fileURLWithPath: "/nonexistent-burned.mp4"), hasBurnedSubtitles: true)
+        session.itemBecameReady(duration: 600)
+        XCTAssertEqual(clock.seeks, [200], "Back to the remembered place")
+        XCTAssertEqual(try XCTUnwrap(session.player).rate, 0, "Paused: the page was left")
+        XCTAssertEqual(session.resumeNotice?.seconds, 200, "Says where it went")
+    }
+
+    func testAPlacePickedBetweenTwoFilesIsWhereTheNextOneStarts() throws {
+        let (session, clock) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.itemBecameReady(duration: 600)
+        clock.time = 200
+        session.setVideo(nil, hasBurnedSubtitles: false)
+        session.seek(to: 300)
+
+        session.setVideo(URL(fileURLWithPath: "/nonexistent-burned.mp4"), hasBurnedSubtitles: true)
+        session.itemBecameReady(duration: 600)
+        XCTAssertEqual(clock.seeks, [300])
     }
 
     func testWatchingToTheEndForgetsThePlace() async throws {

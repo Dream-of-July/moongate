@@ -339,7 +339,8 @@ extension BrowseModel {
     var itemFacts: BrowseItemActions.Facts {
         var facts = workspace.browseItemFacts
         let positions = playbackPositions
-        facts.hasSavedPosition = { positions.position(for: $0) != nil }
+        // Only when opening it would really go back there (继续播放).
+        facts.hasSavedPosition = { positions.resumes($0) }
         return facts
     }
 

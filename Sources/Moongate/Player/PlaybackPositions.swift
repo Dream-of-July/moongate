@@ -9,9 +9,36 @@ struct PlaybackPosition: Codable, Equatable {
     /// another video, and the position is dropped.
     var duration: Double
     var savedAt: Date
+    /// The file last opened for it did not say how long it was, so it
+    /// started at the beginning: the menus do not promise to resume it.
+    var lengthWasUnknown = false
 
     /// How much of the video was watched, from 0 to 1.
     var fraction: Double { duration > 0 ? min(max(seconds / duration, 0), 1) : 0 }
+
+    enum CodingKeys: String, CodingKey {
+        case seconds, duration, savedAt, lengthWasUnknown
+    }
+}
+
+extension PlaybackPosition {
+    /// A position saved before `lengthWasUnknown` existed reads as known.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        seconds = try container.decode(Double.self, forKey: .seconds)
+        duration = try container.decode(Double.self, forKey: .duration)
+        savedAt = try container.decode(Date.self, forKey: .savedAt)
+        lengthWasUnknown = try container.decodeIfPresent(Bool.self, forKey: .lengthWasUnknown) ?? false
+    }
+
+    /// The flag is written only when set: an entry stays ids and numbers.
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(seconds, forKey: .seconds)
+        try container.encode(duration, forKey: .duration)
+        try container.encode(savedAt, forKey: .savedAt)
+        if lengthWasUnknown { try container.encode(true, forKey: .lengthWasUnknown) }
+    }
 }
 
 /// The rules for remembering and resuming a position. Pure, so every
@@ -92,13 +119,50 @@ final class PlaybackPositionStore: ObservableObject {
     init(defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
         self.defaults = defaults
         self.now = now
-        // Anything unreadable is forgotten rather than failing playback.
-        positions = defaults.data(forKey: Self.key)
-            .flatMap { try? JSONDecoder().decode([String: PlaybackPosition].self, from: $0) } ?? [:]
+        positions = defaults.data(forKey: Self.key).map(Self.decode) ?? [:]
+    }
+
+    /// Reads each entry on its own: anything unreadable is forgotten rather
+    /// than failing playback, and one bad entry does not take the rest.
+    static func decode(_ data: Data) -> [String: PlaybackPosition] {
+        guard let entries = try? JSONDecoder().decode([String: Lenient].self, from: data) else { return [:] }
+        return entries.reduce(into: [:]) { result, entry in
+            guard UUID(uuidString: entry.key) != nil, let position = entry.value.position,
+                  position.seconds.isFinite, position.duration.isFinite, position.duration > 0 else { return }
+            result[entry.key] = position
+        }
+    }
+
+    /// One entry, or nil when it cannot be read.
+    private struct Lenient: Decodable {
+        let position: PlaybackPosition?
+
+        init(from decoder: Decoder) throws {
+            position = try? PlaybackPosition(from: decoder)
+        }
     }
 
     func position(for itemID: UUID) -> PlaybackPosition? {
         positions[itemID.uuidString]
+    }
+
+    /// Whether opening the video would really go back to its place, so a
+    /// menu may say 继续播放.
+    func resumes(_ itemID: UUID) -> Bool {
+        guard let position = position(for: itemID), !position.lengthWasUnknown else { return false }
+        if case .resume = PlaybackResumePolicy.resume(position, duration: position.duration) { return true }
+        return false
+    }
+
+    /// The file opened for this video did not say how long it was: it
+    /// started at the beginning, and its place is kept for a later try.
+    func markLengthUnknown(_ itemID: UUID) {
+        let key = itemID.uuidString
+        guard var position = positions[key], !position.lengthWasUnknown else { return }
+        position.lengthWasUnknown = true
+        positions[key] = position
+        write()
+        revision += 1
     }
 
     var count: Int { positions.count }

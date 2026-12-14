@@ -131,7 +131,9 @@ final class BrowseModel: ObservableObject {
         playbackPositions: PlaybackPositionStore? = nil
     ) {
         self.workspace = workspace
-        self.playbackPositions = playbackPositions ?? .shared
+        // A model given its own defaults (a test's suite) keeps its own positions.
+        self.playbackPositions = playbackPositions
+            ?? (defaults === UserDefaults.standard ? .shared : PlaybackPositionStore(defaults: defaults))
         self.localizer = localizer
         self.defaults = defaults
         layout = defaults.string(forKey: Self.layoutKey).flatMap(BrowseLayout.init) ?? .grid
