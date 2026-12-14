@@ -2855,6 +2855,83 @@ public class AsrContractsTests
     }
 
     [Fact]
+    public void JapaneseLyricsKeepsOpeningChorusThatRepeatsAShortHook()
+    {
+        // Synthetic lyric (no real song text). Mirrors the Swift regression: counted with overlaps,
+        // a hook sung three times looked like a dense whisper loop and the opening chorus vanished.
+        var phrases = new (string Text, double Start)[]
+        {
+            ("ほしぞらほしぞらほしぞら", 1.44),
+            ("そらがなる", 6.40),
+            ("そらがなる", 8.60),
+            ("ひかりがおちるよ", 10.80),
+            ("ほしぞらほしぞらほしぞら", 14.20),
+            ("からはれる", 18.80),
+        };
+        var words = new List<AsrWord>();
+        foreach (var phrase in phrases)
+        {
+            var cursor = phrase.Start;
+            for (var chunkStart = 0; chunkStart < phrase.Text.Length; chunkStart += 2)
+            {
+                var token = phrase.Text.Substring(chunkStart, Math.Min(2, phrase.Text.Length - chunkStart));
+                words.Add(new AsrWord { Text = token, StartSeconds = cursor, EndSeconds = cursor + 0.3, Probability = 0.95 });
+                cursor += 0.32;
+            }
+        }
+        words.Add(new AsrWord { Text = "またあした", StartSeconds = 40.0, EndSeconds = 41.2, Probability = 0.95 });
+        var transcript = new AsrTranscript
+        {
+            Id = "synthetic-opening-chorus-short-hook",
+            LanguageCode = "ja",
+            DurationSeconds = 60.0,
+            Words = words,
+            SourceModelId = "whisper.cpp:test",
+        };
+
+        var cues = AsrTranscriptMapper.SourceCues(transcript, SubtitleTimingProfile.JapaneseLyrics);
+        var joined = string.Concat(cues.Select(cue => cue.Text));
+
+        Assert.True(cues.Count >= 5, string.Join(" | ", cues.Select(cue => cue.Text)));
+        Assert.True(SrtTools.SrtTimeToSeconds(cues[0].Start)!.Value < 2.0, joined);
+        Assert.Equal(6, joined.Split("ほしぞら", StringSplitOptions.None).Length - 1);
+        Assert.Equal(2, joined.Split("そらがなる", StringSplitOptions.None).Length - 1);
+        Assert.Contains("ひかりがおちるよ", joined);
+        Assert.Contains("からはれる", joined);
+        Assert.Contains("またあした", joined);
+    }
+
+    [Fact]
+    public void JapaneseLyricsDenseLoopStartingAtFirstCueKeepsOneOccurrence()
+    {
+        // Synthetic lyric. A long phrase repeated far beyond chorus cadence is a whisper loop, but
+        // its first occurrence is usually really sung: the run must shrink, not vanish.
+        var words = new List<AsrWord>();
+        for (var repeatIndex = 0; repeatIndex < 8; repeatIndex++)
+        {
+            var start = 2.0 + repeatIndex * 3.2;
+            words.Add(new AsrWord { Text = "きみのこえが", StartSeconds = start, EndSeconds = start + 1.2, Probability = 0.9 });
+            words.Add(new AsrWord { Text = "きこえる", StartSeconds = start + 1.3, EndSeconds = start + 2.3, Probability = 0.9 });
+        }
+        words.Add(new AsrWord { Text = "またあした", StartSeconds = 40.0, EndSeconds = 41.2, Probability = 0.95 });
+        var transcript = new AsrTranscript
+        {
+            Id = "synthetic-dense-loop-at-first-cue",
+            LanguageCode = "ja",
+            DurationSeconds = 60.0,
+            Words = words,
+            SourceModelId = "whisper.cpp:test",
+        };
+
+        var cues = AsrTranscriptMapper.SourceCues(transcript, SubtitleTimingProfile.JapaneseLyrics);
+        var joined = string.Join(' ', cues.Select(cue => cue.Text));
+
+        Assert.Equal(1, joined.Split("きみのこえがきこえる", StringSplitOptions.None).Length - 1);
+        Assert.True(SrtTools.SrtTimeToSeconds(cues[0].Start)!.Value < 3.0, joined);
+        Assert.Contains("またあした", joined);
+    }
+
+    [Fact]
     public void JapaneseLyricsSuppressesApproximateDuplicateInsideCue()
     {
         var transcript = new AsrTranscript

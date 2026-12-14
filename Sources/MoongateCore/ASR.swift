@@ -3464,16 +3464,33 @@ enum LocalASRSubtitleTimingPlanner {
         guard maxLength >= japaneseLyricDenseLoopMinSubstringCharacters else { return nil }
 
         for length in stride(from: maxLength, through: japaneseLyricDenseLoopMinSubstringCharacters, by: -1) {
-            var counts: [String: Int] = [:]
+            // Count non-overlapping occurrences, scanning left to right. Overlapping counts let a
+            // hook sung three times ("AAA") count "AA" twice and inflate coverage past what the
+            // text really repeats, which deleted genuine opening choruses.
+            var counts: [String: (count: Int, nextAllowedIndex: Int)] = [:]
+            var firstSeenOrder: [String] = []
             for index in 0...(characters.count - length) {
                 let substring = String(characters[index..<(index + length)])
                 guard Set(substring).count >= 3 else { continue }
-                counts[substring, default: 0] += 1
+                guard let entry = counts[substring] else {
+                    counts[substring] = (1, index + length)
+                    firstSeenOrder.append(substring)
+                    continue
+                }
+                if index >= entry.nextAllowedIndex {
+                    counts[substring] = (entry.count + 1, index + length)
+                }
             }
-            if let match = counts.max(by: { $0.value < $1.value }),
-               match.value >= japaneseLyricDenseLoopMinOccurrences,
-               Double(length * match.value) / Double(characters.count) >= japaneseLyricDenseLoopMinCoverage {
-                return match.key
+            // Earliest substring wins ties, so the result never depends on dictionary order.
+            var best: (substring: String, count: Int)?
+            for substring in firstSeenOrder {
+                let count = counts[substring]?.count ?? 0
+                if count > (best?.count ?? 0) { best = (substring, count) }
+            }
+            if let match = best,
+               match.count >= japaneseLyricDenseLoopMinOccurrences,
+               Double(length * match.count) / Double(characters.count) >= japaneseLyricDenseLoopMinCoverage {
+                return match.substring
             }
         }
         return nil
@@ -3486,7 +3503,9 @@ enum LocalASRSubtitleTimingPlanner {
         guard motifPrefix.count >= japaneseLyricDenseLoopMinSubstringCharacters else { return 0 }
         for (offset, cue) in cues.enumerated() {
             if normalizedJapaneseLoopText(cue.text).contains(motifPrefix) {
-                return offset
+                // Keep the first occurrence too: the first time a loop's phrase appears it is
+                // usually really sung, and returning 0 here deleted the whole run.
+                return offset + 1
             }
         }
         return 0

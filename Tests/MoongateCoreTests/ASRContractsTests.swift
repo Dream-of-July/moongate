@@ -2128,6 +2128,80 @@ final class ASRContractsTests: XCTestCase {
         XCTAssertEqual(repeatCount, 5, "readable repeated lyric lines should not be treated as hallucination")
     }
 
+    func testJapaneseLyricsKeepsOpeningChorusThatRepeatsAShortHook() throws {
+        // Synthetic lyric (no real song text). A short hook sung three times opens and closes the
+        // chorus; counted with overlaps, "hook×2" looked like a dense whisper loop and the whole
+        // opening chorus was deleted.
+        let phrases: [(text: String, start: Double)] = [
+            ("ほしぞらほしぞらほしぞら", 1.44),
+            ("そらがなる", 6.40),
+            ("そらがなる", 8.60),
+            ("ひかりがおちるよ", 10.80),
+            ("ほしぞらほしぞらほしぞら", 14.20),
+            ("からはれる", 18.80),
+        ]
+        var words: [ASRWord] = []
+        for phrase in phrases {
+            let characters = Array(phrase.text)
+            var cursor = phrase.start
+            for chunkStart in stride(from: 0, to: characters.count, by: 2) {
+                let token = String(characters[chunkStart..<min(chunkStart + 2, characters.count)])
+                words.append(ASRWord(text: token, startSeconds: cursor, endSeconds: cursor + 0.3, probability: 0.95))
+                cursor += 0.32
+            }
+        }
+        words.append(ASRWord(text: "またあした", startSeconds: 40.0, endSeconds: 41.2, probability: 0.95))
+        let transcript = ASRTranscript(
+            id: "synthetic-opening-chorus-short-hook",
+            languageCode: "ja",
+            durationSeconds: 60.0,
+            words: words,
+            sourceModelID: "whisper.cpp:test"
+        )
+
+        let cues = ASRTranscriptMapper.sourceCues(from: transcript, profile: .japaneseLyrics)
+        let joined = cues.map(\.text).joined()
+        let first = try XCTUnwrap(cues.first)
+        let firstStart = try XCTUnwrap(srtTimeToSeconds(first.start))
+
+        XCTAssertGreaterThanOrEqual(cues.count, 5, "the chorus must stay split into its sung lines")
+        XCTAssertLessThan(firstStart, 2.0, "the opening chorus must not be deleted: \(cues.map(\.text))")
+        XCTAssertEqual(joined.components(separatedBy: "ほしぞら").count - 1, 6, joined)
+        XCTAssertEqual(joined.components(separatedBy: "そらがなる").count - 1, 2, joined)
+        XCTAssertTrue(joined.contains("ひかりがおちるよ"), joined)
+        XCTAssertTrue(joined.contains("からはれる"), joined)
+        XCTAssertTrue(joined.contains("またあした"), joined)
+    }
+
+    func testJapaneseLyricsDenseLoopStartingAtFirstCueKeepsOneOccurrence() throws {
+        // Synthetic lyric. A long phrase repeated far beyond chorus cadence is a whisper loop, but
+        // its first occurrence is usually really sung: the run must shrink, not vanish.
+        var words: [ASRWord] = []
+        for repeatIndex in 0..<8 {
+            let start = 2.0 + Double(repeatIndex) * 3.2
+            words.append(ASRWord(text: "きみのこえが", startSeconds: start, endSeconds: start + 1.2, probability: 0.9))
+            words.append(ASRWord(text: "きこえる", startSeconds: start + 1.3, endSeconds: start + 2.3, probability: 0.9))
+        }
+        words.append(ASRWord(text: "またあした", startSeconds: 40.0, endSeconds: 41.2, probability: 0.95))
+        let transcript = ASRTranscript(
+            id: "synthetic-dense-loop-at-first-cue",
+            languageCode: "ja",
+            durationSeconds: 60.0,
+            words: words,
+            sourceModelID: "whisper.cpp:test"
+        )
+
+        let cues = ASRTranscriptMapper.sourceCues(from: transcript, profile: .japaneseLyrics)
+        let joined = cues.map(\.text).joined(separator: " ")
+        let loopCount = joined.components(separatedBy: "きみのこえがきこえる").count - 1
+        let first = try XCTUnwrap(cues.first)
+        let firstStart = try XCTUnwrap(srtTimeToSeconds(first.start))
+
+        XCTAssertEqual(loopCount, 1, joined)
+        XCTAssertLessThan(firstStart, 3.0, joined)
+        XCTAssertTrue(joined.contains("またあした"), joined)
+    }
+
     func testJapaneseLyricsSuppressesApproximateDuplicateInsideCue() {
         let transcript = ASRTranscript(
             id: "gunjou-internal-duplicate-noise",

@@ -2523,19 +2523,43 @@ public static partial class LocalAsrSubtitleTimingPlanner
 
         for (var length = maxLength; length >= JapaneseLyricDenseLoopMinSubstringCharacters; length--)
         {
-            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            // Count non-overlapping occurrences, scanning left to right. Overlapping counts let a
+            // hook sung three times ("AAA") count "AA" twice and inflate coverage past what the
+            // text really repeats, which deleted genuine opening choruses.
+            var counts = new Dictionary<string, (int Count, int NextAllowedIndex)>(StringComparer.Ordinal);
+            var firstSeenOrder = new List<string>();
             for (var index = 0; index <= text.Length - length; index++)
             {
                 var substring = text.Substring(index, length);
                 if (substring.Distinct().Count() < 3) continue;
-                counts[substring] = counts.GetValueOrDefault(substring) + 1;
+                if (!counts.TryGetValue(substring, out var entry))
+                {
+                    counts[substring] = (1, index + length);
+                    firstSeenOrder.Add(substring);
+                    continue;
+                }
+                if (index >= entry.NextAllowedIndex)
+                {
+                    counts[substring] = (entry.Count + 1, index + length);
+                }
             }
-            if (counts.Count == 0) continue;
-            var match = counts.MaxBy(pair => pair.Value);
-            if (match.Value >= JapaneseLyricDenseLoopMinOccurrences
-                && (double)(length * match.Value) / text.Length >= JapaneseLyricDenseLoopMinCoverage)
+            // Earliest substring wins ties, so the result never depends on dictionary order.
+            string? bestSubstring = null;
+            var bestCount = 0;
+            foreach (var substring in firstSeenOrder)
             {
-                return match.Key;
+                var count = counts[substring].Count;
+                if (count > bestCount)
+                {
+                    bestSubstring = substring;
+                    bestCount = count;
+                }
+            }
+            if (bestSubstring is not null
+                && bestCount >= JapaneseLyricDenseLoopMinOccurrences
+                && (double)(length * bestCount) / text.Length >= JapaneseLyricDenseLoopMinCoverage)
+            {
+                return bestSubstring;
             }
         }
         return null;
@@ -2552,7 +2576,9 @@ public static partial class LocalAsrSubtitleTimingPlanner
         {
             if (NormalizedJapaneseLoopText(cues[offset].Text).Contains(motifPrefix, StringComparison.Ordinal))
             {
-                return offset;
+                // Keep the first occurrence too: the first time a loop's phrase appears it is
+                // usually really sung, and returning 0 here deleted the whole run.
+                return offset + 1;
             }
         }
         return 0;
