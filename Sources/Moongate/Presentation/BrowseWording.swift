@@ -21,7 +21,12 @@ enum BrowseWording {
         if mode == .off, configuration?.subtitleSource?.isEmpty == false {
             return localizer.t(L.Files.subtitleOutcomeOriginalFile)
         }
-        return localizer.t(subtitleOutcomeKey(mode))
+        let outcome = localizer.t(subtitleOutcomeKey(mode))
+        // The translation is the video's own subtitle, not an AI translation.
+        if configuration?.usesPlatformTranslation == true, mode.requiresTranslation {
+            return outcome + " · " + localizer.t(L.PlatformSubtitles.sourceLabel)
+        }
+        return outcome
     }
 }
 

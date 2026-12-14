@@ -287,6 +287,8 @@ public struct JobRecord: Codable, Equatable, Sendable {
         "screenTextEnabled",
         // 名词注释：同样只记开没开。
         "glossesEnabled",
+        // 视频自带目标语言字幕时怎么办（每个任务的实际选择记在目标字幕轨的 metadata 里）。
+        "platformTargetSubtitleChoice",
     ]
 
     /// The record of a task worth resuming, or nil: a draft that never started, a task
@@ -322,7 +324,8 @@ public struct JobRecord: Codable, Equatable, Sendable {
         translatedSubtitle = item.translatedSubtitle?.path
         var started = item.paidStagesStarted
         switch item.stage {
-        case .translating:
+        // The video's own subtitle was the translation: no translation service ran.
+        case .translating where !item.usedPlatformTranslation:
             started.insert(.translation)
         case .downloading where item.request.subtitleSourcePolicy == .cloudASR
             && item.progressPhase == .speechRecognition:
@@ -348,7 +351,12 @@ public struct JobRecord: Codable, Equatable, Sendable {
         case .downloading: return .downloading
         case .translating: return .translating
         case .burning: return .burning
-        case .failed: return item.awaitingPaidConfirmation != nil ? .awaitingConfirmation : nil
+        case .failed:
+            // Waiting for Continue before a paid stage, or for the person to pick the
+            // subtitle source (then `awaitingConfirmation` stays nil and a resumed task
+            // runs up to the same question again).
+            return item.awaitingPaidConfirmation != nil || item.awaitingSubtitleSourceChoice
+                ? .awaitingConfirmation : nil
         case .cancelling, .done, .cancelled: return nil
         }
     }

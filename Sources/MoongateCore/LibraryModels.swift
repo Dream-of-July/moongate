@@ -834,6 +834,10 @@ public struct LibraryProcessingConfiguration: Codable, Sendable, Equatable {
     public var targetLanguage: String?
     public var subtitleStyle: String?
     public var quality: String?
+    /// Where the translation came from when it was not a translation service:
+    /// `PlatformTargetSubtitle.librarySourceValue` for the video's own subtitle. nil (and
+    /// left out of the file) for every AI translation, so older files are unchanged.
+    public var translationSource: String?
 
     public init(
         outputFormat: String? = nil,
@@ -843,7 +847,8 @@ public struct LibraryProcessingConfiguration: Codable, Sendable, Equatable {
         translationModel: String? = nil,
         targetLanguage: String? = nil,
         subtitleStyle: String? = nil,
-        quality: String? = nil
+        quality: String? = nil,
+        translationSource: String? = nil
     ) {
         self.outputFormat = outputFormat
         self.subtitleMode = subtitleMode
@@ -853,6 +858,12 @@ public struct LibraryProcessingConfiguration: Codable, Sendable, Equatable {
         self.targetLanguage = targetLanguage
         self.subtitleStyle = subtitleStyle
         self.quality = quality
+        self.translationSource = translationSource
+    }
+
+    /// The translation is the video's own subtitle, not a translation service's.
+    public var usesPlatformTranslation: Bool {
+        translationSource == PlatformTargetSubtitle.librarySourceValue
     }
 }
 

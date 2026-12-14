@@ -163,6 +163,10 @@ public struct AppSettings: Codable, Sendable, Equatable {
     /// 只有 macOS 写，没开时不写入文件。
     public var glossesEnabled: Bool
 
+    /// 视频自带翻译目标语言的人工字幕时怎么办：每次询问（默认）、直接用自带字幕、还是照常 AI 翻译。
+    /// 只有 macOS 写这个键，而且只在不是默认值时写；Windows 不认识它，读取时会忽略。
+    public var platformTargetSubtitleChoice: PlatformTargetSubtitlePreference
+
     /// 实际生效的判断方式：没有确认过上传截图，就只发文字。
     public var effectiveScreenTextJudgement: ScreenTextJudgement {
         screenTextJudgement == .textWithScreenshots && screenTextScreenshotConsentAccepted
@@ -244,7 +248,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
         screenTextEnabled: Bool = false,
         screenTextJudgement: ScreenTextJudgement = .textWithScreenshots,
         screenTextScreenshotConsentAccepted: Bool = false,
-        glossesEnabled: Bool = false
+        glossesEnabled: Bool = false,
+        platformTargetSubtitleChoice: PlatformTargetSubtitlePreference = .ask
     ) {
         let resolvedEngine = translationEngine ?? TranslationEngine.compatible(with: translationProvider)
         let normalizedTranslationBaseURL = Self.normalizedSingleLineField(translationBaseURL)
@@ -310,6 +315,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.screenTextJudgement = screenTextJudgement
         self.screenTextScreenshotConsentAccepted = screenTextScreenshotConsentAccepted
         self.glossesEnabled = glossesEnabled
+        self.platformTargetSubtitleChoice = platformTargetSubtitleChoice
     }
 
     /// 空白或空字符串都当作「没有选过」，用默认位置。
@@ -370,6 +376,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         case downloadsFolderPath
         case screenTextEnabled, screenTextJudgement, screenTextScreenshotConsentAccepted
         case glossesEnabled
+        case platformTargetSubtitleChoice
     }
 
     public init(from decoder: Decoder) throws {
@@ -522,6 +529,9 @@ public struct AppSettings: Codable, Sendable, Equatable {
             Bool.self, forKey: .screenTextScreenshotConsentAccepted
         )) ?? nil) ?? false
         glossesEnabled = ((try? c.decodeIfPresent(Bool.self, forKey: .glossesEnabled)) ?? nil) ?? false
+        // 缺键或读不懂（比如更新版本的新取值）都按「每次询问」，不让整个设置文件作废。
+        platformTargetSubtitleChoice = ((try? c.decodeIfPresent(String.self, forKey: .platformTargetSubtitleChoice)) ?? nil)
+            .flatMap(PlatformTargetSubtitlePreference.init(rawValue:)) ?? .ask
     }
 
     /// 自定义编码：必须显式写出 maxBurnHeight。
@@ -598,6 +608,10 @@ public struct AppSettings: Codable, Sendable, Equatable {
             try c.encode(true, forKey: .screenTextScreenshotConsentAccepted)
         }
         if glossesEnabled { try c.encode(true, forKey: .glossesEnabled) }
+        // 默认（每次询问）不写，没改过这一项的设置文件和以前一模一样。
+        if platformTargetSubtitleChoice != .ask {
+            try c.encode(platformTargetSubtitleChoice.rawValue, forKey: .platformTargetSubtitleChoice)
+        }
     }
 
     // MARK: 翻译目标语言（0.7 — B 的单一漏斗）

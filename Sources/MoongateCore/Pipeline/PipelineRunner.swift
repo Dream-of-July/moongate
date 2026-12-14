@@ -131,6 +131,14 @@ public final class PipelineRunner {
         /// A task resumed after a force quit that stopped before a paid stage: it waits
         /// for the person to say Continue (the stage is `.failed` with a one-line reason).
         public var awaitingPaidConfirmation: JobRecord.PaidStage? = nil
+        /// The run reached the translation step while the person had not yet said whether
+        /// to use the video's own target-language subtitle or translate with AI. Like
+        /// `awaitingPaidConfirmation` the stage is `.failed` with a one-line reason;
+        /// `choosePlatformTargetSubtitle(_:use:)` carries on.
+        public var awaitingSubtitleSourceChoice = false
+        /// The translation of this run is the video's own target-language subtitle; no
+        /// translation service was called.
+        public var usedPlatformTranslation = false
         /// Paid stages this task has started, noted on disk before each one starts (see
         /// `notePaidStageStarting`). A resumed task asks before these again, and only these.
         public var paidStagesStarted: Set<JobRecord.PaidStage> = []
@@ -1341,22 +1349,48 @@ public final class PipelineRunner {
             return
         }
 
+        // 2a. 视频自带的目标语言人工字幕：按这个任务的选择直接当译文用，不调用翻译服务，
+        // 也不算付费步骤。还没选就停在这里等（不影响其他任务）；文件没下载到时照常 AI 翻译。
+        var platformTranslation: URL?
+        var platformTranslationReused = false
+        switch preparePlatformTranslation(sourceSubtitle: sourceSubtitle, downloadFiles: downloadFiles, context: context) {
+        case .notApplicable:
+            break
+        case .waitForChoice:
+            settleAwaitingSubtitleSourceChoice(id, generation: generation, files: item(id)?.resultFiles ?? downloadFiles)
+            return
+        case .produced(let translated, let reused):
+            platformTranslation = translated
+            platformTranslationReused = reused
+        case .unavailable(let reason):
+            settlePartial(
+                id, generation: generation, files: item(id)?.resultFiles ?? downloadFiles,
+                error: MoongateError.translateFailed(reason), phase: CoreL10n.t(L.Queue.phaseTranslation)
+            )
+            return
+        }
+        guard ensureRunActive(context) else { return }
+
         // 2. 翻译
         // A resumed task reuses a translation it already paid for, and asks before paying
         // again. A normal run always gets `.run`.
         var reusedTranslation: URL?
-        switch paidStageDecision(.translation, id: id, generation: generation) {
-        case .reuse(let translated):
-            reusedTranslation = translated
-        case .needsConfirmation:
-            settleAwaitingConfirmation(id, generation: generation, stage: .translation,
-                                       files: item(id)?.resultFiles ?? downloadFiles)
-            return
-        case .run:
-            break
+        if platformTranslation == nil {
+            switch paidStageDecision(.translation, id: id, generation: generation) {
+            case .reuse(let translated):
+                reusedTranslation = translated
+            case .needsConfirmation:
+                settleAwaitingConfirmation(id, generation: generation, stage: .translation,
+                                           files: item(id)?.resultFiles ?? downloadFiles)
+                return
+            case .run:
+                break
+            }
         }
         let zhSrt: URL
-        if let reusedTranslation {
+        if let platformTranslation {
+            zhSrt = platformTranslation
+        } else if let reusedTranslation {
             zhSrt = reusedTranslation
             update(id, generation: generation) {
                 $0.clearProgress()
@@ -1435,7 +1469,7 @@ public final class PipelineRunner {
         // 2c. 名词注释（开了才做，和画面翻译互不依赖）。同样怎么失败都不影响任务。
         guard await annotateGlossesIfNeeded(
             translatedSubtitle: zhSrt,
-            translationWasReused: reusedTranslation != nil,
+            translationWasReused: reusedTranslation != nil || platformTranslationReused,
             title: info.title,
             context: context
         ) else { return }
@@ -1645,7 +1679,8 @@ public final class PipelineRunner {
 
         func leave(note: String) {
             update(id, generation: generation) {
-                $0.screenTextNote = note
+                // After a note the subtitle source step may have left.
+                $0.screenTextNote = Self.statusText($0.screenTextNote, withNote: note)
                 if $0.progressPhase == .screenText { $0.clearProgress() }
             }
         }
@@ -1768,7 +1803,9 @@ public final class PipelineRunner {
                 $0.clearProgress()
                 $0.statusText = nil
                 if !$0.resultFiles.contains(output.sidecar) { $0.resultFiles.append(output.sidecar) }
-                if output.imagesRejected { $0.screenTextNote = CoreL10n.t(L.ScreenText.noteImagesUnsupported) }
+                if output.imagesRejected {
+                    $0.screenTextNote = Self.statusText($0.screenTextNote, withNote: CoreL10n.t(L.ScreenText.noteImagesUnsupported))
+                }
             }
             return true
         } catch {
@@ -2595,6 +2632,8 @@ public final class PipelineRunner {
             $0.cloudRecognitionSubtitle = nil
             $0.translatedSubtitle = nil
             $0.screenTextNote = nil
+            $0.awaitingSubtitleSourceChoice = false
+            $0.usedPlatformTranslation = false
             // The kept original stays when the video is kept: only a fresh download
             // or a new conversion attempt (which clears it as it starts) replaces it.
             if !skipDownload {
@@ -2658,6 +2697,8 @@ public final class PipelineRunner {
             $0.cloudRecognitionSubtitle = nil
             $0.translatedSubtitle = nil
             $0.screenTextNote = nil
+            $0.awaitingSubtitleSourceChoice = false
+            $0.usedPlatformTranslation = false
             // The same video is recognized again, so its kept original stays.
             $0.paidStagesStarted = []
             $0.resumePlan = nil
@@ -2889,6 +2930,215 @@ public final class PipelineRunner {
         }
     }
 
+    // MARK: - 视频自带的目标语言字幕
+
+    /// What the translation step does with the video's own target-language subtitle.
+    private enum PlatformTranslationOutcome {
+        /// No such subtitle, the task translates with AI, or it fell back to AI (with a note).
+        case notApplicable
+        /// The person has not chosen yet: the task waits for them.
+        case waitForChoice
+        /// The translation is this file. `reused`: it was already there, word for word.
+        case produced(URL, reused: Bool)
+        /// The platform file is unusable and the task may not pay for an AI translation.
+        case unavailable(String)
+    }
+
+    /// Turns the downloaded platform subtitle into this task's translation, named like an
+    /// AI translation (`<source stem>.<target>.srt`) so the library treats it as one, with
+    /// the subtitle document beside it. The source subtitle stays the task's source.
+    private func preparePlatformTranslation(
+        sourceSubtitle: URL,
+        downloadFiles: [URL],
+        context: RunContext
+    ) -> PlatformTranslationOutcome {
+        let id = context.id
+        let generation = context.generation
+        // The choice is read from the live task: the person may answer while it downloads.
+        guard context.mode.requiresTranslation,
+              let live = item(id), live.generation == generation,
+              let track = live.request.platformTargetTrack,
+              let use = live.request.platformTargetUse,
+              use != .ai else { return .notApplicable }
+        let settings = context.settings
+        let languageName = PlatformTargetSubtitle.languageName(for: settings.translationTargetLanguage)
+
+        func fallBack(missing: Bool) -> PlatformTranslationOutcome {
+            guard live.request.platformTargetAllowsAIFallback else {
+                return .unavailable(CoreL10n.t(
+                    missing ? L.PlatformSubtitles.noteMissingNoFallback : L.PlatformSubtitles.noteWrongScriptNoFallback,
+                    languageName
+                ))
+            }
+            let note = CoreL10n.t(
+                missing ? L.PlatformSubtitles.noteMissingUsedAI : L.PlatformSubtitles.noteWrongScriptUsedAI,
+                languageName
+            )
+            update(id, generation: generation) {
+                $0.screenTextNote = Self.statusText($0.screenTextNote, withNote: note)
+                // Nothing left to ask: the AI translation is the only way on.
+                if $0.request.platformTargetUse == .ask { $0.request = $0.request.withPlatformTargetUse(.ai) }
+            }
+            return .notApplicable
+        }
+
+        guard let file = Self.platformTargetSubtitleFile(in: downloadFiles, track: track, excluding: sourceSubtitle),
+              let raw = try? String(contentsOf: file, encoding: .utf8) else {
+            return fallBack(missing: true)
+        }
+        let targetCues = cleanCues(parseSubtitleCues(raw, fileName: file.lastPathComponent))
+        guard !targetCues.isEmpty else { return fallBack(missing: true) }
+        if PlatformTargetSubtitle.needsScriptCheck(rawLanguageCode: track.languageCode) {
+            let expected: ChineseScript = TranslationLanguage.normalizedScript(settings.translationTargetLanguage) == "zh-Hant"
+                ? .traditional : .simplified
+            guard ChineseScript.of(targetCues.map(\.text).joined(separator: "\n")) == expected else {
+                return fallBack(missing: false)
+            }
+        }
+        if use == .ask { return .waitForChoice }
+
+        let sourceCues = (try? String(contentsOf: sourceSubtitle, encoding: .utf8))
+            .map { cleanCues(parseSubtitleCues($0, fileName: sourceSubtitle.lastPathComponent)) } ?? []
+        let pairing = PlatformTranslationPairing.pair(source: sourceCues, target: targetCues)
+        let paired = pairing.passesGate
+        if settings.subtitleStyle == .bilingual, !paired {
+            let note = CoreL10n.t(L.PlatformSubtitles.notePairingFailed, languageName)
+            update(id, generation: generation) { $0.screenTextNote = Self.statusText($0.screenTextNote, withNote: note) }
+        }
+        var output = pairing.cues
+        for index in output.indices {
+            let translated = pairing.translatedLines[index]
+            let original = paired ? pairing.cues[index].text : ""
+            switch settings.subtitleStyle {
+            case .bilingual:
+                output[index].text = original.isEmpty ? translated : translated + "\n" + original
+            case .chineseOnly:
+                output[index].text = translated
+            }
+        }
+        let name = sourceSubtitle.lastPathComponent
+        let lowered = name.lowercased()
+        let stem = lowered.hasSuffix(".srt") || lowered.hasSuffix(".vtt") ? String(name.dropLast(4)) : name
+        let outputURL = sourceSubtitle.deletingLastPathComponent()
+            .appendingPathComponent(stem + TranslationLanguage.translatedSubtitleFileSuffix(for: settings.translationTargetLanguage))
+        let text = serializeSRT(output)
+        let reused = (try? String(contentsOf: outputURL, encoding: .utf8)) == text
+        if !reused {
+            do {
+                try text.write(to: outputURL, atomically: true, encoding: .utf8)
+            } catch {
+                return fallBack(missing: true)
+            }
+        }
+        let documentCues = paired
+            ? pairing.cues
+            : pairing.cues.map { SubtitleCue(index: $0.index, start: $0.start, end: $0.end, text: "") }
+        if !reused || Self.subtitleDocumentSidecar(forTranslatedSubtitle: outputURL) == nil {
+            ConfiguredTranslator.writeSubtitleDocumentSidecar(
+                cues: documentCues,
+                translatedLines: pairing.translatedLines.map { (text: $0, usedSourceFallback: false) },
+                style: settings.subtitleStyle,
+                targetLanguage: TranslationLanguage.normalizedScript(settings.translationTargetLanguage),
+                besideTranslatedSubtitle: outputURL
+            )
+        }
+        update(id, generation: generation) {
+            $0.stage = .translating
+            $0.statusText = nil
+            $0.isPostDownloadProcessing = false
+            $0.postDownloadProcessingKind = nil
+            $0.usedPlatformTranslation = true
+            $0.executedModels.translation = PlatformTargetSubtitle.executedLabel
+            if !$0.resultFiles.contains(outputURL) { $0.resultFiles.append(outputURL) }
+            if let sidecar = Self.subtitleDocumentSidecar(forTranslatedSubtitle: outputURL),
+               !$0.resultFiles.contains(sidecar) {
+                $0.resultFiles.append(sidecar)
+            }
+        }
+        completeProgressPhase(id, generation: generation, phase: .translate)
+        update(id, generation: generation) { $0.clearProgress() }
+        return .produced(outputURL, reused: reused)
+    }
+
+    /// The downloaded file of the platform target track: a subtitle named `….<code>.srt`
+    /// (or `.vtt`), never the source, a recognised subtitle or a translation.
+    nonisolated static func platformTargetSubtitleFile(in files: [URL], track: SubtitleChoice, excluding source: URL) -> URL? {
+        let code = track.languageCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let candidates = files.filter { file in
+            let name = file.lastPathComponent
+            return ["srt", "vtt"].contains(file.pathExtension.lowercased())
+                && file.standardizedFileURL != source.standardizedFileURL
+                && !TranslationLanguage.isTranslatedSubtitleFileName(name)
+                && !isLocalASRSubtitle(name) && !isCloudASRSubtitle(name) && !isImportedSubtitle(name)
+                && langCode(of: file) == code
+                && FileManager.default.fileExists(atPath: file.path)
+        }
+        return candidates.first { $0.pathExtension.lowercased() == "srt" } ?? candidates.first
+    }
+
+    /// The task stops before translating until the person says which subtitle to use. It
+    /// is listed as needing attention and keeps its job record (see `JobRecord.recordedStage`).
+    private func settleAwaitingSubtitleSourceChoice(_ id: UUID, generation: Int, files: [URL]) {
+        guard let current = item(id), current.generation == generation else { return }
+        guard !current.control.isCancelled, current.stage != .cancelling else { return }
+        let reason = CoreL10n.t(L.PlatformSubtitles.waitingForChoice)
+        update(id, generation: generation) {
+            $0.stage = .failed(reason)
+            $0.failure = MoongateCore.Failure(kind: .other, stage: .translate)
+            $0.awaitingSubtitleSourceChoice = true
+            $0.isPaused = false
+            $0.clearProgress()
+            $0.statusText = reason
+            $0.needsLogin = nil
+            $0.isPostDownloadProcessing = false
+            $0.postDownloadProcessingKind = nil
+            if !files.isEmpty { $0.resultFiles = files }
+            $0.task = nil
+        }
+        clearProgressTracking(id)
+    }
+
+    /// The person chose what to do with the video's own target-language subtitle. A task
+    /// still downloading reads the choice when it gets to translating; one that is waiting
+    /// for it carries on from the files it has. Returns false when there is nothing to choose.
+    @discardableResult
+    public func choosePlatformTargetSubtitle(_ id: UUID, use: PlatformTargetSubtitleUse) -> Bool {
+        guard use != .ask, let old = item(id), old.request.platformTargetTrack != nil else { return false }
+        let request = old.request.withPlatformTargetUse(use)
+        guard old.awaitingSubtitleSourceChoice, case .failed = old.stage else {
+            guard Self.isOpen(old.stage), old.stage != .cancelling else { return false }
+            update(id) { $0.request = request }
+            return true
+        }
+        let hasVideo = old.resultFiles.contains {
+            Self.videoExtensions.contains($0.pathExtension.lowercased())
+                && FileManager.default.fileExists(atPath: $0.path)
+        }
+        let refreshedSettings = retrySettingsRefresher?(old.settings) ?? old.settings
+        let newControl = TaskControlToken()
+        // It finishes later and is announced then.
+        notifiedTerminalIDs.remove(id)
+        update(id) {
+            $0.request = request
+            $0.settings = refreshedSettings
+            $0.control = newControl
+            $0.generation += 1
+            $0.stage = .queued
+            $0.isPaused = false
+            $0.clearProgress(resetOverall: true)
+            $0.isPostDownloadProcessing = false
+            $0.postDownloadProcessingKind = nil
+            $0.needsLogin = nil
+            $0.failure = nil
+            $0.statusText = nil
+            $0.screenTextNote = nil
+            $0.awaitingSubtitleSourceChoice = false
+            $0.skipDownloadWhenStarted = hasVideo
+            $0.task = nil
+        }
+        return beginRun(id: id)
+    }
+
     /// The person said Continue: the resumed task runs on and may pay again. Files it
     /// already has are reused, and results it already paid for are not paid for twice.
     @discardableResult
@@ -2913,6 +3163,8 @@ public final class PipelineRunner {
             $0.failure = nil
             $0.statusText = nil
             $0.screenTextNote = nil
+            $0.awaitingSubtitleSourceChoice = false
+            $0.usedPlatformTranslation = false
             // A kept video keeps its note; without one the task downloads again.
             if !hasVideo {
                 $0.playbackConversionNote = nil
@@ -3063,7 +3315,7 @@ public final class PipelineRunner {
         guard !completedItems.isEmpty else { return }
 
         let failedCount = terminalItems.filter {
-            if case .failed = $0.stage { return true }
+            if case .failed = $0.stage { return !$0.awaitingSubtitleSourceChoice }
             return false
         }.count
         let cancelledCount = terminalItems.filter { $0.stage == .cancelled }.count
@@ -3743,7 +3995,7 @@ public final class PipelineRunner {
     }
 
     /// 从字幕文件名 "<名>.<lang>.srt/.vtt" 解析出 lang code（无法解析返回 nil）。
-    private static func langCode(of file: URL) -> String? {
+    nonisolated static func langCode(of file: URL) -> String? {
         let stem = file.deletingPathExtension().lastPathComponent
         guard let dotIndex = stem.lastIndex(of: ".") else { return nil }
         return String(stem[stem.index(after: dotIndex)...]).lowercased()
@@ -3811,15 +4063,15 @@ public final class PipelineRunner {
         }
     }
 
-    private static func isLocalASRSubtitle(_ fileName: String) -> Bool {
+    private nonisolated static func isLocalASRSubtitle(_ fileName: String) -> Bool {
         fileName.lowercased().contains(".local-asr.")
     }
 
-    private static func isCloudASRSubtitle(_ fileName: String) -> Bool {
+    private nonisolated static func isCloudASRSubtitle(_ fileName: String) -> Bool {
         fileName.lowercased().contains(".cloud-asr.")
     }
 
-    private static func isImportedSubtitle(_ fileName: String) -> Bool {
+    private nonisolated static func isImportedSubtitle(_ fileName: String) -> Bool {
         fileName.lowercased().hasPrefix("imported-subtitle.")
     }
 

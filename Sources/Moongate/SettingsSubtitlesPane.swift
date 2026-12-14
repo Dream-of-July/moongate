@@ -9,9 +9,31 @@ extension SettingsView {
     @ViewBuilder
     var subtitlesPane: some View {
         styleSection
+        platformSubtitlesSection
         screenTextSection
         recognitionSection
         cloudRecognitionServiceSection
+    }
+
+    // MARK: 视频自带译文语言的字幕
+
+    /// 视频自带翻译目标语言的人工字幕时：每次询问、直接用、还是照常 AI 翻译。
+    private var platformSubtitlesSection: some View {
+        Section {
+            Picker(
+                localizer.t(
+                    L.PlatformSubtitles.settingTitle,
+                    PlatformSubtitleWording.languageName(draft.translationTargetLanguage, localizer: localizer)
+                ),
+                selection: $draft.platformTargetSubtitleChoice
+            ) {
+                Text(localizer.t(L.PlatformSubtitles.settingAsk)).tag(PlatformTargetSubtitlePreference.ask)
+                Text(localizer.t(L.PlatformSubtitles.settingUsePlatform)).tag(PlatformTargetSubtitlePreference.usePlatform)
+                Text(localizer.t(L.PlatformSubtitles.settingAITranslate)).tag(PlatformTargetSubtitlePreference.aiTranslate)
+            }
+        } footer: {
+            Text(localizer.t(L.PlatformSubtitles.settingFooter))
+        }
     }
 
     // MARK: 画面翻译

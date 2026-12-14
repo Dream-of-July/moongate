@@ -961,4 +961,27 @@ public enum L {
         public static let reasonNoSources = "L.Glosses.ReasonNoSources"
         public static let reasonUnreadableSidecar = "L.Glosses.ReasonUnreadableSidecar"
     }
+
+    /// The video's own target-language subtitle used instead of an AI translation (macOS).
+    public enum PlatformSubtitles {
+        public static let settingTitle = "L.PlatformSubtitles.SettingTitle"
+        public static let settingAsk = "L.PlatformSubtitles.SettingAsk"
+        public static let settingUsePlatform = "L.PlatformSubtitles.SettingUsePlatform"
+        public static let settingAITranslate = "L.PlatformSubtitles.SettingAITranslate"
+        public static let settingFooter = "L.PlatformSubtitles.SettingFooter"
+        public static let question = "L.PlatformSubtitles.Question"
+        public static let useOwn = "L.PlatformSubtitles.UseOwn"
+        public static let useAI = "L.PlatformSubtitles.UseAI"
+        public static let waitingForChoice = "L.PlatformSubtitles.WaitingForChoice"
+        public static let noteMissingUsedAI = "L.PlatformSubtitles.NoteMissingUsedAI"
+        public static let noteMissingNoFallback = "L.PlatformSubtitles.NoteMissingNoFallback"
+        public static let noteWrongScriptUsedAI = "L.PlatformSubtitles.NoteWrongScriptUsedAI"
+        public static let noteWrongScriptNoFallback = "L.PlatformSubtitles.NoteWrongScriptNoFallback"
+        public static let notePairingFailed = "L.PlatformSubtitles.NotePairingFailed"
+        public static let sourceLabel = "L.PlatformSubtitles.SourceLabel"
+        public static let retranslateWithAI = "L.PlatformSubtitles.RetranslateWithAI"
+        public static let languageZhHans = "L.PlatformSubtitles.LanguageZhHans"
+        public static let languageZhHant = "L.PlatformSubtitles.LanguageZhHant"
+        public static let languageEnglish = "L.PlatformSubtitles.LanguageEnglish"
+    }
 }
