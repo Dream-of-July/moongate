@@ -629,6 +629,14 @@ public enum L {
         public static let showActivity = "L.Library.ShowActivity"
         public static let goBack = "L.Library.GoBack"
         public static let openItem = "L.Library.OpenItem"
+        /// The built-in player: play a video that was left part way from its start.
+        public static let playFromBeginning = "L.Library.PlayFromBeginning"
+        /// Play, for a video that goes on where it was left.
+        public static let resumePlayback = "L.Library.ResumePlayback"
+        /// On the picture after it went back to where it was left; the time.
+        public static let resumedAt = "L.Library.ResumedAt"
+        /// VoiceOver on a cover: the time watched, then the length.
+        public static let watchedProgress = "L.Library.WatchedProgress"
         public static let largerCovers = "L.Library.LargerCovers"
         public static let smallerCovers = "L.Library.SmallerCovers"
 

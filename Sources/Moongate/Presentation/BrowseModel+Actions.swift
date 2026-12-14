@@ -11,6 +11,8 @@ enum BrowseItemCommand: Equatable {
     /// The one action that moves a video forward: start, pause, resume, sign
     /// in, update components, locate the file, play, download again…
     case primary(LibraryWorkspaceModel.ItemAction)
+    /// A video that was left part way: play it from the start instead.
+    case playFromBeginning
     case retry
     case cancel
     /// A queued task that has not started yet.
@@ -41,6 +43,8 @@ struct BrowseItemEntry: Equatable {
     let command: BrowseItemCommand
     let targets: [UUID]
     var isEnabled = true
+    /// Play goes on where the video was left, and says so.
+    var resumesPlayback = false
 }
 
 /// What the main window offers for some videos, in three groups that menus
@@ -64,6 +68,8 @@ struct BrowseItemActions: Equatable {
         var canTrash: (UUID) -> Bool
         /// What one video can export; looks at the disk.
         var exportOptions: (UUID) -> ItemExportOptions? = { _ in nil }
+        /// The built-in player remembers where the video was left.
+        var hasSavedPosition: (UUID) -> Bool = { _ in false }
     }
 
     var task: [BrowseItemEntry] = []
@@ -123,6 +129,13 @@ struct BrowseItemActions: Equatable {
             result.task.append(BrowseItemEntry(command: .retry, targets: [id]))
         } else if let primary {
             result.task.append(BrowseItemEntry(command: .primary(primary), targets: [id]))
+        }
+        // Play goes on where the video was left; the beginning is one item below.
+        if primary == .play, facts.hasSavedPosition(id), let index = result.task.firstIndex(where: {
+            $0.command == .primary(.play)
+        }) {
+            result.task[index].resumesPlayback = true
+            result.task.insert(BrowseItemEntry(command: .playFromBeginning, targets: [id]), at: index + 1)
         }
         if facts.canCancel(id) {
             result.task.append(BrowseItemEntry(command: .cancel, targets: [id]))
@@ -195,6 +208,8 @@ enum BrowseItemCall: Equatable {
     case perform(LibraryWorkspaceModel.ItemAction, UUID)
     /// The full page, which plays what it can.
     case open(UUID)
+    /// The full page, playing from the start.
+    case openFromBeginning(UUID)
     case cancelTask(UUID)
     case showQueuedOptions(UUID)
     case showReprocessOptions(UUID)
@@ -219,6 +234,8 @@ extension BrowseItemEntry {
         switch command {
         case .primary(let action):
             return targets.map { action == .play ? .open($0) : .perform(action, $0) }
+        case .playFromBeginning:
+            return targets.prefix(1).map { .openFromBeginning($0) }
         case .retry:
             return targets.map { .perform(.retry, $0) }
         case .cancel:
@@ -257,6 +274,7 @@ extension BrowseItemCommand {
     func title(localizer: Localizer) -> String {
         switch self {
         case .primary(let action): return LibraryDisplay.actionTitle(action, localizer: localizer)
+        case .playFromBeginning: return localizer.t(L.Library.playFromBeginning)
         case .retry: return localizer.t(L.Common.retry)
         case .cancel: return localizer.t(L.Library.cancelDownload)
         case .changeOptions: return localizer.t(L.Library.changeOptions)
@@ -314,7 +332,15 @@ extension BrowseModel {
     func itemActions(for ids: Set<UUID>) -> BrowseItemActions {
         let targets = BrowseCommandAvailability.targets(selection: ids, openItemID: nil, order: commandOrder)
             .filter { workspace.item(for: $0) != nil }
-        return BrowseItemActions.evaluate(targets, facts: workspace.browseItemFacts)
+        return BrowseItemActions.evaluate(targets, facts: itemFacts)
+    }
+
+    /// The workspace's facts, and what the player remembers.
+    var itemFacts: BrowseItemActions.Facts {
+        var facts = workspace.browseItemFacts
+        let positions = playbackPositions
+        facts.hasSavedPosition = { positions.position(for: $0) != nil }
+        return facts
     }
 
     /// Carries out a command. Moving to the Trash is handed back to the
@@ -324,6 +350,7 @@ extension BrowseModel {
             switch call {
             case .perform(let action, let id): perform(action, on: id)
             case .open(let id): open(id)
+            case .openFromBeginning(let id): open(id, fromBeginning: true)
             case .cancelTask(let id): workspace.cancelTask(for: id)
             case .showQueuedOptions(let id): workspace.showQueuedOptions(for: id)
             case .showReprocessOptions(let id): workspace.showReprocessOptions(for: id)

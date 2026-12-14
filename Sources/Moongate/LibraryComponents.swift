@@ -444,6 +444,7 @@ extension BrowseItemEntry {
     /// components says so when they are outdated.
     @MainActor
     func title(localizer: Localizer, componentsOutdated: (UUID) -> Bool) -> String {
+        if resumesPlayback { return localizer.t(L.Library.resumePlayback) }
         guard case .primary(let action) = command, let id = targets.first else {
             return command.title(localizer: localizer)
         }

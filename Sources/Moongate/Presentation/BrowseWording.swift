@@ -42,6 +42,12 @@ enum BrowseAccessibility {
             parts.append(activity.detail)
         }
         if card.failure == nil, let note = card.note { parts.append(note) }
+        if card.showsWatchedProgress, let watched = card.watched {
+            parts.append(localizer.t(
+                L.Library.watchedProgress,
+                Transcript.timeLabel(watched.seconds), Transcript.timeLabel(watched.duration)
+            ))
+        }
         if card.isPinned { parts.append(localizer.t(L.Library.alreadyPinned)) }
         var seen = Set<String>()
         return parts

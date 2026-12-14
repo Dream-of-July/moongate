@@ -3,14 +3,16 @@ import SwiftUI
 
 /// AVKit's player with the system controls, showing the session's player and
 /// its soft subtitle. It stops when the view goes away, and an explicit Play
-/// request starts playback exactly once. The session pauses it when the main
-/// window is hidden.
+/// request starts playback exactly once, where the video was left or from the
+/// beginning. The session pauses it when the main window is hidden.
 struct NativeVideoPlayer: NSViewRepresentable {
     let session: PlaybackSession
     /// The session's player, passed in so a new one updates the view.
     let player: AVPlayer
     let appearance: SubtitleOverlayAppearance
     let playbackRequestID: UUID?
+    /// The request asks for the beginning, not for where the video was left.
+    var playsFromBeginning = false
     let onPlaybackRequestHandled: (UUID) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -35,7 +37,9 @@ struct NativeVideoPlayer: NSViewRepresentable {
         session.attachView()
         context.coordinator.session = session
         context.coordinator.overlay = host
-        context.coordinator.handle(playbackRequestID, in: playerView, onHandled: onPlaybackRequestHandled)
+        context.coordinator.handle(
+            playbackRequestID, fromBeginning: playsFromBeginning, in: playerView, onHandled: onPlaybackRequestHandled
+        )
         return playerView
     }
 
@@ -47,7 +51,9 @@ struct NativeVideoPlayer: NSViewRepresentable {
         if let overlay = context.coordinator.overlay, overlay.rootView.appearance != appearance {
             overlay.rootView = SubtitleOverlayView(session: session, appearance: appearance)
         }
-        context.coordinator.handle(playbackRequestID, in: playerView, onHandled: onPlaybackRequestHandled)
+        context.coordinator.handle(
+            playbackRequestID, fromBeginning: playsFromBeginning, in: playerView, onHandled: onPlaybackRequestHandled
+        )
     }
 
     static func dismantleNSView(_ playerView: AVPlayerView, coordinator: Coordinator) {
@@ -64,11 +70,20 @@ struct NativeVideoPlayer: NSViewRepresentable {
         weak var overlay: SubtitleOverlayHost?
         private var handledPlaybackRequestID: UUID?
 
-        func handle(_ playbackRequestID: UUID?, in playerView: AVPlayerView, onHandled: (UUID) -> Void) {
+        func handle(
+            _ playbackRequestID: UUID?, fromBeginning: Bool = false, in playerView: AVPlayerView,
+            onHandled: (UUID) -> Void
+        ) {
             guard let playbackRequestID, handledPlaybackRequestID != playbackRequestID,
                   let player = playerView.player else { return }
             handledPlaybackRequestID = playbackRequestID
-            player.play()
+            if let session, session.player === player {
+                // The session plays once the start position is set.
+                session.startPlayback(fromBeginning: fromBeginning)
+            } else {
+                if fromBeginning { player.seek(to: .zero) }
+                player.play()
+            }
             onHandled(playbackRequestID)
         }
     }

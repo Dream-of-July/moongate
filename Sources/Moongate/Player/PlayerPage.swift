@@ -28,10 +28,17 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
                     player: player,
                     appearance: appearance,
                     playbackRequestID: playbackRequestID,
+                    playsFromBeginning: playbackRequest?.fromBeginning == true,
                     onPlaybackRequestHandled: { requestID in
                         DispatchQueue.main.async { workspace.consumePlaybackRequest(id: requestID) }
                     }
                 )
+                // Over the picture, not inside AVKit's overlay, so it can be
+                // clicked; at the top, clear of the subtitles and the controls.
+                .overlay(alignment: .topLeading) {
+                    ResumeNoticeChip(session: session)
+                        .padding(Spacing.xl)
+                }
             } else if isPlayable || (files.videoExists && files.embeddedPlayback == .checking) {
                 ProgressView()
             } else {
@@ -75,6 +82,7 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
 
     private func syncSession() {
         session.setAppearance(appearance)
+        session.trackPositions(of: itemID, in: browse.playbackPositions)
         session.setVideo(isPlayable ? files.videoURL : nil, hasBurnedSubtitles: files.videoHasBurnedSubtitles)
         if let source = workspace.subtitleSource(for: itemID) {
             session.loadSubtitle(
@@ -118,10 +126,12 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
         }
     }
 
-    private var playbackRequestID: UUID? {
+    private var playbackRequest: LibraryWorkspaceModel.PlaybackRequest? {
         guard let request = workspace.playbackRequest, request.itemID == itemID else { return nil }
-        return request.requestID
+        return request
     }
+
+    private var playbackRequestID: UUID? { playbackRequest?.requestID }
 
     // MARK: Not playable here
 
@@ -206,6 +216,44 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
             }
         }
         .controlSize(.large)
+    }
+}
+
+/// "Resumed at 1:30" and Play from Beginning, briefly, after a video went
+/// back to where it was left. It goes after a few seconds, or when the
+/// person moves the time themselves.
+struct ResumeNoticeChip: View {
+    let session: PlaybackSession
+    @EnvironmentObject private var localizer: Localizer
+
+    static let visibleSeconds: Double = 6
+
+    var body: some View {
+        ZStack {
+            if let notice = session.resumeNotice {
+                GlassEffectContainer(spacing: Spacing.sm) {
+                    HStack(spacing: Spacing.sm) {
+                        Text(localizer.t(L.Library.resumedAt, Transcript.timeLabel(notice.seconds)))
+                            .monospacedDigit()
+                            .padding(.horizontal, Spacing.lg)
+                            .padding(.vertical, Spacing.sm)
+                            .glassEffect(.regular, in: .capsule)
+                        // Neutral glass: no accent over the picture.
+                        Button(localizer.t(L.Library.playFromBeginning), systemImage: "backward.end") {
+                            session.restartFromBeginning()
+                        }
+                        .buttonStyle(.glass)
+                    }
+                }
+                .font(.callout)
+                .transition(.opacity)
+                .task(id: notice.id) {
+                    try? await Task.sleep(for: .seconds(Self.visibleSeconds))
+                    session.dismissResumeNotice(notice.id)
+                }
+            }
+        }
+        .animation(.smooth(duration: 0.25), value: session.resumeNotice?.id)
     }
 }
 

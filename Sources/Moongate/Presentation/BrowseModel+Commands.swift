@@ -78,6 +78,22 @@ struct BrowseCommandAvailability: Equatable {
     }
 }
 
+/// What Play from Beginning in the Video menu acts on: on a video's page its
+/// player, in the library the one selected video whose place is remembered.
+enum PlayFromBeginningTarget: Equatable {
+    case openPlayer
+    case item(UUID)
+
+    static func resolve(page: BrowsePage, hasPlayer: Bool, actions: BrowseItemActions) -> PlayFromBeginningTarget? {
+        switch page {
+        case .player:
+            return hasPlayer ? .openPlayer : nil
+        case .library:
+            return actions.entry(.playFromBeginning)?.targets.first.map { .item($0) }
+        }
+    }
+}
+
 // MARK: - Pages
 
 /// The two pages of the main window, as the inspector and Find see them.

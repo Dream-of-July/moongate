@@ -98,7 +98,8 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
     /// behaviour test in MainWindowTests.
     func testPlayRecordsAnExplicitRequest() throws {
         let model = try source("LibraryWorkspaceModel.swift")
-        XCTAssertTrue(model.contains("playbackRequest = PlaybackRequest(itemID: itemID)"))
+        // The request also says whether to start from the beginning (续播).
+        XCTAssertTrue(model.contains("playbackRequest = PlaybackRequest(itemID: itemID, fromBeginning: fromBeginning)"))
     }
 
     // MARK: 检查器

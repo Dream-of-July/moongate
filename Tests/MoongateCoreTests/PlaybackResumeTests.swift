@@ -1,0 +1,443 @@
+import AppKit
+import AVKit
+import MoongateCore
+import MoongateMobileCore
+import XCTest
+@testable import Moongate
+
+/// Where a video was left: the rules, the store, and the player going back
+/// there (or to the beginning).
+final class PlaybackResumePolicyTests: XCTestCase {
+    func testNothingBeforeTenSecondsIsWorthResuming() {
+        XCTAssertEqual(PlaybackResumePolicy.save(9.9, duration: 600), .clear)
+        XCTAssertEqual(PlaybackResumePolicy.save(10, duration: 600), .save)
+        XCTAssertNil(PlaybackResumePolicy.save(90, duration: nil), "Unknown length: change nothing")
+        XCTAssertNil(PlaybackResumePolicy.save(90, duration: 0))
+    }
+
+    func testTheEndCountsAsWatchedInProportionToTheLength() {
+        XCTAssertEqual(PlaybackResumePolicy.endWindow(duration: 120), 6, accuracy: 0.001, "A two-minute song: 6 s")
+        XCTAssertEqual(PlaybackResumePolicy.endWindow(duration: 60), 5, "Never less than 5 s")
+        XCTAssertEqual(PlaybackResumePolicy.endWindow(duration: 3600), 30, "Never more than 30 s")
+        XCTAssertTrue(PlaybackResumePolicy.isFinished(114, duration: 120))
+        XCTAssertFalse(PlaybackResumePolicy.isFinished(113.9, duration: 120))
+        XCTAssertEqual(PlaybackResumePolicy.save(114, duration: 120), .clear, "Finished: start over next time")
+        XCTAssertEqual(PlaybackResumePolicy.save(3569, duration: 3600), .save)
+        XCTAssertEqual(PlaybackResumePolicy.save(3570, duration: 3600), .clear)
+    }
+
+    func testALengthThatDiffersByMoreThanTwoSecondsOrOnePercentIsAnotherFile() {
+        XCTAssertTrue(PlaybackResumePolicy.sameVideo(storedDuration: 100, currentDuration: 102))
+        XCTAssertFalse(PlaybackResumePolicy.sameVideo(storedDuration: 100, currentDuration: 102.5))
+        XCTAssertTrue(PlaybackResumePolicy.sameVideo(storedDuration: 600, currentDuration: 605.9), "1 % of ten minutes")
+        XCTAssertFalse(PlaybackResumePolicy.sameVideo(storedDuration: 600, currentDuration: 610))
+    }
+
+    func testResumingChecksTheFileAndThePlace() {
+        let position = PlaybackPosition(seconds: 90, duration: 600, savedAt: Date())
+        XCTAssertEqual(PlaybackResumePolicy.resume(position, duration: 600.4), .resume(90))
+        XCTAssertEqual(PlaybackResumePolicy.resume(position, duration: 300), .discard, "Another file")
+        XCTAssertEqual(PlaybackResumePolicy.resume(position, duration: nil), .keep, "Not sure: keep it, start at 0")
+        let nearEnd = PlaybackPosition(seconds: 590, duration: 600, savedAt: Date())
+        XCTAssertEqual(PlaybackResumePolicy.resume(nearEnd, duration: 600), .discard)
+    }
+}
+
+@MainActor
+final class PlaybackPositionStoreTests: XCTestCase {
+    private var suite = ""
+    private var defaults: UserDefaults!
+
+    override func setUp() async throws {
+        suite = "PlaybackPositionStoreTests.\(UUID().uuidString)"
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    }
+
+    override func tearDown() async throws {
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    func testAPositionIsReadBackByTheNextLaunch() {
+        let id = UUID()
+        PlaybackPositionStore(defaults: defaults).record(90, duration: 600, for: id, commits: true)
+        let again = PlaybackPositionStore(defaults: defaults)
+        XCTAssertEqual(again.position(for: id)?.seconds, 90)
+        XCTAssertEqual(again.position(for: id)?.duration, 600)
+        XCTAssertNil(again.position(for: UUID()))
+    }
+
+    func testOnlyCommittedSavesRedrawTheCovers() {
+        let store = PlaybackPositionStore(defaults: defaults)
+        let id = UUID()
+        store.record(30, duration: 600, for: id, commits: false)
+        XCTAssertEqual(store.revision, 0, "Saves while playing do not redraw the grid")
+        XCTAssertEqual(store.position(for: id)?.seconds, 30)
+        store.record(40, duration: 600, for: id, commits: true)
+        XCTAssertEqual(store.revision, 1)
+        store.remove(id)
+        XCTAssertEqual(store.revision, 2, "Forgetting is shown too")
+        store.remove(id)
+        XCTAssertEqual(store.revision, 2, "Nothing to forget, nothing to redraw")
+    }
+
+    func testTheStartAndTheEndForgetThePosition() {
+        let store = PlaybackPositionStore(defaults: defaults)
+        let id = UUID()
+        store.record(90, duration: 600, for: id, commits: true)
+        store.record(5, duration: 600, for: id, commits: true)
+        XCTAssertNil(store.position(for: id), "Back near the start")
+        store.record(90, duration: 600, for: id, commits: true)
+        store.record(595, duration: 600, for: id, commits: true)
+        XCTAssertNil(store.position(for: id), "Watched to the end")
+        store.record(90, duration: 600, for: id, commits: true)
+        store.record(200, duration: nil, for: id, commits: true)
+        XCTAssertEqual(store.position(for: id)?.seconds, 90, "An unknown length changes nothing")
+    }
+
+    func testTheOldestPositionsGoBeyondTheCap() {
+        var clock = Date(timeIntervalSince1970: 0)
+        let store = PlaybackPositionStore(defaults: defaults, now: { clock })
+        let ids = (0...PlaybackPositionStore.capacity).map { _ in UUID() }
+        for id in ids {
+            clock += 1
+            store.record(60, duration: 600, for: id, commits: false)
+        }
+        XCTAssertEqual(store.count, PlaybackPositionStore.capacity)
+        XCTAssertNil(store.position(for: ids[0]), "The oldest went")
+        XCTAssertNotNil(store.position(for: ids[1]))
+        XCTAssertNotNil(store.position(for: ids.last!))
+        XCTAssertEqual(PlaybackPositionStore(defaults: defaults).count, PlaybackPositionStore.capacity)
+    }
+
+    func testUnreadableDataIsForgottenAndOnlyIdsAndNumbersAreKept() throws {
+        defaults.set(Data("not json".utf8), forKey: PlaybackPositionStore.key)
+        let store = PlaybackPositionStore(defaults: defaults)
+        XCTAssertEqual(store.count, 0)
+        let id = UUID()
+        store.record(90, duration: 600, for: id, commits: true)
+        let data = try XCTUnwrap(defaults.data(forKey: PlaybackPositionStore.key))
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: [String: Any]])
+        XCTAssertEqual(Array(raw.keys), [id.uuidString])
+        XCTAssertEqual(Set(raw[id.uuidString]!.keys), ["seconds", "duration", "savedAt"])
+    }
+}
+
+@MainActor
+final class PlaybackResumeSessionTests: XCTestCase {
+    /// The player's clock and the seeks it was asked for; a player without a
+    /// file never moves by itself.
+    private final class FakeClock {
+        var time: Double = 0
+        var now = Date(timeIntervalSince1970: 1_000)
+        var seeks: [Double] = []
+    }
+
+    private var suite = ""
+    private var defaults: UserDefaults!
+    private var store: PlaybackPositionStore!
+    private let itemID = UUID()
+    private let url = URL(fileURLWithPath: "/nonexistent-resume.mp4")
+
+    override func setUp() async throws {
+        suite = "PlaybackResumeSessionTests.\(UUID().uuidString)"
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        store = PlaybackPositionStore(defaults: defaults)
+    }
+
+    override func tearDown() async throws {
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    private func makeSession() -> (PlaybackSession, FakeClock) {
+        let session = PlaybackSession(defaults: defaults)
+        let clock = FakeClock()
+        session.playerTime = { _ in clock.time }
+        session.now = { clock.now }
+        session.startSeeker = { _, seconds, done in
+            clock.seeks.append(seconds)
+            clock.time = seconds
+            done()
+        }
+        session.trackPositions(of: itemID, in: store)
+        return (session, clock)
+    }
+
+    private func leftAt(_ seconds: Double, of duration: Double = 600) {
+        store.record(seconds, duration: duration, for: itemID, commits: true)
+    }
+
+    private func waitUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
+        for _ in 0..<200 where !condition() {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(condition(), file: file, line: line)
+    }
+
+    func testPlayWaitsForTheResumePointSoNothingIsHeardFromZero() throws {
+        leftAt(90)
+        let (session, clock) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        let player = try XCTUnwrap(session.player)
+
+        session.startPlayback()
+        XCTAssertEqual(player.rate, 0, "Not before the player is at 1:30")
+        session.itemBecameReady(duration: 600)
+        XCTAssertEqual(clock.seeks, [90])
+        XCTAssertEqual(player.rate, 1, "Plays once it is there")
+        XCTAssertEqual(session.resumeNotice?.seconds, 90, "Says so on the picture")
+    }
+
+    func testARestoredPageGoesBackToThePlaceWithoutPlaying() throws {
+        leftAt(90)
+        let (session, clock) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.itemBecameReady(duration: 600)
+        XCTAssertEqual(clock.seeks, [90])
+        XCTAssertEqual(try XCTUnwrap(session.player).rate, 0)
+        XCTAssertNotNil(session.resumeNotice)
+    }
+
+    func testAnotherFileStartsAtTheBeginningAndForgetsThePlace() throws {
+        leftAt(90)
+        let (session, clock) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.itemBecameReady(duration: 300)
+        XCTAssertEqual(clock.seeks, [])
+        XCTAssertNil(store.position(for: itemID))
+        XCTAssertNil(session.resumeNotice, "Only said when it resumed")
+        session.startPlayback()
+        XCTAssertEqual(try XCTUnwrap(session.player).rate, 1)
+    }
+
+    func testAnUnknownLengthStartsAtTheBeginningButKeepsThePlace() {
+        leftAt(90)
+        let (session, clock) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.itemBecameReady(duration: nil)
+        XCTAssertEqual(clock.seeks, [])
+        XCTAssertEqual(store.position(for: itemID)?.seconds, 90)
+    }
+
+    func testPlayFromBeginningForgetsThePlaceAndPlays() throws {
+        leftAt(90)
+        let (session, _) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.itemBecameReady(duration: 600)
+        session.restartFromBeginning()
+        XCTAssertNil(store.position(for: itemID))
+        XCTAssertNil(session.resumeNotice)
+        XCTAssertEqual(try XCTUnwrap(session.player).rate, 1)
+    }
+
+    func testARequestFromTheBeginningBeforeTheVideoIsReadyNeverSeeksToTheOldPlace() throws {
+        leftAt(90)
+        let (session, clock) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        let view = AVPlayerView()
+        view.player = session.player
+        let coordinator = NativeVideoPlayer.Coordinator()
+        coordinator.session = session
+        coordinator.handle(UUID(), fromBeginning: true, in: view, onHandled: { _ in })
+        XCTAssertNil(store.position(for: itemID))
+        XCTAssertEqual(try XCTUnwrap(session.player).rate, 1)
+        session.itemBecameReady(duration: 600)
+        XCTAssertEqual(clock.seeks, [], "Stays at the beginning")
+        XCTAssertNil(session.resumeNotice)
+    }
+
+    func testLeavingSavesWhereTheVideoIsButNotTheZeroItOpenedAt() {
+        leftAt(90)
+        let (first, _) = makeSession()
+        first.setVideo(url, hasBurnedSubtitles: false)
+        first.close()
+        XCTAssertEqual(store.position(for: itemID)?.seconds, 90, "Left before it was ready: kept")
+
+        let (second, clock) = makeSession()
+        second.setVideo(url, hasBurnedSubtitles: false)
+        second.itemBecameReady(duration: 600)
+        clock.time = 120
+        let revision = store.revision
+        second.close()
+        XCTAssertEqual(store.position(for: itemID)?.seconds, 120)
+        XCTAssertEqual(store.revision, revision + 1, "The cover shows it")
+    }
+
+    func testPlayingSavesEveryFiveSecondsWithoutRedrawingTheGrid() {
+        let (session, clock) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.itemBecameReady(duration: 600)
+        session.startPlayback()
+        let revision = store.revision
+
+        clock.time = 30
+        session.updateTime(30)
+        XCTAssertEqual(store.position(for: itemID)?.seconds, 30)
+        clock.time = 31
+        clock.now += 4.9
+        session.updateTime(31)
+        XCTAssertEqual(store.position(for: itemID)?.seconds, 30, "Not yet")
+        clock.time = 32
+        clock.now += 0.1
+        session.updateTime(32)
+        XCTAssertEqual(store.position(for: itemID)?.seconds, 32)
+        XCTAssertEqual(store.revision, revision, "Periodic saves are not commits")
+    }
+
+    func testAnotherFileOfTheSameVideoGoesOnWhereTheFirstWas() throws {
+        let (session, clock) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.itemBecameReady(duration: 600)
+        session.startPlayback()
+        clock.time = 200
+
+        session.setVideo(URL(fileURLWithPath: "/nonexistent-burned.mp4"), hasBurnedSubtitles: true)
+        XCTAssertEqual(store.position(for: itemID)?.seconds, 200, "Saved before the switch")
+        let player = try XCTUnwrap(session.player)
+        XCTAssertEqual(player.rate, 0, "Not from zero")
+        session.itemBecameReady(duration: 600)
+        XCTAssertEqual(clock.seeks, [200])
+        XCTAssertEqual(player.rate, 1, "Was playing, plays on")
+        XCTAssertNil(session.resumeNotice, "Nothing to say: it never stopped")
+    }
+
+    func testWatchingToTheEndForgetsThePlace() async throws {
+        let (session, clock) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.itemBecameReady(duration: 600)
+        clock.time = 300
+        session.savePosition(commits: true)
+        XCTAssertNotNil(store.position(for: itemID))
+        NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: session.player?.currentItem)
+        await waitUntil { store.position(for: itemID) == nil }
+    }
+
+    func testPausingAndQuittingSave() async throws {
+        let (session, clock) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.itemBecameReady(duration: 600)
+        session.startPlayback()
+        clock.time = 150
+        try XCTUnwrap(session.player).pause()
+        await waitUntil { store.position(for: itemID)?.seconds == 150 }
+
+        clock.time = 160
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        XCTAssertEqual(store.position(for: itemID)?.seconds, 160, "Saved before the app is gone")
+    }
+
+    func testTheNoticeGoesWhenThePersonMovesTheTime() {
+        leftAt(90)
+        let (session, _) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.itemBecameReady(duration: 600)
+        session.updateTime(90.04)
+        XCTAssertNotNil(session.resumeNotice, "Playing on keeps it")
+        session.updateTime(140)
+        XCTAssertNil(session.resumeNotice, "A jump on AVKit's bar dismisses it")
+
+        let (other, _) = makeSession()
+        other.setVideo(url, hasBurnedSubtitles: false)
+        other.itemBecameReady(duration: 600)
+        let notice = other.resumeNotice
+        other.dismissResumeNotice(UUID())
+        XCTAssertEqual(other.resumeNotice, notice, "An older timer does not hide a newer notice")
+        other.seek(to: 10)
+        XCTAssertNil(other.resumeNotice, "A cue picked in the transcript dismisses it")
+    }
+}
+
+/// Play from Beginning in the context menu and the Video menu, the cover's
+/// watched line and what VoiceOver says about it.
+@MainActor
+final class PlaybackResumeCommandTests: XCTestCase {
+    private let done = UUID()
+    private let running = UUID()
+
+    private func facts(saved: Set<UUID>) -> BrowseItemActions.Facts {
+        let done = done
+        return BrowseItemActions.Facts(
+            primaryAction: { $0 == done ? .play : .pause },
+            offersSecondaryRetry: { _ in false },
+            canCancel: { $0 != done },
+            hasEditableQueuedOptions: { _ in false },
+            canReprocess: { $0 == done },
+            hasFile: { $0 == done },
+            hasSourceLink: { _ in false },
+            isPinned: { _ in false },
+            canRemove: { $0 == done },
+            canTrash: { $0 == done },
+            hasSavedPosition: { saved.contains($0) }
+        )
+    }
+
+    func testAVideoLeftPartWayOffersResumeAndTheBeginning() {
+        let localizer = Localizer(language: .zhHans)
+        let result = BrowseItemActions.evaluate([done], facts: facts(saved: [done]))
+        XCTAssertEqual(result.task.map(\.command), [.primary(.play), .playFromBeginning, .reprocess])
+        XCTAssertEqual(result.task[0].title(localizer: localizer, componentsOutdated: { _ in false }), "继续播放")
+        XCTAssertEqual(result.task[1].title(localizer: localizer, componentsOutdated: { _ in false }), "从头播放")
+        XCTAssertEqual(result.task[0].calls, [.open(done)])
+        XCTAssertEqual(result.task[1].calls, [.openFromBeginning(done)])
+    }
+
+    func testPlayFromBeginningNeedsOneVideoThatPlaysAndARememberedPlace() {
+        let localizer = Localizer(language: .zhHans)
+        let fresh = BrowseItemActions.evaluate([done], facts: facts(saved: []))
+        XCTAssertNil(fresh.entry(.playFromBeginning))
+        XCTAssertEqual(fresh.task[0].title(localizer: localizer, componentsOutdated: { _ in false }), "播放")
+        XCTAssertNil(BrowseItemActions.evaluate([running], facts: facts(saved: [running])).entry(.playFromBeginning),
+                     "Its action is not Play")
+        XCTAssertNil(BrowseItemActions.evaluate([done, running], facts: facts(saved: [done])).entry(.playFromBeginning),
+                     "Not for several videos")
+    }
+
+    func testTheVideoMenuActsOnTheOpenPlayerOrTheSelectedVideo() {
+        let offered = BrowseItemActions.evaluate([done], facts: facts(saved: [done]))
+        let fresh = BrowseItemActions.evaluate([done], facts: facts(saved: []))
+        XCTAssertEqual(PlayFromBeginningTarget.resolve(page: .player, hasPlayer: true, actions: fresh), .openPlayer)
+        XCTAssertNil(PlayFromBeginningTarget.resolve(page: .player, hasPlayer: false, actions: offered),
+                     "Nothing plays on this page")
+        XCTAssertEqual(PlayFromBeginningTarget.resolve(page: .library, hasPlayer: false, actions: offered), .item(done))
+        XCTAssertNil(PlayFromBeginningTarget.resolve(page: .library, hasPlayer: false, actions: fresh))
+    }
+
+    func testTheNewTitlesDoNotReuseTheTaskWordsAndAreInOneLanguage() {
+        let keys = [L.Library.playFromBeginning, L.Library.resumePlayback]
+        for language in [ResolvedLanguage.zhHans, .zhHant, .en] {
+            let taken = [L.Library.restart, L.Library.continueTask, L.Library.play]
+                .map { LocalizedStrings.string($0, language: language) }
+            for key in keys {
+                let title = LocalizedStrings.string(key, language: language)
+                XCTAssertFalse(taken.contains(title), "\(language) \(key): \(title)")
+            }
+        }
+        for key in keys + [L.Library.resumedAt, L.Library.watchedProgress] {
+            XCTAssertNil(LocalizedStrings.string(key, language: .zhHans).range(of: "[A-Za-z]", options: .regularExpression), key)
+            XCTAssertNil(LocalizedStrings.string(key, language: .en).range(of: "\\p{Han}", options: .regularExpression), key)
+        }
+        XCTAssertEqual(Localizer(language: .zhHans).t(L.Library.resumedAt, "1:30"), "已从 1:30 继续")
+    }
+
+    private func card(watched: PlaybackPosition?, activity: ItemCard.Activity? = nil) -> ItemCard {
+        ItemCard(
+            id: UUID(), title: "A Video", coverURL: nil,
+            status: LibraryStatusLine(text: "Done", symbol: "", tone: .normal),
+            activity: activity, failure: nil, isPinned: false, site: "",
+            addedAt: Date(timeIntervalSince1970: 0), watched: watched
+        )
+    }
+
+    func testTheCoverShowsAndSaysHowFarItWasWatchedUnlessATaskRuns() {
+        let localizer = Localizer(language: .en)
+        let watched = PlaybackPosition(seconds: 90, duration: 600, savedAt: Date())
+        let left = card(watched: watched)
+        XCTAssertTrue(left.showsWatchedProgress)
+        XCTAssertEqual(left.watched?.fraction ?? 0, 0.15, accuracy: 0.0001)
+        XCTAssertEqual(BrowseAccessibility.coverValue(left, localizer: localizer), "Done, Watched 1:30 of 10:00")
+
+        let working = card(watched: watched, activity: .init(progress: 0.5, isPaused: false, detail: ""))
+        XCTAssertFalse(working.showsWatchedProgress, "The task's bar comes first")
+        XCTAssertFalse(BrowseAccessibility.coverValue(working, localizer: localizer).contains("Watched"))
+        XCTAssertFalse(card(watched: nil).showsWatchedProgress)
+    }
+}

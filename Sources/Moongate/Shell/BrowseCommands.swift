@@ -57,7 +57,7 @@ extension BrowseCommandTarget {
 
     /// The task and Trash commands for the same videos as `availability`.
     func itemActions(for availability: BrowseCommandAvailability) -> BrowseItemActions {
-        BrowseItemActions.evaluate(availability.targets, facts: workspace.browseItemFacts)
+        BrowseItemActions.evaluate(availability.targets, facts: browse.itemFacts)
     }
 
     func run(_ entry: BrowseItemEntry?) {
@@ -79,7 +79,10 @@ struct BrowseCommands: Commands {
             SubtitleMenuItems(target: target, focusedSession: session, localizer: localizer)
         }
         CommandMenu(localizer.t(L.Library.menuVideo)) {
-            BrowseVideoMenuItems(target: target, localizer: localizer)
+            BrowseVideoMenuItems(
+                target: target, focusedSession: session, positions: target?.browse.playbackPositions ?? .shared,
+                localizer: localizer
+            )
         }
         CommandGroup(after: .importExport) {
             BrowseFileMenuItems(target: target, localizer: localizer)
@@ -244,6 +247,9 @@ private struct SubtitleMenuItems: View {
 
 private struct BrowseVideoMenuItems: View {
     let target: BrowseCommandTarget?
+    let focusedSession: PlaybackSession?
+    /// Redraws Play from Beginning when a position is saved or forgotten.
+    @ObservedObject var positions: PlaybackPositionStore
     @ObservedObject var localizer: Localizer
 
     var body: some View {
@@ -267,6 +273,18 @@ private struct BrowseVideoMenuItems: View {
         }
         .keyboardShortcut(.downArrow, modifiers: .command)
         .disabled(!availability.canOpen)
+
+        let restart = PlayFromBeginningTarget.resolve(
+            page: availability.page, hasPlayer: focusedSession?.player != nil, actions: actions
+        )
+        Button(localizer.t(L.Library.playFromBeginning)) {
+            switch restart {
+            case .openPlayer?: focusedSession?.restartFromBeginning()
+            case .item(let id)?: target?.browse.open(id, fromBeginning: true)
+            case nil: break
+            }
+        }
+        .disabled(restart == nil)
 
         Divider()
 

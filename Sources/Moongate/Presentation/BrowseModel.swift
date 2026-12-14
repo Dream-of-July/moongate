@@ -22,6 +22,11 @@ struct ItemCard: Identifiable, Equatable {
     /// One line a finished video still has to say (its on-screen text was not
     /// translated, or only text was sent). Shown in place of site and date.
     var note: String? = nil
+    /// Where the video was left in the built-in player, if it is remembered.
+    var watched: PlaybackPosition? = nil
+
+    /// The watched line under the cover: not while a task's bar is there.
+    var showsWatchedProgress: Bool { activity == nil && (watched?.fraction ?? 0) > 0 }
 
     struct Activity: Equatable {
         /// The last known amount; totals such as the toolbar's keep using it.
@@ -109,6 +114,8 @@ final class BrowseModel: ObservableObject {
     }
 
     @ObservationIgnored let workspace: LibraryWorkspaceModel
+    /// Where each video was left in the built-in player.
+    @ObservationIgnored let playbackPositions: PlaybackPositionStore
     @ObservationIgnored private let localizer: Localizer
     @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored private var subscriptions = Set<AnyCancellable>()
@@ -117,15 +124,22 @@ final class BrowseModel: ObservableObject {
     private static let layoutKey = "browse.layout"
     private static let orderKey = "browse.order"
 
-    init(workspace: LibraryWorkspaceModel, localizer: Localizer, defaults: UserDefaults = .standard) {
+    init(
+        workspace: LibraryWorkspaceModel,
+        localizer: Localizer,
+        defaults: UserDefaults = .standard,
+        playbackPositions: PlaybackPositionStore? = nil
+    ) {
         self.workspace = workspace
+        self.playbackPositions = playbackPositions ?? .shared
         self.localizer = localizer
         self.defaults = defaults
         layout = defaults.string(forKey: Self.layoutKey).flatMap(BrowseLayout.init) ?? .grid
         order = defaults.string(forKey: Self.orderKey).flatMap(BrowseOrder.init) ?? .recent
 
+        // A position is published when it is committed, not while a video plays.
         workspace.objectWillChange
-            .merge(with: localizer.objectWillChange)
+            .merge(with: localizer.objectWillChange, self.playbackPositions.objectWillChange)
             .sink { [weak self] _ in self?.scheduleRefresh() }
             .store(in: &subscriptions)
         workspace.$selectedItemID
@@ -199,6 +213,7 @@ final class BrowseModel: ObservableObject {
             exporting: exporting,
             action: workspace.primaryAction(for: item.id),
             videoFileURL: Self.coverVideoURL(for: item, in: workspace),
+            watched: playbackPositions.position(for: item.id),
             localizer: localizer
         )
     }
@@ -211,6 +226,7 @@ final class BrowseModel: ObservableObject {
         exporting: ItemCard.Activity? = nil,
         action: LibraryWorkspaceModel.ItemAction? = nil,
         videoFileURL: URL? = nil,
+        watched: PlaybackPosition? = nil,
         localizer: Localizer
     ) -> ItemCard {
         var activity: ItemCard.Activity?
@@ -252,7 +268,8 @@ final class BrowseModel: ObservableObject {
             videoFileURL: videoFileURL,
             note: LibraryDisplay.finishedNote(
                 processing, details: details, version: item.latestVersion, localizer: localizer
-            )
+            ),
+            watched: watched
         )
     }
 
@@ -306,9 +323,13 @@ final class BrowseModel: ObservableObject {
         }
     }
 
-    /// Opens the full page, and starts the video when it can be shown there.
-    /// A page brought back after a relaunch opens without playing.
-    func open(_ id: UUID, startsPlayback: Bool = true) {
+    /// Opens the full page, and starts the video when it can be shown there:
+    /// where it was left, or from the beginning. A page brought back after a
+    /// relaunch opens without playing, at the place it was left.
+    func open(_ id: UUID, startsPlayback: Bool = true, fromBeginning: Bool = false) {
+        // Forgotten first, so the page does not go back to it even when it
+        // cannot play here.
+        if fromBeginning { playbackPositions.remove(id) }
         let files = workspace.fileStatus(for: id)
         playerItemID = id
         path = [PlayerRoute()]
@@ -318,7 +339,7 @@ final class BrowseModel: ObservableObject {
         guard startsPlayback else { return }
         switch files.embeddedPlayback {
         case .supported, .checking:
-            if files.videoExists { workspace.play(itemID: id, explainsInPlace: true) }
+            if files.videoExists { workspace.play(itemID: id, explainsInPlace: true, fromBeginning: fromBeginning) }
         case .undecodable, .unavailable:
             break
         }

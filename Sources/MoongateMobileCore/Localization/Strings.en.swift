@@ -591,6 +591,10 @@ extension LocalizationTables {
         L.Library.showActivity: "Show Activity",
         L.Library.goBack: "Back",
         L.Library.openItem: "Open",
+        L.Library.playFromBeginning: "Play from Beginning",
+        L.Library.resumePlayback: "Resume Playback",
+        L.Library.resumedAt: "Resumed at %@",
+        L.Library.watchedProgress: "Watched %1$@ of %2$@",
         L.Library.largerCovers: "Bigger Covers",
         L.Library.smallerCovers: "Smaller Covers",
 

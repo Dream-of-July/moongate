@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Combine
 import Foundation
@@ -123,6 +124,67 @@ final class PlaybackSession {
     /// Called when the picture's size becomes known, so the overlay can lay out.
     @ObservationIgnored var onVideoSizeChange: (() -> Void)?
 
+    // MARK: Position
+
+    /// Said on the picture when the video picked up where it was left.
+    struct ResumeNotice: Equatable, Identifiable {
+        let id = UUID()
+        let seconds: Double
+    }
+
+    /// Set after the video went back to where it was left, until it is
+    /// dismissed, played from the beginning or moved by hand.
+    private(set) var resumeNotice: ResumeNotice?
+
+    /// Where the new player goes once its item can play.
+    private struct PendingStart {
+        enum Origin {
+            /// The position remembered for this video.
+            case stored(PlaybackPosition)
+            /// The same video was showing in another file.
+            case carried
+        }
+
+        let seconds: Double
+        let origin: Origin
+    }
+
+    @ObservationIgnored private var positions: PlaybackPositionStore?
+    @ObservationIgnored private(set) var positionItemID: UUID?
+    @ObservationIgnored private var pendingStart: PendingStart?
+    /// Playback was asked for while the start was being set; it begins after.
+    @ObservationIgnored private var playsAfterStart = false
+    /// Tells a finished seek whether it is still the one that counts.
+    @ObservationIgnored private var startGeneration = 0
+    @ObservationIgnored private var itemIsReady = false
+    /// The open file's length, once AVFoundation knows it.
+    @ObservationIgnored private(set) var duration: Double?
+    @ObservationIgnored private var lastTime: Double = 0
+    @ObservationIgnored private var lastPeriodicSave: Date?
+    @ObservationIgnored private var statusObservation: NSKeyValueObservation?
+    @ObservationIgnored private var pauseObservation: NSKeyValueObservation?
+    @ObservationIgnored private var endObserver: AnyCancellable?
+    @ObservationIgnored private var terminateObserver: AnyCancellable?
+    /// While a video plays its position is saved this often, so quitting
+    /// abruptly loses at most this much.
+    static let periodicSaveInterval: TimeInterval = 5
+    /// A move of the time by more than this is a seek, not playback.
+    static let jumpThreshold: Double = 1.5
+
+    /// Seams for the tests: a player without a file never becomes ready,
+    /// never moves and never finishes seeking.
+    @ObservationIgnored var now: () -> Date = Date.init
+    @ObservationIgnored var playerTime: (AVPlayer) -> Double = { $0.currentTime().seconds }
+    @ObservationIgnored var startSeeker: (AVPlayer, Double, @escaping @MainActor () -> Void) -> Void = { player, seconds, done in
+        player.seek(
+            to: CMTime(seconds: seconds, preferredTimescale: 600),
+            toleranceBefore: .zero,
+            toleranceAfter: .zero
+        ) { _ in
+            Task { @MainActor in done() }
+        }
+    }
+
     static let modeKey = "player.subtitleMode"
     static let screenTextKey = ScreenTextPreferences.showsScreenTextKey
     static let glossesKey = ScreenTextPreferences.showsGlossesKey
@@ -145,18 +207,32 @@ final class PlaybackSession {
             if !modeWasChosen { applyInitialMode() }
         }
         guard url != self.url else { return }
+        // Another file of the same video goes on where this one was.
+        let carried = carriedStart()
+        savePosition(commits: true)
         removeTimeObserver()
         presentationObservation = nil
+        removePositionObservers()
         player?.pause()
         self.url = url
         videoSize = nil
+        duration = nil
+        itemIsReady = false
+        startGeneration += 1
+        resumeNotice = nil
         guard let url else {
             player = nil
             pauseWhenHidden = nil
+            pendingStart = nil
+            playsAfterStart = false
             return
         }
         let player = AVPlayer(url: url)
         self.player = player
+        pendingStart = carried ?? storedStart()
+        if pendingStart == nil { playsAfterStart = false }
+        lastTime = 0
+        observePosition(of: player)
         // Hiding the window keeps the page alive, so it has to stop the sound
         // itself. Playback stays paused when the window returns.
         pauseWhenHidden = NotificationCenter.default
@@ -185,6 +261,7 @@ final class PlaybackSession {
 
     /// The picture left the screen: stop and stop following.
     func detachView() {
+        savePosition(commits: true)
         player?.pause()
         removeTimeObserver()
     }
@@ -203,10 +280,11 @@ final class PlaybackSession {
     private func addTimeObserver() {
         guard let player, timeObserver == nil else { return }
         observedPlayer = player
-        timeObserver = player.addPeriodicTimeObserver(forInterval: Self.observerInterval, queue: .main) { [weak self] time in
+        timeObserver = player.addPeriodicTimeObserver(forInterval: Self.observerInterval, queue: .main) { [weak self, weak player] _ in
             // Delivered on the main queue, as requested above.
             MainActor.assumeIsolated {
-                self?.updateTime(time.seconds)
+                guard let self, let player else { return }
+                self.updateTime(self.playerTime(player))
             }
         }
     }
@@ -221,6 +299,173 @@ final class PlaybackSession {
 
     var isObservingTime: Bool { timeObserver != nil }
 
+    // MARK: Position
+
+    /// Remembers where this video is left, under its library item. Called
+    /// once, before the first `setVideo`.
+    func trackPositions(of itemID: UUID, in store: PlaybackPositionStore) {
+        guard positionItemID == nil else { return }
+        positionItemID = itemID
+        positions = store
+        // Quitting does not take the page away first.
+        terminateObserver = NotificationCenter.default
+            .publisher(for: NSApplication.willTerminateNotification)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.savePosition(commits: true) }
+            }
+    }
+
+    /// The person asked to play: after the start position is set, when it
+    /// is still being set.
+    func startPlayback(fromBeginning: Bool = false) {
+        if fromBeginning { return restartFromBeginning() }
+        guard let player else { return }
+        if pendingStart != nil {
+            playsAfterStart = true
+        } else {
+            player.play()
+        }
+    }
+
+    /// Forgets where the video was left and plays it from the start.
+    func restartFromBeginning() {
+        if let positions, let positionItemID { positions.remove(positionItemID) }
+        playsAfterStart = false
+        seek(to: 0)
+        player?.play()
+    }
+
+    /// Hides the notice; with an id, only if that notice is still shown.
+    func dismissResumeNotice(_ id: ResumeNotice.ID? = nil) {
+        guard id == nil || resumeNotice?.id == id else { return }
+        resumeNotice = nil
+    }
+
+    /// The open item can play and its length is known (nil: unknown). The
+    /// player goes to its start position before anything is heard.
+    func itemBecameReady(duration: Double?) {
+        itemIsReady = true
+        self.duration = duration
+        guard let pending = pendingStart, let player else { return }
+        var target: Double?
+        switch pending.origin {
+        case .stored(let position):
+            switch PlaybackResumePolicy.resume(position, duration: duration) {
+            case .resume(let seconds): target = seconds
+            case .discard: if let positions, let positionItemID { positions.remove(positionItemID) }
+            case .keep: break
+            }
+        case .carried:
+            target = duration.map { min(pending.seconds, $0) } ?? pending.seconds
+        }
+        guard let target else {
+            pendingStart = nil
+            return beginPlaybackIfAsked()
+        }
+        let generation = startGeneration
+        updateTime(target)
+        startSeeker(player, target) { [weak self] in
+            guard let self, generation == self.startGeneration else { return }
+            self.pendingStart = nil
+            self.lastTime = target
+            if case .stored = pending.origin { self.resumeNotice = ResumeNotice(seconds: target) }
+            self.beginPlaybackIfAsked()
+        }
+    }
+
+    private func beginPlaybackIfAsked() {
+        guard playsAfterStart else { return }
+        playsAfterStart = false
+        player?.play()
+    }
+
+    /// Where the same video should go on in another file, taken from the
+    /// player that is about to close.
+    private func carriedStart() -> PendingStart? {
+        guard let player else { return nil }
+        if let pendingStart { return pendingStart }
+        let seconds = playerTime(player)
+        guard seconds.isFinite, seconds > 0.5 else { return nil }
+        playsAfterStart = player.rate > 0
+        return PendingStart(seconds: seconds, origin: .carried)
+    }
+
+    private func storedStart() -> PendingStart? {
+        guard let positions, let positionItemID, let position = positions.position(for: positionItemID) else {
+            return nil
+        }
+        return PendingStart(seconds: position.seconds, origin: .stored(position))
+    }
+
+    /// Saves where the video is, unless its start is still being set: the
+    /// remembered position must not be overwritten by the 0 it opens at.
+    /// `commits`: the covers show the change.
+    func savePosition(commits: Bool) {
+        guard let positions, let positionItemID, let player, pendingStart == nil, itemIsReady else { return }
+        positions.record(playerTime(player), duration: duration, for: positionItemID, commits: commits)
+        lastPeriodicSave = now()
+    }
+
+    /// Called for every time the player reports: a seek by hand dismisses
+    /// the notice, and playback is saved every few seconds.
+    private func followPosition(_ seconds: Double) {
+        let jumped = abs(seconds - lastTime) > Self.jumpThreshold
+        lastTime = seconds
+        if jumped, resumeNotice != nil, pendingStart == nil { resumeNotice = nil }
+        guard positions != nil, let player, player.rate > 0 else { return }
+        if let last = lastPeriodicSave, now().timeIntervalSince(last) < Self.periodicSaveInterval { return }
+        savePosition(commits: false)
+    }
+
+    /// Pausing, by the person or because the window was hidden, saves.
+    func playbackPaused() {
+        savePosition(commits: true)
+    }
+
+    /// Watched to the end: next time it starts at the beginning.
+    func playbackReachedEnd() {
+        resumeNotice = nil
+        if let positions, let positionItemID { positions.remove(positionItemID) }
+    }
+
+    private func observePosition(of player: AVPlayer) {
+        // Also without a store: another file of the same video waits for it.
+        guard let item = player.currentItem else { return }
+        let itemID = ObjectIdentifier(item)
+        statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            guard item.status == .readyToPlay else { return }
+            let seconds = item.duration.seconds
+            let duration: Double? = seconds.isFinite && seconds > 0 ? seconds : nil
+            Task { @MainActor [weak self] in
+                guard let self, !self.itemIsReady,
+                      self.player?.currentItem.map(ObjectIdentifier.init) == itemID else { return }
+                self.itemBecameReady(duration: duration)
+            }
+        }
+        pauseObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            guard player.timeControlStatus == .paused else { return }
+            let playerID = ObjectIdentifier(player)
+            Task { @MainActor [weak self] in
+                guard let self, self.player.map(ObjectIdentifier.init) == playerID else { return }
+                self.playbackPaused()
+            }
+        }
+        endObserver = NotificationCenter.default
+            .publisher(for: AVPlayerItem.didPlayToEndTimeNotification, object: item)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.player?.currentItem.map(ObjectIdentifier.init) == itemID else { return }
+                    self.playbackReachedEnd()
+                }
+            }
+    }
+
+    private func removePositionObservers() {
+        statusObservation = nil
+        pauseObservation = nil
+        endObserver = nil
+    }
+
     // MARK: Time
 
     /// Moves the current cue; it changes only when another cue starts or ends.
@@ -228,6 +473,7 @@ final class PlaybackSession {
         let next = document?.cueIndex(at: seconds)
         if next != currentCueIndex { currentCueIndex = next }
         updateScreenLabels(at: seconds)
+        followPosition(seconds)
     }
 
     /// Publishes the labels on screen only when one came or went.
@@ -238,7 +484,7 @@ final class PlaybackSession {
     }
 
     private var currentTime: Double {
-        let time = player?.currentTime().seconds ?? 0
+        let time = player.map(playerTime) ?? 0
         return time.isFinite ? time : 0
     }
 
@@ -246,6 +492,13 @@ final class PlaybackSession {
     func seek(to seconds: Double) {
         guard seconds.isFinite else { return }
         let target = max(0, seconds)
+        // A place the person picked wins over the one playback would start at.
+        if pendingStart != nil {
+            pendingStart = nil
+            startGeneration += 1
+            beginPlaybackIfAsked()
+        }
+        resumeNotice = nil
         updateTime(target)
         player?.seek(
             to: CMTime(seconds: target, preferredTimescale: 600),

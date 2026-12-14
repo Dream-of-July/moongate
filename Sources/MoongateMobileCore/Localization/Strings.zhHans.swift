@@ -591,6 +591,10 @@ extension LocalizationTables {
         L.Library.showActivity: "显示活动",
         L.Library.goBack: "返回",
         L.Library.openItem: "打开",
+        L.Library.playFromBeginning: "从头播放",
+        L.Library.resumePlayback: "继续播放",
+        L.Library.resumedAt: "已从 %@ 继续",
+        L.Library.watchedProgress: "已看到 %1$@，共 %2$@",
         L.Library.largerCovers: "放大封面",
         L.Library.smallerCovers: "缩小封面",
 

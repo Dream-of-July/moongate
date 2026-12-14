@@ -45,6 +45,7 @@ struct CoverCell: View {
                 )
             }
             .overlay(alignment: .bottom) { progress }
+            .overlay(alignment: .bottom) { watched }
             .overlay(alignment: .topTrailing) { pin }
             .aspectRatio(16 / 9, contentMode: .fit)
             .modifier(CoverFrame(
@@ -64,6 +65,18 @@ struct CoverCell: View {
                 // Increase Contrast: a darker strip so the bar stands out on any cover.
                 .background(.black.opacity(contrast == .increased ? 0.75 : 0.45))
                 .environment(\.colorScheme, .dark)
+        }
+    }
+
+    /// How far the video was watched: a thin white line, apart from a task's
+    /// bar, which takes its place while a task runs.
+    @ViewBuilder
+    private var watched: some View {
+        if card.showsWatchedProgress, let fraction = card.watched?.fraction {
+            WatchedProgressLine(fraction: fraction)
+                .padding(.horizontal, Spacing.md)
+                .padding(.bottom, Spacing.md)
+                .accessibilityHidden(true)
         }
     }
 
@@ -135,5 +148,27 @@ struct CoverFrame: ViewModifier {
             .padding(Self.ringGap)
             .containerShape(.rect(cornerRadius: Self.ringRadius, style: .continuous))
             .padding(-Self.ringGap)
+    }
+}
+
+/// A 3 pt line of how much was watched, white on a faint white track, as the
+/// TV app draws it. No accent colour: it is content, not a control.
+struct WatchedProgressLine: View {
+    let fraction: Double
+
+    static let height: CGFloat = 3
+
+    var body: some View {
+        Capsule()
+            .fill(.white.opacity(0.3))
+            .overlay(alignment: .leading) {
+                GeometryReader { proxy in
+                    Capsule()
+                        .fill(.white)
+                        .frame(width: max(Self.height, proxy.size.width * min(max(fraction, 0), 1)))
+                }
+            }
+            .frame(height: Self.height)
+            .shadow(color: .black.opacity(0.35), radius: 1)
     }
 }

@@ -257,10 +257,13 @@ final class LibraryWorkspaceModel: ObservableObject {
     struct PlaybackRequest: Equatable {
         let requestID: UUID
         let itemID: UUID
+        /// Play from the start instead of where the video was left.
+        let fromBeginning: Bool
 
-        init(itemID: UUID) {
+        init(itemID: UUID, fromBeginning: Bool = false) {
             requestID = UUID()
             self.itemID = itemID
+            self.fromBeginning = fromBeginning
         }
     }
 
@@ -922,7 +925,8 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// does not open goes to the default app. A picture this Mac cannot decode
     /// would fail there as well, so the detail explains and offers other apps.
     /// `explainsInPlace`: the caller shows that explanation itself.
-    func play(itemID: UUID, explainsInPlace: Bool = false) {
+    /// `fromBeginning`: the built-in player starts at 0, not where it was left.
+    func play(itemID: UUID, explainsInPlace: Bool = false, fromBeginning: Bool = false) {
         let files = fileStatus(for: itemID)
         guard let url = files.videoURL, files.videoExists else {
             showToast(CoreL10n.t(L.Library.embeddedPlaybackUnavailable), style: .warning)
@@ -931,7 +935,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         switch files.embeddedPlayback {
         case .supported:
             selectedItemID = itemID
-            playbackRequest = PlaybackRequest(itemID: itemID)
+            playbackRequest = PlaybackRequest(itemID: itemID, fromBeginning: fromBeginning)
         case .undecodable(let codec):
             selectedItemID = itemID
             guard !explainsInPlace else { return }
@@ -949,7 +953,7 @@ final class LibraryWorkspaceModel: ObservableObject {
                 // Still checking is fine only when the file changed: the clean
                 // original could not play here and the next video is examined.
                 if selectedFiles.embeddedPlayback == .checking, selectedFiles.videoURL == url { return }
-                play(itemID: itemID, explainsInPlace: explainsInPlace)
+                play(itemID: itemID, explainsInPlace: explainsInPlace, fromBeginning: fromBeginning)
             }
         case .unavailable:
             // The full page offers the default app itself; a file found
