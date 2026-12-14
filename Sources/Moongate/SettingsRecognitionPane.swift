@@ -1,4 +1,8 @@
 import SwiftUI
+#if canImport(AppKit)
+import AppKit
+#endif
+import UniformTypeIdentifiers
 #if canImport(MoongateCore)
 import MoongateCore
 #endif
@@ -21,7 +25,7 @@ final class RecognitionModelList: ObservableObject {
         let generation = generation
         Task { [weak self] in
             let snapshot = await Task.detached(priority: .userInitiated) {
-                let library = ASRModelLibrary(directoryURL: directoryURL)
+                let library = ASRModelLibrary.withAddedModels(directoryURL: directoryURL)
                 return Snapshot(
                     entries: library.entries(),
                     custom: library.custom,
@@ -40,6 +44,105 @@ extension SettingsView {
     @ViewBuilder
     var recognitionModelsPane: some View {
         recognitionModelListSection
+        customRecognitionModelsSection
+    }
+
+    // MARK: 自己添加的模型
+
+    /// 自己添加的模型和内置的一样能用、能删；「添加…」从这台 Mac 上选文件。
+    private var customRecognitionModelsSection: some View {
+        Section {
+            if let snapshot = recognitionModels.snapshot {
+                ForEach(customRecognitionModelRows(snapshot)) { row in
+                    recognitionModelRow(row)
+                }
+            }
+            HStack(spacing: Spacing.md) {
+                Spacer(minLength: 0)
+                if modelImportInProgress {
+                    ProgressView().controlSize(.small)
+                    Text(localizer.t(L.Models.importing))
+                        .foregroundStyle(.secondary)
+                }
+                Menu(localizer.t(L.Models.addMenu)) {
+                    Button(localizer.t(L.Models.addFile)) {
+                        chooseRecognitionModelFile()
+                    }
+                }
+                .fixedSize()
+                .disabled(modelImportInProgress)
+            }
+        } header: {
+            Text(localizer.t(L.Models.customSection))
+        } footer: {
+            Text(localizer.t(L.Models.customFooter))
+        }
+    }
+
+    private func customRecognitionModelRows(_ snapshot: RecognitionModelList.Snapshot) -> [RecognitionModelRow] {
+        // An added model whose file has gone is left out; adding the file again brings it back.
+        RecognitionModelRow.customRows(
+            entries: snapshot.entries.filter(\.isInstalled),
+            custom: snapshot.custom,
+            t: { localizer.t($0) },
+            formatSize: formattedModelSize
+        )
+    }
+
+    private func chooseRecognitionModelFile() {
+        #if canImport(AppKit)
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [UTType(filenameExtension: "bin") ?? .data]
+        panel.prompt = localizer.t(L.Models.addMenu).replacingOccurrences(of: "…", with: "")
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in
+                importRecognitionModelFile(url)
+            }
+        }
+        #endif
+    }
+
+    /// 读文件头、算校验和、复制都在后台；完成后像下载完一样切到这个模型。
+    func importRecognitionModelFile(_ url: URL) {
+        guard !modelImportInProgress else { return }
+        modelImportInProgress = true
+        model.settingsNotice = nil
+        let directory = localASRModelStoreURL
+        Task { @MainActor in
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try CustomASRModelImporter.importFile(at: url, modelsDirectory: directory) }
+            }.value
+            modelImportInProgress = false
+            switch result {
+            case .success(let record):
+                let installedPath = directory
+                    .appendingPathComponent(ASRModelLibrary.customFolderName, isDirectory: true)
+                    .appendingPathComponent(record.fileName, isDirectory: false)
+                draft = RecognitionModelChoice.settings(
+                    draft,
+                    afterModelListDownload: .init(modelID: record.id, installedPath: installedPath.path)
+                )
+                localASRModelCatalogVersion += 1
+                storageSizes["asrModels"] = nil
+            case .failure(let error):
+                model.settingsNotice = localizer.t(Self.importMessageKey(for: error))
+            }
+        }
+    }
+
+    static func importMessageKey(for error: Error) -> String {
+        switch error as? CustomASRModelError {
+        case .notAModel?, .tooSmall?, .tooLarge?:
+            return L.Models.importNotModel
+        case .insufficientSpace?:
+            return L.Models.importNoSpace
+        case .unreadable?, .copyFailed?, nil:
+            return L.Models.importFailed
+        }
     }
 
     // MARK: 模型列表
@@ -242,9 +345,9 @@ extension SettingsView {
     func deleteLocalRecognitionModel(_ row: RecognitionModelRow) {
         pendingModelDeletion = nil
         guard row.entry.isInstalled, !recognitionModelIsUsedByATask(row) else { return }
-        let library = ASRModelLibrary(directoryURL: localASRModelStoreURL)
+        let library = ASRModelLibrary.withAddedModels(directoryURL: localASRModelStoreURL)
         do {
-            try library.deleteFile(id: row.id)
+            try library.delete(id: row.id)
         } catch {
             model.settingsNotice = localizer.t(L.Models.deleteFailed)
             return

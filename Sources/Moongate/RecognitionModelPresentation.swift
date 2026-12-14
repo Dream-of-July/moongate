@@ -234,7 +234,7 @@ struct RecognitionModelOption: Identifiable, Equatable {
 extension RecognitionModelPresentation {
     /// This app's models: the models folder in its support folder.
     static func appLibrary() -> ASRModelLibrary {
-        ASRModelLibrary(directoryURL: appModelsDirectory)
+        ASRModelLibrary.withAddedModels(directoryURL: appModelsDirectory)
     }
 
     static var appModelsDirectory: URL {
@@ -279,5 +279,29 @@ extension RecognitionModelPresentation {
     /// come from recognition on this Mac.
     static func showsReprocessModelPicker(isQueued: Bool, subtitleMode: ChineseSubtitleMode, subtitleSource: String?) -> Bool {
         !isQueued && subtitleMode != .off && subtitleSource == SubtitleSourceKind.localASR.rawValue
+    }
+}
+
+/// The models the person added, for naming them outside Settings (the inspector, the
+/// reprocess options). Read again only when their list changes on disk.
+final class AddedRecognitionModels: @unchecked Sendable {
+    static let shared = AddedRecognitionModels()
+
+    private let lock = NSLock()
+    private var stamp: Date?
+    private var models: [ASRModelInfo] = []
+
+    func current(modelsDirectory: URL = RecognitionModelPresentation.appModelsDirectory) -> [ASRModelInfo] {
+        let registry = CustomASRModelRegistry(
+            directoryURL: modelsDirectory.appendingPathComponent(ASRModelLibrary.customFolderName, isDirectory: true)
+        )
+        let attributes = try? FileManager.default.attributesOfItem(atPath: registry.fileURL.path)
+        let modified = attributes?[.modificationDate] as? Date
+        return lock.withLock {
+            if modified == stamp { return models }
+            stamp = modified
+            models = modified == nil ? [] : registry.load().map(\.modelInfo)
+            return models
+        }
     }
 }

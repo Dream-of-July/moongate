@@ -5632,14 +5632,16 @@ public enum LocalASRGeneratorFactory {
         FileManager.default.isExecutableFile(atPath: url.path)
     }
 
-    private static func isReadyModel(modelID: String, modelURL: URL, supportDirectoryURL: URL) -> Bool {
-        guard let model = ASRModelManifest.recommendedWhisperCpp.models.first(where: { $0.id == modelID }) else {
-            return true
-        }
-        let store = ASRModelStore(directoryURL: supportDirectoryURL
+    /// A built-in or added model must be the verified file in its place; any other id (a
+    /// file chosen by hand in an earlier version) runs the file it names.
+    static func isReadyModel(modelID: String, modelURL: URL, supportDirectoryURL: URL) -> Bool {
+        let library = ASRModelLibrary.withAddedModels(directoryURL: supportDirectoryURL
             .appendingPathComponent("asr", isDirectory: true)
             .appendingPathComponent("models", isDirectory: true))
-        guard let status = try? store.status(for: model), status.isInstalled else {
+        guard let model = library.model(id: modelID) else {
+            return true
+        }
+        guard let status = try? library.store(for: model).status(for: model), status.isInstalled else {
             return false
         }
         return normalizedPath(modelURL) == normalizedPath(status.installedURL)

@@ -280,14 +280,14 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
         manifest: ASRModelManifest,
         store: ASRModelStore?
     ) -> String? {
+        let directory = store?.directoryURL ?? RecognitionModelPresentation.appModelsDirectory
         guard let model = manifest.models.first(where: { $0.id == id }) else {
-            return nil
+            // An added model: found through the list in the models folder.
+            guard CustomASRModelID.isCustom(id) else { return nil }
+            return ASRModelLibrary.withAddedModels(directoryURL: directory, builtIn: ASRModelManifest(models: []))
+                .installedPath(id: id)
         }
-        let resolvedStore = store ?? ASRModelStore(
-            directoryURL: AppSettings.supportDirectory
-                .appendingPathComponent("asr", isDirectory: true)
-                .appendingPathComponent("models", isDirectory: true)
-        )
+        let resolvedStore = store ?? ASRModelStore(directoryURL: directory)
         guard let status = try? resolvedStore.status(for: model), status.isInstalled else {
             return nil
         }

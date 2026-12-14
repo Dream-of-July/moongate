@@ -120,7 +120,7 @@ struct LibraryInspector: View {
     private var recognitionModelName: String? {
         RecognitionModelPresentation.displayName(
             forModelID: processing?.actualModels.transcription ?? processing?.configuration.transcriptionModel,
-            custom: [],
+            custom: AddedRecognitionModels.shared.current(),
             { localizer.t($0) }
         )
     }

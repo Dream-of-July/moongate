@@ -95,6 +95,7 @@ struct SettingsView: View {
     /// 「语音识别」页的模型列表，在后台读出；删除前先确认。
     @StateObject var recognitionModels = RecognitionModelList()
     @State var pendingModelDeletion: RecognitionModelRow?
+    @State var modelImportInProgress = false
 
     // MARK: 账号
     @State var siteLoginStates: [String: CookieExportVerdict] = [:]
@@ -194,6 +195,8 @@ struct SettingsView: View {
                 refreshLoginStatus()
                 refreshDraftRuntimeReadiness()
                 reattachLocalRecognitionDownload()
+                // 「字幕与翻译」也要说出自己添加的模型叫什么。
+                recognitionModels.reload(directoryURL: localASRModelStoreURL)
                 consumePendingLocalRecognitionCapabilityRequest()
                 consumePendingCloudRecognitionConfigurationRequest()
             }

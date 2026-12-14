@@ -287,7 +287,7 @@ struct ProcessingOptionsSheet: View {
     private var currentModelName: String? {
         RecognitionModelPresentation.displayName(
             forModelID: workspace.currentTranscriptionModelID,
-            custom: [],
+            custom: AddedRecognitionModels.shared.current(),
             { localizer.t($0) }
         )
     }
