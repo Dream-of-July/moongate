@@ -281,6 +281,59 @@ final class RecognitionModelsTests: XCTestCase {
         XCTAssertTrue(section.contains("currentRecognitionModelName"))
     }
 
+    // MARK: - Reprocessing with another model
+
+    func testTheReprocessModelMenuOnlyAppearsForRecognitionOnThisMac() {
+        let local = SubtitleSourceKind.localASR.rawValue
+        XCTAssertTrue(RecognitionModelPresentation.showsReprocessModelPicker(isQueued: false, subtitleMode: .srtOnly, subtitleSource: local))
+        XCTAssertFalse(RecognitionModelPresentation.showsReprocessModelPicker(isQueued: true, subtitleMode: .srtOnly, subtitleSource: local))
+        XCTAssertFalse(RecognitionModelPresentation.showsReprocessModelPicker(isQueued: false, subtitleMode: .off, subtitleSource: local))
+        for source in [SubtitleSourceKind.cloudASR.rawValue, "platformManual", nil] as [String?] {
+            XCTAssertFalse(RecognitionModelPresentation.showsReprocessModelPicker(isQueued: false, subtitleMode: .burnIn, subtitleSource: source))
+        }
+    }
+
+    func testOpeningTheReprocessOptionsChangesNothingAndAnotherModelRecognizesAgain() throws {
+        let t: (String) -> String = { LocalizedStrings.string($0, language: .zhHans) }
+        let installed = [
+            RecognitionModelOption(id: "whisper.cpp:small-q5_1", name: "Small"),
+            RecognitionModelOption(id: "whisper.cpp:large-v3-q5_0", name: "Large v3"),
+        ]
+        // Made with an installed model: just the installed models, that one selected.
+        XCTAssertEqual(
+            RecognitionModelPresentation.reprocessOptions(installed: installed, original: "whisper.cpp:small-q5_1", currentModelName: "Large v3", t),
+            installed
+        )
+        // Made with a model deleted since (or a placeholder): it stays, as the deleted original.
+        for recorded in ["whisper.cpp:medium-q5_0", "Whisper"] {
+            let options = RecognitionModelPresentation.reprocessOptions(installed: installed, original: recorded, currentModelName: "Large v3", t)
+            XCTAssertEqual(options.first, RecognitionModelOption(id: recorded, name: "原来的模型（已删除）"))
+            XCTAssertEqual(Array(options.dropFirst()), installed)
+        }
+        // No model recorded: "the current model" stands for nil.
+        let unnamed = RecognitionModelPresentation.reprocessOptions(installed: installed, original: nil, currentModelName: "Large v3", t)
+        XCTAssertEqual(unnamed.first, RecognitionModelOption(id: "", name: "当前：Large v3"))
+
+        var original = LibraryProcessingConfiguration(subtitleMode: "srtOnly", subtitleSource: SubtitleSourceKind.localASR.rawValue)
+        original.transcriptionModel = "whisper.cpp:small-q5_1"
+        XCTAssertTrue(LibraryWorkspaceModel.changedFields(original: original, draft: original).isEmpty)
+
+        var other = original
+        other.transcriptionModel = "whisper.cpp:large-v3-q5_0"
+        let changes = LibraryWorkspaceModel.changedFields(original: original, draft: other)
+        XCTAssertEqual(changes, [.transcriptionModel])
+        let plan = ReprocessPlanner.plan(for: ReprocessRequest(
+            sourceVersionID: UUID(), changedFields: changes, configuration: other, previousConfiguration: original
+        ))
+        XCTAssertTrue(plan.steps.contains(.transcribe))
+
+        let sheet = try String(contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/LibraryProcessingOptionsSheet.swift"))
+        XCTAssertTrue(sheet.contains("set: { draft.transcriptionModel = $0.isEmpty ? nil : $0 }"), "\"\" goes back to nil, not to a change")
+        XCTAssertTrue(sheet.contains("L.Models.reprocessEditsNote"))
+        let inspector = try String(contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/LibraryInspector.swift"))
+        XCTAssertTrue(inspector.contains("processing?.actualModels.transcription ?? processing?.configuration.transcriptionModel"))
+    }
+
     // MARK: - Fixtures
 
     private func model(_ id: String, file: String, size: Int64 = 9, sha: String = String(repeating: "a", count: 64)) throws -> ASRModelInfo {

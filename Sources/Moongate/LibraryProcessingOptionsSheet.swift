@@ -23,6 +23,8 @@ struct ProcessingOptionsSheet: View {
     @State private var isWorking = false
     @State private var errorText: String?
     private let original: LibraryProcessingConfiguration
+    /// Installed recognition models, read once when the sheet opens (file names only).
+    private let installedModels: [RecognitionModelOption]
 
     init(
         item: MoongateCore.LibraryItem,
@@ -37,6 +39,14 @@ struct ProcessingOptionsSheet: View {
         self._draft = State(initialValue: configuration)
         self._format = State(initialValue: configuration.formatChoice)
         self._resolution = State(initialValue: configuration.resolutionChoice)
+        if case .queued = mode {
+            self.installedModels = []
+        } else {
+            self.installedModels = RecognitionModelPresentation.installedOptions(
+                library: RecognitionModelPresentation.appLibrary(),
+                { CoreL10n.t($0) }
+            )
+        }
     }
 
     private var isQueued: Bool {
@@ -143,6 +153,11 @@ struct ProcessingOptionsSheet: View {
                 if subtitleMode != .off {
                     recognitionPicker
                 }
+                if RecognitionModelPresentation.showsReprocessModelPicker(
+                    isQueued: isQueued, subtitleMode: subtitleMode, subtitleSource: draft.subtitleSource
+                ) {
+                    transcriptionModelPicker
+                }
             }
         }
     }
@@ -242,6 +257,62 @@ struct ProcessingOptionsSheet: View {
                 }
             }
         )
+    }
+
+    /// Which model recognizes the speech again. Picking another one makes the new pass
+    /// recognize again; the earlier version keeps its subtitles and any edits to them.
+    @ViewBuilder
+    private var transcriptionModelPicker: some View {
+        Picker(localizer.t(L.Models.reprocessPicker), selection: transcriptionModelBinding) {
+            ForEach(transcriptionModelOptions) { option in
+                Text(option.name).tag(option.id)
+            }
+        }
+        if let note = transcriptionModelNote {
+            Text(note)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var transcriptionModelOptions: [RecognitionModelOption] {
+        RecognitionModelPresentation.reprocessOptions(
+            installed: installedModels,
+            original: original.transcriptionModel,
+            currentModelName: currentModelName,
+            { localizer.t($0) }
+        )
+    }
+
+    private var currentModelName: String? {
+        RecognitionModelPresentation.displayName(
+            forModelID: workspace.currentTranscriptionModelID,
+            custom: [],
+            { localizer.t($0) }
+        )
+    }
+
+    private var transcriptionModelBinding: Binding<String> {
+        Binding(
+            get: { draft.transcriptionModel ?? "" },
+            set: { draft.transcriptionModel = $0.isEmpty ? nil : $0 }
+        )
+    }
+
+    /// Said only when this pass recognizes again.
+    private var transcriptionModelNote: String? {
+        guard workspace.reprocessPlan(itemID: itemID, draft: draft)?.steps.contains(.transcribe) == true else {
+            return nil
+        }
+        let selected = draft.transcriptionModel ?? ""
+        let originalIsMissing = !selected.isEmpty
+            && selected == original.transcriptionModel
+            && !installedModels.contains { $0.id == selected }
+        if originalIsMissing {
+            let current = currentModelName ?? localizer.t(L.Models.noModel)
+            return localizer.t(L.Models.originalMissingUsesCurrent, current) + "\n" + localizer.t(L.Models.reprocessEditsNote)
+        }
+        return localizer.t(L.Models.reprocessEditsNote)
     }
 
     private static func recognitionChoice(for source: String?) -> DownloadRecognitionChoice {

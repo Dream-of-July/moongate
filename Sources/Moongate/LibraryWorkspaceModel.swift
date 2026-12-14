@@ -1458,6 +1458,8 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// What the app would use when an item's own options leave these open.
     var defaultTargetLanguage: String { appModel.settings.translationTargetLanguage }
     var defaultSubtitleStyle: String { appModel.settings.subtitleStyle.rawValue }
+    /// The recognition model new tasks use.
+    var currentTranscriptionModelID: String { appModel.settings.localASRModelID }
 
     /// Saves edited options into a task that has not started yet.
     @discardableResult

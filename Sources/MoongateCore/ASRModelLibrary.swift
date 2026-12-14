@@ -92,6 +92,13 @@ public struct ASRModelLibrary: Sendable {
         return status.installedURL.path
     }
 
+    /// Models whose file is in place, without reading the files: enough to offer them as
+    /// a choice. Whether a file is intact is checked before it runs.
+    public func modelsOnDisk() -> [ASRModelInfo] {
+        let fm = FileManager.default
+        return models.filter { fm.fileExists(atPath: store(for: $0).installedURL(for: $0).path) }
+    }
+
     /// Installs built-in models only: added models are never downloaded by id.
     public func installer(downloader: any ASRModelDownloadClient = URLSessionASRModelDownloadClient()) -> ASRModelInstaller {
         ASRModelInstaller(manifest: ASRModelManifest(models: builtIn), store: builtInStore, downloader: downloader)

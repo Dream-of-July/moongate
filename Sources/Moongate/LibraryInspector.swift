@@ -98,6 +98,9 @@ struct LibraryInspector: View {
             if let subtitles = BrowseWording.subtitleOutcome(processing?.configuration, localizer: localizer) {
                 LabeledContent(localizer.t(L.Library.fieldSubtitles), value: subtitles)
             }
+            if let recognitionModel = recognitionModelName {
+                LabeledContent(localizer.t(L.Models.inspectorRecognition), value: recognitionModel)
+            }
             platformSubtitleRows
             if workspace.burnedVideoLacksRevisions(itemID: item.id) {
                 LabeledContent {
@@ -110,6 +113,16 @@ struct LibraryInspector: View {
             }
             Toggle(localizer.t(L.Library.pinVideo), isOn: pinnedBinding)
         }
+    }
+
+    /// The model that made the subtitles: the one that ran, or for a version that reused
+    /// them, the one that made them. Shown only under a name the person knows.
+    private var recognitionModelName: String? {
+        RecognitionModelPresentation.displayName(
+            forModelID: processing?.actualModels.transcription ?? processing?.configuration.transcriptionModel,
+            custom: [],
+            { localizer.t($0) }
+        )
     }
 
     /// The video has its own subtitle in the translation language. While the task has not

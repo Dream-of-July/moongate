@@ -223,3 +223,61 @@ enum RecognitionModelChoice {
         return updated
     }
 }
+
+/// A model a reprocess can be asked to use.
+struct RecognitionModelOption: Identifiable, Equatable {
+    /// The model id the option stands for; "" is "the current model".
+    let id: String
+    let name: String
+}
+
+extension RecognitionModelPresentation {
+    /// This app's models: the models folder in its support folder.
+    static func appLibrary() -> ASRModelLibrary {
+        ASRModelLibrary(directoryURL: appModelsDirectory)
+    }
+
+    static var appModelsDirectory: URL {
+        AppSettings.supportDirectory
+            .appendingPathComponent("asr", isDirectory: true)
+            .appendingPathComponent("models", isDirectory: true)
+    }
+
+    /// Installed models by name: built-in ones in list order, then the added ones.
+    static func installedOptions(library: ASRModelLibrary, _ t: (String) -> String) -> [RecognitionModelOption] {
+        let onDisk = library.modelsOnDisk()
+        let builtIn = builtIn.compactMap { presentation in
+            onDisk.contains { $0.id == presentation.id }
+                ? RecognitionModelOption(id: presentation.id, name: presentation.displayName(t))
+                : nil
+        }
+        let added = onDisk.filter { library.isCustom($0) }.map { RecognitionModelOption(id: $0.id, name: $0.displayName) }
+        return builtIn + added
+    }
+
+    /// The reprocess menu. The model the version was made with stays selected, so opening
+    /// the options changes nothing: when it is no longer installed (or was never one that
+    /// can be picked, such as an old placeholder) it is listed as the deleted original;
+    /// when the version names none, as the current model.
+    static func reprocessOptions(
+        installed: [RecognitionModelOption],
+        original: String?,
+        currentModelName: String?,
+        _ t: (String) -> String
+    ) -> [RecognitionModelOption] {
+        let recorded = original?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if recorded.isEmpty {
+            let current = currentModelName ?? t(L.Models.noModel)
+            return [RecognitionModelOption(id: "", name: t(L.Models.currentOther).replacingOccurrences(of: "%@", with: current))]
+                + installed
+        }
+        if installed.contains(where: { $0.id == recorded }) { return installed }
+        return [RecognitionModelOption(id: recorded, name: t(L.Models.originalMissing))] + installed
+    }
+
+    /// The model menu is offered only for a new pass over a finished video whose subtitles
+    /// come from recognition on this Mac.
+    static func showsReprocessModelPicker(isQueued: Bool, subtitleMode: ChineseSubtitleMode, subtitleSource: String?) -> Bool {
+        !isQueued && subtitleMode != .off && subtitleSource == SubtitleSourceKind.localASR.rawValue
+    }
+}

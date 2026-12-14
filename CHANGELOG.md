@@ -47,6 +47,7 @@ The macOS app can now translate text in the picture and explain unfamiliar names
 - Settings has a new Recognition page listing the recognition models: download one, switch to it, or delete it, and see how much space they take. Two larger models are new: Large v3 (most accurate, slower) and Large v3 Full (most accurate, slowest). A model that needs more memory than this Mac comfortably has says so.
 - Subtitles & Translation shows the model in use, with Manage… to open the Recognition page.
 - A model a task still needs can't be deleted, and deleting all recognition files in Storage & Components says first when tasks still need them.
+- Reprocessing a video recognised on this Mac can use another model: the new version recognises the speech again, and edits to the earlier subtitles stay in the earlier version. The info panel says which model made the subtitles.
 
 ### Other changes
 
