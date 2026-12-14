@@ -72,6 +72,22 @@ final class PositionStore {
         persist()
     }
 
+    /// "标为已看" from a card or the detail page.
+    func markWatched(_ itemID: String) {
+        positions[itemID] = nil
+        watched.insert(itemID)
+        persist()
+    }
+
+    /// "标为未看", and "从继续观看中移除": back to never started.
+    func clear(_ itemID: String) {
+        positions[itemID] = nil
+        watched.remove(itemID)
+        persist()
+    }
+
+    func isWatched(_ itemID: String) -> Bool { watched.contains(itemID) }
+
     func clearAll() {
         positions = [:]
         watched = []

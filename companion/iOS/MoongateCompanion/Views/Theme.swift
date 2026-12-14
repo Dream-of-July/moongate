@@ -16,3 +16,17 @@ enum Theme {
     /// Widest a primary button grows on a wide screen.
     static let maxButtonWidth: CGFloat = 360
 }
+
+/// What a card pushes: the item and the card it came from, so the zoom
+/// starts from the card that was tapped even when one video shows on
+/// several shelves. `sourceID` is unique per card, e.g. "home.recent.<id>".
+struct ItemRoute: Hashable {
+    let itemID: String
+    let sourceID: String
+}
+
+extension EnvironmentValues {
+    /// The namespace cards register their zoom source in; set by each tab's
+    /// navigation stack.
+    @Entry var itemZoomNamespace: Namespace.ID? = nil
+}

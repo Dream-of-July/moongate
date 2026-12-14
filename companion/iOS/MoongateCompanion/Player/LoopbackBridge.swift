@@ -46,6 +46,11 @@ final class LoopbackBridge: @unchecked Sendable {
         }
     }
 
+    /// Called when the app comes back to the foreground: the system may have
+    /// reclaimed the listening socket while suspended (TN2277).
+    func restartIfNeeded() {
+    }
+
     func url(for file: RemoteFile) -> URL {
         URL(string: "http://127.0.0.1:\(port)/f/\(file.id).\(file.container)")!
     }

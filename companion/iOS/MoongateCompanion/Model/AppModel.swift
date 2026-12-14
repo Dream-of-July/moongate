@@ -297,9 +297,11 @@ final class AppModel {
     }
 
     /// Sends one control. The task list updates from the Mac's next event.
-    func control(_ task: RemoteTask, _ action: RemoteTask.Action) async throws {
+    /// `paidStepsConfirmed` only after the person said yes to an action in
+    /// `task.paidActions`.
+    func control(_ task: RemoteTask, _ action: RemoteTask.Action, paidStepsConfirmed: Bool = false) async throws {
         guard let client else { throw RemoteFailure(.hostError, "Mac 未连接") }
-        _ = try await client.control(ControlRequest(taskID: task.id, action: action))
+        _ = try await client.control(ControlRequest(taskID: task.id, action: action, paidStepsConfirmed: paidStepsConfirmed))
     }
 
     // MARK: Helpers
