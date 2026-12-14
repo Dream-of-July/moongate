@@ -82,14 +82,21 @@ public enum ScreenTextPlacement {
         }
     }
 
-    /// Considers every shown item that has a translation, the most important
-    /// and longest first. Labels that could not be read in the time they are
-    /// on screen (`ScreenTextReadingBudget`) are hidden first, with
-    /// `tooShort`. Then an item with no free place becomes hidden with
-    /// `noRoom`, one over the limits hidden with `capExceeded`. Items an
-    /// earlier plan hid for those three reasons are considered again, so
-    /// planning twice gives the same result, and an item held back comes
-    /// back once the person hides another beside it.
+    /// Considers every shown item that has a translation: the ones the person
+    /// showed or changed first, then the most important and longest. Labels
+    /// that could not be read in the time they are on screen
+    /// (`ScreenTextReadingBudget`) are hidden first, with `tooShort`. Then an
+    /// item with no free place becomes hidden with `noRoom`, one over the
+    /// limits hidden with `capExceeded`. Items an earlier plan hid for those
+    /// three reasons are considered again, so planning twice gives the same
+    /// result, and an item held back comes back once the person hides
+    /// another beside it.
+    ///
+    /// What the person showed or changed is never taken out for the reading
+    /// time or the limits, though it counts against them for the others; only
+    /// a lack of room leaves it out of this plan (the document keeps their
+    /// choice, so the next plan tries again). A shown item with no
+    /// translation to draw is hidden as `notSelected`.
     ///
     /// Labels keep clear of the `subtitles` on screen with them, line by line,
     /// so a caption in a corner beside short subtitle lines gets a label and
@@ -102,6 +109,13 @@ public enum ScreenTextPlacement {
         constants: ScreenTextConstants = .standard
     ) -> Plan {
         var items = items
+        // Shown with nothing to draw: the selection and the person's switch
+        // never leave an item so, a file from elsewhere may.
+        for index in items.indices where items[index].isShown && !hasDrawableTranslation(items[index]) {
+            items[index].decision = .hidden
+            items[index].reason = .notSelected
+            items[index].placement = nil
+        }
         let subtitleRooms = subtitles.map { subtitles in
             subtitles.filter { $0.start.isFinite && $0.end.isFinite && $0.end > $0.start }.map {
                 (start: $0.start, end: $0.end, boxes: subtitleBoxes($0.text, layout: layout, constants: constants))
@@ -110,7 +124,7 @@ public enum ScreenTextPlacement {
         let considered = items.indices.filter { index in
             let item = items[index]
             guard isWanted(item) else { return false }
-            return !translationLines(item.translation).isEmpty && item.box.isUsable
+            return hasDrawableTranslation(item) && item.box.isUsable
                 && item.start.isFinite && item.end.isFinite && item.end > item.start
         }
         let unreadable = ScreenTextReadingBudget.overBudget(items: items, candidates: considered, constants: constants)
@@ -121,6 +135,7 @@ public enum ScreenTextPlacement {
         }
         let ranked = considered.filter { !unreadable.contains($0) }.sorted { lhs, rhs in
             let (a, b) = (items[lhs], items[rhs])
+            if isThePersons(a) != isThePersons(b) { return isThePersons(a) }
             if (a.importance ?? 0) != (b.importance ?? 0) { return (a.importance ?? 0) > (b.importance ?? 0) }
             if a.duration != b.duration { return a.duration > b.duration }
             if a.start != b.start { return a.start < b.start }
@@ -150,7 +165,8 @@ public enum ScreenTextPlacement {
                 items[index].placement = nil
                 continue
             }
-            guard !exceedsLimits(start: item.start, end: item.end, drawn: labels, constants: constants) else {
+            guard isThePersons(item)
+                || !exceedsLimits(start: item.start, end: item.end, drawn: labels, constants: constants) else {
                 items[index].decision = .hidden
                 items[index].reason = .capExceeded
                 items[index].placement = nil
@@ -165,6 +181,18 @@ public enum ScreenTextPlacement {
         }
         labels.sort { $0.start != $1.start ? $0.start < $1.start : $0.itemID < $1.itemID }
         return Plan(items: items, labels: labels)
+    }
+
+    /// The person showed or changed it: placed before the others, and never
+    /// held back for the reading time (`ScreenTextReadingBudget`) or the limits.
+    static func isThePersons(_ item: ScreenTextDocument.Item) -> Bool {
+        item.userEdited || item.reason == .userShown
+    }
+
+    /// A translation with something to draw: printable, not only white space.
+    public static func hasDrawableTranslation(_ item: ScreenTextDocument.Item) -> Bool {
+        let translation = item.translation ?? ""
+        return !translationLines(translation).isEmpty && !ScreenTextSelector.sanitisedTranslation(translation).isEmpty
     }
 
     /// Shown, or held back only by the placement itself (no room, over the

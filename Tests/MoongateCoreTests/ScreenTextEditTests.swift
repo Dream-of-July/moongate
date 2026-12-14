@@ -722,6 +722,27 @@ final class ScreenTextEditTests: XCTestCase {
         }
     }
 
+    func testATextThePersonShowedThatFindsNoRoomStaysTheirs() throws {
+        // Where the subtitles go: no label fits beside it.
+        let low = Box(x: 0.3, y: 0.8, width: 0.2, height: 0.05)
+        let layout = SubtitleLayout(aspect: 16.0 / 9.0)
+        let screen = try XCTUnwrap(
+            document(items: [item("low", box: low, decision: .hidden, reason: .decorative)]).settingItem("low", shown: true)
+        )
+        let plan = ScreenTextPlacement.plan(items: screen.items, layout: layout)
+        XCTAssertTrue(plan.labels.isEmpty)
+        // Left out of this plan only, as the placement leaves anything it has no room for.
+        XCTAssertEqual(plan.items[0].reason, .noRoom)
+        XCTAssertEqual(screen.items[0].reason, .userShown, "the person's choice is not touched")
+        let list = ScreenTextList.make(document: screen, planned: plan.items, showsAll: false)
+        XCTAssertEqual(list.items.map(\.isOn), [true])
+        XCTAssertEqual(list.items.map(\.isDrawn), [false])
+        XCTAssertEqual(list.items.map(\.whyKey), [L.ScreenText.whyNoRoom])
+        // With room, it is drawn.
+        let top = SubtitleLayout(aspect: 16.0 / 9.0, alignment: SubtitleLayout.topAlignment)
+        XCTAssertEqual(ScreenTextPlacement.plan(items: screen.items, layout: top).labels.map(\.itemID), ["low"])
+    }
+
     func testListedTextIsFlattenedAndLinksAreWebAddressesOnly() {
         var odd = item("a", "第一行\n第二行")
         odd.original = "OPEN\u{2028}NOW\u{0000}"

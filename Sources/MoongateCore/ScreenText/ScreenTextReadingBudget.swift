@@ -57,7 +57,7 @@ enum ScreenTextReadingBudget {
         for index in candidates {
             loads[index] = load(items[index].translation ?? "", constants: constants)
             importances[index] = items[index].importance ?? 0
-            isKept[index] = items[index].userEdited || items[index].reason == .userShown
+            isKept[index] = ScreenTextPlacement.isThePersons(items[index])
         }
         // A tiny slack keeps a label exactly at its budget from failing on rounding.
         let fits = { (load: Double, seconds: Double) in load <= budget(seconds: seconds, constants: constants) + 1e-9 }

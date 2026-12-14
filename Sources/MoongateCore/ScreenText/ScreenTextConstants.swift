@@ -38,6 +38,8 @@ public struct ScreenTextConstants: Sendable, Equatable {
     public var subtitleBandTolerance = 0.04
     /// Texts of a band may overlap this long and still follow each other.
     public var subtitleBandOverlapSlack = 0.3
+    /// A text on screen longer than this (seconds) is no subtitle line.
+    public var subtitleBandMaximumDuration = 15.0
     /// Share of the video a watermark is present for.
     public var watermarkPresence = 0.4
     /// How close to an edge the centre of a watermark is.

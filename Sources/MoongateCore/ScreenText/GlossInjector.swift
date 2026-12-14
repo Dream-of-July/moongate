@@ -209,8 +209,10 @@ public enum GlossInjector {
     ///
     /// Each term is explained once, in the cue its gloss names or, when it
     /// does not fit there, in the next cue within `glossDeferralWindow` seconds
-    /// that says the term. Glosses are at least `minimumGlossSpacing` seconds
-    /// apart and there are at most `maximumGlossesPerVideo`; earlier ones win.
+    /// that says the term. A gloss of a term that is shown nowhere does not
+    /// keep a later gloss of the same term out. Glosses are at least
+    /// `minimumGlossSpacing` seconds apart and there are at most
+    /// `maximumGlossesPerVideo`; earlier ones win.
     public static func plan(
         cues: [Cue],
         glosses: [ScreenTextDocument.Gloss],
@@ -237,10 +239,13 @@ public enum GlossInjector {
         anchored.sort { cues[$0.cue].start != cues[$1.cue].start ? cues[$0.cue].start < cues[$1.cue].start : $0.cue < $1.cue }
 
         var usedStarts: [Double] = []
+        // The terms already explained somewhere.
         var terms = Set<String>()
         for (gloss, anchor) in anchored {
-            // A term explained twice keeps the gloss of its earlier cue.
-            guard terms.insert(gloss.term.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()).inserted else {
+            // A term explained twice keeps the gloss of its earlier cue; one
+            // that found no place there leaves the term to the next gloss.
+            let term = gloss.term.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !terms.contains(term) else {
                 plan.unplaced[gloss.id] = .duplicateTerm
                 continue
             }
@@ -264,6 +269,7 @@ public enum GlossInjector {
                 case .injected(let text):
                     plan.assignments[cue.key] = Assignment(glossID: gloss.id, text: text)
                     usedStarts.append(cue.start)
+                    terms.insert(term)
                 case .deferred(let deferral):
                     reason = deferral
                     continue
