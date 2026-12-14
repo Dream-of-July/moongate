@@ -33,6 +33,9 @@ public enum RemoteRequest: Codable, Equatable, Sendable {
     case read(fileID: String, offset: Int64, length: Int64)
     /// A long-lived stream of `RemoteEvent` frames.
     case subscribe
+    /// The Mac's remembered add choices and what it can do, to fill the
+    /// phone's add sheet.
+    case addOptions
     /// What adding these links would do, including any paid step, without
     /// starting anything.
     case previewAdd(AddRequest)
@@ -172,8 +175,9 @@ public struct RemoteItem: Codable, Equatable, Hashable, Sendable, Identifiable {
     public var tags: [String]
     public var duration: Double?
     public var state: State
-    /// One line for a card, e.g. "正在翻译 45%". nil when ready.
-    public var activity: String?
+    /// What the Mac is doing with it; nil when ready. Each side words it
+    /// with `RemoteWording`.
+    public var stage: RemoteStage?
     public var progress: Double?
     public var files: [RemoteFile]
     public var subtitleTracks: [RemoteSubtitleTrack]
@@ -184,7 +188,7 @@ public struct RemoteItem: Codable, Equatable, Hashable, Sendable, Identifiable {
     public init(
         id: String, title: String, site: String? = nil, addedAt: Date, updatedAt: Date,
         isPinned: Bool = false, tags: [String] = [], duration: Double? = nil, state: State = .ready,
-        activity: String? = nil, progress: Double? = nil, files: [RemoteFile] = [],
+        stage: RemoteStage? = nil, progress: Double? = nil, files: [RemoteFile] = [],
         subtitleTracks: [RemoteSubtitleTrack] = [], hasScreenText: Bool = false, coverRevision: String? = nil
     ) {
         self.id = id
@@ -196,7 +200,7 @@ public struct RemoteItem: Codable, Equatable, Hashable, Sendable, Identifiable {
         self.tags = tags
         self.duration = duration
         self.state = state
-        self.activity = activity
+        self.stage = stage
         self.progress = progress
         self.files = files
         self.subtitleTracks = subtitleTracks
@@ -315,6 +319,31 @@ public struct RemoteCue: Codable, Equatable, Hashable, Sendable {
 
 // MARK: - Live state
 
+/// Where a video is in the Mac's work, structured so the Mac app and the
+/// phone word it the same way (`RemoteWording`).
+public enum RemoteStage: String, Codable, Sendable, CaseIterable {
+    /// Waiting for a free slot.
+    case queued
+    /// Reading the link: title, formats.
+    case preparing
+    case downloading
+    /// Speech recognition.
+    case recognizing
+    case translating
+    /// Reading text in the picture.
+    case screenText
+    /// Burning subtitles into the picture.
+    case burning
+    /// Making a copy that plays everywhere.
+    case converting
+    case paused
+    /// Stopped until the person decides something.
+    case needsAttention
+    case failed
+    case done
+    case cancelled
+}
+
 public enum RemoteEvent: Codable, Equatable, Sendable {
     /// The library changed; refetch when `revision` differs.
     case library(revision: String)
@@ -334,9 +363,9 @@ public struct RemoteTask: Codable, Equatable, Hashable, Sendable, Identifiable {
         case paidConfirmation
         /// Choose between the platform's subtitles and generated ones.
         case subtitleSource
-        /// Sign in on the Mac.
+        /// Sign in on the Mac. The phone cannot do it; it can only cancel.
         case login
-        /// A component on the Mac needs repair.
+        /// A component on the Mac needs repair; `retry` repairs and retries.
         case components
     }
 
@@ -347,41 +376,83 @@ public struct RemoteTask: Codable, Equatable, Hashable, Sendable, Identifiable {
     public var id: String
     public var itemID: String?
     public var title: String
+    /// "YouTube", "Bilibili" … when known.
+    public var site: String?
     public var state: State
-    /// One line, e.g. "正在识别语音".
-    public var phase: String
+    /// What it is doing now; words come from `RemoteWording`.
+    public var stage: RemoteStage
+    /// 0…1 over the whole task, when known.
     public var progress: Double?
     public var remainingSeconds: Double?
     public var attention: Attention?
     /// One sentence for a failure or a wait.
     public var message: String?
     public var actions: Set<Action>
+    /// Actions in `actions` that would start paid work with the Mac's
+    /// settings now (a retry that translates again, say). The phone must
+    /// send them with `paidStepsConfirmed` after an explicit yes.
+    public var paidActions: Set<Action>
 
     public init(
-        id: String, itemID: String? = nil, title: String, state: State, phase: String,
+        id: String, itemID: String? = nil, title: String, site: String? = nil, state: State, stage: RemoteStage,
         progress: Double? = nil, remainingSeconds: Double? = nil, attention: Attention? = nil,
-        message: String? = nil, actions: Set<Action> = []
+        message: String? = nil, actions: Set<Action> = [], paidActions: Set<Action> = []
     ) {
         self.id = id
         self.itemID = itemID
         self.title = title
+        self.site = site
         self.state = state
-        self.phase = phase
+        self.stage = stage
         self.progress = progress
         self.remainingSeconds = remainingSeconds
         self.attention = attention
         self.message = message
         self.actions = actions
+        self.paidActions = paidActions
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, itemID, title, site, state, stage, progress, remainingSeconds, attention, message, actions, paidActions
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        itemID = try c.decodeIfPresent(String.self, forKey: .itemID)
+        title = try c.decode(String.self, forKey: .title)
+        site = try c.decodeIfPresent(String.self, forKey: .site)
+        state = try c.decode(State.self, forKey: .state)
+        stage = try c.decode(RemoteStage.self, forKey: .stage)
+        progress = try c.decodeIfPresent(Double.self, forKey: .progress)
+        remainingSeconds = try c.decodeIfPresent(Double.self, forKey: .remainingSeconds)
+        attention = try c.decodeIfPresent(Attention.self, forKey: .attention)
+        message = try c.decodeIfPresent(String.self, forKey: .message)
+        actions = try c.decodeIfPresent(Set<Action>.self, forKey: .actions) ?? []
+        paidActions = try c.decodeIfPresent(Set<Action>.self, forKey: .paidActions) ?? []
     }
 }
 
 public struct ControlRequest: Codable, Equatable, Sendable {
     public var taskID: String
     public var action: RemoteTask.Action
+    /// Set only after the phone showed that this action costs money and the
+    /// person said yes with an explicit action. `confirmPaid` needs no flag.
+    public var paidStepsConfirmed: Bool
 
-    public init(taskID: String, action: RemoteTask.Action) {
+    public init(taskID: String, action: RemoteTask.Action, paidStepsConfirmed: Bool = false) {
         self.taskID = taskID
         self.action = action
+        self.paidStepsConfirmed = paidStepsConfirmed
+    }
+
+    private enum CodingKeys: String, CodingKey { case taskID, action, paidStepsConfirmed }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        taskID = try c.decode(String.self, forKey: .taskID)
+        action = try c.decode(RemoteTask.Action.self, forKey: .action)
+        paidStepsConfirmed = try c.decodeIfPresent(Bool.self, forKey: .paidStepsConfirmed) ?? false
     }
 }
 
@@ -396,7 +467,8 @@ public struct AddRequest: Codable, Equatable, Sendable {
     public var output: Output
     /// nil: no translation.
     public var targetLanguage: String?
-    /// "best", "2160", "1080" …; nil keeps the Mac's choice.
+    /// The Mac's `DownloadResolution` raw values: "best", "2160p", "1440p",
+    /// "1080p", "720p"; nil keeps the Mac's choice.
     public var resolution: String?
     public var screenText: Bool
     public var glosses: Bool
@@ -418,9 +490,47 @@ public struct AddRequest: Codable, Equatable, Sendable {
     }
 }
 
+/// What the phone's add sheet starts from: the choices the Mac remembers
+/// from its own add popover, and what it can offer.
+public struct AddOptions: Codable, Equatable, Sendable {
+    public struct Language: Codable, Equatable, Hashable, Sendable, Identifiable {
+        public var code: String
+        /// In the Mac's interface language, e.g. "简体中文".
+        public var name: String
+        public var id: String { code }
+        public init(code: String, name: String) {
+            self.code = code
+            self.name = name
+        }
+    }
+
+    /// Links are empty; the rest is the Mac's remembered choice.
+    public var defaults: AddRequest
+    /// Languages subtitles can be translated into.
+    public var languages: [Language]
+    /// Raw values as in `AddRequest.resolution`, best first.
+    public var resolutions: [String]
+    /// False when translation is not set up on the Mac yet; the phone then
+    /// offers only the video.
+    public var canTranslate: Bool
+    /// The paid service translation would use, e.g. "DeepSeek"; nil when it
+    /// is free (Apple Translation).
+    public var translationService: String?
+
+    public init(defaults: AddRequest, languages: [Language], resolutions: [String], canTranslate: Bool, translationService: String?) {
+        self.defaults = defaults
+        self.languages = languages
+        self.resolutions = resolutions
+        self.canTranslate = canTranslate
+        self.translationService = translationService
+    }
+}
+
 public struct AddPreview: Codable, Equatable, Sendable {
     public enum PaidStep: String, Codable, Sendable {
         case translation, cloudRecognition, screenText
+        /// Word notes, written by a paid model.
+        case glosses
     }
 
     /// Links the host will take, normalised and de-duplicated.
@@ -450,6 +560,8 @@ public struct Rejection: Codable, Equatable, Hashable, Sendable {
 }
 
 public struct AddReply: Codable, Equatable, Sendable {
+    /// Links the Mac accepted into its add queue. They show up as tasks in
+    /// the next `tasks` event; there are no task ids yet at this point.
     public var started: [String]
     public var rejected: [Rejection]
     public init(started: [String], rejected: [Rejection] = []) {

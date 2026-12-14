@@ -109,7 +109,7 @@ final class HandlerTests: XCTestCase {
 
     func testResumeNeverApprovesPayment() async {
         await pairPhone()
-        source.tasks["t"] = RemoteTask(id: "t", title: "v", state: .waiting, phase: "等待确认", attention: .paidConfirmation, actions: [.resume, .retry, .confirmPaid, .cancel])
+        source.tasks["t"] = RemoteTask(id: "t", title: "v", state: .waiting, stage: .needsAttention, attention: .paidConfirmation, actions: [.resume, .retry, .confirmPaid, .cancel])
         for action in [RemoteTask.Action.resume, .retry] {
             let code = failureCode(await handler.handle(.control(ControlRequest(taskID: "t", action: action)), from: "phone"))
             XCTAssertEqual(code, .needsPaidConfirmation)
@@ -123,11 +123,33 @@ final class HandlerTests: XCTestCase {
 
     func testConfirmPaidOnlyWhenAsked() async {
         await pairPhone()
-        source.tasks["t"] = RemoteTask(id: "t", title: "v", state: .running, phase: "下载", actions: [.pause, .cancel, .confirmPaid])
+        source.tasks["t"] = RemoteTask(id: "t", title: "v", state: .running, stage: .downloading, actions: [.pause, .cancel, .confirmPaid])
         let code = failureCode(await handler.handle(.control(ControlRequest(taskID: "t", action: .confirmPaid)), from: "phone"))
         XCTAssertEqual(code, .refused)
         let notOffered = failureCode(await handler.handle(.control(ControlRequest(taskID: "t", action: .retry)), from: "phone"))
         XCTAssertEqual(notOffered, .refused)
+    }
+
+    func testPaidRetryNeedsExplicitYes() async {
+        await pairPhone()
+        source.tasks["t"] = RemoteTask(id: "t", title: "v", state: .failed, stage: .failed, actions: [.retry, .cancel], paidActions: [.retry])
+        let code = failureCode(await handler.handle(.control(ControlRequest(taskID: "t", action: .retry)), from: "phone"))
+        XCTAssertEqual(code, .needsPaidConfirmation)
+        XCTAssertTrue(source.controls.isEmpty)
+        guard case .json = await handler.handle(.control(ControlRequest(taskID: "t", action: .retry, paidStepsConfirmed: true)), from: "phone") else {
+            return XCTFail("confirmed retry")
+        }
+        // A free action on the same task needs no flag.
+        guard case .json = await handler.handle(.control(ControlRequest(taskID: "t", action: .cancel)), from: "phone") else {
+            return XCTFail("cancel")
+        }
+        XCTAssertEqual(source.controls.map(\.action), [.retry, .cancel])
+    }
+
+    func testOldControlJSONDecodesWithoutPaidFlag() throws {
+        let data = Data(#"{"taskID":"t","action":"pause"}"#.utf8)
+        let request = try RemoteJSON.decoder.decode(ControlRequest.self, from: data)
+        XCTAssertFalse(request.paidStepsConfirmed)
     }
 
     func testUnpairForgetsDevice() async {

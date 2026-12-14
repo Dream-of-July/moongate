@@ -25,12 +25,23 @@ struct MoongateCompanionApp: App {
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @State private var presenter = PlayerPresenter.shared
 
     var body: some View {
-        if model.pairing == nil {
-            PairingView()
-        } else {
-            MainTabs()
+        Group {
+            if model.pairing == nil {
+                PairingView()
+            } else {
+                MainTabs()
+            }
+        }
+        .fullScreenCover(isPresented: Binding(
+            get: { presenter.controller != nil },
+            set: { if !$0 { presenter.close() } }
+        )) {
+            if let controller = presenter.controller {
+                PlayerScreen(controller: controller)
+            }
         }
     }
 }
@@ -48,6 +59,13 @@ enum Format {
         let m = Int((seconds / 60).rounded())
         if m < 1 { return "\(Int(seconds)) 秒" }
         return m >= 60 ? "\(m / 60) 小时 \(m % 60) 分钟" : "\(m) 分钟"
+    }
+
+    /// "1:05" or "1:02:05", for the player's clock.
+    static func clock(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let s = Int(seconds)
+        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
     }
 
     static func size(_ bytes: Int64) -> String {

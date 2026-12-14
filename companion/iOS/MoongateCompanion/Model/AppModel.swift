@@ -261,6 +261,47 @@ final class AppModel {
         link = .unpaired
     }
 
+    // MARK: Adding and tasks
+
+    /// Tasks still worth showing: running, waiting or failed.
+    var openTasks: [RemoteTask] {
+        tasks.filter { $0.state != .done && $0.state != .cancelled }
+    }
+
+    /// The task to show in the bottom bar: one that needs the person first,
+    /// then the one furthest along.
+    var leadTask: RemoteTask? {
+        let open = openTasks
+        return open.first { $0.attention != nil || $0.state == .failed }
+            ?? open.filter { $0.state == .running }.max { ($0.progress ?? 0) < ($1.progress ?? 0) }
+            ?? open.first
+    }
+
+    func task(forItem id: String) -> RemoteTask? {
+        openTasks.first { $0.itemID == id }
+    }
+
+    func addOptions() async throws -> AddOptions {
+        guard let client else { throw RemoteFailure(.hostError, "Mac 未连接") }
+        return try await client.addOptions()
+    }
+
+    func previewAdd(_ request: AddRequest) async throws -> AddPreview {
+        guard let client else { throw RemoteFailure(.hostError, "Mac 未连接") }
+        return try await client.previewAdd(request)
+    }
+
+    func add(_ request: AddRequest) async throws -> AddReply {
+        guard let client else { throw RemoteFailure(.hostError, "Mac 未连接") }
+        return try await client.add(request)
+    }
+
+    /// Sends one control. The task list updates from the Mac's next event.
+    func control(_ task: RemoteTask, _ action: RemoteTask.Action) async throws {
+        guard let client else { throw RemoteFailure(.hostError, "Mac 未连接") }
+        _ = try await client.control(ControlRequest(taskID: task.id, action: action))
+    }
+
     // MARK: Helpers
 
     func subtitles(for item: RemoteItem) async -> RemoteSubtitles? {

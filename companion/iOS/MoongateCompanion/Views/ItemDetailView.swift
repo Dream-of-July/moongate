@@ -25,16 +25,15 @@ final class PlaybackLauncher {
                 if soft {
                     if let cached { subs = cached } else { subs = await model.subtitles(for: item) }
                 }
-                let stored = SubtitleMode(rawValue: UserDefaults.standard.string(forKey: "subtitleMode") ?? "") ?? .bilingual
-                let mode = stored.resolved(for: subs)
                 let at = start ?? ResumePolicy.startTime(stored: model.positions.position(for: item.id), duration: item.duration ?? 0)
-                let session = PlayerSession(
+                let controller = PlayerController(
                     item: item, file: file, url: model.bridge.url(for: file),
-                    subtitles: subs, mode: mode, positions: model.positions
+                    subtitles: subs, positions: model.positions,
+                    artwork: model.covers.cached(item, width: 640) ?? model.covers.cached(item, width: 1280)
                 )
-                session.onFailure = { [weak self] text in self?.message = text }
                 UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-                session.present(startAt: at)
+                PlayerPresenter.shared.present(controller)
+                controller.start(at: at)
             }
         }
     }
@@ -234,7 +233,7 @@ struct ProcessingLine: View {
 
     private var text: String {
         switch item.state {
-        case .processing: return item.activity ?? "Mac 正在处理"
+        case .processing: return item.stage.map { RemoteWording.status($0, progress: item.progress) } ?? "Mac 正在处理"
         case .needsAttention: return "需要在 Mac 上看一下"
         case .failed: return "没有处理完成，可以在 Mac 上重试"
         case .ready: return ""

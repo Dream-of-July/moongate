@@ -24,6 +24,7 @@ public protocol RemoteHostSource: AnyObject, Sendable {
     func file(id: String) async throws -> ServedFile
     /// Events for one subscriber; ends when the subscriber goes away.
     func events() -> AsyncStream<RemoteEvent>
+    func addOptions(device: PairedDevice) async throws -> AddOptions
     func previewAdd(_ request: AddRequest, device: PairedDevice) async throws -> AddPreview
     func add(_ request: AddRequest, device: PairedDevice) async throws -> AddReply
     func control(_ request: ControlRequest, device: PairedDevice) async throws
@@ -33,6 +34,10 @@ public protocol RemoteHostSource: AnyObject, Sendable {
 }
 
 extension RemoteHostSource {
+    public func addOptions(device: PairedDevice) async throws -> AddOptions {
+        throw RemoteFailure(.unsupported, "这台 Mac 上的月之门还不能从手机添加")
+    }
+
     public func previewAdd(_ request: AddRequest, device: PairedDevice) async throws -> AddPreview {
         throw RemoteFailure(.unsupported, "这台 Mac 上的月之门还不能从手机添加")
     }
@@ -132,6 +137,10 @@ public final class RemoteRequestHandler: Sendable {
             try require(.events)
             return .events(source.events())
 
+        case .addOptions:
+            try require(.add)
+            return try json(try await source.addOptions(device: device))
+
         case let .previewAdd(add):
             try require(.add)
             return try json(try await source.previewAdd(try validated(add), device: device))
@@ -162,6 +171,11 @@ public final class RemoteRequestHandler: Sendable {
             }
             guard task.actions.contains(control.action) else {
                 throw RemoteFailure(.refused, "这个任务现在不能这样操作")
+            }
+            // A retry or a subtitle choice that would start paid work needs
+            // the same explicit yes as adding a paid link.
+            if task.paidActions.contains(control.action), control.action != .confirmPaid, !control.paidStepsConfirmed {
+                throw RemoteFailure(.needsPaidConfirmation, "这一步要付费，需要在手机上单独确认")
             }
             try await source.control(control, device: device)
             return try json(task)

@@ -7,7 +7,8 @@ import MoongateRemoteKit
 // Development host for the iPhone companion. Serves a folder of Moongate
 // outputs, read-only, to paired phones.
 //
-//   moongate-remote-host serve [folder]   start serving (default ~/Downloads/Moongate)
+//   moongate-remote-host serve [folder] [--demo]   start serving (default ~/Downloads/Moongate);
+//                                       --demo pretends to run links added from the phone
 //   moongate-remote-host pair             show a new pairing QR in the running host
 //   moongate-remote-host devices          list paired phones
 //   moongate-remote-host forget <id>      remove a phone (prefix of its id)
@@ -59,9 +60,12 @@ func serve(folder: URL) async throws {
     let snapshot = await source.rescan()
     log("资料夹 \(folder.path)：\(snapshot.items.count) 个视频")
     source.startWatching()
+    // `--demo` pretends to run added links, to check the phone's task screens.
+    let served: RemoteHostSource = CommandLine.arguments.contains("--demo") ? DemoTaskSource(base: source) : source
+    if served is DemoTaskSource { log("演示模式：手机添加的链接只模拟进度，不会下载") }
 
     let gate = PairingGate(store: state.devices)
-    let server = RemoteServer(secretKey: try state.secretKey(), handler: RemoteRequestHandler(source: source, gate: gate), log: log)
+    let server = RemoteServer(secretKey: try state.secretKey(), handler: RemoteRequestHandler(source: served, gate: gate), log: log)
     let id = try await server.start()
     log("本机 ID \(id.prefix(10))，中转 \(server.relayURL ?? "无")，已配对 \(gate.pairedDevices.count) 台手机")
     try "\(ProcessInfo.processInfo.processIdentifier)".write(to: state.pid, atomically: true, encoding: .utf8)

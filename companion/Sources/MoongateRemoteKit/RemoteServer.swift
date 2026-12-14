@@ -168,6 +168,7 @@ public final class RemoteServer: @unchecked Sendable {
         case .cover: return "cover"
         case .read: return "read"
         case .subscribe: return "subscribe"
+        case .addOptions: return "addOptions"
         case .previewAdd: return "previewAdd"
         case .add: return "add"
         case .control: return "control"

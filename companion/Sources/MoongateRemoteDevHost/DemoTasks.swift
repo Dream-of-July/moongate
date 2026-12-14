@@ -1,0 +1,174 @@
+import Foundation
+import MoongateRemoteCore
+
+/// Development only (`serve --demo`): wraps the folder library and pretends
+/// to run tasks, so the phone's add sheet, task list and controls can be
+/// checked without the Moongate app. Nothing is downloaded. The first added
+/// link that needs translation stops once to ask for paid confirmation.
+public final class DemoTaskSource: RemoteHostSource, @unchecked Sendable {
+    private let base: FolderSource
+    public var hostName: String { base.hostName }
+    public var hostVersion: String { "dev-demo" }
+    public var capabilities: Set<HostCapability> { base.capabilities.union([.add, .control]) }
+
+    private let lock = NSLock()
+    private var tasks: [RemoteTask] = []
+    private var subscribers: [UUID: AsyncStream<RemoteEvent>.Continuation] = [:]
+    private var ticker: Task<Void, Never>?
+    private var askedForPayment = false
+
+    public init(base: FolderSource) {
+        self.base = base
+    }
+
+    // MARK: Library, passed through
+
+    public func librarySnapshot() async throws -> LibrarySnapshot { try await base.librarySnapshot() }
+    public func subtitles(itemID: String) async throws -> RemoteSubtitles { try await base.subtitles(itemID: itemID) }
+    public func cover(itemID: String, maxPixelWidth: Int) async throws -> Data { try await base.cover(itemID: itemID, maxPixelWidth: maxPixelWidth) }
+    public func file(id: String) async throws -> ServedFile { try await base.file(id: id) }
+
+    public func events() -> AsyncStream<RemoteEvent> {
+        let id = UUID()
+        let upstream = base.events()
+        return AsyncStream { continuation in
+            let forward = Task {
+                for await event in upstream {
+                    if case .tasks = event { continue }
+                    continuation.yield(event)
+                }
+            }
+            lock.withLock { subscribers[id] = continuation }
+            continuation.onTermination = { [weak self] _ in
+                forward.cancel()
+                guard let self else { return }
+                _ = self.lock.withLock { self.subscribers.removeValue(forKey: id) }
+            }
+            continuation.yield(.tasks(lock.withLock { tasks }))
+        }
+    }
+
+    // MARK: Adding
+
+    public func addOptions(device: PairedDevice) async throws -> AddOptions {
+        AddOptions(
+            defaults: AddRequest(links: [], output: .subtitleFile, targetLanguage: "zh-Hans", resolution: "best"),
+            languages: [
+                .init(code: "zh-Hans", name: "简体中文"), .init(code: "zh-Hant", name: "繁体中文"),
+                .init(code: "en", name: "英语"), .init(code: "ja", name: "日语"),
+            ],
+            resolutions: ["best", "2160p", "1080p", "720p"],
+            canTranslate: true,
+            translationService: "DeepSeek"
+        )
+    }
+
+    public func previewAdd(_ request: AddRequest, device: PairedDevice) async throws -> AddPreview {
+        let paid = request.output != .videoOnly && request.targetLanguage != nil
+        return AddPreview(links: request.links, paidSteps: paid ? [.translation] : [], paidService: paid ? "DeepSeek" : nil)
+    }
+
+    public func add(_ request: AddRequest, device: PairedDevice) async throws -> AddReply {
+        let translate = request.output != .videoOnly && request.targetLanguage != nil
+        lock.withLock {
+            for link in request.links {
+                let host = URL(string: link)?.host ?? "视频"
+                let site = host.contains("youtu") ? "YouTube" : host.contains("bilibili") ? "Bilibili" : nil
+                var task = RemoteTask(
+                    id: UUID().uuidString, title: "演示：\(host) 上的视频", site: site, state: .queued, stage: .preparing,
+                    progress: 0, actions: [.pause, .cancel]
+                )
+                task.message = translate ? "translate" : nil
+                tasks.append(task)
+            }
+        }
+        startTicking()
+        publish()
+        return AddReply(started: request.links)
+    }
+
+    // MARK: Controls
+
+    public func task(id: String) async -> RemoteTask? {
+        lock.withLock { tasks.first { $0.id == id } }
+    }
+
+    public func control(_ request: ControlRequest, device: PairedDevice) async throws {
+        lock.withLock {
+            guard let i = tasks.firstIndex(where: { $0.id == request.taskID }) else { return }
+            switch request.action {
+            case .pause:
+                tasks[i].state = .paused
+                tasks[i].stage = .paused
+                tasks[i].actions = [.resume, .cancel]
+            case .resume, .confirmPaid:
+                tasks[i].state = .running
+                tasks[i].attention = nil
+                tasks[i].stage = tasks[i].progress ?? 0 < 0.5 ? .downloading : .translating
+                tasks[i].actions = [.pause, .cancel]
+            case .cancel, .remove:
+                tasks.remove(at: i)
+            case .retry:
+                tasks[i].state = .running
+                tasks[i].stage = .downloading
+                tasks[i].progress = 0
+                tasks[i].actions = [.pause, .cancel]
+            case .usePlatformSubtitles, .useGeneratedSubtitles:
+                tasks[i].attention = nil
+                tasks[i].state = .running
+                tasks[i].actions = [.pause, .cancel]
+            }
+        }
+        publish()
+    }
+
+    // MARK: Pretend work
+
+    private func startTicking() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard ticker == nil else { return }
+        ticker = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let self, self.step() else { continue }
+                self.publish()
+            }
+        }
+    }
+
+    /// Advances running tasks by half a second; true when anything changed.
+    private func step() -> Bool {
+        lock.withLock {
+            var changed = false
+            var finished: [Int] = []
+            for i in tasks.indices where tasks[i].state == .running || tasks[i].state == .queued {
+                let translate = tasks[i].message == "translate"
+                var p = (tasks[i].progress ?? 0) + (translate ? 0.008 : 0.016)
+                if translate, p >= 0.55, !askedForPayment {
+                    askedForPayment = true
+                    tasks[i].state = .waiting
+                    tasks[i].stage = .needsAttention
+                    tasks[i].attention = .paidConfirmation
+                    tasks[i].actions = [.confirmPaid, .cancel]
+                    changed = true
+                    continue
+                }
+                p = min(p, 1)
+                tasks[i].state = .running
+                tasks[i].progress = p
+                tasks[i].stage = p < 0.06 ? .preparing : p < 0.5 ? .downloading : (translate ? (p < 0.75 ? .recognizing : .translating) : .converting)
+                tasks[i].remainingSeconds = (1 - p) / (translate ? 0.016 : 0.032)
+                if p >= 1 { finished.append(i) }
+                changed = true
+            }
+            for i in finished.reversed() { tasks.remove(at: i) }
+            return changed
+        }
+    }
+
+    private func publish() {
+        let (list, subs) = lock.withLock { (tasks.map { var t = $0; t.message = nil; return t }, Array(subscribers.values)) }
+        for c in subs { c.yield(.tasks(list)) }
+    }
+}

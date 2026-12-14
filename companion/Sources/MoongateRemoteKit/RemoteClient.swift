@@ -137,6 +137,10 @@ public final class RemoteClient: @unchecked Sendable {
         }
     }
 
+    public func addOptions() async throws -> AddOptions {
+        try await call(.addOptions)
+    }
+
     public func previewAdd(_ request: AddRequest) async throws -> AddPreview {
         try await call(.previewAdd(request), timeout: 60)
     }

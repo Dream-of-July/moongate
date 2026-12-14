@@ -13,20 +13,23 @@ struct CoverImage: View {
 
     var body: some View {
         let width = CoverStore.bucket(points: points, scale: scale)
-        ZStack {
-            Rectangle().fill(Color(.secondarySystemBackground))
-            if let image = image ?? model.covers.cached(item, width: width) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .transition(.opacity)
-            } else {
-                Image(systemName: "film")
-                    .font(.system(size: points * 0.14))
-                    .foregroundStyle(.quaternary)
+        // The picture is an overlay so it never sizes the view: a filled
+        // image in a ZStack kept its landscape size after a rotation.
+        Rectangle()
+            .fill(Color(.secondarySystemBackground))
+            .overlay {
+                if let image = image ?? model.covers.cached(item, width: width) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .transition(.opacity)
+                } else {
+                    Image(systemName: "film")
+                        .font(.system(size: points * 0.14))
+                        .foregroundStyle(.quaternary)
+                }
             }
-        }
-        .clipped()
+            .clipped()
         .task(id: "\(item.id)-\(item.coverRevision ?? "")-\(width)-\(model.isOnline)") {
             guard image == nil || image !== model.covers.cached(item, width: width) else { return }
             let loaded = await model.covers.image(for: item, width: width)
@@ -90,7 +93,7 @@ struct ItemCard: View {
     }
 
     private var statusLine: String {
-        if let activity = item.activity, item.state != .ready { return activity }
+        if let stage = item.stage, item.state != .ready { return RemoteWording.status(stage, progress: item.progress) }
         var parts: [String] = []
         if let site = item.site { parts.append(site) }
         if let d = Format.duration(item.duration) { parts.append(d) }
