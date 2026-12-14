@@ -90,6 +90,26 @@ final class ScreenTextFilterTests: XCTestCase {
         }
     }
 
+    func testOnlyAPlausibleDomainIsABareLink() {
+        // Words run together at a dot are not addresses.
+        for token in ["Mr.Smith", "St.Louis", "e.g.", "i.e", "3.5mm", "end.Next", "end.So", "v2.0", "No.1", "U.S.A."] {
+            XCTAssertFalse(ScreenTextFilter.isLinkOrHandle(token), token)
+        }
+        for text in ["Mr.Smith", "St.Louis", "end.Next"] {
+            XCTAssertNotEqual(reason(track(text)), .notWords, text)
+        }
+        // Real addresses, in any case and with a path.
+        for token in [
+            "openai.com", "bbc.co.uk", "x.ai", "OpenAI.com", "BBC.CO.UK", "bilibili.tv", "moongate.app",
+            "example.com/page", "news.example.org", "my-site.io", "shop.de",
+        ] {
+            XCTAssertTrue(ScreenTextFilter.isLinkOrHandle(token), token)
+        }
+        for text in ["openai.com", "bbc.co.uk", "x.ai"] {
+            XCTAssertEqual(reason(track(text)), .notWords, text)
+        }
+    }
+
     // MARK: Language
 
     func testTextTheViewerCanAlreadyReadIsHidden() {
@@ -191,6 +211,23 @@ final class ScreenTextFilterTests: XCTestCase {
         }
         let candidates = ScreenTextFilter.candidates(from: row, context: context(duration: 600))
         XCTAssertFalse(candidates.contains { $0.hiddenReason == .duplicateOfSpeech })
+    }
+
+    func testALongLastingTextAtTheHeightOfTheSubtitlesDoesNotHideTheBand() {
+        let band = Box(x: 0.2, y: 0.77, width: 0.6, height: 0.06)
+        let lines = (0..<30).map {
+            track("Caption about topic \(Self.word($0))", Double($0) * 2 + 5, Double($0) * 2 + 6.9, box: band)
+        }
+        // A caption that stays at that height for most of the video, from
+        // before the subtitles start or from among them.
+        for start in [0.0, 20.0] {
+            let caption = track("BREAKING NEWS LIVE", start, 590, box: Box(x: 0.25, y: 0.775, width: 0.5, height: 0.05))
+            let candidates = ScreenTextFilter.candidates(from: [caption] + lines, context: context(duration: 600))
+            XCTAssertEqual(
+                candidates.dropFirst().map(\.hiddenReason), Array(repeating: .duplicateOfSpeech, count: 30), "from \(start)"
+            )
+            XCTAssertNotEqual(candidates[0].hiddenReason, .duplicateOfSpeech, "it is not a subtitle line")
+        }
     }
 
     // MARK: Watermarks

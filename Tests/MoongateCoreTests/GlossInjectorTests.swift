@@ -310,6 +310,20 @@ final class GlossInjectorTests: XCTestCase {
         XCTAssertEqual(late.unplaced, ["sam": .doesNotFit])
     }
 
+    func testAGlossOfTheSameTermThatCannotBeShownDoesNotBlockALaterOne() {
+        let crowded = han(33) + "奥特曼" + han(38)
+        let plan = GlossInjector.plan(
+            cues: cues([2: crowded, 30: "奥特曼来了"]),
+            glosses: [
+                gloss("奥特曼", "OpenAI CEO", id: "first", cue: 2, start: 10),
+                gloss("奥特曼", "OpenAI 首席执行官", id: "second", cue: 30, start: 150),
+            ],
+            layout: layout
+        )
+        XCTAssertEqual(plan.assignments, [at(30): .init(glossID: "second", text: "奥特曼（OpenAI 首席执行官）来了")])
+        XCTAssertEqual(plan.unplaced, ["first": .doesNotFit])
+    }
+
     func testACueTooBriefDefersToo() {
         var all = cues([2: "奥特曼来了", 4: "奥特曼说话了"])
         all[2].end = all[2].start + 1.2

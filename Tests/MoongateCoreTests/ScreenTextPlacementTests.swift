@@ -512,6 +512,64 @@ final class ScreenTextPlacementTests: XCTestCase {
         XCTAssertEqual(sliding.items[9].decision, .shown)
     }
 
+    func testWhatThePersonShowedIsPlacedBeforeWhatWasPicked() {
+        // Three texts across the picture, at once, with long translations: a
+        // label fits below and one above, not a third.
+        let wide = Box(x: 0.02, y: 0.4, width: 0.96, height: 0.05)
+        let long = { (character: Character) in String(repeating: character, count: 40) }
+        var mine = item("mine", wide, long("我"), end: 20, decision: .shown, reason: .userShown, importance: 1)
+        mine.userEdited = true
+        let items = [
+            item("a", wide, long("甲"), end: 20, importance: 3), item("b", wide, long("乙"), end: 20, importance: 3), mine,
+        ]
+        let picked = [items[0], items[1], item("c", wide, long("丙"), end: 20, importance: 3)]
+        XCTAssertEqual(ScreenTextPlacement.plan(items: picked, layout: layout).labels.count, 2, "room for two")
+        let plan = ScreenTextPlacement.plan(items: items, layout: layout)
+        XCTAssertTrue(plan.labels.map(\.itemID).contains("mine"))
+        XCTAssertEqual(plan.items[2].decision, .shown)
+        XCTAssertEqual(plan.items[2].reason, .userShown)
+        XCTAssertEqual(plan.labels.count, 2)
+        XCTAssertEqual(ScreenTextPlacement.plan(items: plan.items, layout: layout), plan)
+    }
+
+    func testTheLimitsDoNotTakeOutWhatThePersonShowed() {
+        let rows = [0.05, 0.2, 0.35, 0.5]
+        var items = rows.enumerated().map {
+            item("i\($0.offset)", Box(x: 0.2, y: $0.element, width: 0.2, height: 0.05), importance: 3)
+        }
+        // A fourth at once, and a ninth within the minute, both the person's.
+        items[3].reason = .userShown
+        items[3].importance = 1
+        items[3].userEdited = true
+        let atOnce = ScreenTextPlacement.plan(items: items, layout: layout)
+        XCTAssertEqual(atOnce.items[3].reason, .userShown)
+        XCTAssertTrue(atOnce.labels.map(\.itemID).contains("i3"))
+        XCTAssertEqual(atOnce.items.filter { $0.reason == .capExceeded }.count, 1, "one picked text makes room")
+
+        var minute = (0..<9).map { item("m\($0)", sign, start: Double($0) * 5, end: Double($0) * 5 + 3) }
+        minute[8].reason = .userShown
+        minute[8].userEdited = true
+        let perMinute = ScreenTextPlacement.plan(items: minute, layout: layout)
+        XCTAssertEqual(perMinute.items[8].reason, .userShown)
+        XCTAssertTrue(perMinute.labels.map(\.itemID).contains("m8"))
+    }
+
+    func testAShownItemWithoutATranslationIsNotShown() {
+        let items = [
+            item("none", sign, nil),
+            item("empty", sign, "", start: 10, end: 15),
+            item("blank", sign, " \n ", start: 20, end: 25, reason: .userShown),
+            item("control", sign, "\u{0007}", start: 30, end: 35),
+            item("shown", sign, start: 40, end: 45),
+        ]
+        let plan = ScreenTextPlacement.plan(items: items, layout: layout)
+        XCTAssertEqual(plan.labels.map(\.itemID), ["shown"])
+        XCTAssertEqual(plan.items.map(\.decision), [.hidden, .hidden, .hidden, .hidden, .shown])
+        XCTAssertEqual(plan.items.prefix(4).map(\.reason), Array(repeating: .notSelected, count: 4))
+        XCTAssertEqual(plan.items.prefix(4).map(\.translation), items.prefix(4).map(\.translation), "kept as it was")
+        XCTAssertEqual(ScreenTextPlacement.plan(items: plan.items, layout: layout), plan)
+    }
+
     func testOnlyShownItemsWithATranslationAreConsidered() {
         let items = [
             item("hidden", sign, decision: .hidden, reason: .decorative),
@@ -521,7 +579,12 @@ final class ScreenTextPlacementTests: XCTestCase {
         ]
         let plan = ScreenTextPlacement.plan(items: items, layout: layout)
         XCTAssertEqual(plan.labels.map(\.itemID), ["shown"])
-        XCTAssertEqual(Array(plan.items.prefix(3)), Array(items.prefix(3)))
+        XCTAssertEqual(Array(plan.items.prefix(2)), Array(items.prefix(2)))
+        // Shown with nothing to draw is not shown (see testAShownItemWithoutATranslationIsNotShown).
+        var untranslated = items[2]
+        untranslated.decision = .hidden
+        untranslated.reason = .notSelected
+        XCTAssertEqual(plan.items[2], untranslated)
         XCTAssertEqual(plan.items[3].placement, .right)
     }
 

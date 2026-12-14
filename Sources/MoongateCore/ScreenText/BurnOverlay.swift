@@ -92,8 +92,7 @@ public struct BurnOverlay: Sendable, Equatable {
     /// A text the placement would consider: shown (or left out only by the
     /// placement, which depends on the layout and the other texts) and translated.
     private static func isDrawable(_ item: ScreenTextDocument.Item) -> Bool {
-        guard ScreenTextPlacement.isWanted(item) else { return false }
-        return !(item.translation ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        ScreenTextPlacement.isWanted(item) && ScreenTextPlacement.hasDrawableTranslation(item)
     }
 
     /// A box the placement can work with: every value near the picture

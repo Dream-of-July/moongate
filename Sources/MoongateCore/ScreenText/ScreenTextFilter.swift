@@ -121,8 +121,13 @@ public enum ScreenTextFilter {
 
     /// Tracks of a band of burned-in subtitles: many different texts that
     /// follow each other at the same height.
+    ///
+    /// A text that stays far longer than a subtitle line (a caption or a mark
+    /// at that height for much of the video) is neither counted nor taken for
+    /// one, and does not hide the lines that come and go over it.
     static func subtitleBandMembers(_ tracks: [ScreenTextTrack], constants: ScreenTextConstants) -> Set<Int> {
-        let byHeight = tracks.indices.sorted {
+        let lines = tracks.indices.filter { tracks[$0].duration <= constants.subtitleBandMaximumDuration }
+        let byHeight = lines.sorted {
             tracks[$0].box.midY != tracks[$1].box.midY ? tracks[$0].box.midY < tracks[$1].box.midY : $0 < $1
         }
         var bands: [[Int]] = []
@@ -141,8 +146,11 @@ public enum ScreenTextFilter {
 
         var members = Set<Int>()
         for band in bands where band.count >= constants.subtitleBandTextCount {
+            // The most texts that follow each other: of texts that overlap,
+            // the one that leaves first is taken.
             let inOrder = band.sorted {
-                tracks[$0].start != tracks[$1].start ? tracks[$0].start < tracks[$1].start : $0 < $1
+                if tracks[$0].end != tracks[$1].end { return tracks[$0].end < tracks[$1].end }
+                return tracks[$0].start != tracks[$1].start ? tracks[$0].start < tracks[$1].start : $0 < $1
             }
             var texts = Set<[Character]>()
             var previousEnd = -Double.infinity
@@ -330,15 +338,34 @@ public enum ScreenTextFilter {
            token.count > 1 {
             return true
         }
-        // A bare domain, with or without a path: "example.com/page".
-        let host = lower.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
-        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-        guard labels.count >= 2, let last = labels.last, (2...10).contains(last.count),
-              last.allSatisfy({ $0.isASCII && $0.isLetter }) else { return false }
-        return labels.allSatisfy { label in
-            !label.isEmpty && label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
-        }
+        return isBareDomain(token)
     }
+
+    /// A host name with or without a path ("example.com/page", "bbc.co.uk",
+    /// "x.ai"): labels of letters, digits and hyphens, ending in a country
+    /// code or a common top-level domain, written in one case. Words run
+    /// together at a dot are not one: "Mr.Smith", "St.Louis", "end.Next",
+    /// "3.5mm", "e.g.".
+    static func isBareDomain(_ token: String) -> Bool {
+        let host = token.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2, labels.allSatisfy({ label in
+            !label.isEmpty && label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+        }), let last = labels.last, last.allSatisfy(\.isLetter) else { return false }
+        // "Next" after a full stop starts a sentence; "COM" and "com" end an address.
+        guard last == last.lowercased() || last == last.uppercased() else { return false }
+        let ending = last.lowercased()
+        return ending.count == 2 || commonTopLevelDomains.contains(ending)
+    }
+
+    /// Top-level domains longer than a country code that are seen on screen.
+    static let commonTopLevelDomains: Set<String> = [
+        "com", "net", "org", "edu", "gov", "mil", "int", "info", "biz", "name", "pro", "mobi", "asia",
+        "app", "dev", "xyz", "top", "vip", "site", "online", "store", "shop", "tech", "blog", "news", "live",
+        "art", "club", "design", "page", "cloud", "games", "link", "wiki", "studio", "media", "world",
+        "network", "email", "space", "website", "fun", "icu", "one", "today", "life", "video", "music",
+        "agency", "global", "group", "tools", "social", "money", "finance", "academy", "school", "travel",
+    ]
 
     // MARK: Script
 
