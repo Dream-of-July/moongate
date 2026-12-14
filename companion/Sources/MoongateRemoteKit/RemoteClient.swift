@@ -17,23 +17,21 @@ public final class RemoteClient: @unchecked Sendable {
         try await Endpoint.bind(options: EndpointOptions(secretKey: secretKey, alpns: [RemoteProtocol.alpn]))
     }
 
-    /// Tries the stored ticket first (it knows the Mac's last addresses and
-    /// relay), then the bare id through discovery, in case those changed.
-    public static func connect(endpoint: Endpoint, ticket: String, timeout: Double = 15) async throws -> RemoteClient {
+    /// Tries the stored ticket (it knows the Mac's last addresses and relay)
+    /// and the bare id through discovery (in case those changed) at the same
+    /// time, and takes whichever connects first. Gives up after `timeout`
+    /// in total, so a Mac that is off is known quickly.
+    public static func connect(endpoint: Endpoint, ticket: String, timeout: Double = 8) async throws -> RemoteClient {
         let addr = try EndpointTicket.fromString(str: ticket).endpointAddr()
         let id = addr.id()
-        do {
-            let conn = try await withDeadline(timeout, "连接 Mac") {
-                try await endpoint.connect(addr: addr, alpn: RemoteProtocol.alpn)
-            }
-            return RemoteClient(connection: conn, hostID: id.description)
-        } catch {
-            let bare = EndpointAddr(id: id, relayUrl: nil, addresses: [])
-            let conn = try await withDeadline(timeout, "连接 Mac") {
-                try await endpoint.connect(addr: bare, alpn: RemoteProtocol.alpn)
-            }
-            return RemoteClient(connection: conn, hostID: id.description)
-        }
+        let bare = EndpointAddr(id: id, relayUrl: nil, addresses: [])
+        let conn = try await FirstResult<Connection>.of(
+            [addr, bare].map { target in { try await endpoint.connect(addr: target, alpn: RemoteProtocol.alpn) } },
+            within: timeout,
+            what: "连接 Mac",
+            discard: { try? $0.close(errorCode: 0, reason: Data("bye".utf8)) }
+        )
+        return RemoteClient(connection: conn, hostID: id.description)
     }
 
     public var route: RemoteRoute { RemoteRoute.of(connection) }
@@ -73,6 +71,12 @@ public final class RemoteClient: @unchecked Sendable {
 
     public func hello(_ hello: Hello) async throws -> HelloReply {
         try await call(.hello(hello))
+    }
+
+    /// A hello that answers or fails within `seconds`, to check that a
+    /// connection that looks open still reaches the Mac.
+    public func hello(_ hello: Hello, within seconds: Double) async throws -> HelloReply {
+        try await withHardDeadline(seconds, "等待 Mac 回复") { try await self.hello(hello) }
     }
 
     public func pair(_ request: PairRequest) async throws -> PairReply {
@@ -176,5 +180,99 @@ public final class RemoteClient: @unchecked Sendable {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+}
+
+/// Like `withDeadline`, but returns at the deadline even when `body` does
+/// not stop on cancellation. iroh's calls do not, and `withDeadline` waits
+/// for its body to end before it can return.
+public func withHardDeadline<T: Sendable>(_ seconds: Double, _ what: String, _ body: @escaping @Sendable () async throws -> T) async throws -> T {
+    try await FirstResult<T>.of([body], within: seconds, what: what)
+}
+
+/// Runs several attempts at once and returns the first success. Fails when
+/// all have failed, the deadline passes or the caller is cancelled, without
+/// waiting for attempts still running. A success that comes too late goes
+/// to `discard`.
+private final class FirstResult<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+    /// The outcome, kept when it is known before anyone waits for it.
+    private var outcome: Result<T, Error>?
+    private var failures = 0
+    private var tasks: [Task<Void, Never>] = []
+
+    static func of(
+        _ attempts: [@Sendable () async throws -> T],
+        within seconds: Double,
+        what: String,
+        discard: @escaping @Sendable (T) -> Void = { _ in }
+    ) async throws -> T {
+        let race = FirstResult()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                race.begin(continuation, attempts: attempts, seconds: seconds, what: what, discard: discard)
+            }
+        } onCancel: {
+            race.settle(.failure(CancellationError()))
+        }
+    }
+
+    private func begin(
+        _ continuation: CheckedContinuation<T, Error>,
+        attempts: [@Sendable () async throws -> T],
+        seconds: Double,
+        what: String,
+        discard: @escaping @Sendable (T) -> Void
+    ) {
+        lock.lock()
+        // Cancelled before it began.
+        if let outcome {
+            lock.unlock()
+            continuation.resume(with: outcome)
+            return
+        }
+        self.continuation = continuation
+        for attempt in attempts {
+            tasks.append(Task {
+                do {
+                    let value = try await attempt()
+                    if !self.settle(.success(value)) { discard(value) }
+                } catch {
+                    if self.failed() == attempts.count { self.settle(.failure(error)) }
+                }
+            })
+        }
+        tasks.append(Task {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            if !Task.isCancelled { self.settle(.failure(RemoteTransportError.timeout(what))) }
+        })
+        lock.unlock()
+    }
+
+    private func failed() -> Int {
+        lock.withLock {
+            failures += 1
+            return failures
+        }
+    }
+
+    /// True when this result is the one the caller gets.
+    @discardableResult
+    private func settle(_ result: Result<T, Error>) -> Bool {
+        lock.lock()
+        guard outcome == nil else {
+            lock.unlock()
+            return false
+        }
+        outcome = result
+        let waiting = continuation
+        continuation = nil
+        let running = tasks
+        tasks = []
+        lock.unlock()
+        running.forEach { $0.cancel() }
+        waiting?.resume(with: result)
+        return true
     }
 }

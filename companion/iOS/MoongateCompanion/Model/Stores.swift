@@ -103,17 +103,25 @@ final class PositionStore {
 @MainActor
 final class CoverStore {
     private let memory = NSCache<NSString, UIImage>()
+    /// The last picture shown for each item, whatever its revision or
+    /// width, so a failed refetch never blanks a card.
+    private let lastShown = NSCache<NSString, UIImage>()
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
     var fetch: ((String, Int) async throws -> Data)?
 
-    private var directory: URL {
+    nonisolated private static let widths = [640, 1280, 1920]
+
+    nonisolated private static let directory: URL = {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("covers", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
-    }
+    }()
 
     init() {
-        memory.countLimit = 120
+        // Limits are in bytes of decoded pixels: a 1920-wide cover is about
+        // 8 MB, a card-sized one under 1 MB, so a count would say little.
+        memory.totalCostLimit = 96 << 20
+        lastShown.totalCostLimit = 32 << 20
     }
 
     /// Widths come in three sizes so one fetch serves many cards.
@@ -122,40 +130,92 @@ final class CoverStore {
         return pixels <= 640 ? 640 : (pixels <= 1280 ? 1280 : 1920)
     }
 
+    nonisolated private static func key(_ item: RemoteItem, _ revision: String, _ width: Int) -> String {
+        "\(item.id)-\(revision)-\(width)"
+    }
+
+    nonisolated private static func file(_ key: String) -> URL {
+        directory.appendingPathComponent(key + ".jpg")
+    }
+
+    /// What can be drawn right now without waiting: the exact size, else
+    /// another size of the same cover, else the item's previous picture.
     func cached(_ item: RemoteItem, width: Int) -> UIImage? {
         guard let rev = item.coverRevision else { return nil }
-        return memory.object(forKey: "\(item.id)-\(rev)-\(width)" as NSString)
+        if let exact = memory.object(forKey: Self.key(item, rev, width) as NSString) { return exact }
+        for other in Self.widths where other != width {
+            if let image = memory.object(forKey: Self.key(item, rev, other) as NSString) { return image }
+        }
+        return lastShown.object(forKey: item.id as NSString)
     }
 
     func image(for item: RemoteItem, width: Int) async -> UIImage? {
         guard let rev = item.coverRevision else { return nil }
-        let key = "\(item.id)-\(rev)-\(width)"
+        let key = Self.key(item, rev, width)
         if let img = memory.object(forKey: key as NSString) { return img }
         if let task = inFlight[key] { return await task.value }
-        let file = directory.appendingPathComponent(key + ".jpg")
         let fetch = self.fetch
-        let task = Task<UIImage?, Never> {
-            if let data = try? Data(contentsOf: file), let img = await Self.decode(data) { return img }
-            guard let fetch, let data = try? await fetch(item.id, width), let img = await Self.decode(data) else { return nil }
+        let id = item.id
+        // Detached: reading, decoding and writing stay off the main thread
+        // while a shelf scrolls.
+        let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
+            let file = Self.file(key)
+            if let data = try? Data(contentsOf: file), let img = Self.decode(data) { return img }
+            guard let fetch, let data = try? await fetch(id, width), let img = Self.decode(data) else { return nil }
             try? data.write(to: file, options: .atomic)
             return img
         }
         inFlight[key] = task
         let img = await task.value
         inFlight[key] = nil
-        if let img { memory.setObject(img, forKey: key as NSString) }
-        return img
+        if let img {
+            memory.setObject(img, forKey: key as NSString, cost: Self.cost(img))
+            lastShown.setObject(img, forKey: item.id as NSString, cost: Self.cost(img))
+            return img
+        }
+        // The Mac is away or the fetch failed: any size of this cover that
+        // is already on the phone, else whatever the card showed before.
+        if let other = await otherSize(of: item, revision: rev, than: width) { return other }
+        return lastShown.object(forKey: item.id as NSString)
+    }
+
+    private func otherSize(of item: RemoteItem, revision: String, than width: Int) async -> UIImage? {
+        // Nearest first: larger sizes look right, a smaller one is soft but better than nothing.
+        let others = Self.widths.filter { $0 > width } + Self.widths.filter { $0 < width }.reversed()
+        for other in others {
+            if let image = memory.object(forKey: Self.key(item, revision, other) as NSString) { return image }
+        }
+        let keys = others.map { Self.key(item, revision, $0) }
+        let found = await Task.detached(priority: .userInitiated) { () -> (String, UIImage)? in
+            for key in keys {
+                if let data = try? Data(contentsOf: Self.file(key)), let img = Self.decode(data) { return (key, img) }
+            }
+            return nil
+        }.value
+        guard let (key, image) = found else { return nil }
+        memory.setObject(image, forKey: key as NSString, cost: Self.cost(image))
+        lastShown.setObject(image, forKey: item.id as NSString, cost: Self.cost(image))
+        return image
     }
 
     func clearAll() {
         memory.removeAllObjects()
-        try? FileManager.default.removeItem(at: directory)
+        lastShown.removeAllObjects()
+        inFlight.values.forEach { $0.cancel() }
+        let directory = Self.directory
+        Task.detached(priority: .utility) {
+            let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+            files.forEach { try? FileManager.default.removeItem(at: $0) }
+        }
     }
 
-    /// Decoded off the main thread so scrolling stays smooth.
-    nonisolated private static func decode(_ data: Data) async -> UIImage? {
-        await Task.detached(priority: .userInitiated) {
-            UIImage(data: data)?.preparingForDisplay()
-        }.value
+    nonisolated private static func decode(_ data: Data) -> UIImage? {
+        UIImage(data: data)?.preparingForDisplay()
+    }
+
+    /// Bytes of decoded pixels.
+    nonisolated private static func cost(_ image: UIImage) -> Int {
+        guard let cg = image.cgImage else { return 1 << 20 }
+        return cg.bytesPerRow * cg.height
     }
 }

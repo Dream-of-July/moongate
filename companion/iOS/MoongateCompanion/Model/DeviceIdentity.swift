@@ -23,7 +23,7 @@ enum DeviceKey {
         }
         var key = Data(count: 32)
         let status = key.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
-        guard status == errSecSuccess else { throw RemoteFailure(.hostError, "无法生成设备密钥") }
+        guard status == errSecSuccess else { throw DeviceKeyError() }
         let add: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -32,10 +32,14 @@ enum DeviceKey {
             kSecValueData as String: key,
         ]
         SecItemDelete(add as CFDictionary)
-        guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { throw RemoteFailure(.hostError, "无法保存设备密钥") }
+        guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { throw DeviceKeyError() }
         return key
     }
 }
+
+/// The Keychain would not make or keep the key. The screens say it in
+/// plain words (`AppModel.describe`).
+struct DeviceKeyError: Error {}
 
 enum DeviceInfo {
     static var name: String { UIDevice.current.name }
