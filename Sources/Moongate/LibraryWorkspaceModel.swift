@@ -3010,7 +3010,11 @@ private struct QueueLibrarySnapshot: Sendable {
         )
         screenTextNote = Self.screenTextNote(for: item)
         platformSubtitleQuestion = Self.platformSubtitleQuestion(for: item)
-        backgroundConversionFraction = item.progressPhase == .transcode ? nil : item.backgroundConversionProgress
+        // A finished conversion waits for the task's next step to be taken; it is not
+        // "converting" any more meanwhile.
+        backgroundConversionFraction = item.progressPhase == .transcode
+            ? nil
+            : item.backgroundConversionProgress.flatMap { $0 < 1 ? $0 : nil }
         playbackConversionKeptOriginal = item.playbackConversionNote != nil
         createdAt = now
         updatedAt = now

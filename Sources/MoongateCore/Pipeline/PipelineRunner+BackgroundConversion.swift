@@ -42,6 +42,9 @@ final class BackgroundPlaybackConversion {
     var isForeground = false
     /// The main chain took the outcome.
     var isApplied = false
+    /// The task was resumed just before the conversion started and is still taking its
+    /// download slot back: the slot that comes back is the conversion's.
+    var takesResumedSlot = false
 
     var isRunning: Bool { outcome == .running }
 
@@ -136,6 +139,11 @@ extension PipelineRunner {
             resumePool.removeValue(forKey: id)
             conversionResumePool[id] = parked
             handle.control.pause()
+        } else if context.control.isPaused {
+            // Resumed between the download and here, and still waiting for the slot it gave
+            // up (another task holds it): the download step ends before the slot is back,
+            // so the slot that comes back goes to the conversion (`handOverResumedSlot`).
+            handle.takesResumedSlot = true
         }
         backgroundConversions[id] = handle
         handle.task = Task { [weak self] in
@@ -355,6 +363,9 @@ extension PipelineRunner {
         if handle.isRunning {
             handle.control.cancel()
             handle.task?.cancel()
+            // A conversion that waits to take its slot back after a resume stops waiting
+            // too; parked on, it would take the task's next wake-up from the pool.
+            downloadPool.wake(id: context.id)
             await handle.task?.value
         }
         guard runMatches(context) else { return }
@@ -418,6 +429,23 @@ extension PipelineRunner {
             self.conversionHolding[id] = (generation, parked.pool)
             control.resume()
         }
+    }
+
+    /// A resume took back the download slot the task gave up while paused, after the
+    /// download step had already handed over to a background conversion: the slot is the
+    /// conversion's, or goes back when the conversion ended meanwhile. False when the
+    /// slot is the step in front's, as always.
+    func handOverResumedSlot(_ id: UUID, generation: Int, pool: StageSlotPool) -> Bool {
+        guard pool === downloadPool,
+              let handle = backgroundConversions[id], handle.generation == generation,
+              handle.takesResumedSlot else { return false }
+        handle.takesResumedSlot = false
+        if handle.isRunning, conversionHolding[id] == nil, conversionResumePool[id] == nil {
+            conversionHolding[id] = (generation, pool)
+        } else {
+            pool.release()
+        }
+        return true
     }
 
     // MARK: Resuming after a force quit

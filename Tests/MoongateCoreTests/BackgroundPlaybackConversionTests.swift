@@ -92,6 +92,31 @@ final class BackgroundPlaybackConversionTests: XCTestCase {
         _ = try await until(id, in: runner) { $0.stage == .done }
     }
 
+    /// Finished behind the translation and not taken yet: the progress still counts it,
+    /// and the card no longer says it is converting.
+    func testAConversionThatFinishedBehindTheTranslationLeavesTheCard() async throws {
+        let converter = BGConverter()
+        let translator = BGTranslator()
+        translator.holds = true
+        let started = expectation(description: "translation started")
+        translator.onStart = { started.fulfill() }
+        let runner = makeRunner(converter: converter, translator: translator)
+        let id = enqueue(in: runner, mode: .srtOnly)
+        await fulfillment(of: [started], timeout: 10)
+
+        converter.release.open()
+        let finished = try await until(id, in: runner) { $0.conversionOutput != nil && $0.progressPhase == .translate }
+        XCTAssertEqual(finished.backgroundConversionProgress, 1)
+        let details = LibraryWorkspaceModel.liveDetails(for: finished)
+        XCTAssertNil(details.backgroundConversionFraction)
+        XCTAssertFalse(LibraryDisplay.liveDetail(details, localizer: Localizer(language: .zhHans)).contains("转换格式"))
+
+        translator.release.open()
+        translator.finish.open()
+        let done = try await until(id, in: runner) { $0.stage == .done }
+        XCTAssertEqual(done.downloadedVideo?.lastPathComponent, "video.mp4")
+    }
+
     func testTheBurnAndTheScreenTextWaitForTheConversion() async throws {
         let converter = BGConverter()
         let translator = BGTranslator()
@@ -394,6 +419,97 @@ final class BackgroundPlaybackConversionTests: XCTestCase {
 
         XCTAssertTrue(runner.resume(id))
         let done = try await until(id, in: runner) { $0.stage == .done }
+        XCTAssertEqual(done.resultFiles.map(\.lastPathComponent), ["video.mp4", "video.en.srt", "video.en.zh.srt"])
+        assertNoSlotIsLeft(runner)
+    }
+
+    /// Paused between the download and the start of the conversion, and resumed while
+    /// another download holds the only slot: the download step ends before the slot is
+    /// back. The slot that comes back goes to the conversion, and nothing keeps it after.
+    func testResumedBeforeTheConversionStartsWhileTheSlotIsTaken() async throws {
+        let converter = BGConverter()
+        converter.waitsWhilePaused = true
+        let runner = makeRunner(converter: converter, translator: BGTranslator())
+        runner.maxConcurrentDownloads = 1
+        let probing = expectation(description: "probing")
+        let probe = BGLatch()
+        let shape = runner.playbackShape
+        runner.playbackShape = { url in
+            if url.pathExtension == "webm" {
+                probing.fulfill()
+                await probe.wait()
+            }
+            return await shape(url)
+        }
+        let first = enqueue(in: runner, mode: .srtOnly)
+        await fulfillment(of: [probing], timeout: 10)
+        XCTAssertTrue(runner.pause(first))
+
+        // Another download takes the slot the paused task gave up…
+        let secondStarted = expectation(description: "second download started")
+        let secondRelease = BGLatch()
+        engine(of: runner).plan(
+            videoID: "plain", files: [("plain.mp4", "plain")], hold: secondRelease, onStart: { secondStarted.fulfill() }
+        )
+        let second = enqueue(in: runner, mode: .off, videoID: "plain")
+        await fulfillment(of: [secondStarted], timeout: 10)
+
+        // …so resuming waits for it, while the conversion starts (paused) meanwhile.
+        XCTAssertTrue(runner.resume(first))
+        let started = expectation(description: "conversion started")
+        converter.onStart = { _, control in
+            XCTAssertTrue(control.isPaused, "It starts paused: the task has no slot yet")
+            started.fulfill()
+        }
+        probe.open()
+        await fulfillment(of: [started], timeout: 10)
+
+        secondRelease.open()
+        _ = try await until(second, in: runner) { $0.stage == .done }
+        _ = try await until(first, in: runner) { $0.translatedSubtitle != nil }
+        XCTAssertNotNil(runner.conversionHolding[first], "The slot that came back is the conversion's")
+        XCTAssertNil(runner.holdingPool[first])
+        XCTAssertFalse(runner.downloadPool.hasFreeSlot)
+        converter.release.open()
+        let done = try await until(first, in: runner) { $0.stage == .done }
+        XCTAssertEqual(done.resultFiles.map(\.lastPathComponent), ["video.mp4", "video.en.srt", "video.en.zh.srt"])
+        assertNoSlotIsLeft(runner)
+    }
+
+    /// The same without a conversion: the download step ends before the resumed task has
+    /// its slot back. The slot that comes back is not kept for the rest of the task.
+    func testResumedAfterTheDownloadWithNoConversionLeavesNoSlotBehind() async throws {
+        let runner = makeRunner(converter: BGConverter(), translator: BGTranslator())
+        runner.maxConcurrentDownloads = 1
+        let probing = expectation(description: "probing")
+        let probe = BGLatch()
+        let shape = runner.playbackShape
+        runner.playbackShape = { url in
+            if url.lastPathComponent == "video.mp4" {
+                probing.fulfill()
+                await probe.wait()
+            }
+            return await shape(url)
+        }
+        engine(of: runner).plan(videoID: "video", files: [("video.mp4", "plain"), ("video.en.srt", Self.english)])
+        let request = makeRequest()
+        let first = runner.enqueue(info: info(for: request), request: request, chineseMode: .srtOnly, settings: AppSettings())
+        await fulfillment(of: [probing], timeout: 10)
+        XCTAssertTrue(runner.pause(first))
+
+        let secondStarted = expectation(description: "second download started")
+        let secondRelease = BGLatch()
+        engine(of: runner).plan(
+            videoID: "plain", files: [("plain.mp4", "plain")], hold: secondRelease, onStart: { secondStarted.fulfill() }
+        )
+        let second = enqueue(in: runner, mode: .off, videoID: "plain")
+        await fulfillment(of: [secondStarted], timeout: 10)
+
+        XCTAssertTrue(runner.resume(first))
+        probe.open()
+        secondRelease.open()
+        _ = try await until(second, in: runner) { $0.stage == .done }
+        let done = try await until(first, in: runner) { $0.stage == .done }
         XCTAssertEqual(done.resultFiles.map(\.lastPathComponent), ["video.mp4", "video.en.srt", "video.en.zh.srt"])
         assertNoSlotIsLeft(runner)
     }

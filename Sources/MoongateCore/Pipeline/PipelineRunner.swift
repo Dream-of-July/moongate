@@ -528,6 +528,12 @@ public final class PipelineRunner {
             pool.release()
             throw MoongateError.cancelled
         }
+        // Stages never hold two slots at once. One still noted for this run was taken back
+        // by a resume after its step had ended without it: it goes back now, not never.
+        if let stale = holdingPool[context.id], stale.generation == context.generation {
+            holdingPool.removeValue(forKey: context.id)
+            stale.pool.release()
+        }
         holdingPool[context.id] = (context.generation, pool)
         update(context.id, generation: context.generation) {
             if $0.statusText == waitingText { $0.statusText = nil }
@@ -2601,7 +2607,9 @@ public final class PipelineRunner {
                     parked.pool.release()
                     return
                 }
-                self.holdingPool[id] = (generation, parked.pool)
+                if !self.handOverResumedSlot(id, generation: generation, pool: parked.pool) {
+                    self.holdingPool[id] = (generation, parked.pool)
+                }
                 self.update(id, generation: generation) {
                     if $0.statusText == CoreL10n.t(L.Queue.waitingSlotResume) { $0.statusText = nil }
                 }
