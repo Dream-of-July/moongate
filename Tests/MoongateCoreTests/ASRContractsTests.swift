@@ -1142,6 +1142,44 @@ final class ASRContractsTests: XCTestCase {
         }
     }
 
+    func testModelStoreNoticesASameSizeReplacementAfterAVerifiedHash() throws {
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory
+            .appendingPathComponent("moongate-asr-model-memo-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: directory) }
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let source = directory.appendingPathComponent("source.bin")
+        try Data("model-A".utf8).write(to: source)
+        let expectedSha = try ASRModelStore.sha256(of: source)
+        try fm.removeItem(at: source)
+        let model = try ASRModelInfo(
+            id: "whisper.cpp:memo",
+            displayName: "Whisper memo",
+            fileName: "ggml-memo.bin",
+            downloadURL: XCTUnwrap(URL(string: "https://example.com/ggml-memo.bin")),
+            sizeBytes: 7,
+            sha256: expectedSha,
+            memoryRequiredMB: 64,
+            license: "MIT",
+            sourceDescription: "fixture"
+        )
+        let store = ASRModelStore(directoryURL: directory, availableCapacityProvider: { _ in 1024 })
+        let installed = store.installedURL(for: model)
+
+        try Data("model-A".utf8).write(to: installed)
+        XCTAssertEqual(try store.status(for: model).state, .installed)
+        XCTAssertEqual(try store.status(for: model).state, .installed)
+
+        // Same size, different bytes, written in place and by replacement.
+        try Data("model-B".utf8).write(to: installed)
+        XCTAssertEqual(try store.status(for: model).state, .badHash)
+        try Data("model-A".utf8).write(to: installed, options: .atomic)
+        XCTAssertEqual(try store.status(for: model).state, .installed)
+        try Data("model-C".utf8).write(to: installed, options: .atomic)
+        XCTAssertEqual(try store.status(for: model).state, .badHash)
+    }
+
     func testModelStoreReportsHashDiskAndDeleteState() throws {
         let fm = FileManager.default
         let directory = fm.temporaryDirectory

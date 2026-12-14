@@ -6769,7 +6769,7 @@ public struct ASRModelStore: Sendable {
             )
         }
 
-        let actualSha256 = try Self.sha256(of: url)
+        let actualSha256 = try Self.memoizedSHA256(of: url)
         let state: ASRModelInstallState = actualSha256.lowercased() == model.sha256.lowercased()
             ? .installed
             : .badHash
@@ -6793,6 +6793,27 @@ public struct ASRModelStore: Sendable {
             try fm.removeItem(at: url)
         }
     }
+
+    /// Hashing a model takes a noticeable fraction of a second, and `status(for:)` runs whenever
+    /// Settings or a queued task asks whether recognition is ready, often several times while
+    /// drawing one view. The result is reused while the file's identity, size and modification
+    /// date stay the same; any rewrite, replacement or truncation changes one of them.
+    static func memoizedSHA256(of url: URL) throws -> String {
+        let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .fileResourceIdentifierKey])
+        let identity = values.fileResourceIdentifier.map { String(describing: $0) } ?? ""
+        let key = [
+            url.standardizedFileURL.path,
+            identity,
+            String(values.fileSize ?? -1),
+            String(values.contentModificationDate?.timeIntervalSinceReferenceDate ?? -1),
+        ].joined(separator: "|")
+        if let cached = verifiedHashes.value(for: key) { return cached }
+        let digest = try sha256(of: url)
+        verifiedHashes.store(digest, for: key)
+        return digest
+    }
+
+    private static let verifiedHashes = ModelHashMemo()
 
     public static func sha256(of url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
@@ -6820,6 +6841,22 @@ public struct ASRModelStore: Sendable {
               !fileName.contains("\\") else {
             throw ASRModelStoreError.invalidModelFileName(fileName)
         }
+    }
+}
+
+/// Thread-safe memo for `ASRModelStore.memoizedSHA256(of:)`.
+final class ModelHashMemo: @unchecked Sendable {
+    private let lock = NSLock()
+    private var digests: [String: String] = [:]
+
+    func value(for key: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return digests[key]
+    }
+
+    func store(_ digest: String, for key: String) {
+        lock.lock(); defer { lock.unlock() }
+        digests[key] = digest
     }
 }
 
