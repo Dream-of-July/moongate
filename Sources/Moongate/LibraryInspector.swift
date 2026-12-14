@@ -100,6 +100,7 @@ struct LibraryInspector: View {
             if let subtitles = BrowseWording.subtitleOutcome(processing?.configuration, localizer: localizer) {
                 LabeledContent(localizer.t(L.Library.fieldSubtitles), value: subtitles)
             }
+            platformSubtitleRows
             if workspace.burnedVideoLacksRevisions(itemID: item.id) {
                 LabeledContent {
                     Button(localizer.t(L.Revisions.regenerate)) { workspace.exportBurnedVideo(itemID: item.id) }
@@ -110,6 +111,40 @@ struct LibraryInspector: View {
                 }
             }
             Toggle(localizer.t(L.Library.pinVideo), isOn: pinnedBinding)
+        }
+    }
+
+    /// The video has its own subtitle in the translation language. While the task has not
+    /// been told, it asks here without stopping the download; a finished version that used
+    /// it can be translated with AI instead.
+    @ViewBuilder
+    private var platformSubtitleRows: some View {
+        if let language = workspace.platformSubtitleQuestion(for: item.id) {
+            LabeledContent {
+                HStack(spacing: Spacing.sm) {
+                    Button(localizer.t(L.PlatformSubtitles.useOwn)) {
+                        workspace.choosePlatformSubtitle(.platform, itemID: item.id)
+                    }
+                    Button(localizer.t(L.PlatformSubtitles.useAI)) {
+                        workspace.choosePlatformSubtitle(.ai, itemID: item.id)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            } label: {
+                Text(PlatformSubtitleWording.question(language, localizer: localizer))
+            }
+        } else if workspace.canRetranslateWithAI(itemID: item.id) {
+            LabeledContent {
+                Button(localizer.t(L.PlatformSubtitles.retranslateWithAI)) {
+                    workspace.retranslateWithAI(itemID: item.id)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            } label: {
+                Text(localizer.t(L.PlatformSubtitles.sourceLabel))
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 

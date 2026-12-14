@@ -162,6 +162,9 @@ final class LibraryWorkspaceModel: ObservableObject {
         /// why it did not complete, or that only text was sent. One sanitized line,
         /// in memory only.
         var screenTextNote: String? = nil
+        /// The target language of the video's own subtitle the person has not chosen
+        /// about yet (use it, or translate with AI). nil: nothing to ask.
+        var platformSubtitleQuestion: String? = nil
     }
 
     /// Whether the bars should animate rather than show a fraction. Only the on-screen
@@ -629,6 +632,8 @@ final class LibraryWorkspaceModel: ObservableObject {
             case .cancelling:
                 return nil
             case .failed:
+                // Waiting for the subtitle choice: the inspector's two buttons are the way on.
+                if queueItem.awaitingSubtitleSourceChoice { return nil }
                 return failedTaskAction(for: itemID, queueItem: queueItem)
             case .cancelled:
                 return .retry
@@ -1278,7 +1283,8 @@ final class LibraryWorkspaceModel: ObservableObject {
         guard let queueItem = queueItem(for: itemID) else {
             return savedPartialRetry(for: itemID) != nil && primaryAction(for: itemID) != .retry
         }
-        guard case .failed = queueItem.stage, queueItem.needsLogin == nil else {
+        // Waiting for the subtitle choice is answered in the inspector, not retried.
+        guard case .failed = queueItem.stage, queueItem.needsLogin == nil, !queueItem.awaitingSubtitleSourceChoice else {
             return false
         }
         return primaryAction(for: itemID) != .retry
@@ -1444,6 +1450,9 @@ final class LibraryWorkspaceModel: ObservableObject {
         if original.translationModel != draft.translationModel { changes.insert(.translationModel) }
         if original.transcriptionModel != draft.transcriptionModel { changes.insert(.transcriptionModel) }
         if original.subtitleSource != draft.subtitleSource { changes.insert(.subtitleSource) }
+        // Leaving the video's own subtitle for an AI translation changes where the
+        // subtitles come from, so the planner translates again.
+        if original.translationSource != draft.translationSource { changes.insert(.subtitleSource) }
         if original.outputFormat != draft.outputFormat { changes.insert(.outputFormat) }
         if original.quality != draft.quality { changes.insert(.quality) }
         return changes
@@ -2006,6 +2015,56 @@ final class LibraryWorkspaceModel: ObservableObject {
         if !plan.running.isEmpty { parts.append(CoreL10n.t(L.Library.trashSkippedRunningCount, plan.running.count)) }
         if !outcome.failed.isEmpty { parts.append(CoreL10n.t(L.Library.trashFailedCount, outcome.failed.count)) }
         return parts.joined(separator: " · ")
+    }
+
+    // MARK: The video's own target-language subtitle
+
+    /// The target language to ask about for this item, while its task has not been told
+    /// whether to use the video's own subtitle or translate with AI.
+    func platformSubtitleQuestion(for itemID: UUID) -> String? {
+        liveQueueDetails[itemID]?.platformSubtitleQuestion
+    }
+
+    /// Answers the question. A task still downloading reads the answer when it gets to
+    /// translating; one that waits for it carries on.
+    func choosePlatformSubtitle(_ use: PlatformTargetSubtitleUse, itemID: UUID) {
+        guard let queueItem = queueItem(for: itemID) else { return }
+        appModel.queue.choosePlatformTargetSubtitle(queueItem.id, use: use)
+    }
+
+    /// A finished version whose translation is the video's own subtitle can be translated
+    /// with AI instead, as a new version.
+    func canRetranslateWithAI(itemID: UUID) -> Bool {
+        guard let version = libraryItem(id: itemID)?.latestVersion,
+              version.processing.configuration.usesPlatformTranslation else { return false }
+        switch version.processing.state {
+        case .completed, .partialSuccess: break
+        default: return false
+        }
+        // Not while another task of this video still runs.
+        if let live = queueItem(for: itemID) {
+            switch live.stage {
+            case .queued, .downloading, .translating, .burning, .cancelling: return false
+            case .done, .failed, .cancelled: break
+            }
+        }
+        return reprocessPlan(itemID: itemID, draft: retranslationDraft(version)) != nil
+    }
+
+    func retranslateWithAI(itemID: UUID) {
+        guard let version = libraryItem(id: itemID)?.latestVersion, canRetranslateWithAI(itemID: itemID) else { return }
+        let draft = retranslationDraft(version)
+        Task { @MainActor in
+            if case .failure(let message) = await createReprocessTask(itemID: itemID, configuration: draft) {
+                showToast(message, style: .warning)
+            }
+        }
+    }
+
+    private func retranslationDraft(_ version: MoongateCore.LibraryVersion) -> LibraryProcessingConfiguration {
+        var draft = version.processing.configuration
+        draft.translationSource = nil
+        return draft
     }
 
     /// The QueueManager receives a new task/version identity, so this action
@@ -2854,6 +2913,7 @@ private struct QueueLibrarySnapshot: Sendable {
     let phaseStatus: String?
     let isProgressIndeterminate: Bool
     let screenTextNote: String?
+    let platformSubtitleQuestion: String?
     /// The task's 2K/4K playback conversion failed and the original was kept.
     /// Saved on the version, so the library still says so after a restart.
     let playbackConversionKeptOriginal: Bool
@@ -2891,6 +2951,7 @@ private struct QueueLibrarySnapshot: Sendable {
             isPaused: item.isPaused
         )
         screenTextNote = Self.screenTextNote(for: item)
+        platformSubtitleQuestion = Self.platformSubtitleQuestion(for: item)
         playbackConversionKeptOriginal = item.playbackConversionNote != nil
         createdAt = now
         updatedAt = now
@@ -2911,6 +2972,20 @@ private struct QueueLibrarySnapshot: Sendable {
     /// after the one a failed 2K/4K playback conversion left (the original was kept).
     /// A partly finished task already carries them in its failure reason.
     @MainActor
+    /// Asked from the moment the link is read until the task ends, while the person has
+    /// not chosen. A task that ended otherwise (failed, cancelled) asks nothing.
+    private static func platformSubtitleQuestion(for item: QueueManager.QueueItem) -> String? {
+        guard item.request.platformTargetUse == .ask, item.chineseMode.requiresTranslation else { return nil }
+        switch item.stage {
+        case .queued, .downloading, .translating:
+            return item.settings.translationTargetLanguage
+        case .failed:
+            return item.awaitingSubtitleSourceChoice ? item.settings.translationTargetLanguage : nil
+        case .burning, .done, .cancelling, .cancelled:
+            return nil
+        }
+    }
+
     private static func screenTextNote(for item: QueueManager.QueueItem) -> String? {
         guard item.stage == .done, !item.partialFailure,
               let note = PipelineRunner.statusText(item.playbackConversionNote, withNote: item.screenTextNote)
@@ -2976,7 +3051,8 @@ private struct QueueLibrarySnapshot: Sendable {
                 state = item.partialFailure ? .partialSuccess : .completed
                 stage = .complete
             case .failed:
-                state = item.needsLogin == nil ? .failed : .needsAttention
+                // Waiting for the person to pick the subtitles is not a failure.
+                state = item.needsLogin == nil && !item.awaitingSubtitleSourceChoice ? .failed : .needsAttention
                 stage = .recovery
             case .cancelled:
                 state = .cancelled
@@ -2993,7 +3069,8 @@ private struct QueueLibrarySnapshot: Sendable {
         default:
             requestedTranscriptionModel = nil
         }
-        let requestedTranslationModel = item.chineseMode.requiresTranslation
+        // The video's own subtitle was used: no translation service ran, so none is named.
+        let requestedTranslationModel = item.chineseMode.requiresTranslation && !item.usedPlatformTranslation
             ? (item.settings.translationFollowsDefault ? item.settings.aiModel : item.settings.translationModel)
             : nil
         let safeTranslationModel = requestedTranslationModel?.isEmpty == true ? nil : requestedTranslationModel
@@ -3005,7 +3082,8 @@ private struct QueueLibrarySnapshot: Sendable {
             translationModel: safeTranslationModel,
             targetLanguage: item.chineseMode.requiresTranslation ? item.settings.translationTargetLanguage : nil,
             subtitleStyle: item.chineseMode == .off ? nil : item.settings.subtitleStyle.rawValue,
-            quality: item.request.formatID
+            quality: item.request.formatID,
+            translationSource: item.usedPlatformTranslation ? PlatformTargetSubtitle.librarySourceValue : nil
         )
         let usesLocalRecognition = actualSource == .localASR || item.request.subtitleSourcePolicy == .forceLocalASR
         let usesCloudRecognition = actualSource == .cloudASR || item.request.subtitleSourcePolicy == .cloudASR
@@ -3118,7 +3196,8 @@ private extension LibraryWorkspaceModel.LiveQueueDetails {
             componentActivity: snapshot.componentActivity,
             phaseStatus: snapshot.phaseStatus,
             isProgressIndeterminate: snapshot.isProgressIndeterminate,
-            screenTextNote: snapshot.screenTextNote
+            screenTextNote: snapshot.screenTextNote,
+            platformSubtitleQuestion: snapshot.platformSubtitleQuestion
         )
     }
 }

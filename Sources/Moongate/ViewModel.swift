@@ -1213,9 +1213,24 @@ final class ViewModel: ObservableObject {
                     } else if sub.sourceKind == .manual {
                         subtitleLangs = [sub.languageCode]
                     }
+                    // 视频自带目标语言的人工字幕时一并下载，按设置标好这个任务怎么用它。
+                    let planned = Self.plannedSubtitleTracks(
+                        source: sub,
+                        choices: self.availableSubtitleChoices(for: info),
+                        mode: mode,
+                        settings: currentSettings
+                    )
+                    for target in planned.tracks.dropFirst() {
+                        subtitleTracks.append(target)
+                        subtitleLangs.append(target.languageCode)
+                    }
+                }
+                // Using the video's own subtitle needs no translation service.
+                let usesPlatformTranslation = subtitleTracks.contains {
+                    $0.metadata[PlatformTargetSubtitle.useKey] == PlatformTargetSubtitleUse.platform.rawValue
                 }
                 // 翻译没准备好不拦下载：视频照常开始，原因随结果交给界面说明并给出设置入口。
-                if translationSetupReason == nil, shouldRequireTranslationReadiness(
+                if translationSetupReason == nil, !usesPlatformTranslation, shouldRequireTranslationReadiness(
                     for: mode,
                     info: info,
                     subtitleLangs: subtitleLangs,
@@ -1485,9 +1500,14 @@ final class ViewModel: ObservableObject {
         let translatedSubtitle = subtitleFiles.first {
             TranslationLanguage.isTranslatedSubtitleFileName($0.lastPathComponent)
         }
-        let existingSourceSubtitle = subtitleFiles.first {
+        let untranslatedSubtitles = subtitleFiles.filter {
             !TranslationLanguage.isTranslatedSubtitleFileName($0.lastPathComponent)
         }
+        // A version that used the video's own target-language subtitle keeps that file
+        // beside the source one; a translation must start from the source.
+        let existingSourceSubtitle = (needsTranslation
+            ? untranslatedSubtitles.first { !Self.subtitleFile($0, isIn: taskSettings.translationTargetLanguage) }
+            : nil) ?? untranslatedSubtitles.first
 
         let subtitleKind: SubtitleSourceKind?
         let selectedSubtitle: URL?
@@ -1600,6 +1620,14 @@ final class ViewModel: ObservableObject {
         return taskID
     }
 
+    /// Whether a subtitle named `….<lang>.srt` is in this language (same script for Chinese).
+    nonisolated static func subtitleFile(_ file: URL, isIn language: String) -> Bool {
+        let stem = file.deletingPathExtension().lastPathComponent
+        guard let dot = stem.lastIndex(of: ".") else { return false }
+        let code = String(stem[stem.index(after: dot)...])
+        return TranslationLanguage.matches(source: code, target: language)
+    }
+
     /// 字幕 id 归一成语言代码：小写、取首个 `-` 前的部分。
     /// 这样上次选「ja」能匹配下个视频的「ja」/「ja-JP」/「ja-orig」/自动生成的日语字幕。
     private func normalizedLang(_ id: String) -> String {
@@ -1676,6 +1704,23 @@ final class ViewModel: ObservableObject {
             return detectedLanguageCode
         }
         return SubtitleLanguageRecommender.inferredLocalASRLanguageCode(title: info.title) ?? "auto"
+    }
+
+    /// The subtitle tracks a new task downloads: the chosen source, and the video's own
+    /// subtitle in the target language when there is one and the setting keeps it.
+    nonisolated static func plannedSubtitleTracks(
+        source: SubtitleChoice,
+        choices: [SubtitleChoice],
+        mode: ChineseSubtitleMode,
+        settings: AppSettings
+    ) -> PlatformTargetSubtitle.RequestedTracks {
+        PlatformTargetSubtitle.requestedTracks(
+            source: source,
+            choices: choices,
+            targetLanguageCode: settings.translationTargetLanguage,
+            mode: mode,
+            preference: settings.platformTargetSubtitleChoice
+        )
     }
 
     func subtitleSourceDecision(

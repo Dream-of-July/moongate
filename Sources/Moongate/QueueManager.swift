@@ -413,6 +413,12 @@ final class QueueManager: ObservableObject {
         runner.retryFailedNeedingLogin(site: site)
     }
 
+    /// Use the video's own target-language subtitle, or translate with AI.
+    @discardableResult
+    func choosePlatformTargetSubtitle(_ id: UUID, use: PlatformTargetSubtitleUse) -> Bool {
+        runner.choosePlatformTargetSubtitle(id, use: use)
+    }
+
     func retry(_ id: UUID) {
         runner.retry(id)
     }

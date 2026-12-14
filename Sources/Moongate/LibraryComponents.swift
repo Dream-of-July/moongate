@@ -76,6 +76,14 @@ enum LibraryDisplay {
                 tone: .warning
             )
         }
+        // Stopped before translating until the person picks the subtitles.
+        if processing.state == .needsAttention, details?.platformSubtitleQuestion != nil {
+            return LibraryStatusLine(
+                text: localizer.t(L.PlatformSubtitles.waitingForChoice),
+                symbol: "captions.bubble",
+                tone: .warning
+            )
+        }
         if let attention = processing.attention {
             return LibraryStatusLine(
                 text: attentionLabel(attention, localizer: localizer),
