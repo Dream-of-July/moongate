@@ -50,6 +50,9 @@ public struct CLIRunOptions: Equatable, Sendable {
     public var glosses: Bool
     /// `--platform-subtitles use|ai`. Only with a link and a choice that translates.
     public var platformSubtitles: PlatformSubtitles
+    /// `--lyrics-reference on|off`: check a recognized song against public lyrics
+    /// (LRCLIB). nil: as the settings say. Only with a choice that translates.
+    public var lyricsReference: Bool?
     public var allowPaid: Bool
     public var dryRun: Bool
 
@@ -62,6 +65,7 @@ public struct CLIRunOptions: Equatable, Sendable {
         screenText: Bool = false,
         glosses: Bool = false,
         platformSubtitles: PlatformSubtitles = .ai,
+        lyricsReference: Bool? = nil,
         allowPaid: Bool = false,
         dryRun: Bool = false
     ) {
@@ -73,6 +77,7 @@ public struct CLIRunOptions: Equatable, Sendable {
         self.screenText = screenText
         self.glosses = glosses
         self.platformSubtitles = platformSubtitles
+        self.lyricsReference = lyricsReference
         self.allowPaid = allowPaid
         self.dryRun = dryRun
     }
@@ -103,6 +108,7 @@ public struct CLIRunOptions: Equatable, Sendable {
         var screenText = false
         var glosses = false
         var platformSubtitles: PlatformSubtitles?
+        var lyricsReference: Bool?
         var allowPaid = false
         var dryRun = false
         var seen = Set<String>()
@@ -148,6 +154,13 @@ public struct CLIRunOptions: Equatable, Sendable {
                     throw UsageError("未知的 --platform-subtitles：\(raw)（支持 use / ai）")
                 }
                 platformSubtitles = parsed
+            case "--lyrics-reference":
+                let raw = try value(for: argument)
+                switch raw {
+                case "on": lyricsReference = true
+                case "off": lyricsReference = false
+                default: throw UsageError("未知的 --lyrics-reference：\(raw)（支持 on / off）")
+                }
             case "--allow-paid":
                 allowPaid = true
             case "--dry-run":
@@ -171,8 +184,9 @@ public struct CLIRunOptions: Equatable, Sendable {
 
         if let resumeJobID {
             guard positional.isEmpty else { throw UsageError("--resume 继续的是已记录的任务，不要再写链接或文件。") }
-            guard choice == nil, translateTarget == nil, !noTranslate, !screenText, !glosses, platformSubtitles == nil else {
-                throw UsageError("--resume 沿用任务原来的选择，不能再改 --choice / --translate / --no-translate / --screen-text / --glosses / --platform-subtitles。")
+            guard choice == nil, translateTarget == nil, !noTranslate, !screenText, !glosses, platformSubtitles == nil,
+                  lyricsReference == nil else {
+                throw UsageError("--resume 沿用任务原来的选择，不能再改 --choice / --translate / --no-translate / --screen-text / --glosses / --platform-subtitles / --lyrics-reference。")
             }
             return CLIRunOptions(
                 source: nil,
@@ -196,6 +210,9 @@ public struct CLIRunOptions: Equatable, Sendable {
         if glosses, resolvedChoice == .video || noTranslate {
             throw UsageError("--glosses 是给译文里的专名加注释，要和翻译一起用：--choice subtitles 或 burn，且不能加 --no-translate。")
         }
+        if lyricsReference != nil, resolvedChoice == .video || noTranslate {
+            throw UsageError("--lyrics-reference 是翻译歌曲时参考公开歌词，要和翻译一起用：--choice subtitles 或 burn，且不能加 --no-translate。")
+        }
         if platformSubtitles != nil {
             guard resolvedChoice != .video, !noTranslate else {
                 throw UsageError("--platform-subtitles 决定要不要用视频自带的译文语言字幕，要和翻译一起用：--choice subtitles 或 burn，且不能加 --no-translate。")
@@ -212,6 +229,7 @@ public struct CLIRunOptions: Equatable, Sendable {
             screenText: screenText,
             glosses: glosses,
             platformSubtitles: platformSubtitles ?? .ai,
+            lyricsReference: lyricsReference,
             allowPaid: allowPaid,
             dryRun: dryRun
         )

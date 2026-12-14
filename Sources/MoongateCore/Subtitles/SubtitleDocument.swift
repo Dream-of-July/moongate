@@ -23,27 +23,53 @@ public struct SubtitleDocument: Codable, Sendable, Equatable {
     public struct Cue: Codable, Sendable, Equatable {
         public var start: Double
         public var end: Double
+        /// The text that was translated and written to the SRT: what recognition
+        /// produced, or, for a cue corrected from the reference lyrics, the lyric
+        /// text (`recognized` then keeps what it replaced).
         public var original: String
         /// nil when the translator kept the original for this cue.
         public var translation: String?
         /// The person's correction of this cue. `original` and `translation`
-        /// above always stay what recognition and translation produced. Absent
-        /// from the JSON when there is none, so an unedited sidecar is byte for
-        /// byte what it was; builds before M3c ignore the key.
+        /// above always stay what the app produced. Absent from the JSON when
+        /// there is none, so an unedited sidecar is byte for byte what it was;
+        /// builds before M3c ignore the key.
         public var revision: Revision?
+        /// Only on a cue corrected from the reference lyrics: its text before the
+        /// correction (after cleaning and resegmenting, so not always the
+        /// `.local-asr` SRT line). Absent otherwise.
+        public var recognized: String?
+        /// Only on a corrected cue: how closely it read like the lyric line (0...1).
+        public var lyricsConfidence: Double?
 
         public init(
             start: Double,
             end: Double,
             original: String,
             translation: String? = nil,
-            revision: Revision? = nil
+            revision: Revision? = nil,
+            recognized: String? = nil,
+            lyricsConfidence: Double? = nil
         ) {
             self.start = start
             self.end = end
             self.original = original
             self.translation = translation
             self.revision = revision
+            self.recognized = recognized
+            self.lyricsConfidence = lyricsConfidence
+        }
+
+        /// The text came from the reference lyrics and the person has not put it back.
+        public var isFromLyrics: Bool {
+            guard let recognized else { return false }
+            return revision?.original.map { $0 != recognized } ?? true
+        }
+
+        /// The person put back the text before the lyrics correction and changed
+        /// nothing else: shown neither as lyrics nor as edited.
+        public var isRestoredFromLyrics: Bool {
+            guard let recognized, let revision else { return false }
+            return revision.original == recognized && revision.translation == nil
         }
 
         /// What the person sees: the correction where there is one.
@@ -82,28 +108,77 @@ public struct SubtitleDocument: Codable, Sendable, Equatable {
         }
     }
 
+    /// The public lyrics a song's subtitle was checked against. Only the record,
+    /// never the lyrics themselves.
+    public struct LyricsReference: Codable, Sendable, Equatable {
+        public var provider: String
+        public var id: Int
+        public var trackName: String
+        public var artistName: String
+        public var lyricsDurationSeconds: Double?
+        public var mediaDurationSeconds: Double?
+        /// The record's length differs from the video's: another cut or version.
+        public var versionMismatch: Bool
+        /// Share of the recognized text that lines up with the lyrics.
+        public var coveredCueRatio: Double
+        public var matchedCueCount: Int
+        /// Cues whose text was taken from the lyrics.
+        public var changedCueCount: Int
+        public var algorithmVersion: Int
+        /// Lyric lines no cue reached (sung parts recognition missed). Never filled in.
+        public var unmatchedLyricLineCount: Int?
+
+        public init(
+            provider: String, id: Int, trackName: String, artistName: String,
+            lyricsDurationSeconds: Double?, mediaDurationSeconds: Double?, versionMismatch: Bool,
+            coveredCueRatio: Double, matchedCueCount: Int, changedCueCount: Int, algorithmVersion: Int,
+            unmatchedLyricLineCount: Int? = nil
+        ) {
+            self.provider = provider
+            self.id = id
+            self.trackName = trackName
+            self.artistName = artistName
+            self.lyricsDurationSeconds = lyricsDurationSeconds
+            self.mediaDurationSeconds = mediaDurationSeconds
+            self.versionMismatch = versionMismatch
+            self.coveredCueRatio = coveredCueRatio
+            self.matchedCueCount = matchedCueCount
+            self.changedCueCount = changedCueCount
+            self.algorithmVersion = algorithmVersion
+            self.unmatchedLyricLineCount = unmatchedLyricLineCount
+        }
+
+        /// `"lrclib:<id>"`, as the library records it.
+        public var sourceValue: String { "\(provider):\(id)" }
+    }
+
     public var schemaVersion: Int
     public var targetLanguage: String?
     public var style: Style
     /// Sorted by `start` (stable for equal starts).
     public private(set) var cues: [Cue]
+    /// Set only when the subtitle was checked against public lyrics; absent from
+    /// the JSON otherwise, so other sidecars stay byte for byte the same.
+    public var lyricsReference: LyricsReference?
 
     public init(
         targetLanguage: String?,
         style: Style,
         cues: [Cue],
-        schemaVersion: Int = SubtitleDocument.currentSchemaVersion
+        schemaVersion: Int = SubtitleDocument.currentSchemaVersion,
+        lyricsReference: LyricsReference? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.targetLanguage = targetLanguage
         self.style = style
         self.cues = Self.normalized(cues)
+        self.lyricsReference = lyricsReference
     }
 
     // MARK: Codable
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, targetLanguage, style, cues
+        case schemaVersion, targetLanguage, style, cues, lyricsReference
     }
 
     public enum DecodingFailure: Error, Equatable {
@@ -122,7 +197,9 @@ public struct SubtitleDocument: Codable, Sendable, Equatable {
             targetLanguage: try container.decodeIfPresent(String.self, forKey: .targetLanguage),
             style: storedStyle.flatMap(Style.init(rawValue:)) ?? Self.inferredStyle(cues),
             cues: cues,
-            schemaVersion: version
+            schemaVersion: version,
+            // A record this build cannot read only loses the provenance, never the subtitle.
+            lyricsReference: (try? container.decodeIfPresent(LyricsReference.self, forKey: .lyricsReference)) ?? nil
         )
     }
 
@@ -132,6 +209,7 @@ public struct SubtitleDocument: Codable, Sendable, Equatable {
         try container.encodeIfPresent(targetLanguage, forKey: .targetLanguage)
         try container.encode(style, forKey: .style)
         try container.encode(cues, forKey: .cues)
+        try container.encodeIfPresent(lyricsReference, forKey: .lyricsReference)
     }
 
     /// Reads a sidecar; nil for anything this build cannot trust (broken JSON,

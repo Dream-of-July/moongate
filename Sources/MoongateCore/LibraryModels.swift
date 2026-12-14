@@ -838,6 +838,15 @@ public struct LibraryProcessingConfiguration: Codable, Sendable, Equatable {
     /// `PlatformTargetSubtitle.librarySourceValue` for the video's own subtitle. nil (and
     /// left out of the file) for every AI translation, so older files are unchanged.
     public var translationSource: String?
+    /// Public lyrics and this version's translation: `"lrclib:<id>"` records the lyrics
+    /// it was checked against (a record only: a reprocess looks them up again only when
+    /// the setting is on). `"off"` is a request: this version was translated without
+    /// lyrics on purpose, and a reprocess of it does the same. nil (left out of the
+    /// file) otherwise, so older files are unchanged.
+    public var lyricsReference: String?
+
+    /// The `lyricsReference` value of a version translated without lyrics on purpose.
+    public static let lyricsReferenceOff = "off"
 
     public init(
         outputFormat: String? = nil,
@@ -848,7 +857,8 @@ public struct LibraryProcessingConfiguration: Codable, Sendable, Equatable {
         targetLanguage: String? = nil,
         subtitleStyle: String? = nil,
         quality: String? = nil,
-        translationSource: String? = nil
+        translationSource: String? = nil,
+        lyricsReference: String? = nil
     ) {
         self.outputFormat = outputFormat
         self.subtitleMode = subtitleMode
@@ -859,7 +869,17 @@ public struct LibraryProcessingConfiguration: Codable, Sendable, Equatable {
         self.subtitleStyle = subtitleStyle
         self.quality = quality
         self.translationSource = translationSource
+        self.lyricsReference = lyricsReference
     }
+
+    /// The version was checked against public lyrics (`"lrclib:<id>"`).
+    public var usedLyricsReference: Bool {
+        guard let lyricsReference else { return false }
+        return lyricsReference.hasPrefix("lrclib:")
+    }
+
+    /// The version asked to be translated without lyrics.
+    public var declinesLyricsReference: Bool { lyricsReference == Self.lyricsReferenceOff }
 
     /// The translation is the video's own subtitle, not a translation service's.
     public var usesPlatformTranslation: Bool {

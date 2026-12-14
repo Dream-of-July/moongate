@@ -688,6 +688,20 @@ public protocol ContextualSubtitleTranslator: SubtitleTranslator {
     ) async throws -> URL
 }
 
+/// A translator that can take a song's reference lyrics: it corrects cues that
+/// read almost the same as a lyric line (times unchanged) and gives the lyrics to
+/// the model as context. Only the strong tier is ever used; nil translates as usual.
+public protocol LyricsReferenceAwareTranslator: ContextualSubtitleTranslator {
+    func translate(
+        srtFile: URL,
+        style: SubtitleStyle,
+        context: TranslationContext,
+        lyricsReference: AcceptedLyricsReference?,
+        control: TaskControlToken?,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL
+}
+
 public extension SubtitleTranslator {
     func translate(
         srtFile: URL,

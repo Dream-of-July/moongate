@@ -25,6 +25,10 @@ public struct CLIStateLayout: Equatable, Sendable {
     public var screenTextCacheDirectory: URL {
         root.appendingPathComponent("cache", isDirectory: true).appendingPathComponent("ScreenText", isDirectory: true)
     }
+    /// LRCLIB's answers for `--lyrics-reference`, kept here like everything else a run writes.
+    public var lyricsCacheDirectory: URL {
+        root.appendingPathComponent("cache", isDirectory: true).appendingPathComponent("Lyrics", isDirectory: true)
+    }
     /// One folder per video.
     public var outputDirectory: URL { root.appendingPathComponent("downloads", isDirectory: true) }
 
@@ -280,6 +284,13 @@ public enum CLIRunPlanner {
         }
     }
 
+    /// The dry-run line of the lyrics reference: it sends only the song title and channel name.
+    static func lyricsReferenceStep(enabled: Bool) -> String {
+        enabled
+            ? "for a recognized song, check it against public lyrics from LRCLIB (sends only the song title and channel name)"
+            : "do not check songs against public lyrics"
+    }
+
     private static func planNewRun(
         _ plan: inout CLIRunPlan,
         options: CLIRunOptions,
@@ -294,6 +305,7 @@ public enum CLIRunPlanner {
         plan.translateTo = target
         var runSettings = settings
         if let target { runSettings.translationTargetLanguage = target }
+        if let lyricsReference = options.lyricsReference { runSettings.lyricsReferenceEnabled = lyricsReference }
 
         switch options.source {
         case .link(let link)?:
@@ -355,6 +367,7 @@ public enum CLIRunPlanner {
                 plan.steps.append("translate into \(target) with \(engine.cliValue)\(paid ? " (paid)" : "")")
                 if paid { plan.paidStages.append(JobRecord.PaidStage.translation.rawValue) }
             }
+            plan.steps.append(lyricsReferenceStep(enabled: runSettings.lyricsReferenceEnabled))
             if options.screenText {
                 // Asking the model about the texts costs what translating costs.
                 plan.steps.append("read the text in the picture on this Mac and translate what matters\(paid ? " (paid)" : "")")

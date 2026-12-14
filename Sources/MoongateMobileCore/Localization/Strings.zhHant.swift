@@ -963,5 +963,14 @@ extension LocalizationTables {
         L.Models.originalMissingUsesCurrent: "原來的模型已刪除，將使用目前的模型 %@",
         L.Models.reprocessEditsNote: "會重新辨識，之前對字幕的修改留在原來的版本裡。",
         L.Models.inspectorRecognition: "辨識",
+        L.Lyrics.settingToggle: "歌曲參考公開歌詞",
+        L.Lyrics.settingFooter: "辨識到歌曲時，只把歌名和頻道名稱傳給 LRCLIB 查歌詞，不上傳聲音。歌詞只用來修正聽錯的字、幫助翻譯；和影片裡唱的不一樣時，以辨識為準。",
+        L.Lyrics.sourceLabel: "參考 LRCLIB 歌詞",
+        L.Lyrics.inspectorChanged: "參考了 LRCLIB 歌詞 · 改字 %d 句",
+        L.Lyrics.versionMayDiffer: "版本可能不同",
+        L.Lyrics.retranslateWithout: "不參考歌詞重新翻譯",
+        L.Lyrics.transcriptMark: "歌詞",
+        L.Lyrics.restorePreCorrection: "改回改字前",
+        L.Lyrics.searching: "正在查參考歌詞…",
     ]
 }

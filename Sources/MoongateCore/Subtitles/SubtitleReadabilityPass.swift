@@ -442,12 +442,31 @@ extension SubtitleReadabilityPass {
         keepsLineStructure: Bool,
         constants: Constants = .standard
     ) -> (cues: [SubtitleCue], translatedLines: [(text: String, usedSourceFallback: Bool)]) {
-        guard !cues.isEmpty, cues.count == translatedLines.count else { return (cues, translatedLines) }
+        let result = applyTrackingOrigins(
+            cues: cues,
+            translatedLines: translatedLines,
+            targetLanguage: targetLanguage,
+            keepsLineStructure: keepsLineStructure,
+            constants: constants
+        )
+        return (result.cues, result.translatedLines)
+    }
+
+    /// `apply`, plus for every output cue the input cues it came from, in order.
+    static func applyTrackingOrigins(
+        cues: [SubtitleCue],
+        translatedLines: [(text: String, usedSourceFallback: Bool)],
+        targetLanguage: String?,
+        keepsLineStructure: Bool,
+        constants: Constants = .standard
+    ) -> (cues: [SubtitleCue], translatedLines: [(text: String, usedSourceFallback: Bool)], origins: [[Int]]) {
+        let unchanged = (cues, translatedLines, cues.indices.map { [$0] })
+        guard !cues.isEmpty, cues.count == translatedLines.count else { return unchanged }
         var input: [Cue] = []
         input.reserveCapacity(cues.count)
         for (cue, line) in zip(cues, translatedLines) {
             guard let start = srtTimeToSeconds(cue.start), let end = srtTimeToSeconds(cue.end) else {
-                return (cues, translatedLines)
+                return unchanged
             }
             input.append(Cue(
                 startMilliseconds: milliseconds(start),
@@ -465,10 +484,12 @@ extension SubtitleReadabilityPass {
         let renumber = result.count != cues.count
         var outputCues: [SubtitleCue] = []
         var outputLines: [(text: String, usedSourceFallback: Bool)] = []
+        var outputOrigins: [[Int]] = []
         outputCues.reserveCapacity(result.count)
         outputLines.reserveCapacity(result.count)
         for (position, tracked) in result.enumerated() {
             guard let first = tracked.origins.first, let last = tracked.origins.last else { continue }
+            outputOrigins.append(tracked.origins)
             let startUnchanged = tracked.cue.startMilliseconds == input[first].startMilliseconds
             let endUnchanged = tracked.cue.endMilliseconds == input[last].endMilliseconds
             outputCues.append(SubtitleCue(
@@ -484,6 +505,6 @@ extension SubtitleReadabilityPass {
                 outputLines.append((text: tracked.cue.source, usedSourceFallback: true))
             }
         }
-        return (outputCues, outputLines)
+        return (outputCues, outputLines, outputOrigins)
     }
 }

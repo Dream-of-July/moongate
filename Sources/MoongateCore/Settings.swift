@@ -163,6 +163,10 @@ public struct AppSettings: Codable, Sendable, Equatable {
     /// 只有 macOS 写，没开时不写入文件。
     public var glossesEnabled: Bool
 
+    /// 识别出是歌曲时，要不要把歌名和频道名发给 LRCLIB 查公开歌词，用来纠正听错的字、帮助翻译。
+    /// 默认开；只有关掉时才写进文件，没动过的设置文件和以前一模一样。
+    public var lyricsReferenceEnabled: Bool
+
     /// 视频自带翻译目标语言的人工字幕时怎么办：每次询问（默认）、直接用自带字幕、还是照常 AI 翻译。
     /// 只有 macOS 写这个键，而且只在不是默认值时写；Windows 不认识它，读取时会忽略。
     public var platformTargetSubtitleChoice: PlatformTargetSubtitlePreference
@@ -249,6 +253,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         screenTextJudgement: ScreenTextJudgement = .textWithScreenshots,
         screenTextScreenshotConsentAccepted: Bool = false,
         glossesEnabled: Bool = false,
+        lyricsReferenceEnabled: Bool = true,
         platformTargetSubtitleChoice: PlatformTargetSubtitlePreference = .ask
     ) {
         let resolvedEngine = translationEngine ?? TranslationEngine.compatible(with: translationProvider)
@@ -315,6 +320,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.screenTextJudgement = screenTextJudgement
         self.screenTextScreenshotConsentAccepted = screenTextScreenshotConsentAccepted
         self.glossesEnabled = glossesEnabled
+        self.lyricsReferenceEnabled = lyricsReferenceEnabled
         self.platformTargetSubtitleChoice = platformTargetSubtitleChoice
     }
 
@@ -376,6 +382,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         case downloadsFolderPath
         case screenTextEnabled, screenTextJudgement, screenTextScreenshotConsentAccepted
         case glossesEnabled
+        case lyricsReferenceEnabled
         case platformTargetSubtitleChoice
     }
 
@@ -529,6 +536,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
             Bool.self, forKey: .screenTextScreenshotConsentAccepted
         )) ?? nil) ?? false
         glossesEnabled = ((try? c.decodeIfPresent(Bool.self, forKey: .glossesEnabled)) ?? nil) ?? false
+        lyricsReferenceEnabled = ((try? c.decodeIfPresent(Bool.self, forKey: .lyricsReferenceEnabled)) ?? nil) ?? true
         // 缺键或读不懂（比如更新版本的新取值）都按「每次询问」，不让整个设置文件作废。
         platformTargetSubtitleChoice = ((try? c.decodeIfPresent(String.self, forKey: .platformTargetSubtitleChoice)) ?? nil)
             .flatMap(PlatformTargetSubtitlePreference.init(rawValue:)) ?? .ask
@@ -608,6 +616,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
             try c.encode(true, forKey: .screenTextScreenshotConsentAccepted)
         }
         if glossesEnabled { try c.encode(true, forKey: .glossesEnabled) }
+        if !lyricsReferenceEnabled { try c.encode(false, forKey: .lyricsReferenceEnabled) }
         // 默认（每次询问）不写，没改过这一项的设置文件和以前一模一样。
         if platformTargetSubtitleChoice != .ask {
             try c.encode(platformTargetSubtitleChoice.rawValue, forKey: .platformTargetSubtitleChoice)

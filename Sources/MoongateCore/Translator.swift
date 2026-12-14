@@ -3155,7 +3155,7 @@ public struct SubtitlePipelineAdvice: Codable, Sendable, Equatable {
 }
 
 /// 通过设置里选择的协议翻译字幕。服务地址、模型、凭证全部来自 AppSettings。
-public struct ConfiguredTranslator: ContextualSubtitleTranslator {
+public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
     private let settings: AppSettings
     private let appleTranslationExecutor: any AppleTranslationExecuting
     private let modelSender: ConfiguredModelSender
@@ -3167,7 +3167,8 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
     internal static func systemPrompt(
         targetLanguageDisplayName: String,
         sourceLanguageCode: String? = nil,
-        advice: TranslationPromptAdvice? = nil
+        advice: TranslationPromptAdvice? = nil,
+        hasLyricsReference: Bool = false
     ) -> String {
         // 点名源语言能让模型针对日语/韩语等谓语后置、修饰语前置的语言主动调整语序；未知源语言时退回不点名的措辞。
         // 管线/文件名确定的源语言优先；缺值时用第一层规划判定的 advice.sourceLanguageCode 兜底点名。
@@ -3205,7 +3206,9 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
             日语谐音梗、双关和祭典/动漫专名：先理解原词，再翻成自然中文。无法做出等效中文谐音时，保留原词并给短意译，不要硬改成无关词；例如「チョコバナナ」「ソースせんべい」「くじ引きやろう」要按食物/活动语境处理。
             """
         }
-        guard let advice else { return prompt }
+        guard let advice else {
+            return hasLyricsReference ? prompt + "\n\n" + LyricsTranslationContext.systemRule : prompt
+        }
         prompt += "\n\n翻译前上下文：\n内容摘要：\(advice.summary)"
         if !advice.context.isEmpty {
             prompt += "\n人物/场景/发生的事：\(advice.context)"
@@ -3223,6 +3226,7 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
         prompt += "\n这些上下文只用于理解人物、专名、场景和主题；不要把上下文里没有对应原文的信息加进译文。仍按编号逐行输出、行数不变，但允许在相邻同句的行之间按上面的自然语序要求重新分配文字。先通读整段上下文再逐编号翻译，不要因为字幕被切成多行就丢失数字、主谓关系、角色称呼或歌词的上下文承接。"
         prompt += "\n类型策略：\(profile.translationGuidance)"
         prompt += "\n质量锚点：\(profile.qualityAnchors.joined(separator: "、"))。"
+        if hasLyricsReference { prompt += "\n\n" + LyricsTranslationContext.systemRule }
         return prompt
     }
 
@@ -3302,6 +3306,24 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
         control: TaskControlToken?,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> URL {
+        try await translate(
+            srtFile: srtFile, style: style, context: context,
+            lyricsReference: nil, control: control, progress: progress
+        )
+    }
+
+    /// With a strong lyrics reference, cues that read almost the same as a lyric line
+    /// take its text (times unchanged) and the model gets the lyrics as context.
+    /// Without one (or with a weak one) the result is byte for byte what it was.
+    public func translate(
+        srtFile: URL,
+        style: SubtitleStyle,
+        context: TranslationContext,
+        lyricsReference: AcceptedLyricsReference?,
+        control: TaskControlToken?,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
+        let lyrics = lyricsReference?.tier == .strong ? lyricsReference : nil
         let raw: String
         do {
             raw = try String(contentsOf: srtFile, encoding: .utf8)
@@ -3322,7 +3344,7 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
         // 平台自动字幕（YouTube 等）维持原行为，仅在 smart 开启时才重分段，避免影响既有路径与成本。
         let isLocalASRSource = srtFile.lastPathComponent.lowercased().contains(".local-asr.")
         cues = Self.sanitizedSourceCuesForTranslation(cues, sourceLanguageCode: context.sourceLanguage)
-        var advice = try await makeTranslationPromptAdvice(cues: cues, context: context)
+        var advice = try await makeTranslationPromptAdvice(cues: cues, context: context, lyricsReference: lyrics)
         if advice == nil, isLocalASRSource {
             advice = Self.localASRLyricsFallbackAdvice(fileName: srtFile.lastPathComponent, cues: cues)
         }
@@ -3338,6 +3360,11 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
             cues = reseg
         }
 
+        // Reference lyrics: a cue that reads almost the same as a lyric line takes its
+        // text. Times never change and no cue is added, removed or merged.
+        let lyricsContext = lyrics.flatMap { LyricsTranslationContext.make(cues: cues, reference: $0) }
+        if let lyricsContext { cues = lyricsContext.alignment.cues }
+
         func translateAllCues(advice passAdvice: TranslationPromptAdvice?) async throws -> [(text: String, usedSourceFallback: Bool)] {
             // 分块并行请求（最多 3 个在途）：编号用全局序号（1 起），回贴与完成顺序无关。
             // 每调度一个新块前过一次 gate（暂停挂起 / 取消抛出）；在途块自然跑完。
@@ -3352,6 +3379,7 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
             var merged: [Int: String] = [:]
             var completedCues = 0
             let allCues = cues
+            let chunkReferences = lyricsContext?.chunkReferences(for: chunkRanges)
             try await withThrowingTaskGroup(of: (Range<Int>, [Int: String]).self) { group in
                 var nextChunk = 0
                 func scheduleNext() async throws {
@@ -3366,6 +3394,7 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
                             startNumber: range.lowerBound + 1,
                             context: context,
                             advice: passAdvice,
+                            lyrics: chunkReferences.map { $0[range.lowerBound] ?? .init(block: nil, echoKeys: []) },
                             depth: 0
                         )
                         return (range, mapping)
@@ -3421,12 +3450,14 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
         // profile (same detector as the ASR planner).
         let keepsLineStructure = advice?.preset == .songLyrics
             || (isLocalASRSource && Self.looksLikeLocalASRLyrics(fileName: srtFile.lastPathComponent, cues: cues))
-        let readable = SubtitleReadabilityPass.apply(
+        let readable = SubtitleReadabilityPass.applyTrackingOrigins(
             cues: cues,
             translatedLines: translatedLines,
             targetLanguage: context.targetLanguage,
             keepsLineStructure: keepsLineStructure
         )
+        // Which shown cues came from lyric text, followed through folds and merges.
+        let lyricsCorrections = lyricsContext?.provenance(output: readable.cues, origins: readable.origins, input: cues) ?? [:]
         cues = readable.cues
         translatedLines = readable.translatedLines
 
@@ -3460,7 +3491,9 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
             translatedLines: translatedLines,
             style: style,
             targetLanguage: TranslationLanguage.normalizedScript(context.targetLanguage),
-            besideTranslatedSubtitle: outputURL
+            besideTranslatedSubtitle: outputURL,
+            lyricsReference: lyricsContext?.documentReference(changedCueCount: lyricsCorrections.count),
+            lyricsCorrections: lyricsCorrections
         )
         return outputURL
     }
@@ -3472,14 +3505,18 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
         translatedLines: [(text: String, usedSourceFallback: Bool)],
         style: SubtitleStyle,
         targetLanguage: String?,
-        besideTranslatedSubtitle srtURL: URL
+        besideTranslatedSubtitle srtURL: URL,
+        lyricsReference: SubtitleDocument.LyricsReference? = nil,
+        lyricsCorrections: [Int: (recognized: String, confidence: Double)] = [:]
     ) {
         let sidecarURL = SubtitleDocument.sidecarURL(forTranslatedSubtitle: srtURL)
         guard let document = SubtitleDocument.fromTranslation(
             cues: cues,
             translatedLines: translatedLines,
             style: style,
-            targetLanguage: targetLanguage
+            targetLanguage: targetLanguage,
+            lyricsReference: lyricsReference,
+            lyricsCorrections: lyricsCorrections
         ), let data = try? document.encodedData() else {
             removeStaleSidecar(at: sidecarURL)
             return
@@ -3624,11 +3661,14 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
     /// stop_reason 为 "max_tokens"（译文被截断）时按减半的条数自动重试：
     /// 最多再分两层、每块最小 8 条；仍截断则抛错。
     /// 只要译文缺失行即视为模型返回格式异常，抛错而不是静默保留原文。
+    /// `lyrics` is nil without a lyrics reference; with one, the system prompt gets the
+    /// fixed rule and the request the chunk's reference block, if it has one.
     private func translateChunk(
         _ chunk: ArraySlice<SubtitleCue>,
         startNumber: Int,
         context: TranslationContext,
         advice: TranslationPromptAdvice?,
+        lyrics: LyricsTranslationContext.ChunkReference? = nil,
         depth: Int
     ) async throws -> [Int: String] {
         if Task.isCancelled { throw MoongateError.cancelled }
@@ -3643,16 +3683,20 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
             break
         }
 
-        let userContent = chunk.enumerated().map { offset, cue in
+        var userContent = chunk.enumerated().map { offset, cue in
             "\(startNumber + offset)|\(Self.flattened(cue.text))"
         }.joined(separator: "\n")
+        if let block = lyrics?.block {
+            userContent = LyricsTranslationContext.userContent(block: block, numberedLines: userContent)
+        }
 
         let reply = try await sendModelMessage(
             settings: settings,
             system: Self.systemPrompt(
                 targetLanguageDisplayName: context.targetLanguageDisplayName,
                 sourceLanguageCode: context.sourceLanguage,
-                advice: advice
+                advice: advice,
+                hasLyricsReference: lyrics != nil
             ),
             userContent: userContent,
             maxTokens: 8000,
@@ -3669,6 +3713,7 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
                 startNumber: startNumber,
                 context: context,
                 advice: advice,
+                lyrics: lyrics,
                 depth: depth + 1
             )
             let second = try await translateChunk(
@@ -3676,13 +3721,21 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
                 startNumber: startNumber + half,
                 context: context,
                 advice: advice,
+                lyrics: lyrics,
                 depth: depth + 1
             )
             merged.merge(second) { _, new in new }
             return merged
         }
 
-        let map = Self.parseReply(reply.text)
+        let map = Self.parseReply(
+            reply.text,
+            expectedRange: startNumber..<startNumber + chunk.count,
+            referenceEchoes: lyrics?.echoKeys,
+            sourceTexts: lyrics == nil ? [:] : Dictionary(uniqueKeysWithValues: chunk.enumerated().map {
+                (startNumber + $0.offset, Self.flattened($0.element.text))
+            })
+        )
         let missing = (startNumber..<startNumber + chunk.count)
             .filter { (map[$0] ?? "").isEmpty }
             .count
@@ -3695,6 +3748,7 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
                     startNumber: startNumber,
                     context: context,
                     advice: advice,
+                    lyrics: lyrics,
                     depth: depth + 1
                 )
                 let second = try await translateChunk(
@@ -3702,6 +3756,7 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
                     startNumber: startNumber + half,
                     context: context,
                     advice: advice,
+                    lyrics: lyrics,
                     depth: depth + 1
                 )
                 merged.merge(second) { _, new in new }
@@ -3712,7 +3767,8 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
                 startNumber: startNumber,
                 currentMap: map,
                 context: context,
-                advice: advice
+                advice: advice,
+                lyrics: lyrics
             )
         }
         return map
@@ -3723,7 +3779,8 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
         startNumber: Int,
         currentMap: [Int: String],
         context: TranslationContext,
-        advice: TranslationPromptAdvice?
+        advice: TranslationPromptAdvice?,
+        lyrics: LyricsTranslationContext.ChunkReference? = nil
     ) async throws -> [Int: String] {
         var repaired = currentMap
         for (offset, cue) in chunk.enumerated() {
@@ -3731,7 +3788,10 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
             let number = startNumber + offset
             guard (repaired[number] ?? "").isEmpty else { continue }
             let original = Self.flattened(cue.text)
-            let userContent = "\(number)|\(original)"
+            var userContent = "\(number)|\(original)"
+            if let block = lyrics?.block {
+                userContent = LyricsTranslationContext.userContent(block: block, numberedLines: userContent)
+            }
             let reply: ModelReply
             do {
                 reply = try await sendModelMessage(
@@ -3739,7 +3799,8 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
                     system: Self.systemPrompt(
                         targetLanguageDisplayName: context.targetLanguageDisplayName,
                         sourceLanguageCode: context.sourceLanguage,
-                        advice: advice
+                        advice: advice,
+                        hasLyricsReference: lyrics != nil
                     ),
                     userContent: userContent,
                     maxTokens: 1200,
@@ -3749,7 +3810,12 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
                 repaired[number] = original
                 continue
             }
-            let retryMap = Self.parseReply(reply.text)
+            let retryMap = Self.parseReply(
+                reply.text,
+                expectedRange: number..<number + 1,
+                referenceEchoes: lyrics?.echoKeys,
+                sourceTexts: [number: original]
+            )
             let retryText = retryMap[number]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             repaired[number] = retryText.isEmpty ? original : retryText
         }
@@ -3758,7 +3824,8 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
 
     func makeTranslationPromptAdvice(
         cues: [SubtitleCue],
-        context: TranslationContext
+        context: TranslationContext,
+        lyricsReference: AcceptedLyricsReference? = nil
     ) async throws -> TranslationPromptAdvice? {
         guard settings.smartTranslationPromptsEnabled else { return nil }
         let config = settings.effectiveSummaryConfig
@@ -3767,11 +3834,14 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
         }
         let sample = Self.subtitleAnalysisSample(cues)
         let summarySettings = settings.applyingTranslationConfig(config)
-        let userContent = """
+        var userContent = """
         目标译文语言：\(context.targetLanguageDisplayName)
         字幕内容分析样本：
         \(sample)
         """
+        if let lyricsReference {
+            userContent += "\n" + LyricsTranslationContext.plannerAppendix(for: lyricsReference)
+        }
         let reply = try await sendModelMessage(
             settings: summarySettings,
             system: Self.subtitlePipelinePlanningSystemPrompt,
@@ -3953,13 +4023,40 @@ public struct ConfiguredTranslator: ContextualSubtitleTranslator {
     }
 
     /// 把模型回复按行解析为 [编号: 译文]；不合规的行忽略。
-    private static func parseReply(_ reply: String) -> [Int: String] {
+    ///
+    /// - Parameters:
+    ///   - expectedRange: numbers outside it (the model numbering something else) are ignored.
+    ///   - referenceEchoes: with reference lyrics, the reference lines as echo keys. A
+    ///     numbered line that only repeats one of them is not a translation, unless it is
+    ///     that cue's own text (a name or an English line kept as it is). The first line
+    ///     of a number wins, except that a real translation replaces a line that only
+    ///     repeats the cue's own text. Without echo keys the last line wins, as before.
+    ///   - sourceTexts: by number, the cue texts sent (only read with `referenceEchoes`).
+    static func parseReply(
+        _ reply: String,
+        expectedRange: Range<Int>? = nil,
+        referenceEchoes: Set<String>? = nil,
+        sourceTexts: [Int: String] = [:]
+    ) -> [Int: String] {
         var map: [Int: String] = [:]
+        // Numbers whose kept line is only the cue's own text.
+        var keptOwnText = Set<Int>()
         for line in reply.split(whereSeparator: \.isNewline) {
             guard let separator = line.firstIndex(of: "|") else { continue }
             guard let number = Int(line[..<separator].trimmingCharacters(in: .whitespaces)) else { continue }
+            if let expectedRange, !expectedRange.contains(number) { continue }
             let text = String(line[line.index(after: separator)...])
                 .trimmingCharacters(in: .whitespaces)
+            if let referenceEchoes {
+                let key = LyricsTranslationContext.echoKey(text)
+                let isOwnText = sourceTexts[number].map(LyricsTranslationContext.echoKey) == key
+                if referenceEchoes.contains(key), !isOwnText { continue }
+                if let kept = map[number] {
+                    // An empty line, or only the cue's own text, gives way to a real line.
+                    guard !text.isEmpty, kept.isEmpty || (keptOwnText.contains(number) && !isOwnText) else { continue }
+                }
+                if isOwnText { keptOwnText.insert(number) } else { keptOwnText.remove(number) }
+            }
             map[number] = text
         }
         return map

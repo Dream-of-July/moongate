@@ -263,6 +263,10 @@ public struct JobRecord: Codable, Equatable, Sendable {
     /// (see `PipelineItem.inheritedTranscriptionModel`). nil is left out of the file,
     /// and builds that predate the key ignore it.
     public var inheritedTranscriptionModel: String?
+    /// The task translates without public lyrics on purpose (see
+    /// `PipelineItem.declinesLyricsReference`). Only `true` or nil; nil is left out of
+    /// the file, and builds that predate the key ignore it.
+    public var declinesLyricsReference: Bool?
     /// The classified failure, without its detail line.
     public var failure: Failure?
     /// The runner's generation (retries) when the record was written.
@@ -275,6 +279,7 @@ public struct JobRecord: Codable, Equatable, Sendable {
         case playbackConversionKeptOriginal
         case artifacts, downloadedVideo, conversionOutput, cloudRecognitionSubtitle, translatedSubtitle
         case paidStagesStarted, awaitingConfirmation, executedModels, inheritedTranscriptionModel
+        case declinesLyricsReference
         case failure, attempt, updatedAt
     }
 
@@ -297,6 +302,8 @@ public struct JobRecord: Codable, Equatable, Sendable {
         "screenTextEnabled",
         // 名词注释：同样只记开没开。
         "glossesEnabled",
+        // 参考公开歌词：只记开没开，续跑时照这个任务的选择来。
+        "lyricsReferenceEnabled",
         // 视频自带目标语言字幕时怎么办（每个任务的实际选择记在目标字幕轨的 metadata 里）。
         "platformTargetSubtitleChoice",
     ]
@@ -350,6 +357,7 @@ public struct JobRecord: Codable, Equatable, Sendable {
         awaitingConfirmation = item.awaitingPaidConfirmation
         executedModels = item.executedModels
         inheritedTranscriptionModel = item.inheritedTranscriptionModel
+        declinesLyricsReference = item.declinesLyricsReference ? true : nil
         failure = item.failure?.persisted
         attempt = item.generation
         // Whole seconds: the value survives the file exactly.

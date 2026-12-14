@@ -108,6 +108,10 @@ public final class PipelineRunner {
         /// recognizes speech itself or starts from no recognized subtitle. The
         /// library names it when no recognition ran in this task.
         public var inheritedTranscriptionModel: String? = nil
+        /// The person asked for this task to translate without public lyrics ("translate
+        /// again without lyrics"); its settings have the lyrics reference off too. The
+        /// library records the version as `"off"`, so its reprocesses do the same.
+        public var declinesLyricsReference = false
         public var isPaused: Bool
         /// 下载已 100%、正在合并/转码/字幕转换（progress 为 nil 但仍处于 .downloading）。
         /// UI 据此显示「处理中…」而非「下载中…」（避免像卡死）。
@@ -153,6 +157,11 @@ public final class PipelineRunner {
         /// The translation of this run is the video's own target-language subtitle; no
         /// translation service was called.
         public var usedPlatformTranslation = false
+        /// `"lrclib:<id>"` when the translation was checked against public lyrics
+        /// (read from the subtitle document, also for a reused translation).
+        public var lyricsReferenceSource: String? = nil
+        /// With `lyricsReferenceSource`: how many shown cues took their text from the lyrics.
+        public var lyricsChangedCueCount: Int? = nil
         /// Paid stages this task has started, noted on disk before each one starts (see
         /// `notePaidStageStarting`). A resumed task asks before these again, and only these.
         public var paidStagesStarted: Set<JobRecord.PaidStage> = []
@@ -320,6 +329,9 @@ public final class PipelineRunner {
     /// The term gloss step (名词注释): the translation model picks the terms, DeepSeek's
     /// web search checks them. Tests replace it with one built from fakes.
     var glossStage = GlossStage()
+    /// The lyrics reference step (参考公开歌词): LRCLIB, then the reading-space check.
+    /// Tests replace it with one built from fakes; the CLI with one caching in its state directory.
+    public var lyricsReferenceStage = LyricsReferenceStage()
     /// A run resumed after a force quit does not pay for the on-screen text selection
     /// or the term glosses again on its own. The CLI sets this for `--resume --allow-paid`,
     /// which is the person's consent to pay.
@@ -336,6 +348,54 @@ public final class PipelineRunner {
     public nonisolated static let videoExtensions: Set<String> = [
         "mp4", "mov", "mkv", "webm", "m4v", "avi", "flv", "ts",
     ]
+
+    /// What the subtitle document beside a translated SRT says about the lyrics it
+    /// was checked against; nil when there is no document or it used none.
+    public nonisolated static func lyricsReferenceNote(
+        forTranslatedSubtitle translatedSubtitle: URL
+    ) -> (source: String, changedCueCount: Int, versionMismatch: Bool)? {
+        let sidecar = SubtitleDocument.sidecarURL(forTranslatedSubtitle: translatedSubtitle)
+        guard let data = try? Data(contentsOf: sidecar),
+              let reference = SubtitleDocument.decode(data)?.lyricsReference else { return nil }
+        return (reference.sourceValue, reference.changedCueCount, reference.versionMismatch)
+    }
+
+    /// Runs the lyrics reference step when it can matter: the setting is on, the
+    /// subtitle is this Mac's (or the cloud's) recognition, and the translator takes
+    /// reference lyrics. The stage itself checks that it is a song. Shows "looking up
+    /// lyrics" meanwhile; never fails the task.
+    private func lookUpLyricsReferenceIfNeeded(
+        translator: any SubtitleTranslator,
+        sourceSubtitle: URL,
+        info: VideoInfo,
+        settings: AppSettings,
+        sourceLanguage: String?,
+        id: UUID,
+        generation: Int,
+        control: TaskControlToken
+    ) async -> AcceptedLyricsReference? {
+        guard settings.lyricsReferenceEnabled,
+              translator is any LyricsReferenceAwareTranslator,
+              LyricsReferenceStage.isRecognizedSubtitle(sourceSubtitle) else { return nil }
+        let input = LyricsReferenceStage.Input(
+            sourceSubtitle: sourceSubtitle,
+            title: info.title,
+            uploader: info.uploader,
+            mediaDurationSeconds: PlatformSubtitleQualityGate.parseDurationSeconds(info.durationText),
+            languageCode: sourceLanguage ?? TranslationContext.sourceLanguageIdentifier(fromSubtitleFile: sourceSubtitle)
+        )
+        let stage = lyricsReferenceStage
+        // The status shows only once LRCLIB is really asked (a song with a title).
+        let result = await stage.run(input, control: control) { [weak self] in
+            await MainActor.run {
+                self?.update(id, generation: generation) { $0.statusText = CoreL10n.t(L.Lyrics.searching) }
+            }
+        }
+        update(id, generation: generation) {
+            if $0.statusText == CoreL10n.t(L.Lyrics.searching) { $0.statusText = nil }
+        }
+        return result.accepted
+    }
 
     /// The subtitle document the translator wrote beside `translatedSubtitle`,
     /// when it exists (it is best effort, so it may not).
@@ -787,6 +847,7 @@ public final class PipelineRunner {
         reuseExistingArtifacts: Bool,
         playbackConversionKeptOriginal: Bool = false,
         inheritedTranscriptionModel: String? = nil,
+        declinesLyricsReference: Bool = false,
         startImmediately: Bool = true
     ) -> UUID {
         let id = UUID()
@@ -821,6 +882,8 @@ public final class PipelineRunner {
             item.playbackConversionNote = CoreL10n.t(L.Queue.playbackConversionKeptOriginal)
         }
         item.inheritedTranscriptionModel = Self.nonEmptyModel(inheritedTranscriptionModel)
+        item.declinesLyricsReference = declinesLyricsReference
+        if declinesLyricsReference { item.settings.lyricsReferenceEnabled = false }
         items.append(item)
         if startImmediately {
             _ = beginRun(id: id)
@@ -1473,6 +1536,7 @@ public final class PipelineRunner {
             zhSrt = platformTranslation
         } else if let reusedTranslation {
             zhSrt = reusedTranslation
+            let lyricsNote = Self.lyricsReferenceNote(forTranslatedSubtitle: zhSrt)
             update(id, generation: generation) {
                 $0.clearProgress()
                 if !$0.resultFiles.contains(zhSrt) { $0.resultFiles.append(zhSrt) }
@@ -1480,8 +1544,24 @@ public final class PipelineRunner {
                    !$0.resultFiles.contains(sidecar) {
                     $0.resultFiles.append(sidecar)
                 }
+                $0.lyricsReferenceSource = lyricsNote?.source
+                $0.lyricsChangedCueCount = lyricsNote?.changedCueCount
             }
         } else {
+        // The translator of this run; asked first whether it can take reference lyrics.
+        let translator = makeTranslator(settings)
+        // 2a. 参考公开歌词（只对识别出来的歌曲）：在占翻译空位之前查，查不到照常翻译。
+        let lyricsReference = await lookUpLyricsReferenceIfNeeded(
+            translator: translator,
+            sourceSubtitle: sourceSubtitle,
+            info: info,
+            settings: settings,
+            sourceLanguage: primarySubtitleTrack?.languageCode,
+            id: id,
+            generation: generation,
+            control: control
+        )
+        guard ensureRunActive(context) else { return }
         do {
             try await acquireSlot(
                 translatePool,
@@ -1505,22 +1585,36 @@ public final class PipelineRunner {
             }
             await notePaidStageStarting(.translation, id: id, generation: generation)
             guard ensureRunActive(context) else { return }
-            let translator = makeTranslator(settings)
-            zhSrt = try await translator.translate(
-                srtFile: sourceSubtitle,
-                style: settings.subtitleStyle,
-                context: settings.makeTranslationContext(sourceLanguage: primarySubtitleTrack?.languageCode),
-                control: control
-            ) { [weak self] p in
-                    Task { @MainActor in
-                        self?.update(id, generation: generation) {
-                            guard $0.stage == .translating else { return }
-                            self?.applyProgress(&$0, id: id, generation: generation, phase: .translate, phaseProgress: p)
-                        }
+            let translationContext = settings.makeTranslationContext(sourceLanguage: primarySubtitleTrack?.languageCode)
+            let onProgress: @Sendable (Double) -> Void = { [weak self] p in
+                Task { @MainActor in
+                    self?.update(id, generation: generation) {
+                        guard $0.stage == .translating else { return }
+                        self?.applyProgress(&$0, id: id, generation: generation, phase: .translate, phaseProgress: p)
                     }
                 }
+            }
+            if let lyricsReference, let aware = translator as? any LyricsReferenceAwareTranslator {
+                zhSrt = try await aware.translate(
+                    srtFile: sourceSubtitle,
+                    style: settings.subtitleStyle,
+                    context: translationContext,
+                    lyricsReference: lyricsReference,
+                    control: control,
+                    progress: onProgress
+                )
+            } else {
+                zhSrt = try await translator.translate(
+                    srtFile: sourceSubtitle,
+                    style: settings.subtitleStyle,
+                    context: translationContext,
+                    control: control,
+                    progress: onProgress
+                )
+            }
             guard ensureRunActive(context) else { return }
             completeProgressPhase(id, generation: generation, phase: .translate)
+            let lyricsNote = lyricsReference == nil ? nil : Self.lyricsReferenceNote(forTranslatedSubtitle: zhSrt)
             update(id, generation: generation) {
                 $0.clearProgress()
                 $0.translatedSubtitle = zhSrt
@@ -1529,6 +1623,8 @@ public final class PipelineRunner {
                    !$0.resultFiles.contains(sidecar) {
                     $0.resultFiles.append(sidecar)
                 }
+                $0.lyricsReferenceSource = lyricsNote?.source
+                $0.lyricsChangedCueCount = lyricsNote?.changedCueCount
             }
         } catch {
             guard runMatches(context) else { return }
@@ -2745,6 +2841,8 @@ public final class PipelineRunner {
             $0.screenTextNote = nil
             $0.awaitingSubtitleSourceChoice = false
             $0.usedPlatformTranslation = false
+            $0.lyricsReferenceSource = nil
+            $0.lyricsChangedCueCount = nil
             // The kept original stays when the video is kept: only a fresh download
             // or a new conversion attempt (which clears it as it starts) replaces it.
             if !skipDownload {
@@ -2814,6 +2912,8 @@ public final class PipelineRunner {
             $0.screenTextNote = nil
             $0.awaitingSubtitleSourceChoice = false
             $0.usedPlatformTranslation = false
+            $0.lyricsReferenceSource = nil
+            $0.lyricsChangedCueCount = nil
             // The same video is recognized again, so its kept original stays.
             $0.paidStagesStarted = []
             $0.resumePlan = nil
@@ -3285,6 +3385,8 @@ public final class PipelineRunner {
             $0.screenTextNote = nil
             $0.awaitingSubtitleSourceChoice = false
             $0.usedPlatformTranslation = false
+            $0.lyricsReferenceSource = nil
+            $0.lyricsChangedCueCount = nil
             // A kept video keeps its note; without one the task downloads again.
             if !hasVideo {
                 $0.playbackConversionNote = nil
@@ -3375,6 +3477,7 @@ public final class PipelineRunner {
         resumed.translatedSubtitle = existing(record.translatedSubtitle)
         resumed.executedModels = record.executedModels
         resumed.inheritedTranscriptionModel = hasVideo ? record.inheritedTranscriptionModel : nil
+        resumed.declinesLyricsReference = record.declinesLyricsReference == true
         // Kept on the item, so a task killed again before its paid stage still asks.
         let startedBefore = Set(record.paidStagesStarted)
         resumed.paidStagesStarted = startedBefore

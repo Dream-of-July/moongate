@@ -1060,4 +1060,16 @@ public enum L {
         public static let reprocessEditsNote = "L.Models.ReprocessEditsNote"
         public static let inspectorRecognition = "L.Models.InspectorRecognition"
     }
+
+    public enum Lyrics {
+        public static let settingToggle = "L.Lyrics.SettingToggle"
+        public static let settingFooter = "L.Lyrics.SettingFooter"
+        public static let sourceLabel = "L.Lyrics.SourceLabel"
+        public static let inspectorChanged = "L.Lyrics.InspectorChanged"
+        public static let versionMayDiffer = "L.Lyrics.VersionMayDiffer"
+        public static let retranslateWithout = "L.Lyrics.RetranslateWithout"
+        public static let transcriptMark = "L.Lyrics.TranscriptMark"
+        public static let restorePreCorrection = "L.Lyrics.RestorePreCorrection"
+        public static let searching = "L.Lyrics.Searching"
+    }
 }

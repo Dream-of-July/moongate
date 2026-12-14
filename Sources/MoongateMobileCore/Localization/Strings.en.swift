@@ -962,5 +962,14 @@ extension LocalizationTables {
         L.Models.originalMissingUsesCurrent: "Original model deleted: uses the current model, %@",
         L.Models.reprocessEditsNote: "Speech is recognized again. Your earlier subtitle edits stay in the existing version.",
         L.Models.inspectorRecognition: "Recognition",
+        L.Lyrics.settingToggle: "Check songs against public lyrics",
+        L.Lyrics.settingFooter: "For songs, only the title and channel name are sent to LRCLIB; no audio is uploaded. Lyrics only fix misheard words and help translation. Where they differ from what is sung, the recognized text wins.",
+        L.Lyrics.sourceLabel: "Checked against LRCLIB lyrics",
+        L.Lyrics.inspectorChanged: "LRCLIB lyrics · lines changed: %d",
+        L.Lyrics.versionMayDiffer: "Version may differ",
+        L.Lyrics.retranslateWithout: "Translate again without lyrics",
+        L.Lyrics.transcriptMark: "Lyrics",
+        L.Lyrics.restorePreCorrection: "Restore text before correction",
+        L.Lyrics.searching: "Looking up lyrics…",
     ]
 }

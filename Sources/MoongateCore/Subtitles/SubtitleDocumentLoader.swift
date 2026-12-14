@@ -6,30 +6,38 @@ extension SubtitleDocument {
     /// `translatedLines[i].usedSourceFallback` marks a cue that kept its original.
     /// nil when a time cannot be read or the arrays disagree; the caller then
     /// simply writes no sidecar.
+    /// - Parameter lyricsCorrections: by cue position, what a cue corrected from
+    ///   the reference lyrics read before, and how closely it matched.
     static func fromTranslation(
         cues: [SubtitleCue],
         translatedLines: [(text: String, usedSourceFallback: Bool)],
         style: SubtitleStyle,
-        targetLanguage: String?
+        targetLanguage: String?,
+        lyricsReference: LyricsReference? = nil,
+        lyricsCorrections: [Int: (recognized: String, confidence: Double)] = [:]
     ) -> SubtitleDocument? {
         guard !cues.isEmpty, cues.count == translatedLines.count else { return nil }
         var result: [Cue] = []
         result.reserveCapacity(cues.count)
-        for (cue, line) in zip(cues, translatedLines) {
+        for (position, (cue, line)) in zip(cues, translatedLines).enumerated() {
             guard let start = srtTimeToSeconds(cue.start), let end = srtTimeToSeconds(cue.end) else {
                 return nil
             }
+            let correction = lyricsCorrections[position]
             result.append(Cue(
                 start: start,
                 end: end,
                 original: cue.text,
-                translation: line.usedSourceFallback ? nil : line.text
+                translation: line.usedSourceFallback ? nil : line.text,
+                recognized: correction?.recognized,
+                lyricsConfidence: correction.map { ($0.confidence * 1000).rounded() / 1000 }
             ))
         }
         return SubtitleDocument(
             targetLanguage: targetLanguage,
             style: style == .bilingual ? .bilingual : .translationOnly,
-            cues: result
+            cues: result,
+            lyricsReference: lyricsReference
         )
     }
 }

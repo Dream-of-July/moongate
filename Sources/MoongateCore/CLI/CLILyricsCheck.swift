@@ -140,7 +140,7 @@ public enum CLILyricsCheck {
         } else if query == nil {
             candidates = []
         } else {
-            throw CLIRunOptions.UsageError("没有 --lyrics-json 时要联网查询，这个版本只支持离线检查。")
+            throw CLIRunOptions.UsageError("没有 --lyrics-json 时要联网查询 LRCLIB。")
         }
         let scorer = LyricsCandidateScorer(normalizer: normalizer, thresholds: thresholds)
         let report = scorer.evaluate(
@@ -178,6 +178,27 @@ public enum CLILyricsCheck {
             algorithmVersion: scorer.algorithmVersion,
             thresholds: thresholds
         )
+    }
+
+    /// Asks LRCLIB the way a task does (the requests in order, the free-text one
+    /// only when the others found nothing), without a cache, and returns every record.
+    public static func onlineFetcher(version: String) -> @Sendable (LyricsQuery) async -> [LyricsCandidate] {
+        let client = LRCLIBClient(
+            userAgent: LRCLIBClient.userAgent(version: version),
+            configuration: LRCLIBClientConfiguration(cacheDirectory: nil),
+            log: { _ in }
+        )
+        return { query in
+            var records: [LyricsCandidate] = []
+            var seen = Set<Int>()
+            let deadline = Date().addingTimeInterval(LyricsReferenceStage.budget)
+            for request in query.requests {
+                if request.freeText != nil, !records.isEmpty { break }
+                let outcome = await client.search(request, deadline: deadline)
+                records += outcome.records.filter { seen.insert($0.id).inserted }
+            }
+            return records
+        }
     }
     #endif
 

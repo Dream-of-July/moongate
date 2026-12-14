@@ -60,9 +60,6 @@ public actor LRCLIBClient {
         "Moongate/\(version) (https://github.com/Dream-of-July/moongate)"
     }
 
-    /// The `lyrics-cache` folder in the app's support folder.
-    public static let cacheFolderName = "lyrics-cache"
-
     private let session: URLSession
     private let userAgent: String
     private let configuration: LRCLIBClientConfiguration

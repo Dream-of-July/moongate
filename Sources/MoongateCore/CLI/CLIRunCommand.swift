@@ -100,6 +100,9 @@ public struct CLIRunEnvironment {
     public var screenTextStage: ScreenTextStage?
     /// The term gloss step for `--glosses` (tests pass one built from fakes). nil: the real one.
     public var glossStage: GlossStage?
+    /// The lyrics reference step (tests pass one built from fakes). nil: the real one,
+    /// caching in the state directory.
+    public var lyricsReferenceStage: LyricsReferenceStage?
     /// One progress line (stderr in the CLI).
     public var progress: @Sendable (String) -> Void
     /// How often the run looks at its task.
@@ -124,6 +127,7 @@ public struct CLIRunEnvironment {
         makeBurner: @escaping () -> any SubtitleBurner = { MoongateCore.makeBurner() },
         screenTextStage: ScreenTextStage? = nil,
         glossStage: GlossStage? = nil,
+        lyricsReferenceStage: LyricsReferenceStage? = nil,
         progress: @escaping @Sendable (String) -> Void,
         pollNanoseconds: UInt64 = 100_000_000,
         installInterruptHandler: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void = { _ in }
@@ -136,6 +140,7 @@ public struct CLIRunEnvironment {
         self.makeBurner = makeBurner
         self.screenTextStage = screenTextStage
         self.glossStage = glossStage
+        self.lyricsReferenceStage = lyricsReferenceStage
         self.progress = progress
         self.pollNanoseconds = pollNanoseconds
         self.installInterruptHandler = installInterruptHandler
@@ -409,6 +414,8 @@ final class CLIRunSession {
         runner.screenTextStage = environment.screenTextStage
             ?? ScreenTextStage(cacheDirectory: layout.screenTextCacheDirectory)
         if let glossStage = environment.glossStage { runner.glossStage = glossStage }
+        runner.lyricsReferenceStage = environment.lyricsReferenceStage
+            ?? LyricsReferenceStage(cacheDirectory: layout.lyricsCacheDirectory, version: MoongateBuildInfo.version)
         // `--resume --allow-paid` is the consent to pay for the on-screen text and the
         // term glosses again.
         runner.confirmsScreenTextOnResume = allowPaid
@@ -491,6 +498,7 @@ final class CLIRunSession {
         let (mode, keepsSourceSubtitle) = options.choice.pipelineMode(translating: target != nil)
         runSettings.screenTextEnabled = options.screenText && mode.requiresTranslation
         runSettings.glossesEnabled = options.glosses && mode.requiresTranslation
+        if let lyricsReference = options.lyricsReference { runSettings.lyricsReferenceEnabled = lyricsReference }
         let sourcePolicy = runSettings.subtitleRecognitionMode.sourcePolicy
 
         var subtitleLangs: [String] = []
@@ -606,6 +614,7 @@ final class CLIRunSession {
         let (mode, keepsSourceSubtitle) = options.choice.pipelineMode(translating: target != nil)
         runSettings.screenTextEnabled = options.screenText && mode.requiresTranslation
         runSettings.glossesEnabled = options.glosses && mode.requiresTranslation
+        if let lyricsReference = options.lyricsReference { runSettings.lyricsReferenceEnabled = lyricsReference }
         var tracks: [SubtitleChoice] = []
         var policy: SubtitleSourcePolicy = .autoBest
         if mode != .off || keepsSourceSubtitle {

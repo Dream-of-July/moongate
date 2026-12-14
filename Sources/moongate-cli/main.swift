@@ -36,7 +36,7 @@ let usageText = """
   moongate-cli burn <视频> <srt> [--max-height N | --keep-resolution]
   moongate-cli \(CLILyricsCheck.usage)   （只看参考歌词会怎么对齐、改哪几句，不写任何文件）
   moongate-cli ping-llm [--provider anthropic|openai] [--engine 引擎] [--base 服务地址] [--model 模型] [--token 凭证]
-  moongate-cli run <链接或本地视频> --state-dir <目录> [--choice video|subtitles|burn] [--translate <语言>|--no-translate] [--screen-text] [--glosses] [--allow-paid] [--dry-run]
+  moongate-cli run <链接或本地视频> --state-dir <目录> [--choice video|subtitles|burn] [--translate <语言>|--no-translate] [--screen-text] [--glosses] [--lyrics-reference on|off] [--allow-paid] [--dry-run]
   moongate-cli run --resume <任务ID> --state-dir <目录> [--allow-paid] [--dry-run]
 
 run 说明：
@@ -711,7 +711,11 @@ do {
             exit(2)
         }
         #if canImport(Darwin)
-        let report = try await CLILyricsCheck.run(options)
+        if options.lyricsJSON == nil { printErr("联网查询 LRCLIB：只发送从标题里整理出的歌名和频道名。") }
+        let report = try await CLILyricsCheck.run(
+            options,
+            fetch: CLILyricsCheck.onlineFetcher(version: MoongateBuildInfo.version)
+        )
         print(options.json ? CLILyricsCheck.json(report) : CLILyricsCheck.text(report))
         #else
         printErr("lyrics-check 只在 macOS 上可用。")
