@@ -449,5 +449,8 @@ public static class LocalAsrConfidence
     }
 }
 
-/// <summary>Local-ASR generation result: source SRT path + transcript confidence.</summary>
-public readonly record struct GeneratedLocalAsrSource(string Url, LocalAsrConfidenceSummary? Confidence);
+/// <summary>
+/// Local-ASR generation result: source SRT path + transcript confidence. <c>VadFallback</c> records which path the
+/// VAD safety net took: null = no retry; "used" / "rejected" / "failed" (see <see cref="AsrVadFallbackPolicy"/>).
+/// </summary>
+public readonly record struct GeneratedLocalAsrSource(string Url, LocalAsrConfidenceSummary? Confidence, string? VadFallback = null);

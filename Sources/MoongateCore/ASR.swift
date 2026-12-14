@@ -4293,10 +4293,13 @@ public enum WhisperCueRetimer {
 public struct GeneratedLocalASRSource: Sendable {
     public let url: URL
     public let confidence: LocalASRConfidenceSummary?
+    /// VAD 安全网走了哪条路：nil = 没有重跑；"used" / "rejected" / "failed" 见 `ASRVADFallbackPolicy`。
+    public let vadFallback: String?
 
-    public init(url: URL, confidence: LocalASRConfidenceSummary?) {
+    public init(url: URL, confidence: LocalASRConfidenceSummary?, vadFallback: String? = nil) {
         self.url = url
         self.confidence = confidence
+        self.vadFallback = vadFallback
     }
 }
 
@@ -4635,7 +4638,8 @@ public enum ASRPromptBuilder {
 /// " mv" / "lyrics"…），「TVアニメ『…』ミュージックビデオ」这类日文 MV 会被当成演讲、开着 VAD 识别，
 /// silero 把演唱判为非语音，178 秒的歌只剩一句。这里补常见的 CJK 说法，并把「mv」作为独立词识别
 /// （前后不是 ASCII 字母/数字，覆盖 【MV】/[MV]/(MV)/官方MV/MV】）。刻意不收裸 "op"/"ed"/"song"/"歌"、
-/// 以及「插曲」（中文常作"小插曲"=小意外）这类会把讲座/vlog 误判成歌曲的宽词。
+/// 以及「插曲」（中文常作"小插曲"=小意外）这类会把讲座/vlog 误判成歌曲的宽词；韩文只收「커버곡」（翻唱曲）
+/// 不收裸「커버」（手机壳 / 커버레터 求职信）。
 /// 列表唯一真值在 `Tests/fixtures/whisper-timing-constants.json` 的 `musicTitleMarkers` 段，两端契约断言。
 /// 跨端镜像：windows/MoongateCore/Asr.cs `MusicTitleMarkers`。`lower` 须为已小写的标题/文件名。
 public enum MusicTitleMarkers {
@@ -4643,7 +4647,7 @@ public enum MusicTitleMarkers {
         "ミュージックビデオ", "ミュージッククリップ", "music clip", "lyric video",
         "主題歌", "弾き語り", "合唱",
         "音乐录影带", "音樂錄影帶", "歌曲", "主题曲", "主題曲", "片头曲", "片頭曲", "片尾曲", "翻唱",
-        "뮤직비디오", "노래", "커버"
+        "뮤직비디오", "노래", "커버곡"
     ]
 
     public static func containsMusicMarker(_ lower: String) -> Bool {
@@ -5028,10 +5032,35 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
             languageCode: languageCode,
             promptMetadata: promptMetadata
         )
-        var transcript = try await recognizer.transcribe(request, control: control, progress: progress)
         let languageHintCode = SubtitleLanguageRecommender.inferredLocalASRLanguageCode(
             title: videoFile.deletingPathExtension().lastPathComponent
         )
+        var transcript: ASRTranscript
+        do {
+            transcript = try await recognizer.transcribe(request, control: control, progress: progress)
+        } catch WhisperCppRecognizerError.emptyTranscript {
+            // VAD 把整段音频都判成非语音时 whisper 输出空转写：这是「把歌丢了」的最坏情况，同样走一次
+            // 关 VAD 的安全网；没采用（或没资格重跑）就照旧报 emptyTranscript。
+            guard let rescued = try await vadFallbackAfterEmptyResult(
+                request: request,
+                videoFile: videoFile,
+                audioURL: audioURL,
+                promptMetadata: promptMetadata,
+                languageHintCode: languageHintCode,
+                control: control,
+                progress: progress
+            ) else {
+                throw WhisperCppRecognizerError.emptyTranscript
+            }
+            return try await finishSourceSubtitle(
+                transcript: rescued.transcript,
+                qualitySummary: rescued.qualitySummary,
+                videoFile: videoFile,
+                audioURL: audioURL,
+                control: control,
+                progress: progress
+            )
+        }
         var qualitySummary = qualitySummary(
             for: transcript,
             request: request,
@@ -5075,6 +5104,24 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
         // 严重质量问题（重复循环 / 自动语言误判）**不再让整个任务失败**——whisper 是 fallback，
         // 没有更好的源可换，硬失败只会让用户一无所得（这是近期被感知为"识别变差"的回归）。改为照常产出
         // 字幕，并把 qualitySummary 透传出去，由 QueueManager 给出诚实的"识别可能不可靠"提示，让用户决定。
+        return try await finishSourceSubtitle(
+            transcript: transcript,
+            qualitySummary: qualitySummary,
+            videoFile: videoFile,
+            audioURL: audioURL,
+            control: control,
+            progress: progress
+        )
+    }
+
+    private func finishSourceSubtitle(
+        transcript: ASRTranscript,
+        qualitySummary: LocalASRConfidenceSummary,
+        videoFile: URL,
+        audioURL: URL,
+        control: TaskControlToken?,
+        progress: @escaping @Sendable (ASRProgress) -> Void
+    ) async throws -> GeneratedLocalASRSource {
         progress(ASRProgress(phase: .subtitleSegment, completedUnits: 0, totalUnits: 1))
         let audioActivity = try await audioActivityIfNeeded(
             transcript: transcript,
@@ -5090,7 +5137,8 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
         progress(ASRProgress(phase: .subtitleSegment, completedUnits: 1, totalUnits: 1))
         return GeneratedLocalASRSource(
             url: outputURL,
-            confidence: qualitySummary)
+            confidence: qualitySummary,
+            vadFallback: transcript.backendDiagnostics["vadFallback"])
     }
 
     /// 与标题无关的 VAD 安全网（见 `ASRVADFallbackPolicy`）。只在本次真的用了 VAD（档位开启且 VAD 模型
@@ -5108,16 +5156,94 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
         control: TaskControlToken?,
         progress: @escaping @Sendable (ASRProgress) -> Void
     ) async throws -> (transcript: ASRTranscript, request: ASRRequest, qualitySummary: LocalASRConfidenceSummary)? {
-        guard request.vadEnabled,
-              let vadModelPath = request.vadModelPath,
-              FileManager.default.fileExists(atPath: vadModelPath),
-              let audioDuration = ASRWAVInfo.durationSeconds(of: audioURL) else {
-            return nil
-        }
+        guard let audioDuration = vadFallbackAudioDuration(request: request, audioURL: audioURL) else { return nil }
         let vadStats = ASRRecognizedContentStats(transcript: transcript, qualityIssues: qualitySummary.qualityIssues)
         guard ASRVADFallbackPolicy.shouldRetryWithoutVAD(audioDurationSeconds: audioDuration, vadResult: vadStats) else {
             return nil
         }
+        switch try await runVADOffPass(
+            vadStats: vadStats,
+            audioDuration: audioDuration,
+            request: request,
+            videoFile: videoFile,
+            audioURL: audioURL,
+            promptMetadata: promptMetadata,
+            languageHintCode: languageHintCode,
+            control: control,
+            progress: progress
+        ) {
+        case let .used(offTranscript, offRequest, offSummary):
+            return (offTranscript.addingBackendDiagnostics(["vadFallback": "used"]), offRequest, offSummary)
+        case .rejected:
+            return (transcript.addingBackendDiagnostics(["vadFallback": "rejected"]), request, qualitySummary)
+        case .failed:
+            // 第二遍失败不让任务失败：退回开 VAD 的结果，与改动前一致。
+            return (transcript.addingBackendDiagnostics(["vadFallback": "failed"]), request, qualitySummary)
+        }
+    }
+
+    /// 开 VAD 的第一遍什么都没识别到（whisper 输出空转写 → emptyTranscript）时的安全网：按「覆盖 0、
+    /// 0 token」走同一套重跑/采用规则。只有关 VAD 的结果被采用才返回；否则返回 nil，由调用方照旧
+    /// 抛 emptyTranscript（与改动前一致）。internal 供测试直接检查。
+    func vadFallbackAfterEmptyResult(
+        request: ASRRequest,
+        videoFile: URL,
+        audioURL: URL,
+        promptMetadata: ASRPromptMetadata?,
+        languageHintCode: String?,
+        control: TaskControlToken?,
+        progress: @escaping @Sendable (ASRProgress) -> Void
+    ) async throws -> (transcript: ASRTranscript, request: ASRRequest, qualitySummary: LocalASRConfidenceSummary)? {
+        guard let audioDuration = vadFallbackAudioDuration(request: request, audioURL: audioURL) else { return nil }
+        let vadStats = ASRRecognizedContentStats(speechSpanSeconds: 0, wordCount: 0, distinctSegmentTextCount: 0, qualityIssues: [])
+        guard ASRVADFallbackPolicy.shouldRetryWithoutVAD(audioDurationSeconds: audioDuration, vadResult: vadStats) else {
+            return nil
+        }
+        guard case let .used(offTranscript, offRequest, offSummary) = try await runVADOffPass(
+            vadStats: vadStats,
+            audioDuration: audioDuration,
+            request: request,
+            videoFile: videoFile,
+            audioURL: audioURL,
+            promptMetadata: promptMetadata,
+            languageHintCode: languageHintCode,
+            control: control,
+            progress: progress
+        ) else {
+            return nil
+        }
+        return (offTranscript.addingBackendDiagnostics(["vadFallback": "used"]), offRequest, offSummary)
+    }
+
+    /// 本次真的用了 VAD（档位开启且 VAD 模型存在）且能读出音频时长时返回时长，否则 nil（不考虑安全网）。
+    private func vadFallbackAudioDuration(request: ASRRequest, audioURL: URL) -> Double? {
+        guard request.vadEnabled,
+              let vadModelPath = request.vadModelPath,
+              FileManager.default.fileExists(atPath: vadModelPath) else {
+            return nil
+        }
+        return ASRWAVInfo.durationSeconds(of: audioURL)
+    }
+
+    private enum VADOffPassOutcome {
+        case used(ASRTranscript, ASRRequest, LocalASRConfidenceSummary)
+        case rejected
+        case failed
+    }
+
+    /// 关 VAD 再识别一次并按 `ASRVADFallbackPolicy` 判断是否采用；同一 recognizer / 进程 runner / watchdog，
+    /// 取消照常向上抛。结果写入诊断日志，便于事后查「这次是不是走了安全网」。
+    private func runVADOffPass(
+        vadStats: ASRRecognizedContentStats,
+        audioDuration: Double,
+        request: ASRRequest,
+        videoFile: URL,
+        audioURL: URL,
+        promptMetadata: ASRPromptMetadata?,
+        languageHintCode: String?,
+        control: TaskControlToken?,
+        progress: @escaping @Sendable (ASRProgress) -> Void
+    ) async throws -> VADOffPassOutcome {
         try Task.checkCancellation()
         try await control?.gate()
         let offRequest = makeRequest(
@@ -5127,6 +5253,10 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
             promptMetadata: promptMetadata,
             vadEnabledOverride: false
         )
+        let vadDescription = String(
+            format: "audio=%.1fs vadSpan=%.1fs vadTokens=%d",
+            audioDuration, vadStats.speechSpanSeconds, vadStats.wordCount
+        )
         let offTranscript: ASRTranscript
         do {
             offTranscript = try await recognizer.transcribe(offRequest, control: control, progress: progress)
@@ -5134,19 +5264,28 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
             if error is CancellationError || Task.isCancelled { throw error }
             if case MoongateError.cancelled = error { throw error }
             try await control?.gate()
-            // 第二遍失败不让任务失败：退回开 VAD 的结果，与改动前一致。
-            return (transcript.addingBackendDiagnostics(["vadFallback": "failed"]), request, qualitySummary)
+            DiagnosticLog.shared.info(
+                "vadFallback=failed \(vadDescription) error=\(error.localizedDescription)",
+                category: "local-asr"
+            )
+            return .failed
         }
         let offSummary = self.qualitySummary(for: offTranscript, request: offRequest, languageHintCode: languageHintCode)
         let offStats = ASRRecognizedContentStats(transcript: offTranscript, qualityIssues: offSummary.qualityIssues)
-        if ASRVADFallbackPolicy.shouldAcceptVADOffResult(
+        let accepted = ASRVADFallbackPolicy.shouldAcceptVADOffResult(
             audioDurationSeconds: audioDuration,
             vadResult: vadStats,
             vadOffResult: offStats
-        ) {
-            return (offTranscript.addingBackendDiagnostics(["vadFallback": "used"]), offRequest, offSummary)
-        }
-        return (transcript.addingBackendDiagnostics(["vadFallback": "rejected"]), request, qualitySummary)
+        )
+        DiagnosticLog.shared.info(
+            String(
+                format: "vadFallback=%@ %@ offSpan=%.1fs offTokens=%d offDistinct=%d offIssues=%@",
+                accepted ? "used" : "rejected", vadDescription, offStats.speechSpanSeconds, offStats.wordCount,
+                offStats.distinctSegmentTextCount, offStats.qualityIssues.joined(separator: ",")
+            ),
+            category: "local-asr"
+        )
+        return accepted ? .used(offTranscript, offRequest, offSummary) : .rejected
     }
 
     private func makeRequest(

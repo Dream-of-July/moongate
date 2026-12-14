@@ -4334,7 +4334,7 @@ public static class AsrPromptBuilder
 /// <summary>
 /// 中日韩等语言的音乐视频标题标记（识别档与时序档共用）。原有标记几乎全是英文，「TVアニメ『…』ミュージックビデオ」
 /// 这类日文 MV 会被当成演讲、开着 VAD 识别，silero 把演唱判为非语音，178 秒的歌只剩一句。这里补常见的 CJK 说法，
-/// 并把「mv」作为独立词识别（前后不是 ASCII 字母/数字）。刻意不收裸 "op"/"ed"/"song"/"歌" 与「插曲」这类宽词。
+/// 并把「mv」作为独立词识别（前后不是 ASCII 字母/数字）。刻意不收裸 "op"/"ed"/"song"/"歌"、「插曲」与裸「커버」（手机壳/求职信）这类宽词，韩文只收「커버곡」。
 /// 列表唯一真值在 Tests/fixtures/whisper-timing-constants.json 的 musicTitleMarkers 段，两端契约断言。
 /// 跨端镜像：Swift MusicTitleMarkers。<c>lower</c> 须为已小写的标题/文件名。
 /// </summary>
@@ -4345,7 +4345,7 @@ public static class MusicTitleMarkers
         "ミュージックビデオ", "ミュージッククリップ", "music clip", "lyric video",
         "主題歌", "弾き語り", "合唱",
         "音乐录影带", "音樂錄影帶", "歌曲", "主题曲", "主題曲", "片头曲", "片頭曲", "片尾曲", "翻唱",
-        "뮤직비디오", "노래", "커버",
+        "뮤직비디오", "노래", "커버곡",
     ];
 
     public static bool ContainsMusicMarker(string lower) =>
@@ -4496,7 +4496,10 @@ public static class AsrWavInfo
                     if (dataBytes <= 0) return null;
                     return (double)dataBytes / rate;
                 }
-                offset = body + (int)size + (int)(size & 1);
+                // 用 long 算下一个 chunk：畸形头里 size ≥ 0x80000000 时 int 会溢出成负数（Swift 端是 64 位 Int）。
+                var next = (long)body + size + (size & 1);
+                if (next + 8 > count) break;
+                offset = (int)next;
             }
             return null;
         }
@@ -4734,8 +4737,22 @@ public sealed class WhisperCppLocalAsrSubtitleGenerator : ILocalAsrSubtitleGener
         }
 
         var request = MakeRequest(videoFile, audioPath, languageCode);
-        var transcript = await _recognizer.TranscribeAsync(request, progress, control, ct).ConfigureAwait(false);
         var languageHintCode = SubtitleLanguageRecommender.InferredLocalAsrLanguageCode(Path.GetFileNameWithoutExtension(videoFile));
+        AsrTranscript transcript;
+        try
+        {
+            transcript = await _recognizer.TranscribeAsync(request, progress, control, ct).ConfigureAwait(false);
+        }
+        catch (WhisperCppRecognizerException error) when (error.Reason == WhisperCppRecognizerError.EmptyTranscript)
+        {
+            // VAD 把整段音频都判成非语音时 whisper 输出空转写：「把歌丢了」的最坏情况，同样走一次关 VAD 的安全网；
+            // 没采用（或没资格重跑）就照旧抛原来的 EmptyTranscript。镜像 Swift。
+            var rescued = await VadFallbackAfterEmptyResultAsync(
+                request, videoFile, audioPath, languageHintCode, progress, control, ct).ConfigureAwait(false);
+            if (rescued is not { } chosenRescue) throw;
+            return await FinishSourceSubtitleAsync(
+                chosenRescue.Transcript, chosenRescue.QualitySummary, videoFile, audioPath, progress, control, ct).ConfigureAwait(false);
+        }
         var qualitySummary = QualitySummary(transcript, request, languageHintCode);
         if (ShouldRetryAutoTranscript(qualitySummary, request, languageHintCode))
         {
@@ -4754,11 +4771,26 @@ public sealed class WhisperCppLocalAsrSubtitleGenerator : ILocalAsrSubtitleGener
         // 严重质量问题（重复循环 / 自动语言误判）不再让整个任务失败——whisper 是 fallback，硬失败只会让
         // 用户一无所得（近期被感知为"识别变差"的回归）。改为照常产出字幕并透传 qualitySummary，由 Queue 给出
         // 诚实的"识别可能不可靠"提示。
+        return await FinishSourceSubtitleAsync(transcript, qualitySummary, videoFile, audioPath, progress, control, ct).ConfigureAwait(false);
+    }
+
+    private async Task<GeneratedLocalAsrSource> FinishSourceSubtitleAsync(
+        AsrTranscript transcript,
+        LocalAsrConfidenceSummary qualitySummary,
+        string videoFile,
+        string audioPath,
+        Action<AsrProgress> progress,
+        TaskControlToken? control,
+        CancellationToken ct)
+    {
         progress(new AsrProgress { Phase = AsrProgressPhase.SubtitleSegment, CompletedUnits = 0, TotalUnits = 1 });
         var activity = await AudioActivityIfNeededAsync(transcript, videoFile, audioPath, control, ct).ConfigureAwait(false);
         var output = AsrTranscriptMapper.WriteLocalAsrSourceSrt(transcript, videoFile, activity);
         progress(new AsrProgress { Phase = AsrProgressPhase.SubtitleSegment, CompletedUnits = 1, TotalUnits = 1 });
-        return new GeneratedLocalAsrSource(output, qualitySummary);
+        return new GeneratedLocalAsrSource(
+            output,
+            qualitySummary,
+            transcript.BackendDiagnostics.TryGetValue("vadFallback", out var vadFallback) ? vadFallback : null);
     }
 
     /// <summary>
@@ -4777,15 +4809,72 @@ public sealed class WhisperCppLocalAsrSubtitleGenerator : ILocalAsrSubtitleGener
         TaskControlToken? control,
         CancellationToken ct)
     {
+        if (VadFallbackAudioDuration(request, audioPath) is not { } audioDuration) return null;
+        var vadStats = AsrRecognizedContentStats.From(transcript, qualitySummary.QualityIssues);
+        if (!AsrVadFallbackPolicy.ShouldRetryWithoutVad(audioDuration, vadStats)) return null;
+        var outcome = await RunVadOffPassAsync(
+            vadStats, audioDuration, request, videoFile, audioPath, languageHintCode, progress, control, ct).ConfigureAwait(false);
+        if (outcome.Chosen is { } used) return (WithDiagnostic(used.Transcript, "used"), used.Request, used.QualitySummary);
+        return (WithDiagnostic(transcript, outcome.Failed ? "failed" : "rejected"), request, qualitySummary);
+    }
+
+    /// <summary>
+    /// 开 VAD 的第一遍什么都没识别到（空转写 → EmptyTranscript）时的安全网：按「覆盖 0、0 token」走同一套重跑/采用规则。
+    /// 只有关 VAD 的结果被采用才返回；否则返回 null，由调用方照旧抛 EmptyTranscript。镜像 Swift vadFallbackAfterEmptyResult。
+    /// </summary>
+    internal async Task<(AsrTranscript Transcript, AsrRequest Request, LocalAsrConfidenceSummary QualitySummary)?> VadFallbackAfterEmptyResultAsync(
+        AsrRequest request,
+        string videoFile,
+        string audioPath,
+        string? languageHintCode,
+        Action<AsrProgress> progress,
+        TaskControlToken? control,
+        CancellationToken ct)
+    {
+        if (VadFallbackAudioDuration(request, audioPath) is not { } audioDuration) return null;
+        var vadStats = new AsrRecognizedContentStats
+        {
+            SpeechSpanSeconds = 0,
+            WordCount = 0,
+            DistinctSegmentTextCount = 0,
+            QualityIssues = [],
+        };
+        if (!AsrVadFallbackPolicy.ShouldRetryWithoutVad(audioDuration, vadStats)) return null;
+        var outcome = await RunVadOffPassAsync(
+            vadStats, audioDuration, request, videoFile, audioPath, languageHintCode, progress, control, ct).ConfigureAwait(false);
+        if (outcome.Chosen is not { } used) return null;
+        return (WithDiagnostic(used.Transcript, "used"), used.Request, used.QualitySummary);
+    }
+
+    /// <summary>本次真的用了 VAD（档位开启且 VAD 模型存在）且能读出音频时长时返回时长，否则 null（不考虑安全网）。</summary>
+    private static double? VadFallbackAudioDuration(AsrRequest request, string audioPath)
+    {
         if (!request.VadEnabled
             || string.IsNullOrWhiteSpace(request.VadModelPath)
-            || !File.Exists(request.VadModelPath)
-            || AsrWavInfo.DurationSeconds(audioPath) is not { } audioDuration)
+            || !File.Exists(request.VadModelPath))
         {
             return null;
         }
-        var vadStats = AsrRecognizedContentStats.From(transcript, qualitySummary.QualityIssues);
-        if (!AsrVadFallbackPolicy.ShouldRetryWithoutVad(audioDuration, vadStats)) return null;
+        return AsrWavInfo.DurationSeconds(audioPath);
+    }
+
+    /// <summary>Chosen 非 null = 采用关 VAD 的结果；否则 Failed 区分「第二遍失败」与「被拒」。</summary>
+    private readonly record struct VadOffPassOutcome(
+        bool Failed,
+        (AsrTranscript Transcript, AsrRequest Request, LocalAsrConfidenceSummary QualitySummary)? Chosen);
+
+    /// <summary>关 VAD 再识别一次并按 <see cref="AsrVadFallbackPolicy"/> 判断是否采用；同一 recognizer / 进程 runner / watchdog，取消照常向上抛。</summary>
+    private async Task<VadOffPassOutcome> RunVadOffPassAsync(
+        AsrRecognizedContentStats vadStats,
+        double audioDuration,
+        AsrRequest request,
+        string videoFile,
+        string audioPath,
+        string? languageHintCode,
+        Action<AsrProgress> progress,
+        TaskControlToken? control,
+        CancellationToken ct)
+    {
         ct.ThrowIfCancellationRequested();
         if (control is not null) await control.GateAsync(ct).ConfigureAwait(false);
         var offRequest = MakeRequest(videoFile, audioPath, request.LanguageCode ?? "auto", vadEnabledOverride: false);
@@ -4800,15 +4889,13 @@ public sealed class WhisperCppLocalAsrSubtitleGenerator : ILocalAsrSubtitleGener
             ct.ThrowIfCancellationRequested();
             if (control is not null) await control.GateAsync(ct).ConfigureAwait(false);
             // 第二遍失败不让任务失败：退回开 VAD 的结果，与改动前一致。
-            return (WithDiagnostic(transcript, "failed"), request, qualitySummary);
+            return new VadOffPassOutcome(Failed: true, Chosen: null);
         }
         var offSummary = QualitySummary(offTranscript, offRequest, languageHintCode);
         var offStats = AsrRecognizedContentStats.From(offTranscript, offSummary.QualityIssues);
-        if (AsrVadFallbackPolicy.ShouldAcceptVadOffResult(audioDuration, vadStats, offStats))
-        {
-            return (WithDiagnostic(offTranscript, "used"), offRequest, offSummary);
-        }
-        return (WithDiagnostic(transcript, "rejected"), request, qualitySummary);
+        return AsrVadFallbackPolicy.ShouldAcceptVadOffResult(audioDuration, vadStats, offStats)
+            ? new VadOffPassOutcome(Failed: false, Chosen: (offTranscript, offRequest, offSummary))
+            : new VadOffPassOutcome(Failed: false, Chosen: null);
     }
 
     private static AsrTranscript WithDiagnostic(AsrTranscript transcript, string vadFallback) =>

@@ -34,7 +34,7 @@ final class VADFallbackTests: XCTestCase {
             ("弾き語り 春泥棒", "ja"),
             ("IU 아이유 뮤직비디오", "ko"),
             ("아이유 노래 모음", "ko"),
-            ("Dynamite 커버", "ko"),
+            ("Dynamite 커버곡", "ko"),
             ("Artist - Song (Lyric Video)", "en"),
             ("Artist Song music clip", "en"),
         ]
@@ -58,6 +58,8 @@ final class VADFallbackTests: XCTestCase {
             ("MVP 发布会 全程回顾", "zh"),
             ("TEDxNagoyaU 幸せについて", "ja"),
             ("세바시 강연 칭찬하는 법", "ko"),
+            ("아이폰 커버 추천", "ko"),
+            ("커버레터 쓰는 법", "ko"),
         ]
         for (title, language) in titles {
             let video = URL(fileURLWithPath: "/tmp/\(title).mp4")
@@ -325,8 +327,180 @@ final class VADFallbackTests: XCTestCase {
             _ = try await env.generator(recognizer: recognizer)
                 .generateSourceSubtitle(videoFile: env.video, languageCode: "ja", control: control) { _ in }
             XCTFail("expected cancellation")
-        } catch {
+        } catch MoongateError.cancelled {
             XCTAssertEqual(recognizer.requests.map(\.vadEnabled), [true, false])
+        } catch {
+            XCTFail("expected MoongateError.cancelled, got \(error)")
+        }
+    }
+
+    func testGeneratorKeepsVADResultWhenVADOffPassFails() async throws {
+        let env = try GeneratorEnvironment()
+        defer { env.cleanUp() }
+        let recognizer = VADAwareRecognizer(
+            vadOn: makeTranscript(id: "vad", segments: [("何もない", 1.12, 1.98)], wordsPerSegment: 3),
+            vadOff: richSongTranscript(),
+            vadOffError: WhisperCppRecognizerError.processFailed(status: 1, stderrTail: "boom")
+        )
+        let output = try await env.generator(recognizer: recognizer)
+            .generateSourceSubtitle(videoFile: env.video, languageCode: "ja", control: nil) { _ in }
+        let cues = parseSRT(try String(contentsOf: output.url, encoding: .utf8))
+
+        XCTAssertEqual(recognizer.requests.map(\.vadEnabled), [true, false])
+        XCTAssertEqual(cues.count, 1)
+        XCTAssertEqual(output.vadFallback, "failed")
+    }
+
+    func testGeneratorReportsVADFallbackOutcomeOnResult() async throws {
+        let env = try GeneratorEnvironment()
+        defer { env.cleanUp() }
+        let lost = makeTranscript(id: "vad", segments: [("何もない", 1.12, 1.98)], wordsPerSegment: 3)
+        let used = try await env.generator(recognizer: VADAwareRecognizer(vadOn: lost, vadOff: richSongTranscript()))
+            .generateSourceSubtitle(videoFile: env.video, languageCode: "ja", control: nil) { _ in }
+        XCTAssertEqual(used.vadFallback, "used")
+
+        let speechEnv = try GeneratorEnvironment(seconds: 60)
+        defer { speechEnv.cleanUp() }
+        let speech = makeTranscript(
+            id: "speech",
+            segments: (0..<13).map { (index: Int) -> (String, Double, Double) in
+                let start = Double(index) * 4.6
+                return ("これは\(index)番目の文です", start, start + 4.6)
+            },
+            wordsPerSegment: 14
+        )
+        let untouched = try await speechEnv.generator(recognizer: VADAwareRecognizer(vadOn: speech, vadOff: richSongTranscript()))
+            .generateSourceSubtitle(videoFile: speechEnv.video, languageCode: "ja", control: nil) { _ in }
+        XCTAssertNil(untouched.vadFallback)
+    }
+
+    // MARK: - VAD 什么都没留下（空转写）
+
+    func testGeneratorRescuesEmptyVADResultWithVADOffPass() async throws {
+        let env = try GeneratorEnvironment()
+        defer { env.cleanUp() }
+        let recognizer = VADAwareRecognizer(
+            vadOn: makeTranscript(id: "unused", segments: [], wordsPerSegment: 1),
+            vadOff: richSongTranscript(),
+            vadOnError: WhisperCppRecognizerError.emptyTranscript
+        )
+        let output = try await env.generator(recognizer: recognizer)
+            .generateSourceSubtitle(videoFile: env.video, languageCode: "ja", control: nil) { _ in }
+        let cues = parseSRT(try String(contentsOf: output.url, encoding: .utf8))
+
+        XCTAssertEqual(recognizer.requests.map(\.vadEnabled), [true, false])
+        XCTAssertGreaterThan(cues.count, 10)
+        XCTAssertEqual(output.vadFallback, "used")
+    }
+
+    func testGeneratorRethrowsEmptyTranscriptWhenVADOffPassIsHallucinated() async throws {
+        let env = try GeneratorEnvironment()
+        defer { env.cleanUp() }
+        let recognizer = VADAwareRecognizer(
+            vadOn: makeTranscript(id: "unused", segments: [], wordsPerSegment: 1),
+            vadOff: loopedHallucination(),
+            vadOnError: WhisperCppRecognizerError.emptyTranscript
+        )
+        await assertThrowsEmptyTranscript {
+            _ = try await env.generator(recognizer: recognizer)
+                .generateSourceSubtitle(videoFile: env.video, languageCode: "ja", control: nil) { _ in }
+        }
+        XCTAssertEqual(recognizer.requests.map(\.vadEnabled), [true, false])
+    }
+
+    func testGeneratorRethrowsEmptyTranscriptWhenVADOffPassFails() async throws {
+        let env = try GeneratorEnvironment()
+        defer { env.cleanUp() }
+        let recognizer = VADAwareRecognizer(
+            vadOn: makeTranscript(id: "unused", segments: [], wordsPerSegment: 1),
+            vadOff: richSongTranscript(),
+            vadOnError: WhisperCppRecognizerError.emptyTranscript,
+            vadOffError: WhisperCppRecognizerError.processFailed(status: 1, stderrTail: "boom")
+        )
+        await assertThrowsEmptyTranscript {
+            _ = try await env.generator(recognizer: recognizer)
+                .generateSourceSubtitle(videoFile: env.video, languageCode: "ja", control: nil) { _ in }
+        }
+        XCTAssertEqual(recognizer.requests.map(\.vadEnabled), [true, false])
+    }
+
+    func testGeneratorDoesNotRetryEmptyVADResultOnShortClipOrWithoutVADModel() async throws {
+        let short = try GeneratorEnvironment(seconds: 20)
+        defer { short.cleanUp() }
+        let shortRecognizer = VADAwareRecognizer(
+            vadOn: makeTranscript(id: "unused", segments: [], wordsPerSegment: 1),
+            vadOff: richSongTranscript(),
+            vadOnError: WhisperCppRecognizerError.emptyTranscript
+        )
+        await assertThrowsEmptyTranscript {
+            _ = try await short.generator(recognizer: shortRecognizer)
+                .generateSourceSubtitle(videoFile: short.video, languageCode: "ja", control: nil) { _ in }
+        }
+        XCTAssertEqual(shortRecognizer.requests.map(\.vadEnabled), [true])
+
+        let noVAD = try GeneratorEnvironment()
+        defer { noVAD.cleanUp() }
+        try FileManager.default.removeItem(at: noVAD.vadModel)
+        let noVADRecognizer = VADAwareRecognizer(
+            vadOn: makeTranscript(id: "unused", segments: [], wordsPerSegment: 1),
+            vadOff: richSongTranscript(),
+            vadOnError: WhisperCppRecognizerError.emptyTranscript
+        )
+        await assertThrowsEmptyTranscript {
+            _ = try await noVAD.generator(recognizer: noVADRecognizer)
+                .generateSourceSubtitle(videoFile: noVAD.video, languageCode: "ja", control: nil) { _ in }
+        }
+        XCTAssertEqual(noVADRecognizer.requests.count, 1)
+    }
+
+    // MARK: - 缓存：重跑同一视频两遍都命中缓存
+
+    func testRerunHitsTranscriptCacheForBothPasses() async throws {
+        let env = try GeneratorEnvironment()
+        defer { env.cleanUp() }
+        let runner = VADSwitchingCommandRunner()
+        let recognizer = try env.whisperRecognizer(runner: runner)
+
+        let first = try await env.generator(recognizer: recognizer)
+            .generateSourceSubtitle(videoFile: env.video, languageCode: "ja", control: nil) { _ in }
+        XCTAssertEqual(first.vadFallback, "used")
+        XCTAssertEqual(runner.vadFlags, [true, false])
+
+        let second = try await env.generator(recognizer: recognizer)
+            .generateSourceSubtitle(videoFile: env.video, languageCode: "ja", control: nil) { _ in }
+        XCTAssertEqual(second.vadFallback, "used")
+        XCTAssertEqual(runner.vadFlags, [true, false], "a rerun must reuse both cached passes")
+        XCTAssertEqual(
+            try String(contentsOf: first.url, encoding: .utf8),
+            try String(contentsOf: second.url, encoding: .utf8)
+        )
+    }
+
+    /// whisper-cli 开 VAD 时输出 `"transcription": []`（实测 40 s 纯音），真解析器抛 emptyTranscript，
+    /// 安全网接住并采用关 VAD 的结果。
+    func testRealParserEmptyVADOutputIsRescued() async throws {
+        let env = try GeneratorEnvironment()
+        defer { env.cleanUp() }
+        let runner = VADSwitchingCommandRunner(emptyWhenVAD: true)
+        let output = try await env.generator(recognizer: try env.whisperRecognizer(runner: runner))
+            .generateSourceSubtitle(videoFile: env.video, languageCode: "ja", control: nil) { _ in }
+
+        XCTAssertEqual(runner.vadFlags, [true, false])
+        XCTAssertEqual(output.vadFallback, "used")
+        XCTAssertGreaterThan(parseSRT(try String(contentsOf: output.url, encoding: .utf8)).count, 10)
+    }
+
+    private func assertThrowsEmptyTranscript(
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ body: () async throws -> Void
+    ) async {
+        do {
+            try await body()
+            XCTFail("expected emptyTranscript", file: file, line: line)
+        } catch WhisperCppRecognizerError.emptyTranscript {
+        } catch {
+            XCTFail("expected emptyTranscript, got \(error)", file: file, line: line)
         }
     }
 
@@ -447,6 +621,22 @@ private struct GeneratorEnvironment {
         )
     }
 
+    /// 真实 WhisperCppSpeechRecognizer（真解析器 + 真转写缓存），whisper-cli 进程由 runner 假装。
+    func whisperRecognizer(runner: any ASRCommandRunner) throws -> WhisperCppSpeechRecognizer {
+        let runtime = directory.appendingPathComponent("whisper-cli")
+        let model = directory.appendingPathComponent("ggml-test.bin")
+        try Data("#!/bin/sh\n".utf8).write(to: runtime)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: runtime.path)
+        try Data("model fixture".utf8).write(to: model)
+        return WhisperCppSpeechRecognizer(
+            runtime: ASRRuntimeInfo(executableURL: runtime),
+            modelURL: model,
+            outputDirectoryURL: directory.appendingPathComponent("out", isDirectory: true),
+            cacheStore: ASRTranscriptCacheStore(directoryURL: directory.appendingPathComponent("cache", isDirectory: true)),
+            commandRunner: runner
+        )
+    }
+
     func cleanUp() {
         try? FileManager.default.removeItem(at: directory)
     }
@@ -476,12 +666,22 @@ private final class VADAwareRecognizer: SpeechRecognizer, @unchecked Sendable {
     private let lock = NSLock()
     private let vadOn: ASRTranscript
     private let vadOff: ASRTranscript
+    private let vadOnError: (any Error)?
+    private let vadOffError: (any Error)?
     private let onVADOff: (@Sendable () -> Void)?
     private var recorded: [ASRRequest] = []
 
-    init(vadOn: ASRTranscript, vadOff: ASRTranscript, onVADOff: (@Sendable () -> Void)? = nil) {
+    init(
+        vadOn: ASRTranscript,
+        vadOff: ASRTranscript,
+        vadOnError: (any Error)? = nil,
+        vadOffError: (any Error)? = nil,
+        onVADOff: (@Sendable () -> Void)? = nil
+    ) {
         self.vadOn = vadOn
         self.vadOff = vadOff
+        self.vadOnError = vadOnError
+        self.vadOffError = vadOffError
         self.onVADOff = onVADOff
     }
 
@@ -500,13 +700,84 @@ private final class VADAwareRecognizer: SpeechRecognizer, @unchecked Sendable {
         control: TaskControlToken?,
         progress: @escaping @Sendable (ASRProgress) -> Void
     ) async throws -> ASRTranscript {
-        lock.lock()
-        recorded.append(request)
-        lock.unlock()
+        record(request)
         if !request.vadEnabled, let onVADOff {
             onVADOff()
             try await control?.gate()
         }
+        if let error = request.vadEnabled ? vadOnError : vadOffError { throw error }
         return request.vadEnabled ? vadOn : vadOff
+    }
+
+    private func record(_ request: ASRRequest) {
+        lock.lock()
+        defer { lock.unlock() }
+        recorded.append(request)
+    }
+}
+
+/// 真实 WhisperCppSpeechRecognizer 用的假 whisper-cli：开 VAD 只吐 1 句（或 emptyWhenVAD 时空转写），关 VAD 吐 20 句不同的歌词，
+/// 并记录每次真正「跑进程」时的 VAD 开关（命中缓存时不会被调用）。
+private final class VADSwitchingCommandRunner: ASRCommandRunner, @unchecked Sendable {
+    private let lock = NSLock()
+    private let emptyWhenVAD: Bool
+    private var flags: [Bool] = []
+
+    init(emptyWhenVAD: Bool = false) {
+        self.emptyWhenVAD = emptyWhenVAD
+    }
+
+    var vadFlags: [Bool] {
+        lock.lock()
+        defer { lock.unlock() }
+        return flags
+    }
+
+    func runWhisper(
+        plan: WhisperCppCommandPlan,
+        control: TaskControlToken?,
+        onLine: @escaping @Sendable (String) -> Void
+    ) async throws -> ASRCommandResult {
+        record(plan.request.vadEnabled)
+        let segments: [[String: Any]]
+        if plan.request.vadEnabled {
+            segments = emptyWhenVAD ? [] : [Self.segment(text: "何もない", startMS: 1120, endMS: 1980)]
+        } else {
+            let kana = Array("あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをん")
+            segments = (0..<20).map { index in
+                let words = (0..<13).map { word in String([kana[(index * 13 + word) % kana.count], kana[(index * 7 + word * 3) % kana.count]]) }
+                let start = 1000 + index * 7000
+                return Self.segment(words: words, startMS: start, endMS: start + 6500)
+            }
+        }
+        try FileManager.default.createDirectory(
+            at: plan.outputJSONURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let json: [String: Any] = ["result": ["language": "ja"], "transcription": segments]
+        try JSONSerialization.data(withJSONObject: json).write(to: plan.outputJSONURL)
+        return ASRCommandResult(status: 0, stderrTail: "")
+    }
+
+    private func record(_ vadEnabled: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        flags.append(vadEnabled)
+    }
+
+    private static func segment(text: String, startMS: Int, endMS: Int) -> [String: Any] {
+        segment(words: [text], startMS: startMS, endMS: endMS)
+    }
+
+    private static func segment(words: [String], startMS: Int, endMS: Int) -> [String: Any] {
+        let step = (endMS - startMS) / max(words.count, 1)
+        let tokens: [[String: Any]] = words.enumerated().map { index, word in
+            ["text": " \(word)", "offsets": ["from": startMS + index * step, "to": startMS + (index + 1) * step]]
+        }
+        return [
+            "text": " " + words.joined(separator: " "),
+            "offsets": ["from": startMS, "to": endMS],
+            "tokens": tokens,
+        ]
     }
 }

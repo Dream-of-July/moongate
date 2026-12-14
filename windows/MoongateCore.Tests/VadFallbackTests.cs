@@ -40,7 +40,7 @@ public class VadFallbackTests
     [InlineData("弾き語り 春泥棒", "ja")]
     [InlineData("IU 아이유 뮤직비디오", "ko")]
     [InlineData("아이유 노래 모음", "ko")]
-    [InlineData("Dynamite 커버", "ko")]
+    [InlineData("Dynamite 커버곡", "ko")]
     [InlineData("Artist - Song (Lyric Video)", "en")]
     [InlineData("Artist Song music clip", "en")]
     public void CjkMusicVideoTitlesAreLyricsProfile(string title, string language)
@@ -57,6 +57,8 @@ public class VadFallbackTests
     [InlineData("MVP 发布会 全程回顾", "zh")]
     [InlineData("TEDxNagoyaU 幸せについて", "ja")]
     [InlineData("세바시 강연 칭찬하는 법", "ko")]
+    [InlineData("아이폰 커버 추천", "ko")]
+    [InlineData("커버레터 쓰는 법", "ko")]
     public void TalkAndInterviewTitlesKeepSpeechProfile(string title, string language)
     {
         Assert.Equal(AsrRecognitionProfile.Speech, AsrPromptBuilder.RecognitionProfile(title + ".mp4", language));
@@ -294,10 +296,155 @@ public class VadFallbackTests
         using var env = new GeneratorEnvironment();
         var control = new TaskControlToken();
         var recognizer = new VadAwareRecognizer(LostSong(), RichSong(), onVadOff: control.Cancel);
-        await Assert.ThrowsAnyAsync<Exception>(() =>
+        var error = await Assert.ThrowsAsync<MoongateException>(() =>
             env.Generator(recognizer).GenerateSourceSubtitleAsync(env.Video, "ja", control, _ => { }));
+        Assert.Equal(MoongateErrorKind.Cancelled, error.Kind);
         Assert.Equal([true, false], recognizer.Requests.Select(request => request.VadEnabled).ToArray());
     }
+
+    [Fact]
+    public async Task GeneratorKeepsVadResultWhenVadOffPassFails()
+    {
+        using var env = new GeneratorEnvironment();
+        var recognizer = new VadAwareRecognizer(LostSong(), RichSong(), vadOffError: ProcessFailed());
+        var output = await env.Generator(recognizer).GenerateSourceSubtitleAsync(env.Video, "ja", null, _ => { });
+
+        Assert.Equal([true, false], recognizer.Requests.Select(request => request.VadEnabled).ToArray());
+        Assert.Single(SrtTools.ParseSrt(File.ReadAllText(output.Url)));
+        Assert.Equal("failed", output.VadFallback);
+    }
+
+    [Fact]
+    public async Task GeneratorReportsVadFallbackOutcomeOnResult()
+    {
+        using var env = new GeneratorEnvironment();
+        var used = await env.Generator(new VadAwareRecognizer(LostSong(), RichSong()))
+            .GenerateSourceSubtitleAsync(env.Video, "ja", null, _ => { });
+        Assert.Equal("used", used.VadFallback);
+
+        using var speechEnv = new GeneratorEnvironment(seconds: 60);
+        var untouched = await speechEnv.Generator(new VadAwareRecognizer(Speech(), RichSong()))
+            .GenerateSourceSubtitleAsync(speechEnv.Video, "ja", null, _ => { });
+        Assert.Null(untouched.VadFallback);
+    }
+
+    // ── VAD 什么都没留下（空转写）──
+
+    [Fact]
+    public async Task GeneratorRescuesEmptyVadResultWithVadOffPass()
+    {
+        using var env = new GeneratorEnvironment();
+        var recognizer = new VadAwareRecognizer(LostSong(), RichSong(), vadOnError: EmptyTranscript());
+        var output = await env.Generator(recognizer).GenerateSourceSubtitleAsync(env.Video, "ja", null, _ => { });
+
+        Assert.Equal([true, false], recognizer.Requests.Select(request => request.VadEnabled).ToArray());
+        Assert.True(SrtTools.ParseSrt(File.ReadAllText(output.Url)).Count > 10);
+        Assert.Equal("used", output.VadFallback);
+    }
+
+    [Fact]
+    public async Task GeneratorRethrowsEmptyTranscriptWhenVadOffPassIsHallucinated()
+    {
+        using var env = new GeneratorEnvironment();
+        var recognizer = new VadAwareRecognizer(LostSong(), LoopedHallucination(), vadOnError: EmptyTranscript());
+        await AssertThrowsEmptyTranscript(() => env.Generator(recognizer).GenerateSourceSubtitleAsync(env.Video, "ja", null, _ => { }));
+        Assert.Equal([true, false], recognizer.Requests.Select(request => request.VadEnabled).ToArray());
+    }
+
+    [Fact]
+    public async Task GeneratorRethrowsEmptyTranscriptWhenVadOffPassFails()
+    {
+        using var env = new GeneratorEnvironment();
+        var recognizer = new VadAwareRecognizer(LostSong(), RichSong(), vadOnError: EmptyTranscript(), vadOffError: ProcessFailed());
+        await AssertThrowsEmptyTranscript(() => env.Generator(recognizer).GenerateSourceSubtitleAsync(env.Video, "ja", null, _ => { }));
+        Assert.Equal([true, false], recognizer.Requests.Select(request => request.VadEnabled).ToArray());
+    }
+
+    [Fact]
+    public async Task GeneratorDoesNotRetryEmptyVadResultOnShortClipOrWithoutVadModel()
+    {
+        using var shortEnv = new GeneratorEnvironment(seconds: 20);
+        var shortRecognizer = new VadAwareRecognizer(LostSong(), RichSong(), vadOnError: EmptyTranscript());
+        await AssertThrowsEmptyTranscript(() => shortEnv.Generator(shortRecognizer).GenerateSourceSubtitleAsync(shortEnv.Video, "ja", null, _ => { }));
+        Assert.Equal([true], shortRecognizer.Requests.Select(request => request.VadEnabled).ToArray());
+
+        using var noVadEnv = new GeneratorEnvironment();
+        File.Delete(noVadEnv.VadModel);
+        var noVadRecognizer = new VadAwareRecognizer(LostSong(), RichSong(), vadOnError: EmptyTranscript());
+        await AssertThrowsEmptyTranscript(() => noVadEnv.Generator(noVadRecognizer).GenerateSourceSubtitleAsync(noVadEnv.Video, "ja", null, _ => { }));
+        Assert.Single(noVadRecognizer.Requests);
+    }
+
+    // ── 缓存：重跑同一视频两遍都命中缓存；真解析器的空转写也被接住 ──
+
+    [Fact]
+    public async Task RerunHitsTranscriptCacheForBothPasses()
+    {
+        using var env = new GeneratorEnvironment();
+        var runner = new VadSwitchingCommandRunner();
+        var recognizer = env.WhisperRecognizer(runner);
+
+        var first = await env.Generator(recognizer).GenerateSourceSubtitleAsync(env.Video, "ja", null, _ => { });
+        Assert.Equal("used", first.VadFallback);
+        Assert.Equal([true, false], runner.VadFlags);
+
+        var second = await env.Generator(recognizer).GenerateSourceSubtitleAsync(env.Video, "ja", null, _ => { });
+        Assert.Equal("used", second.VadFallback);
+        Assert.Equal([true, false], runner.VadFlags);
+        Assert.Equal(File.ReadAllText(first.Url), File.ReadAllText(second.Url));
+    }
+
+    [Fact]
+    public async Task RealParserEmptyVadOutputIsRescued()
+    {
+        using var env = new GeneratorEnvironment();
+        var runner = new VadSwitchingCommandRunner(emptyWhenVad: true);
+        var output = await env.Generator(env.WhisperRecognizer(runner)).GenerateSourceSubtitleAsync(env.Video, "ja", null, _ => { });
+
+        Assert.Equal([true, false], runner.VadFlags);
+        Assert.Equal("used", output.VadFallback);
+        Assert.True(SrtTools.ParseSrt(File.ReadAllText(output.Url)).Count > 10);
+    }
+
+    [Fact]
+    public void WavDurationIgnoresOversizedChunkInsteadOfThrowing()
+    {
+        var directory = MakeTemporaryDirectory();
+        try
+        {
+            var path = Path.Combine(directory, "bad.wav");
+            using (var stream = new MemoryStream())
+            using (var writer = new BinaryWriter(stream, Encoding.ASCII, leaveOpen: true))
+            {
+                writer.Write(Encoding.ASCII.GetBytes("RIFF")); writer.Write(100u); writer.Write(Encoding.ASCII.GetBytes("WAVE"));
+                writer.Write(Encoding.ASCII.GetBytes("LIST")); writer.Write(0x9000_0000u);
+                writer.Write(new byte[32]);
+                writer.Flush();
+                File.WriteAllBytes(path, stream.ToArray());
+            }
+            Assert.Null(AsrWavInfo.DurationSeconds(path));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static async Task AssertThrowsEmptyTranscript(Func<Task> body)
+    {
+        var error = await Assert.ThrowsAsync<WhisperCppRecognizerException>(body);
+        Assert.Equal(WhisperCppRecognizerError.EmptyTranscript, error.Reason);
+    }
+
+    private static WhisperCppRecognizerException EmptyTranscript() => new(WhisperCppRecognizerError.EmptyTranscript);
+
+    private static WhisperCppRecognizerException ProcessFailed() =>
+        new(WhisperCppRecognizerError.ProcessFailed, status: 1, stderrTail: "boom");
+
+    private static AsrTranscript Speech() => MakeTranscript(
+        "speech",
+        Enumerable.Range(0, 13).Select(index => ($"これは{index}番目の文です", index * 4.6, index * 4.6 + 4.6)).ToList(),
+        14);
 
     // ── Helpers ──
 
@@ -415,6 +562,25 @@ public class VadFallbackTests
             audioActivityDetector: new FailingAudioActivityDetector(),
             audioExtractor: new WavWritingExtractor(Seconds));
 
+        /// <summary>真实 WhisperCppSpeechRecognizer（真解析器 + 真转写缓存），whisper-cli 进程由 runner 假装。</summary>
+        public WhisperCppSpeechRecognizer WhisperRecognizer(IAsrCommandRunner runner)
+        {
+            var runtime = Path.Combine(Directory, OperatingSystem.IsWindows() ? "whisper-cli.exe" : "whisper-cli");
+            var model = Path.Combine(Directory, "ggml-test.bin");
+            File.WriteAllText(runtime, "#!/bin/sh\n");
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(runtime, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+            File.WriteAllText(model, "model fixture");
+            return new WhisperCppSpeechRecognizer(
+                new AsrRuntimeInfo { ExecutablePath = runtime },
+                model,
+                Path.Combine(Directory, "out"),
+                new AsrTranscriptCacheStore(Path.Combine(Directory, "cache")),
+                runner);
+        }
+
         public void Dispose()
         {
             if (System.IO.Directory.Exists(Directory)) System.IO.Directory.Delete(Directory, recursive: true);
@@ -444,7 +610,12 @@ public class VadFallbackTests
             throw new InvalidOperationException("unavailable");
     }
 
-    private sealed class VadAwareRecognizer(AsrTranscript vadOn, AsrTranscript vadOff, Action? onVadOff = null) : ISpeechRecognizer
+    private sealed class VadAwareRecognizer(
+        AsrTranscript vadOn,
+        AsrTranscript vadOff,
+        Action? onVadOff = null,
+        Exception? vadOnError = null,
+        Exception? vadOffError = null) : ISpeechRecognizer
     {
         private readonly object _lock = new();
         private readonly List<AsrRequest> _requests = [];
@@ -469,7 +640,71 @@ public class VadFallbackTests
                 onVadOff();
                 if (control is not null) await control.GateAsync(ct);
             }
+            if ((request.VadEnabled ? vadOnError : vadOffError) is { } error) throw error;
             return request.VadEnabled ? vadOn : vadOff;
+        }
+    }
+
+    /// <summary>
+    /// 真实 WhisperCppSpeechRecognizer 用的假 whisper-cli：开 VAD 只吐 1 句（或 emptyWhenVad 时空转写），关 VAD 吐 20 句不同的歌词，
+    /// 并记录每次真正「跑进程」时的 VAD 开关（命中缓存时不会被调用）。镜像 Swift VADSwitchingCommandRunner。
+    /// </summary>
+    private sealed class VadSwitchingCommandRunner(bool emptyWhenVad = false) : IAsrCommandRunner
+    {
+        private const string Kana = "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをん";
+        private readonly object _lock = new();
+        private readonly List<bool> _flags = [];
+
+        public bool[] VadFlags
+        {
+            get { lock (_lock) return [.. _flags]; }
+        }
+
+        public Task<AsrCommandResult> RunWhisperAsync(
+            WhisperCppCommandPlan plan,
+            TaskControlToken? control,
+            Action<string> onLine,
+            CancellationToken ct = default)
+        {
+            lock (_lock) _flags.Add(plan.Request.VadEnabled);
+            List<object> segments;
+            if (plan.Request.VadEnabled)
+            {
+                segments = emptyWhenVad ? [] : [Segment(["何もない"], 1120, 1980)];
+            }
+            else
+            {
+                segments = Enumerable.Range(0, 20).Select(index =>
+                {
+                    var words = Enumerable.Range(0, 13)
+                        .Select(word => $"{Kana[(index * 13 + word) % Kana.Length]}{Kana[(index * 7 + word * 3) % Kana.Length]}")
+                        .ToList();
+                    var start = 1000 + index * 7000;
+                    return Segment(words, start, start + 6500);
+                }).ToList();
+            }
+            System.IO.Directory.CreateDirectory(Path.GetDirectoryName(plan.OutputJsonPath)!);
+            File.WriteAllText(plan.OutputJsonPath, JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["result"] = new Dictionary<string, object> { ["language"] = "ja" },
+                ["transcription"] = segments,
+            }));
+            return Task.FromResult(new AsrCommandResult { Status = 0, StderrTail = "" });
+        }
+
+        private static object Segment(IReadOnlyList<string> words, int startMs, int endMs)
+        {
+            var step = (endMs - startMs) / Math.Max(words.Count, 1);
+            return new Dictionary<string, object>
+            {
+                ["text"] = " " + string.Join(" ", words),
+                ["offsets"] = new Dictionary<string, int> { ["from"] = startMs, ["to"] = endMs },
+                ["tokens"] = words.Select((word, index) => new Dictionary<string, object>
+                {
+                    ["text"] = " " + word,
+                    ["offsets"] = new Dictionary<string, int> { ["from"] = startMs + index * step, ["to"] = startMs + (index + 1) * step },
+                }).ToList(),
+            };
         }
     }
 }
