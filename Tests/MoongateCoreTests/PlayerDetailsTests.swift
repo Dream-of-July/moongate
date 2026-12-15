@@ -287,4 +287,30 @@ final class PlayerDetailsTests: XCTestCase {
                           "\(file): one inspector width for every page")
         }
     }
+
+    // MARK: Review fixes
+
+    func testAnOldRowIsNotOfferedForAVideoOpenedFromElsewhere() {
+        let a = UUID(), b = UUID()
+        XCTAssertTrue(BrowseModel.keepsUpNextOrder(page: .detail, openItemID: a, opening: a),
+                      "Play on a video's page keeps the row the page came from")
+        XCTAssertTrue(BrowseModel.keepsUpNextOrder(page: .player, openItemID: a, opening: a),
+                      "Play from Beginning in the player keeps it")
+        XCTAssertFalse(BrowseModel.keepsUpNextOrder(page: .player, openItemID: a, opening: b),
+                       "Another video from the activity popover: the library's order")
+        XCTAssertFalse(BrowseModel.keepsUpNextOrder(page: .detail, openItemID: a, opening: b))
+        XCTAssertFalse(BrowseModel.keepsUpNextOrder(page: .library, openItemID: nil, opening: a))
+    }
+
+    func testACorrectionsUndoLeavesWithItsPage() throws {
+        let page = try source("Player/PlayerPage.swift")
+        XCTAssertTrue(page.contains("undoManager?.removeAllActions(withTarget: session)"),
+                      "⌘Z off the player must not change a video no longer on screen")
+    }
+
+    func testShowAllIsOfferedInTheEmptyListOnlyWhenItWouldShowSomething() throws {
+        XCTAssertTrue(ScreenTextList.make(document: nil, showsAll: true).isEmpty, "Nothing at all: no button")
+        let view = try source("Player/ScreenTextListView.swift")
+        XCTAssertTrue(view.contains("if !showsAll, !ScreenTextList.make("))
+    }
 }

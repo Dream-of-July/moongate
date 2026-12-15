@@ -17,6 +17,7 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
     @State private var session = PlaybackSession()
     @State private var nowPlaying = NowPlayingController()
     @EnvironmentObject private var localizer: Localizer
+    @Environment(\.undoManager) private var undoManager
 
     private var item: MoongateCore.LibraryItem? { workspace.item(for: itemID) }
     private var files: LibraryWorkspaceModel.FileStatus { workspace.fileStatus(for: itemID) }
@@ -96,6 +97,9 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
         .onReceive(NotificationCenter.default.publisher(for: MainWindowPresenter.didHide)) { _ in nowPlaying.stop() }
         .onReceive(NotificationCenter.default.publisher(for: MainWindowPresenter.didShow)) { _ in followNowPlaying() }
         .onDisappear {
+            // A correction's Undo belongs to this page: off it, ⌘Z would
+            // change a video no longer on screen.
+            undoManager?.removeAllActions(withTarget: session)
             session.close()
             nowPlaying.stop()
         }

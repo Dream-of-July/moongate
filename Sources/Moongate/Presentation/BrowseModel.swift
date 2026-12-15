@@ -432,7 +432,7 @@ final class BrowseModel: ObservableObject {
     func open(_ id: UUID, startsPlayback: Bool = true, fromBeginning: Bool = false, upNext: [UUID]? = nil) {
         if let upNext {
             upNextOrder = upNext
-        } else if page == .library {
+        } else if !Self.keepsUpNextOrder(page: page, openItemID: navigation.openItemID, opening: id) {
             upNextOrder = cards.map(\.id)
         }
         // Forgotten first, so the page does not go back to it even when it
@@ -440,6 +440,14 @@ final class BrowseModel: ObservableObject {
         if fromBeginning { playbackPositions.remove(id) }
         navigation.showPlayer(id)
         play(id, startsPlayback: startsPlayback, fromBeginning: fromBeginning)
+    }
+
+    /// Played from the page of the video already open (its page's Play, the
+    /// player's Play from Beginning): the row that page came from still
+    /// holds. Anything else (the library, the activity popover over another
+    /// video) takes the library's order, so an old row is never offered.
+    static func keepsUpNextOrder(page: BrowsePage, openItemID: UUID?, opening id: UUID) -> Bool {
+        page != .library && openItemID == id
     }
 
     /// The video the player's Up Next card offers after the open one.
