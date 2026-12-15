@@ -75,10 +75,14 @@ public struct ASRModelLibrary: Sendable {
     }
 
     /// Every model with its state on disk. A model whose state cannot be read (its folder
-    /// cannot be made) is left out rather than failing the whole list.
+    /// cannot be made) is left out rather than failing the whole list. Free space is asked
+    /// for once per folder, not once per model.
     public func entries() -> [ASRModelCatalogEntry] {
-        models.compactMap { model in
-            (try? store(for: model).status(for: model)).map { ASRModelCatalogEntry(model: model, status: $0) }
+        let builtInStore = builtInStore.readingFreeSpaceOnce()
+        let customStore = customStore.readingFreeSpaceOnce()
+        return models.compactMap { model in
+            let store = isCustom(model) ? customStore : builtInStore
+            return (try? store.status(for: model)).map { ASRModelCatalogEntry(model: model, status: $0) }
         }
     }
 

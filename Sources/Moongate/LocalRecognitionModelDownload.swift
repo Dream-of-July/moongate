@@ -109,9 +109,12 @@ final class LocalRecognitionModelDownload: ObservableObject {
     }
 
     /// A newer request (another task asked for the same files) replaces the old one. The
-    /// file being downloaded stays the same.
+    /// file being downloaded stays the same, and so does the link it comes from: the list
+    /// shows its progress by it, and Retry downloads it again.
     func retarget(_ request: Request) {
         guard isRunning else { return }
+        var request = request
+        request.addedFromLink = self.request?.addedFromLink
         self.request = request
     }
 

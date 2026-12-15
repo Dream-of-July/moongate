@@ -563,10 +563,18 @@ extension SettingsView {
         return path
     }
 
+    /// The built-in model the settings point at, with its state. Only its own file is looked
+    /// at: every pane of the window is built again on each tab switch, keystroke and
+    /// download step, and checking the whole list each time kept the main thread busy.
     var selectedCatalogLocalASRModel: ASRModelCatalogEntry? {
+        _ = localASRModelCatalogVersion
         let selectedID = draft.localASRModelID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !selectedID.isEmpty else { return nil }
-        return unsortedLocalASRModelCatalogEntries.first { $0.id == selectedID }
+        guard !selectedID.isEmpty,
+              let model = ASRModelManifest.recommendedWhisperCpp.models.first(where: { $0.id == selectedID }),
+              let status = try? ASRModelStore(directoryURL: localASRModelStoreURL).status(for: model) else {
+            return nil
+        }
+        return ASRModelCatalogEntry(model: model, status: status)
     }
 
     func recommendedModelForDevice() -> ASRModelCatalogEntry? {
@@ -580,9 +588,11 @@ extension SettingsView {
     /// models by these names on the Recognition page.
     var currentRecognitionModelName: String {
         let id = draft.localASRModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Added models are named from their list on disk (read again only when it changes),
+        // so a model added while this page is open is named at once.
         if let name = RecognitionModelPresentation.displayName(
             forModelID: id,
-            custom: recognitionModels.snapshot?.custom ?? [],
+            custom: AddedRecognitionModels.shared.current(modelsDirectory: localASRModelStoreURL),
             { localizer.t($0) }
         ) {
             return name

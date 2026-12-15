@@ -76,6 +76,65 @@ final class RecognitionModelsTests: XCTestCase {
         XCTAssertThrowsError(try library.deleteFile(id: "whisper.cpp:unknown"))
     }
 
+    /// Asking the volume for free space takes several milliseconds, and Settings asks while
+    /// it draws every pane on each tab switch, keystroke and download step.
+    func testFreeSpaceIsAskedForOnlyWhenItDecidesSomethingAndOnceForAWholeList() throws {
+        let payload = Data("model bytes".utf8)
+        let sha = try sha256(payload)
+        let installed = try model("whisper.cpp:small-q5_1", file: "ggml-small-q5_1.bin", size: Int64(payload.count), sha: sha)
+        let missing = try (1...4).map { try model("whisper.cpp:m\($0)", file: "m\($0).bin") }
+        let added = try model("custom:bbbbbbbbbbbbbbbb", file: "bbbbbbbbbbbbbbbb.bin")
+        let asked = FreeSpaceQuestions()
+        let provider: @Sendable (URL) throws -> Int64? = { _ in
+            asked.count += 1
+            return 1 << 30
+        }
+        let store = ASRModelStore(directoryURL: directory, availableCapacityProvider: provider)
+        try payload.write(to: store.installedURL(for: installed))
+
+        XCTAssertEqual(try store.status(for: installed).state, .installed)
+        XCTAssertEqual(asked.count, 0, "an installed model's state does not depend on free space")
+        XCTAssertEqual(try store.status(for: missing[0]).state, .notInstalled)
+        XCTAssertEqual(asked.count, 1)
+
+        asked.count = 0
+        let catalog = try ASRModelCatalog(manifest: ASRModelManifest(models: [installed] + missing), store: store)
+        XCTAssertEqual(catalog.entries.filter(\.isInstalled).map(\.id), [installed.id])
+        XCTAssertEqual(asked.count, 1, "a whole list asks once")
+
+        asked.count = 0
+        let library = ASRModelLibrary(
+            directoryURL: directory,
+            builtIn: ASRModelManifest(models: [installed] + missing),
+            custom: [added],
+            availableCapacityProvider: provider
+        )
+        XCTAssertEqual(library.entries().count, 6)
+        XCTAssertEqual(asked.count, 2, "once for the built-in models' folder, once for the added ones'")
+
+        // Too little room still says so for a model that is not there yet.
+        let tight = ASRModelStore(directoryURL: directory, availableCapacityProvider: { _ in 1 })
+        XCTAssertEqual(try tight.readingFreeSpaceOnce().status(for: missing[0]).state, .insufficientDiskSpace)
+        XCTAssertEqual(try tight.status(for: installed).state, .installed)
+    }
+
+    func testTheSubtitlesPaneChecksOnlyTheModelInUseWhileItDraws() throws {
+        let subtitles = try String(contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/SettingsSubtitlesPane.swift"))
+        let selected = try XCTUnwrap(body(of: "var selectedCatalogLocalASRModel", in: subtitles))
+        XCTAssertFalse(selected.contains("unsortedLocalASRModelCatalogEntries"), "not the whole list on every redraw")
+        XCTAssertFalse(selected.contains("ASRModelCatalog("))
+        let name = try XCTUnwrap(body(of: "var currentRecognitionModelName", in: subtitles))
+        XCTAssertTrue(name.contains("AddedRecognitionModels.shared.current"), "an added model is named before the list loads")
+    }
+
+    func testADimmedDeleteSaysWhyAndADeleteATaskOvertookSaysSo() throws {
+        let page = try String(contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/SettingsRecognitionPane.swift"))
+        let actions = try XCTUnwrap(body(of: "private func recognitionModelActions", in: page))
+        XCTAssertTrue(actions.contains("Text(localizer.t(L.Models.inUseByTask))"), "menus show no tooltips")
+        let delete = try XCTUnwrap(body(of: "func deleteLocalRecognitionModel", in: page))
+        XCTAssertTrue(delete.contains("model.settingsNotice = localizer.t(L.Models.inUseByTask)"), "not a silent no-op")
+    }
+
     // MARK: - Which tasks use a model
 
     func testAModelIsInUseByEveryUnfinishedTaskThatWouldRunItsFile() throws {
@@ -174,6 +233,37 @@ final class RecognitionModelsTests: XCTestCase {
         let retry = try XCTUnwrap(body(of: "func retryLocalRecognitionInstall", in: source))
         XCTAssertTrue(retry.contains("localRecognitionDownload.modelID"))
         XCTAssertTrue(retry.contains("installLocalRecognitionModel(id: modelID, origin: origin)"))
+    }
+
+    /// A queued task asking for recognition while a linked model downloads takes the
+    /// result over, but the download is still that link's: shown in the list, retried as it.
+    func testATaskAskingForRecognitionDuringALinkDownloadKeepsTheLink() async throws {
+        let download = LocalRecognitionModelDownload()
+        let metadata = HuggingFaceModelMetadata(
+            link: HuggingFaceModelLink(repository: "org/repo", revision: "main", filePath: "model.bin"),
+            sizeBytes: 20_000_000,
+            sha256: String(repeating: "c", count: 64)
+        )
+        download.start(
+            modelID: metadata.modelID,
+            request: .init(capabilityRequest: nil, targetMode: .automatic, origin: .modelList, addedFromLink: metadata),
+            install: { _, _ in
+                try await Task.sleep(nanoseconds: 30_000_000_000)
+                throw CancellationError()
+            },
+            finishUnattended: { _, _ in }
+        )
+
+        download.retarget(.init(capabilityRequest: .defaults, targetMode: .alwaysLocal))
+
+        XCTAssertEqual(download.request?.addedFromLink, metadata)
+        XCTAssertEqual(download.request?.origin, .capabilitySetup, "the task's request decides what the result changes")
+        XCTAssertEqual(download.modelID, metadata.modelID)
+        download.cancel()
+        for _ in 0..<200 where download.phase != .idle {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertEqual(download.phase, .idle)
     }
 
     // MARK: - Deleting
@@ -417,6 +507,17 @@ final class RecognitionModelsTests: XCTestCase {
             cursor = source.index(after: cursor)
         }
         return nil
+    }
+}
+
+/// How many times a test store asked the volume for its free space.
+private final class FreeSpaceQuestions: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    var count: Int {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
     }
 }
 

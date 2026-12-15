@@ -426,7 +426,10 @@ extension SettingsView {
             pendingModelDeletion = row
         }
         .disabled(inUse)
-        .help(inUse ? localizer.t(L.Models.inUseByTask) : "")
+        if inUse {
+            // A menu shows no tooltip: why Delete is dimmed is a line of its own.
+            Text(localizer.t(L.Models.inUseByTask))
+        }
     }
 
     /// 行尾控件，按状态取一种：正在使用 / 使用 / 进度和取消 / 重试 / 空间不足 / 下载。
@@ -521,7 +524,12 @@ extension SettingsView {
     /// 删掉的是正在用的模型时，换成剩下的最合适的一个；一个都不剩时本机识别关闭。
     func deleteLocalRecognitionModel(_ row: RecognitionModelRow) {
         pendingModelDeletion = nil
-        guard row.entry.isInstalled, !recognitionModelIsUsedByATask(row) else { return }
+        guard row.entry.isInstalled else { return }
+        // A task may have started with this model while the confirmation was open.
+        guard !recognitionModelIsUsedByATask(row) else {
+            model.settingsNotice = localizer.t(L.Models.inUseByTask)
+            return
+        }
         let library = ASRModelLibrary.withAddedModels(directoryURL: localASRModelStoreURL)
         do {
             try library.delete(id: row.id)

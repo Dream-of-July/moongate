@@ -6845,13 +6845,16 @@ public struct ASRModelStore: Sendable {
         directoryURL.appendingPathComponent(".\(model.fileName).download", isDirectory: false)
     }
 
+    /// The volume is asked for its free space only when the file is missing: it decides
+    /// nothing else, and each answer takes several milliseconds (Settings asks while
+    /// drawing). An installed model's status carries no free space.
     public func status(for model: ASRModelInfo) throws -> ASRModelStatus {
         let fm = FileManager.default
         try fm.createDirectory(at: directoryURL, withIntermediateDirectories: true)
         try validateFileName(model.fileName)
         let url = installedURL(for: model)
-        let availableBytes = try availableCapacityProvider(directoryURL)
         guard fm.fileExists(atPath: url.path) else {
+            let availableBytes = try availableCapacityProvider(directoryURL)
             let state: ASRModelInstallState = if let availableBytes, availableBytes < requiredFreeBytes(for: model) {
                 .insufficientDiskSpace
             } else {
@@ -6877,9 +6880,15 @@ public struct ASRModelStore: Sendable {
             installedURL: url,
             expectedSha256: model.sha256,
             actualSha256: actualSha256,
-            sizeBytes: model.sizeBytes,
-            availableBytes: availableBytes
+            sizeBytes: model.sizeBytes
         )
+    }
+
+    /// The same store, asking the volume for its free space at most once: for checking a
+    /// whole list of models in a row.
+    public func readingFreeSpaceOnce() -> ASRModelStore {
+        let reading = FreeSpaceReading(provider: availableCapacityProvider)
+        return ASRModelStore(directoryURL: directoryURL, availableCapacityProvider: { try reading.value(for: $0) })
     }
 
     /// Free space a download of this model needs: the bytes still missing (a partial
@@ -6955,6 +6964,26 @@ public struct ASRModelStore: Sendable {
               !fileName.contains("\\") else {
             throw ASRModelStoreError.invalidModelFileName(fileName)
         }
+    }
+}
+
+/// One free-space answer per folder, kept while one list of models is checked
+/// (`ASRModelStore.readingFreeSpaceOnce()`).
+private final class FreeSpaceReading: @unchecked Sendable {
+    private let lock = NSLock()
+    private let provider: @Sendable (URL) throws -> Int64?
+    private var answers: [String: Int64?] = [:]
+
+    init(provider: @escaping @Sendable (URL) throws -> Int64?) {
+        self.provider = provider
+    }
+
+    func value(for directoryURL: URL) throws -> Int64? {
+        let key = directoryURL.standardizedFileURL.path
+        if let answer = lock.withLock({ answers[key] }) { return answer }
+        let answer = try provider(directoryURL)
+        lock.withLock { answers[key] = answer }
+        return answer
     }
 }
 
@@ -7336,8 +7365,9 @@ public struct ASRModelCatalog: Sendable {
 
     public init(manifest: ASRModelManifest, store: ASRModelStore) throws {
         self.store = store
+        let checking = store.readingFreeSpaceOnce()
         self.entries = try manifest.models.map { model in
-            ASRModelCatalogEntry(model: model, status: try store.status(for: model))
+            ASRModelCatalogEntry(model: model, status: try checking.status(for: model))
         }
         // An id listed twice keeps its first entry instead of stopping the app.
         self.modelsByID = Dictionary(manifest.models.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })

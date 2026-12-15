@@ -196,7 +196,7 @@ struct SettingsView: View {
                 refreshLoginStatus()
                 refreshDraftRuntimeReadiness()
                 reattachLocalRecognitionDownload()
-                // 「字幕与翻译」也要说出自己添加的模型叫什么。
+                // 后台先读好模型列表，切到「语音识别」页时不用再等。
                 recognitionModels.reload(directoryURL: localASRModelStoreURL)
                 consumePendingLocalRecognitionCapabilityRequest()
                 consumePendingCloudRecognitionConfigurationRequest()
