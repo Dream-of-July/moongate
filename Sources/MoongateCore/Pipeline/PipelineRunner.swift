@@ -301,6 +301,9 @@ public final class PipelineRunner {
     /// The 2K/4K playback conversion each running task has behind its other steps (see
     /// `PipelineRunner+BackgroundConversion.swift`).
     var backgroundConversions: [UUID: BackgroundPlaybackConversion] = [:]
+    /// The app is drawing a video itself (TV4): background conversions run in the
+    /// background band meanwhile (`setSoftwarePlaybackActive`).
+    public internal(set) var softwarePlaybackActive = false
     /// The download slot a background conversion holds, like `holdingPool` for the steps
     /// in front, and the one it gave up while its task is paused, like `resumePool`.
     var conversionHolding: [UUID: (generation: Int, pool: StageSlotPool)] = [:]

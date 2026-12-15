@@ -971,7 +971,7 @@ final class LibraryWorkspaceModel: ObservableObject {
             return
         }
         switch files.embeddedPlayback {
-        case .supported:
+        case .supported, .softwareDecodable:
             selectedItemID = itemID
             playbackRequest = PlaybackRequest(itemID: itemID, fromBeginning: fromBeginning)
         case .undecodable:
@@ -1044,23 +1044,48 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// subtitles never sit on top of burned ones. A clean file this Mac cannot
     /// play here (checked once per file) gives way to the next video; when none
     /// plays here, the item's main result is used, as before, so another app
-    /// opens the copy that carries the subtitles.
+    /// opens the copy that carries the subtitles. A file the system decodes
+    /// comes before one the app has to draw itself (TV4).
     private func playbackChoice(for version: LibraryVersion) -> (PlaybackVideoChoice, URL)? {
         let candidates = ReprocessWorkspace.playbackVideoCandidates(from: version)
             .compactMap { choice in absoluteURL(for: choice.artifact).map { (choice, $0) } }
         guard !candidates.isEmpty else { return nil }
         let onDisk = candidates.filter { FileManager.default.fileExists(atPath: $0.1.path) }
         guard !onDisk.isEmpty else { return candidates.first }
-        if let playable = onDisk.first(where: { _, url in
-            switch examinedPlayback[PlaybackFileIdentity(url)] {
-            case .unavailable?, .undecodable?: return false
-            case .supported?, .checking?, nil: return true
-            }
-        }) {
+        let examined = onDisk.map { ($0, examinedPlayback[PlaybackFileIdentity($0.1)]) }
+        if let playable = Self.preferredPlaybackCandidate(examined) {
             return playable
         }
         let mainResult = version.artifacts.first { $0.role == .video || $0.role == .renderedVideo }
         return onDisk.first { $0.0.artifact.id == mainResult?.id } ?? onDisk.first
+    }
+
+    /// The first candidate that plays here through the system, or that may
+    /// (still unknown); else the first the app draws itself; nil when none plays.
+    nonisolated static func preferredPlaybackCandidate<Candidate>(
+        _ candidates: [(Candidate, EmbeddedPlayback?)]
+    ) -> Candidate? {
+        if let system = candidates.first(where: { _, playback in
+            switch playback {
+            case .unavailable?, .undecodable?, .softwareDecodable?: return false
+            case .supported?, .checking?, nil: return true
+            }
+        }) {
+            return system.0
+        }
+        return candidates.first { $0.1?.decodesInSoftware == true }?.0
+    }
+
+    /// The app could not draw this file after all: this Mac decodes it too
+    /// slowly, or the decoder gave up. It is treated as one the system cannot
+    /// decode, so the page shows the conversion, or the apps that can open it,
+    /// until the file changes or the app is opened again.
+    func softwarePlaybackFailed(_ identity: PlaybackFileIdentity) {
+        guard case .softwareDecodable(let codec)? = examinedPlayback[identity] else { return }
+        examinedPlayback[identity] = .undecodable(codec: codec)
+        // The page reads the status of an item that may not be the selected one.
+        objectWillChange.send()
+        refreshSelectedFiles()
     }
 
     private func computeFileStatus(for itemID: UUID) -> FileStatus {

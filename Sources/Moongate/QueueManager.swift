@@ -227,6 +227,29 @@ final class QueueManager: ObservableObject {
         }
     }
 
+    // MARK: - Software playback (TV4)
+
+    /// How long background conversions stay lowered after the app stopped
+    /// drawing a video, so a pause or a skip does not bounce their priority.
+    var softwarePlaybackLinger: Duration = .seconds(2)
+    private var softwarePlaybackLingerTask: Task<Void, Never>?
+
+    /// The player draws a video itself and plays it (true), or stopped doing so.
+    /// Background conversions are lowered at once and restored a moment later.
+    func softwarePlaybackChanged(_ active: Bool) {
+        softwarePlaybackLingerTask?.cancel()
+        softwarePlaybackLingerTask = nil
+        guard !active else { return runner.setSoftwarePlaybackActive(true) }
+        guard runner.softwarePlaybackActive else { return }
+        softwarePlaybackLingerTask = Task { [weak self] in
+            guard let linger = self?.softwarePlaybackLinger else { return }
+            try? await Task.sleep(for: linger)
+            guard !Task.isCancelled, let self else { return }
+            self.softwarePlaybackLingerTask = nil
+            self.runner.setSoftwarePlaybackActive(false)
+        }
+    }
+
     // MARK: - Settings and injection points
 
     var loginRetrySignal: Int { runner.loginRetrySignal }

@@ -11,11 +11,21 @@ var packageDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
 ]
 
+// AV1 software playback (TV4): a C shim over libdav1d, which is opened at run time
+// with dlopen from Homebrew and never linked, so nothing is added to the build or
+// to Package.resolved. Mac only; without the library the feature stays off.
+var coreDependencies: [Target.Dependency] = ["MoongateMobileCore"]
+var coreTestDependencies: [Target.Dependency] = ["MoongateCore", "MoongateMobileCore", "Moongate"]
+#if os(macOS)
+coreDependencies.append("CDav1dShim")
+coreTestDependencies.append("CDav1dShim")
+#endif
+
 var packageTargets: [Target] = [
     // 纯契约层：不依赖桌面 Process/Homebrew/AppKit/Windows 实现，供核心逻辑复用。
     .target(name: "MoongateMobileCore", path: "Sources/MoongateMobileCore"),
     // 核心逻辑：链接嗅探 + yt-dlp 封装 + 翻译 + 烧录，可被 App 和 CLI 共用
-    .target(name: "MoongateCore", dependencies: ["MoongateMobileCore"], path: "Sources/MoongateCore"),
+    .target(name: "MoongateCore", dependencies: coreDependencies, path: "Sources/MoongateCore"),
     // 命令行工具：跨平台（macOS / Windows），不开 GUI 也能走全流程
     .executableTarget(
         name: "moongate-cli",
@@ -24,12 +34,16 @@ var packageTargets: [Target] = [
     ),
     .testTarget(
         name: "MoongateCoreTests",
-        dependencies: ["MoongateCore", "MoongateMobileCore", "Moongate"],
+        dependencies: coreTestDependencies,
         path: "Tests/MoongateCoreTests"
     ),
 ]
 
 #if os(macOS)
+// No build flags: SwiftPM compiles C with -Os, so the plane copies use NEON
+// intrinsics rather than rely on the auto-vectoriser (see shim.c).
+packageTargets.append(.target(name: "CDav1dShim", path: "Sources/CDav1dShim"))
+
 packageProducts.append(
     .executable(name: "Moongate", targets: ["Moongate"])
 )

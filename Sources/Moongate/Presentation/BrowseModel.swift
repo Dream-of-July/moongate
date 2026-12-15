@@ -471,7 +471,7 @@ final class BrowseModel: ObservableObject {
         shareSelection()
         guard startsPlayback else { return }
         switch files.embeddedPlayback {
-        case .supported, .checking:
+        case .supported, .softwareDecodable, .checking:
             if files.videoExists { workspace.play(itemID: id, explainsInPlace: true, fromBeginning: fromBeginning) }
         case .undecodable, .unavailable:
             break

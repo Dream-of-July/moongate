@@ -21,11 +21,17 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
 
     private var item: MoongateCore.LibraryItem? { workspace.item(for: itemID) }
     private var files: LibraryWorkspaceModel.FileStatus { workspace.fileStatus(for: itemID) }
-    private var isPlayable: Bool { files.videoExists && files.embeddedPlayback == .supported && files.videoURL != nil }
+    private var isPlayable: Bool { files.videoExists && files.embeddedPlayback.playsHere && files.videoURL != nil }
+    /// The open file was replaced (a conversion finished) and the new one is
+    /// being checked: the open one stays on screen until the new one opens in
+    /// its place, at the same time and speed.
+    private var keepsOpenFileWhileChecking: Bool {
+        files.videoExists && files.embeddedPlayback == .checking && session.player != nil && !session.failedToOpen
+    }
 
     var body: some View {
         Group {
-            if isPlayable, !session.failedToOpen, let player = session.player {
+            if isPlayable || keepsOpenFileWhileChecking, !session.failedToOpen, let player = session.player {
                 NativeVideoPlayer(
                     session: session,
                     player: player,
@@ -84,6 +90,7 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
         }
         .focusedSceneValue(\.playbackSession, session)
         .onAppear {
+            followSoftwarePlayback()
             syncSession()
             followNowPlaying()
         }
@@ -152,12 +159,33 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
 
     // MARK: Session
 
+    /// A file the app cannot draw after all goes back to the conversion path,
+    /// and background conversions give way while it draws one (TV4).
+    private func followSoftwarePlayback() {
+        session.onSoftwarePlaybackFailed = { [workspace] identity in workspace.softwarePlaybackFailed(identity) }
+        session.onSoftwarePlaybackActivity = { [workspace] active in
+            workspace.appModel.queue.softwarePlaybackChanged(active)
+        }
+    }
+
     private var subtitleKey: String? { workspace.subtitleSource(for: itemID)?.key }
 
     private func syncSession() {
         session.setAppearance(appearance)
         session.trackPositions(of: itemID, in: browse.playbackPositions)
-        session.setVideo(isPlayable ? files.videoURL : nil, hasBurnedSubtitles: files.videoHasBurnedSubtitles)
+        if keepsOpenFileWhileChecking {
+            session.setVideo(
+                session.url, hasBurnedSubtitles: files.videoHasBurnedSubtitles,
+                decodesInSoftware: session.decodesInSoftware, identity: session.openIdentity
+            )
+        } else if isPlayable, let url = files.videoURL {
+            session.setVideo(
+                url, hasBurnedSubtitles: files.videoHasBurnedSubtitles,
+                decodesInSoftware: files.embeddedPlayback.decodesInSoftware, identity: PlaybackFileIdentity(url)
+            )
+        } else {
+            session.setVideo(nil, hasBurnedSubtitles: files.videoHasBurnedSubtitles)
+        }
         if let source = workspace.subtitleSource(for: itemID) {
             session.loadSubtitle(
                 key: source.key, screenTextOrigin: ScreenTextOrigin(source), screenText: { source.loadScreenText() }

@@ -27,11 +27,21 @@ struct NativeVideoPlayer: NSViewRepresentable {
             playerView: playerView, session: session, appearance: appearance,
             videoSize: { [weak session] in session?.videoSize }
         )
+        // The picture the app draws itself (TV4), under the subtitles.
+        let picture = SoftwareVideoView(frame: playerView.contentOverlayView?.bounds ?? .zero)
         if let overlay = playerView.contentOverlayView {
             host.frame = overlay.bounds
+            overlay.addSubview(picture)
             overlay.addSubview(host)
         }
         session.onVideoSizeChange = { [weak host] in host?.needsLayout = true }
+        session.onSoftwareRendererChange = { [weak session, weak picture] in
+            guard let session else { return }
+            picture?.show(session.softwareRenderer, covers: session.decodesInSoftware)
+        }
+        context.coordinator.picture = picture
+        context.coordinator.allowsPictureInPicture = playerView.allowsPictureInPicturePlayback
+        Self.configureSoftwarePicture(playerView, coordinator: context.coordinator, session: session)
         session.attachView()
         context.coordinator.session = session
         context.coordinator.overlay = host
@@ -47,6 +57,7 @@ struct NativeVideoPlayer: NSViewRepresentable {
             playerView.player = player
             session.attachView()
         }
+        Self.configureSoftwarePicture(playerView, coordinator: context.coordinator, session: session)
         if let overlay = context.coordinator.overlay, overlay.rootView.appearance != appearance {
             overlay.rootView = SubtitleOverlayView(session: session, appearance: appearance, chrome: overlay.chrome)
         }
@@ -63,19 +74,33 @@ struct NativeVideoPlayer: NSViewRepresentable {
         playerView.updatesNowPlayingInfoCenter = false
     }
 
+    /// A picture the app draws has no Picture in Picture: the system's own
+    /// path would show nothing (TV4). AirPlay video is off in the session.
+    static func configureSoftwarePicture(_ playerView: AVPlayerView, coordinator: Coordinator, session: PlaybackSession) {
+        let allows = !session.decodesInSoftware && coordinator.allowsPictureInPicture
+        if playerView.allowsPictureInPicturePlayback != allows { playerView.allowsPictureInPicturePlayback = allows }
+        coordinator.picture?.show(session.softwareRenderer, covers: session.decodesInSoftware)
+    }
+
     static func dismantleNSView(_ playerView: AVPlayerView, coordinator: Coordinator) {
         coordinator.stopWatchingSpace()
         coordinator.session?.detachView()
         coordinator.session?.onVideoSizeChange = nil
+        coordinator.session?.onSoftwareRendererChange = nil
+        coordinator.picture?.show(nil, covers: false)
         playerView.player = nil
         coordinator.session = nil
         coordinator.overlay = nil
+        coordinator.picture = nil
     }
 
     @MainActor
     final class Coordinator {
         weak var session: PlaybackSession?
         weak var overlay: SubtitleOverlayHost?
+        weak var picture: SoftwareVideoView?
+        /// The view's own setting, given back for a file the system draws.
+        var allowsPictureInPicture = false
         private var handledPlaybackRequestID: UUID?
         private var spaceMonitor: Any?
 

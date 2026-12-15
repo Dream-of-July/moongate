@@ -28,6 +28,9 @@ public final class TaskControlToken: @unchecked Sendable {
     private var children: [WeakChild] = []
     /// 当前阶段正在运行的子进程 pid（下载/烧录阶段非 0）
     private var activePID: Int32 = 0
+    /// The child process runs in the background band (`setBackgroundPriority`).
+    /// Independent of the pause: neither changes the other.
+    private var backgroundPriority = false
     /// 暂停态下等待恢复的续延（翻译阶段用）；带票据以支持 Task 取消时摘除
     private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, Never>)] = []
 
@@ -108,9 +111,32 @@ public final class TaskControlToken: @unchecked Sendable {
         lock.lock()
         activePID = pid
         let shouldPause = paused && pid != 0
+        let lowers = backgroundPriority && pid != 0
         lock.unlock()
+        if lowers {
+            Self.signalQueue.async { Self.setBackgroundPriority(true, tree: pid) }
+        }
         if shouldPause {
             Self.signalQueue.async { Self.signalTree(pid, SIGSTOP) }
+        }
+    }
+
+    /// Whether the child process runs in the background band.
+    public var runsAtBackgroundPriority: Bool { lock.lock(); defer { lock.unlock() }; return backgroundPriority }
+
+    /// Moves the child process, and any it starts, to the background band
+    /// (lower CPU and I/O priority), or back; one started later follows. Used
+    /// while the app decodes a video itself (TV4), so a background conversion
+    /// yields without stopping. A pause stays as it was. Mac only; elsewhere
+    /// only the flag is kept.
+    public func setBackgroundPriority(_ on: Bool) {
+        lock.lock()
+        guard backgroundPriority != on else { lock.unlock(); return }
+        backgroundPriority = on
+        let pid = activePID
+        lock.unlock()
+        if pid != 0 {
+            Self.signalQueue.async { Self.setBackgroundPriority(on, tree: pid) }
         }
     }
 
@@ -241,6 +267,9 @@ public final class TaskControlToken: @unchecked Sendable {
         try? p.run()
         p.waitUntilExit()
     }
+
+    /// Windows: no background band is used.
+    static func setBackgroundPriority(_ on: Bool, tree pid: Int32) {}
     #else
     /// 向 pid 及其全部子孙进程发信号。SIGSTOP 先停父进程再停子孙（防止枚举与暂停之间
     /// fork 出的新子进程逃逸继续跑）；其余信号先子后父。
@@ -253,6 +282,15 @@ public final class TaskControlToken: @unchecked Sendable {
             for child in childPIDs(of: pid) { signalTree(child, sig) }
             kill(pid, sig)
         }
+    }
+
+    /// The process and its descendants into the background band, or out of it.
+    static func setBackgroundPriority(_ on: Bool, tree pid: Int32) {
+        guard pid > 0 else { return }
+        #if os(macOS)
+        _ = setpriority(PRIO_DARWIN_PROCESS, UInt32(pid), on ? PRIO_DARWIN_BG : 0)
+        #endif
+        for child in childPIDs(of: pid) { setBackgroundPriority(on, tree: child) }
     }
 
     static func childPIDs(of pid: Int32) -> [Int32] {

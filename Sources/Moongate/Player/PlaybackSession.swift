@@ -41,6 +41,8 @@ final class PlaybackSession {
     private(set) var peekMode: SubtitleDisplayMode?
     /// The last seconds of the video, or its end: the Up Next card shows.
     private(set) var isNearEnd = false
+    /// The open file's picture is drawn by the app, not the system (AV1, TV4).
+    private(set) var decodesInSoftware = false
 
     /// The subtitle drawn over the picture: the chosen mode, or the one
     /// shown for a moment after going back.
@@ -141,6 +143,52 @@ final class PlaybackSession {
     @ObservationIgnored var onVideoSizeChange: (() -> Void)?
     @ObservationIgnored private var peekGeneration = 0
 
+    // MARK: Software picture (TV4)
+
+    /// The state of the open file on disk when it was opened. A different
+    /// state of the same file (a conversion replaced it) opens anew.
+    @ObservationIgnored private(set) var openIdentity: PlaybackFileIdentity?
+    /// Draws the picture of a file the system cannot decode. Made once the
+    /// file passed the speed check and the item can play; stopped whenever the
+    /// picture leaves the screen, since its decode thread holds hundreds of MB.
+    @ObservationIgnored private(set) var softwareRenderer: SoftwareVideoRenderer?
+    /// The track, once the speed check passed.
+    @ObservationIgnored private var softwareInfo: VideoTrackInfo?
+    /// The speed check runs: playback that is asked for waits for it.
+    @ObservationIgnored private(set) var isCheckingSoftwarePlayback = false
+    /// The picture could not be drawn here: nothing plays until the file goes.
+    @ObservationIgnored private var softwarePlaybackGaveUp = false
+    @ObservationIgnored private var softwareGeneration = 0
+    @ObservationIgnored private var viewIsAttached = false
+    /// A seek while playing holds the player at rate 0 until the new picture is
+    /// up, so the sound does not run ahead of a frozen picture. The target.
+    @ObservationIgnored private(set) var heldSeekTarget: Double?
+    @ObservationIgnored private var heldSeekGeneration = 0
+    @ObservationIgnored private var softwareActivityReported = false
+    @ObservationIgnored private var displaySleepActivity: NSObjectProtocol?
+    /// Called when the renderer appears or goes, so the view shows it.
+    @ObservationIgnored var onSoftwareRendererChange: (() -> Void)?
+    /// The app cannot draw this file here after all (too slow, or the decoder
+    /// gave up): the page goes back to the conversion path.
+    @ObservationIgnored var onSoftwarePlaybackFailed: ((PlaybackFileIdentity) -> Void)?
+    /// True while the app draws a video and it plays; background conversions
+    /// are lowered meanwhile.
+    @ObservationIgnored var onSoftwarePlaybackActivity: ((Bool) -> Void)?
+    /// Seam: the speed check, from the position playback starts at. nil when
+    /// this Mac cannot draw the file in real time.
+    @ObservationIgnored var softwarePlaybackCheck: (AVAsset, Double) async -> VideoTrackInfo? = { asset, seconds in
+        await PlaybackSession.checkSoftwarePlayback(asset, at: seconds)
+    }
+    /// Seam: makes the renderer for the open item.
+    @ObservationIgnored var makeSoftwareRenderer: (AVPlayerItem, VideoTrackInfo) -> SoftwareVideoRenderer = { item, info in
+        SoftwareVideoRenderer(asset: item.asset, item: item, info: info)
+    }
+
+    /// How long a held seek waits for the new picture before playing on anyway.
+    static let heldSeekTimeout: Double = 2.5
+    /// How close to the seek's target the first new picture lies.
+    static let heldSeekTolerance: Double = 0.25
+
     /// How long subtitles stay after going back with them off.
     static let peekSeconds: Double = 10
     /// How long before the end the Up Next card shows.
@@ -233,14 +281,24 @@ final class PlaybackSession {
 
     // MARK: Video
 
-    /// Opens `url` in a new player when it differs from the open one.
-    /// `nil` closes the player (the video cannot play here).
-    func setVideo(_ url: URL?, hasBurnedSubtitles: Bool) {
+    /// Opens `url` in a new player when it differs from the open one, or is
+    /// another state of the same file (`identity`). `nil` closes the player
+    /// (the video cannot play here). `decodesInSoftware`: the app draws the
+    /// picture (TV4); a new player goes on where the old one was, at its speed.
+    func setVideo(
+        _ url: URL?,
+        hasBurnedSubtitles: Bool,
+        decodesInSoftware: Bool = false,
+        identity: PlaybackFileIdentity? = nil
+    ) {
         if videoHasBurnedSubtitles != hasBurnedSubtitles {
             videoHasBurnedSubtitles = hasBurnedSubtitles
             if !modeWasChosen { applyInitialMode() }
         }
-        guard url != self.url else { return }
+        let reopens = url != nil && (
+            decodesInSoftware != self.decodesInSoftware || (identity != nil && identity != openIdentity)
+        )
+        guard url != self.url || reopens else { return }
         // Another file of the same video goes on where this one was, also
         // when there was a moment without a playable file in between.
         let carried = carriedStart() ?? carriedOverGap
@@ -249,8 +307,11 @@ final class PlaybackSession {
         presentationObservation = nil
         removePositionObservers()
         player?.pause()
+        resetSoftwarePicture()
         self.url = url
         isPlaying = false
+        self.decodesInSoftware = url != nil && decodesInSoftware
+        openIdentity = url == nil ? nil : identity
         videoSize = nil
         failedToOpen = false
         duration = nil
@@ -282,9 +343,17 @@ final class PlaybackSession {
         lastTime = 0
         observePosition(of: player)
         stopWhenHidden(player)
-        presentationObservation = player.currentItem?.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
-            let size = item.presentationSize
-            Task { @MainActor [weak self] in self?.updateVideoSize(size) }
+        // No system picture means no AirPlay video either (TV4).
+        player.allowsExternalPlayback = !decodesInSoftware
+        if decodesInSoftware {
+            // presentationSize stays 0×0 for a track the system cannot decode;
+            // the size comes from the track once it is checked.
+            checkSoftwarePlayback(of: player)
+        } else {
+            presentationObservation = player.currentItem?.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
+                let size = item.presentationSize
+                Task { @MainActor [weak self] in self?.updateVideoSize(size) }
+            }
         }
         addTimeObserver()
     }
@@ -299,6 +368,7 @@ final class PlaybackSession {
                 // Posted on the main thread by MainWindowPresenter.
                 MainActor.assumeIsolated {
                     self?.playsAfterStart = false
+                    self?.releaseHeldSeek(playing: false)
                     player?.pause()
                 }
             }
@@ -313,16 +383,20 @@ final class PlaybackSession {
         onVideoSizeChange?()
     }
 
-    /// The picture is on screen: follow playback.
+    /// The picture is on screen: follow playback, and draw it when the app does.
     func attachView() {
+        viewIsAttached = true
         addTimeObserver()
+        startSoftwarePictureIfReady()
     }
 
     /// The picture left the screen: stop and stop following.
     func detachView() {
+        viewIsAttached = false
         savePosition(commits: true)
         player?.pause()
         removeTimeObserver()
+        stopSoftwarePicture()
     }
 
     /// The page is gone. Coming back reads the subtitle again if this read
@@ -385,7 +459,7 @@ final class PlaybackSession {
     func startPlayback(fromBeginning: Bool = false) {
         if fromBeginning { return restartFromBeginning() }
         guard let player else { return }
-        if pendingStart != nil {
+        if pendingStart != nil || holdsPlaybackForPicture {
             playsAfterStart = true
         } else {
             player.play()
@@ -411,7 +485,9 @@ final class PlaybackSession {
     func itemBecameReady(duration: Double?) {
         itemIsReady = true
         self.duration = duration
-        guard let pending = pendingStart, let player else { return }
+        startSoftwarePictureIfReady()
+        // Nothing to go to: a play that waited for the picture's check may begin.
+        guard let pending = pendingStart, let player else { return beginPlaybackIfAsked() }
         var target: Double?
         switch pending.origin {
         case .stored(let position):
@@ -439,7 +515,7 @@ final class PlaybackSession {
     }
 
     private func beginPlaybackIfAsked() {
-        guard playsAfterStart else { return }
+        guard playsAfterStart, !holdsPlaybackForPicture else { return }
         playsAfterStart = false
         player?.play()
     }
@@ -451,7 +527,8 @@ final class PlaybackSession {
         if let pendingStart { return pendingStart }
         let seconds = playerTime(player)
         guard seconds.isFinite, seconds > 0.5 else { return nil }
-        playsAfterStart = player.rate > 0
+        // A seek held for the picture is playback too.
+        playsAfterStart = player.rate > 0 || heldSeekTarget != nil
         return PendingStart(seconds: seconds, origin: .carried)
     }
 
@@ -520,8 +597,14 @@ final class PlaybackSession {
             let playerID = ObjectIdentifier(player)
             Task { @MainActor [weak self] in
                 guard let self, self.player.map(ObjectIdentifier.init) == playerID else { return }
+                // A seek held for the picture is not a pause, nor is a pause
+                // that was already over when this arrived.
+                if paused, self.heldSeekTarget != nil || (self.decodesInSoftware && player.timeControlStatus != .paused) {
+                    return
+                }
                 if self.isPlaying == paused { self.isPlaying = !paused }
                 if paused { self.playbackPaused() }
+                self.updateSoftwareActivity()
             }
         }
         // The speed menu of the system's playback bar sets the default rate.
@@ -605,6 +688,7 @@ final class PlaybackSession {
         }
         resumeNotice = nil
         updateTime(target)
+        if softwareRenderer != nil, let player, player.rate != 0 { holdForPicture(at: target, player: player) }
         player?.seek(
             to: CMTime(seconds: target, preferredTimescale: 600),
             toleranceBefore: .zero,
@@ -639,7 +723,7 @@ final class PlaybackSession {
 
     /// What Play/Pause will do next: Pause while playing, and also while a
     /// play that was asked for waits for the start place.
-    var togglePauses: Bool { isPlaying || playsAfterStart || (player?.rate ?? 0) != 0 }
+    var togglePauses: Bool { isPlaying || playsAfterStart || heldSeekTarget != nil || (player?.rate ?? 0) != 0 }
 
     /// Play or Pause, as the space bar and the media keys do.
     func togglePlayback() {
@@ -655,6 +739,7 @@ final class PlaybackSession {
 
     func pause() {
         playsAfterStart = false
+        releaseHeldSeek(playing: false)
         player?.pause()
     }
 
@@ -975,5 +1060,189 @@ enum LineStep {
             .filter { starts[$0] < time - restartThreshold }
             .max { starts[$0] < starts[$1] }
             ?? (starts.indices.min { starts[$0] < starts[$1] }.flatMap { time > starts[$0] ? $0 : nil })
+    }
+}
+
+// MARK: - Software picture (TV4)
+
+/// AV1 software playback. The player keeps the sound, the clock, the controls,
+/// resume and the subtitles; `SoftwareVideoRenderer` draws the picture. A file
+/// gets here only through the static gate (`EmbeddedPlayback.softwareDecodes`);
+/// it must also pass a speed check before anything is heard, and keep up while
+/// it plays. Whenever it cannot, the page is told and goes back to the
+/// conversion path.
+extension PlaybackSession {
+    /// Playback that is asked for waits: the speed check runs, or the picture
+    /// cannot be drawn and the page is about to close the player.
+    var holdsPlaybackForPicture: Bool { isCheckingSoftwarePlayback || softwarePlaybackGaveUp }
+
+    /// Measures how fast this Mac decodes the file, from the keyframe at the
+    /// place playback starts. nil when it is too slow or the track cannot be read.
+    nonisolated static func checkSoftwarePlayback(_ asset: AVAsset, at seconds: Double) async -> VideoTrackInfo? {
+        guard let info = try? await VideoTrackInfo.load(asset), info.isAV1, info.timeline.isSupported else {
+            DiagnosticLog.shared.info("software playback: the track cannot be read", category: "player")
+            return nil
+        }
+        let start = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+        let result = await Task.detached(priority: .userInitiated) {
+            SoftwareDecodeSpeedProbe.measure(asset: asset, info: info, at: start)
+        }.value
+        let factor = result?.realTimeFactor ?? 0
+        DiagnosticLog.shared.info(
+            "software playback: decodes at \(String(format: "%.2f", factor))x real time", category: "player"
+        )
+        return factor >= SoftwareDecodeSpeedProbe.minimumRealTimeFactor ? info : nil
+    }
+
+    private func checkSoftwarePlayback(of player: AVPlayer) {
+        guard let asset = player.currentItem?.asset else { return softwarePlaybackFailed("no item") }
+        isCheckingSoftwarePlayback = true
+        let generation = softwareGeneration
+        let check = softwarePlaybackCheck
+        let from = pendingStart?.seconds ?? 0
+        Task { [weak self] in
+            let info = await check(asset, from)
+            guard let self, generation == self.softwareGeneration else { return }
+            self.isCheckingSoftwarePlayback = false
+            guard let info else { return self.softwarePlaybackFailed("too slow for this Mac") }
+            self.softwareInfo = info
+            self.updateVideoSize(
+                VideoGeometry(naturalSize: info.naturalSize, preferredTransform: info.preferredTransform).displaySize
+            )
+            self.startSoftwarePictureIfReady()
+            if self.pendingStart == nil, self.itemIsReady { self.beginPlaybackIfAsked() }
+        }
+    }
+
+    /// Starts drawing once the file passed the check, the item can play and the
+    /// picture is on screen.
+    private func startSoftwarePictureIfReady() {
+        guard decodesInSoftware, softwareRenderer == nil, !softwarePlaybackGaveUp, viewIsAttached,
+              itemIsReady, let info = softwareInfo, let item = player?.currentItem else { return }
+        let renderer = makeSoftwareRenderer(item, info)
+        // The callbacks come on the decode thread.
+        renderer.onCannotKeepUp = { [weak self, weak renderer] reason in
+            Task { @MainActor [weak self] in
+                guard let self, let renderer, renderer === self.softwareRenderer else { return }
+                self.softwarePlaybackFailed("cannot keep up: \(reason)")
+            }
+        }
+        renderer.onFailure = { [weak self, weak renderer] failure in
+            Task { @MainActor [weak self] in
+                guard let self, let renderer, renderer === self.softwareRenderer else { return }
+                // No path in the log.
+                self.softwarePlaybackFailed(LinkFailureClassifier.sanitizedReason(failure.description))
+            }
+        }
+        renderer.onPictureCurrent = { [weak self, weak renderer] time in
+            let seconds = time.seconds
+            Task { @MainActor [weak self] in
+                guard let self, let renderer, renderer === self.softwareRenderer else { return }
+                self.pictureIsCurrent(at: seconds)
+            }
+        }
+        guard renderer.start() else {
+            // The item has no clock yet: try again in a moment.
+            let generation = softwareGeneration
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, generation == self.softwareGeneration else { return }
+                self.startSoftwarePictureIfReady()
+            }
+            return
+        }
+        softwareRenderer = renderer
+        onSoftwareRendererChange?()
+        updateSoftwareActivity()
+    }
+
+    /// Stops drawing: the picture left the screen, or another file opens. The
+    /// renderer's decode thread would otherwise keep it, and its frames, alive.
+    private func stopSoftwarePicture() {
+        releaseHeldSeek(playing: (player?.rate ?? 0) != 0)
+        if let renderer = softwareRenderer {
+            renderer.stop()
+            softwareRenderer = nil
+            onSoftwareRendererChange?()
+        }
+        updateSoftwareActivity()
+    }
+
+    /// Another file opens: everything about the software picture starts over.
+    private func resetSoftwarePicture() {
+        stopSoftwarePicture()
+        softwareGeneration += 1
+        softwareInfo = nil
+        isCheckingSoftwarePlayback = false
+        softwarePlaybackGaveUp = false
+    }
+
+    /// The app cannot draw this file here: the renderer stops and the page
+    /// takes the file for one the system cannot decode.
+    func softwarePlaybackFailed(_ reason: String) {
+        DiagnosticLog.shared.info("software playback stopped: \(reason)", category: "player")
+        softwarePlaybackGaveUp = true
+        isCheckingSoftwarePlayback = false
+        playsAfterStart = false
+        stopSoftwarePicture()
+        player?.pause()
+        if let openIdentity { onSoftwarePlaybackFailed?(openIdentity) }
+    }
+
+    // MARK: Seeking while playing
+
+    /// Holds the player at rate 0 for the seek to `target`; it plays on once
+    /// the new picture is up, or after `heldSeekTimeout`.
+    private func holdForPicture(at target: Double, player: AVPlayer) {
+        heldSeekGeneration += 1
+        heldSeekTarget = target
+        let generation = heldSeekGeneration
+        player.rate = 0
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.heldSeekTimeout))
+            guard let self, generation == self.heldSeekGeneration else { return }
+            self.releaseHeldSeek(playing: true)
+        }
+    }
+
+    /// The renderer shows the picture for `seconds`.
+    func pictureIsCurrent(at seconds: Double) {
+        guard let heldSeekTarget, abs(seconds - heldSeekTarget) <= Self.heldSeekTolerance else { return }
+        releaseHeldSeek(playing: true)
+    }
+
+    /// Ends a held seek: plays on, or (a pause, a hidden window) stays paused
+    /// and says so.
+    private func releaseHeldSeek(playing: Bool) {
+        guard heldSeekTarget != nil else { return }
+        heldSeekTarget = nil
+        heldSeekGeneration += 1
+        if playing {
+            player?.play()
+        } else if isPlaying {
+            isPlaying = false
+            playbackPaused()
+            updateSoftwareActivity()
+        }
+    }
+
+    // MARK: Activity
+
+    /// While the app draws a video and it plays, background conversions are
+    /// lowered and the display stays awake: the system only keeps it awake for
+    /// a picture it draws itself.
+    private func updateSoftwareActivity() {
+        let active = softwareRenderer != nil && isPlaying
+        guard active != softwareActivityReported else { return }
+        softwareActivityReported = active
+        if active {
+            displaySleepActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.idleDisplaySleepDisabled, .userInitiated], reason: "Playing a video"
+            )
+        } else if let displaySleepActivity {
+            ProcessInfo.processInfo.endActivity(displaySleepActivity)
+            self.displaySleepActivity = nil
+        }
+        onSoftwarePlaybackActivity?(active)
     }
 }

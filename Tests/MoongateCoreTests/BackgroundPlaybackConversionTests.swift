@@ -385,6 +385,52 @@ final class BackgroundPlaybackConversionTests: XCTestCase {
         assertNoSlotIsLeft(runner)
     }
 
+    /// While the app draws an AV1 video itself (TV4) the conversion behind the task runs
+    /// in the background band, never paused, and comes back after; a pause the person
+    /// chose meanwhile stays.
+    func testSoftwarePlaybackLowersTheConversionAndAPauseOutlastsIt() async throws {
+        let converter = BGConverter()
+        let translator = BGTranslator()
+        translator.holds = true
+        let converting = expectation(description: "converting")
+        converter.onStart = { _, _ in converting.fulfill() }
+        let runner = makeRunner(converter: converter, translator: translator)
+        let id = enqueue(in: runner, mode: .srtOnly)
+        await fulfillment(of: [converting], timeout: 10)
+        let child = try XCTUnwrap(converter.controls.first)
+        XCTAssertFalse(child.runsAtBackgroundPriority)
+
+        runner.setSoftwarePlaybackActive(true)
+        XCTAssertTrue(child.runsAtBackgroundPriority, "Lowered while the picture is drawn")
+        XCTAssertFalse(child.isPaused, "Lowered, not paused")
+
+        XCTAssertTrue(runner.pause(id))
+        runner.setSoftwarePlaybackActive(false)
+        XCTAssertFalse(child.runsAtBackgroundPriority)
+        XCTAssertTrue(child.isPaused, "The person's pause is not undone by the end of playback")
+
+        XCTAssertTrue(runner.resume(id))
+        translator.release.open()
+        translator.finish.open()
+        converter.release.open()
+        _ = try await until(id, in: runner) { $0.stage == .done }
+    }
+
+    /// A conversion that starts while the app draws a video starts lowered.
+    func testAConversionThatStartsDuringSoftwarePlaybackStartsLowered() async throws {
+        let converter = BGConverter()
+        let translator = BGTranslator()
+        let converting = expectation(description: "converting")
+        converter.onStart = { _, _ in converting.fulfill() }
+        let runner = makeRunner(converter: converter, translator: translator)
+        runner.setSoftwarePlaybackActive(true)
+        let id = enqueue(in: runner, mode: .srtOnly)
+        await fulfillment(of: [converting], timeout: 10)
+        XCTAssertTrue(try XCTUnwrap(converter.controls.first).runsAtBackgroundPriority)
+        converter.release.open()
+        _ = try await until(id, in: runner) { $0.stage == .done }
+    }
+
     /// Paused between the download and the start of the conversion: the slot was given
     /// up already, and the conversion takes it back after the task resumes.
     func testPausedBeforeTheConversionStarts() async throws {
