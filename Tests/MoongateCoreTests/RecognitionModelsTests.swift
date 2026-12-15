@@ -98,6 +98,10 @@ final class RecognitionModelsTests: XCTestCase {
         let paused = with { $0.isPaused = true }
         let running = with { $0.stage = .downloading }
         let done = with { $0.stage = .done }
+        let doneWithoutSubtitles = with {
+            $0.stage = .done
+            $0.partialFailure = true
+        }
         let cancelled = with { $0.stage = .cancelled }
         let cancelling = with { $0.stage = .cancelling }
         let otherFile = with { $0.settings.localASRModelPath = modelPath + ".other" }
@@ -112,14 +116,17 @@ final class RecognitionModelsTests: XCTestCase {
         let videoOnly = try XCTUnwrap(queue.items.first { $0.id == videoOnlyID })
 
         let items = [waiting, failed, paused, running, done, cancelled, cancelling, otherFile,
-                     recognitionOff, sameFileSpelledDifferently, videoOnly]
+                     recognitionOff, sameFileSpelledDifferently, videoOnly, doneWithoutSubtitles]
         let using = ASRModelUsage.tasks(using: modelPath, in: items)
-        XCTAssertEqual(using.count, 5, "waiting, failed, paused, running, and the same file under another spelling")
+        XCTAssertEqual(
+            using.count, 6,
+            "waiting, failed, paused, running, the same file under another spelling, and a finished task offering to retry its subtitles"
+        )
         XCTAssertTrue(ASRModelUsage.tasks(using: "", in: items).isEmpty)
         XCTAssertTrue(ASRModelUsage.tasks(using: modelPath, in: [done, cancelled, otherFile, recognitionOff, videoOnly]).isEmpty)
 
         // Deleting the whole folder asks the same question for every file in it.
-        XCTAssertEqual(ASRModelUsage.tasks(usingModelsIn: directory, in: items).count, 6, "the other file is in the folder too")
+        XCTAssertEqual(ASRModelUsage.tasks(usingModelsIn: directory, in: items).count, 7, "the other file is in the folder too")
         XCTAssertTrue(ASRModelUsage.tasks(usingModelsIn: directory.appendingPathComponent("custom"), in: items).isEmpty)
     }
 

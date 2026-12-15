@@ -258,6 +258,37 @@ final class HuggingFaceModelLinkTests: XCTestCase {
         XCTAssertTrue(CustomASRModelRegistry(directoryURL: models.appendingPathComponent("custom")).load().isEmpty)
     }
 
+    func testADownloadLongerThanTheModelStopsAndLeavesNothing() async throws {
+        let model = ASRModelInfo(
+            id: "custom:1111111111111111", displayName: "x", fileName: "x.bin",
+            downloadURL: URL(string: "https://huggingface.co/org/repo/resolve/main/x.bin")!, sizeBytes: 1_000, sha256: sha,
+            memoryRequiredMB: 1, license: "", sourceDescription: "huggingface"
+        )
+        let destination = directory.appendingPathComponent(".x.bin.download")
+        let client = URLSessionASRModelDownloadClient(session: session, hostPolicy: .huggingFace)
+
+        // Says so up front.
+        StubHuggingFace.handler = { _ in .init(status: 200, headers: ["Content-Length": "5000"], body: Data(count: 5_000)) }
+        do {
+            try await client.downloadModel(model, to: destination, progress: { _ in })
+            XCTFail("longer than the model")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .badServerResponse)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+
+        // Says nothing, and keeps sending.
+        StubHuggingFace.handler = { _ in .init(status: 200, headers: [:], body: Data(count: 300_000)) }
+        do {
+            try await client.downloadModel(model, to: destination, progress: { _ in })
+            XCTFail("longer than the model")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .badServerResponse)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path), "what came is not this file")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ASRModelDownloadResumeInfo.url(forPartialFile: destination).path))
+    }
+
     func testModelDownloadsUseHTTPSAndLinkedOnesOnlyHuggingFaceHosts() async throws {
         let policy = ModelDownloadHostPolicy.huggingFace
         for allowed in ["https://huggingface.co/a", "https://cdn-lfs-us-1.huggingface.co/a", "https://us.aws.cdn.hf.co/a", "https://cas-bridge.xethub.hf.co/a"] {

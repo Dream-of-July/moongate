@@ -126,6 +126,62 @@ final class ASRCustomModelsTests: XCTestCase {
         XCTAssertEqual(SettingsView.importMessageKey(for: URLError(.cancelled)), L.Models.importFailed)
     }
 
+    func testAddingALinkCopiesTheFileItPointsAt() throws {
+        let source = try writeModel(named: "real.bin", payloadBytes: 3_000)
+        let link = directory.appendingPathComponent("link.bin")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: source)
+        let models = directory.appendingPathComponent("models", isDirectory: true)
+
+        let record = try CustomASRModelImporter.importFile(at: link, modelsDirectory: models, minimumFileSize: 48)
+
+        let copied = models.appendingPathComponent("custom/\(record.fileName)")
+        let type = try FileManager.default.attributesOfItem(atPath: copied.path)[.type] as? FileAttributeType
+        XCTAssertEqual(type, .typeRegular, "the models folder never holds a link to a file elsewhere")
+        XCTAssertEqual(try Data(contentsOf: copied), try Data(contentsOf: source))
+        XCTAssertEqual(record.displayName, "link", "named as the person chose it")
+        try FileManager.default.removeItem(at: source)
+        XCTAssertNotNil(ASRModelLibrary.withAddedModels(directoryURL: models).installedPath(id: record.id))
+
+        // A folder is not a model file.
+        let folder = directory.appendingPathComponent("folder.bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        XCTAssertThrowsError(try CustomASRModelImporter.importFile(at: folder, modelsDirectory: models, minimumFileSize: 48)) {
+            XCTAssertEqual($0 as? CustomASRModelError, .unreadable)
+        }
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: models.appendingPathComponent("custom").path)
+            .filter { $0.hasSuffix(".adding") }
+        XCTAssertTrue(leftovers.isEmpty)
+    }
+
+    func testADamagedCopyUnderTheSameNameIsReplacedByAVerifiedOne() throws {
+        let source = try writeModel(named: "again.bin", payloadBytes: 2_500)
+        let models = directory.appendingPathComponent("models", isDirectory: true)
+        let record = try CustomASRModelImporter.importFile(at: source, modelsDirectory: models, minimumFileSize: 48)
+        let copied = models.appendingPathComponent("custom/\(record.fileName)")
+        try Data(repeating: 9, count: 100).write(to: copied, options: .atomic)
+        XCTAssertNil(ASRModelLibrary.withAddedModels(directoryURL: models).installedPath(id: record.id))
+
+        let again = try CustomASRModelImporter.importFile(at: source, modelsDirectory: models, minimumFileSize: 48)
+
+        XCTAssertEqual(again.id, record.id)
+        XCTAssertEqual(try Data(contentsOf: copied), try Data(contentsOf: source))
+        XCTAssertEqual(ASRModelLibrary.withAddedModels(directoryURL: models).installedPath(id: record.id), copied.path)
+        XCTAssertEqual(CustomASRModelRegistry(directoryURL: models.appendingPathComponent("custom")).load().count, 1)
+    }
+
+    func testEntriesWrittenAtTheSameTimeAreAllKept() throws {
+        let registry = CustomASRModelRegistry(directoryURL: directory.appendingPathComponent("models/custom", isDirectory: true))
+        let header = try GGMLModelHeader.parse(self.header())
+        DispatchQueue.concurrentPerform(iterations: 24) { index in
+            let id = CustomASRModelID.make(sha256: String(format: "%016x", index + 1) + String(repeating: "0", count: 48))
+            try? registry.upsert(CustomASRModelRecord(
+                id: id, displayName: "m\(index)", fileName: "\(index).bin", sizeBytes: 100, sha256: String(repeating: "0", count: 64),
+                source: .file, header: .init(header), addedAt: Date(timeIntervalSince1970: 0)
+            ))
+        }
+        XCTAssertEqual(registry.load().count, 24)
+    }
+
     func testDeletingAnAddedModelRemovesItsFileAndItsEntry() throws {
         let models = directory.appendingPathComponent("models", isDirectory: true)
         let first = try CustomASRModelImporter.importFile(

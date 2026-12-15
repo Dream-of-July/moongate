@@ -7235,9 +7235,25 @@ public struct URLSessionASRModelDownloadClient: ASRModelDownloadClient {
         var receivedBytes = startOffset
         var buffer = Data()
         buffer.reserveCapacity(64 * 1024)
+        // More bytes than the model has can never pass its checksum: stop before they fill
+        // the disk, and drop what came, since it is not this file.
+        func discardOversizedDownload() -> OversizedModelDownload {
+            bytes.task.cancel()
+            try? handle.close()
+            try? fm.removeItem(at: destinationURL)
+            try? fm.removeItem(at: resumeInfoURL)
+            return OversizedModelDownload()
+        }
+        if response.expectedContentLength > 0,
+           startOffset + response.expectedContentLength > model.sizeBytes {
+            throw discardOversizedDownload().underlying
+        }
         do {
             for try await byte in bytes {
                 buffer.append(byte)
+                if receivedBytes + Int64(buffer.count) > model.sizeBytes {
+                    throw discardOversizedDownload()
+                }
                 if buffer.count >= 64 * 1024 {
                     try handle.write(contentsOf: buffer)
                     receivedBytes += Int64(buffer.count)
@@ -7249,6 +7265,8 @@ public struct URLSessionASRModelDownloadClient: ASRModelDownloadClient {
                     ))
                 }
             }
+        } catch let error as OversizedModelDownload {
+            throw error.underlying
         } catch {
             // Keep what arrived before the connection dropped, for the next attempt.
             if !buffer.isEmpty { try? handle.write(contentsOf: buffer) }
@@ -7267,6 +7285,11 @@ public struct URLSessionASRModelDownloadClient: ASRModelDownloadClient {
 
     private static func fileSize(_ url: URL) -> Int64? {
         (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value
+    }
+
+    /// The server sent more than the model's size; its partial file is already gone.
+    private struct OversizedModelDownload: Error {
+        let underlying = URLError(.badServerResponse)
     }
 
     /// `Content-Range: bytes 100-199/200` as (start: 100, total: 200).

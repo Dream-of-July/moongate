@@ -130,8 +130,9 @@ public struct ASRModelLibrary: Sendable {
 /// Which unfinished tasks would still run a model file: deleting it would leave them
 /// waiting for a model again.
 public enum ASRModelUsage {
-    /// Tasks not finished or cancelled (waiting, paused, asking to continue, running, or
-    /// failed and waiting for a retry) that recognize on this Mac with this exact file.
+    /// Tasks not finished or cancelled (waiting, paused, asking to continue, running,
+    /// failed and waiting for a retry, or finished without subtitles and offering to try
+    /// them again) that recognize on this Mac with this exact file.
     /// Paths are compared, not ids: two ids can never share a file, but a task made
     /// before an id changed still points at the file it was given.
     public static func tasks(
@@ -161,6 +162,9 @@ public enum ASRModelUsage {
     static func mayStillRecognize(_ item: PipelineRunner.PipelineItem) -> Bool {
         switch item.stage {
         case .queued, .downloading, .translating, .burning, .failed:
+            break
+        case .done where item.partialFailure:
+            // "Retry subtitles" recognizes again with the same file.
             break
         case .cancelling, .cancelled, .done:
             return false

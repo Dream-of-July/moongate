@@ -15,6 +15,8 @@ final class RecognitionModelList: ObservableObject {
         var entries: [ASRModelCatalogEntry]
         var custom: [ASRModelInfo]
         var installedBytes: Int64
+        /// Free space each model that does not fit would need (what the check compares).
+        var requiredFreeBytes: [String: Int64] = [:]
     }
 
     @Published private(set) var snapshot: Snapshot?
@@ -26,10 +28,16 @@ final class RecognitionModelList: ObservableObject {
         Task { [weak self] in
             let snapshot = await Task.detached(priority: .userInitiated) {
                 let library = ASRModelLibrary.withAddedModels(directoryURL: directoryURL)
+                let entries = library.entries()
+                var required: [String: Int64] = [:]
+                for entry in entries where entry.installState == .insufficientDiskSpace {
+                    required[entry.id] = library.store(for: entry.model).requiredFreeBytes(for: entry.model)
+                }
                 return Snapshot(
-                    entries: library.entries(),
+                    entries: entries,
                     custom: library.custom,
-                    installedBytes: library.installedBytes()
+                    installedBytes: library.installedBytes(),
+                    requiredFreeBytes: required
                 )
             }.value
             guard let self, generation == self.generation else { return }
@@ -132,18 +140,25 @@ extension SettingsView {
             guard modelLinkImport?.phase == .checking, modelLinkImport?.text == text else { return }
             switch result {
             case .success(let metadata):
-                let library = ASRModelLibrary.withAddedModels(directoryURL: directory, builtIn: ASRModelManifest(models: []))
-                if let path = library.installedPath(id: metadata.modelID) {
+                // Checking a model already added reads its whole file the first time: not
+                // on the main thread.
+                let (installedPath, hasRoom) = await Task.detached(priority: .userInitiated) {
+                    let library = ASRModelLibrary.withAddedModels(directoryURL: directory, builtIn: ASRModelManifest(models: []))
+                    return (
+                        library.installedPath(id: metadata.modelID),
+                        HuggingFaceModelImporter.hasRoom(for: metadata, modelsDirectory: directory)
+                    )
+                }.value
+                guard modelLinkImport?.phase == .checking, modelLinkImport?.text == text else { return }
+                if let installedPath {
                     modelLinkImport = nil
                     draft = RecognitionModelChoice.settings(
                         draft,
-                        afterModelListDownload: .init(modelID: metadata.modelID, installedPath: path)
+                        afterModelListDownload: .init(modelID: metadata.modelID, installedPath: installedPath)
                     )
                     return
                 }
-                modelLinkImport?.phase = HuggingFaceModelImporter.hasRoom(for: metadata, modelsDirectory: directory)
-                    ? .confirming(metadata)
-                    : .failed(L.Models.importNoSpace)
+                modelLinkImport?.phase = hasRoom ? .confirming(metadata) : .failed(L.Models.importNoSpace)
             case .failure(let error):
                 modelLinkImport?.phase = .failed(Self.linkMessageKey(for: error))
             }
@@ -440,7 +455,10 @@ extension SettingsView {
                 retryLocalRecognitionInstall()
             }
         } else if row.entry.installState == .insufficientDiskSpace {
-            Button(localizer.t(L.Models.needsSpace, formattedModelSize(row.entry.status.sizeBytes))) {
+            Button(localizer.t(
+                L.Models.needsSpace,
+                formattedModelSize(recognitionModels.snapshot?.requiredFreeBytes[row.id] ?? row.entry.status.sizeBytes)
+            )) {
                 localASRModelCatalogVersion += 1
             }
             .buttonStyle(.borderless)

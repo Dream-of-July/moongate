@@ -197,16 +197,25 @@ public struct CustomASRModelRegistry: Sendable {
         try data.write(to: fileURL, options: .atomic)
     }
 
+    /// Adding from a file and finishing a link download can end at the same moment, on
+    /// different threads: each reads, changes and writes the list under this lock, so
+    /// neither entry is lost.
+    private static let editLock = NSLock()
+
     public func upsert(_ record: CustomASRModelRecord) throws {
-        var records = load().filter { $0.id != record.id }
-        records.append(record)
-        try save(records)
+        try Self.editLock.withLock {
+            var records = load().filter { $0.id != record.id }
+            records.append(record)
+            try save(records)
+        }
     }
 
     public func remove(id: String) throws {
-        let records = load()
-        guard records.contains(where: { $0.id == id }) else { return }
-        try save(records.filter { $0.id != id })
+        try Self.editLock.withLock {
+            let records = load()
+            guard records.contains(where: { $0.id == id }) else { return }
+            try save(records.filter { $0.id != id })
+        }
     }
 
     private static var encoder: JSONEncoder {
@@ -263,12 +272,19 @@ public enum CustomASRModelImporter {
     /// Checks the file, copies it into the models folder as `custom/<sha16>.bin` (a clone
     /// on the same APFS volume, so no extra space), and lists it. Adding the same file
     /// again only returns the model already there.
+    ///
+    /// The copy is what runs, so the copy is what is checked: its header, size and
+    /// SHA-256 must match what was read from the chosen file. A file that changes while
+    /// it is being added (still downloading, saved over) is not added. A link is followed
+    /// to its file first, so the models folder never holds a link to a file elsewhere.
     public static func importFile(
-        at sourceURL: URL,
+        at chosenURL: URL,
         modelsDirectory: URL,
         minimumFileSize: Int64 = minimumFileSize,
         now: Date = Date()
     ) throws -> CustomASRModelRecord {
+        let sourceURL = chosenURL.resolvingSymlinksInPath()
+        guard isRegularFile(sourceURL) else { throw CustomASRModelError.unreadable }
         let header = try GGMLModelHeader.read(sourceURL)
         let size = try fileSize(sourceURL)
         try checkSize(size, minimum: minimumFileSize)
@@ -285,27 +301,42 @@ public enum CustomASRModelImporter {
         let fm = FileManager.default
 
         if let existing = library.registry.load().first(where: { $0.id == id }),
-           fm.fileExists(atPath: destination.path) {
+           (try? ASRModelStore(directoryURL: library.customDirectoryURL).status(for: existing.modelInfo).isInstalled) == true {
             return existing
         }
 
         try fm.createDirectory(at: library.customDirectoryURL, withIntermediateDirectories: true)
-        if !fm.fileExists(atPath: destination.path) {
-            let staged = library.customDirectoryURL.appendingPathComponent(".\(fileName).adding", isDirectory: false)
-            try? fm.removeItem(at: staged)
-            do {
-                try fm.copyItem(at: sourceURL, to: staged)
+        let staged = library.customDirectoryURL.appendingPathComponent(".\(fileName).adding", isDirectory: false)
+        try? fm.removeItem(at: staged)
+        defer { try? fm.removeItem(at: staged) }
+        do {
+            try fm.copyItem(at: sourceURL, to: staged)
+        } catch {
+            throw isOutOfSpace(error) ? CustomASRModelError.insufficientSpace : CustomASRModelError.copyFailed
+        }
+        // The bytes that will run are the bytes that were checked.
+        guard isRegularFile(staged),
+              (try? GGMLModelHeader.read(staged)) == header,
+              (try? fileSize(staged)) == size,
+              (try? ASRModelStore.sha256(of: staged)) == digest else {
+            throw CustomASRModelError.copyFailed
+        }
+        do {
+            if fm.fileExists(atPath: destination.path) {
+                // A file under this name that is not a verified copy (the list was lost,
+                // or the file was damaged): the copy just checked takes its place.
+                _ = try fm.replaceItemAt(destination, withItemAt: staged)
+            } else {
                 try fm.moveItem(at: staged, to: destination)
-            } catch {
-                try? fm.removeItem(at: staged)
-                throw isOutOfSpace(error) ? CustomASRModelError.insufficientSpace : CustomASRModelError.copyFailed
             }
+        } catch {
+            throw CustomASRModelError.copyFailed
         }
         ASRModelStore.seedVerifiedHash(digest, for: destination)
 
         let record = CustomASRModelRecord(
             id: id,
-            displayName: sourceURL.deletingPathExtension().lastPathComponent,
+            displayName: chosenURL.deletingPathExtension().lastPathComponent,
             fileName: fileName,
             sizeBytes: size,
             sha256: digest,
@@ -315,6 +346,12 @@ public enum CustomASRModelImporter {
         )
         try library.registry.upsert(record)
         return record
+    }
+
+    /// A plain file: not a folder, a link, a pipe or a device.
+    static func isRegularFile(_ url: URL) -> Bool {
+        let type = (try? FileManager.default.attributesOfItem(atPath: url.path)[.type]) as? FileAttributeType
+        return type == .typeRegular
     }
 
     static func checkSize(_ size: Int64, minimum: Int64) throws {
