@@ -36,11 +36,12 @@ private struct MacMenu: View {
             // Mac is away, so the state never rests on colour alone.
             Image(systemName: isAway ? "laptopcomputer.slash" : "laptopcomputer")
                 .overlay(alignment: .bottomTrailing) {
+                    // Inside the symbol's own box: pushed past it, the dot
+                    // sat on the rim of the glass circle.
                     if model.link == .connecting {
                         Circle()
                             .fill(.orange)
                             .frame(width: 7, height: 7)
-                            .offset(x: 3, y: 2)
                     }
                 }
         }
@@ -93,7 +94,8 @@ struct OfflineNotice: View {
             .buttonBorderShape(.capsule)
             .allowsHitTesting(model.canRetry)
             .padding(.horizontal, Theme.margin)
-            .padding(.bottom, 4)
+            // The cards' own gap, so the first row does not touch it.
+            .padding(.bottom, Theme.cardSpacing)
             .accessibilityLabel(model.offlineTitle)
             .accessibilityHint(model.canRetry ? "重试" : "")
             .accessibilityRemoveTraits(model.canRetry ? [] : .isButton)
@@ -101,6 +103,29 @@ struct OfflineNotice: View {
     }
 }
 
+/// Under a grey Play button: why it is grey, and the one thing to do about
+/// it. Used where the top-of-page notice would cover a picture.
+struct OfflineLine: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if model.link == .connecting {
+                Text("正在连接 Mac…")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(model.offlineTitle)
+                    .foregroundStyle(.secondary)
+                if model.isRetrying {
+                    ProgressView().controlSize(.small)
+                } else if model.canRetry {
+                    Button("重试") { model.connect() }
+                }
+            }
+        }
+        .font(.footnote)
+    }
+}
 
 private extension AppModel {
     var macStateText: String {

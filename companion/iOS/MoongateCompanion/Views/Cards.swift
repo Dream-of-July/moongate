@@ -358,6 +358,17 @@ struct ItemRowLink: View {
                     .aspectRatio(Theme.cardAspect, contentMode: .fit)
                     .frame(width: Self.thumbWidth)
                     .overlay { CoverImage(item: item, points: Self.thumbWidth) }
+                    .overlay(alignment: .bottom) {
+                        // The same watched line the cards carry.
+                        if item.state == .ready, let f = model.positions.fraction(for: item.id), f > 0 {
+                            WatchedLine(fraction: f)
+                                .padding(6)
+                                .padding(.top, 8)
+                                .background {
+                                    LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
+                                }
+                        }
+                    }
                     .clipShape(.rect(cornerRadius: Self.thumbRadius))
                     .zoomSource(id: sourceID, in: zoomNamespace, radius: Self.thumbRadius)
                 VStack(alignment: .leading, spacing: 2) {
@@ -394,6 +405,8 @@ struct Shelf: View {
     /// one page.
     var sourceKey: String? = nil
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     private var key: String { sourceKey ?? kind?.sourceKey ?? "shelf.\(title)" }
 
     /// The kind to open, when opening it is worth an arrow.
@@ -411,8 +424,9 @@ struct Shelf: View {
                     ForEach(items) { item in
                         ItemCardLink(item: item, sourceID: "\(key).\(item.id)", kind: kind, width: 230)
                             // Four sevenths of the row: one card and most of
-                            // the next, so the row plainly scrolls.
-                            .containerRelativeFrame(.horizontal, count: 7, span: 4, spacing: Theme.cardSpacing)
+                            // the next, so the row plainly scrolls. Wider at
+                            // the accessibility sizes, so titles keep a line's worth.
+                            .containerRelativeFrame(.horizontal, count: 7, span: typeSize.isAccessibilitySize ? 6 : 4, spacing: Theme.cardSpacing)
                     }
                 }
                 .scrollTargetLayout()
@@ -480,9 +494,15 @@ struct ItemGrid: View {
         self.kind = kind
     }
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 160), spacing: Theme.cardSpacing, alignment: .top)],
+            // One card across at the accessibility sizes: two narrow
+            // columns left a word or two per title line.
+            columns: typeSize.isAccessibilitySize
+                ? [GridItem(.flexible(), alignment: .top)]
+                : [GridItem(.adaptive(minimum: 160), spacing: Theme.cardSpacing, alignment: .top)],
             alignment: .leading,
             spacing: Theme.margin
         ) {
