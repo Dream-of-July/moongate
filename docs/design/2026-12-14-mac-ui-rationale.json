@@ -1,0 +1,2844 @@
+[
+{
+"screen": "主窗口",
+"element": "单个主窗口 1180×760/最小 980×560",
+"verdict": "keep",
+"why": "资料库只需一个窗口，最小值放得下三栏",
+"change": "不变"
+},
+{
+"screen": "主窗口",
+"element": "关窗只隐藏、任务继续",
+"verdict": "keep",
+"why": "下载翻译耗时长",
+"change": "不变"
+},
+{
+"screen": "主窗口",
+"element": "根级弹窗队列",
+"verdict": "keep",
+"why": "同时只一个模态，请求不丢",
+"change": "不变"
+},
+{
+"screen": "主窗口",
+"element": "通知权限首次有任务时请求",
+"verdict": "change",
+"why": "用到才问；但关了提醒也会问",
+"change": "加判断 completionReminderEnabled"
+},
+{
+"screen": "主窗口",
+"element": "前台不弹完成横幅",
+"verdict": "keep",
+"why": "结果已在屏幕上",
+"change": "不变"
+},
+{
+"screen": "主窗口",
+"element": "资料库读取中",
+"verdict": "add",
+"why": "慢时空白像丢了视频",
+"change": "超过约0.5秒才出无字转圈"
+},
+{
+"screen": "菜单栏",
+"element": "App菜单 关于/检查更新/设置",
+"verdict": "change",
+"why": "构建标记要有去处",
+"change": "自定义关于项传构建标记"
+},
+{
+"screen": "菜单栏",
+"element": "文件 新建下载… ⌘N",
+"verdict": "keep",
+"why": "工具栏＋的菜单对应",
+"change": "不变；浮层已开时追加剪贴板链接"
+},
+{
+"screen": "菜单栏",
+"element": "文件 粘贴链接 ⇧⌘V",
+"verdict": "cut",
+"why": "和⌘N重复",
+"change": "删"
+},
+{
+"screen": "菜单栏",
+"element": "文件 导入视频… ⇧⌘I",
+"verdict": "keep",
+"why": "和照片一致",
+"change": "位置调整"
+},
+{
+"screen": "菜单栏",
+"element": "文件 共享…",
+"verdict": "move",
+"why": "Mac惯例在文件菜单",
+"change": "从视频菜单移来"
+},
+{
+"screen": "菜单栏",
+"element": "文件 导出 ▸",
+"verdict": "keep",
+"why": "工具栏去掉导出后的固定入口",
+"change": "不变"
+},
+{
+"screen": "菜单栏",
+"element": "文件 全部开始",
+"verdict": "keep",
+"why": "全键盘用户需要",
+"change": "不变"
+},
+{
+"screen": "菜单栏",
+"element": "文件 找回/从备份恢复",
+"verdict": "move",
+"why": "维护命令不该夹在加视频中间",
+"change": "移到最后"
+},
+{
+"screen": "菜单栏",
+"element": "编辑 查找 ⌘F",
+"verdict": "keep",
+"why": "两页都是页内查找",
+"change": "不变，确认无重复⌘F"
+},
+{
+"screen": "菜单栏",
+"element": "显示 网格⌘1/列表⌘2/排序",
+"verdict": "change",
+"why": "和工具栏对应",
+"change": "排序加升降序；播放页变灰"
+},
+{
+"screen": "菜单栏",
+"element": "显示 放大/缩小封面",
+"verdict": "keep",
+"why": "照片快捷键",
+"change": "不变"
+},
+{
+"screen": "菜单栏",
+"element": "显示 显示/隐藏检查器 ⌥⌘I",
+"verdict": "keep",
+"why": "12-14定的访达叫法",
+"change": "不变"
+},
+{
+"screen": "菜单栏",
+"element": "显示 显示活动 ⌥⌘L",
+"verdict": "change",
+"why": "改名任务",
+"change": "显示任务"
+},
+{
+"screen": "菜单栏",
+"element": "显示 返回 ⌘[",
+"verdict": "keep",
+"why": "通用返回",
+"change": "不变"
+},
+{
+"screen": "菜单栏",
+"element": "显示 字幕▸/画面翻译/名词注释",
+"verdict": "move",
+"why": "看片时去播放菜单找",
+"change": "TV3a移进播放菜单，后两项进字幕子菜单"
+},
+{
+"screen": "菜单栏",
+"element": "视频 打开⌘↓/从头播放",
+"verdict": "keep",
+"why": "12-14续播决定",
+"change": "不变"
+},
+{
+"screen": "菜单栏",
+"element": "视频 快速查看",
+"verdict": "add",
+"why": "空格预览没人知道",
+"change": "加，标空格不注册全局键"
+},
+{
+"screen": "菜单栏",
+"element": "视频 时有时无的主操作项",
+"verdict": "change",
+"why": "项目跳动违反HIG",
+"change": "固定一项开始/暂停/继续，不能用变灰"
+},
+{
+"screen": "菜单栏",
+"element": "视频 取消下载",
+"verdict": "change",
+"why": "翻译时也叫下载",
+"change": "取消任务"
+},
+{
+"screen": "菜单栏",
+"element": "视频 等选字幕来源两项",
+"verdict": "add",
+"why": "现在只有检查器能答",
+"change": "加用自带字幕/用AI翻译"
+},
+{
+"screen": "菜单栏",
+"element": "视频 显示简介/在访达中显示/拷贝链接",
+"verdict": "keep",
+"why": "常用，快捷键同访达",
+"change": "复制→拷贝"
+},
+{
+"screen": "菜单栏",
+"element": "视频 置顶/移到废纸篓…⌘⌫",
+"verdict": "keep",
+"why": "访达快捷键",
+"change": "不变"
+},
+{
+"screen": "菜单栏",
+"element": "播放菜单",
+"verdict": "add",
+"why": "上一句/下一句是月之门最该有的",
+"change": "TV3a新增，不配单键快捷键"
+},
+{
+"screen": "菜单栏",
+"element": "帮助菜单",
+"verdict": "change",
+"why": "系统帮助项是死入口",
+"change": "只留导出诊断/版本说明/GitHub页面"
+},
+{
+"screen": "侧边栏",
+"element": "系统玻璃侧边栏",
+"verdict": "keep",
+"why": "系统组件",
+"change": "不变"
+},
+{
+"screen": "侧边栏",
+"element": "首页",
+"verdict": "add",
+"why": "看片入口",
+"change": "TV1a，开关后面"
+},
+{
+"screen": "侧边栏",
+"element": "分组标题 资料库",
+"verdict": "keep",
+"why": "区分筛选和标签",
+"change": "不变"
+},
+{
+"screen": "侧边栏",
+"element": "全部视频",
+"verdict": "keep",
+"why": "默认与回退目的地",
+"change": "不变"
+},
+{
+"screen": "侧边栏",
+"element": "进行中 + 右键全部开始",
+"verdict": "keep",
+"why": "网格多选管理运行任务",
+"change": "不变"
+},
+{
+"screen": "侧边栏",
+"element": "已完成",
+"verdict": "keep",
+"why": "TV方案A0保留",
+"change": "首页上线后建议去掉（推翻项）"
+},
+{
+"screen": "侧边栏",
+"element": "需要处理",
+"verdict": "change",
+"why": "警示色只给它",
+"change": "计数>0图标变橙"
+},
+{
+"screen": "侧边栏",
+"element": "已置顶（有才出现）",
+"verdict": "keep",
+"why": "没用过的人看不到",
+"change": "不变"
+},
+{
+"screen": "侧边栏",
+"element": "标签组",
+"verdict": "keep",
+"why": "用户自己的分类",
+"change": "不变；右键改名/删除仅在已有接口时做"
+},
+{
+"screen": "侧边栏",
+"element": "数字角标",
+"verdict": "change",
+"why": "总数没用",
+"change": "只留进行中和需要处理"
+},
+{
+"screen": "资料库页工具栏",
+"element": "标题=筛选名",
+"verdict": "keep",
+"why": "告诉人在哪",
+"change": "不变"
+},
+{
+"screen": "资料库页工具栏",
+"element": "副标题 N个视频",
+"verdict": "change",
+"why": "平时没用",
+"change": "只在多选/搜索时显示"
+},
+{
+"screen": "资料库页工具栏",
+"element": "网格/列表分段",
+"verdict": "keep",
+"why": "一眼看出视图",
+"change": "不变"
+},
+{
+"screen": "资料库页工具栏",
+"element": "排序菜单",
+"verdict": "change",
+"why": "大资料库用得上",
+"change": "加升序/降序"
+},
+{
+"screen": "资料库页工具栏",
+"element": "任务按钮（自画圆环）",
+"verdict": "change",
+"why": "工具栏没有系统进度控件；3%假弧像卡住",
+"change": "改名任务；未知进度只画灰底环"
+},
+{
+"screen": "资料库页工具栏",
+"element": "＋",
+"verdict": "keep",
+"why": "唯一入口，单色",
+"change": "help去掉快捷键"
+},
+{
+"screen": "资料库页工具栏",
+"element": "共享",
+"verdict": "keep",
+"why": "系统面板，变灰不消失",
+"change": "不变"
+},
+{
+"screen": "资料库页工具栏",
+"element": "导出菜单",
+"verdict": "cut",
+"why": "图标和共享几乎一样，用得少，别处都有",
+"change": "删（待七月批）"
+},
+{
+"screen": "资料库页工具栏",
+"element": "系统搜索框",
+"verdict": "keep",
+"why": "右侧，只在资料库/首页",
+"change": "占位改搜索标题和字幕"
+},
+{
+"screen": "资料库页工具栏",
+"element": "显示简介",
+"verdict": "keep",
+"why": "检查器开关在最右",
+"change": "不变"
+},
+{
+"screen": "资料库页工具栏",
+"element": "搜索无结果（非全部筛选）",
+"verdict": "change",
+"why": "会以为整库没有",
+"change": "加在全部视频中搜索按钮"
+},
+{
+"screen": "网格",
+"element": "NSCollectionView网格",
+"verdict": "keep",
+"why": "访达式选择拖拽现成",
+"change": "不变"
+},
+{
+"screen": "网格",
+"element": "封面铺到玻璃下",
+"verdict": "keep",
+"why": "液态玻璃规则",
+"change": "不变"
+},
+{
+"screen": "网格",
+"element": "网格边距",
+"verdict": "change",
+"why": "货架要对齐",
+"change": "Layout.contentInset=24，数值不变"
+},
+{
+"screen": "网格",
+"element": "16:9封面+12圆角+选择环",
+"verdict": "change",
+"why": "数值写死",
+"change": "Radius.cover/coverRing/Stroke.selection"
+},
+{
+"screen": "网格",
+"element": "封面细描边",
+"verdict": "change",
+"why": "四角断开",
+"change": "传Radius.cover给VideoThumbnail"
+},
+{
+"screen": "网格",
+"element": "选择环失焦变灰",
+"verdict": "keep",
+"why": "照片访达同款",
+"change": "不变"
+},
+{
+"screen": "网格",
+"element": "封面占位",
+"verdict": "keep",
+"why": "几百格转圈太吵",
+"change": "不变"
+},
+{
+"screen": "网格",
+"element": "任务进度条",
+"verdict": "keep",
+"why": "一眼看出谁在跑",
+"change": "不变"
+},
+{
+"screen": "网格",
+"element": "观看进度白线",
+"verdict": "keep",
+"why": "12-14决定",
+"change": "不变"
+},
+{
+"screen": "网格",
+"element": "置顶图钉",
+"verdict": "keep",
+"why": "任何筛选都看得出",
+"change": "不变"
+},
+{
+"screen": "网格",
+"element": "置顶排序",
+"verdict": "change",
+"why": "按日期/标题排时置顶不靠前",
+"change": "先按置顶分两段"
+},
+{
+"screen": "网格",
+"element": "标题两行",
+"verdict": "keep",
+"why": "长标题认得出、行高对齐",
+"change": "不变"
+},
+{
+"screen": "网格",
+"element": "状态行",
+"verdict": "change",
+"why": "排队/未开始/取消显示成站点·日期",
+"change": "只有已完成写站点·日期；进行中阶段·剩N分钟"
+},
+{
+"screen": "网格",
+"element": "等待开始",
+"verdict": "change",
+"why": "两种排队同一个词",
+"change": "排队中/未开始"
+},
+{
+"screen": "网格",
+"element": "已完成前的✓",
+"verdict": "cut",
+"why": "大多数都是已完成，成噪音",
+"change": "titleOnly"
+},
+{
+"screen": "网格",
+"element": "进行中细节（速度/转换%）",
+"verdict": "change",
+"why": "技术写法",
+"change": "封面用compact版，细节进浮层"
+},
+{
+"screen": "网格",
+"element": "完成提示",
+"verdict": "move",
+"why": "技术词上主网格，卡上做不了什么",
+"change": "移到检查器"
+},
+{
+"screen": "网格",
+"element": "导出中的卡",
+"verdict": "change",
+"why": "✓配正在生成矛盾",
+"change": "captions.bubble"
+},
+{
+"screen": "网格",
+"element": "付费确认卡",
+"verdict": "change",
+"why": "显示成处理失败但没坏",
+"change": "等你确认，中性色"
+},
+{
+"screen": "网格",
+"element": "等选字幕来源卡",
+"verdict": "change",
+"why": "橙色读成出错",
+"change": "中性色"
+},
+{
+"screen": "网格",
+"element": "不加悬停按钮",
+"verdict": "keep",
+"why": "网格是管理用",
+"change": "不变"
+},
+{
+"screen": "网格",
+"element": "双击/空格/首字母/缩放",
+"verdict": "keep",
+"why": "访达约定",
+"change": "不变"
+},
+{
+"screen": "列表",
+"element": "系统Table",
+"verdict": "keep",
+"why": "多选排序现成",
+"change": "不变"
+},
+{
+"screen": "列表",
+"element": "再点已排序列",
+"verdict": "change",
+"why": "Mac习惯再点就倒过来",
+"change": "支持升降序"
+},
+{
+"screen": "列表",
+"element": "行缩略图56×32",
+"verdict": "change",
+"why": "不是16:9",
+"change": "Thumbnail.row 64×36"
+},
+{
+"screen": "列表",
+"element": "标题中间截断",
+"verdict": "keep",
+"why": "系列区别在结尾",
+"change": "不变"
+},
+{
+"screen": "列表",
+"element": "标题后图钉",
+"verdict": "keep",
+"why": "同网格",
+"change": "不变"
+},
+{
+"screen": "列表",
+"element": "状态列",
+"verdict": "change",
+"why": "整列已完成",
+"change": "已完成留空"
+},
+{
+"screen": "列表",
+"element": "来源列",
+"verdict": "keep",
+"why": "区分站点",
+"change": "不变"
+},
+{
+"screen": "列表",
+"element": "日期列",
+"verdict": "change",
+"why": "和网格格式不同",
+"change": "统一abbreviated"
+},
+{
+"screen": "空状态与提示条",
+"element": "空资料库",
+"verdict": "change",
+"why": "第一屏要说从哪开始；蓝色按钮违背12-14理由",
+"change": "还没有视频/粘贴链接或拖进来/新建下载… bordered large，tray"
+},
+{
+"screen": "空状态与提示条",
+"element": "筛选为空说明句",
+"verdict": "cut",
+"why": "填充",
+"change": "删"
+},
+{
+"screen": "空状态与提示条",
+"element": "进行中为空标题",
+"verdict": "change",
+"why": "不只是下载",
+"change": "没有进行中的任务"
+},
+{
+"screen": "空状态与提示条",
+"element": "显示全部视频按钮",
+"verdict": "change",
+"why": "两份审计相反",
+"change": "只在进行中/需要处理保留"
+},
+{
+"screen": "空状态与提示条",
+"element": "需要处理为空 checkmark.seal",
+"verdict": "keep",
+"why": "好消息",
+"change": "不变"
+},
+{
+"screen": "空状态与提示条",
+"element": "搜索无结果",
+"verdict": "keep",
+"why": "系统组件",
+"change": "不变"
+},
+{
+"screen": "空状态与提示条",
+"element": "资料库打不开视图",
+"verdict": "change",
+"why": "必须有；修复不是确认动作",
+"change": "bordered large，文字缩短"
+},
+{
+"screen": "空状态与提示条",
+"element": "全部读不了时重复一句",
+"verdict": "merge",
+"why": "同屏说两次",
+"change": "此时底部条不显示"
+},
+{
+"screen": "空状态与提示条",
+"element": "底部提示条.bar",
+"verdict": "replace-with-system",
+"why": "自画材质和玻璃打架",
+"change": "safeAreaBar"
+},
+{
+"screen": "空状态与提示条",
+"element": "不保存提示",
+"verdict": "keep",
+"why": "一直影响用户",
+"change": "文字缩短"
+},
+{
+"screen": "空状态与提示条",
+"element": "损坏已重建提示",
+"verdict": "keep",
+"why": "要知道也要能找回",
+"change": "不变"
+},
+{
+"screen": "空状态与提示条",
+"element": "N个视频无法读取",
+"verdict": "change",
+"why": "没给下一步",
+"change": "加检查更新…"
+},
+{
+"screen": "右键菜单与删除",
+"element": "菜单分组",
+"verdict": "change",
+"why": "导出单独一组",
+"change": "三组：任务｜文件｜删除"
+},
+{
+"screen": "右键菜单与删除",
+"element": "不可用项变灰",
+"verdict": "change",
+"why": "上下文菜单应隐藏",
+"change": "视图层过滤"
+},
+{
+"screen": "右键菜单与删除",
+"element": "在访达中显示重复",
+"verdict": "merge",
+"why": "出现两次",
+"change": "主操作是它时不进任务组"
+},
+{
+"screen": "右键菜单与删除",
+"element": "取消下载",
+"verdict": "change",
+"why": "说错阶段",
+"change": "取消任务"
+},
+{
+"screen": "右键菜单与删除",
+"element": "等选字幕来源入口",
+"verdict": "add",
+"why": "只有检查器能答",
+"change": "用自带字幕/用AI翻译"
+},
+{
+"screen": "右键菜单与删除",
+"element": "付费确认的重试",
+"verdict": "cut",
+"why": "同样花钱没提醒",
+"change": "删"
+},
+{
+"screen": "右键菜单与删除",
+"element": "共享…",
+"verdict": "add",
+"why": "访达有",
+"change": "单选有文件时"
+},
+{
+"screen": "右键菜单与删除",
+"element": "多选菜单",
+"verdict": "keep",
+"why": "只给批量有意义的",
+"change": "隐藏不可用项"
+},
+{
+"screen": "右键菜单与删除",
+"element": "空白处全部开始",
+"verdict": "change",
+"why": "大多数时候灰",
+"change": "有等待任务才显示"
+},
+{
+"screen": "右键菜单与删除",
+"element": "空白处新建下载",
+"verdict": "change",
+"why": "会弹浮层",
+"change": "加省略号"
+},
+{
+"screen": "右键菜单与删除",
+"element": "继续播放+从头播放",
+"verdict": "keep",
+"why": "12-14决定",
+"change": "不变"
+},
+{
+"screen": "右键菜单与删除",
+"element": "删除确认对话框",
+"verdict": "keep",
+"why": "撤不回",
+"change": "不变"
+},
+{
+"screen": "右键菜单与删除",
+"element": "单个删除标题",
+"verdict": "change",
+"why": "不说哪个",
+"change": "将\"%@\"移到废纸篓？"
+},
+{
+"screen": "右键菜单与删除",
+"element": "多选悄悄排除进行中",
+"verdict": "change",
+"why": "没交代",
+"change": "另有%d个正在处理，不会删除"
+},
+{
+"screen": "右键菜单与删除",
+"element": "Delete遇到进行中提示",
+"verdict": "change",
+"why": "像系统报错",
+"change": "任务还在进行，先取消再删除"
+},
+{
+"screen": "检查器",
+"element": "多选显示未选择",
+"verdict": "change",
+"why": "说法不对",
+"change": "已选N个视频"
+},
+{
+"screen": "检查器",
+"element": "第一组标题信息",
+"verdict": "change",
+"why": "没说是哪个视频",
+"change": "换成视频标题"
+},
+{
+"screen": "检查器",
+"element": "状态行",
+"verdict": "change",
+"why": "已完成无信息；出错无出路",
+"change": "已完成不显示；需要处理一句+修复按钮"
+},
+{
+"screen": "检查器",
+"element": "来源（导入显示未知）",
+"verdict": "change",
+"why": "像出错",
+"change": "没来源不显示"
+},
+{
+"screen": "检查器",
+"element": "添加时间",
+"verdict": "keep",
+"why": "区分同一天",
+"change": "不变"
+},
+{
+"screen": "检查器",
+"element": "格式行",
+"verdict": "cut",
+"why": "普通人用不上",
+"change": "删"
+},
+{
+"screen": "检查器",
+"element": "字幕行+平台自带字幕行",
+"verdict": "merge",
+"why": "重复",
+"change": "按钮并进字幕行，叫视频自带字幕"
+},
+{
+"screen": "检查器",
+"element": "识别模型",
+"verdict": "change",
+"why": "写的是模型名",
+"change": "标签改识别模型"
+},
+{
+"screen": "检查器",
+"element": "歌词参考行",
+"verdict": "change",
+"why": "服务名和内部说法",
+"change": "参考了公开歌词·改了N句"
+},
+{
+"screen": "检查器",
+"element": "等选字幕来源问题+按钮",
+"verdict": "keep",
+"why": "任务在等人",
+"change": "按钮改成对动词"
+},
+{
+"screen": "检查器",
+"element": "压字幕版过期+重新生成",
+"verdict": "keep",
+"why": "一键修好",
+"change": "不变"
+},
+{
+"screen": "检查器",
+"element": "置顶开关",
+"verdict": "move",
+"why": "整理类",
+"change": "移到标签组"
+},
+{
+"screen": "检查器",
+"element": "文件组每版本",
+"verdict": "keep",
+"why": "七月要看各版本大小可清理",
+"change": "不变"
+},
+{
+"screen": "检查器",
+"element": "内部文件行",
+"verdict": "cut",
+"why": "人做不了什么",
+"change": "不单列，算进合计"
+},
+{
+"screen": "检查器",
+"element": "在访达中显示/较早版本删除/导出删除",
+"verdict": "keep",
+"why": "唯一清理入口",
+"change": "不变"
+},
+{
+"screen": "检查器",
+"element": "没文件时说明",
+"verdict": "cut",
+"why": "失败条目不成立",
+"change": "整组不显示"
+},
+{
+"screen": "检查器",
+"element": "标签添加按钮",
+"verdict": "cut",
+"why": "回车已能添加",
+"change": "删"
+},
+{
+"screen": "检查器",
+"element": "备注",
+"verdict": "keep",
+"why": "自动保存",
+"change": "不变"
+},
+{
+"screen": "检查器",
+"element": "底部移到废纸篓",
+"verdict": "cut",
+"why": "第四个删除入口",
+"change": "删"
+},
+{
+"screen": "检查器",
+"element": "写死间距",
+"verdict": "change",
+"why": "没走token",
+"change": "Spacing.sm/md"
+},
+{
+"screen": "重新处理sheet",
+"element": "自画标题和底部按钮",
+"verdict": "keep",
+"why": "sheet无标题栏",
+"change": "不变"
+},
+{
+"screen": "重新处理sheet",
+"element": "第一组视频标题",
+"verdict": "keep",
+"why": "说明改哪个",
+"change": "不变"
+},
+{
+"screen": "重新处理sheet",
+"element": "字幕四选一",
+"verdict": "replace-with-system",
+"why": "和浮层两套讲法",
+"change": "三选一分段+译成菜单"
+},
+{
+"screen": "重新处理sheet",
+"element": "两条重复脚注",
+"verdict": "cut",
+"why": "同一承诺说两遍",
+"change": "只留一条"
+},
+{
+"screen": "重新处理sheet",
+"element": "更多选项折叠",
+"verdict": "keep",
+"why": "进阶默认收起",
+"change": "不变"
+},
+{
+"screen": "重新处理sheet",
+"element": "画质/语言/样式/识别/格式/模型说明",
+"verdict": "keep",
+"why": "重新处理会改的",
+"change": "不变"
+},
+{
+"screen": "重新处理sheet",
+"element": "将要进行步骤",
+"verdict": "change",
+"why": "图标无信息；无变化时多一句",
+"change": "只用文字；无变化整组不显示"
+},
+{
+"screen": "重新处理sheet",
+"element": "不能进行原因",
+"verdict": "keep",
+"why": "说为什么",
+"change": "不变"
+},
+{
+"screen": "重新处理sheet",
+"element": "画面翻译/名词注释开关",
+"verdict": "add",
+"why": "浮层有这里没有",
+"change": "只在不动引擎时做"
+},
+{
+"screen": "备份与找回sheet",
+"element": "从备份恢复结构",
+"verdict": "keep",
+"why": "唯一找回路径",
+"change": "确认按钮改恢复，说明缩短"
+},
+{
+"screen": "备份与找回sheet",
+"element": "不能恢复的行",
+"verdict": "keep",
+"why": "看得见选不了",
+"change": "不变"
+},
+{
+"screen": "备份与找回sheet",
+"element": "备份行悬停文件名",
+"verdict": "cut",
+"why": "内部名",
+"change": "删"
+},
+{
+"screen": "备份与找回sheet",
+"element": "找回标题/说明/列表",
+"verdict": "change",
+"why": "说明重复标题",
+"change": "文案见表"
+},
+{
+"screen": "备份与找回sheet",
+"element": "以后再说",
+"verdict": "change",
+"why": "点了就永久不再弹",
+"change": "取消"
+},
+{
+"screen": "备份与找回sheet",
+"element": "加入资料库按钮样式",
+"verdict": "change",
+"why": "两个sheet不一致",
+"change": "只留defaultAction"
+},
+{
+"screen": "备份与找回sheet",
+"element": "找回后无反馈",
+"verdict": "add",
+"why": "sheet直接消失",
+"change": "已加入N个视频"
+},
+{
+"screen": "备份与找回sheet",
+"element": "自动扫描出错提示",
+"verdict": "change",
+"why": "扫描只读也不能重试",
+"change": "只写日志"
+},
+{
+"screen": "首页（TV1）",
+"element": "需要处理提示条",
+"verdict": "add",
+"why": "出错只在这里",
+"change": "有才出现"
+},
+{
+"screen": "首页（TV1）",
+"element": "大图区",
+"verdict": "add",
+"why": "一进来就能接着看",
+"change": "沿用TV方案，不自动轮播"
+},
+{
+"screen": "首页（TV1）",
+"element": "白底主按钮",
+"verdict": "add",
+"why": "一屏一个主按钮，不用蓝",
+"change": "播放/继续播放·剩N分钟"
+},
+{
+"screen": "首页（TV1）",
+"element": "大图…圆形玻璃",
+"verdict": "add",
+"why": "次要动作",
+"change": "沿用"
+},
+{
+"screen": "首页（TV1）",
+"element": "大图标题字号",
+"verdict": "change",
+"why": "40pt写死",
+"change": "先试.largeTitle加粗，上屏定"
+},
+{
+"screen": "首页（TV1）",
+"element": "货架（继续观看/正在处理/最近添加/置顶/标签）",
+"verdict": "add",
+"why": "看片导向",
+"change": "少于3个的排不显示"
+},
+{
+"screen": "首页（TV1）",
+"element": "货架卡片",
+"verdict": "add",
+"why": "16:9两行标题",
+"change": "Radius.cover，间距Spacing.xxl"
+},
+{
+"screen": "首页（TV1）",
+"element": "卡片悬停播放和…",
+"verdict": "add",
+"why": "Mac版TV做法",
+"change": "键盘焦点同样出现"
+},
+{
+"screen": "首页（TV1）",
+"element": "首页工具栏",
+"verdict": "add",
+"why": "无选中项",
+"change": "[任务、＋]｜搜索"
+},
+{
+"screen": "首页（TV1）",
+"element": "首页空状态",
+"verdict": "add",
+"why": "同资料库空状态",
+"change": "还没有视频/新建下载…"
+},
+{
+"screen": "详情页（TV2）",
+"element": "大图",
+"verdict": "add",
+"why": "认得出是哪个",
+"change": "只压暗这一块"
+},
+{
+"screen": "详情页（TV2）",
+"element": "标题与信息行与标签",
+"verdict": "add",
+"why": "第一屏只放看片用的",
+"change": "不写编码名"
+},
+{
+"screen": "详情页（TV2）",
+"element": "白底主按钮+进度线",
+"verdict": "add",
+"why": "唯一主按钮",
+"change": "沿用"
+},
+{
+"screen": "详情页（TV2）",
+"element": "圆形玻璃次要按钮",
+"verdict": "add",
+"why": "次要动作一排",
+"change": "从头播放/置顶/共享/…"
+},
+{
+"screen": "详情页（TV2）",
+"element": "…菜单",
+"verdict": "add",
+"why": "低频操作",
+"change": "含导出"
+},
+{
+"screen": "详情页（TV2）",
+"element": "简介/版本排/同标签排",
+"verdict": "add",
+"why": "有数据才显示",
+"change": "沿用"
+},
+{
+"screen": "详情页（TV2）",
+"element": "处理中步骤列表",
+"verdict": "add",
+"why": "按实际步骤",
+"change": "沿用"
+},
+{
+"screen": "详情页（TV2）",
+"element": "需要处理/文件夹不可用",
+"verdict": "add",
+"why": "一句+一个按钮",
+"change": "沿用"
+},
+{
+"screen": "详情页（TV2）",
+"element": "详情页工具栏",
+"verdict": "add",
+"why": "D9",
+"change": "[任务、＋]｜[共享]｜[显示简介]，不放导出"
+},
+{
+"screen": "添加浮层",
+"element": "链接预览+修改",
+"verdict": "keep",
+"why": "确认粘的是哪个",
+"change": "不变"
+},
+{
+"screen": "添加浮层",
+"element": "链接输入框",
+"verdict": "keep",
+"why": "系统输入框",
+"change": "不变"
+},
+{
+"screen": "添加浮层",
+"element": "三选一方块不预选",
+"verdict": "keep",
+"why": "七月定；系统无此控件",
+"change": "不叠玻璃"
+},
+{
+"screen": "添加浮层",
+"element": "数字描边胶囊",
+"verdict": "change",
+"why": "额外装饰",
+"change": "只留数字"
+},
+{
+"screen": "添加浮层",
+"element": "方块说明小字",
+"verdict": "change",
+"why": "另存会误导",
+"change": "视频不动，字幕可开关"
+},
+{
+"screen": "添加浮层",
+"element": "不可用原因行",
+"verdict": "cut",
+"why": "永不显示",
+"change": "删键和测试"
+},
+{
+"screen": "添加浮层",
+"element": "无效键提示音",
+"verdict": "keep",
+"why": "Mac惯例",
+"change": "不变"
+},
+{
+"screen": "添加浮层",
+"element": "翻译没设置一行+设置翻译…",
+"verdict": "change",
+"why": "悬停只复述",
+"change": "去悬停"
+},
+{
+"screen": "添加浮层",
+"element": "识别没准备好",
+"verdict": "change",
+"why": "太长、按钮叫法不一",
+"change": "都还不能用/设置识别…"
+},
+{
+"screen": "添加浮层",
+"element": "译成菜单",
+"verdict": "keep",
+"why": "记住上次",
+"change": "不变"
+},
+{
+"screen": "添加浮层",
+"element": "画质菜单",
+"verdict": "change",
+"why": "选项技术写法；和设置打架",
+"change": "最高/4K/1440p/1080p/720p，写回设置"
+},
+{
+"screen": "添加浮层",
+"element": "画面翻译复选框+隐私确认",
+"verdict": "change",
+"why": "两处问法不同",
+"change": "统一画面翻译要上传截图吗？"
+},
+{
+"screen": "添加浮层",
+"element": "名词注释复选框",
+"verdict": "change",
+"why": "悬停没说该做什么",
+"change": "新键提示怎么变可用"
+},
+{
+"screen": "添加浮层",
+"element": "开着时粘贴追加",
+"verdict": "keep",
+"why": "连续粘",
+"change": "不变"
+},
+{
+"screen": "添加浮层",
+"element": "播放页触发绕法",
+"verdict": "change",
+"why": "先跳走再等0.35秒",
+"change": "播放页用sheet，随D10"
+},
+{
+"screen": "添加中链接卡",
+"element": "卡片标题原始链接",
+"verdict": "change",
+"why": "协议头和www是噪音",
+"change": "去掉，中间截断"
+},
+{
+"screen": "添加中链接卡",
+"element": "封面占位",
+"verdict": "keep",
+"why": "读完无缝换",
+"change": "不变"
+},
+{
+"screen": "添加中链接卡",
+"element": "等待读取",
+"verdict": "change",
+"why": "同一件事两个词",
+"change": "排队中，中性色"
+},
+{
+"screen": "添加中链接卡",
+"element": "正在读取链接…",
+"verdict": "change",
+"why": "标题已是链接",
+"change": "正在读取…"
+},
+{
+"screen": "添加中链接卡",
+"element": "失败原因下载器原文",
+"verdict": "change",
+"why": "英文看不懂",
+"change": "分类过的分支改人话，原文进detail"
+},
+{
+"screen": "添加中链接卡",
+"element": "缺少下载组件%@",
+"verdict": "change",
+"why": "组件名技术词",
+"change": "需要先安装下载组件"
+},
+{
+"screen": "添加中链接卡",
+"element": "修复按钮检查下载组件…",
+"verdict": "change",
+"why": "自动那条不开界面",
+"change": "按修复类型分三种叫法"
+},
+{
+"screen": "添加中链接卡",
+"element": "不支持链接的重试",
+"verdict": "cut",
+"why": "必定再失败",
+"change": "只留拷贝链接/移除"
+},
+{
+"screen": "添加中链接卡",
+"element": "右键菜单",
+"verdict": "keep",
+"why": "修复排第一",
+"change": "不变"
+},
+{
+"screen": "添加中链接卡",
+"element": "部分视图看不见",
+"verdict": "add",
+"why": "粘了没反应",
+"change": "读取中的进任务浮层和圆环"
+},
+{
+"screen": "任务浮层",
+"element": "空闲状态",
+"verdict": "change",
+"why": "说明句解释界面；图标和已完成撞",
+"change": "只留标题，约120高"
+},
+{
+"screen": "任务浮层",
+"element": "行缩略图",
+"verdict": "change",
+"why": "尺寸不在token，导入视频无封面",
+"change": "Thumbnail.row，传videoFileURL，标题也可点"
+},
+{
+"screen": "任务浮层",
+"element": "标题/进度条/完整说明",
+"verdict": "keep",
+"why": "诊断细节放这里",
+"change": "不变"
+},
+{
+"screen": "任务浮层",
+"element": "失败一句+修复按钮",
+"verdict": "keep",
+"why": "目标体验第4条",
+"change": "付费确认不再有重试"
+},
+{
+"screen": "任务浮层",
+"element": "暂停/取消纯图标",
+"verdict": "change",
+"why": "取消下载说错",
+"change": "help取消任务"
+},
+{
+"screen": "任务浮层",
+"element": "等选字幕来源行",
+"verdict": "add",
+"why": "现在没按钮",
+"change": "两个小按钮"
+},
+{
+"screen": "任务浮层",
+"element": "识别模型下载行",
+"verdict": "add",
+"why": "1GB下载没处看",
+"change": "识别模型42%+完成提示"
+},
+{
+"screen": "Dock与通知",
+"element": "Dock进度条",
+"verdict": "keep",
+"why": "关窗后唯一进度",
+"change": "不变"
+},
+{
+"screen": "Dock与通知",
+"element": "Dock红角标",
+"verdict": "cut",
+"why": "红角标读作待看；含暂停",
+"change": "删（待批）"
+},
+{
+"screen": "Dock与通知",
+"element": "单个完成通知",
+"verdict": "keep",
+"why": "最常见",
+"change": "不变"
+},
+{
+"screen": "Dock与通知",
+"element": "多个完成正文",
+"verdict": "change",
+"why": "重复标题",
+"change": "%@等%d个视频"
+},
+{
+"screen": "Dock与通知",
+"element": "字幕没做完正文",
+"verdict": "change",
+"why": "术语；单个时不提",
+"change": "%d个视频的字幕没做完"
+},
+{
+"screen": "Dock与通知",
+"element": "有失败的批次",
+"verdict": "add",
+"why": "失败不提",
+"change": "另有%d个需要处理；全失败需改引擎"
+},
+{
+"screen": "Dock与通知",
+"element": "等选字幕来源通知",
+"verdict": "keep",
+"why": "任务停下等人",
+"change": "不变"
+},
+{
+"screen": "Dock与通知",
+"element": "防休眠",
+"verdict": "keep",
+"why": "长下载不能断",
+"change": "不变"
+},
+{
+"screen": "轻提示与拖放",
+"element": "玻璃容器",
+"verdict": "keep",
+"why": "唯一不打断的反馈",
+"change": "改过时注释"
+},
+{
+"screen": "轻提示与拖放",
+"element": "提示位置",
+"verdict": "move",
+"why": "播放页压在播放条上",
+"change": "挂详情栏；播放页顶部"
+},
+{
+"screen": "轻提示与拖放",
+"element": "固定4秒",
+"verdict": "change",
+"why": "长警告读不完",
+"change": "信息4秒警告8秒"
+},
+{
+"screen": "轻提示与拖放",
+"element": "信息类i图标",
+"verdict": "cut",
+"why": "不加意思",
+"change": "删"
+},
+{
+"screen": "轻提示与拖放",
+"element": "关闭按钮",
+"verdict": "keep",
+"why": "长警告会挡",
+"change": "不变"
+},
+{
+"screen": "轻提示与拖放",
+"element": "VTT保存/移到废纸篓成功提示",
+"verdict": "cut",
+"why": "结果可见",
+"change": "删"
+},
+{
+"screen": "轻提示与拖放",
+"element": "警告拼系统原文",
+"verdict": "change",
+"why": "看不懂",
+"change": "只说结果，原文进日志"
+},
+{
+"screen": "轻提示与拖放",
+"element": "导出被拦说清理",
+"verdict": "change",
+"why": "说错动作",
+"change": "新键结束后再导出"
+},
+{
+"screen": "轻提示与拖放",
+"element": "拖放提示",
+"verdict": "change",
+"why": "命令名太正式",
+"change": "松开即可下载/导入，内边距token"
+},
+{
+"screen": "轻提示与拖放",
+"element": "拖入无链接无反应",
+"verdict": "add",
+"why": "像坏了",
+"change": "没有找到视频链接"
+},
+{
+"screen": "登录窗口",
+"element": "标题",
+"verdict": "keep",
+"why": "说清站点和动作",
+"change": "不变"
+},
+{
+"screen": "登录窗口",
+"element": "副标题/状态/横幅三层",
+"verdict": "change",
+"why": "同一件事说几遍",
+"change": "登录只显示已登录；验证只留副标题"
+},
+{
+"screen": "登录窗口",
+"element": "取消/完成",
+"verdict": "keep",
+"why": "sheet一对；完成会重新检查",
+"change": "拒绝文案缩短"
+},
+{
+"screen": "登录窗口",
+"element": "返回/重新载入",
+"verdict": "keep",
+"why": "卡住时用",
+"change": "不变"
+},
+{
+"screen": "登录窗口",
+"element": "域名小字",
+"verdict": "keep",
+"why": "防钓鱼",
+"change": "不变"
+},
+{
+"screen": "登录窗口",
+"element": "加载转圈",
+"verdict": "keep",
+"why": "无字转圈",
+"change": "不变"
+},
+{
+"screen": "登录窗口",
+"element": "在浏览器中打开",
+"verdict": "cut",
+"why": "下载不读浏览器登录，死路",
+"change": "删"
+},
+{
+"screen": "登录窗口",
+"element": "加载失败横幅",
+"verdict": "change",
+"why": "没说点哪",
+"change": "点重新载入"
+},
+{
+"screen": "播放页画面",
+"element": "系统浮动播放条",
+"verdict": "keep",
+"why": "熟悉操作现成",
+"change": "不开AVPlayerView全屏"
+},
+{
+"screen": "播放页画面",
+"element": "黑底",
+"verdict": "keep",
+"why": "看片不分心",
+"change": "不变"
+},
+{
+"screen": "播放页画面",
+"element": "软字幕层",
+"verdict": "keep",
+"why": "系统字幕轨做不到双语描边",
+"change": "TV3b避开播放条"
+},
+{
+"screen": "播放页画面",
+"element": "画面翻译标签层",
+"verdict": "keep",
+"why": "贴着原文",
+"change": "不变"
+},
+{
+"screen": "播放页画面",
+"element": "续播提示",
+"verdict": "keep",
+"why": "12-14决定",
+"change": "TV3b比clear"
+},
+{
+"screen": "播放页画面",
+"element": "加载转圈",
+"verdict": "change",
+"why": "每次闪一下",
+"change": "2秒后才淡入"
+},
+{
+"screen": "播放页画面",
+"element": "打开失败状态",
+"verdict": "add",
+"why": "黑屏无说明",
+"change": "这个视频打不开"
+},
+{
+"screen": "播放页画面",
+"element": "Esc",
+"verdict": "change",
+"why": "全屏时退到资料库",
+"change": "先退全屏再退一层"
+},
+{
+"screen": "播放页画面",
+"element": "全屏工具栏",
+"verdict": "add",
+"why": "D8推荐",
+"change": "onHover"
+},
+{
+"screen": "播放页画面",
+"element": "侧边栏",
+"verdict": "change",
+"why": "看片用不上",
+"change": "进入收起退出恢复"
+},
+{
+"screen": "播放页画面",
+"element": "播放中添加链接",
+"verdict": "change",
+"why": "会停播",
+"change": "播放页sheet"
+},
+{
+"screen": "播放页画面",
+"element": "轻提示位置",
+"verdict": "move",
+"why": "压播放条",
+"change": "顶部"
+},
+{
+"screen": "播放页画面",
+"element": "空格",
+"verdict": "add",
+"why": "焦点在列表时不暂停",
+"change": "PlayerPage层onKeyPress"
+},
+{
+"screen": "播放页画面",
+"element": "正在播放信息",
+"verdict": "add",
+"why": "媒体键控制中心",
+"change": "MPNowPlayingInfoCenter"
+},
+{
+"screen": "播放页工具栏",
+"element": "窗口标题=视频标题",
+"verdict": "keep",
+"why": "窗口菜单靠它",
+"change": "不变"
+},
+{
+"screen": "播放页工具栏",
+"element": "副标题=域名",
+"verdict": "cut",
+"why": "看片用不上抢宽度",
+"change": "删"
+},
+{
+"screen": "播放页工具栏",
+"element": "字幕四段控件+画面翻译菜单",
+"verdict": "merge",
+"why": "最宽一项、常灰；菜单从不禁用",
+"change": "一个字幕菜单（待D8 A/B）"
+},
+{
+"screen": "播放页工具栏",
+"element": "共享",
+"verdict": "keep",
+"why": "系统面板",
+"change": "不变"
+},
+{
+"screen": "播放页工具栏",
+"element": "导出",
+"verdict": "cut",
+"why": "图标几乎一样，看片少用，别处有",
+"change": "删（待批）"
+},
+{
+"screen": "播放页工具栏",
+"element": "显示字幕稿",
+"verdict": "keep",
+"why": "12-14决定",
+"change": "不变"
+},
+{
+"screen": "播放页工具栏",
+"element": "常态悬停提示",
+"verdict": "cut",
+"why": "复述按钮上的字",
+"change": "只在不能用时提示"
+},
+{
+"screen": "播放页检查器",
+"element": "标签切换",
+"verdict": "keep",
+"why": "HIG推荐分段",
+"change": "画面文字→画面翻译，信息→简介"
+},
+{
+"screen": "播放页检查器",
+"element": "检查器宽度",
+"verdict": "change",
+"why": "两页不同会跳",
+"change": "Layout.inspectorWidth"
+},
+{
+"screen": "播放页检查器",
+"element": "字幕稿搜索框（自画）",
+"verdict": "replace-with-system",
+"why": "和系统搜索框不一致",
+"change": "NSSearchField，放后面做"
+},
+{
+"screen": "播放页检查器",
+"element": "当前句高亮",
+"verdict": "change",
+"why": "两块蓝分不清",
+"change": "加粗+中性底，选中照旧"
+},
+{
+"screen": "播放页检查器",
+"element": "句子行",
+"verdict": "keep",
+"why": "对照学习",
+"change": "已修改和歌词合一行"
+},
+{
+"screen": "播放页检查器",
+"element": "单击跳播/方向键选句",
+"verdict": "keep",
+"why": "字幕稿就是目录",
+"change": "不变"
+},
+{
+"screen": "播放页检查器",
+"element": "回到当前按钮",
+"verdict": "change",
+"why": "箭头方向固定",
+"change": "按位置换箭头，回到当前句"
+},
+{
+"screen": "播放页检查器",
+"element": "右键菜单",
+"verdict": "keep",
+"why": "Mac标准入口",
+"change": "复制→拷贝，改回识别结果"
+},
+{
+"screen": "播放页检查器",
+"element": "逐句编辑",
+"verdict": "keep",
+"why": "同访达改名",
+"change": "不变"
+},
+{
+"screen": "播放页检查器",
+"element": "编辑框悬停",
+"verdict": "cut",
+"why": "标准行为",
+"change": "删"
+},
+{
+"screen": "播放页检查器",
+"element": "留空红字",
+"verdict": "keep",
+"why": "唯一会丢修改",
+"change": "不变"
+},
+{
+"screen": "播放页检查器",
+"element": "还原全部确认",
+"verdict": "change",
+"why": "取消按钮跟包语言",
+"change": "加显式取消，说明缩短"
+},
+{
+"screen": "播放页检查器",
+"element": "没有字幕",
+"verdict": "replace-with-system",
+"why": "一行灰字没出路",
+"change": "ContentUnavailableView+重新处理…"
+},
+{
+"screen": "播放页检查器",
+"element": "字幕制作中",
+"verdict": "add",
+"why": "误说没有字幕",
+"change": "转圈+步骤名+liveDetail"
+},
+{
+"screen": "播放页检查器",
+"element": "不能修改无说明",
+"verdict": "add",
+"why": "不知道为什么灰",
+"change": "右键顶部禁用说明项"
+},
+{
+"screen": "播放页检查器",
+"element": "显示全部复选框",
+"verdict": "keep",
+"why": "过滤开关惯例",
+"change": "不变"
+},
+{
+"screen": "播放页检查器",
+"element": "某层已关闭+打开",
+"verdict": "keep",
+"why": "说清画面为什么没有",
+"change": "不变"
+},
+{
+"screen": "播放页检查器",
+"element": "每行迷你开关",
+"verdict": "change",
+"why": "同面板两种样式",
+"change": "checkbox"
+},
+{
+"screen": "播放页检查器",
+"element": "行内原因",
+"verdict": "keep",
+"why": "面板目的",
+"change": "文案改"
+},
+{
+"screen": "播放页检查器",
+"element": "未翻译占位",
+"verdict": "keep",
+"why": "要先补译文",
+"change": "不变"
+},
+{
+"screen": "播放页检查器",
+"element": "双击修改/右键",
+"verdict": "keep",
+"why": "和字幕稿同规则",
+"change": "不变"
+},
+{
+"screen": "播放页检查器",
+"element": "名词注释行",
+"verdict": "keep",
+"why": "要能检查拿掉",
+"change": "不变"
+},
+{
+"screen": "播放页检查器",
+"element": "查看来源safari图标",
+"verdict": "change",
+"why": "不一定是Safari；有使用限制",
+"change": "arrow.up.forward.square"
+},
+{
+"screen": "播放页检查器",
+"element": "移除/恢复注释",
+"verdict": "keep",
+"why": "可逆",
+"change": "不变"
+},
+{
+"screen": "播放页检查器",
+"element": "画面翻译列表为空",
+"verdict": "replace-with-system",
+"why": "无下一步",
+"change": "ContentUnavailableView+显示全部"
+},
+{
+"screen": "不能在这里播放页",
+"element": "模糊封面背景",
+"verdict": "keep",
+"why": "认得出，和黑底连成片",
+"change": "不变"
+},
+{
+"screen": "不能在这里播放页",
+"element": "自排VStack",
+"verdict": "replace-with-system",
+"why": "正是ContentUnavailableView的事",
+"change": "换系统"
+},
+{
+"screen": "不能在这里播放页",
+"element": "说明文字",
+"verdict": "change",
+"why": "编码名、状态词、转换中不说",
+"change": "按转换中→解不了→封装→不见→处理中顺序"
+},
+{
+"screen": "不能在这里播放页",
+"element": "用其他App打开",
+"verdict": "keep",
+"why": "唯一看得到画面",
+"change": "不变"
+},
+{
+"screen": "不能在这里播放页",
+"element": "用默认App打开",
+"verdict": "change",
+"why": "句式不一",
+"change": "用默认App打开"
+},
+{
+"screen": "不能在这里播放页",
+"element": "在访达中显示（无外部播放器）",
+"verdict": "change",
+"why": "到访达也放不了",
+"change": "主按钮转换格式"
+},
+{
+"screen": "不能在这里播放页",
+"element": "修复按钮",
+"verdict": "keep",
+"why": "同卡片主操作",
+"change": "不变"
+},
+{
+"screen": "不能在这里播放页",
+"element": "进度条无数字",
+"verdict": "change",
+"why": "和卡片说法对不上",
+"change": "副句给百分比和剩余"
+},
+{
+"screen": "设置外壳",
+"element": "6个标签页",
+"verdict": "change",
+"why": "关于页的内容别处都有",
+"change": "5页"
+},
+{
+"screen": "设置外壳",
+"element": "标签图标",
+"verdict": "keep",
+"why": "macOS标准",
+"change": "删info.circle"
+},
+{
+"screen": "设置外壳",
+"element": "窗口标题固定设置",
+"verdict": "change",
+"why": "HIG要求跟着页变",
+"change": "跟当前页"
+},
+{
+"screen": "设置外壳",
+"element": "每次回到通用",
+"verdict": "change",
+"why": "HIG要求恢复上次",
+"change": "@SceneStorage"
+},
+{
+"screen": "设置外壳",
+"element": "窗口可拉伸可最小化",
+"verdict": "change",
+"why": "HIG要求禁用",
+"change": "固定宽，禁用最小化全屏"
+},
+{
+"screen": "设置外壳",
+"element": "底部提示条",
+"verdict": "change",
+"why": "成功也橙色、离出错处远、不能关",
+"change": "只留保存失败+关闭"
+},
+{
+"screen": "设置外壳",
+"element": "改了就保存",
+"verdict": "keep",
+"why": "macOS惯例",
+"change": "不变"
+},
+{
+"screen": "设置·通用",
+"element": "语言段标题",
+"verdict": "cut",
+"why": "重复行名",
+"change": "删"
+},
+{
+"screen": "设置·通用",
+"element": "界面语言+说明",
+"verdict": "keep",
+"why": "翻译App易混淆两种语言",
+"change": "说明缩短"
+},
+{
+"screen": "设置·通用",
+"element": "完成提醒段标题与脚注",
+"verdict": "cut",
+"why": "实现细节",
+"change": "删"
+},
+{
+"screen": "设置·通用",
+"element": "完成时通知我",
+"verdict": "change",
+"why": "系统关了看不出",
+"change": "加被拒提示+打开通知设置…"
+},
+{
+"screen": "设置·通用",
+"element": "输出格式",
+"verdict": "keep",
+"why": "唯一能改格式处",
+"change": "说明缩短"
+},
+{
+"screen": "设置·通用",
+"element": "画质",
+"verdict": "change",
+"why": "浮层用过就失效",
+"change": "只存一份（待批）"
+},
+{
+"screen": "设置·通用",
+"element": "默认字幕",
+"verdict": "cut",
+"why": "浮层每次覆盖，违背不预填",
+"change": "删界面，键保留"
+},
+{
+"screen": "设置·通用",
+"element": "目标语言（重复）",
+"verdict": "cut",
+"why": "两控件一件事",
+"change": "只留字幕与翻译"
+},
+{
+"screen": "设置·通用",
+"element": "新下载段脚注",
+"verdict": "cut",
+"why": "不成立",
+"change": "删，标题改新下载"
+},
+{
+"screen": "设置·通用",
+"element": "版本+检查更新…",
+"verdict": "move",
+"why": "关于页撤掉",
+"change": "移到通用末尾"
+},
+{
+"screen": "设置·通用",
+"element": "有新版本行",
+"verdict": "add",
+"why": "角标点进来看不到新版在哪",
+"change": "有新版本[查看更新…]"
+},
+{
+"screen": "设置·通用",
+"element": "有任务时拒绝检查",
+"verdict": "change",
+"why": "文案技术",
+"change": "先改文案"
+},
+{
+"screen": "设置·字幕与翻译",
+"element": "段落顺序",
+"verdict": "change",
+"why": "翻译服务在第7段",
+"change": "翻译→字幕来源→字幕外观→高级"
+},
+{
+"screen": "设置·字幕与翻译",
+"element": "目标语言+翻译服务",
+"verdict": "keep",
+"why": "要翻译就得选",
+"change": "放第一段"
+},
+{
+"screen": "设置·字幕与翻译",
+"element": "系统翻译状态行",
+"verdict": "keep",
+"why": "一个事实一个动作",
+"change": "文案去技术词"
+},
+{
+"screen": "设置·字幕与翻译",
+"element": "API编辑区",
+"verdict": "keep",
+"why": "配置要这四样",
+"change": "删检查前提示；失败说人话"
+},
+{
+"screen": "设置·字幕与翻译",
+"element": "视频自带字幕时",
+"verdict": "move",
+"why": "决定花不花钱属于翻译",
+"change": "移到翻译段，选项改名"
+},
+{
+"screen": "设置·字幕与翻译",
+"element": "字幕来源选择器",
+"verdict": "change",
+"why": "段标题和选择器两个名字",
+"change": "段标题字幕来源"
+},
+{
+"screen": "设置·字幕与翻译",
+"element": "本机识别状态行",
+"verdict": "keep",
+"why": "说清能不能用",
+"change": "标签+值写法"
+},
+{
+"screen": "设置·字幕与翻译",
+"element": "识别模型[管理…]",
+"verdict": "keep",
+"why": "七月定",
+"change": "不变"
+},
+{
+"screen": "设置·字幕与翻译",
+"element": "歌曲参考公开歌词开关",
+"verdict": "change",
+"why": "单独成段、说明太长",
+"change": "进字幕来源段，副标题一句"
+},
+{
+"screen": "设置·字幕与翻译",
+"element": "字幕大小/位置/颜色",
+"verdict": "keep",
+"why": "播放和压制都用",
+"change": "脚注改正确"
+},
+{
+"screen": "设置·字幕与翻译",
+"element": "译文字幕样式",
+"verdict": "change",
+"why": "像播放设置",
+"change": "压进画面的字幕"
+},
+{
+"screen": "设置·字幕与翻译",
+"element": "预览",
+"verdict": "keep",
+"why": "不用真做视频",
+"change": "去装饰图标"
+},
+{
+"screen": "设置·字幕与翻译",
+"element": "画面翻译发送",
+"verdict": "move",
+"why": "事后改主意用",
+"change": "高级段，画面翻译时上传"
+},
+{
+"screen": "设置·字幕与翻译",
+"element": "原声语言+翻译规划",
+"verdict": "move",
+"why": "代码注释自称高级",
+"change": "高级段，各自副标题"
+},
+{
+"screen": "设置·字幕与翻译",
+"element": "以前另配的服务",
+"verdict": "keep",
+"why": "只有旧配置才出现",
+"change": "放高级段末尾"
+},
+{
+"screen": "设置·字幕与翻译",
+"element": "云端识别段",
+"verdict": "move",
+"why": "识别服务配置",
+"change": "移到语音识别"
+},
+{
+"screen": "设置·字幕与翻译",
+"element": "新装默认翻译服务",
+"verdict": "change",
+"why": "默认没密钥会被拦",
+"change": "新装默认系统翻译（待批）"
+},
+{
+"screen": "设置·语音识别",
+"element": "模型列表说明词",
+"verdict": "change",
+"why": "两个都写最准",
+"change": "排成刻度"
+},
+{
+"screen": "设置·语音识别",
+"element": "推荐胶囊",
+"verdict": "replace-with-system",
+"why": "唯一自画徽章",
+"change": "接在说明行末"
+},
+{
+"screen": "设置·语音识别",
+"element": "每行状态控件",
+"verdict": "keep",
+"why": "一个状态一个动作",
+"change": "进度宽度token"
+},
+{
+"screen": "设置·语音识别",
+"element": "空间不足按钮",
+"verdict": "change",
+"why": "像灰字的按钮",
+"change": "置灰下载+橙色说明，自动重查"
+},
+{
+"screen": "设置·语音识别",
+"element": "…菜单删除+确认",
+"verdict": "keep",
+"why": "不易误点",
+"change": "不变"
+},
+{
+"screen": "设置·语音识别",
+"element": "列表脚注",
+"verdict": "keep",
+"why": "隐私与清理依据",
+"change": "不变"
+},
+{
+"screen": "设置·语音识别",
+"element": "自定义模型段",
+"verdict": "change",
+"why": "多数人无用",
+"change": "添加模型…并入列表末行，段有内容才出"
+},
+{
+"screen": "设置·语音识别",
+"element": "Hugging Face面板",
+"verdict": "keep",
+"why": "下载前确认大小校验",
+"change": "内边距token"
+},
+{
+"screen": "设置·语音识别",
+"element": "旧版手选文件行",
+"verdict": "keep",
+"why": "如实说正在用哪个",
+"change": "不变"
+},
+{
+"screen": "设置·语音识别",
+"element": "全部删除识别模型",
+"verdict": "move",
+"why": "和存储页重复",
+"change": "从存储移来"
+},
+{
+"screen": "设置·语音识别",
+"element": "云端识别段",
+"verdict": "move",
+"why": "识别集中一页",
+"change": "放最后，脚注改正确"
+},
+{
+"screen": "设置·语音识别",
+"element": "云端识别检查连接",
+"verdict": "add",
+"why": "填错要等开跑才知道",
+"change": "仅Core已有免费探测时做"
+},
+{
+"screen": "设置·账号",
+"element": "段标题站点登录",
+"verdict": "cut",
+"why": "页名已说明",
+"change": "删"
+},
+{
+"screen": "设置·账号",
+"element": "站点行",
+"verdict": "keep",
+"why": "状态和唯一动作同一行",
+"change": "副标题系统写法"
+},
+{
+"screen": "设置·账号",
+"element": "脚注",
+"verdict": "change",
+"why": "可更短",
+"change": "有的视频要登录后才能下载…"
+},
+{
+"screen": "设置·账号",
+"element": "清除所有登录…",
+"verdict": "change",
+"why": "多数时候重复；说明出现两次",
+"change": "有登录才显示，说明只在确认框"
+},
+{
+"screen": "设置·账号",
+"element": "退出登录确认",
+"verdict": "keep",
+"why": "不可撤销",
+"change": "说明缩短"
+},
+{
+"screen": "设置·存储与组件",
+"element": "保存位置+三按钮",
+"verdict": "change",
+"why": "按钮比项本身重",
+"change": "一行+文件夹弹出菜单"
+},
+{
+"screen": "设置·存储与组件",
+"element": "下载组件详细行",
+"verdict": "change",
+"why": "技术词最多，目标是不用管",
+"change": "一行摘要+详细信息…sheet"
+},
+{
+"screen": "设置·存储与组件",
+"element": "ffmpeg行+脚注",
+"verdict": "change",
+"why": "正常时做不了什么",
+"change": "只在缺失/不能压字幕时出"
+},
+{
+"screen": "设置·存储与组件",
+"element": "组件记录提示",
+"verdict": "cut",
+"why": "App自己修",
+"change": "只进诊断"
+},
+{
+"screen": "设置·存储与组件",
+"element": "下载的视频占用",
+"verdict": "merge",
+"why": "点不了",
+"change": "并进保存位置"
+},
+{
+"screen": "设置·存储与组件",
+"element": "本机识别文件删除",
+"verdict": "change",
+"why": "和语音识别页重复",
+"change": "识别模型[管理…]"
+},
+{
+"screen": "设置·存储与组件",
+"element": "识别缓存",
+"verdict": "keep",
+"why": "只有这里能腾",
+"change": "改名，确认框分开"
+},
+{
+"screen": "设置·存储与组件",
+"element": "应用数据",
+"verdict": "cut",
+"why": "只是数字",
+"change": "删"
+},
+{
+"screen": "设置·存储与组件",
+"element": "存储脚注与成功反馈",
+"verdict": "cut",
+"why": "结果已可见",
+"change": "删，失败才说"
+},
+{
+"screen": "设置·关于（撤掉）",
+"element": "当前版本+检查更新",
+"verdict": "move",
+"why": "不该单独一页",
+"change": "移到通用"
+},
+{
+"screen": "设置·关于（撤掉）",
+"element": "先关设置再交给Sparkle",
+"verdict": "change",
+"why": "突兀",
+"change": "上屏验证后去掉"
+},
+{
+"screen": "设置·关于（撤掉）",
+"element": "版本说明链接",
+"verdict": "move",
+"why": "不是设置",
+"change": "帮助菜单"
+},
+{
+"screen": "设置·关于（撤掉）",
+"element": "GitHub仓库链接",
+"verdict": "move",
+"why": "不是设置",
+"change": "帮助菜单"
+},
+{
+"screen": "设置·关于（撤掉）",
+"element": "构建号",
+"verdict": "move",
+"why": "排查用",
+"change": "系统关于面板"
+},
+{
+"screen": "设置·关于（撤掉）",
+"element": "导出诊断",
+"verdict": "cut",
+"why": "和帮助菜单重复",
+"change": "删"
+},
+{
+"screen": "下载组件窗",
+"element": "标题",
+"verdict": "change",
+"why": "字号不一致",
+"change": "headline"
+},
+{
+"screen": "下载组件窗",
+"element": "描述行",
+"verdict": "change",
+"why": "工具名和机制",
+"change": "删；压字幕时说原因"
+},
+{
+"screen": "下载组件窗",
+"element": "yt-dlp/deno行",
+"verdict": "cut",
+"why": "它们自己修，和设置重复",
+"change": "删"
+},
+{
+"screen": "下载组件窗",
+"element": "ffmpeg行",
+"verdict": "change",
+"why": "写用途",
+"change": "合并音视频、把字幕压进画面"
+},
+{
+"screen": "下载组件窗",
+"element": "安装说明",
+"verdict": "change",
+"why": "太长",
+"change": "一行"
+},
+{
+"screen": "下载组件窗",
+"element": "无Homebrew段",
+"verdict": "change",
+"why": "括号和「」",
+"change": "文案改"
+},
+{
+"screen": "下载组件窗",
+"element": "橙色错误行",
+"verdict": "change",
+"why": "退出码没意义",
+"change": "人话"
+},
+{
+"screen": "下载组件窗",
+"element": "显示详细信息",
+"verdict": "keep",
+"why": "给支持用，默认收起",
+"change": "不变"
+},
+{
+"screen": "下载组件窗",
+"element": "重新检测",
+"verdict": "keep",
+"why": "唯一认出终端安装",
+"change": "去重复悬停"
+},
+{
+"screen": "下载组件窗",
+"element": "主按钮",
+"verdict": "change",
+"why": "brew.sh按钮没默认键",
+"change": "安装；补defaultAction"
+},
+{
+"screen": "下载组件窗",
+"element": "缺失时无取消",
+"verdict": "add",
+"why": "Esc也关不掉",
+"change": "取消（cancelAction）"
+},
+{
+"screen": "本机识别面板",
+"element": "标题说明图标",
+"verdict": "change",
+"why": "强调色；用词不一",
+"change": "secondary，识别模型"
+},
+{
+"screen": "本机识别面板",
+"element": "缺识别程序",
+"verdict": "change",
+"why": "多数用户死路",
+"change": "待七月定打包或Homebrew"
+},
+{
+"screen": "本机识别面板",
+"element": "取消中说明",
+"verdict": "cut",
+"why": "内部保证",
+"change": "删"
+},
+{
+"screen": "本机识别面板",
+"element": "失败",
+"verdict": "change",
+"why": "原因丢了",
+"change": "网络/空间/其他三种"
+},
+{
+"screen": "本机识别面板",
+"element": "其他方式菜单",
+"verdict": "change",
+"why": "无任务时点了没反应",
+"change": "只为任务打开时出现"
+},
+{
+"screen": "本机识别面板",
+"element": "主按钮+关闭",
+"verdict": "keep",
+"why": "一个状态一个主按钮",
+"change": "不变"
+},
+{
+"screen": "本机识别面板",
+"element": "从任务打开跳两窗口",
+"verdict": "move",
+"why": "决定要在原窗口做完",
+"change": "开在主窗口"
+},
+{
+"screen": "退出/诊断/关于面板",
+"element": "退出确认",
+"verdict": "change",
+"why": "说下载不对；掩盖进度会丢；按钮没说退出",
+"change": "任务/取消/退出（破坏性）"
+},
+{
+"screen": "退出/诊断/关于面板",
+"element": "导出诊断入口",
+"verdict": "keep",
+"why": "帮助菜单是惯例",
+"change": "不变"
+},
+{
+"screen": "退出/诊断/关于面板",
+"element": "保存面板说明",
+"verdict": "change",
+"why": "Token/Cookie是行话",
+"change": "不含密钥、登录信息…"
+},
+{
+"screen": "退出/诊断/关于面板",
+"element": "保存后无反馈",
+"verdict": "add",
+"why": "下一步是附文件",
+"change": "访达中选中"
+},
+{
+"screen": "退出/诊断/关于面板",
+"element": "保存失败提醒",
+"verdict": "keep",
+"why": "信息型提醒",
+"change": "不变"
+},
+{
+"screen": "退出/诊断/关于面板",
+"element": "诊断里的AI摘要字段",
+"verdict": "cut",
+"why": "Mac已去掉该功能",
+"change": "删"
+},
+{
+"screen": "退出/诊断/关于面板",
+"element": "关于面板版权与致谢",
+"verdict": "change",
+"why": "Sparkle许可要求随包",
+"change": "©月之门·MIT+Credits.rtf"
+},
+{
+"screen": "主窗口",
+"element": "首页开关",
+"verdict": "change",
+"why": "只为出问题时退回全部视频",
+"change": "不上界面的UserDefaults键，TV1b后删"
+},
+{
+"screen": "主窗口",
+"element": "Dock图标右键菜单",
+"verdict": "keep",
+"why": "系统默认够用",
+"change": "不加自定义项"
+},
+{
+"screen": "菜单栏",
+"element": "窗口菜单",
+"verdict": "keep",
+"why": "系统自带最小化/全屏/窗口列表",
+"change": "不另加⌃⌘F"
+},
+{
+"screen": "菜单栏",
+"element": "编辑 撤销 逐句修改",
+"verdict": "add",
+"why": "还原已能撤销，修改本身不能",
+"change": "修改也登记撤销"
+},
+{
+"screen": "菜单栏",
+"element": "编辑 拷贝 ⌘C 选中句",
+"verdict": "add",
+"why": "右键菜单没有键盘入口",
+"change": "拷贝选中句"
+},
+{
+"screen": "菜单栏",
+"element": "编辑 查找 ⌘F 详情页",
+"verdict": "change",
+"why": "详情页没有搜索框",
+"change": "变灰"
+},
+{
+"screen": "菜单栏",
+"element": "视频菜单 添加中链接卡",
+"verdict": "add",
+"why": "卡片右键命令要在菜单栏找得到",
+"change": "固定项显示重试，废纸篓换成移除"
+},
+{
+"screen": "菜单栏",
+"element": "播放菜单 从头播放",
+"verdict": "cut",
+"why": "12-14定在视频菜单和右键，不重复",
+"change": "不放播放菜单"
+},
+{
+"screen": "网格",
+"element": "封面VoiceOver值",
+"verdict": "change",
+"why": "去掉✓后状态要靠文字",
+"change": "跟状态行规则走"
+},
+{
+"screen": "网格",
+"element": "完成提示移走的时机",
+"verdict": "change",
+"why": "U2到U5之间会看不到",
+"change": "等U5检查器接住再拿掉"
+},
+{
+"screen": "重新处理sheet",
+"element": "不能进行的原因颜色",
+"verdict": "change",
+"why": "橙色文字对比度不够",
+"change": "只图标橙色"
+},
+{
+"screen": "首页（TV1）",
+"element": "大图下一个箭头",
+"verdict": "change",
+"why": "平时少一个元素",
+"change": "悬停或焦点时出现，页点常在"
+},
+{
+"screen": "详情页（TV2）",
+"element": "圆形按钮里的共享",
+"verdict": "cut",
+"why": "和工具栏共享重复",
+"change": "只留工具栏"
+},
+{
+"screen": "详情页（TV2）",
+"element": "…里的显示简介",
+"verdict": "cut",
+"why": "和工具栏显示简介重复",
+"change": "只留工具栏"
+},
+{
+"screen": "添加浮层",
+"element": "画面翻译确认框样式",
+"verdict": "change",
+"why": "浮层是alert、设置是confirmationDialog",
+"change": "都用confirmationDialog"
+},
+{
+"screen": "任务浮层",
+"element": "空闲宽度",
+"verdict": "change",
+"why": "320和380两种宽度会跳",
+"change": "统一380"
+},
+{
+"screen": "轻提示与拖放",
+"element": "VoiceOver朗读",
+"verdict": "add",
+"why": "读屏用户不知道成没成",
+"change": "发Announcement，警告高优先级"
+},
+{
+"screen": "播放页画面",
+"element": "全屏工具栏onHover范围",
+"verdict": "change",
+"why": "视图级修饰符会连资料库全屏一起藏",
+"change": "只在播放页生效"
+},
+{
+"screen": "设置·通用",
+"element": "有新版本",
+"verdict": "change",
+"why": "原稿多一行",
+"change": "同一行按钮换成查看更新…"
+},
+{
+"screen": "设置·存储与组件",
+"element": "组件检查按钮",
+"verdict": "change",
+"why": "和月之门的检查更新…同名",
+"change": "叫立即检查"
+},
+{
+"screen": "设置·存储与组件",
+"element": "字幕缓存",
+"verdict": "keep",
+"why": "里面也有歌词",
+"change": "不改名成识别缓存"
+},
+{
+"screen": "设置·语音识别",
+"element": "空间不够颜色",
+"verdict": "change",
+"why": "橙色文字对比度不够",
+"change": "只图标橙色"
+},
+{
+"screen": "退出/诊断/关于面板",
+"element": "诊断保存失败",
+"verdict": "change",
+"why": "拼系统错误原文",
+"change": "一句话，原文进日志"
+},
+{
+"screen": "导出面板",
+"element": "系统存储面板+附加视图",
+"verdict": "keep",
+"why": "系统组件",
+"change": "不变"
+},
+{
+"screen": "导出面板",
+"element": "内容菜单只有一种时",
+"verdict": "cut",
+"why": "灰着的菜单没信息量",
+"change": "整行不显示"
+},
+{
+"screen": "导出面板",
+"element": "带注释复选框",
+"verdict": "change",
+"why": "没注释时也灰着出现；名字不一致",
+"change": "没注释不显示；叫带名词注释"
+},
+{
+"screen": "导出面板",
+"element": "已取消生成提示",
+"verdict": "cut",
+"why": "用户自己点的",
+"change": "不弹"
+},
+{
+"screen": "导出面板",
+"element": "生成完成提示",
+"verdict": "keep",
+"why": "等很久，可能不在这一页",
+"change": "留"
+},
+{
+"screen": "导入面板",
+"element": "系统打开面板",
+"verdict": "keep",
+"why": "系统组件",
+"change": "不变"
+},
+{
+"screen": "导入面板",
+"element": "导入失败文案",
+"verdict": "change",
+"why": "拼系统错误原文",
+"change": "一句话，原文进日志"
+},
+{
+"screen": "共用规则",
+"element": "玻璃按钮与自定义玻璃",
+"verdict": "change",
+"why": "原稿算成五处自定义玻璃，像推翻计划:154",
+"change": "自画玻璃面仍两处，其余用系统.glass按钮"
+},
+{
+"screen": "共用规则",
+"element": "警示三角",
+"verdict": "change",
+"why": "原稿写统一空心没有理由",
+"change": "统一实心.fill"
+},
+{
+"screen": "共用规则",
+"element": "sheet宽度token",
+"verdict": "add",
+"why": "440/520两种写死值",
+"change": "sheetNarrow/sheetWide"
+},
+{
+"screen": "共用规则",
+"element": "键盘小节",
+"verdict": "add",
+"why": "原稿只写了首页键盘",
+"change": "每页键盘路径"
+},
+{
+"screen": "共用规则",
+"element": "VoiceOver小节",
+"verdict": "add",
+"why": "原稿只写首页和TV5",
+"change": "每类元素标签和值"
+},
+{
+"screen": "共用规则",
+"element": "外观与辅助功能表",
+"verdict": "add",
+"why": "原稿只说截四组图",
+"change": "按元素列五种外观要求"
+},
+{
+"screen": "共用规则",
+"element": "窗口尺寸小节",
+"verdict": "add",
+"why": "原稿只验首页980×560",
+"change": "每页最小和大屏要求"
+}
+]
