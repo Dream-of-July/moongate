@@ -812,10 +812,20 @@ final class SoftwarePlaybackSessionTests: XCTestCase {
         let url = try AV1Clips.url(.plain)
         let session = PlaybackSession(defaults: defaults)
         session.setVideo(url, hasBurnedSubtitles: false, decodesInSoftware: true, identity: PlaybackFileIdentity(url))
+        let player = try XCTUnwrap(session.player)
+        // Seen as the rate changes, not by polling: the picture can come
+        // within milliseconds of the play, and a poll could miss the gap.
+        var pictureWhenPlayed: (start: Double, end: Double)??
+        let observation = player.observe(\.rate, options: [.new]) { player, _ in
+            MainActor.assumeIsolated {
+                if player.rate > 0, pictureWhenPlayed == nil { pictureWhenPlayed = .some(session.shownPicture) }
+            }
+        }
+        defer { observation.invalidate() }
         session.attachView()
         session.startPlayback()
-        await waitUntil(10) { (session.player?.rate ?? 0) > 0 }
-        let picture = try XCTUnwrap(session.shownPicture, "nothing is heard before the picture is up")
+        await waitUntil(10) { pictureWhenPlayed != nil }
+        let picture = try XCTUnwrap(pictureWhenPlayed ?? nil, "nothing is heard before the picture is up")
         XCTAssertTrue(PlaybackSession.pictureShows(0, from: picture.start, to: picture.end))
         XCTAssertNil(session.heldSeekTarget)
         session.close()
