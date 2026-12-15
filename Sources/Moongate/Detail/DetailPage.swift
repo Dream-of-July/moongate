@@ -30,14 +30,18 @@ struct DetailPage: View {
                         primary: workspace.primaryAction(for: itemID),
                         asksSubtitleChoice: workspace.platformSubtitleQuestion(for: itemID) != nil
                     )
+                    let processing = main == .progress || main == .paused ? workspace.processing(for: itemID) : nil
                     VStack(alignment: .leading, spacing: Spacing.xxl) {
-                        hero(card, item: item, main: main, windowHeight: window.size.height)
-                        if main == .progress || main == .paused, let processing = workspace.processing(for: itemID) {
+                        hero(
+                            card, item: item, main: main, windowHeight: window.size.height,
+                            hasContentBelow: processing != nil
+                        )
+                        if let processing {
                             stepList(processing, item: item)
                                 .padding(.horizontal, Layout.contentInset)
                         }
                     }
-                    .padding(.bottom, Layout.contentInset)
+                    .padding(.bottom, processing == nil ? 0 : Layout.contentInset)
                 }
             }
         }
@@ -70,7 +74,8 @@ struct DetailPage: View {
     // MARK: Picture
 
     private func hero(
-        _ card: ItemCard, item: MoongateCore.LibraryItem, main: DetailMainAction, windowHeight: CGFloat
+        _ card: ItemCard, item: MoongateCore.LibraryItem, main: DetailMainAction, windowHeight: CGFloat,
+        hasContentBelow: Bool
     ) -> some View {
         let isCompact = windowHeight < HomeMetrics.compactHeroBelow
         return ZStack(alignment: .bottomLeading) {
@@ -96,7 +101,7 @@ struct DetailPage: View {
                 }
                 .environment(\.colorScheme, .dark)
         }
-        .frame(height: DetailMetrics.heroHeight(windowHeight: windowHeight))
+        .frame(height: DetailMetrics.heroHeight(windowHeight: windowHeight, hasContentBelow: hasContentBelow))
         .frame(maxWidth: .infinity)
     }
 
@@ -398,11 +403,13 @@ struct DetailMainButtonStyle: ViewModifier {
     }
 }
 
-/// The video's height on the page: taller than the home page's picture,
-/// because most videos have nothing under it.
+/// The video's height on the page. With nothing under it, as for most
+/// videos, the picture fills the window rather than leave an empty band;
+/// with the steps of a task under it, it leaves them room.
 enum DetailMetrics {
-    static func heroHeight(windowHeight: CGFloat) -> CGFloat {
-        min(max(windowHeight * 0.62, 240), 720)
+    static func heroHeight(windowHeight: CGFloat, hasContentBelow: Bool) -> CGFloat {
+        guard hasContentBelow else { return max(windowHeight, 240) }
+        return min(max(windowHeight * 0.62, 240), 720)
     }
 
     /// Room for "正在翻译字幕 · 剩余 3 分钟" and its percentage on one line.

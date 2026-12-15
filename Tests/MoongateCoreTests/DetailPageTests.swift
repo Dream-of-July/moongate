@@ -378,4 +378,12 @@ final class DetailPageTests: XCTestCase {
         let workspace = try source("LibraryWorkspaceModel.swift")
         XCTAssertTrue(workspace.contains("guard page != .detail else { return NSSound.beep() }"), "⌘F has nothing to find there")
     }
+
+    func testThePictureFillsTheWindowWhenNothingIsUnderIt() {
+        XCTAssertEqual(DetailMetrics.heroHeight(windowHeight: 848, hasContentBelow: false), 848)
+        XCTAssertEqual(DetailMetrics.heroHeight(windowHeight: 200, hasContentBelow: false), 240)
+        // The steps of a task under it keep their room.
+        XCTAssertEqual(DetailMetrics.heroHeight(windowHeight: 800, hasContentBelow: true), 496)
+        XCTAssertEqual(DetailMetrics.heroHeight(windowHeight: 2000, hasContentBelow: true), 720)
+    }
 }
