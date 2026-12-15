@@ -50,6 +50,14 @@ final class M3bExportImportTests: XCTestCase {
         XCTAssertFalse(busy.canBurn)
         XCTAssertEqual(BrowseItemActions.exportEntries(id, options: busy).map(\.isEnabled), [true, false])
 
+        // Subtitle times being put back on the video's clock: a burn now would
+        // take the old times and carry no re-burn mark.
+        let retiming = ItemExportOptions.evaluate(
+            version: item.latestVersion, isBusy: false, isExporting: false, isRetimingSubtitles: true, resolve: resolve
+        )
+        XCTAssertFalse(retiming.canBurn)
+        XCTAssertEqual(BrowseItemActions.exportEntries(id, options: retiming).map(\.isEnabled), [true, false])
+
         // Nothing to export: entries stay, disabled.
         let bare = try makeItem(root: root, files: [("Bare/Bare.mp4", .video)])
         let nothing = ItemExportOptions.evaluate(

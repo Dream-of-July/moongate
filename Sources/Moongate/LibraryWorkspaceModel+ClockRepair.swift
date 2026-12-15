@@ -23,8 +23,10 @@ extension LibraryWorkspaceModel {
         let subtitles = urls(.translatedSubtitle)
         let versionID = version.id
         let settings = appModel.settings
-        // Holds off corrections while the files are rewritten.
+        // Holds off corrections, burned exports and screen text edits while the
+        // files are rewritten, until the record says a burned video lacks the new times.
         revisingSubtitleItemIDs.insert(itemID)
+        retimingSubtitleItemIDs.insert(itemID)
         Task { [weak self] in
             let result = await Task.detached(priority: .utility) { () -> LocalASRClockRepairResult in
                 // Off the main thread: readiness checks the model file.
@@ -35,7 +37,10 @@ extension LibraryWorkspaceModel {
                 )
             }.value
             guard let self else { return }
-            self.revisingSubtitleItemIDs.remove(itemID)
+            defer {
+                self.revisingSubtitleItemIDs.remove(itemID)
+                self.retimingSubtitleItemIDs.remove(itemID)
+            }
             guard result.status == .repaired else { return }
             do {
                 _ = try await self.store.mutate { library in

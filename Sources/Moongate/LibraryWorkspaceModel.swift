@@ -416,6 +416,10 @@ final class LibraryWorkspaceModel: ObservableObject {
     @Published private(set) var exportJobs: [QueueManager.ExportJob] = []
     /// Items whose subtitle correction is being written (M3c).
     @Published var revisingSubtitleItemIDs: Set<UUID> = []
+    /// Items whose subtitle times are being put back on the video's clock: the
+    /// subtitle, its documents and the glosses are rewritten, so neither a
+    /// burned export nor a screen text edit may start meanwhile.
+    @Published var retimingSubtitleItemIDs: Set<UUID> = []
     /// Versions whose subtitle times were checked for the old `--vad` clock drift this session.
     var clockRepairCheckedVersionIDs: Set<UUID> = []
 

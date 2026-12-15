@@ -10,7 +10,9 @@ import UniformTypeIdentifiers
 struct ItemExportOptions: Equatable {
     /// The version has subtitles to write out as SRT, VTT or TXT.
     var canExportSubtitleFile = false
-    /// A clean original and a subtitle are on disk and nothing else runs.
+    /// A clean original and a subtitle are on disk and nothing else runs (nor
+    /// is the subtitle being put back on the video's clock: it would be
+    /// burned with its old times).
     var canBurn = false
     /// A video with the subtitles burned in that is already there: the
     /// latest export, else the one the download made.
@@ -27,6 +29,7 @@ struct ItemExportOptions: Equatable {
         version: LibraryVersion?,
         isBusy: Bool,
         isExporting: Bool,
+        isRetimingSubtitles: Bool = false,
         resolve: (LibraryArtifact) -> URL?,
         exists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }
     ) -> ItemExportOptions {
@@ -42,7 +45,7 @@ struct ItemExportOptions: Equatable {
         options.burnedVideo = burned.lazy.compactMap(resolve).first(where: exists)
         let cleanVideo = BurnedExport.cleanVideo(in: version).flatMap(resolve).map(exists) == true
         let subtitle = BurnedExport.subtitle(in: version, resolve: resolve, exists: exists) != nil
-        options.canBurn = !isBusy && !isExporting && cleanVideo && subtitle
+        options.canBurn = !isBusy && !isExporting && !isRetimingSubtitles && cleanVideo && subtitle
         return options
     }
 }

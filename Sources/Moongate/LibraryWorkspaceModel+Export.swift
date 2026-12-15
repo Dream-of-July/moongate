@@ -21,6 +21,7 @@ extension LibraryWorkspaceModel {
             version: item.latestVersion,
             isBusy: processing(for: itemID)?.state.isActive == true,
             isExporting: exportJob(for: itemID) != nil,
+            isRetimingSubtitles: retimingSubtitleItemIDs.contains(itemID),
             resolve: absoluteURL(for:)
         )
     }
@@ -62,7 +63,8 @@ extension LibraryWorkspaceModel {
     /// clean original of the current version, through a burn slot.
     func exportBurnedVideo(itemID: UUID) {
         guard let item = libraryItem(id: itemID), exportJob(for: itemID) == nil else { return }
-        guard processing(for: itemID)?.state.isActive != true else {
+        // A subtitle being put back on the video's clock would be burned with its old times.
+        guard processing(for: itemID)?.state.isActive != true, !retimingSubtitleItemIDs.contains(itemID) else {
             // Says the action that waits: exporting, not cleaning up.
             showToast(CoreL10n.t(L.Export.busy), style: .warning)
             return
