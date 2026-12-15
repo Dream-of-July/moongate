@@ -98,6 +98,8 @@ final class ShellFeedbackTests: XCTestCase {
         XCTAssertTrue(popover.contains(".accessibilityLabel(localizer.t(L.Import.fromMac))"), "An icon, named in words")
         let shell = try source("Shell/BrowseShell.swift")
         XCTAssertTrue(shell.contains("DispatchQueue.main.async { chooseVideosToImport() }"), "＋ goes to the same panel")
+        XCTAssertTrue(shell.contains("if let window = NSApp.mainWindow ?? NSApp.keyWindow {"),
+                      "The panel hangs from the window, not from the closing popover")
         XCTAssertTrue(shell.contains("Button(localizer.t(L.Import.menuItem)) { chooseVideosToImport() }"),
                       "The empty library offers importing beside a new download")
         for language in ResolvedLanguage.allCases {

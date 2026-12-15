@@ -165,7 +165,9 @@ struct BrowseShell: View {
             guard response == .OK else { return }
             presentImport(panel.urls)
         }
-        if let window = NSApp.keyWindow ?? NSApp.mainWindow {
+        // The main window first: from ＋ the add popover, which held the
+        // keyboard, may still be closing and would carry the panel away.
+        if let window = NSApp.mainWindow ?? NSApp.keyWindow {
             panel.beginSheetModal(for: window, completionHandler: handler)
         } else {
             panel.begin(completionHandler: handler)
