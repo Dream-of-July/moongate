@@ -200,6 +200,10 @@ final class LibraryWorkspaceModel: ObservableObject {
         enum Style: Equatable {
             case info
             case warning
+
+            /// A warning can run to three lines and asks for something, so it
+            /// stays twice as long as plain news.
+            var duration: Duration { self == .warning ? .seconds(8) : .seconds(4) }
         }
 
         let id: UUID
@@ -1096,10 +1100,10 @@ final class LibraryWorkspaceModel: ObservableObject {
         guard !trimmed.isEmpty else { return }
         let next = Toast(message: trimmed, style: style)
         toast = next
-        Self.announce(trimmed)
+        Self.announce(trimmed, style: style)
         toastDismissTask?.cancel()
         toastDismissTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            try? await Task.sleep(for: style.duration)
             guard !Task.isCancelled, let self else { return }
             if self.toast?.id == next.id {
                 self.toast = nil
@@ -1108,10 +1112,11 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     /// The notice never takes the keyboard focus, so VoiceOver has to be told.
-    /// High priority keeps a closing menu or sheet from cutting it off.
-    private static func announce(_ message: String) {
+    /// A warning gets high priority, so a closing menu or sheet does not cut
+    /// it off; plain news waits its turn.
+    private static func announce(_ message: String, style: Toast.Style) {
         var announcement = AttributedString(message)
-        announcement.accessibilitySpeechAnnouncementPriority = .high
+        announcement.accessibilitySpeechAnnouncementPriority = style == .warning ? .high : .default
         AccessibilityNotification.Announcement(announcement).post()
     }
 
@@ -2348,7 +2353,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// shows the reason in Settings instead.
     func checkForUpdates() {
         guard !updater.blockInstallDueToOpenTasks(count: appModel.queue.openTaskCount) else {
-            appModel.openSettings(paneID: SettingsPane.about.rawValue)
+            appModel.openSettings(paneID: SettingsPane.general.rawValue)
             return
         }
         updater.checkForUpdates()

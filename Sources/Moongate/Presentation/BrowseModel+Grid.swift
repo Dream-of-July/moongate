@@ -216,21 +216,31 @@ extension BrowseModel {
     static let titleComparator = KeyPathComparator(\ItemCard.title, comparator: String.StandardComparator.localizedStandard)
     static let addedComparator = KeyPathComparator(\ItemCard.addedAt, order: .reverse)
 
-    /// The column the list shows as sorted. The library's own order has none.
-    static func listSortOrder(for order: BrowseOrder) -> [KeyPathComparator<ItemCard>] {
+    /// The column the list shows as sorted, with its arrow. The library's
+    /// own order has none.
+    static func listSortOrder(for order: BrowseOrder, reversed: Bool = false) -> [KeyPathComparator<ItemCard>] {
+        var comparator: KeyPathComparator<ItemCard>
         switch order {
         case .recent: return []
-        case .added: return [addedComparator]
-        case .title: return [titleComparator]
+        case .added: comparator = addedComparator
+        case .title: comparator = titleComparator
         }
+        if reversed { comparator.order = comparator.order == .forward ? .reverse : .forward }
+        return [comparator]
     }
 
-    /// The order a click on a column asks for. Only the column counts: the
-    /// order has no direction, so clicking again keeps it.
+    /// The order a click on a column asks for.
     static func browseOrder(for sortOrder: [KeyPathComparator<ItemCard>]) -> BrowseOrder? {
-        switch sortOrder.first?.keyPath {
-        case \ItemCard.title: return .title
-        case \ItemCard.addedAt: return .added
+        browseSort(for: sortOrder)?.order
+    }
+
+    /// The order and direction a click on a column asks for. Clicking the
+    /// sorted column again turns it around, as everywhere on the Mac.
+    static func browseSort(for sortOrder: [KeyPathComparator<ItemCard>]) -> (order: BrowseOrder, reversed: Bool)? {
+        guard let first = sortOrder.first else { return nil }
+        switch first.keyPath {
+        case \ItemCard.title: return (.title, first.order != titleComparator.order)
+        case \ItemCard.addedAt: return (.added, first.order != addedComparator.order)
         default: return nil
         }
     }

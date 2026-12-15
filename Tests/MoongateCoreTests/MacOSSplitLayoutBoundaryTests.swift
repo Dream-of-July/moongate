@@ -20,6 +20,8 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
 
         XCTAssertTrue(sidebar.contains(".listStyle(.sidebar)"))
         XCTAssertTrue(sidebar.contains(".badge(workspace.sidebarCount(for: filter))"))
+        XCTAssertEqual(sidebar.components(separatedBy: "badgeFilter: .").count - 1, 2,
+                       "只有「进行中」和「需要处理」带数字角标")
         XCTAssertTrue(sidebar.contains("if !workspace.availableTags.isEmpty"))
         for destination in [".all", ".active", ".completed", ".needsAttention"] {
             XCTAssertTrue(sidebar.contains(".tag(LibraryWorkspaceModel.SidebarDestination\(destination))"),
@@ -373,7 +375,7 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
     func testEveryToastIsAnnouncedOnce() throws {
         let model = try source("LibraryWorkspaceModel.swift")
         let toast = try XCTUnwrap(body(of: "showToast", in: model))
-        XCTAssertEqual(toast.components(separatedBy: "Self.announce(trimmed)").count - 1, 1)
+        XCTAssertEqual(toast.components(separatedBy: "Self.announce(trimmed, style: style)").count - 1, 1)
         XCTAssertEqual(model.components(separatedBy: "AccessibilityNotification.Announcement(").count - 1, 1)
     }
 

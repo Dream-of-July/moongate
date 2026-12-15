@@ -74,8 +74,11 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
 
     // MARK: 分区
 
-    func testSixPagesAreGroupedFormsAndEveryOldDeepLinkStillLands() throws {
-        XCTAssertEqual(SettingsPane.allCases, [.general, .subtitlesTranslation, .recognition, .servicesAccounts, .storage, .about])
+    /// Five pages: About is gone. Its version and Check for Updates are at the end of
+    /// General, the build marker is in the system About panel, and release notes, GitHub
+    /// and Export Diagnostics are in the Help menu.
+    func testFivePagesAreGroupedFormsAndEveryOldDeepLinkStillLands() throws {
+        XCTAssertEqual(SettingsPane.allCases, [.general, .subtitlesTranslation, .recognition, .servicesAccounts, .storage])
 
         // 主窗口、旧版本和队列恢复动作用这些标识直达设置：每一个都要落到对应的那一页。
         let expected: [String: SettingsPane] = [
@@ -86,7 +89,7 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
             "recognition": .recognition, "recognitionModels": .recognition,
             "siteLogin": .servicesAccounts, "servicesAccounts": .servicesAccounts,
             "components": .storage, "storage": .storage,
-            "updates": .about, "about": .about,
+            "updates": .general, "about": .general,
         ]
         for (id, pane) in expected {
             XCTAssertEqual(SettingsPane(deepLinkID: id), pane, id)
@@ -102,7 +105,7 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
         XCTAssertTrue(source.contains("self._updater = ObservedObject(wrappedValue: model.updater)"))
         XCTAssertFalse(source.contains("UpdateService()"), "设置复用主程序的更新器，不另建一个")
 
-        // 六个标签页，每页一张系统分组表单。
+        // 五个标签页，每页一张系统分组表单。
         let root = try XCTUnwrap(body(of: "settingsRoot", in: source))
         XCTAssertTrue(root.contains("TabView(selection: paneSelection)"))
         XCTAssertTrue(root.contains("ForEach(SettingsPane.allCases)"))
@@ -110,33 +113,37 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
         XCTAssertTrue(form.contains("Form {"))
         XCTAssertTrue(form.contains(".formStyle(.grouped)"))
         for pane in ["generalPane", "subtitlesPane", "translationPane", "recognitionModelsPane", "accountsPane",
-                     "storagePane", "aboutPane"] {
+                     "storagePane"] {
             XCTAssertTrue(form.contains(pane), pane)
         }
+        XCTAssertFalse(form.contains("aboutPane"))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: packageRoot().appendingPathComponent("Sources/Moongate/SettingsAboutPane.swift").path
+        ))
 
         // 每页至少有一段说明文字（Section footer），而不是一排没有解释的开关。
         for file in ["SettingsGeneralPane.swift", "SettingsDownloadPane.swift", "SettingsSubtitlesPane.swift",
                      "SettingsTranslationPane.swift", "SettingsRecognitionPane.swift", "SettingsAccountsPane.swift",
-                     "SettingsStoragePane.swift", "SettingsAboutPane.swift"] {
+                     "SettingsStoragePane.swift"] {
             XCTAssertTrue(try settingsFile(file).contains("} footer: {"), file)
         }
     }
 
-    func testAboutTabShowsUpdateBadgeWithAccessibleValueAndBlockedUpdatesLandThere() throws {
+    func testGeneralTabShowsUpdateBadgeWithAccessibleValueAndBlockedUpdatesLandThere() throws {
         let source = try settingsFile("SettingsView.swift")
         let root = try XCTUnwrap(body(of: "settingsRoot", in: source))
-        XCTAssertTrue(root.contains(".badge(pane == .about && updater.updateAvailable ? 1 : 0)"))
+        XCTAssertTrue(root.contains(".badge(pane == .general && updater.updateAvailable ? 1 : 0)"))
         let label = try XCTUnwrap(body(of: "settingsPaneLabel", in: source))
-        XCTAssertTrue(label.contains("pane == .about && updater.updateAvailable"))
+        XCTAssertTrue(label.contains("pane == .general && updater.updateAvailable"))
         XCTAssertTrue(label.contains("localizer.t(L.Update.updateAvailableStatus)"))
         XCTAssertTrue(label.contains(".accessibilityValue"))
 
-        // 被未完成的任务挡住的更新检查，打开的是「关于」页（更新区在那里）。
+        // 被未完成的任务挡住的更新检查，打开的是「通用」页（更新区在它末尾）。
         let app = try settingsFile("App.swift")
         let workspace = try settingsFile("LibraryWorkspaceModel.swift")
         for text in [app, workspace] {
-            XCTAssertTrue(text.contains("openSettings(paneID: SettingsPane.about.rawValue)"))
-            XCTAssertFalse(text.contains("SettingsPane.general.rawValue"))
+            XCTAssertTrue(text.contains("openSettings(paneID: SettingsPane.general.rawValue)"))
+            XCTAssertFalse(text.contains("SettingsPane.about"))
         }
     }
 
@@ -378,18 +385,20 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
     // MARK: 更新
 
     func testUpdateSectionExposesSparkleCheckAndReleaseFallback() throws {
-        let source = try settingsFile("SettingsAboutPane.swift")
+        let source = try settingsFile("SettingsGeneralPane.swift")
         let section = try XCTUnwrap(body(of: "updateSection", in: source))
 
         XCTAssertTrue(section.contains("updater.currentVersion"))
         XCTAssertTrue(section.contains("L.Update.currentVersion"))
         XCTAssertTrue(section.contains("startUpdateCheckFromSettings()"))
         XCTAssertTrue(section.contains(".disabled(!updater.canCheckForUpdates)"))
-        XCTAssertTrue(section.contains("updater.openReleasesPage()"))
+        XCTAssertTrue(section.contains("updater.updateAvailable ? L.Update.viewUpdate : L.Update.check"),
+                      "有新版本时同一个按钮换成「查看更新…」，不另加一行")
         XCTAssertTrue(section.contains("updater.taskBlock.visibleCount"),
                       "被任务挡住时的提示按当前任务数显示，不是点击那一刻的文字")
         XCTAssertTrue(source.contains("L.Update.check"))
-        XCTAssertTrue(source.contains("L.Update.openReleases"))
+        // 版本说明改在「帮助」菜单。
+        XCTAssertTrue(try settingsFile("App.swift").contains("Button(localizer.t(L.Update.openReleases)) { model.updater.openReleasesPage() }"))
         // 下载和安装完全交给 Sparkle；设置里没有自制的下载/安装流程。
         XCTAssertFalse(source.contains("downloadAndInstall"))
         XCTAssertFalse(source.contains("case .downloading"))

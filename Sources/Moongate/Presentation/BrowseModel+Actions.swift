@@ -25,6 +25,9 @@ enum BrowseItemCommand: Equatable {
     /// A finished video, processed again as a new version.
     case reprocess
     case showInfo
+    /// The system share menu for the video's file. The view draws it as a
+    /// `ShareLink`; it makes no workspace call.
+    case share
     case revealInFinder
     case copySourceLink
     case pin
@@ -159,15 +162,24 @@ struct BrowseItemActions: Equatable {
             result.task.append(BrowseItemEntry(command: .reprocess, targets: [id]))
         }
 
-        result.file.append(BrowseItemEntry(command: .revealInFinder, targets: [id], isEnabled: facts.hasFile(id)))
+        // As in Finder: Show Info, Pin, Share…, Copy Link, Show in Finder, then
+        // the Export submenu at the end of the same group.
+        let hasFile = facts.hasFile(id)
+        result.file.append(BrowseItemEntry(command: .showInfo, targets: [id]))
+        result.file.append(BrowseItemEntry(command: facts.isPinned(id) ? .unpin : .pin, targets: [id]))
+        if hasFile {
+            result.file.append(BrowseItemEntry(command: .share, targets: [id]))
+        }
         if facts.hasSourceLink(id) {
             result.file.append(BrowseItemEntry(command: .copySourceLink, targets: [id]))
         }
-        result.file.append(BrowseItemEntry(command: facts.isPinned(id) ? .unpin : .pin, targets: [id]))
-        result.file.append(BrowseItemEntry(command: .showInfo, targets: [id]))
+        // Not twice when it is already the video's one action.
+        if primary != .revealInFinder {
+            result.file.append(BrowseItemEntry(command: .revealInFinder, targets: [id], isEnabled: hasFile))
+        }
 
-        // Deleting stays visible while a task runs, so it is clear why it
-        // cannot be used yet: the task is cancelled first.
+        // The Video menu keeps Move to Trash in place and disabled while a task
+        // runs; the context menu leaves out what cannot be used.
         result.removal.append(BrowseItemEntry(command: .moveToTrash, targets: [id], isEnabled: facts.canTrash(id)))
         result.export = exportEntries(id, options: facts.exportOptions(id))
         return result
@@ -184,10 +196,6 @@ struct BrowseItemActions: Equatable {
             result.task.append(BrowseItemEntry(command: .cancel, targets: cancelling))
         }
 
-        // Which files exist is read when Finder is asked, not for the menu.
-        result.file.append(
-            BrowseItemEntry(command: .revealInFinder, targets: ids, isEnabled: ids.contains(where: facts.hasFile))
-        )
         let unpinned = ids.filter { !facts.isPinned($0) }
         if !unpinned.isEmpty {
             result.file.append(BrowseItemEntry(command: .pin, targets: unpinned))
@@ -196,6 +204,10 @@ struct BrowseItemActions: Equatable {
         if !pinned.isEmpty {
             result.file.append(BrowseItemEntry(command: .unpin, targets: pinned))
         }
+        // Which files exist is read when Finder is asked, not for the menu.
+        result.file.append(
+            BrowseItemEntry(command: .revealInFinder, targets: ids, isEnabled: ids.contains(where: facts.hasFile))
+        )
 
         let trashable = ids.filter(facts.canTrash)
         result.removal.append(BrowseItemEntry(command: .moveToTrash, targets: trashable, isEnabled: !trashable.isEmpty))
@@ -252,6 +264,8 @@ extension BrowseItemEntry {
             return targets.prefix(1).map { .showReprocessOptions($0) }
         case .showInfo:
             return targets.prefix(1).map { .showInformation($0) }
+        case .share:
+            return []
         case .revealInFinder:
             if targets.count == 1, let only = targets.first { return [.revealInFinder(only)] }
             return [.revealFiles(targets)]
@@ -286,6 +300,7 @@ extension BrowseItemCommand {
         case .changeOptions: return localizer.t(L.Library.changeOptions)
         case .reprocess: return localizer.t(L.Library.reprocess)
         case .showInfo: return localizer.t(L.Library.viewInfo)
+        case .share: return localizer.t(L.Library.shareEllipsis)
         case .revealInFinder: return localizer.t(L.Library.revealInFinder)
         case .copySourceLink: return localizer.t(L.Library.copySourceLink)
         case .pin: return localizer.t(L.Library.pin)

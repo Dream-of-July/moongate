@@ -195,7 +195,8 @@ final class DiagnosticsExportTests: XCTestCase {
                 .appendingPathComponent("Sources/Moongate/App.swift"),
             encoding: .utf8
         )
-        XCTAssertTrue(app.contains("CommandGroup(after: .help)"))
+        // The whole Help group is replaced: there is no help book behind the system item.
+        XCTAssertTrue(app.contains("CommandGroup(replacing: .help)"))
         XCTAssertTrue(app.contains("localizer.t(L.Diagnostics.exportMenu)"))
         XCTAssertTrue(app.contains("DiagnosticsExporter.run(model: model)"))
         for language in ResolvedLanguage.allCases {

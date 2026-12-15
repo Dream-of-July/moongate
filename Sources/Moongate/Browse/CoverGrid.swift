@@ -27,6 +27,8 @@ struct CoverGrid: NSViewRepresentable {
     let menu: (Set<UUID>) -> NSMenu
     let localizer: Localizer
     let accessibilityTitle: String
+    /// Video > Quick Look reaches the grid's preview through this.
+    var quickLook: QuickLookCommand? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -76,6 +78,7 @@ struct CoverGrid: NSViewRepresentable {
             }
             collection.delegate = self
             collection.actions = self
+            grid.quickLook?.toggle = { [weak collection] in collection?.togglePreview() }
             update(to: grid)
         }
 
@@ -208,7 +211,9 @@ final class CoverLayout: NSCollectionViewFlowLayout {
         super.init()
         minimumInteritemSpacing = Spacing.xxl
         minimumLineSpacing = Spacing.xl
-        sectionInset = NSEdgeInsets(top: 20, left: 24, bottom: 24, right: 24)
+        sectionInset = NSEdgeInsets(
+            top: Spacing.xxl, left: Layout.contentInset, bottom: Layout.contentInset, right: Layout.contentInset
+        )
     }
 
     @available(*, unavailable)
@@ -320,7 +325,7 @@ final class CoverCollectionView: NSCollectionView {
 
     // MARK: Quick Look
 
-    private func togglePreview() {
+    func togglePreview() {
         preview.toggle(actions?.previewURLs ?? [])
     }
 

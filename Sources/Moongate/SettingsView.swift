@@ -6,14 +6,15 @@ import AppKit
 import MoongateCore
 #endif
 
-/// 设置窗口的六页。rawValue 同时是 `ViewModel.openSettings(paneID:)` 接受的标识。
+/// 设置窗口的五页。rawValue 同时是 `ViewModel.openSettings(paneID:)` 接受的标识。
+/// 没有「关于」页：版本和检查更新在「通用」末尾，构建标记在系统关于面板，
+/// 版本说明、GitHub 和导出诊断在「帮助」菜单。
 enum SettingsPane: String, CaseIterable, Identifiable {
     case general
     case subtitlesTranslation
     case recognition
     case servicesAccounts
     case storage
-    case about
 
     var id: String { rawValue }
 
@@ -24,7 +25,6 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .recognition: return "waveform"
         case .servicesAccounts: return "person.crop.circle"
         case .storage: return "externaldrive"
-        case .about: return "info.circle"
         }
     }
 
@@ -36,11 +36,10 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .recognition: return localizer.t(L.Models.paneTitle)
         case .servicesAccounts: return localizer.t(L.Settings.paneAccounts)
         case .storage: return localizer.t(L.Settings.paneStorageComponents)
-        case .about: return localizer.t(L.Settings.aboutSection)
         }
     }
 
-    /// 旧版分区标识仍然有效：统一映射到现在的六页。
+    /// 旧版分区标识仍然有效：统一映射到现在的五页。「关于 / 更新」落到「通用」，更新在那一页末尾。
     init?(deepLinkID: String) {
         switch deepLinkID {
         case "general", "videoOutput", "downloadOutput": self = .general
@@ -49,7 +48,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case "recognition", "recognitionModels": self = .recognition
         case "siteLogin", "servicesAccounts": self = .servicesAccounts
         case "components", "storage": self = .storage
-        case "updates", "about": self = .about
+        case "updates", "about": self = .general
         default: return nil
         }
     }
@@ -61,7 +60,7 @@ struct SettingsLoginRequest: Identifiable, Equatable {
     var id: String { site }
 }
 
-/// 独立设置窗口：顶部六个标签页，每页一张系统分组表单。
+/// 独立设置窗口：顶部五个标签页，每页一张系统分组表单。
 /// 草稿只是输入缓冲：普通设置短暂防抖后保存；凭证改动要由明确动作（保存、回车、离开输入框、
 /// 切换分区、关闭窗口）提交。各分区的内容在 Settings*Pane.swift 里。
 struct SettingsView: View {
@@ -139,7 +138,7 @@ struct SettingsView: View {
                 } label: {
                     settingsPaneLabel(pane)
                 }
-                .badge(pane == .about && updater.updateAvailable ? 1 : 0)
+                .badge(pane == .general && updater.updateAvailable ? 1 : 0)
             }
         }
         .frame(minWidth: 640, idealWidth: 700, maxWidth: 820, minHeight: 520, idealHeight: 620)
@@ -386,16 +385,14 @@ struct SettingsView: View {
                 accountsPane
             case .storage:
                 storagePane
-            case .about:
-                aboutPane
             }
         }
         .formStyle(.grouped)
     }
 
-    /// 有更新时「关于」页带一个标记，读屏也会念出来。
+    /// 有更新时「通用」页（更新在它末尾）带一个标记，读屏也会念出来。
     private func settingsPaneLabel(_ pane: SettingsPane) -> some View {
-        let showsUpdateBadge: Bool = pane == .about && updater.updateAvailable
+        let showsUpdateBadge: Bool = pane == .general && updater.updateAvailable
         return Label(pane.title(localizer), systemImage: pane.systemImage)
             .accessibilityLabel(pane.title(localizer))
             .accessibilityValue(showsUpdateBadge ? localizer.t(L.Update.updateAvailableStatus) : "")

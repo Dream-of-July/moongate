@@ -62,6 +62,13 @@ struct ItemCard: Identifiable, Equatable {
 
 struct PlayerRoute: Hashable {}
 
+/// Where Video > Quick Look reaches the preview of the grid or the list.
+@MainActor
+final class QuickLookCommand {
+    /// Set by the view that is shown.
+    var toggle: (() -> Void)?
+}
+
 enum BrowseLayout: String, CaseIterable {
     case grid
     case list
@@ -73,16 +80,33 @@ enum BrowseOrder: String, CaseIterable {
     case added
     case title
 
-    func sorted(_ cards: [ItemCard]) -> [ItemCard] {
+    /// Pinned videos come first in every order, so a pin means the same
+    /// thing whichever order is chosen. `reversed` turns each part around
+    /// from the order's natural direction (newest first, A to Z).
+    func sorted(_ cards: [ItemCard], reversed: Bool = false) -> [ItemCard] {
+        let ordered: [ItemCard]
         switch self {
         case .recent:
-            return cards
+            // The library already put these in order, pinned first.
+            ordered = cards
         case .added:
-            return cards.sorted { $0.addedAt > $1.addedAt }
+            ordered = cards.sorted { $0.addedAt > $1.addedAt }
         case .title:
-            return cards.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            ordered = cards.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         }
+        let pinned = ordered.filter(\.isPinned)
+        let rest = ordered.filter { !$0.isPinned }
+        return reversed ? pinned.reversed() + rest.reversed() : pinned + rest
     }
+
+    /// Whether the natural direction is ascending, as the Sort By menu's
+    /// 升序 / 降序 items name it: titles go A to Z, dates newest first.
+    var isNaturallyAscending: Bool { self == .title }
+
+    func isAscending(reversed: Bool) -> Bool { isNaturallyAscending != reversed }
+
+    /// The `reversed` flag that shows this order in `ascending` direction.
+    func reversed(forAscending ascending: Bool) -> Bool { ascending != isNaturallyAscending }
 }
 
 /// Everything the main window's views may know about the library and its
@@ -126,11 +150,31 @@ final class BrowseModel: ObservableObject {
     var order: BrowseOrder {
         didSet {
             defaults.set(order.rawValue, forKey: Self.orderKey)
+            // Another order starts in its own natural direction, as in Finder.
+            if order != oldValue { orderReversed = false }
+            refresh()
+        }
+    }
+    /// Whether the order runs against its natural direction. Kept apart from
+    /// `browse.order`, whose stored values stay as they were.
+    var orderReversed: Bool {
+        didSet {
+            guard orderReversed != oldValue else { return }
+            defaults.set(orderReversed, forKey: Self.orderReversedKey)
             refresh()
         }
     }
 
+    /// The Sort By menu's 升序 / 降序.
+    var orderIsAscending: Bool {
+        get { order.isAscending(reversed: orderReversed) }
+        set { orderReversed = order.reversed(forAscending: newValue) }
+    }
+
     @ObservationIgnored let workspace: LibraryWorkspaceModel
+    /// Video > Quick Look: the grid or the list, whichever is shown, opens
+    /// its own preview, as Space does there.
+    @ObservationIgnored let quickLook = QuickLookCommand()
     /// Where each video was left in the built-in player.
     @ObservationIgnored let playbackPositions: PlaybackPositionStore
     @ObservationIgnored private let localizer: Localizer
@@ -140,6 +184,7 @@ final class BrowseModel: ObservableObject {
 
     private static let layoutKey = "browse.layout"
     private static let orderKey = "browse.order"
+    private static let orderReversedKey = "browse.orderReversed"
 
     init(
         workspace: LibraryWorkspaceModel,
@@ -155,6 +200,7 @@ final class BrowseModel: ObservableObject {
         self.defaults = defaults
         layout = defaults.string(forKey: Self.layoutKey).flatMap(BrowseLayout.init) ?? .grid
         order = defaults.string(forKey: Self.orderKey).flatMap(BrowseOrder.init) ?? .recent
+        orderReversed = defaults.bool(forKey: Self.orderReversedKey)
 
         // A position is published when it is committed, not while a video plays.
         workspace.objectWillChange
@@ -184,7 +230,7 @@ final class BrowseModel: ObservableObject {
     }
 
     private func refresh() {
-        let visible = order.sorted(workspace.projectedItems.map { card(for: $0) })
+        let visible = order.sorted(workspace.projectedItems.map { card(for: $0) }, reversed: orderReversed)
         if visible != cards { cards = visible }
 
         let working = LibraryProjection

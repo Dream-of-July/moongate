@@ -42,8 +42,10 @@ struct CoverCell: View {
     private var cover: some View {
         Color.clear
             .overlay {
+                // The hairline follows the cover's corners instead of a square
+                // edge that the clip cuts open at each corner.
                 VideoThumbnail(
-                    url: card.coverURL, cornerRadius: 0, placeholderFont: .largeTitle,
+                    url: card.coverURL, cornerRadius: Radius.cover, placeholderFont: .largeTitle,
                     videoFileURL: card.videoFileURL, showsProgressWhileLoading: false
                 )
             }
@@ -144,11 +146,11 @@ struct CoverFrame: ViewModifier {
     let showsRing: Bool
 
     /// The ring's outer corner.
-    static let ringRadius: CGFloat = 16
+    static let ringRadius: CGFloat = Radius.coverRing
     /// From the cover's edge to the ring's outer edge.
-    static let ringGap: CGFloat = 4
-    static let ringWidth: CGFloat = 3
-    /// What the cover's corner comes to; also its floor.
+    static let ringGap: CGFloat = Spacing.xs
+    static let ringWidth: CGFloat = Stroke.selection
+    /// What the cover's corner comes to; also its floor (`Radius.cover`).
     static var coverRadius: CGFloat { ringRadius - ringGap }
 
     func body(content: Content) -> some View {

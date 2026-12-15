@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import MoongateCore
 
@@ -37,6 +38,14 @@ struct BrowseCommandAvailability: Equatable {
 
     /// The one video a single-item command acts on.
     var single: UUID? { targets.count == 1 ? targets.first : nil }
+
+    /// Grid, list and Sort By arrange the library page; a video's page has
+    /// none of them, so they are disabled there, as the toolbar has them only
+    /// on the library page.
+    func canArrange(hasWindow: Bool) -> Bool { hasWindow && page == .library }
+
+    /// Quick Look previews the selected files on the library page, as Space does.
+    var canQuickLook: Bool { page == .library && canReveal }
 
     static func evaluate(
         selection: Set<UUID>,
@@ -168,6 +177,12 @@ extension BrowseModel {
     var commandOrder: [UUID] { cards.map(\.id) }
 
     var canGoBack: Bool { !path.isEmpty }
+
+    /// Video > Quick Look: Space's preview, from the menu.
+    func toggleQuickLook() {
+        guard let toggle = quickLook.toggle else { return NSSound.beep() }
+        toggle()
+    }
 
     /// Leaves the full page. The video stays selected in the library.
     func goBack() {

@@ -10,7 +10,7 @@ final class DockProgressTests: XCTestCase {
 
     func testIdleQueueShowsNothing() {
         XCTAssertEqual(DockProgress.make(from: []), .idle)
-        XCTAssertNil(DockProgress.idle.badgeLabel)
+        XCTAssertEqual(DockProgress.idle.activeCount, 0)
         XCTAssertNil(DockProgress.idle.fraction)
         let ended = [
             Task(id: UUID(), stage: .done, isStarted: true, overallProgress: 1),
@@ -23,7 +23,7 @@ final class DockProgressTests: XCTestCase {
                        "Ended, cancelling and never-started tasks leave the Dock plain")
     }
 
-    func testActiveTasksAverageTheirProgressAndCountInTheBadge() {
+    func testActiveTasksAverageTheirProgress() {
         let state = DockProgress.make(from: [
             Task(id: UUID(), stage: .downloading, isStarted: true, overallProgress: 0.5),
             Task(id: UUID(), stage: .translating, isStarted: true, overallProgress: 0.25),
@@ -32,7 +32,6 @@ final class DockProgressTests: XCTestCase {
             Task(id: UUID(), stage: .done, isStarted: true, overallProgress: 1),
         ])
         XCTAssertEqual(state.activeCount, 4)
-        XCTAssertEqual(state.badgeLabel, "4")
         // (0.5 + 0.25 + 0.9 + 0) / 4 = 0.4125, shown in whole percents.
         XCTAssertEqual(try XCTUnwrap(state.fraction), 0.41, accuracy: 1e-9)
     }
@@ -90,7 +89,7 @@ final class DockProgressTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(aDone.fraction), try XCTUnwrap(running.fraction),
                                     "A finishing must not move the bar backwards")
         XCTAssertEqual(try XCTUnwrap(aDone.fraction), 0.55, accuracy: 1e-9)
-        XCTAssertEqual(aDone.badgeLabel, "1")
+        XCTAssertEqual(aDone.activeCount, 1)
 
         // Ended in other ways, or removed from the queue, still counts as finished.
         let bFailedAndAGone = batch.update([
@@ -154,7 +153,7 @@ final class DockProgressTests: XCTestCase {
         try await _Concurrency.Task.sleep(nanoseconds: 1_200_000_000)
 
         XCTAssertEqual(rendered.compactMap(\.fraction), [0.5, 0.55])
-        XCTAssertEqual(controller.shown.badgeLabel, "1")
+        XCTAssertEqual(controller.shown.activeCount, 1)
     }
 
     func testControllerRedrawsAtMostTwiceASecondAndLandsTheLatestState() async throws {
@@ -171,12 +170,21 @@ final class DockProgressTests: XCTestCase {
 
         XCTAssertLessThanOrEqual(rendered.count, 3, "20 updates in ~0.1 s redraw at most twice (plus slack)")
         XCTAssertEqual(rendered.last?.fraction, 1)
-        XCTAssertEqual(controller.shown.badgeLabel, "1")
+        XCTAssertEqual(controller.shown.activeCount, 1)
 
         subject.send([Task(id: taskID, stage: .done, isStarted: true, overallProgress: 1)])
         try await _Concurrency.Task.sleep(nanoseconds: 1_200_000_000)
         XCTAssertEqual(rendered.last, .idle, "Idle clears the tile")
-        XCTAssertNil(controller.shown.badgeLabel)
+        XCTAssertTrue(controller.shown.isIdle)
+    }
+
+    /// The tile has the bar only: a red badge reads as "something waits for you".
+    func testTheDockTileHasNoBadge() throws {
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Moongate/DockProgressController.swift"))
+        XCTAssertTrue(source.contains("tile.badgeLabel = nil"))
+        XCTAssertFalse(source.contains("var badgeLabel"))
     }
 }
 

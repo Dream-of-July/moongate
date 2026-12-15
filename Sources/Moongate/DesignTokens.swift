@@ -26,6 +26,9 @@ enum Radius {
     static let card: CGFloat = 10         // 卡片背景
     static let control: CGFloat = 6       // 小控件 / 行内标签
     static let panel: CGFloat = 14        // 面板 / 大容器
+    static let cover: CGFloat = 12        // 网格封面（以后首页货架卡片、详情页版本卡同用这一组）
+    static let coverRing: CGFloat = 16    // 选择环 / 焦点框外角 = cover + 环距（Spacing.xs）
+    static let toast: CGFloat = 18        // 轻提示
 }
 
 /// 缩略图尺寸。
@@ -39,10 +42,15 @@ enum Thumbnail {
 /// 极细描边线宽（缩略图 / 卡片从背景「浮起」用）。
 enum Stroke {
     static let hairline: CGFloat = 0.5
+    static let selection: CGFloat = 3     // 封面选择环线宽
 }
 
 /// 布局约束。承载与「间距 / 圆角」无关的结构性尺寸。
 enum Layout {
     // 可读内容最大宽度：避免宽窗口下正文行过长。
     static let readableContentWidth: CGFloat = 500
+    // 网格（以后首页货架）左右下边距；顶部用 Spacing.xxl。
+    static let contentInset: CGFloat = 24
+    // 任务浮层：空闲和有任务时同宽，浮层不跳宽度。
+    static let activityPopoverWidth: CGFloat = 380
 }

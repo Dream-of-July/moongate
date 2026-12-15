@@ -13,6 +13,46 @@ struct BrowseCommandTarget {
     let showActivity: () -> Void
     /// File > Import Videos: the window owns the open panel and the popover.
     var importVideos: () -> Void = {}
+    /// The one link card selected, while it is still being added.
+    var pendingAdd: PendingAddCommands? = nil
+}
+
+/// What the Video menu can do to the one selected link card: the same as its
+/// context menu.
+struct PendingAddCommands {
+    /// Nil when trying again cannot help (an unsupported link) or the link is
+    /// still being read.
+    let retry: (() -> Void)?
+    let remove: () -> Void
+    let copyLink: () -> Void
+}
+
+/// The Video menu's one task item. It is always there; its title follows the
+/// selected video (start, pause, resume…) and it is disabled when the video
+/// has no such action.
+enum VideoMenuTaskSlot: Equatable {
+    case entry(BrowseItemEntry)
+    case retryPending
+    case unavailable
+
+    static func resolve(actions: BrowseItemActions, pending: PendingAddCommands?) -> VideoMenuTaskSlot {
+        if let pending { return pending.retry == nil ? .unavailable : .retryPending }
+        guard let primary = actions.primary, case .primary(let action) = primary.command,
+              action != .play, action != .revealInFinder else { return .unavailable }
+        return .entry(primary)
+    }
+
+    var isEnabled: Bool { self != .unavailable }
+
+    @MainActor
+    func title(localizer: Localizer, componentsOutdated: (UUID) -> Bool) -> String {
+        switch self {
+        case .entry(let entry): return entry.title(localizer: localizer, componentsOutdated: componentsOutdated)
+        case .retryPending: return localizer.t(L.Common.retry)
+        // The name the item has most of the time, greyed out.
+        case .unavailable: return localizer.t(L.Library.start)
+        }
+    }
 }
 
 private struct BrowseCommandTargetKey: FocusedValueKey {
@@ -83,18 +123,29 @@ struct BrowseCommands: Commands {
                 localizer: localizer
             )
         }
-        CommandGroup(after: .importExport) {
-            BrowseFileMenuItems(target: target, localizer: localizer)
-        }
     }
 }
 
 // MARK: - File menu
 
-/// Import Videos… and the Export submenu of the selected or open video.
-private struct BrowseFileMenuItems: View {
-    let target: BrowseCommandTarget?
+/// File > Import Videos…, next to New Download. The app's commands place it;
+/// it reads the front main window itself.
+struct ImportVideosMenuItem: View {
     @ObservedObject var localizer: Localizer
+    @FocusedValue(\.browseCommandTarget) private var target
+
+    var body: some View {
+        Button(localizer.t(L.Import.menuItem)) { target?.importVideos() }
+            .keyboardShortcut("i", modifiers: [.command, .shift])
+            .disabled(target == nil)
+    }
+}
+
+/// File > Share… and the Export submenu of the selected or open video, after
+/// Close, as Finder and Photos have Share in the File menu.
+struct BrowseShareExportMenuItems: View {
+    @ObservedObject var localizer: Localizer
+    @FocusedValue(\.browseCommandTarget) private var target
 
     var body: some View {
         if let target {
@@ -107,10 +158,15 @@ private struct BrowseFileMenuItems: View {
     @ViewBuilder
     private func items(_ target: BrowseCommandTarget?) -> some View {
         Divider()
-        Button(localizer.t(L.Import.menuItem)) { target?.importVideos() }
-            .keyboardShortcut("i", modifiers: [.command, .shift])
-            .disabled(target == nil)
-        let entries = target.map { $0.itemActions(for: $0.availability).export } ?? []
+        let availability = target?.availability ?? BrowseCommandAvailability()
+        // The same file the toolbar's Share button offers.
+        if let url = target?.workspace.selectedFiles.revealURL, availability.single != nil {
+            ShareLink(item: url) { Text(localizer.t(L.Library.shareEllipsis)) }
+        } else {
+            Button(localizer.t(L.Library.shareEllipsis)) {}
+                .disabled(true)
+        }
+        let entries = target.map { $0.itemActions(for: availability).export } ?? []
         Menu(localizer.t(L.Export.menu)) {
             ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
                 Button(entry.command.title(localizer: localizer)) { target?.run(entry) }
@@ -118,7 +174,6 @@ private struct BrowseFileMenuItems: View {
             }
         }
         .disabled(!entries.contains(where: \.isEnabled))
-        Divider()
     }
 }
 
@@ -141,14 +196,19 @@ private struct BrowseViewMenuItems: View {
         let browse = target?.browse
         let availability = target?.availability ?? BrowseCommandAvailability()
 
-        layoutToggle(L.Library.viewAsGrid, .grid, key: "1", browse: browse)
-        layoutToggle(L.Library.viewAsList, .list, key: "2", browse: browse)
+        // A video's page has no grid, list or order of its own.
+        let canArrange = availability.canArrange(hasWindow: browse != nil)
+        layoutToggle(L.Library.viewAsGrid, .grid, key: "1", browse: browse, availability: availability)
+        layoutToggle(L.Library.viewAsList, .list, key: "2", browse: browse, availability: availability)
         Menu(localizer.t(L.Library.sortBy)) {
-            orderToggle(L.Library.sortRecent, .recent, key: "1", browse: browse)
-            orderToggle(L.Library.sortAdded, .added, key: "2", browse: browse)
-            orderToggle(L.Library.sortTitle, .title, key: "3", browse: browse)
+            orderToggle(L.Library.sortRecent, .recent, key: "1", browse: browse, enabled: canArrange)
+            orderToggle(L.Library.sortAdded, .added, key: "2", browse: browse, enabled: canArrange)
+            orderToggle(L.Library.sortTitle, .title, key: "3", browse: browse, enabled: canArrange)
+            Divider()
+            directionToggle(L.Library.sortAscending, ascending: true, browse: browse)
+            directionToggle(L.Library.sortDescending, ascending: false, browse: browse)
         }
-        .disabled(browse == nil)
+        .disabled(!availability.canArrange(hasWindow: browse != nil))
 
         Button(localizer.t(L.Library.largerCovers)) { _ = browse?.enlargeCovers() }
             .keyboardShortcut("=", modifiers: .command)
@@ -182,25 +242,34 @@ private struct BrowseViewMenuItems: View {
     }
 
     private func layoutToggle(
-        _ key: String, _ layout: BrowseLayout, key shortcut: KeyEquivalent, browse: BrowseModel?
+        _ key: String, _ layout: BrowseLayout, key shortcut: KeyEquivalent, browse: BrowseModel?,
+        availability: BrowseCommandAvailability
     ) -> some View {
         Toggle(localizer.t(key), isOn: Binding(
             get: { browse?.layout == layout },
             set: { if $0 { browse?.layout = layout } }
         ))
         .keyboardShortcut(shortcut, modifiers: .command)
-        .disabled(browse == nil)
+        .disabled(!availability.canArrange(hasWindow: browse != nil))
+    }
+
+    private func directionToggle(_ key: String, ascending: Bool, browse: BrowseModel?) -> some View {
+        Toggle(localizer.t(key), isOn: Binding(
+            get: { browse?.orderIsAscending == ascending },
+            set: { if $0 { browse?.orderIsAscending = ascending } }
+        ))
     }
 
     /// Finder's sort shortcuts.
     private func orderToggle(
-        _ key: String, _ order: BrowseOrder, key shortcut: KeyEquivalent, browse: BrowseModel?
+        _ key: String, _ order: BrowseOrder, key shortcut: KeyEquivalent, browse: BrowseModel?, enabled: Bool
     ) -> some View {
         Toggle(localizer.t(key), isOn: Binding(
             get: { browse?.order == order },
             set: { if $0 { browse?.order = order } }
         ))
         .keyboardShortcut(shortcut, modifiers: [.command, .option, .control])
+        .disabled(!enabled)
     }
 }
 
@@ -260,11 +329,18 @@ private struct BrowseVideoMenuItems: View {
         }
     }
 
+    /// Open, Quick Look, Play from Beginning | the subtitle question while it
+    /// is asked, the task's one action, Retry, Cancel Task, Change Options |
+    /// Show Info, Show in Finder, Copy Link | Pin, Move to Trash…. Every item
+    /// keeps its place and is disabled when it cannot be used, so the menu
+    /// does not change shape with the selection. A link still being added
+    /// takes the task's place with Retry and the Trash's with Remove.
     @ViewBuilder
     private func items(_ target: BrowseCommandTarget?) -> some View {
         let availability = target?.availability ?? BrowseCommandAvailability()
         let actions = target?.itemActions(for: availability) ?? BrowseItemActions()
         let single = availability.single
+        let pending = target?.pendingAdd
 
         Button(localizer.t(L.Library.openItem)) {
             // In a text field the same keys move to the end of the text.
@@ -273,6 +349,11 @@ private struct BrowseVideoMenuItems: View {
         }
         .keyboardShortcut(.downArrow, modifiers: .command)
         .disabled(!availability.canOpen)
+
+        // Space does this in the grid and the list; Finder's ⌘Y here.
+        Button(localizer.t(L.Library.quickLook)) { target?.browse.toggleQuickLook() }
+            .keyboardShortcut("y", modifiers: .command)
+            .disabled(!availability.canQuickLook)
 
         let restart = PlayFromBeginningTarget.resolve(
             page: availability.page, hasPlayer: focusedSession?.player != nil, actions: actions
@@ -296,15 +377,20 @@ private struct BrowseVideoMenuItems: View {
             Button(entry.command.title(localizer: localizer)) { target?.run(entry) }
         }
 
-        // The card's one action, when Open and Show in Finder do not already
-        // cover it: start, pause, resume, sign in, update components…
-        if let primary = actions.primary, case .primary(let action) = primary.command,
-           action != .play, action != .revealInFinder {
-            Button(
-                primary.title(localizer: localizer) { target?.workspace.componentsAreOutdated(for: $0) ?? false }
-            ) { target?.run(primary) }
+        // The card's one action in one fixed place: start, pause, resume, sign
+        // in, update components… Open and Show in Finder have their own items.
+        let slot = VideoMenuTaskSlot.resolve(actions: actions, pending: pending)
+        Button(slot.title(localizer: localizer) { target?.workspace.componentsAreOutdated(for: $0) ?? false }) {
+            switch slot {
+            case .entry(let entry): target?.run(entry)
+            case .retryPending: pending?.retry?()
+            case .unavailable: break
+            }
         }
-        taskItem(.retry, in: actions, target: target)
+        .disabled(!slot.isEnabled)
+        if pending == nil {
+            taskItem(.retry, in: actions, target: target)
+        }
         taskItem(.cancel, in: actions, target: target)
         if actions.entry(.changeOptions) != nil {
             taskItem(.changeOptions, in: actions, target: target)
@@ -326,17 +412,13 @@ private struct BrowseVideoMenuItems: View {
         .disabled(!availability.canReveal)
 
         Button(localizer.t(L.Library.copySourceLink)) {
-            if let single { target?.workspace.copySourceLink(itemID: single) }
+            if let pending {
+                pending.copyLink()
+            } else if let single {
+                target?.workspace.copySourceLink(itemID: single)
+            }
         }
-        .disabled(!availability.canCopySourceLink)
-
-        // The same file the toolbar's Share button offers.
-        if let url = target?.workspace.selectedFiles.revealURL, single != nil {
-            ShareLink(item: url) { Text(localizer.t(L.Library.share)) }
-        } else {
-            Button(localizer.t(L.Library.share)) {}
-                .disabled(true)
-        }
+        .disabled(pending == nil && !availability.canCopySourceLink)
 
         Divider()
 
@@ -348,15 +430,24 @@ private struct BrowseVideoMenuItems: View {
 
         Divider()
 
-        // Several videos go together after one question, each video it
-        // applies to; one still being worked on stays.
-        Button(localizer.t(L.Library.moveToTrashEllipsis)) {
-            // In a text field ⌘⌫ deletes to the start of the line.
-            guard !TextEditing.perform(#selector(NSResponder.deleteToBeginningOfLine(_:))) else { return }
-            target?.run(actions.entry(.moveToTrash))
+        if let pending {
+            // A link card is not a video: it is only taken off the list.
+            Button(localizer.t(L.Add.remove)) {
+                guard !TextEditing.perform(#selector(NSResponder.deleteToBeginningOfLine(_:))) else { return }
+                pending.remove()
+            }
+            .keyboardShortcut(.delete, modifiers: .command)
+        } else {
+            // Several videos go together after one question, each video it
+            // applies to; one still being worked on stays.
+            Button(localizer.t(L.Library.moveToTrashEllipsis)) {
+                // In a text field ⌘⌫ deletes to the start of the line.
+                guard !TextEditing.perform(#selector(NSResponder.deleteToBeginningOfLine(_:))) else { return }
+                target?.run(actions.entry(.moveToTrash))
+            }
+            .keyboardShortcut(.delete, modifiers: .command)
+            .disabled(actions.entry(.moveToTrash)?.isEnabled != true)
         }
-        .keyboardShortcut(.delete, modifiers: .command)
-        .disabled(actions.entry(.moveToTrash)?.isEnabled != true)
     }
 
     /// A fixed place in the menu, disabled when the videos do not allow it.

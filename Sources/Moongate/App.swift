@@ -42,8 +42,9 @@ struct MoongateApp: App {
         .defaultSize(width: 1180, height: 760)
         .windowResizability(.contentMinSize)
         .commands {
-            // App 菜单：检查更新…、设置…（⌘,）
-            CommandGroup(after: .appInfo) {
+            // App 菜单：关于月之门（系统关于面板，带构建标记）、检查更新…、设置…（⌘,）
+            CommandGroup(replacing: .appInfo) {
+                Button(localizer.t(L.App.aboutMenu)) { AboutPanel.show() }
                 CheckForUpdatesCommandButton(
                     title: localizer.t(L.App.checkForUpdatesCommand),
                     model: model
@@ -52,7 +53,9 @@ struct MoongateApp: App {
             CommandGroup(replacing: .appSettings) {
                 SettingsCommandButton(title: localizer.t(L.App.settingsMenu), model: model)
             }
-            // 文件：新建下载…（⌘N）、粘贴链接（⇧⌘V）、全部开始
+            // 文件：新建下载…（⌘N）、导入视频…（⇧⌘I）｜关闭（系统）｜共享…、导出 ▸｜全部开始｜
+            // 找回磁盘上的视频…、从备份恢复…。加视频的放在一起，维护命令放最后。
+            // ⌘N 本来就读剪贴板（浮层开着时把新链接加进去），所以没有单独的「粘贴链接」。
             CommandGroup(after: .newItem) {
                 WorkspaceCommandButton(
                     title: localizer.t(L.App.newDownloadMenu),
@@ -62,15 +65,10 @@ struct MoongateApp: App {
                     opensMainWindow: true,
                     isEnabled: !rootFlowIsBusy
                 )
-
-                WorkspaceCommandButton(
-                    title: localizer.t(L.App.pasteLinksCommand),
-                    command: AppWorkspaceCommand.pasteLinksRequested,
-                    key: "v",
-                    modifiers: [.command, .shift],
-                    opensMainWindow: true,
-                    isEnabled: !rootFlowIsBusy
-                )
+                ImportVideosMenuItem(localizer: localizer)
+            }
+            CommandGroup(after: .importExport) {
+                BrowseShareExportMenuItems(localizer: localizer)
 
                 Divider()
 
@@ -107,11 +105,15 @@ struct MoongateApp: App {
             // 显示：系统标准的显示/隐藏边栏（⌃⌘S）；主窗口自带的显示菜单项（含检查器 ⌥⌘I）和「视频」菜单。
             SidebarCommands()
             BrowseCommands(localizer: localizer)
-            // 帮助：导出诊断…（一个脱敏后的文本文件，存到用户选的位置）
-            CommandGroup(after: .help) {
+            // 帮助：没有帮助手册（包里没有 CFBundleHelpBookName），系统那项「月之门 帮助」点了没反应，
+            // 所以整组换掉，只留三项：导出诊断…、版本说明、GitHub 页面。
+            CommandGroup(replacing: .help) {
                 Button(localizer.t(L.Diagnostics.exportMenu)) {
                     DiagnosticsExporter.run(model: model)
                 }
+                Divider()
+                Button(localizer.t(L.Update.openReleases)) { model.updater.openReleasesPage() }
+                Button(localizer.t(L.App.gitHubPageMenu)) { model.updater.openRepoPage() }
             }
         }
 
@@ -140,7 +142,7 @@ struct MoongateApp: App {
 
 // MARK: - 菜单命令
 
-/// 发给主窗口的命令（新建下载、粘贴链接、查找、找回视频、从备份恢复）。
+/// 发给主窗口的命令（新建下载、查找、找回视频、从备份恢复）。
 private struct WorkspaceCommandButton: View {
     let title: String
     let command: Notification.Name
@@ -156,8 +158,7 @@ private struct WorkspaceCommandButton: View {
             if opensMainWindow {
                 if AppWorkspaceCommand.libraryCommands.contains(command) {
                     AppWorkspaceCommand.pendingLibraryCommand = command
-                } else if command == AppWorkspaceCommand.newDownloadRequested
-                    || command == AppWorkspaceCommand.pasteLinksRequested {
+                } else if command == AppWorkspaceCommand.newDownloadRequested {
                     AppWorkspaceCommand.pendingNewDownloadRequest = true
                 }
                 MainWindowPresenter.shared.registerSceneOpener { openWindow(id: "main") }
@@ -206,13 +207,33 @@ private struct CheckForUpdatesCommandButton: View {
     var body: some View {
         Button(title) {
             guard !updater.blockInstallDueToOpenTasks(count: model.queue.openTaskCount) else {
-                model.openSettings(paneID: SettingsPane.about.rawValue)
+                model.openSettings(paneID: SettingsPane.general.rawValue)
                 openWindow(id: "settings")
                 return
             }
             updater.checkForUpdates()
         }
         .disabled(!updater.canCheckForUpdates)
+    }
+}
+
+/// 系统关于面板：版本之外加上构建标记，替代设置里撤掉的「关于」页。
+@MainActor
+enum AboutPanel {
+    static func show() {
+        var options: [NSApplication.AboutPanelOptionKey: Any] = [:]
+        let provenance = BuildProvenance.current
+        if let label = aboutVersionLabel(provenance) {
+            options[.version] = label
+        }
+        NSApp.activate()
+        NSApp.orderFrontStandardAboutPanel(options: options)
+    }
+
+    /// 括号里的那一段：构建号，有构建标记时再接上它。没有标记的本地构建用系统默认写法。
+    nonisolated static func aboutVersionLabel(_ provenance: BuildProvenance) -> String? {
+        guard let marker = provenance.displayLabel else { return nil }
+        return "\(provenance.build) · \(marker)"
     }
 }
 

@@ -59,6 +59,81 @@ final class CommandsTests: XCTestCase {
         XCTAssertEqual(running.pinChange, .pin)
     }
 
+    /// Grid, list and Sort By have nothing to arrange on a video's page, and Quick Look
+    /// previews the library's selection: all are disabled there.
+    func testArrangingAndQuickLookAreForTheLibraryPage() {
+        let library = evaluate([a])
+        XCTAssertTrue(library.canArrange(hasWindow: true))
+        XCTAssertFalse(library.canArrange(hasWindow: false), "No window, nothing to arrange")
+        XCTAssertTrue(library.canQuickLook)
+        XCTAssertFalse(evaluate([b]).canQuickLook, "No file to preview")
+        XCTAssertFalse(evaluate([]).canQuickLook)
+
+        let player = evaluate([], open: a)
+        XCTAssertFalse(player.canArrange(hasWindow: true))
+        XCTAssertFalse(player.canQuickLook)
+    }
+
+    /// The Video menu's task item stays in place: named for the video's action,
+    /// disabled when there is none, and Retry for a failed link card.
+    func testTheVideoMenuHasOneFixedTaskItem() {
+        let localizer = Localizer(language: .zhHans)
+        func title(_ slot: VideoMenuTaskSlot) -> String { slot.title(localizer: localizer) { _ in false } }
+
+        var actions = BrowseItemActions()
+        XCTAssertEqual(VideoMenuTaskSlot.resolve(actions: actions, pending: nil), .unavailable)
+        XCTAssertEqual(title(.unavailable), localizer.t(L.Library.start))
+        XCTAssertFalse(VideoMenuTaskSlot.unavailable.isEnabled)
+
+        let pause = BrowseItemEntry(command: .primary(.pause), targets: [a])
+        actions.task = [pause]
+        XCTAssertEqual(VideoMenuTaskSlot.resolve(actions: actions, pending: nil), .entry(pause))
+        XCTAssertEqual(title(.entry(pause)), localizer.t(L.Library.pause))
+
+        for covered in [LibraryWorkspaceModel.ItemAction.play, .revealInFinder] {
+            actions.task = [BrowseItemEntry(command: .primary(covered), targets: [a])]
+            XCTAssertEqual(VideoMenuTaskSlot.resolve(actions: actions, pending: nil), .unavailable,
+                           "Open and Show in Finder have their own items")
+        }
+
+        let retrying = PendingAddCommands(retry: {}, remove: {}, copyLink: {})
+        XCTAssertEqual(VideoMenuTaskSlot.resolve(actions: actions, pending: retrying), .retryPending)
+        XCTAssertEqual(title(.retryPending), localizer.t(L.Common.retry))
+        let unsupported = PendingAddCommands(retry: nil, remove: {}, copyLink: {})
+        XCTAssertEqual(VideoMenuTaskSlot.resolve(actions: actions, pending: unsupported), .unavailable,
+                       "Trying an unsupported link again would only fail again")
+    }
+
+    /// The Help menu has no help book, so it holds the three things it can do.
+    func testTheHelpMenuHasThreeItemsAndTheFileMenuNoPasteLinks() throws {
+        let app = try String(contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/App.swift"))
+        let help = try XCTUnwrap(app.range(of: "CommandGroup(replacing: .help) {").map { app[$0.upperBound...] })
+        let group = String(help[..<help.range(of: "\n            }\n")!.lowerBound])
+        XCTAssertEqual(group.components(separatedBy: "Button(").count - 1, 3)
+        XCTAssertTrue(group.contains("L.Diagnostics.exportMenu"))
+        XCTAssertTrue(group.contains("L.Update.openReleases"))
+        XCTAssertTrue(group.contains("L.App.gitHubPageMenu"))
+        XCTAssertFalse(app.contains("CommandGroup(after: .help)"))
+        XCTAssertFalse(app.contains("modifiers: [.command, .shift],\n                    opensMainWindow"),
+                       "No ⇧⌘V: ⌘N reads the clipboard")
+        XCTAssertTrue(app.contains("CommandGroup(replacing: .appInfo)"), "About shows the build marker")
+    }
+
+    /// The build marker that the Settings About page showed is in the system About panel.
+    func testTheAboutPanelCarriesTheBuildMarker() {
+        let stamped = BuildProvenance(infoDictionary: [
+            "CFBundleShortVersionString": "0.9.5", "CFBundleVersion": "42",
+            "MoongateBuildRevision": "0123456789abcdef", "MoongateBuildDirty": false,
+        ])
+        XCTAssertEqual(AboutPanel.aboutVersionLabel(stamped), "42 · 0123456789")
+        XCTAssertNil(AboutPanel.aboutVersionLabel(BuildProvenance(infoDictionary: [:])),
+                     "Without a stamp the system's own line stays")
+    }
+
+    private func packageRoot() -> URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    }
+
     func testSeveralVideosArePinnedTogether() {
         let result = evaluate([c, a])
         XCTAssertEqual(result.targets, [a, c], "In the library's order")

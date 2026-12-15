@@ -29,6 +29,7 @@ struct CoverList: View {
         // the window instead.
         .background { QuickLookPreviewHost(preview: preview) }
         .onChange(of: browse.selection) { preview.refresh(previewURLs) }
+        .onAppear { browse.quickLook.toggle = { preview.toggle(previewURLs) } }
     }
 
     /// The selected videos' files, in the order the list shows them. Links still being
@@ -52,11 +53,16 @@ struct CoverList: View {
         )
     }
 
-    /// Clicking Title or Added sorts as the toolbar's Sort By does.
+    /// Clicking Title or Added sorts as the toolbar's Sort By does; clicking
+    /// the sorted column again turns it around.
     private var sortOrder: Binding<[KeyPathComparator<ItemCard>]> {
         Binding(
-            get: { BrowseModel.listSortOrder(for: browse.order) },
-            set: { if let order = BrowseModel.browseOrder(for: $0) { browse.order = order } }
+            get: { BrowseModel.listSortOrder(for: browse.order, reversed: browse.orderReversed) },
+            set: {
+                guard let sort = BrowseModel.browseSort(for: $0) else { return }
+                browse.order = sort.order
+                browse.orderReversed = sort.reversed
+            }
         )
     }
 
@@ -71,7 +77,7 @@ struct CoverList: View {
                                 videoFileURL: card.videoFileURL, showsProgressWhileLoading: false
                             )
                         }
-                        .frame(width: 56, height: 32)
+                        .frame(width: Thumbnail.rowWidth, height: Thumbnail.rowHeight)
                         .clipShape(.rect(cornerRadius: Radius.thumbnailRow, style: .continuous))
                         .accessibilityHidden(true)
                     Text(card.title)
@@ -122,7 +128,8 @@ struct CoverList: View {
             }
             .width(min: 80, ideal: 120)
             TableColumn(localizer.t(L.Library.columnAdded), sortUsing: BrowseModel.addedComparator) { card in
-                Text(card.addedAt, format: .dateTime.year().month().day())
+                // The same date the grid shows under a cover.
+                Text(card.addedAt.formatted(date: .abbreviated, time: .omitted))
                     .foregroundStyle(.secondary)
             }
             .width(min: 90, ideal: 110)

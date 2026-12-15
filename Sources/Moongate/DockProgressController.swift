@@ -6,7 +6,8 @@ import MoongateCore
 #endif
 
 /// What the Dock tile shows for the queue: nothing when idle, otherwise the app icon with a thin
-/// bar for the progress of the current batch and a badge with how many tasks are still active.
+/// bar for the progress of the current batch. No badge: a red badge on the Mac reads as
+/// "something is waiting for you", and paused tasks would count in it too.
 struct DockProgress: Equatable {
     /// One queue task, reduced to what the Dock needs.
     struct Task: Equatable {
@@ -37,7 +38,6 @@ struct DockProgress: Equatable {
     static let idle = DockProgress(activeCount: 0, fraction: nil)
 
     var isIdle: Bool { activeCount == 0 }
-    var badgeLabel: String? { isIdle ? nil : String(activeCount) }
 
     /// One snapshot on its own, as a fresh batch: the mean of the active tasks.
     static func make(from tasks: [Task]) -> DockProgress {
@@ -130,7 +130,8 @@ final class DockProgressController {
         } else {
             tile.contentView = nil
         }
-        tile.badgeLabel = state.badgeLabel
+        // Clears a badge an earlier version may have left on the tile.
+        tile.badgeLabel = nil
         tile.display()
     }
 }

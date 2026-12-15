@@ -34,6 +34,17 @@ enum BrowseWording {
     }
 }
 
+/// The line under the library's title. The title already says where you
+/// are, so the line says only what is not on screen otherwise: how many are
+/// selected, or how many a search found. Most of the time it is empty.
+enum LibrarySubtitleWording {
+    @MainActor
+    static func subtitle(selectionCount: Int, isSearching: Bool, resultCount: Int, localizer: Localizer) -> String {
+        if selectionCount > 1 { return localizer.t(L.Library.selectedCount, selectionCount) }
+        return isSearching ? localizer.t(L.Library.itemCount, resultCount) : ""
+    }
+}
+
 /// How the inspector names a translation that was checked against public lyrics.
 enum LyricsReferenceWording {
     /// "参考了公开歌词 · 改了 N 句", and on a line of its own "参考的歌词版本可能不同"

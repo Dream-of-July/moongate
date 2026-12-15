@@ -137,18 +137,24 @@ final class SystemQueueCompletionNotifier: QueueCompletionNotifying {
         return finished + "\n" + CoreL10n.t(L.PlatformSubtitles.waitingAlso, waiting)
     }
 
+    /// One video: its title. Several: the first title and how many. Then what
+    /// is still left: subtitles not finished, and tasks that need attention.
     private func finishedBody(for notification: QueueCompletionNotification) -> String {
+        var lines: [String] = []
+        let partial = notification.partialFailureCount
         if notification.completedCount == 1, let title = notification.titles.first {
-            return title
+            lines.append(title)
+            if partial > 0 { lines.append(CoreL10n.t(L.Library.notifySubtitlesUnfinished)) }
+        } else {
+            if let first = notification.titles.first {
+                lines.append(CoreL10n.t(L.Library.notifySeveralDone, first, notification.completedCount))
+            }
+            if partial > 0 { lines.append(CoreL10n.t(L.Library.notifySubtitlesUnfinishedCount, partial)) }
         }
-        if notification.partialFailureCount > 0 {
-            return CoreL10n.text(
-                en: "\(notification.partialFailureCount) item(s) need subtitle retry.",
-                zhHans: "\(notification.partialFailureCount) 个任务需要重试字幕处理。",
-                zhHant: "\(notification.partialFailureCount) 個任務需要重試字幕處理。"
-            )
+        if notification.failedCount > 0 {
+            lines.append(CoreL10n.t(L.Library.notifyAlsoNeedsAttention, notification.failedCount))
         }
-        return CoreL10n.text(en: "All selected tasks have finished.", zhHans: "本批任务已完成。", zhHant: "本批任務已完成。")
+        return lines.joined(separator: "\n")
     }
 }
 

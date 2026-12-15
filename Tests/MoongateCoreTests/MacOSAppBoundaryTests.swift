@@ -31,9 +31,10 @@ final class MacOSAppBoundaryTests: XCTestCase {
         XCTAssertTrue(source.contains(".windowResizability(.contentMinSize)"))
         XCTAssertTrue(content.contains(".frame(minWidth: 980, minHeight: 560)"))
 
-        // 新建下载 ⌘N、粘贴链接 ⇧⌘V、查找 ⌘F、设置 ⌘,、检查更新。
+        // 新建下载 ⌘N、查找 ⌘F、设置 ⌘,、检查更新。"粘贴链接 ⇧⌘V"和 ⌘N 重复（⌘N 本来就读剪贴板），已删。
         XCTAssertTrue(source.contains("command: AppWorkspaceCommand.newDownloadRequested,\n                    key: \"n\","))
-        XCTAssertTrue(source.contains("command: AppWorkspaceCommand.pasteLinksRequested,\n                    key: \"v\",\n                    modifiers: [.command, .shift],"))
+        XCTAssertFalse(source.contains("pasteLinksRequested"))
+        XCTAssertFalse(source.contains("L.App.pasteLinksCommand"))
         XCTAssertTrue(source.contains("command: AppWorkspaceCommand.searchRequested,\n                    key: \"f\","))
         XCTAssertTrue(source.contains("AppWorkspaceCommand.startAllRequested"))
         XCTAssertTrue(source.contains("updater.checkForUpdates()"))
@@ -53,12 +54,11 @@ final class MacOSAppBoundaryTests: XCTestCase {
         XCTAssertFalse(source.contains("keyboardShortcut(\"l\""))
         XCTAssertFalse(source.contains("pasteAndParse"))
 
-        XCTAssertTrue(rootHost.contains("static let pasteLinksRequested"))
-        // ⌘N / ⇧⌘V 由浏览窗口的添加浮层接住（AddRequests）；添加后立即开始由 AddTests 的行为测试覆盖。
+        XCTAssertFalse(rootHost.contains("pasteLinksRequested"))
+        // ⌘N 由浏览窗口的添加浮层接住（AddRequests）；添加后立即开始由 AddTests 的行为测试覆盖。
         XCTAssertFalse(rootHost.contains("RootNewDownloadSheet"), "旧的新建下载弹窗已退役")
         XCTAssertFalse(content.contains("AppWorkspaceCommand.newDownloadRequested"),
                        "根视图不再接新建下载，免得和添加浮层各弹一次")
-        XCTAssertFalse(content.contains("AppWorkspaceCommand.pasteLinksRequested"))
 
         // 只有一个主窗口：浏览窗口，没有试用开关。
         XCTAssertTrue(content.contains("BrowseShell(model: model, workspace: libraryWorkspace, localizer: localizer)"))

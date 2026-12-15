@@ -34,6 +34,12 @@ enum BrowseEmptyState: Equatable {
         return .emptyLibrary
     }
 
+    /// A search that finds nothing outside All offers the same search in all
+    /// videos.
+    static func offersSearchInAll(destination: LibraryWorkspaceModel.SidebarDestination) -> Bool {
+        destination != .all
+    }
+
     /// A sidebar choice other than All offers the way back to all videos.
     /// All itself can come up empty only while records are on their way.
     var offersShowAll: Bool {

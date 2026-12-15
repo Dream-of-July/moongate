@@ -1,8 +1,8 @@
 import MoongateCore
 import SwiftUI
 
-/// Routes the app's "new download" requests to the add popover: ⌘N and
-/// ⇧⌘V from the menu, the empty library's button, and "download again",
+/// Routes the app's "new download" requests to the add popover: ⌘N from
+/// the menu (which also reads the clipboard), the empty library's button, and "download again",
 /// which leaves its link with the view model.
 struct AddRequests: ViewModifier {
     @ObservedObject var model: ViewModel
@@ -26,11 +26,6 @@ struct AddRequests: ViewModifier {
             .onReceive(NotificationCenter.default.publisher(for: AppWorkspaceCommand.newDownloadRequested)) { _ in
                 AppWorkspaceCommand.pendingNewDownloadRequest = false
                 present(takeCarriedLinks())
-            }
-            .onReceive(NotificationCenter.default.publisher(for: AppWorkspaceCommand.pasteLinksRequested)) { _ in
-                AppWorkspaceCommand.pendingNewDownloadRequest = false
-                // Passed explicitly so an open popover takes them too.
-                present(model.clipboardLinksForNewDownload())
             }
     }
 

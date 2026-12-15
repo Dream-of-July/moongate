@@ -14,22 +14,29 @@ struct LibrarySidebar: View {
     var body: some View {
         List(selection: $workspace.sidebarDestination) {
             Section(localizer.t(L.Library.title)) {
-                label(.all, systemImage: "square.stack", filter: .all)
+                label(.all, systemImage: "square.stack")
                     .tag(LibraryWorkspaceModel.SidebarDestination.all)
-                label(.active, systemImage: "arrow.down.circle", filter: .active)
+                label(.active, systemImage: "arrow.down.circle", badgeFilter: .active)
                     .contextMenu {
-                        Button(localizer.t(L.Library.startAll)) {
-                            workspace.startAllWaitingTasks()
+                        // A context menu offers only what can be done now.
+                        if workspace.hasWaitingTasks {
+                            Button(localizer.t(L.Library.startAll)) {
+                                workspace.startAllWaitingTasks()
+                            }
                         }
-                        .disabled(!workspace.hasWaitingTasks)
                     }
                     .tag(LibraryWorkspaceModel.SidebarDestination.active)
-                label(.completed, systemImage: "checkmark.circle", filter: .completed)
+                label(.completed, systemImage: "checkmark.circle")
                     .tag(LibraryWorkspaceModel.SidebarDestination.completed)
-                label(.needsAttention, systemImage: "exclamationmark.triangle", filter: .needsAttention)
+                label(
+                    .needsAttention,
+                    systemImage: "exclamationmark.triangle",
+                    badgeFilter: .needsAttention,
+                    attentionTint: workspace.sidebarCount(for: .needsAttention) > 0
+                )
                     .tag(LibraryWorkspaceModel.SidebarDestination.needsAttention)
                 if workspace.sidebarCount(for: .pinned) > 0 || workspace.sidebarDestination == .pinned {
-                    label(.pinned, systemImage: "pin", filter: .pinned)
+                    label(.pinned, systemImage: "pin")
                         .tag(LibraryWorkspaceModel.SidebarDestination.pinned)
                 }
             }
@@ -47,12 +54,30 @@ struct LibrarySidebar: View {
         .accessibilityLabel(localizer.t(L.Library.title))
     }
 
+    /// Only "In Progress" and "Needs Attention" carry a count: those are the
+    /// numbers that change what you do next. "Needs Attention" turns its icon
+    /// (never its text) orange while something is waiting on you.
+    @ViewBuilder
     private func label(
         _ destination: LibraryWorkspaceModel.SidebarDestination,
         systemImage: String,
-        filter: LibraryFilter
+        badgeFilter: LibraryFilter? = nil,
+        attentionTint: Bool = false
     ) -> some View {
-        Label(LibraryDisplay.filterTitle(destination, localizer: localizer), systemImage: systemImage)
-            .badge(workspace.sidebarCount(for: filter))
+        let title = LibraryDisplay.filterTitle(destination, localizer: localizer)
+        let label = Label {
+            Text(title)
+        } icon: {
+            if attentionTint {
+                Image(systemName: systemImage).foregroundStyle(.orange)
+            } else {
+                Image(systemName: systemImage)
+            }
+        }
+        if let filter = badgeFilter {
+            label.badge(workspace.sidebarCount(for: filter))
+        } else {
+            label
+        }
     }
 }

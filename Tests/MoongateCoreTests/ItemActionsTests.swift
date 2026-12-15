@@ -59,7 +59,8 @@ final class ItemActionsTests: XCTestCase {
     func testAFinishedVideoOffersPlayReprocessAndEverythingAboutItsFiles() {
         let result = actions([done])
         XCTAssertEqual(commands(result.task), [.primary(.play), .reprocess])
-        XCTAssertEqual(commands(result.file), [.revealInFinder, .copySourceLink, .unpin, .showInfo])
+        XCTAssertEqual(commands(result.file), [.showInfo, .unpin, .share, .copySourceLink, .revealInFinder],
+                       "Finder's order; Export follows at the end of the same group")
         XCTAssertEqual(commands(result.removal), [.moveToTrash], "One way to delete a video")
         XCTAssertTrue(result.all.allSatisfy(\.isEnabled))
         XCTAssertTrue(result.all.allSatisfy { $0.targets == [done] })
@@ -204,6 +205,69 @@ final class ItemActionsTests: XCTestCase {
         XCTAssertEqual(result.entry(.moveToTrash)?.calls, [.confirmTrash([done, failed])])
         XCTAssertEqual(actions([fixable]).entry(.retry)?.calls, [.perform(.retry, fixable)])
         XCTAssertEqual(actions([running]).entry(.cancel)?.calls, [.cancelTask(running)])
+    }
+
+    /// HIG: a context menu offers what can be done now. Disabled entries and an Export
+    /// submenu with nothing to make are left out; the Video menu keeps them, disabled.
+    func testTheContextMenuLeavesOutWhatCannotBeUsed() {
+        let shown = BrowseItemMenu.groups(actions([running])).flatMap { $0 }.map(\.command)
+        XCTAssertFalse(shown.contains(.revealInFinder), "No file yet")
+        XCTAssertFalse(shown.contains(.moveToTrash), "Cancel first")
+        XCTAssertTrue(shown.contains(.cancel))
+        XCTAssertTrue(BrowseItemMenu.groups(actions([running, queued])).flatMap { $0 }.allSatisfy(\.isEnabled))
+
+        var withExport = actions([done])
+        withExport.export = [
+            BrowseItemEntry(command: .exportSubtitleFile, targets: [done], isEnabled: false),
+            BrowseItemEntry(command: .exportBurnedVideo, targets: [done], isEnabled: false),
+        ]
+        XCTAssertFalse(BrowseItemMenu.groups(withExport).flatMap { $0 }.contains { $0.command == .exportSubtitleFile })
+        withExport.export[0].isEnabled = true
+        let groups = BrowseItemMenu.groups(withExport)
+        XCTAssertEqual(groups.count, 3, "Task, files with Export at their end, removal")
+        XCTAssertEqual(groups[1].suffix(2).map(\.command), [.exportSubtitleFile, .exportBurnedVideo],
+                       "The submenu shows both, the one that cannot be made disabled")
+    }
+
+    func testShowInFinderIsNotOfferedTwice() {
+        var known = self.facts()
+        let revealing = UUID()
+        let primary = known.primaryAction
+        known.primaryAction = { $0 == revealing ? .revealInFinder : primary($0) }
+        known.hasFile = { _ in true }
+        let result = BrowseItemActions.evaluate([revealing], facts: known)
+        XCTAssertEqual(result.all.filter { $0.command == .revealInFinder || $0.command == .primary(.revealInFinder) }.count, 1)
+        XCTAssertEqual(result.primary?.command, .primary(.revealInFinder))
+    }
+
+    /// Every command a context menu offers has its item in the menu bar, because a
+    /// context menu has no keyboard way in on the Mac.
+    func testEveryContextMenuCommandIsInTheMenuBar() throws {
+        let video = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Moongate/Shell/BrowseCommands.swift"))
+        let offered = [done, running, failed, queued, fixable, asking, paid].flatMap { commands(actions([$0]).all) }
+        for command in Set(offered.map { "\($0)" }) {
+            let expected: String
+            switch command {
+            case _ where command.hasPrefix("primary"): expected = "VideoMenuTaskSlot.resolve"
+            case "useOwnSubtitles": expected = "actions.entry(.useOwnSubtitles)"
+            case "translateWithAI": expected = "actions.entry(.translateWithAI)"
+            case "playFromBeginning": expected = "L.Library.playFromBeginning"
+            case "retry": expected = "taskItem(.retry"
+            case "cancel": expected = "taskItem(.cancel"
+            case "changeOptions": expected = "taskItem(.changeOptions"
+            case "reprocess": expected = "taskItem(.reprocess"
+            case "showInfo": expected = "L.Library.viewInfo"
+            case "share": expected = "L.Library.shareEllipsis"
+            case "revealInFinder": expected = "L.Library.revealInFinder"
+            case "copySourceLink": expected = "L.Library.copySourceLink"
+            case "pin", "unpin": expected = "L.Library.unpin : L.Library.pin"
+            case "moveToTrash": expected = "L.Library.moveToTrashEllipsis"
+            default: expected = "L.Export.menu"
+            }
+            XCTAssertTrue(video.contains(expected), "\(command) has no menu bar item")
+        }
     }
 
     func testTitlesComeFromTheSharedStrings() {

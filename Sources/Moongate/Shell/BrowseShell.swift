@@ -15,6 +15,10 @@ struct BrowseShell: View {
     /// Whether the videos the delete confirmation asks about still have files,
     /// looked at once when it is asked for.
     @State private var trashHasFiles = true
+    /// The title of the one video the confirmation asks about.
+    @State private var trashItemTitle: String?
+    /// Selected videos left out because a task still works on them.
+    @State private var trashSkippedCount = 0
     @State private var isDropTargeted = false
     /// Files from Finder are over the window; they are imported, not downloaded.
     @State private var isFileDropTargeted = false
@@ -61,20 +65,27 @@ struct BrowseShell: View {
                         }
                     }
             }
+            // Over the content, not the sidebar, so it is centred on what it is
+            // about. A video's page has the system's playback bar at the
+            // bottom, so there it hangs below the toolbar instead.
+            .overlay(alignment: FeedbackGlass.alignment(onPlayerPage: !browse.path.isEmpty)) {
+                FeedbackGlass(
+                    workspace: workspace,
+                    dropHint: DropHint.current(isLinkTargeted: isDropTargeted, isFileTargeted: isFileDropTargeted)
+                )
+            }
         }
         // Video files from Finder; links and text go to the drop below.
         .onDrop(of: [.fileURL], isTargeted: $isFileDropTargeted) { providers in
             receiveDroppedFiles(providers)
         }
-        .overlay(alignment: .bottom) {
-            FeedbackGlass(
-                workspace: workspace,
-                dropHint: DropHint.current(isLinkTargeted: isDropTargeted, isFileTargeted: isFileDropTargeted)
-            )
-        }
         .dropDestination(for: String.self) { items, _ in
             let text = items.joined(separator: "\n")
-            guard !ViewModel.extractURLs(from: text).isEmpty else { return false }
+            guard !ViewModel.extractURLs(from: text).isEmpty else {
+                // The hint said it could be downloaded; say why nothing happened.
+                workspace.showToast(localizer.t(L.Library.dropHasNoLinks), style: .warning)
+                return false
+            }
             presentAdd(with: text)
             return true
         } isTargeted: { isDropTargeted = $0 }
@@ -99,13 +110,17 @@ struct BrowseShell: View {
             guard workspace.isLoaded else { return }
             adds.restorePending(ownsFile: await workspace.jobStore.claimOwnership())
         }
-        .modifier(BrowseDialogs(workspace: workspace, trashItemIDs: $trashItemIDs, trashHasFiles: trashHasFiles))
+        .modifier(BrowseDialogs(
+            workspace: workspace, trashItemIDs: $trashItemIDs, trashHasFiles: trashHasFiles,
+            trashItemTitle: trashItemTitle, trashSkippedCount: trashSkippedCount
+        ))
         .modifier(BrowseSceneRestoration(browse: browse, workspace: workspace))
         .focusedSceneValue(\.browseCommandTarget, BrowseCommandTarget(
             browse: browse, workspace: workspace,
             requestTrash: { requestTrash($0) },
             showActivity: { showsActivity = true },
-            importVideos: { chooseVideosToImport() }
+            importVideos: { chooseVideosToImport() },
+            pendingAdd: pendingAddCommands
         ))
     }
 
@@ -178,7 +193,8 @@ struct BrowseShell: View {
     /// the clipboard. An open popover takes the new links instead.
     private func presentAdd(with text: String?) {
         if let addPopover {
-            if let text { addPopover.append(text) }
+            // ⌘N again while it is open: new links on the clipboard join it.
+            if let text = text ?? model.clipboardLinksForNewDownload() { addPopover.append(text) }
             return
         }
         let links = ViewModel.extractURLs(from: text ?? model.clipboardLinksForNewDownload() ?? "")
@@ -199,6 +215,25 @@ struct BrowseShell: View {
         addPopover = popover
     }
 
+    /// The Video menu's commands for the one link card selected, the same as
+    /// its context menu.
+    private var pendingAddCommands: PendingAddCommands? {
+        guard browseHolder.selection.isEmpty, adds.selected.count == 1, let id = adds.selected.first,
+              let entry = adds.entry(id) else { return nil }
+        var retry: (() -> Void)?
+        if case .failed(let issue) = entry.state, PendingAddFix.canRetry(issue) {
+            retry = { adds.retry(id) }
+        }
+        return PendingAddCommands(
+            retry: retry,
+            remove: { adds.remove(id) },
+            copyLink: {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(entry.link, forType: .string)
+            }
+        )
+    }
+
     private func openPendingAdd(_ entry: AddQueue.Entry) {
         guard case .failed(let issue) = entry.state else { return }
         PendingAddFix.perform(issue, entryID: entry.id, adds: adds, model: model)
@@ -209,7 +244,7 @@ struct BrowseShell: View {
     private func library(_ browse: BrowseModel) -> some View {
         content(browse)
             .overlay { emptyState }
-            .safeAreaInset(edge: .bottom, spacing: 0) { notices }
+            .safeAreaBar(edge: .bottom) { notices }
             .navigationTitle(LibraryDisplay.filterTitle(workspace.sidebarDestination, localizer: localizer))
             .navigationSubtitle(subtitle(browse))
             .toolbar {
@@ -254,7 +289,8 @@ struct BrowseShell: View {
                 resizeCovers: { $0 ? browse.enlargeCovers() : browse.shrinkCovers() },
                 menu: { NSHostingMenu(rootView: menu(for: $0, browse).environmentObject(localizer)) },
                 localizer: localizer,
-                accessibilityTitle: localizer.t(L.Library.title)
+                accessibilityTitle: localizer.t(L.Library.title),
+                quickLook: browse.quickLook
             )
             // Covers scroll under the glass; the system adds the insets.
             .ignoresSafeArea()
@@ -276,8 +312,12 @@ struct BrowseShell: View {
     }
 
     private func subtitle(_ browse: BrowseModel) -> String {
-        if browse.selection.count > 1 { return localizer.t(L.Library.selectedCount, browse.selection.count) }
-        return browse.cards.isEmpty ? "" : localizer.t(L.Library.itemCount, browse.cards.count)
+        LibrarySubtitleWording.subtitle(
+            selectionCount: browse.selection.count,
+            isSearching: !workspace.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            resultCount: browse.cards.count,
+            localizer: localizer
+        )
     }
 
     // MARK: Toolbar
@@ -302,6 +342,14 @@ struct BrowseShell: View {
                     Text(localizer.t(L.Library.sortTitle)).tag(BrowseOrder.title)
                 }
                 .pickerStyle(.inline)
+                // As in Finder's View > Sort By: the direction below the orders.
+                Divider()
+                Toggle(localizer.t(L.Library.sortAscending), isOn: Binding(
+                    get: { browse.orderIsAscending }, set: { if $0 { browse.orderIsAscending = true } }
+                ))
+                Toggle(localizer.t(L.Library.sortDescending), isOn: Binding(
+                    get: { !browse.orderIsAscending }, set: { if $0 { browse.orderIsAscending = false } }
+                ))
             } label: {
                 Label(localizer.t(L.Library.sortBy), systemImage: "arrow.up.arrow.down")
             }
@@ -327,11 +375,12 @@ struct BrowseShell: View {
         }
     }
 
-    /// About the selected or open video, on both pages: Share and Export,
-    /// then the library's search field on the library page, and last the
-    /// inspector's toggle, the trailing counterpart of the sidebar's.
-    /// Disabled instead of removed without a video, so nothing moves when
-    /// the selection changes.
+    /// About the selected or open video, on both pages: Share, then the
+    /// library's search field on the library page, and last the inspector's
+    /// toggle, the trailing counterpart of the sidebar's. Share is disabled
+    /// instead of removed without a video, so nothing moves when the
+    /// selection changes. Export is not here: its symbol reads as Share's
+    /// twin, and File > Export, the context menu and the inspector have it.
     @ToolbarContentBuilder
     private func itemTools(on page: BrowsePage) -> some ToolbarContent {
         ToolbarItemGroup {
@@ -343,17 +392,6 @@ struct BrowseShell: View {
                     .disabled(true)
                     .help(localizer.t(L.Library.share))
             }
-            let entries = exportEntries
-            Menu {
-                BrowseExportMenuItems(entries: entries) { entry in
-                    browseHolder.run(entry, confirmTrash: { requestTrash($0) })
-                }
-            } label: {
-                Label(localizer.t(L.Export.menu), systemImage: "square.and.arrow.up.on.square")
-            }
-            .menuIndicator(.hidden)
-            .disabled(!entries.contains(where: \.isEnabled))
-            .help(localizer.t(L.Export.toolbarHelp))
         }
         ToolbarSpacer(.fixed)
         if page == .library {
@@ -365,16 +403,6 @@ struct BrowseShell: View {
             Button(localizer.t(toggle.titleKey), systemImage: toggle.systemImage) { workspace.toggleInspector() }
                 .help(localizer.t(toggle.titleKey))
         }
-    }
-
-    /// The Export entries of the one selected or open video.
-    private var exportEntries: [BrowseItemEntry] {
-        let browse = browseHolder
-        let ids = BrowseCommandAvailability.targets(
-            selection: browse.selection, openItemID: browse.openItemID, order: browse.commandOrder
-        )
-        guard ids.count == 1, let id = ids.first, workspace.item(for: id) != nil else { return [] }
-        return BrowseItemActions.exportEntries(id, options: workspace.exportOptions(for: id))
     }
 
     private var shareLabel: some View {
@@ -391,12 +419,15 @@ struct BrowseShell: View {
             PendingAddMenu(entry: entry, adds: adds, model: model)
         } else if ids.isEmpty {
             Button(localizer.t(L.App.newDownloadMenu)) { workspace.requestNewDownload() }
-            Button(localizer.t(L.Library.startAll)) { workspace.startAllWaitingTasks() }
-                .disabled(!workspace.hasWaitingTasks)
+            // Only when there is something to start: a context menu offers what can be done now.
+            if workspace.hasWaitingTasks {
+                Button(localizer.t(L.Library.startAll)) { workspace.startAllWaitingTasks() }
+            }
         } else {
             BrowseItemMenu(
                 actions: browse.itemActions(for: ids),
-                componentsOutdated: { workspace.componentsAreOutdated(for: $0) }
+                componentsOutdated: { workspace.componentsAreOutdated(for: $0) },
+                shareURL: { browse.fileURL(for: $0) }
             ) { entry in
                 browse.run(entry, confirmTrash: { requestTrash($0) })
             }
@@ -407,6 +438,12 @@ struct BrowseShell: View {
     private func requestTrash(_ ids: [UUID]) {
         let ids = workspace.trashRequest(ids)
         trashHasFiles = workspace.trashRequestHasFiles(ids)
+        trashItemTitle = ids.count == 1 ? ids.first.flatMap { workspace.item(for: $0)?.title } : nil
+        // Asked about the selection: say which of it stays because a task still runs.
+        let selection = browseHolder.selection
+        trashSkippedCount = Set(ids).isSubset(of: selection)
+            ? selection.subtracting(ids).filter { workspace.item(for: $0) != nil && !workspace.canMoveToTrash(itemID: $0) }.count
+            : 0
         trashItemIDs = ids
     }
 
@@ -479,7 +516,9 @@ struct BrowseShell: View {
             checkForUpdates: { workspace.checkForUpdates() },
             retry: { workspace.retryOpeningLibrary() },
             hasDamagedFile: workspace.damagedFileURL != nil,
-            unreadableItemCount: workspace.unreadableItemCount,
+            // When nothing can be read the empty state already says so.
+            unreadableItemCount: emptyStateKind == .unreadable(count: workspace.unreadableItemCount)
+                ? 0 : workspace.unreadableItemCount,
             restoreFromBackup: { workspace.presentBackups() },
             dismissDamagedFile: { workspace.dismissDamagedFileNotice() }
         )
@@ -509,7 +548,17 @@ struct BrowseShell: View {
                 DelayedProgressView(delay: DelayedProgressView.library)
             }
         case .search(let text):
-            ContentUnavailableView.search(text: text)
+            if BrowseEmptyState.offersSearchInAll(destination: workspace.sidebarDestination) {
+                // Searching one filter finds nothing: say so, and offer the whole
+                // library, or it reads as if no video had it.
+                ContentUnavailableView {
+                    Label(localizer.t(L.Library.noSearchResults, text), systemImage: "magnifyingglass")
+                } actions: {
+                    Button(localizer.t(L.Library.searchAllVideos)) { workspace.sidebarDestination = .all }
+                }
+            } else {
+                ContentUnavailableView.search(text: text)
+            }
         case .filter(let destination):
             ContentUnavailableView {
                 Label(
@@ -580,6 +629,8 @@ private struct BrowseDialogs: ViewModifier {
     @ObservedObject var workspace: LibraryWorkspaceModel
     @Binding var trashItemIDs: [UUID]
     let trashHasFiles: Bool
+    var trashItemTitle: String?
+    var trashSkippedCount = 0
     @EnvironmentObject private var localizer: Localizer
 
     func body(content: Content) -> some View {
@@ -610,7 +661,9 @@ private struct BrowseDialogs: ViewModifier {
                 }
             }
             .confirmationDialog(
-                TrashConfirmationWording.title(count: trashItemIDs.count, hasFiles: trashHasFiles, localizer: localizer),
+                TrashConfirmationWording.title(
+                    count: trashItemIDs.count, hasFiles: trashHasFiles, name: trashItemTitle, localizer: localizer
+                ),
                 isPresented: Binding(get: { !trashItemIDs.isEmpty }, set: { if !$0 { trashItemIDs = [] } }),
                 titleVisibility: .visible,
                 presenting: trashItemIDs
@@ -621,7 +674,9 @@ private struct BrowseDialogs: ViewModifier {
                 }
                 Button(localizer.t(L.Common.cancel), role: .cancel) {}
             } message: { ids in
-                Text(localizer.t(TrashConfirmationWording.detailKey(several: ids.count > 1, hasFiles: trashHasFiles)))
+                Text(TrashConfirmationWording.detail(
+                    several: ids.count > 1, hasFiles: trashHasFiles, skipped: trashSkippedCount, localizer: localizer
+                ))
             }
     }
 }
@@ -630,11 +685,20 @@ private struct BrowseDialogs: ViewModifier {
 /// as Move to Trash; videos without any only lose their records, and the
 /// dialog says that instead.
 enum TrashConfirmationWording {
+    /// Longer titles are cut in the middle of the dialog's title line otherwise.
+    static let nameLimit = 40
+
+    /// One video with files is named, so it is clear which one goes.
     @MainActor
-    static func title(count: Int, hasFiles: Bool, localizer: Localizer) -> String {
+    static func title(count: Int, hasFiles: Bool, name: String? = nil, localizer: Localizer) -> String {
         switch (count > 1, hasFiles) {
         case (true, true): return localizer.t(L.Library.moveSeveralToTrashConfirmation, count)
-        case (false, true): return localizer.t(L.Library.moveToTrashConfirmation)
+        case (false, true):
+            guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+                return localizer.t(L.Library.moveToTrashConfirmation)
+            }
+            let shown = name.count > nameLimit ? String(name.prefix(nameLimit - 1)) + "…" : name
+            return localizer.t(L.Library.moveNamedToTrashConfirmation, shown)
         case (true, false): return localizer.t(L.Library.deleteSeveralRecordsConfirmation, count)
         case (false, false): return localizer.t(L.Library.deleteRecordConfirmation)
         }
@@ -647,6 +711,14 @@ enum TrashConfirmationWording {
         case (true, false): return L.Library.deleteSeveralRecordsDetail
         case (false, false): return L.Library.deleteRecordDetail
         }
+    }
+
+    /// The detail, and how many selected videos stay because a task still runs.
+    @MainActor
+    static func detail(several: Bool, hasFiles: Bool, skipped: Int, localizer: Localizer) -> String {
+        let detail = localizer.t(detailKey(several: several, hasFiles: hasFiles))
+        guard skipped > 0 else { return detail }
+        return detail + "\n" + localizer.t(L.Library.trashSkipsRunning, skipped)
     }
 
     static func buttonKey(hasFiles: Bool) -> String {

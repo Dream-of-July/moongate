@@ -364,6 +364,8 @@ struct DependencySetupSheet: View {
             Spacer(minLength: 0)
             if installer.isRunning {
                 closeButton
+            } else if showsCancel {
+                cancelButton
             }
             primaryButton
         }
@@ -394,6 +396,19 @@ struct DependencySetupSheet: View {
         }
         .help(localizer.t(L.Dependency.closeRunningHelp))
         .accessibilityHint(localizer.t(L.Dependency.closeRunningHelp))
+    }
+
+    /// 有组件缺着、又没在安装时，主按钮是「安装」或「打开 brew.sh」，不是「完成」：
+    /// 没有这个按钮就关不掉窗口（Esc 也不行）。全部就绪时「完成」就是关闭，不再多一个。
+    private var showsCancel: Bool {
+        installer.hasChecked && !installer.allInstalled
+    }
+
+    private var cancelButton: some View {
+        Button(localizer.t(L.Common.cancel)) {
+            model.closeDependencySetup()
+        }
+        .keyboardShortcut(.cancelAction)
     }
 
     /// 任何时候只有一个主按钮：缺 ffmpeg → 安装（没有 Homebrew → 去官网）；其余 → 完成。

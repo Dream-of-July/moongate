@@ -124,16 +124,21 @@ struct LibraryNotices: View {
                     damagedFile
                 }
                 if unreadableItemCount > 0 {
-                    Text(localizer.t(L.Library.unreadableItems, unreadableItemCount))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    // A newer version may read them: the one next step there is.
+                    VStack(alignment: .leading, spacing: Spacing.md) {
+                        Text(localizer.t(L.Library.unreadableItems, unreadableItemCount))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        LibraryCheckForUpdatesButton(updater: updater, action: checkForUpdates)
+                            .controlSize(.small)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(Spacing.lg)
-            .background(.bar)
-            .overlay(alignment: .top) { Divider() }
+            // Shown in a safe-area bar: the system draws the scroll edge
+            // behind it, so it has no background or divider of its own.
         }
     }
 
@@ -160,7 +165,7 @@ struct LibraryNotices: View {
             Text(text)
                 .fixedSize(horizontal: false, vertical: true)
         } icon: {
-            Image(systemName: "exclamationmark.triangle")
+            Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
         }
         .font(.callout)

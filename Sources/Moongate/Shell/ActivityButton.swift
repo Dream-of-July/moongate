@@ -85,7 +85,9 @@ private struct ActivityList: View {
                 ContentUnavailableView {
                     Text(localizer.t(L.Library.activityIdle))
                 }
-                .frame(width: 320, height: 120)
+                // As wide as the list, so the popover does not change width
+                // when the first task arrives.
+                .frame(width: Layout.activityPopoverWidth, height: 120)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -104,7 +106,7 @@ private struct ActivityList: View {
                     }
                     .padding(.vertical, Spacing.md)
                 }
-                .frame(width: 380)
+                .frame(width: Layout.activityPopoverWidth)
                 .frame(maxHeight: 420)
                 .fixedSize(horizontal: false, vertical: true)
             }
@@ -130,9 +132,14 @@ private struct ActivityRow: View {
                 browse.open(card.id)
             } label: {
                 Color.clear
-                    .overlay { VideoThumbnail(url: card.coverURL, cornerRadius: 0, placeholderFont: .caption) }
-                    .frame(width: 72, height: 41)
-                    .clipShape(.rect(cornerRadius: Radius.control, style: .continuous))
+                    .overlay {
+                        VideoThumbnail(
+                            url: card.coverURL, cornerRadius: 0, placeholderFont: .caption,
+                            videoFileURL: card.videoFileURL
+                        )
+                    }
+                    .frame(width: Thumbnail.rowWidth, height: Thumbnail.rowHeight)
+                    .clipShape(.rect(cornerRadius: Radius.thumbnailRow, style: .continuous))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(card.title)
@@ -236,8 +243,8 @@ private struct FailedLinkRow: View {
         HStack(alignment: .top, spacing: Spacing.lg) {
             Color.clear
                 .overlay { VideoThumbnail(url: nil, cornerRadius: 0, placeholderFont: .caption) }
-                .frame(width: 72, height: 41)
-                .clipShape(.rect(cornerRadius: Radius.control, style: .continuous))
+                .frame(width: Thumbnail.rowWidth, height: Thumbnail.rowHeight)
+                .clipShape(.rect(cornerRadius: Radius.thumbnailRow, style: .continuous))
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: Spacing.xs) {

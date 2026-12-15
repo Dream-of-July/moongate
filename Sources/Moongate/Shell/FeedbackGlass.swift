@@ -28,10 +28,15 @@ enum DropHint: Equatable {
     }
 }
 
-/// The short message above the bottom edge and the hint while a link is
-/// dragged over the window, on custom glass. They share one container, so one
-/// turns into the other.
+/// The short message and the hint while a link is dragged over the window, on
+/// custom glass: the one non-interrupting feedback the window has (the resume
+/// prompt on the picture is the other piece of custom glass). They share one
+/// container, so one turns into the other.
 struct FeedbackGlass: View {
+    /// Above the bottom edge of the library; below the toolbar on a video's
+    /// page, where the playback bar is at the bottom.
+    static func alignment(onPlayerPage: Bool) -> Alignment { onPlayerPage ? .top : .bottom }
+
     @ObservedObject var workspace: LibraryWorkspaceModel
     /// What a drop over the window would do, or nil when nothing is dragged.
     let dropHint: DropHint?
@@ -50,14 +55,14 @@ struct FeedbackGlass: View {
             if let dropHint {
                 Label(localizer.t(dropHint.titleKey), systemImage: dropHint.symbol)
                     .font(.title3.weight(.semibold))
-                    .padding(.horizontal, 22)
-                    .padding(.vertical, 14)
+                    .padding(.horizontal, Spacing.xxl)
+                    .padding(.vertical, Spacing.lg)
                     .modifier(FeedbackSurface(look: look, shape: .capsule, id: "feedback", namespace: namespace))
                     .allowsHitTesting(false)
             } else if let toast = workspace.toast {
                 message(toast)
                     .modifier(FeedbackSurface(
-                        look: look, shape: .rect(cornerRadius: 18, style: .continuous),
+                        look: look, shape: .rect(cornerRadius: Radius.toast, style: .continuous),
                         id: "feedback", namespace: namespace
                     ))
                     .accessibilityElement(children: .contain)

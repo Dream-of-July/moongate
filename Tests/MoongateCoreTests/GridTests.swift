@@ -312,6 +312,25 @@ final class GridTests: XCTestCase {
         XCTAssertEqual(Wording.title(count: 3, hasFiles: false, localizer: chinese), "从资料库删除 3 个视频？")
         XCTAssertEqual(Wording.title(count: 2, hasFiles: true, localizer: Localizer(language: .en)),
                        "Move the files of 2 videos to the Trash?")
+
+        // One video is named, so it is clear which one goes; a long title is cut.
+        XCTAssertEqual(Wording.title(count: 1, hasFiles: true, name: "第 2 集", localizer: chinese), "将“第 2 集”移到废纸篓？")
+        let long = String(repeating: "长", count: 60)
+        XCTAssertEqual(
+            Wording.title(count: 1, hasFiles: true, name: long, localizer: chinese),
+            "将“" + String(repeating: "长", count: Wording.nameLimit - 1) + "…”移到废纸篓？"
+        )
+        XCTAssertEqual(Wording.title(count: 2, hasFiles: true, name: "x", localizer: chinese), "将 2 个视频的文件移到废纸篓？")
+
+        // Videos a task still works on are left out, and the dialog says so.
+        XCTAssertEqual(
+            Wording.detail(several: true, hasFiles: true, skipped: 2, localizer: chinese),
+            chinese.t(L.Library.moveSeveralToTrashDetail) + "\n另有 2 个正在处理，不会删除。"
+        )
+        XCTAssertEqual(
+            Wording.detail(several: true, hasFiles: true, skipped: 0, localizer: chinese),
+            chinese.t(L.Library.moveSeveralToTrashDetail)
+        )
     }
 
     func testSeveralVideosGoToTheTrashAndTheirRecordsLeaveInOneWrite() async throws {
@@ -399,9 +418,21 @@ final class GridTests: XCTestCase {
         for order in [BrowseOrder.title, .added] {
             XCTAssertEqual(BrowseModel.browseOrder(for: BrowseModel.listSortOrder(for: order)), order)
         }
+        // Clicking the sorted column again turns it around, as everywhere on the Mac.
         var reversed = BrowseModel.titleComparator
         reversed.order = .reverse
-        XCTAssertEqual(BrowseModel.browseOrder(for: [reversed]), .title, "Clicking again keeps the order")
+        XCTAssertEqual(BrowseModel.browseOrder(for: [reversed]), .title)
+        XCTAssertEqual(BrowseModel.browseSort(for: [reversed])?.reversed, true, "Clicking again reverses")
+        XCTAssertEqual(BrowseModel.browseSort(for: [BrowseModel.titleComparator])?.reversed, false)
+        var oldestFirst = BrowseModel.addedComparator
+        oldestFirst.order = .forward
+        XCTAssertEqual(BrowseModel.browseSort(for: [oldestFirst])?.order, .added)
+        XCTAssertEqual(BrowseModel.browseSort(for: [oldestFirst])?.reversed, true)
+        for order in [BrowseOrder.title, .added] {
+            let sort = BrowseModel.browseSort(for: BrowseModel.listSortOrder(for: order, reversed: true))
+            XCTAssertEqual(sort?.order, order)
+            XCTAssertEqual(sort?.reversed, true, "The arrow shows the reversed direction")
+        }
         XCTAssertNil(BrowseModel.browseOrder(for: []))
         XCTAssertNil(BrowseModel.browseOrder(for: [KeyPathComparator(\ItemCard.site)]))
 
@@ -415,6 +446,33 @@ final class GridTests: XCTestCase {
             cards.sorted(using: BrowseModel.titleComparator).map(\.title),
             BrowseOrder.title.sorted(cards).map(\.title)
         )
+        XCTAssertEqual(
+            cards.sorted(using: BrowseModel.listSortOrder(for: .title, reversed: true)).map(\.title),
+            BrowseOrder.title.sorted(cards, reversed: true).map(\.title),
+            "Reversed, the arrow still agrees"
+        )
+    }
+
+    /// A pin means the same in every order: pinned videos come first, also reversed.
+    func testPinnedVideosComeFirstInEveryOrder() {
+        var pinned = card("z", added: 1)
+        pinned = ItemCard(
+            id: pinned.id, title: pinned.title, coverURL: nil, status: pinned.status, activity: nil, failure: nil,
+            isPinned: true, site: pinned.site, addedAt: pinned.addedAt
+        )
+        let cards = [card("b", added: 2), pinned, card("a", added: 3)]
+        for order in BrowseOrder.allCases {
+            for reversed in [false, true] {
+                XCTAssertEqual(order.sorted(cards, reversed: reversed).first?.title, "z", "\(order) reversed: \(reversed)")
+            }
+        }
+        XCTAssertEqual(BrowseOrder.title.sorted(cards).map(\.title), ["z", "a", "b"])
+        XCTAssertEqual(BrowseOrder.title.sorted(cards, reversed: true).map(\.title), ["z", "b", "a"])
+        XCTAssertEqual(BrowseOrder.added.sorted(cards).map(\.title), ["z", "a", "b"], "Newest first")
+        XCTAssertEqual(BrowseOrder.added.sorted(cards, reversed: true).map(\.title), ["z", "b", "a"])
+        XCTAssertTrue(BrowseOrder.title.isAscending(reversed: false))
+        XCTAssertFalse(BrowseOrder.added.isAscending(reversed: false), "Newest first is descending")
+        XCTAssertEqual(BrowseOrder.added.reversed(forAscending: true), true)
     }
 
     // MARK: Helpers

@@ -73,6 +73,21 @@ final class MacOSDependencyBoundaryTests: XCTestCase {
         XCTAssertTrue(bar.contains("if installer.isRunning {\n                closeButton"))
     }
 
+    /// Something missing and nothing installing: the primary button is Install or brew.sh,
+    /// so without Cancel the sheet could not be closed, not even with Esc.
+    func testDependencySetupOffersCancelWhenSomethingIsMissingAndNothingInstalls() throws {
+        let source = try dependencySetupSource()
+        let bar = try XCTUnwrap(functionBody(prefix: "private var actionBar", in: source))
+        XCTAssertTrue(bar.contains("} else if showsCancel {\n                cancelButton"))
+        let shows = try XCTUnwrap(functionBody(prefix: "private var showsCancel", in: source))
+        XCTAssertTrue(shows.contains("installer.hasChecked && !installer.allInstalled"))
+        let cancel = try XCTUnwrap(functionBody(prefix: "private var cancelButton", in: source))
+        XCTAssertTrue(cancel.contains("localizer.t(L.Common.cancel)"))
+        XCTAssertTrue(cancel.contains("model.closeDependencySetup()"))
+        XCTAssertTrue(cancel.contains(".keyboardShortcut(.cancelAction)"))
+        XCTAssertFalse(cancel.contains("installer.cancel()"), "Nothing is installing when it shows")
+    }
+
     /// yt-dlp and deno belong to the app now: Homebrew never installs, upgrades or
     /// uninstalls them, and nothing curls an installer script.
     func testHomebrewOnlyEverInstallsFfmpeg() throws {

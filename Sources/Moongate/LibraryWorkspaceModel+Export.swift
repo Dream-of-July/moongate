@@ -63,7 +63,8 @@ extension LibraryWorkspaceModel {
     func exportBurnedVideo(itemID: UUID) {
         guard let item = libraryItem(id: itemID), exportJob(for: itemID) == nil else { return }
         guard processing(for: itemID)?.state.isActive != true else {
-            showToast(CoreL10n.t(L.Files.busy), style: .warning)
+            // Says the action that waits: exporting, not cleaning up.
+            showToast(CoreL10n.t(L.Export.busy), style: .warning)
             return
         }
         guard !isUnsaved(itemID), libraryAcceptsChanges() else { return }
