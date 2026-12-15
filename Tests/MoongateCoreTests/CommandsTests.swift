@@ -313,6 +313,15 @@ final class CommandsTests: XCTestCase {
         }
     }
 
+    func testAVideoFromACompletionNotificationWinsOverTheSavedWindowState() {
+        // Clicked in Notification Center, which launched the app: that video is
+        // shown, not the page or sidebar choice the window was quit with.
+        XCTAssertTrue(BrowseSceneRestoration.yieldsToNotification(pendingItemID: a, exists: { $0 == self.a }))
+        XCTAssertFalse(BrowseSceneRestoration.yieldsToNotification(pendingItemID: nil, exists: { _ in true }))
+        // A video that is gone selects nothing, so the saved state comes back.
+        XCTAssertFalse(BrowseSceneRestoration.yieldsToNotification(pendingItemID: a, exists: { _ in false }))
+    }
+
     func testAVideoThatIsGoneFallsBackToTheLibrary() throws {
         let saved = BrowseSceneState(
             destination: .all, layout: .grid, order: .recent, showsInspector: false, openItemID: a

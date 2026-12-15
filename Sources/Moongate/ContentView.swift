@@ -44,12 +44,16 @@ struct ContentView: View {
                 MainWindowPresenter.shared.registerSceneOpener { openWindow(id: "main") }
                 model.onAppear()
                 reconcileSheets()
-                selectPendingLibraryItem()
+                // After the window's restoration has seen the request and left
+                // the choice to it (`BrowseSceneRestoration`).
+                DispatchQueue.main.async { selectPendingLibraryItem() }
             }
             .onReceive(NotificationCenter.default.publisher(for: AppWorkspaceCommand.showLibraryItemRequested)) { _ in
                 selectPendingLibraryItem()
             }
-            .onChange(of: libraryWorkspace.isLoaded) { selectPendingLibraryItem() }
+            .onChange(of: libraryWorkspace.isLoaded) {
+                DispatchQueue.main.async { selectPendingLibraryItem() }
+            }
             .onReceive(NotificationCenter.default.publisher(for: MainWindowPresenter.didShow)) { _ in
                 // 窗口回来时补上还没呈现的请求：请求状态没有变化时，onChange 不会再触发。
                 reconcileSheets()

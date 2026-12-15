@@ -623,12 +623,28 @@ struct BrowseSceneRestoration: ViewModifier {
 
     private func finishIfLoaded() {
         guard workspace.isLoaded, let pending else { return }
+        // A completion notification that launched (or brought back) the window
+        // names the video to show; the window selects it right after this
+        // (`ContentView.selectPendingLibraryItem`). Reopening the saved page
+        // or sidebar choice would undo that, so only the layout is kept.
+        if Self.yieldsToNotification(pendingItemID: AppWorkspaceCommand.pendingLibraryItemID, exists: { workspace.item(for: $0) != nil }) {
+            self.pending = nil
+            waitsForDestination = false
+            isRestored = true
+            stored = current.encoded()
+            return
+        }
         // A tag that is gone falls back to the whole library.
         let destination = pending.sidebarDestination(
             knownTags: workspace.availableTags.map(\.name), homeEnabled: homeEnabled
         )
         if destination != workspace.sidebarDestination { setDestination(destination) }
         openPendingItem()
+    }
+
+    /// Whether a notification's video is about to be selected.
+    static func yieldsToNotification(pendingItemID: UUID?, exists: (UUID) -> Bool) -> Bool {
+        pendingItemID.map(exists) == true
     }
 
     private func setDestination(_ destination: LibraryWorkspaceModel.SidebarDestination) {
