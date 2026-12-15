@@ -487,16 +487,9 @@ private struct ItemFacts {
         if item.hasScreenText { badges.append("画面翻译") }
         self.badges = Array(badges.prefix(3))
 
+        // Only what the info line and the badges leave out: source, length,
+        // date and subtitle languages are already said above.
         var rows: [Row] = []
-        if let site = item.site, !site.isEmpty { rows.append(Row(label: "来源", value: site)) }
-        if let duration { rows.append(Row(label: "时长", value: duration)) }
-        rows.append(Row(label: "添加时间", value: Format.date(item.addedAt)))
-        // Language names, as the player's subtitle menu says them; no row
-        // when they are unknown.
-        let languages = [original, translation].compactMap { $0 }.reduce(into: [String]()) { list, name in
-            if !list.contains(name) { list.append(name) }
-        }
-        if !languages.isEmpty { rows.append(Row(label: "字幕", value: languages.joined(separator: " · "))) }
         if !item.tags.isEmpty { rows.append(Row(label: "标签", value: item.tags.joined(separator: "、"))) }
         self.rows = rows
     }
@@ -557,7 +550,7 @@ private struct SectionTitle: View {
     }
 }
 
-/// The facts again, as a list to look something up in.
+/// Facts the title area leaves out, as a list to look something up in.
 private struct InfoSection: View {
     let rows: [ItemFacts.Row]
 
