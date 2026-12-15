@@ -127,6 +127,31 @@ public struct WhisperVADTimeline: Equatable, Sendable {
         }
     }
 
+    /// The end of a span (a token, a cue) that starts at `start`, on the original clock. An end
+    /// past the chunk that holds the start is snapped to that chunk's speech end, as an end in the
+    /// inserted silence is: whisper's token end often equals the next token's start, inside the
+    /// next chunk, and scaling it there would stretch the word across the whole removed pause.
+    public func originalSeconds(processedEnd end: Double, spanStart start: Double) -> Double {
+        let mapped = originalSeconds(processed: end, edge: .end)
+        guard let index = chunkIndex(processedStart: start), index < chunks.count - 1,
+              end > chunks[index].processedEnd else { return mapped }
+        return min(mapped, chunks[index].originalEnd)
+    }
+
+    /// The chunk a span starting at `value` belongs to, as `originalSeconds(edge: .start)` maps it:
+    /// a start in the inserted silence belongs to the next chunk. nil without chunks.
+    public func chunkIndex(processedStart value: Double) -> Int? {
+        guard !chunks.isEmpty else { return nil }
+        var lo = 0
+        var hi = chunks.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if chunks[mid].processedStart <= value { lo = mid } else { hi = mid - 1 }
+        }
+        if value > chunks[lo].processedEnd { return min(lo + 1, chunks.count - 1) }
+        return lo
+    }
+
     /// whisper-cli (`--vad`, any print level except `-np`) logs one line per speech segment:
     /// `whisper_vad_segments_from_probs: VAD segment 3: start = 12.34, end = 15.60 (duration: 3.26)`.
     /// Seconds. Lines that do not match are ignored.

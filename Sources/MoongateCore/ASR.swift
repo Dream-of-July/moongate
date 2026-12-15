@@ -4579,6 +4579,9 @@ public protocol LocalASRSubtitleGenerator: Sendable {
         subtitles: [URL],
         control: TaskControlToken?
     ) async -> LocalASRClockRepairResult
+
+    /// Call once the library has recorded a `.repaired` result; until then it is reported again.
+    func confirmSubtitleClockRepair(sourceSubtitle: URL)
 }
 
 public extension LocalASRSubtitleGenerator {
@@ -4599,6 +4602,8 @@ public extension LocalASRSubtitleGenerator {
     ) async -> LocalASRClockRepairResult {
         .unavailable
     }
+
+    func confirmSubtitleClockRepair(sourceSubtitle: URL) {}
 
     func generateSourceSubtitle(
         videoFile: URL,
@@ -6144,7 +6149,9 @@ public struct WhisperCppJSONTranscriptParser: Sendable {
                 for entry in tokenEntries {
                     if let wordClock {
                         let start = wordClock.originalSeconds(processed: entry.word.startSeconds, edge: .start)
-                        let end = max(start, wordClock.originalSeconds(processed: entry.word.endSeconds, edge: .end))
+                        let end = max(start, wordClock.originalSeconds(
+                            processedEnd: entry.word.endSeconds, spanStart: entry.word.startSeconds
+                        ))
                         words.append(ASRWord(text: entry.word.text, startSeconds: start, endSeconds: end, probability: entry.word.probability))
                         dtwStarts.append(entry.dtwStart.map { wordClock.originalSeconds(processed: $0, edge: .start) })
                     } else {

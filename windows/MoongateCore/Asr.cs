@@ -5714,7 +5714,7 @@ public sealed class WhisperCppJsonTranscriptParser
                         if (wordClock is not null)
                         {
                             var start = wordClock.OriginalSeconds(word.StartSeconds, WhisperVadTimeline.Edge.Start);
-                            var end = Math.Max(start, wordClock.OriginalSeconds(word.EndSeconds, WhisperVadTimeline.Edge.End));
+                            var end = Math.Max(start, wordClock.OriginalEndSeconds(word.EndSeconds, word.StartSeconds));
                             words.Add(word with { StartSeconds = start, EndSeconds = end });
                             dtwStarts.Add(dtwStart is { } dtw ? wordClock.OriginalSeconds(dtw, WhisperVadTimeline.Edge.Start) : null);
                         }

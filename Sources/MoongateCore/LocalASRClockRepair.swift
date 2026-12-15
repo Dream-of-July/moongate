@@ -11,7 +11,10 @@ public enum LocalASRTranscriptClock {
     public static let driftToleranceSeconds = 1.0
 
     public static func isDrifted(_ transcript: ASRTranscript) -> Bool {
+        // `vadRequested == "true"` says nothing (VAD may not have run), but "false" is conclusive:
+        // a run without VAD (songs, no VAD model) never had a shortened clock.
         guard transcript.backendDiagnostics["wordClock"] == nil,
+              transcript.backendDiagnostics["vadRequested"] != "false",
               let lastWordEnd = transcript.words.map(\.endSeconds).max(),
               let lastSegmentEnd = transcript.segments.map(\.endSeconds).max() else {
             return false
@@ -30,6 +33,9 @@ public enum LocalASRSubtitleClockRepair {
     public static let shortenedClockSlackSeconds = 1.5
     /// A cue start counts as on speech within this of a speech segment.
     public static let speechAgreementSeconds = 0.5
+    /// The cue hold of the subtitles this repairs (0.9.x `holdToNextSeconds`). A cue end at most
+    /// this far into the chunk after its start's chunk is that hold, not speech heard there.
+    public static let heldEndSpillSeconds = 0.7
 
     /// Whether cues starting at `starts` and ending last at `lastEnd` sit on the shortened clock of
     /// `timeline`. Both clocks are tried, like `WhisperVADClockCheck`: the file must end near the
@@ -49,12 +55,24 @@ public enum LocalASRSubtitleClockRepair {
     /// One cue's times on the video's clock, in whole milliseconds both ways, so an SRT line and
     /// its subtitle document cue (matched by start millisecond) map to the same new time. A cue
     /// whose start and end fall in the same inserted silence keeps its length after the start.
+    /// On the shortened clock the next chunk starts 0.2 s after the speech ends, so a cue's hold
+    /// often reaches into it; that end stays a hold after its own speech (`heldEndSpillSeconds`)
+    /// instead of being scaled past the whole removed pause.
     public static func retimed(start: Double, end: Double, timeline: WhisperVADTimeline) -> (start: Double, end: Double) {
         func milliseconds(_ value: Double) -> Double { (value * 1000).rounded() / 1000 }
         let start = milliseconds(start)
         let end = milliseconds(end)
         let newStart = milliseconds(max(0, timeline.originalSeconds(processed: start, edge: .start)))
-        var newEnd = milliseconds(timeline.originalSeconds(processed: end, edge: .end))
+        var mappedEnd = timeline.originalSeconds(processed: end, edge: .end)
+        if let index = timeline.chunkIndex(processedStart: start), index + 1 < timeline.chunks.count {
+            let own = timeline.chunks[index]
+            let next = timeline.chunks[index + 1]
+            if end > own.processedEnd, end < next.processedEnd, end - next.processedStart <= heldEndSpillSeconds {
+                let held = own.originalEnd + min(end - own.processedEnd, heldEndSpillSeconds)
+                mappedEnd = min(mappedEnd, held, next.originalStart)
+            }
+        }
+        var newEnd = milliseconds(mappedEnd)
         if newEnd <= newStart { newEnd = milliseconds(newStart + max(0, end - start)) }
         return (newStart, newEnd)
     }
@@ -225,9 +243,19 @@ private final class VADLogLines: @unchecked Sendable {
 
 /// Which subtitles were already checked, filed beside the plan records under the SHA-256 of the
 /// local-ASR source SRT bytes, so a video is looked at once and a repaired file never twice.
+/// Only the bytes left on disk are filed: a drifted twin elsewhere (the same video saved twice, a
+/// version copied before the repair) still has the old bytes and is repaired in its turn.
 struct LocalASRClockCheckRecord: Codable, Equatable, Sendable {
     let verdict: String
     let checkedAt: Date
+
+    /// Judged on the video's clock: nothing to do.
+    static let original = "original"
+    /// Rewritten, but the library has not yet recorded that a burned video lacks the new times.
+    /// Seen again, the repair reports `.repaired` (no work) so the caller records it this time.
+    static let repairedPendingMark = "repairedPendingMark"
+    /// Rewritten and recorded in the library.
+    static let repaired = "repaired"
 
     static func url(in cacheStore: ASRTranscriptCacheStore, sourceSRTSHA256: String) -> URL {
         cacheStore.directoryURL
@@ -272,21 +300,28 @@ extension WhisperCppLocalASRSubtitleGenerator {
         }
         let cacheStore = planStore?.cacheStore
         let sourceSHA = LocalASRClockCheckRecord.sha256(of: sourceData)
-        if let cacheStore, LocalASRClockCheckRecord.read(in: cacheStore, sourceSRTSHA256: sourceSHA) != nil {
-            return .notNeeded
+        if let cacheStore, let record = LocalASRClockCheckRecord.read(in: cacheStore, sourceSRTSHA256: sourceSHA) {
+            return record.verdict == LocalASRClockCheckRecord.repairedPendingMark
+                ? LocalASRClockRepairResult(status: .repaired)
+                : .notNeeded
         }
         let audioURL = audioURL(for: videoFile, languageCode: languageCode)
         // What the cached transcript says. nil: no transcript found, the files decide alone.
         let transcriptDrifted = cachedTranscriptDrift(sourceSubtitleData: sourceData, audioURL: audioURL)
         if transcriptDrifted == false {
             if let cacheStore {
-                LocalASRClockCheckRecord.write(.init(verdict: "original", checkedAt: Date()), in: cacheStore, sourceSRTSHA256: sourceSHA)
+                LocalASRClockCheckRecord.write(.init(verdict: LocalASRClockCheckRecord.original, checkedAt: Date()), in: cacheStore, sourceSRTSHA256: sourceSHA)
             }
             return .notNeeded
         }
+        // Audio extracted only for this check is a full-length WAV nothing else reads: removed after.
+        let extractsAudio = !FileManager.default.fileExists(atPath: audioURL.path)
+        defer {
+            if extractsAudio { try? FileManager.default.removeItem(at: audioURL) }
+        }
         do {
-            if !FileManager.default.fileExists(atPath: audioURL.path) {
-                try FileManager.default.createDirectory(at: workDirectoryURL, withIntermediateDirectories: true)
+            if extractsAudio {
+                try FileManager.default.createDirectory(at: audioURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let plan = ASRAudioExtractionPlan(ffmpegURL: ffmpegURL, inputURL: videoFile, outputURL: audioURL)
                 _ = try await audioExtractor.extractAudio(plan: plan, control: control) { _ in }
             }
@@ -302,11 +337,10 @@ extension WhisperCppLocalASRSubtitleGenerator {
             )
             let repaired = Self.repairFiles([sourceSubtitle] + subtitles, timeline: timeline)
             if let cacheStore {
-                let verdict = repaired.isEmpty ? "original" : "repaired"
+                let verdict = repaired.isEmpty ? LocalASRClockCheckRecord.original : LocalASRClockCheckRecord.repairedPendingMark
+                // Filed under the bytes now on disk only, never the drifted ones (see the record).
                 let current = (try? Data(contentsOf: sourceSubtitle)).map(LocalASRClockCheckRecord.sha256(of:)) ?? sourceSHA
-                for sha in Set([sourceSHA, current]) {
-                    LocalASRClockCheckRecord.write(.init(verdict: verdict, checkedAt: Date()), in: cacheStore, sourceSRTSHA256: sha)
-                }
+                LocalASRClockCheckRecord.write(.init(verdict: verdict, checkedAt: Date()), in: cacheStore, sourceSRTSHA256: current)
             }
             DiagnosticLog.shared.info(
                 String(format: "subtitleClockRepair=%@ files=%d removed=%.1fs transcript=%@",
@@ -319,6 +353,17 @@ extension WhisperCppLocalASRSubtitleGenerator {
             DiagnosticLog.shared.info("subtitleClockRepair=unavailable error=\(error.localizedDescription)", category: "local-asr")
             return .unavailable
         }
+    }
+
+    /// Call once the library has recorded a `.repaired` result (the burned video lacks the new
+    /// times). Until then the repair keeps reporting `.repaired` for this subtitle, so a failed
+    /// library write or a quit in between is made good the next time the video is opened.
+    public func confirmSubtitleClockRepair(sourceSubtitle: URL) {
+        guard let cacheStore = planStore?.cacheStore, let data = try? Data(contentsOf: sourceSubtitle) else { return }
+        let sha = LocalASRClockCheckRecord.sha256(of: data)
+        guard LocalASRClockCheckRecord.read(in: cacheStore, sourceSRTSHA256: sha)?.verdict
+                == LocalASRClockCheckRecord.repairedPendingMark else { return }
+        LocalASRClockCheckRecord.write(.init(verdict: LocalASRClockCheckRecord.repaired, checkedAt: Date()), in: cacheStore, sourceSRTSHA256: sha)
     }
 
     /// true / false from the cached transcript the source subtitle came from: its plan record, else

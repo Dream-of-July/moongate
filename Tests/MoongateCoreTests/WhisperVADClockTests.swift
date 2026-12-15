@@ -40,6 +40,21 @@ final class WhisperVADClockTests: XCTestCase {
         XCTAssertEqual(WhisperVADTimeline(speechSegments: []).originalSeconds(processed: 2.0, edge: .start), 2.0)
     }
 
+    func testSpanEndPastItsStartChunkSnapsToThatChunksSpeechEnd() {
+        let timeline = WhisperVADTimeline(speechSegments: threeSegments)
+        // A token starting in chunk 1 whose end lies inside chunk 2 (t1 = the next token's t0):
+        // it ends where chunk 1's speech ends, not across the removed 3.8 s of silence.
+        XCTAssertEqual(timeline.originalSeconds(processedEnd: 3.15, spanStart: 2.80), 5.20, accuracy: 1e-9)
+        XCTAssertEqual(timeline.originalSeconds(processed: 3.15, edge: .end), 9.05, accuracy: 1e-9)
+        // Inside its own chunk, or in the last chunk: the plain map.
+        XCTAssertEqual(timeline.originalSeconds(processedEnd: 2.90, spanStart: 2.80), timeline.originalSeconds(processed: 2.90, edge: .end), accuracy: 1e-9)
+        XCTAssertEqual(timeline.originalSeconds(processedEnd: 3.50, spanStart: 3.20), 9.40, accuracy: 1e-9)
+        // A start in the inserted silence belongs to the next chunk.
+        XCTAssertEqual(timeline.chunkIndex(processedStart: 1.65), 1)
+        XCTAssertEqual(timeline.originalSeconds(processedEnd: 2.00, spanStart: 1.65), timeline.originalSeconds(processed: 2.00, edge: .end), accuracy: 1e-9)
+        XCTAssertNil(WhisperVADTimeline(speechSegments: []).chunkIndex(processedStart: 1))
+    }
+
     func testTimelineRoundsToCentiseconds() {
         let timeline = WhisperVADTimeline(speechSegments: [
             .init(startSeconds: 1.004, endSeconds: 2.496),
@@ -137,6 +152,35 @@ final class WhisperVADClockTests: XCTestCase {
         XCTAssertEqual(transcript.backendDiagnostics["wordClock"], "vadRemapped")
         XCTAssertEqual(transcript.backendDiagnostics["vadSpeechSegments"], "3")
         assertClockConsistent(transcript)
+    }
+
+    /// A segment running across a chunk boundary: the last word before the pause ends where the
+    /// next word starts, inside the next chunk. It must end at the speech end, leaving the pause.
+    func testParserKeepsTheLastWordBeforeAPauseOutOfThePause() throws {
+        let json = """
+        {
+          "result": { "language": "en" },
+          "transcription": [
+            { "text": " alpha", "offsets": { "from": 1000, "to": 2500 },
+              "tokens": [ { "text": " alpha", "offsets": { "from": 0, "to": 1500 } } ] },
+            { "text": " gamma delta epsilon", "offsets": { "from": 4000, "to": 9800 },
+              "tokens": [
+                { "text": " gamma", "offsets": { "from": 1700, "to": 2300 } },
+                { "text": " delta", "offsets": { "from": 2300, "to": 3150 } },
+                { "text": " epsilon", "offsets": { "from": 3150, "to": 3800 } }
+              ] }
+          ]
+        }
+        """
+        let transcript = try WhisperCppJSONTranscriptParser().parse(
+            data: Data(json.utf8),
+            request: vadRequest(),
+            transcriptID: "vad",
+            vadTimeline: WhisperVADTimeline(speechSegments: threeSegments)
+        )
+        XCTAssertEqual(transcript.words.map(\.text), ["alpha", "gamma", "delta", "epsilon"])
+        XCTAssertEqual(transcript.words[2].endSeconds, 5.20, accuracy: 1e-6)
+        XCTAssertGreaterThan(transcript.words[3].startSeconds - transcript.words[2].endSeconds, 3.5)
     }
 
     /// The regression guard: with VAD on, every segment's first word starts where the segment does.
@@ -273,6 +317,7 @@ final class WhisperVADClockTests: XCTestCase {
         XCTAssertEqual(LocalASRSubtitleClockRepair.minimumRemovedSeconds, try value("repairMinimumRemovedSeconds"))
         XCTAssertEqual(LocalASRSubtitleClockRepair.shortenedClockSlackSeconds, try value("repairShortenedClockSlackSeconds"))
         XCTAssertEqual(LocalASRSubtitleClockRepair.speechAgreementSeconds, try value("repairSpeechAgreementSeconds"))
+        XCTAssertEqual(LocalASRSubtitleClockRepair.heldEndSpillSeconds, try value("repairHeldEndSpillSeconds"))
     }
 
     // MARK: Cache key

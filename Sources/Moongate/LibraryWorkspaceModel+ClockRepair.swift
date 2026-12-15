@@ -7,10 +7,24 @@ import MoongateCore
 /// only the times of the source subtitle, its translations and their documents move. Text and
 /// corrections stay; a burned video gets the existing "lacks the latest changes" mark.
 extension LibraryWorkspaceModel {
+    /// Starts the check without waiting for it (opening the player).
     func repairSubtitleClockIfNeeded(itemID: UUID) {
+        guard let work = beginSubtitleClockRepair(itemID: itemID) else { return }
+        Task { await work() }
+    }
+
+    /// Runs the check before the subtitles are reused (reprocess, export), and returns when the
+    /// files are on the video's clock or nothing could be done. Returns at once when this version
+    /// was looked at already in this session.
+    func repairSubtitleClockBeforeReuse(itemID: UUID) async {
+        await beginSubtitleClockRepair(itemID: itemID)?()
+    }
+
+    /// The busy marks are set at once, before the returned work runs.
+    private func beginSubtitleClockRepair(itemID: UUID) -> (() async -> Void)? {
         guard let item = libraryItem(id: itemID), let version = item.latestVersion,
               !clockRepairCheckedVersionIDs.contains(version.id),
-              accessProblem == nil, canEditSubtitles(itemID: itemID) else { return }
+              accessProblem == nil, canEditSubtitles(itemID: itemID) else { return nil }
         let root = version.root(default: ViewModel.appDownloadsDirectory)
         func urls(_ role: LibraryArtifactRole) -> [URL] {
             version.artifacts.filter { $0.role == role }.compactMap { LibraryFileLocation.url(for: $0, root: root) }
@@ -18,23 +32,24 @@ extension LibraryWorkspaceModel {
         guard let source = urls(.sourceSubtitle).first(where: { Self.localASRLanguageCode(of: $0) != nil }),
               let languageCode = Self.localASRLanguageCode(of: source),
               let video = (urls(.video) + urls(.renderedVideo)).first(where: { FileManager.default.fileExists(atPath: $0.path) })
-        else { return }
+        else { return nil }
         clockRepairCheckedVersionIDs.insert(version.id)
         let subtitles = urls(.translatedSubtitle)
         let versionID = version.id
         let settings = appModel.settings
-        // Holds off corrections, burned exports and screen text edits while the
-        // files are rewritten, until the record says a burned video lacks the new times.
+        // Holds off corrections, exports, reprocessing, Move to Trash and screen text edits while
+        // the files are rewritten, until the record says a burned video lacks the new times.
         revisingSubtitleItemIDs.insert(itemID)
         retimingSubtitleItemIDs.insert(itemID)
-        Task { [weak self] in
-            let result = await Task.detached(priority: .utility) { () -> LocalASRClockRepairResult in
+        return { [weak self] in
+            let (result, generator) = await Task.detached(priority: .utility) { () -> (LocalASRClockRepairResult, (any LocalASRSubtitleGenerator)?) in
                 // Off the main thread: readiness checks the model file.
-                guard let generator = LocalASRGeneratorFactory.make(settings: settings) else { return .unavailable }
-                return await generator.repairDriftedSubtitleClock(
+                guard let generator = LocalASRGeneratorFactory.make(settings: settings) else { return (.unavailable, nil) }
+                let result = await generator.repairDriftedSubtitleClock(
                     videoFile: video, languageCode: languageCode, sourceSubtitle: source,
                     subtitles: subtitles, control: nil
                 )
+                return (result, generator)
             }.value
             guard let self else { return }
             defer {
@@ -50,8 +65,12 @@ extension LibraryWorkspaceModel {
                           ) else { return }
                     library.items[index] = updated
                 }
+                // Only now is the repair done for good; until then it is reported again.
+                await Task.detached(priority: .utility) { generator?.confirmSubtitleClockRepair(sourceSubtitle: source) }.value
                 try await self.reloadLibrary()
             } catch {
+                // Tried again the next time the video is opened.
+                self.clockRepairCheckedVersionIDs.remove(versionID)
                 self.libraryOperationFailed(error)
             }
         }

@@ -110,6 +110,40 @@ public sealed class WhisperVadTimeline
     }
 
     /// <summary>
+    /// The end of a span (a token, a cue) that starts at <paramref name="spanStart"/>, on the
+    /// original clock. An end past the chunk that holds the start is snapped to that chunk's
+    /// speech end, as an end in the inserted silence is: whisper's token end often equals the next
+    /// token's start, inside the next chunk, and scaling it there would stretch the word across the
+    /// whole removed pause. Mirror of Swift <c>originalSeconds(processedEnd:spanStart:)</c>.
+    /// </summary>
+    public double OriginalEndSeconds(double processedEnd, double spanStart)
+    {
+        var mapped = OriginalSeconds(processedEnd, Edge.End);
+        if (ChunkIndex(spanStart) is not { } index || index >= Chunks.Count - 1 || processedEnd <= Chunks[index].ProcessedEnd)
+            return mapped;
+        return Math.Min(mapped, Chunks[index].OriginalEnd);
+    }
+
+    /// <summary>
+    /// The chunk a span starting at <paramref name="processedStart"/> belongs to, as
+    /// <see cref="OriginalSeconds"/> maps a start: a start in the inserted silence belongs to the
+    /// next chunk. null without chunks.
+    /// </summary>
+    public int? ChunkIndex(double processedStart)
+    {
+        if (Chunks.Count == 0) return null;
+        var lo = 0;
+        var hi = Chunks.Count - 1;
+        while (lo < hi)
+        {
+            var mid = (lo + hi + 1) / 2;
+            if (Chunks[mid].ProcessedStart <= processedStart) lo = mid; else hi = mid - 1;
+        }
+        if (processedStart > Chunks[lo].ProcessedEnd) return Math.Min(lo + 1, Chunks.Count - 1);
+        return lo;
+    }
+
+    /// <summary>
     /// whisper-cli (<c>--vad</c>) logs one line per speech segment:
     /// <c>whisper_vad_segments_from_probs: VAD segment 3: start = 12.34, end = 15.60 (duration: 3.26)</c>.
     /// Seconds. Lines that do not match are ignored.

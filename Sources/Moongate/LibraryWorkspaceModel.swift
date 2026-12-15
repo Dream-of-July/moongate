@@ -1323,7 +1323,9 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// behind their back. A record saved as queued in an earlier session has
     /// no task behind it and can go.
     func canMoveToTrash(itemID: UUID) -> Bool {
+        // Nor while its subtitle times are being put back on the video's clock.
         !canCancelTask(for: itemID) && processing(for: itemID)?.state.isRunning != true
+            && !retimingSubtitleItemIDs.contains(itemID)
     }
 
     /// A failed task whose primary action is a fix (components, recognition,
@@ -1588,6 +1590,10 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     func reprocessBlockerReason(for plan: ReprocessPlan, itemID: UUID) -> String? {
+        // A copy made now would carry the old times into the new version.
+        guard !retimingSubtitleItemIDs.contains(itemID) else {
+            return CoreL10n.t(L.Revisions.retiming)
+        }
         guard !plan.steps.isEmpty else {
             return CoreL10n.t(L.Library.reprocessNoChange)
         }
@@ -2174,7 +2180,8 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// can be translated again without them, as a new version. Recognition is reused.
     func canRetranslateWithoutLyrics(itemID: UUID) -> Bool {
         guard let version = libraryItem(id: itemID)?.latestVersion,
-              version.processing.configuration.usedLyricsReference else { return false }
+              version.processing.configuration.usedLyricsReference,
+              !retimingSubtitleItemIDs.contains(itemID) else { return false }
         switch version.processing.state {
         case .completed, .partialSuccess: break
         default: return false
@@ -2223,6 +2230,9 @@ final class LibraryWorkspaceModel: ObservableObject {
         itemID: UUID,
         configuration: LibraryProcessingConfiguration
     ) async -> ReprocessCreationResult {
+        // Subtitles on whisper's shortened clock are put right first, or the new
+        // version would translate and burn the old times.
+        await repairSubtitleClockBeforeReuse(itemID: itemID)
         guard let item = libraryItem(id: itemID),
               let plan = reprocessPlan(itemID: itemID, draft: configuration),
               reprocessBlockerReason(for: plan, itemID: itemID) == nil else {
@@ -2275,6 +2285,9 @@ final class LibraryWorkspaceModel: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.startingPartialRetries.remove(itemID) }
+            await self.repairSubtitleClockBeforeReuse(itemID: itemID)
+            // The repair may have updated the record.
+            let item = self.libraryItem(id: itemID) ?? item
             do {
                 _ = try await self.appModel.enqueueLibraryReprocess(
                     item: item,
