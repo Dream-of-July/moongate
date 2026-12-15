@@ -785,6 +785,19 @@ public static class AsrTranscriptMapper
         SubtitleTimingProfile profile = SubtitleTimingProfile.Speech,
         AsrAudioActivity? audioActivity = null)
     {
+        return SourceCues(transcript, profile, retimerThresholds: null, audioActivity);
+    }
+
+    /// <summary>
+    /// <paramref name="retimerThresholds"/> null: the profile's own. The detection pass passes
+    /// <see cref="SubtitleTimingProfileDetector.DetectionThresholds"/>. Mirror of Swift.
+    /// </summary>
+    internal static IReadOnlyList<SubtitleCue> SourceCues(
+        AsrTranscript transcript,
+        SubtitleTimingProfile profile,
+        SubtitleTimingThresholds? retimerThresholds,
+        AsrAudioActivity? audioActivity = null)
+    {
         if (transcript.DurationSeconds is { } duration && !SrtTools.IsSupportedSeconds(duration))
         {
             return [];
@@ -793,6 +806,7 @@ public static class AsrTranscriptMapper
             LocalAsrSubtitleTimingPlanner.PlanCues(SourceFragments(transcript, profile, audioActivity), transcript.DurationSeconds, profile),
             transcript.DurationSeconds,
             profile,
+            retimerThresholds,
             audioActivity);
     }
 
@@ -803,11 +817,29 @@ public static class AsrTranscriptMapper
     public static IReadOnlyList<SubtitleCue> SourceCues(
         AsrTranscript transcript,
         string fileName,
+        AsrAudioActivity? audioActivity = null) =>
+        PlannedSourceCues(transcript, fileName, audioActivity).Cues;
+
+    /// <summary>The cues and the timing profile they were planned with. Mirror of Swift plannedSourceCues.</summary>
+    public static (IReadOnlyList<SubtitleCue> Cues, SubtitleTimingProfile Profile) PlannedSourceCues(
+        AsrTranscript transcript,
+        string fileName,
         AsrAudioActivity? audioActivity = null)
     {
-        var speechCues = SourceCues(transcript, SubtitleTimingProfile.Speech);
-        var profile = SubtitleTimingProfileDetector.Detect(fileName, speechCues, transcript.LanguageCode);
-        return profile == SubtitleTimingProfile.Speech ? speechCues : SourceCues(transcript, profile, audioActivity);
+        var profile = DetectedTimingProfile(transcript, fileName);
+        // Speech never used the audio activity (it guards sung onsets only).
+        var cues = SourceCues(transcript, profile, profile == SubtitleTimingProfile.Speech ? null : audioActivity);
+        return (cues, profile);
+    }
+
+    /// <summary>
+    /// The profile detected from the file name and a first Speech pass timed with the detection
+    /// thresholds (the onset and hold the detector was tuned on). Mirror of Swift.
+    /// </summary>
+    public static SubtitleTimingProfile DetectedTimingProfile(AsrTranscript transcript, string fileName)
+    {
+        var detectionCues = SourceCues(transcript, SubtitleTimingProfile.Speech, SubtitleTimingProfileDetector.DetectionThresholds);
+        return SubtitleTimingProfileDetector.Detect(fileName, detectionCues, transcript.LanguageCode);
     }
 
     public static string LocalAsrSourceSrtPath(string videoFile, string languageCode)
@@ -823,7 +855,7 @@ public static class AsrTranscriptMapper
         string videoFile,
         AsrAudioActivity? audioActivity = null)
     {
-        var cues = SourceCues(transcript, Path.GetFileName(videoFile), audioActivity);
+        var (cues, profile) = PlannedSourceCues(transcript, Path.GetFileName(videoFile), audioActivity);
         if (cues.Count == 0)
         {
             throw new WhisperCppRecognizerException(WhisperCppRecognizerError.EmptyTranscript);
@@ -834,7 +866,9 @@ public static class AsrTranscriptMapper
         var correctedLanguage = ScriptCorrectedLanguageCode(transcript.LanguageCode, cueText);
         var output = LocalAsrSourceSrtPath(videoFile, correctedLanguage);
         Directory.CreateDirectory(Path.GetDirectoryName(output) ?? ".");
-        File.WriteAllText(output, SrtTools.SerializeSrt(cues), Encoding.UTF8);
+        var srt = SrtTools.SerializeSrt(cues);
+        File.WriteAllText(output, srt, Encoding.UTF8);
+        LocalAsrPlannedProfiles.Remember(srt, profile);
         return output;
     }
 
@@ -1057,6 +1091,21 @@ public static class SubtitleTimingProfileDetector
         if (RepeatedBigramExcess(normalized) < 24) return false;
         return HasDominantRepeatedSubstring(normalized);
     }
+
+    /// <summary>
+    /// Speech onset and hold of the first pass the detector reads: its shape rules were tuned on
+    /// cues timed this way, so they stay fixed when the speech profile's values change
+    /// (fixture <c>profileDetection</c>). Mirror of Swift.
+    /// </summary>
+    internal const double DetectionSpeechOnsetDelaySeconds = 0.2;
+    internal const double DetectionSpeechHoldToNextSeconds = 0.7;
+
+    internal static SubtitleTimingThresholds DetectionThresholds =>
+        LocalAsrSubtitleTimingPlanner.Thresholds(SubtitleTimingProfile.Speech) with
+        {
+            OnsetDelaySeconds = DetectionSpeechOnsetDelaySeconds,
+            HoldToNextSeconds = DetectionSpeechHoldToNextSeconds,
+        };
 
     /// <summary>Cues at each end searched for intro/outro boilerplate (fixture <c>profileDetection</c>).</summary>
     internal const int CreditClusterEdgeCueCount = 3;
@@ -3942,11 +3991,15 @@ public static partial class LocalAsrSubtitleTimingPlanner
 /// </summary>
 public static class WhisperCueRetimer
 {
-    public const double OnsetDelaySeconds = 0.2;
+    /// <summary>
+    /// Speech onset offset (all cues but the first). On the video's own clock DTW onsets run about
+    /// 0.1 s late against human captions; -0.1 puts the median start at the voice. Mirror of Swift.
+    /// </summary>
+    public const double OnsetDelaySeconds = -0.1;
     /// <summary>整段第一条字幕的 lead-in 阈值:首词在此秒数内(贴近视频开头)则首条从 0 起显,填掉开头空白。镜像 Swift。</summary>
     public const double FirstCueLeadInSeconds = 0.3;
     public const double InterCueGuardSeconds = 0.08;
-    public const double HoldToNextSeconds = 0.7;
+    public const double HoldToNextSeconds = 0.45;
     public const double MixedCjkLatinHoldToNextSeconds = 0.45;
     private const double MinimumCueSeconds = LocalAsrSubtitleTimingPlanner.MinimumCueSeconds;
     private const double ProfiledMinimumCueSeconds = 0.9;
@@ -3956,11 +4009,20 @@ public static class WhisperCueRetimer
         IReadOnlyList<SubtitleCue> cues,
         double? transcriptDurationSeconds,
         SubtitleTimingProfile profile = SubtitleTimingProfile.Speech,
+        AsrAudioActivity? audioActivity = null) =>
+        Retime(cues, transcriptDurationSeconds, profile, explicitThresholds: null, audioActivity);
+
+    /// <summary><paramref name="thresholds"/> null: the profile's own (the detection pass passes its frozen ones).</summary>
+    internal static IReadOnlyList<SubtitleCue> Retime(
+        IReadOnlyList<SubtitleCue> cues,
+        double? transcriptDurationSeconds,
+        SubtitleTimingProfile profile,
+        SubtitleTimingThresholds? explicitThresholds,
         AsrAudioActivity? audioActivity = null)
     {
         if (cues.Count == 0) return cues;
 
-        var thresholds = LocalAsrSubtitleTimingPlanner.Thresholds(profile);
+        var thresholds = explicitThresholds ?? LocalAsrSubtitleTimingPlanner.Thresholds(profile);
         var lyricAcousticGuardEnabled = profile is SubtitleTimingProfile.Lyrics or SubtitleTimingProfile.JapaneseLyrics;
         var starts = new double[cues.Count];
         var ends = new double[cues.Count];
@@ -5008,8 +5070,7 @@ public sealed class WhisperCppLocalAsrSubtitleGenerator : ILocalAsrSubtitleGener
         TaskControlToken? control,
         CancellationToken ct)
     {
-        var speechCues = AsrTranscriptMapper.SourceCues(transcript, SubtitleTimingProfile.Speech);
-        var profile = SubtitleTimingProfileDetector.Detect(Path.GetFileName(videoFile), speechCues, transcript.LanguageCode);
+        var profile = AsrTranscriptMapper.DetectedTimingProfile(transcript, Path.GetFileName(videoFile));
         if (profile is not (SubtitleTimingProfile.Lyrics or SubtitleTimingProfile.JapaneseLyrics)) return null;
         try
         {

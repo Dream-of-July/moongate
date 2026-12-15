@@ -1112,6 +1112,18 @@ public enum ASRTranscriptMapper {
         profile: SubtitleTimingProfile = .speech,
         audioActivity: ASRAudioActivity? = nil
     ) -> [SubtitleCue] {
+        sourceCues(from: transcript, profile: profile, retimerThresholds: nil, audioActivity: audioActivity)
+    }
+
+    /// `retimerThresholds` nil: the profile's own. The detection pass passes
+    /// `SubtitleTimingProfileDetector.detectionThresholds` so what is detected never moves when the
+    /// speech profile's onset or hold is tuned.
+    static func sourceCues(
+        from transcript: ASRTranscript,
+        profile: SubtitleTimingProfile,
+        retimerThresholds: SubtitleTimingThresholds?,
+        audioActivity: ASRAudioActivity? = nil
+    ) -> [SubtitleCue] {
         if let duration = transcript.durationSeconds,
            !SubtitleTimecode.isSupportedSeconds(duration) {
             return []
@@ -1129,6 +1141,7 @@ public enum ASRTranscriptMapper {
             planned,
             transcriptDurationSeconds: transcript.durationSeconds,
             profile: profile,
+            thresholds: retimerThresholds,
             audioActivity: audioActivity
         )
     }
@@ -1142,13 +1155,37 @@ public enum ASRTranscriptMapper {
         fileName: String,
         audioActivity: ASRAudioActivity? = nil
     ) -> [SubtitleCue] {
-        let speechCues = sourceCues(from: transcript, profile: .speech)
-        let profile = SubtitleTimingProfileDetector.detect(
+        plannedSourceCues(from: transcript, fileName: fileName, audioActivity: audioActivity).cues
+    }
+
+    /// The cues and the timing profile they were planned with. The profile is stored with the
+    /// subtitle (`LocalASRSourcePlanRecord.timingProfile`) so translation and the lyrics lookup use
+    /// it instead of detecting again from the written cues, whose shape depends on the profile.
+    public static func plannedSourceCues(
+        from transcript: ASRTranscript,
+        fileName: String,
+        audioActivity: ASRAudioActivity? = nil
+    ) -> (cues: [SubtitleCue], profile: SubtitleTimingProfile) {
+        let profile = detectedTimingProfile(of: transcript, fileName: fileName)
+        // Speech never used the audio activity (it guards sung onsets only).
+        let cues = sourceCues(from: transcript, profile: profile, audioActivity: profile == .speech ? nil : audioActivity)
+        return (cues, profile)
+    }
+
+    /// The profile detected from the file name and a first `.speech` pass. That pass is timed with
+    /// the detection thresholds (the speech onset and hold the detector was tuned on), not the
+    /// speech profile's current ones.
+    public static func detectedTimingProfile(of transcript: ASRTranscript, fileName: String) -> SubtitleTimingProfile {
+        let detectionCues = sourceCues(
+            from: transcript,
+            profile: .speech,
+            retimerThresholds: SubtitleTimingProfileDetector.detectionThresholds
+        )
+        return SubtitleTimingProfileDetector.detect(
             fileName: fileName,
-            cues: speechCues,
+            cues: detectionCues,
             languageCode: transcript.languageCode
         )
-        return profile == .speech ? speechCues : sourceCues(from: transcript, profile: profile, audioActivity: audioActivity)
     }
 
     public static func localASRSourceSRTURL(videoURL: URL, languageCode: String) -> URL {
@@ -1164,7 +1201,15 @@ public enum ASRTranscriptMapper {
         videoURL: URL,
         audioActivity: ASRAudioActivity? = nil
     ) throws -> URL {
-        let cues = sourceCues(from: transcript, fileName: videoURL.lastPathComponent, audioActivity: audioActivity)
+        try writePlannedLocalASRSourceSRT(transcript: transcript, videoURL: videoURL, audioActivity: audioActivity).url
+    }
+
+    static func writePlannedLocalASRSourceSRT(
+        transcript: ASRTranscript,
+        videoURL: URL,
+        audioActivity: ASRAudioActivity? = nil
+    ) throws -> (url: URL, profile: SubtitleTimingProfile) {
+        let (cues, profile) = plannedSourceCues(from: transcript, fileName: videoURL.lastPathComponent, audioActivity: audioActivity)
         guard !cues.isEmpty else { throw WhisperCppRecognizerError.emptyTranscript }
         // 命名关口校正：产物文件名的语言后缀必须反映转写内容的真实语言，而非可能被上游
         // （yt-dlp 错报 language）污染的输入标签。这里只改命名，不动 cue 生成/时序/识别。
@@ -1172,7 +1217,7 @@ public enum ASRTranscriptMapper {
         let correctedLanguage = scriptCorrectedLanguageCode(candidate: transcript.languageCode, subtitleText: cueText)
         let outputURL = localASRSourceSRTURL(videoURL: videoURL, languageCode: correctedLanguage)
         try serializeSRT(cues).write(to: outputURL, atomically: true, encoding: .utf8)
-        return outputURL
+        return (outputURL, profile)
     }
 
     private static func normalizedLanguageCode(_ value: String) -> String {
@@ -1382,6 +1427,21 @@ public enum SubtitleTimingProfileDetector {
         return hasDominantRepeatedSubstring(normalized)
     }
 
+    /// Speech onset and hold of the first pass the detector reads. Its shape rules (cue length,
+    /// gaps between cues) were tuned on cues timed this way, so they stay fixed when the speech
+    /// profile's own values change. Single source of truth: whisper-timing-constants.json
+    /// `profileDetection`.
+    static let detectionSpeechOnsetDelaySeconds = 0.2
+    static let detectionSpeechHoldToNextSeconds = 0.7
+
+    /// The speech profile with the detection onset and hold: the timing of the first pass.
+    static var detectionThresholds: SubtitleTimingThresholds {
+        LocalASRSubtitleTimingPlanner.thresholds(for: .speech).with(
+            onsetDelaySeconds: detectionSpeechOnsetDelaySeconds,
+            holdToNextSeconds: detectionSpeechHoldToNextSeconds
+        )
+    }
+
     /// Cues at each end of the first-pass list searched for whisper's intro/outro boilerplate.
     /// Single source of truth: Tests/fixtures/whisper-timing-constants.json `profileDetection`.
     static let creditClusterEdgeCueCount = 3
@@ -1518,6 +1578,20 @@ public struct SubtitleTimingThresholds: Equatable, Sendable {
     /// CJK; lyrics use the smallest gap so sung lines break at every breath. Only consulted in the
     /// over-soft-ceiling zone, so short cues are never affected.
     public let breathGapBreakSeconds: Double
+
+    func with(onsetDelaySeconds: Double, holdToNextSeconds: Double) -> SubtitleTimingThresholds {
+        SubtitleTimingThresholds(
+            maximumCJKCueSeconds: maximumCJKCueSeconds,
+            hardMaximumCJKCueSeconds: hardMaximumCJKCueSeconds,
+            relaxedCJKCueSeconds: relaxedCJKCueSeconds,
+            maximumLatinCueSeconds: maximumLatinCueSeconds,
+            largeSpeechGapSeconds: largeSpeechGapSeconds,
+            onsetDelaySeconds: onsetDelaySeconds,
+            holdToNextSeconds: holdToNextSeconds,
+            residualMaxStandaloneSeconds: residualMaxStandaloneSeconds,
+            breathGapBreakSeconds: breathGapBreakSeconds
+        )
+    }
 }
 
 /// Version of `LocalASRSubtitleTimingPlanner`. Bump it when the planner turns the same cached
@@ -1525,9 +1599,10 @@ public struct SubtitleTimingThresholds: Equatable, Sendable {
 /// re-planned from the transcript cache when they are next used (`LocalASRSourcePlanStore`).
 /// 1: everything before versions were recorded. 2: Japanese lyric loops counted without overlaps
 /// and keep their first occurrence. 3: intro/outro boilerplate only counts at an end of the
-/// recording (a talk mentioning 作詞 and 作曲 is no longer planned as lyrics).
+/// recording (a talk mentioning 作詞 and 作曲 is no longer planned as lyrics). 4: speech onset
+/// -0.1 s / hold 0.45 s (detection keeps 0.2 / 0.7), and the planned profile is recorded.
 public enum LocalASRCuePlanner {
-    public static let version = 3
+    public static let version = 4
 }
 
 enum LocalASRSubtitleTimingPlanner {
@@ -4197,8 +4272,8 @@ public enum WhisperDTWPreset {
 /// `LocalASRSubtitleTimingPlanner` and adjusts disappearance to better match human timing,
 /// exploiting the asymmetric acceptance window used by the timing eval (start error
 /// -250..+450ms, end error -150..+900ms):
-/// - Appearance: nudge the onset slightly later than the raw whisper/DTW onset (onsetDelaySeconds)
-///   so subtitles don't appear before speech; bounded so short cues keep a readable duration.
+/// - Appearance: shift the onset by the profile's `onsetDelaySeconds` (speech: slightly earlier,
+///   since DTW onsets run late); bounded so short cues keep a readable duration.
 /// - Disappearance: extend the cue toward the next real onset (capped at `holdToNextSeconds`)
 ///   to absorb whisper's habitually-early word ends, never overlapping the next cue. This also
 ///   fixes the old `min(end, nextStart)` clamp that caused both abrupt cut-offs and overlaps
@@ -4206,20 +4281,23 @@ public enum WhisperDTWPreset {
 /// This is deliberately separate from the platform (YouTube auto-caption) timing path, which
 /// keeps human-aligned source anchors that whisper does not have.
 public enum WhisperCueRetimer {
-    /// Onset delay: nudge appearance slightly later than the raw whisper/DTW onset. DTW gives a
-    /// realistic onset but with a small residual early bias, and the eval acceptance window is
-    /// centred around +100..+200ms (slightly late reads better than early). A small delay keeps
-    /// subtitles from appearing before speech. Bounded so short cues keep a readable duration.
-    public static let onsetDelaySeconds = 0.2
+    /// Onset offset for speech, applied to every cue but the first. Measured on the video's own
+    /// clock (after the VAD clock fix), whisper's DTW word onsets run about 0.1 s LATE against
+    /// human and platform captions, not early: +0.2 (2026-06, tuned to an asymmetric eval window
+    /// before `--vad` was ever passed) left speech subtitles a further 0.2 s behind the voice.
+    /// -0.1 puts the median start at the speech onset; still never before the previous cue's end,
+    /// never below 0, and bounded so short cues keep a readable duration.
+    public static let onsetDelaySeconds = -0.1
     /// 整段第一条字幕的提前量(lead-in):视频开头观众等在空屏前,首句早一点出现更自然(不像中途 cue 那样
     /// 需要避让前一条/防早现)。仅作用于 index==0,clamp 到 ≥0。
     public static let firstCueLeadInSeconds = 0.3
     /// Gap kept before the next cue's onset so adjacent cues never overlap.
     public static let interCueGuardSeconds = 0.08
-    /// Maximum extra hold past the last spoken token. whisper ends words noticeably earlier
-    /// than human captions, so holding toward the next onset cuts the dominant early-cutoff
-    /// failures; capped so a long pause never produces a long idle hold.
-    public static let holdToNextSeconds = 0.7
+    /// Maximum extra hold past the last spoken token. whisper ends words a little earlier than
+    /// human captions, so holding toward the next onset cuts early cut-offs; 0.7 kept speech
+    /// cues on screen about 0.3 s past the human end, 0.45 lands close to it. Capped so a long
+    /// pause never produces a long idle hold.
+    public static let holdToNextSeconds = 0.45
     /// Mixed CJK + Latin/number runs are often ASR-glued code switches; use a shorter hold so
     /// pasted English fragments do not linger across the next silence.
     public static let mixedCJKLatinHoldToNextSeconds = 0.45
@@ -4242,8 +4320,19 @@ public enum WhisperCueRetimer {
         profile: SubtitleTimingProfile = .speech,
         audioActivity: ASRAudioActivity? = nil
     ) -> [SubtitleCue] {
+        retime(cues, transcriptDurationSeconds: transcriptDurationSeconds, profile: profile, thresholds: nil, audioActivity: audioActivity)
+    }
+
+    /// `thresholds` nil: the profile's own (the detection pass passes its frozen ones).
+    static func retime(
+        _ cues: [SubtitleCue],
+        transcriptDurationSeconds: Double?,
+        profile: SubtitleTimingProfile,
+        thresholds explicitThresholds: SubtitleTimingThresholds?,
+        audioActivity: ASRAudioActivity? = nil
+    ) -> [SubtitleCue] {
         guard !cues.isEmpty else { return [] }
-        let thresholds = LocalASRSubtitleTimingPlanner.thresholds(for: profile)
+        let thresholds = explicitThresholds ?? LocalASRSubtitleTimingPlanner.thresholds(for: profile)
         let lyricAcousticGuardEnabled = profile == .lyrics || profile == .japaneseLyrics
         var raws: [RawCue] = []
         raws.reserveCapacity(cues.count)
@@ -4385,6 +4474,10 @@ public protocol LocalASRSubtitleGenerator: Sendable {
     /// when an older cue planner wrote it and nobody changed it since. No recognition runs.
     func refreshStaleSourceSubtitle(_ subtitle: URL) -> LocalASRSourceRefreshOutcome
 
+    /// The timing profile `subtitle` was planned with, while its bytes are what the planner
+    /// wrote; nil otherwise (then whoever needs it detects it from the cues).
+    func plannedTimingProfile(forSubtitle subtitle: URL) -> SubtitleTimingProfile?
+
     /// Puts the times of subtitles made from a drifted `--vad` transcript back on the video's
     /// clock (`WhisperCppLocalASRSubtitleGenerator.repairDriftedSubtitleClock`). Text never changes.
     func repairDriftedSubtitleClock(
@@ -4399,6 +4492,10 @@ public protocol LocalASRSubtitleGenerator: Sendable {
 public extension LocalASRSubtitleGenerator {
     func refreshStaleSourceSubtitle(_ subtitle: URL) -> LocalASRSourceRefreshOutcome {
         .notTracked
+    }
+
+    func plannedTimingProfile(forSubtitle subtitle: URL) -> SubtitleTimingProfile? {
+        nil
     }
 
     func repairDriftedSubtitleClock(
@@ -5130,6 +5227,10 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
         self.planStore = transcriptCacheStore.map(LocalASRSourcePlanStore.init(cacheStore:))
     }
 
+    public func plannedTimingProfile(forSubtitle subtitle: URL) -> SubtitleTimingProfile? {
+        planStore?.plannedTimingProfile(forSubtitle: subtitle)
+    }
+
     public func refreshStaleSourceSubtitle(_ subtitle: URL) -> LocalASRSourceRefreshOutcome {
         guard let planStore else { return .notTracked }
         let outcome = planStore.refreshIfStale(subtitle)
@@ -5268,18 +5369,20 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
             audioURL: audioURL,
             control: control
         )
-        let outputURL = try ASRTranscriptMapper.writeLocalASRSourceSRT(
+        let (outputURL, timingProfile) = try ASRTranscriptMapper.writePlannedLocalASRSourceSRT(
             transcript: transcript,
             videoURL: videoFile,
             audioActivity: audioActivity
         )
         if let planStore, let cacheKey = request.cacheKey {
-            // Best effort: without a record the subtitle is just never re-planned automatically.
+            // Best effort: without a record the subtitle is just never re-planned automatically,
+            // and translation detects its profile from the cues.
             _ = try? planStore.recordPlannedSubtitle(
                 outputURL,
                 transcriptCacheKey: cacheKey,
                 videoFileName: videoFile.lastPathComponent,
-                audioActivity: audioActivity
+                audioActivity: audioActivity,
+                timingProfile: timingProfile
             )
         }
         progress(ASRProgress(phase: .subtitleSegment, completedUnits: 1, totalUnits: 1))
@@ -5522,12 +5625,7 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
         audioURL: URL,
         control: TaskControlToken?
     ) async throws -> ASRAudioActivity? {
-        let speechCues = ASRTranscriptMapper.sourceCues(from: transcript, profile: .speech)
-        let profile = SubtitleTimingProfileDetector.detect(
-            fileName: videoFile.lastPathComponent,
-            cues: speechCues,
-            languageCode: transcript.languageCode
-        )
+        let profile = ASRTranscriptMapper.detectedTimingProfile(of: transcript, fileName: videoFile.lastPathComponent)
         guard profile == .lyrics || profile == .japaneseLyrics else {
             return nil
         }

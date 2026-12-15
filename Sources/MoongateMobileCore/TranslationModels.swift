@@ -213,10 +213,15 @@ public struct LLMEndpointConfig: Sendable, Equatable {
 public struct TranslationContext: Codable, Sendable, Equatable {
     public var sourceLanguage: String?
     public var targetLanguage: String
+    /// Raw value of the timing profile (speech / lyrics / japaneseLyrics / anime) a locally
+    /// recognized source subtitle was planned with, when known. The translator uses it instead of
+    /// detecting the profile again from the written cues. nil: detect.
+    public var sourceTimingProfile: String?
 
-    public init(sourceLanguage: String? = nil, targetLanguage: String = "zh-Hans") {
+    public init(sourceLanguage: String? = nil, targetLanguage: String = "zh-Hans", sourceTimingProfile: String? = nil) {
         self.sourceLanguage = sourceLanguage
         self.targetLanguage = targetLanguage
+        self.sourceTimingProfile = sourceTimingProfile
     }
 
     public static func sourceLanguageIdentifier(fromSubtitleFile file: URL) -> String? {

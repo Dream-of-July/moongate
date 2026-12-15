@@ -52,5 +52,13 @@ final class SubtitleTimingProfileDetectorEdgeTests: XCTestCase {
         let fixture = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         let detection = try XCTUnwrap(fixture["profileDetection"] as? [String: Any])
         XCTAssertEqual(SubtitleTimingProfileDetector.creditClusterEdgeCueCount, (detection["creditClusterEdgeCueCount"] as? NSNumber)?.intValue)
+        XCTAssertEqual(SubtitleTimingProfileDetector.detectionSpeechOnsetDelaySeconds, (detection["speechOnsetDelaySeconds"] as? NSNumber)?.doubleValue)
+        XCTAssertEqual(SubtitleTimingProfileDetector.detectionSpeechHoldToNextSeconds, (detection["speechHoldToNextSeconds"] as? NSNumber)?.doubleValue)
+        // The detection pass is the speech profile with only onset and hold frozen.
+        let detectionThresholds = SubtitleTimingProfileDetector.detectionThresholds
+        XCTAssertEqual(
+            detectionThresholds.with(onsetDelaySeconds: WhisperCueRetimer.onsetDelaySeconds, holdToNextSeconds: WhisperCueRetimer.holdToNextSeconds),
+            LocalASRSubtitleTimingPlanner.thresholds(for: .speech)
+        )
     }
 }

@@ -2205,9 +2205,9 @@ public class AsrContractsTests
         var cues = AsrTranscriptMapper.SourceCues(transcript);
 
         Assert.Equal(["コーペンちゃん梅だー！"], cues.Select(cue => cue.Text).ToArray());
-        // leadIn=0 keeps the raw onset; the last cue holds HoldToNextSeconds past the last token (1.8s -> 2.5s).
+        // leadIn=0 keeps the raw onset; the last cue holds HoldToNextSeconds past the last token (1.8s -> 2.25s; 2.5 at 0.7).
         Assert.Equal("00:00:00,000", cues[0].Start); // 首词贴近开头:第一条从 0 起显
-        Assert.Equal("00:00:02,500", cues[0].End);
+        Assert.Equal("00:00:02,250", cues[0].End);
         Assert.DoesNotContain(cues, cue => cue.Text.Contains("[_", StringComparison.Ordinal));
     }
 

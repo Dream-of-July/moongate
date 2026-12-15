@@ -2094,9 +2094,10 @@ final class ASRContractsTests: XCTestCase {
         let cues = ASRTranscriptMapper.sourceCues(from: transcript)
 
         XCTAssertEqual(cues.map(\.text), ["コーペンちゃん梅だー！"])
-        // 整段第一条:首词贴近视频开头(0.1s ≤ lead-in),从 0 起显填掉开头空白;end 仍 holds 到 lastTokenEnd+hold。
+        // 整段第一条:首词贴近视频开头(0.1s ≤ lead-in),从 0 起显填掉开头空白;end 仍 holds 到 lastTokenEnd+hold
+        // (1.8 + 讲话档 hold 0.45;0.7 时是 2.5)。
         XCTAssertEqual(cues.first?.start, "00:00:00,000")
-        XCTAssertEqual(cues.first?.end, "00:00:02,500")
+        XCTAssertEqual(cues.first?.end, "00:00:02,250")
         XCTAssertFalse(cues.contains { $0.text.contains("[_") })
     }
 

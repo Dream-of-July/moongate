@@ -45,13 +45,23 @@ public struct LyricsReferenceStage: Sendable {
         public var uploader: String?
         public var mediaDurationSeconds: Double?
         public var languageCode: String?
+        /// The timing profile the subtitle was planned with, when known; nil: detected from it.
+        public var timingProfile: SubtitleTimingProfile?
 
-        public init(sourceSubtitle: URL, title: String, uploader: String?, mediaDurationSeconds: Double?, languageCode: String?) {
+        public init(
+            sourceSubtitle: URL,
+            title: String,
+            uploader: String?,
+            mediaDurationSeconds: Double?,
+            languageCode: String?,
+            timingProfile: SubtitleTimingProfile? = nil
+        ) {
             self.sourceSubtitle = sourceSubtitle
             self.title = title
             self.uploader = uploader
             self.mediaDurationSeconds = mediaDurationSeconds
             self.languageCode = languageCode
+            self.timingProfile = timingProfile
         }
     }
 
@@ -167,7 +177,7 @@ public struct LyricsReferenceStage: Sendable {
         }
         let cues = parseSubtitleCues(raw, fileName: input.sourceSubtitle.lastPathComponent)
         guard !cues.isEmpty else { return .skipped(.unreadableSubtitle) }
-        let profile = SubtitleTimingProfileDetector.detect(
+        let profile = input.timingProfile ?? SubtitleTimingProfileDetector.detect(
             fileName: input.sourceSubtitle.lastPathComponent, cues: cues, languageCode: input.languageCode
         )
         guard profile == .lyrics || profile == .japaneseLyrics else { return .skipped(.notSong) }
