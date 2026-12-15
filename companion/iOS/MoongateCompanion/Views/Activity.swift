@@ -140,10 +140,11 @@ struct TaskControls: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .confirmationDialog(paidTitle, isPresented: askingPaid, titleVisibility: .visible, presenting: paidQuestion) { action in
-                Button("确认付费") { send(action, paidStepsConfirmed: true) }
+                Button("确认付费") { send(action, confirming: plan(for: action)) }
                 Button("不付费", role: .cancel) {}
-            } message: { _ in
-                Text("确认后 Mac 才会继续处理这个视频。")
+            } message: { action in
+                Text(plan(for: action).map { RemoteWording.paidSummary(steps: $0.steps, service: $0.service) }
+                     ?? "确认后 Mac 才会继续处理这个视频。")
             }
             .confirmationDialog("取消这个视频？", isPresented: $askingCancel, titleVisibility: .visible) {
                 Button("取消这个视频", role: .destructive) { send(.cancel) }
@@ -169,7 +170,13 @@ struct TaskControls: View {
     private var paidBlock: some View {
         VStack(alignment: .leading, spacing: 10) {
             notice("需要确认付费才能继续", systemImage: "exclamationmark.circle.fill")
-            messageLine
+            if let plan = plan(for: .confirmPaid) {
+                Text(RemoteWording.paidSummary(steps: plan.steps, service: plan.service))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                messageLine
+            }
             if canControl {
                 HStack(spacing: 10) {
                     // Resume and retry are never offered here: the Mac would
@@ -335,8 +342,9 @@ struct TaskControls: View {
         case .cancel:
             askingCancel = true
         case .confirmPaid:
-            // The button itself says 确认付费: that is the explicit yes.
-            send(.confirmPaid, paidStepsConfirmed: true)
+            // The button itself says 确认付费 next to what it pays for: that
+            // is the explicit yes.
+            send(.confirmPaid, confirming: plan(for: .confirmPaid))
         default:
             if task.paidActions.contains(action) {
                 paidQuestion = action
@@ -346,7 +354,12 @@ struct TaskControls: View {
         }
     }
 
-    private func send(_ action: RemoteTask.Action, paidStepsConfirmed: Bool = false) {
+    /// What the action pays for, from the newest copy of the task.
+    private func plan(for action: RemoteTask.Action) -> RemoteTask.PaidPlan? {
+        (model.tasks.first { $0.id == task.id } ?? task).paidPlan(for: action)
+    }
+
+    private func send(_ action: RemoteTask.Action, confirming plan: RemoteTask.PaidPlan? = nil) {
         guard sending == nil else { return }
         sending = action
         failure = nil
@@ -354,10 +367,11 @@ struct TaskControls: View {
         Task {
             defer { sending = nil }
             do {
-                try await model.control(task, action, paidStepsConfirmed: paidStepsConfirmed)
-            } catch let refusal as RemoteFailure where refusal.code == .needsPaidConfirmation && !paidStepsConfirmed {
-                // The Mac's settings changed and this now costs money. When
-                // the task is waiting for payment, its own block takes over.
+                try await model.control(task, action, confirming: plan)
+            } catch let refusal as RemoteFailure where refusal.code == .needsPaidConfirmation && action != .confirmPaid {
+                // The Mac's settings changed: this now costs money, or costs
+                // more than the person saw. Ask again with what it costs now.
+                // When the task is waiting for payment, its own block takes over.
                 if model.tasks.first(where: { $0.id == task.id })?.attention == .paidConfirmation {
                     failure = refusal.message
                 } else {

@@ -392,11 +392,32 @@ public struct RemoteTask: Codable, Equatable, Hashable, Sendable, Identifiable {
     /// settings now (a retry that translates again, say). The phone must
     /// send them with `paidStepsConfirmed` after an explicit yes.
     public var paidActions: Set<Action>
+    /// What each paid action would pay for and who is paid, so the phone can
+    /// say it before asking; `confirmPaid` has one too while the task waits
+    /// for payment. The phone sends back what it showed.
+    public var paidPlans: [PaidPlan]
+
+    public struct PaidPlan: Codable, Hashable, Sendable {
+        public var action: Action
+        public var steps: [AddPreview.PaidStep]
+        /// e.g. "DeepSeek"; nil when the Mac cannot name it.
+        public var service: String?
+
+        public init(action: Action, steps: [AddPreview.PaidStep], service: String?) {
+            self.action = action
+            self.steps = steps
+            self.service = service
+        }
+    }
+
+    public func paidPlan(for action: Action) -> PaidPlan? {
+        paidPlans.first { $0.action == action }
+    }
 
     public init(
         id: String, itemID: String? = nil, title: String, site: String? = nil, state: State, stage: RemoteStage,
         progress: Double? = nil, remainingSeconds: Double? = nil, attention: Attention? = nil,
-        message: String? = nil, actions: Set<Action> = [], paidActions: Set<Action> = []
+        message: String? = nil, actions: Set<Action> = [], paidActions: Set<Action> = [], paidPlans: [PaidPlan] = []
     ) {
         self.id = id
         self.itemID = itemID
@@ -410,10 +431,11 @@ public struct RemoteTask: Codable, Equatable, Hashable, Sendable, Identifiable {
         self.message = message
         self.actions = actions
         self.paidActions = paidActions
+        self.paidPlans = paidPlans
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, itemID, title, site, state, stage, progress, remainingSeconds, attention, message, actions, paidActions
+        case id, itemID, title, site, state, stage, progress, remainingSeconds, attention, message, actions, paidActions, paidPlans
     }
 
     public init(from decoder: Decoder) throws {
@@ -430,6 +452,7 @@ public struct RemoteTask: Codable, Equatable, Hashable, Sendable, Identifiable {
         message = try c.decodeIfPresent(String.self, forKey: .message)
         actions = try c.decodeIfPresent(Set<Action>.self, forKey: .actions) ?? []
         paidActions = try c.decodeIfPresent(Set<Action>.self, forKey: .paidActions) ?? []
+        paidPlans = try c.decodeIfPresent([PaidPlan].self, forKey: .paidPlans) ?? []
     }
 }
 
@@ -439,20 +462,45 @@ public struct ControlRequest: Codable, Equatable, Sendable {
     /// Set only after the phone showed that this action costs money and the
     /// person said yes with an explicit action. `confirmPaid` needs no flag.
     public var paidStepsConfirmed: Bool
+    /// The task's `paidPlan(for:)` the person saw and said yes to. If the
+    /// Mac would now pay for more, or pay someone else, it refuses and the
+    /// phone asks again.
+    public var confirmedPaidSteps: [AddPreview.PaidStep]
+    public var confirmedPaidService: String?
 
-    public init(taskID: String, action: RemoteTask.Action, paidStepsConfirmed: Bool = false) {
+    public init(
+        taskID: String, action: RemoteTask.Action, paidStepsConfirmed: Bool = false,
+        confirmedPaidSteps: [AddPreview.PaidStep] = [], confirmedPaidService: String? = nil
+    ) {
         self.taskID = taskID
         self.action = action
         self.paidStepsConfirmed = paidStepsConfirmed
+        self.confirmedPaidSteps = confirmedPaidSteps
+        self.confirmedPaidService = confirmedPaidService
     }
 
-    private enum CodingKeys: String, CodingKey { case taskID, action, paidStepsConfirmed }
+    /// The request that says yes to exactly this plan.
+    public init(taskID: String, confirming plan: RemoteTask.PaidPlan) {
+        self.init(taskID: taskID, action: plan.action, paidStepsConfirmed: true,
+                  confirmedPaidSteps: plan.steps, confirmedPaidService: plan.service)
+    }
+
+    private enum CodingKeys: String, CodingKey { case taskID, action, paidStepsConfirmed, confirmedPaidSteps, confirmedPaidService }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         taskID = try c.decode(String.self, forKey: .taskID)
         action = try c.decode(RemoteTask.Action.self, forKey: .action)
         paidStepsConfirmed = try c.decodeIfPresent(Bool.self, forKey: .paidStepsConfirmed) ?? false
+        confirmedPaidSteps = try c.decodeIfPresent([AddPreview.PaidStep].self, forKey: .confirmedPaidSteps) ?? []
+        confirmedPaidService = try c.decodeIfPresent(String.self, forKey: .confirmedPaidService)
+    }
+
+    /// True when this request said yes to everything `plan` would pay for.
+    public func covers(_ plan: RemoteTask.PaidPlan) -> Bool {
+        paidStepsConfirmed
+            && Set(plan.steps).isSubset(of: Set(confirmedPaidSteps))
+            && (plan.service == nil || plan.service == confirmedPaidService)
     }
 }
 
@@ -479,11 +527,13 @@ public struct AddRequest: Codable, Equatable, Sendable {
     /// for more (its settings changed), the add is refused and the phone asks
     /// again.
     public var confirmedPaidSteps: [AddPreview.PaidStep]
+    /// Who the person saw would be paid (`AddPreview.paidService`).
+    public var confirmedPaidService: String?
 
     public init(
         links: [String], output: Output, targetLanguage: String?, resolution: String? = nil,
         screenText: Bool = false, glosses: Bool = false, paidStepsConfirmed: Bool = false,
-        confirmedPaidSteps: [AddPreview.PaidStep] = []
+        confirmedPaidSteps: [AddPreview.PaidStep] = [], confirmedPaidService: String? = nil
     ) {
         self.links = links
         self.output = output
@@ -493,10 +543,19 @@ public struct AddRequest: Codable, Equatable, Sendable {
         self.glosses = glosses
         self.paidStepsConfirmed = paidStepsConfirmed
         self.confirmedPaidSteps = confirmedPaidSteps
+        self.confirmedPaidService = confirmedPaidService
+    }
+
+    /// True when this add said yes to everything `preview` would pay for.
+    public func covers(_ preview: AddPreview) -> Bool {
+        preview.paidSteps.isEmpty
+            || paidStepsConfirmed
+            && Set(preview.paidSteps).isSubset(of: Set(confirmedPaidSteps))
+            && (preview.paidService == nil || preview.paidService == confirmedPaidService)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case links, output, targetLanguage, resolution, screenText, glosses, paidStepsConfirmed, confirmedPaidSteps
+        case links, output, targetLanguage, resolution, screenText, glosses, paidStepsConfirmed, confirmedPaidSteps, confirmedPaidService
     }
 
     public init(from decoder: Decoder) throws {
@@ -509,6 +568,7 @@ public struct AddRequest: Codable, Equatable, Sendable {
         glosses = try c.decodeIfPresent(Bool.self, forKey: .glosses) ?? false
         paidStepsConfirmed = try c.decodeIfPresent(Bool.self, forKey: .paidStepsConfirmed) ?? false
         confirmedPaidSteps = try c.decodeIfPresent([AddPreview.PaidStep].self, forKey: .confirmedPaidSteps) ?? []
+        confirmedPaidService = try c.decodeIfPresent(String.self, forKey: .confirmedPaidService)
     }
 }
 

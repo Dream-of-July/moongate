@@ -99,6 +99,7 @@ final class HandlerTests: XCTestCase {
 
         var confirmed = flagOnly
         confirmed.confirmedPaidSteps = [.translation]
+        confirmed.confirmedPaidService = "DeepSeek"
         guard case .json = await handler.handle(.add(confirmed), from: "phone") else { return XCTFail("add") }
         XCTAssertEqual(source.added.first?.links, ["https://youtu.be/x"])
     }
@@ -155,12 +156,33 @@ final class HandlerTests: XCTestCase {
         await pairPhone()
         source.paid = [.translation, .cloudRecognition]
         let request = AddRequest(links: ["https://example.com/v"], output: .subtitleFile, targetLanguage: "zh-Hans",
-                                 paidStepsConfirmed: true, confirmedPaidSteps: [.translation])
+                                 paidStepsConfirmed: true, confirmedPaidSteps: [.translation], confirmedPaidService: "DeepSeek")
         let grown = failureCode(await handler.handle(.add(request), from: "phone"))
         XCTAssertEqual(grown, .needsPaidConfirmation)
         var all = request
         all.confirmedPaidSteps = [.translation, .cloudRecognition]
+        all.confirmedPaidService = "DeepSeek"
         guard case .json = await handler.handle(.add(all), from: "phone") else { return XCTFail("confirmed add") }
+    }
+
+    func testAPaidRetryMustCoverThePlanTheTaskShows() async {
+        await pairPhone()
+        let plan = RemoteTask.PaidPlan(action: .retry, steps: [.translation], service: "DeepSeek")
+        source.tasks["t"] = RemoteTask(id: "t", title: "v", state: .failed, stage: .failed, actions: [.retry], paidActions: [.retry], paidPlans: [plan])
+        let otherService = ControlRequest(taskID: "t", action: .retry, paidStepsConfirmed: true, confirmedPaidSteps: [.translation], confirmedPaidService: "OpenAI")
+        let refused = failureCode(await handler.handle(.control(otherService), from: "phone"))
+        XCTAssertEqual(refused, .needsPaidConfirmation)
+        guard case .json = await handler.handle(.control(ControlRequest(taskID: "t", confirming: plan)), from: "phone") else { return XCTFail("confirmed") }
+        XCTAssertEqual(source.controls.last?.confirmedPaidService, "DeepSeek")
+    }
+
+    func testPaidAddWithAnotherServiceIsAskedAgain() async {
+        await pairPhone()
+        source.paid = [.translation]
+        let request = AddRequest(links: ["https://example.com/v"], output: .subtitleFile, targetLanguage: "zh-Hans",
+                                 paidStepsConfirmed: true, confirmedPaidSteps: [.translation], confirmedPaidService: "OpenAI")
+        let refused = failureCode(await handler.handle(.add(request), from: "phone"))
+        XCTAssertEqual(refused, .needsPaidConfirmation)
     }
 
     func testOldControlJSONDecodesWithoutPaidFlag() throws {

@@ -38,6 +38,9 @@ public struct TaskFacts: Sendable, Equatable {
     public var generatedSubtitlesPlan: PaidStepPlanner.Plan
     /// What using the video's own subtitles would still pay for.
     public var platformSubtitlesPlan: PaidStepPlanner.Plan
+    /// What saying yes to a waiting paid step pays for: that step and the
+    /// paid steps after it. Free when nothing waits.
+    public var confirmPlan: PaidStepPlanner.Plan
 
     public init(
         id: UUID, libraryItemID: UUID, title: String, link: String? = nil, stage: Stage,
@@ -48,7 +51,8 @@ public struct TaskFacts: Sendable, Equatable {
         needsLogin: Bool = false, hasComponentRepair: Bool = false,
         retryPlan: PaidStepPlanner.Plan = .free,
         generatedSubtitlesPlan: PaidStepPlanner.Plan = .free,
-        platformSubtitlesPlan: PaidStepPlanner.Plan = .free
+        platformSubtitlesPlan: PaidStepPlanner.Plan = .free,
+        confirmPlan: PaidStepPlanner.Plan = .free
     ) {
         self.id = id
         self.libraryItemID = libraryItemID
@@ -69,6 +73,7 @@ public struct TaskFacts: Sendable, Equatable {
         self.retryPlan = retryPlan
         self.generatedSubtitlesPlan = generatedSubtitlesPlan
         self.platformSubtitlesPlan = platformSubtitlesPlan
+        self.confirmPlan = confirmPlan
     }
 
     /// Copies one queue task. `retrySettings` are the settings a retry would
@@ -125,8 +130,28 @@ public struct TaskFacts: Sendable, Equatable {
             generatedSubtitlesPlan: plan(translates: true, picksSource: picksSource),
             // The video's own subtitle is the translation; on-screen text and
             // glosses still ask the service.
-            platformSubtitlesPlan: plan(translates: false, picksSource: false)
+            platformSubtitlesPlan: plan(translates: false, picksSource: false),
+            confirmPlan: Self.confirmPlan(
+                waitingFor: item.awaitingPaidConfirmation,
+                retryPlan: plan(translates: translates, picksSource: picksSource),
+                settings: retrySettings
+            )
         )
+    }
+}
+
+extension TaskFacts {
+    /// The steps a yes to `stage` pays for, in run order: the waiting step
+    /// and the paid steps the run reaches after it. The service is the one
+    /// the settings name now; the phone shows it before the yes.
+    static func confirmPlan(waitingFor stage: JobRecord.PaidStage?, retryPlan: PaidStepPlanner.Plan, settings: AppSettings) -> PaidStepPlanner.Plan {
+        guard let stage else { return .free }
+        let waiting: AddPreview.PaidStep = stage == .cloudRecognition ? .cloudRecognition : .translation
+        var steps = retryPlan.steps
+        if stage == .translation { steps.removeAll { $0 == .cloudRecognition } }
+        if !steps.contains(waiting) { steps.insert(waiting, at: 0) }
+        let service = PaidStepPlanner.service(for: steps, settings: settings)
+        return PaidStepPlanner.Plan(steps: steps, service: service)
     }
 }
 
@@ -141,6 +166,14 @@ public enum TaskMapper {
         if actions.contains(.retry), facts.retryPlan.isPaid { paid.insert(.retry) }
         if actions.contains(.useGeneratedSubtitles), facts.generatedSubtitlesPlan.isPaid { paid.insert(.useGeneratedSubtitles) }
         if actions.contains(.usePlatformSubtitles), facts.platformSubtitlesPlan.isPaid { paid.insert(.usePlatformSubtitles) }
+        var plans: [RemoteTask.PaidPlan] = []
+        for (action, plan) in [(RemoteTask.Action.retry, facts.retryPlan), (.useGeneratedSubtitles, facts.generatedSubtitlesPlan), (.usePlatformSubtitles, facts.platformSubtitlesPlan)]
+        where paid.contains(action) {
+            plans.append(RemoteTask.PaidPlan(action: action, steps: plan.steps, service: plan.service))
+        }
+        if actions.contains(.confirmPaid), facts.confirmPlan.isPaid {
+            plans.append(RemoteTask.PaidPlan(action: .confirmPaid, steps: facts.confirmPlan.steps, service: facts.confirmPlan.service))
+        }
         let moving = state == .running
         return RemoteTask(
             id: HostTaskRef.queue(facts.id).id,
@@ -154,7 +187,8 @@ public enum TaskMapper {
             attention: attention,
             message: message(facts, attention: attention),
             actions: actions,
-            paidActions: paid
+            paidActions: paid,
+            paidPlans: plans
         )
     }
 
@@ -187,7 +221,9 @@ public enum TaskMapper {
             stage: stage,
             message: message,
             actions: actions,
-            paidActions: actions.contains(.retry) && retryPlan.isPaid ? [.retry] : []
+            paidActions: actions.contains(.retry) && retryPlan.isPaid ? [.retry] : [],
+            paidPlans: actions.contains(.retry) && retryPlan.isPaid
+                ? [RemoteTask.PaidPlan(action: .retry, steps: retryPlan.steps, service: retryPlan.service)] : []
         )
     }
 
@@ -317,8 +353,15 @@ public enum ControlGate {
         guard task.actions.contains(request.action) else {
             return .failure(RemoteFailure(.refused, "这个任务现在不能这样操作"))
         }
-        if task.paidActions.contains(request.action), request.action != .confirmPaid, !request.paidStepsConfirmed {
-            return .failure(RemoteFailure(.needsPaidConfirmation, "这一步要付费，需要在手机上单独确认"))
+        if task.paidActions.contains(request.action), request.action != .confirmPaid {
+            guard request.paidStepsConfirmed else {
+                return .failure(RemoteFailure(.needsPaidConfirmation, "这一步要付费，需要在手机上单独确认"))
+            }
+            // The phone said yes to what it was shown; a plan that grew or
+            // changed hands since needs a new yes.
+            if let plan = task.paidPlan(for: request.action), !request.covers(plan) {
+                return .failure(RemoteFailure(.needsPaidConfirmation, "要付费的步骤变了，请在手机上重新确认"))
+            }
         }
         switch request.action {
         case .pause: return .success(.pause)

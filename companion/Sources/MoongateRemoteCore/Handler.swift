@@ -151,8 +151,7 @@ public final class RemoteRequestHandler: Sendable {
             // Never trust the phone's flag alone: ask what would be paid now,
             // with the Mac's settings at this moment.
             let preview = try await source.previewAdd(add, device: device)
-            if !preview.paidSteps.isEmpty,
-               !add.paidStepsConfirmed || !Set(preview.paidSteps).isSubset(of: Set(add.confirmedPaidSteps)) {
+            if !add.covers(preview) {
                 throw RemoteFailure(.needsPaidConfirmation, "这次会用到付费服务，需要在手机上单独确认")
             }
             return try json(try await source.add(add, device: device))
@@ -175,7 +174,8 @@ public final class RemoteRequestHandler: Sendable {
             }
             // A retry or a subtitle choice that would start paid work needs
             // the same explicit yes as adding a paid link.
-            if task.paidActions.contains(control.action), control.action != .confirmPaid, !control.paidStepsConfirmed {
+            if task.paidActions.contains(control.action), control.action != .confirmPaid,
+               !control.paidStepsConfirmed || task.paidPlan(for: control.action).map(control.covers) == false {
                 throw RemoteFailure(.needsPaidConfirmation, "这一步要付费，需要在手机上单独确认")
             }
             try await source.control(control, device: device)

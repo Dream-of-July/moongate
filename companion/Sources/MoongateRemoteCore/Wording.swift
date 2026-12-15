@@ -70,6 +70,13 @@ public enum RemoteWording {
         }
     }
 
+    /// "DeepSeek：翻译字幕、生词注释": who is paid and for what, in one line.
+    public static func paidSummary(steps: [AddPreview.PaidStep], service: String?) -> String {
+        let what = steps.map(paidStep).joined(separator: "、")
+        guard let service, !service.isEmpty else { return what }
+        return what.isEmpty ? service : "\(service)：\(what)"
+    }
+
     /// "2160p" → "4K"; "best" → "最高画质".
     public static func resolutionName(_ raw: String) -> String {
         switch raw.lowercased() {

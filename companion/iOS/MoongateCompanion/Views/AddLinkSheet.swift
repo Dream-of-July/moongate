@@ -343,7 +343,7 @@ struct AddLinkSheet: View {
                     outcome = try await review()
                 case .confirmPaid:
                     guard let paid = confirmation else { return }
-                    outcome = try await submit(paid.request, key: paid.key, confirmed: paid.steps)
+                    outcome = try await submit(paid.request, key: paid.key, confirmed: paid.steps, service: paid.service)
                 }
                 switch outcome {
                 case .sent:
@@ -380,15 +380,16 @@ struct AddLinkSheet: View {
         guard preview.paidSteps.isEmpty else {
             return .confirm(PaidConfirmation(request: accepted, key: key, steps: preview.paidSteps, service: preview.paidService))
         }
-        return try await submit(accepted, key: key, confirmed: nil)
+        return try await submit(accepted, key: key, confirmed: nil, service: nil)
     }
 
     /// `confirmed` is what the person said yes to on the paid step; nil when
     /// nothing was paid.
-    private func submit(_ request: AddRequest, key: AddRequest, confirmed: [AddPreview.PaidStep]?) async throws -> Outcome {
+    private func submit(_ request: AddRequest, key: AddRequest, confirmed: [AddPreview.PaidStep]?, service: String?) async throws -> Outcome {
         var request = request
         request.paidStepsConfirmed = confirmed != nil
         request.confirmedPaidSteps = confirmed ?? []
+        request.confirmedPaidService = confirmed == nil ? nil : service
         do {
             let reply = try await model.add(request)
             guard reply.started.isEmpty else { return .sent }
