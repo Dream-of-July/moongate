@@ -616,7 +616,11 @@ struct BrowseSceneRestoration: ViewModifier {
         workspace.showInspector = saved.showsInspector
         // Tags are known once the library is read, so a tag is checked then.
         setDestination(workspace.isLoaded
-            ? saved.sidebarDestination(knownTags: workspace.availableTags.map(\.name), homeEnabled: homeEnabled)
+            ? saved.sidebarDestination(
+                knownTags: workspace.availableTags.map(\.name),
+                homeEnabled: homeEnabled,
+                needsAttentionIsEmpty: workspace.sidebarCount(for: .needsAttention) == 0
+            )
             : saved.storedDestination(homeEnabled: homeEnabled))
         finishIfLoaded()
     }
@@ -634,9 +638,12 @@ struct BrowseSceneRestoration: ViewModifier {
             stored = current.encoded()
             return
         }
-        // A tag that is gone falls back to the whole library.
+        // A tag that is gone falls back to the whole library; an empty Needs
+        // Attention, which the sidebar hides, to where a new window starts.
         let destination = pending.sidebarDestination(
-            knownTags: workspace.availableTags.map(\.name), homeEnabled: homeEnabled
+            knownTags: workspace.availableTags.map(\.name),
+            homeEnabled: homeEnabled,
+            needsAttentionIsEmpty: workspace.sidebarCount(for: .needsAttention) == 0
         )
         if destination != workspace.sidebarDestination { setDestination(destination) }
         openPendingItem()

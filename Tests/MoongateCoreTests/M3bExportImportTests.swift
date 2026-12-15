@@ -546,6 +546,20 @@ final class M3bExportImportTests: XCTestCase {
         }
     }
 
+    /// The formats people bring from their own Mac: picked, accepted by an
+    /// import, and recognised as the video by the pipeline and the library.
+    func testCommonVideoFormatsAreImportedAndKnownAsVideos() throws {
+        let types = LocalVideoImport.openPanelTypes
+        for ext in ["mkv", "webm", "avi", "mov", "mp4", "m4v", "ts"] {
+            XCTAssertTrue(PipelineRunner.videoExtensions.contains(ext), "\(ext) is a video to the pipeline")
+            XCTAssertTrue(QueueManager.videoExtensions.contains(ext), "\(ext) is a video to the queue")
+            XCTAssertTrue(LocalVideoImport.isVideo(directory.appendingPathComponent("Clip.\(ext.uppercased())")),
+                          "\(ext) is imported, whatever its case")
+            let type = try XCTUnwrap(UTType(filenameExtension: ext), ext)
+            XCTAssertTrue(types.contains { type.conforms(to: $0) }, "\(ext) is offered in the open panel")
+        }
+    }
+
     func testTheSavePanelStartsWithTheTitleAndKeepsAnEditedName() {
         // A fresh NSSavePanel says "Untitled": the first name is the title.
         XCTAssertEqual(SubtitleFileExport.panelFileName(edited: nil, title: "Lecture", format: .srt), "Lecture.srt")

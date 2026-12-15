@@ -165,7 +165,9 @@ struct BrowseShell: View {
             guard response == .OK else { return }
             presentImport(panel.urls)
         }
-        if let window = NSApp.keyWindow ?? NSApp.mainWindow {
+        // The main window first: from ＋ the add popover, which held the
+        // keyboard, may still be closing and would carry the panel away.
+        if let window = NSApp.mainWindow ?? NSApp.keyWindow {
             panel.beginSheetModal(for: window, completionHandler: handler)
         } else {
             panel.begin(completionHandler: handler)
@@ -230,6 +232,12 @@ struct BrowseShell: View {
                 popover: addPopover, adds: adds, model: model, isSheet: isSheet,
                 importFiles: { files, configuration in
                     workspace.importVideos(files, configuration: configuration)
+                },
+                chooseFiles: {
+                    self.addPopover = nil
+                    // Once the popover or sheet is gone, so the open panel
+                    // hangs from the window itself.
+                    DispatchQueue.main.async { chooseVideosToImport() }
                 }
             ) { self.addPopover = nil }
                 .environmentObject(localizer)
@@ -738,9 +746,13 @@ struct BrowseShell: View {
             } description: {
                 Text(localizer.t(L.Library.emptyLibraryDetail))
             } actions: {
-                Button(localizer.t(L.App.newDownloadMenu)) { workspace.requestNewDownload() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
+                // A link, or a video already on this Mac.
+                HStack(spacing: Spacing.md) {
+                    Button(localizer.t(L.App.newDownloadMenu)) { workspace.requestNewDownload() }
+                    Button(localizer.t(L.Import.menuItem)) { chooseVideosToImport() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
             }
         }
     }

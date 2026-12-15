@@ -757,6 +757,7 @@ extension LocalizationTables {
         L.Import.importedCount: "已导入 %d 个视频",
         L.Import.videoOnly: "只导入视频",
         L.Import.dropToImport: "松开即可导入",
+        L.Import.fromMac: "从 Mac 导入视频",
         L.Export.menu: "导出",
         L.Export.busy: "任务还在进行，结束后再导出。",
         L.Export.subtitleFile: "字幕文件…",

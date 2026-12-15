@@ -757,6 +757,7 @@ extension LocalizationTables {
         L.Import.importedCount: "Imported %d videos",
         L.Import.videoOnly: "Import Video Only",
         L.Import.dropToImport: "Drop to Import",
+        L.Import.fromMac: "Import Videos from Your Mac",
         L.Export.menu: "Export",
         L.Export.busy: "A task is still running. Export after it finishes.",
         L.Export.subtitleFile: "Subtitle File…",

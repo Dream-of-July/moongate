@@ -825,6 +825,7 @@ public enum L {
         public static let importedCount = "L.Import.ImportedCount"
         public static let videoOnly = "L.Import.VideoOnly"
         public static let dropToImport = "L.Import.DropToImport"
+        public static let fromMac = "L.Import.FromMac"
     }
     public enum Export {
         public static let menu = "L.Export.Menu"
