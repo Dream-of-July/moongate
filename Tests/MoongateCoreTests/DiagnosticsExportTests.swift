@@ -126,6 +126,21 @@ final class DiagnosticsExportTests: XCTestCase {
         }
     }
 
+    /// The app repairs a damaged components record itself, so Settings says nothing about
+    /// it; the diagnostics do, and only when there is something to say.
+    func testADamagedComponentsRecordIsInTheReport() {
+        let line = "Components record: "
+        XCTAssertFalse(report(input()).contains(line))
+        var damaged = input()
+        damaged.components = [ManagedComponentStatus(
+            component: .ytDlp, availability: .missing, previousVersion: nil, lastCheckedAt: nil,
+            manifestUnreadable: true
+        )]
+        XCTAssertTrue(report(damaged, language: .en).contains(
+            line + LocalizedStrings.string(L.Components.manifestUnreadable, language: .en)
+        ))
+    }
+
     func testCredentialStatusIsLocalized() {
         let english = report(input(), language: .en)
         XCTAssertTrue(english.contains("Translation service credential: set"))

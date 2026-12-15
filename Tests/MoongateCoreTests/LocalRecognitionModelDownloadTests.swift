@@ -1,6 +1,7 @@
 import XCTest
 @testable import Moongate
 @testable import MoongateCore
+import MoongateMobileCore
 
 /// The download of recognition files belongs to the app, not to the Settings window.
 @MainActor
@@ -72,6 +73,24 @@ final class LocalRecognitionModelDownloadTests: XCTestCase {
         XCTAssertFalse(download.isRunning)
     }
 
+    /// Cancel pressed while the installer checks the finished file: the model is installed
+    /// anyway, so it is applied rather than left on disk unused.
+    func testCancelDuringTheFinalCheckStillAppliesTheInstalledModel() async throws {
+        let download = LocalRecognitionModelDownload()
+        let server = FakeInstall(ignoresCancellation: true)
+        var applied: [LocalRecognitionModelDownload.Outcome] = []
+        download.start(modelID: "model-a", request: request, install: server.install) { outcome, _ in applied.append(outcome) }
+        await server.waitUntilStarted()
+
+        download.cancel()
+        XCTAssertEqual(download.phase, .cancelling)
+        server.finish(installedPath: "/models/model-a.bin")
+        try await waitUntil { download.phase == .idle }
+
+        XCTAssertEqual(applied, [.init(modelID: "model-a", installedPath: "/models/model-a.bin")])
+        XCTAssertNil(download.modelID)
+    }
+
     func testFailureIsShownUntilAcknowledgedAndASecondStartIsIgnoredWhileRunning() async throws {
         let download = LocalRecognitionModelDownload()
         let server = FakeInstall()
@@ -87,6 +106,32 @@ final class LocalRecognitionModelDownloadTests: XCTestCase {
         XCTAssertEqual(download.request, request, "kept for Retry")
         download.acknowledge()
         XCTAssertEqual(download.phase, .idle)
+    }
+
+    /// Tasks are named first; a model download alone also asks, and says the part already
+    /// downloaded is kept. Nothing open: no question.
+    func testQuittingAsksForOpenTasksAndForARunningModelDownload() {
+        let language = ResolvedLanguage.zhHans
+        func text(_ key: String) -> String { LocalizedStrings.string(key, language: language) }
+
+        XCTAssertNil(QuitConfirmation.make(openTasks: 0, pausedTasks: 0, modelDownloading: false, language: language))
+
+        let downloadOnly = QuitConfirmation.make(openTasks: 0, pausedTasks: 0, modelDownloading: true, language: language)
+        XCTAssertEqual(downloadOnly?.message, text(L.App.abortModelDownload))
+        XCTAssertEqual(downloadOnly?.informativeText, text(L.App.abortModelDownloadInformativeText))
+
+        let tasks = QuitConfirmation.make(openTasks: 2, pausedTasks: 0, modelDownloading: false, language: language)
+        XCTAssertEqual(tasks?.message, LocalizedStrings.format(L.App.abortRunningTasks, language: language, [2]))
+        XCTAssertEqual(tasks?.informativeText, text(L.App.abortInformativeText))
+
+        let paused = QuitConfirmation.make(openTasks: 2, pausedTasks: 1, modelDownloading: false, language: language)
+        XCTAssertEqual(paused?.message, LocalizedStrings.format(L.App.abortPausedTasks, language: language, [2, 1]))
+
+        let both = QuitConfirmation.make(openTasks: 1, pausedTasks: 0, modelDownloading: true, language: .en)
+        XCTAssertEqual(both?.message, LocalizedStrings.format(L.App.abortRunningTasks, language: .en, [1]))
+        XCTAssertEqual(both?.informativeText,
+                       LocalizedStrings.string(L.App.abortInformativeText, language: .en) + " "
+                       + LocalizedStrings.string(L.App.abortModelDownloadInformativeText, language: .en))
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {
@@ -107,11 +152,17 @@ private final class FakeInstall: @unchecked Sendable {
 
     private struct Failed: Error {}
 
+    /// Stands for the last step (checking and moving the file), which does not stop on Cancel.
+    private let ignoresCancellation: Bool
     private let lock = NSLock()
     private var started = false
     private var cancelled = false
     private var progress: (@Sendable (ASRProgress) -> Void)?
     private var ending: Ending?
+
+    init(ignoresCancellation: Bool = false) {
+        self.ignoresCancellation = ignoresCancellation
+    }
 
     var hasStarted: Bool { lock.withLock { started } }
     var wasCancelled: Bool { lock.withLock { cancelled } }
@@ -123,7 +174,7 @@ private final class FakeInstall: @unchecked Sendable {
                 self.progress = progress
             }
             while true {
-                if Task.isCancelled {
+                if Task.isCancelled, !ignoresCancellation {
                     lock.withLock { cancelled = true }
                     throw CancellationError()
                 }
@@ -139,6 +190,8 @@ private final class FakeInstall: @unchecked Sendable {
                 case .failed?:
                     throw Failed()
                 case nil:
+                    // `try?`: a cancelled sleep returns at once, so an install that ignores
+                    // Cancel keeps polling.
                     try? await Task.sleep(nanoseconds: 5_000_000)
                 }
             }

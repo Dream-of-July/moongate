@@ -492,10 +492,6 @@ final class QueueManager: ObservableObject {
         runner.retryRepairingComponents(id, repair: repair)
     }
 
-    func clearFinished() {
-        runner.clearFinished()
-    }
-
     /// 在访达中选中该项的产物（烧录视频排第一）。
     func revealInFinder(_ id: UUID) {
         guard let target = items.first(where: { $0.id == id }), !target.resultFiles.isEmpty else { return }

@@ -49,7 +49,9 @@ struct RecognitionModelPresentation: Equatable {
         .init(id: "whisper.cpp:small-q8_0", name: "Small q8_0", nameIsKey: false,
               languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteBalanced,
               speed: 3, accuracy: 2, listedByDefault: false),
-        .init(id: "whisper.cpp:small.en-q5_1", name: "Small", nameIsKey: false,
+        // Named apart from the multilingual Small: menus that list models by name alone
+        // (the reprocess picker) would show two identical entries.
+        .init(id: "whisper.cpp:small.en-q5_1", name: "Small.en", nameIsKey: false,
               languageKey: L.Models.languageEnglish, noteKey: L.Models.noteBalanced,
               speed: 3, accuracy: 2, listedByDefault: false),
         .init(id: "whisper.cpp:medium-q5_0", name: "Medium", nameIsKey: false,

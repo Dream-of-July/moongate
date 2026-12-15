@@ -65,6 +65,9 @@ enum DiagnosticsReport {
             lines.append("ffmpeg: missing")
         }
         lines.append("ffmpeg able to burn subtitles: \(input.subtitleRendererAvailable ? "found" : "not found")")
+        if let notice = DownloadComponentRowState.manifestNoticeKey(statuses: input.components) {
+            lines.append("Components record: \(CoreL10n.t(notice))")
+        }
         lines.append("")
 
         lines += ["[Settings]",

@@ -134,11 +134,21 @@ struct DownloadComponentRowState: Equatable, Identifiable {
     }
 
     /// One line about the components record, or nil when it is fine. Not shown in Settings
-    /// any more (the app repairs the record itself); kept for diagnostics.
+    /// any more (the app repairs the record itself); the diagnostics export says it.
     static func manifestNoticeKey(statuses: [ManagedComponentStatus]) -> String? {
         if statuses.contains(where: \.manifestUnreadable) { return L.Components.manifestUnreadable }
         if statuses.contains(where: { $0.setAsideManifestPath != nil }) { return L.Components.manifestSetAside }
         return nil
+    }
+
+    /// 「今天 18:00」这样的写法，跟着界面语言（不是系统语言）：存储页的摘要和详细信息里的每一行同一种写法。
+    static func checkDateText(_ date: Date, language: ResolvedLanguage) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: language.rawValue)
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        formatter.doesRelativeDateFormatting = true
+        return formatter.string(from: date)
     }
 }
 
@@ -310,7 +320,10 @@ private struct ManagedComponentRow: View {
             parts.append(localizer.t(L.Components.notInstalledYet))
         } else if row.source == .managed {
             if let checked = row.lastCheckedAt {
-                parts.append(localizer.t(L.Components.lastChecked, checked.formatted(date: .abbreviated, time: .shortened)))
+                parts.append(localizer.t(
+                    L.Components.lastChecked,
+                    DownloadComponentRowState.checkDateText(checked, language: localizer.resolved)
+                ))
             } else {
                 parts.append(localizer.t(L.Components.neverChecked))
             }

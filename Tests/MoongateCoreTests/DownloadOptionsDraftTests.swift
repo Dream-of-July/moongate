@@ -100,12 +100,10 @@ final class DownloadOptionsDraftTests: XCTestCase {
         }
     }
 
-    /// Settings keeps its own copy until it moves onto the shared mapping;
-    /// until then the two must not drift apart.
+    /// Reading a stored mode back gives the outcome it was stored from.
     @MainActor
     func testTheSettingsDefaultAgreesWithTheOneMapping() {
         for outcome in DownloadSubtitleOutcome.allCases {
-            XCTAssertEqual(SettingsView.storedSubtitleMode(for: outcome), outcome.subtitleMode)
             XCTAssertEqual(SettingsView.subtitleOutcome(forStoredMode: outcome.subtitleMode.rawValue), outcome)
         }
     }

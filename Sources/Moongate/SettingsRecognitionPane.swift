@@ -17,6 +17,12 @@ final class RecognitionModelList: ObservableObject {
         var installedBytes: Int64
         /// Free space each model that does not fit would need (what the check compares).
         var requiredFreeBytes: [String: Int64] = [:]
+        /// Bytes still missing for each model an earlier download left half done (a quit, a
+        /// dropped connection): its Download button says it continues.
+        var remainingBytesToResume: [String: Int64] = [:]
+        /// Half-done downloads in the models folder, any model's: hidden files that only
+        /// "Delete All" removes.
+        var partialDownloadBytes: Int64 = 0
     }
 
     @Published private(set) var snapshot: Snapshot?
@@ -30,14 +36,24 @@ final class RecognitionModelList: ObservableObject {
                 let library = ASRModelLibrary.withAddedModels(directoryURL: directoryURL)
                 let entries = library.entries()
                 var required: [String: Int64] = [:]
-                for entry in entries where entry.installState == .insufficientDiskSpace {
-                    required[entry.id] = library.store(for: entry.model).requiredFreeBytes(for: entry.model)
+                var remaining: [String: Int64] = [:]
+                for entry in entries where !entry.isInstalled {
+                    let store = library.store(for: entry.model)
+                    if entry.installState == .insufficientDiskSpace {
+                        required[entry.id] = store.requiredFreeBytes(for: entry.model)
+                    }
+                    let resumable = store.resumableBytes(for: entry.model)
+                    if resumable > 0 {
+                        remaining[entry.id] = max(entry.model.sizeBytes - resumable, 0)
+                    }
                 }
                 return Snapshot(
                     entries: entries,
                     custom: library.custom,
                     installedBytes: library.installedBytes(),
-                    requiredFreeBytes: required
+                    requiredFreeBytes: required,
+                    remainingBytesToResume: remaining,
+                    partialDownloadBytes: library.partialDownloadBytes()
                 )
             }.value
             guard let self, generation == self.generation else { return }
@@ -57,7 +73,7 @@ extension SettingsView {
             customRecognitionModelsSection
         }
         cloudRecognitionServiceSection
-        if (recognitionModels.snapshot?.installedBytes ?? 0) > 0 {
+        if let snapshot = recognitionModels.snapshot, snapshot.installedBytes + snapshot.partialDownloadBytes > 0 {
             deleteAllRecognitionModelsSection
         }
     }
@@ -156,6 +172,9 @@ extension SettingsView {
                 Button(localizer.t(L.Models.deleteAll)) {
                     showDeleteModelsConfirm = true
                 }
+                // Deleting the folder under a running download would only make it fail at the
+                // end: cancel the download first.
+                .disabled(localRecognitionDownload.isRunning)
             }
             .confirmationDialog(
                 localizer.t(L.Models.deleteAllConfirmTitle),
@@ -571,6 +590,16 @@ extension SettingsView {
             // 腾出空间后，窗口回到前面时会自动重查（SettingsView 的 appearsActive）。
             recognitionModelIconButton(L.Models.download, systemImage: "arrow.down.circle") {}
                 .disabled(true)
+        } else if let remaining = recognitionModels.snapshot?.remainingBytesToResume[row.id] {
+            // An earlier download stopped half way (a quit, a dropped connection): this one
+            // continues from there.
+            recognitionModelIconButton(
+                title: localizer.t(L.Models.resumeDownload, formattedModelSize(remaining)),
+                systemImage: "arrow.down.circle.dotted"
+            ) {
+                installLocalRecognitionModel(id: row.id, origin: .modelList)
+            }
+            .disabled(download.isRunning)
         } else {
             recognitionModelIconButton(L.Models.download, systemImage: "arrow.down.circle") {
                 installLocalRecognitionModel(id: row.id, origin: .modelList)
@@ -593,13 +622,21 @@ extension SettingsView {
         systemImage: String,
         action: @escaping () -> Void
     ) -> some View {
+        recognitionModelIconButton(title: localizer.t(titleKey), systemImage: systemImage, action: action)
+    }
+
+    private func recognitionModelIconButton(
+        title: String,
+        systemImage: String,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .imageScale(.large)
         }
         .buttonStyle(.borderless)
-        .help(localizer.t(titleKey))
-        .accessibilityLabel(localizer.t(titleKey))
+        .help(title)
+        .accessibilityLabel(title)
     }
 
     // MARK: 状态

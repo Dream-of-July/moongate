@@ -76,6 +76,44 @@ final class RecognitionModelsTests: XCTestCase {
         XCTAssertThrowsError(try library.deleteFile(id: "whisper.cpp:unknown"))
     }
 
+    /// Half-done downloads are hidden files no row may point at any more (a link whose
+    /// download failed and was dismissed). They are counted, so Delete All is offered.
+    func testHalfDoneDownloadsAreCountedWhicheverModelTheyWereFor() throws {
+        let missing = try model("whisper.cpp:base-q5_1", file: "ggml-base-q5_1.bin")
+        let library = ASRModelLibrary(
+            directoryURL: directory,
+            builtIn: ASRModelManifest(models: [missing]),
+            availableCapacityProvider: { _ in 1 << 30 }
+        )
+        XCTAssertEqual(library.partialDownloadBytes(), 0)
+        try FileManager.default.createDirectory(at: library.customDirectoryURL, withIntermediateDirectories: true)
+        try Data(repeating: 0, count: 1_000).write(to: library.builtInStore.stagedURL(for: missing))
+        // A link download nothing lists any more.
+        try Data(repeating: 0, count: 300).write(to: library.customDirectoryURL.appendingPathComponent(".gone.bin.download"))
+        // Not partial downloads: a model file and the resume note.
+        try Data(repeating: 0, count: 50).write(to: directory.appendingPathComponent("ggml-other.bin"))
+        try Data("{}".utf8).write(to: directory.appendingPathComponent(".ggml-base-q5_1.bin.download.resume"))
+
+        XCTAssertEqual(library.partialDownloadBytes(), 1_300)
+        XCTAssertEqual(library.installedBytes(), 0)
+
+        let page = try String(contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/SettingsRecognitionPane.swift"))
+        XCTAssertTrue(page.contains("snapshot.installedBytes + snapshot.partialDownloadBytes > 0"))
+        let storage = try String(contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/SettingsStoragePane.swift"))
+        XCTAssertTrue(storage.contains("Self.directorySize(modelsDir, includingHiddenFiles: true)"))
+    }
+
+    /// Delete All removes the folder a running download writes into; it waits for Cancel.
+    /// A model an earlier download left half done says its Download continues.
+    func testDeleteAllWaitsForARunningDownloadAndAHalfDoneModelSaysItContinues() throws {
+        let page = try String(contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/SettingsRecognitionPane.swift"))
+        let section = try XCTUnwrap(body(of: "private var deleteAllRecognitionModelsSection", in: page))
+        XCTAssertTrue(section.contains(".disabled(localRecognitionDownload.isRunning)"))
+        XCTAssertTrue(page.contains("store.resumableBytes(for: entry.model)"))
+        let control = try XCTUnwrap(body(of: "private func recognitionModelControl", in: page))
+        XCTAssertTrue(control.contains("L.Models.resumeDownload"))
+    }
+
     /// Asking the volume for free space takes several milliseconds, and Settings asks while
     /// it draws every pane on each tab switch, keystroke and download step.
     func testFreeSpaceIsAskedForOnlyWhenItDecidesSomethingAndOnceForAWholeList() throws {
@@ -272,6 +310,18 @@ final class RecognitionModelsTests: XCTestCase {
         XCTAssertEqual(download.phase, .idle)
     }
 
+    /// Retry on the task's sheet (main window) downloads a linked model from its link, as
+    /// Settings does: the built-in installer does not know a `custom:` id.
+    func testRetryOnTheTaskSheetDownloadsALinkedModelFromItsLink() throws {
+        let source = try String(contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/LocalRecognitionTaskSetup.swift"))
+        let retry = try XCTUnwrap(body(of: "private func retry()", in: source))
+        XCTAssertTrue(retry.contains("download.request?.addedFromLink"))
+        XCTAssertTrue(retry.contains("start(modelID: link.modelID, addedFromLink: link)"))
+        let start = try XCTUnwrap(body(of: "private func start(modelID: String", in: source))
+        XCTAssertTrue(start.contains("HuggingFaceModelImporter.install(link"))
+        XCTAssertTrue(start.contains("request.addedFromLink = link"))
+    }
+
     // MARK: - Deleting
 
     func testDeletingTheModelInUseSwitchesToTheBestOneLeft() throws {
@@ -366,6 +416,13 @@ final class RecognitionModelsTests: XCTestCase {
 
     /// The list draws speed as 1–4 bolts and accuracy as 1–4 dots instead of a note in
     /// words; screen readers still hear the note.
+    /// The reprocess picker lists models by name alone: no two built-in models share one.
+    func testNoTwoBuiltInModelsShareAName() {
+        let names = RecognitionModelPresentation.builtIn.map { $0.displayName { $0 } }
+        XCTAssertEqual(Set(names).count, names.count, "\(names)")
+        XCTAssertEqual(RecognitionModelPresentation.builtIn(id: "whisper.cpp:small.en-q5_1")?.name, "Small.en")
+    }
+
     func testEveryBuiltInModelHasASpeedAndAnAccuracyLevel() throws {
         let expected: [String: (speed: Int, accuracy: Int)] = [
             "whisper.cpp:tiny-q5_1": (4, 1), "whisper.cpp:tiny-q8_0": (4, 1),

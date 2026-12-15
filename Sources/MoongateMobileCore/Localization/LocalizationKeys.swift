@@ -24,6 +24,10 @@ public enum L {
         public static let abortPausedTasks = "L.App.AbortPausedTasks"
         public static let abortInformativeText = "L.App.AbortInformativeText"
         public static let abortTasks = "L.App.AbortTasks"
+        /// 退出时识别模型还在下载（没有未完成的任务）。
+        public static let abortModelDownload = "L.App.AbortModelDownload"
+        /// 退出确认的补充说明：下载到一半的部分会留着，下次接着下。
+        public static let abortModelDownloadInformativeText = "L.App.AbortModelDownloadInformativeText"
     }
 
     public enum Common {
@@ -1030,6 +1034,8 @@ public enum L {
 
     /// Recognition models: the Recognition settings page, reprocessing with another model.
     public enum Models {
+        /// 上次没下完的模型：下载按钮的提示和读屏文字，带还差多少。
+        public static let resumeDownload = "L.Models.ResumeDownload"
         public static let deleteAllConfirmMessage = "L.Models.DeleteAllConfirmMessage"
         public static let deleteAllConfirmTitle = "L.Models.DeleteAllConfirmTitle"
         public static let deleteAll = "L.Models.DeleteAll"

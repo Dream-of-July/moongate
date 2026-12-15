@@ -291,7 +291,7 @@ final class MacOSAppBoundaryTests: XCTestCase {
         let body = try XCTUnwrap(functionBody(prefix: "private func confirmAbortDownload", in: source))
 
         XCTAssertTrue(body.contains("alert.informativeText ="))
-        XCTAssertTrue(body.contains("localizer.t(L.App.abortInformativeText)"))
+        XCTAssertTrue(body.contains("alert.informativeText = confirmation.informativeText"))
         XCTAssertTrue(body.contains("return alert.runModal() == .alertSecondButtonReturn"))
 
         let cancelButton = try XCTUnwrap(body.range(of: "let cancel = alert.addButton(withTitle: localizer.t(L.Common.cancel))"))
@@ -307,9 +307,9 @@ final class MacOSAppBoundaryTests: XCTestCase {
         XCTAssertTrue(body.contains("cancel.performClick(nil)"))
         XCTAssertTrue(body.contains("NSEvent.removeMonitor(escapeMonitor)"))
 
-        let messageBody = try XCTUnwrap(functionBody(prefix: "private func abortConfirmationMessage", in: source))
-        XCTAssertTrue(messageBody.contains("localizer.t(L.App.abortPausedTasks"))
-        XCTAssertTrue(messageBody.contains("localizer.t(L.App.abortRunningTasks"))
+        // The wording moved into QuitConfirmation, which is checked by behaviour below.
+        let messageBody = try XCTUnwrap(functionBody(prefix: "private func quitConfirmation", in: source))
+        XCTAssertTrue(messageBody.contains("LocalRecognitionModelDownload.shared.isRunning"))
     }
 
     private func appSource() throws -> String {

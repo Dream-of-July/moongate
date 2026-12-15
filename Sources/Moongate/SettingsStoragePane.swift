@@ -187,12 +187,7 @@ extension SettingsView {
 
     /// 「今天 18:00」这样的写法，跟着界面语言。
     private func componentCheckDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: localizer.resolved.rawValue)
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        formatter.doesRelativeDateFormatting = true
-        return formatter.string(from: date)
+        DownloadComponentRowState.checkDateText(date, language: localizer.resolved)
     }
 
     /// 只在这台 Mac 上看看：不联网，也不安装任何东西。ffmpeg 的两个问题（有没有、能不能压字幕）
@@ -339,7 +334,8 @@ extension SettingsView {
         let lyricsCacheDir: URL = lyricsCacheURL
         let result: [String: Int64] = await Task.detached(priority: .userInitiated) {
             var sizes: [String: Int64] = [:]
-            let modelsSize: Int64 = Self.directorySize(modelsDir)
+            // Half-done model downloads are hidden files; they take space all the same.
+            let modelsSize: Int64 = Self.directorySize(modelsDir, includingHiddenFiles: true)
             let vadSize: Int64 = Self.directorySize(vadDir)
             let cacheSize: Int64 = Self.directorySize(cacheDir) + Self.directorySize(lyricsCacheDir)
             sizes["asrModels"] = modelsSize
@@ -361,11 +357,11 @@ extension SettingsView {
         }
     }
 
-    private static nonisolated func directorySize(_ url: URL) -> Int64 {
+    private static nonisolated func directorySize(_ url: URL, includingHiddenFiles: Bool = false) -> Int64 {
         guard let enumerator = FileManager.default.enumerator(
             at: url,
             includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey],
-            options: [.skipsHiddenFiles]
+            options: includingHiddenFiles ? [] : [.skipsHiddenFiles]
         ) else { return 0 }
         var total: Int64 = 0
         for case let fileURL as URL in enumerator {
