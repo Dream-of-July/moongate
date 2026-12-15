@@ -39,6 +39,17 @@ struct TranscriptEditing {
     var save: (SubtitleRevisionChange) -> Void
 
     static let readOnly = TranscriptEditing(canEdit: false) { _ in }
+
+    /// `lockHelp` as a string table key: what is worth waiting for. The clock
+    /// repair holds corrections for as long as it takes, so it says so too.
+    static func lockHelpKey(canEdit: Bool, lock: ScreenTextEditing.Lock?) -> String? {
+        guard !canEdit else { return nil }
+        switch lock {
+        case .busy: return L.Revisions.busy
+        case .retiming: return L.Revisions.retiming
+        case .unavailable, nil: return nil
+        }
+    }
 }
 
 /// The player page's inspector: the transcript, or the video's information.

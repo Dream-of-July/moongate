@@ -560,6 +560,14 @@ final class ScreenTextEditTests: XCTestCase {
         XCTAssertFalse(ScreenTextEditing(lock: .retiming) { _ in }.canEdit)
     }
 
+    func testTheTranscriptSaysWhyCorrectionsWaitForTheClockRepair() {
+        XCTAssertEqual(TranscriptEditing.lockHelpKey(canEdit: false, lock: .retiming), L.Revisions.retiming)
+        XCTAssertEqual(TranscriptEditing.lockHelpKey(canEdit: false, lock: .busy), L.Revisions.busy)
+        XCTAssertNil(TranscriptEditing.lockHelpKey(canEdit: false, lock: .unavailable), "its own notice")
+        XCTAssertNil(TranscriptEditing.lockHelpKey(canEdit: true, lock: nil))
+        XCTAssertNil(TranscriptEditing.lockHelpKey(canEdit: true, lock: .retiming), "nothing is greyed out")
+    }
+
     // MARK: A layer switched off
 
     func testTheListSaysWhenALayerIsSwitchedOff() {

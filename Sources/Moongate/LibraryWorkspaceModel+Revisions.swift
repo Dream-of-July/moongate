@@ -32,7 +32,8 @@ extension LibraryWorkspaceModel {
     ) {
         guard let item = libraryItem(id: itemID) else { return completion(nil) }
         guard canEditSubtitles(itemID: itemID) else {
-            showToast(CoreL10n.t(L.Revisions.busy), style: .warning)
+            let retiming = retimingSubtitleItemIDs.contains(itemID)
+            showToast(CoreL10n.t(retiming ? L.Revisions.retiming : L.Revisions.busy), style: .warning)
             return completion(nil)
         }
         guard libraryAcceptsChanges() else { return completion(nil) }

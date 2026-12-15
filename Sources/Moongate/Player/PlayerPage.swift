@@ -202,10 +202,11 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
     private var transcriptEditing: TranscriptEditing {
         let session = session
         let canEdit = workspace.canEditSubtitles(itemID: itemID)
-        // Only a running task is worth waiting for; the other cases have their
-        // own notice in the window.
-        let lockHelp = !canEdit && workspace.screenTextEditLock(itemID: itemID) == .busy
-            ? localizer.t(L.Revisions.busy) : nil
+        // Only a running task or the clock repair is worth waiting for; the
+        // other cases have their own notice in the window.
+        let lockHelp = TranscriptEditing.lockHelpKey(
+            canEdit: canEdit, lock: workspace.screenTextEditLock(itemID: itemID)
+        ).map { localizer.t($0) }
         return TranscriptEditing(canEdit: canEdit, lockHelp: lockHelp) { [workspace, itemID] change in
             workspace.reviseSubtitles(change, itemID: itemID) { document in
                 if let document { session.setDocument(document) }
