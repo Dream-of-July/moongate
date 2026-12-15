@@ -43,6 +43,12 @@ final class PlayerPresenter {
         self.controller = controller
     }
 
+    /// The small window closed a video whose screen was already gone: let
+    /// go of it now rather than at the next video.
+    func ended(_ controller: PlayerController) {
+        if background === controller { background = nil }
+    }
+
     /// The video played to its end: back to where it was opened, like the
     /// TV app. In the small window it stays, so the person decides.
     func finished(_ ended: PlayerController) {
