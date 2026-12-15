@@ -99,13 +99,16 @@ struct HomeView: View {
             }
             .onChange(of: map) { old, new in focus = new.resolve(focus, previous: old) }
             .onChange(of: hasKeyboard) {
-                if hasKeyboard, focus == nil { focus = map.first }
+                if hasKeyboard {
+                    focus = map.entry(keeping: focus, byClick: Self.isClick(NSApp.currentEvent))
+                }
                 report()
             }
             .onAppear {
-                // Back from a video's page: on the card it was opened from.
-                guard let selectedID, let target = map.target(for: selectedID) else { return }
-                focus = target
+                // Back from a video's page opened with the keyboard: on the
+                // card it was opened from. The page's focus outlives the pushed
+                // page; a page made anew (sidebar, search) has none.
+                guard HomeFocusMap.returnsKeyboard(focus: focus, selectedID: selectedID) else { return }
                 hasKeyboard = true
             }
             .task { report() }
@@ -118,6 +121,12 @@ struct HomeView: View {
     private func focusedID(in section: HomeFocusSection) -> UUID? {
         guard hasKeyboard, let focus, focus.section == section else { return nil }
         return focus.id
+    }
+
+    /// A mouse press gave the page the keyboard, not Tab.
+    private static func isClick(_ event: NSEvent?) -> Bool {
+        guard let event else { return false }
+        return [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type)
     }
 
     private func report() {

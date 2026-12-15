@@ -124,6 +124,27 @@ final class HomeFocusTests: XCTestCase {
             HomeFocusTarget(section: .hero, id: id(2)))
     }
 
+    func testAClickGivesThePageTheKeyboardWithoutARingOrAScroll() {
+        let map = HomeFocusMap(layout: layout(), heroID: nil, gridColumns: 4)
+        XCTAssertEqual(map.entry(keeping: nil, byClick: false), map.first, "Tab: the picture's Play")
+        XCTAssertNil(map.entry(keeping: nil, byClick: true),
+                     "A click lower down must not put the ring on the picture and scroll up to it")
+        XCTAssertEqual(map.entry(keeping: shelf(.tag("Music"), 9), byClick: true), shelf(.tag("Music"), 9),
+                       "Coming back to the page: where focus was")
+        XCTAssertEqual(map.entry(keeping: shelf(.tag("Music"), 42), byClick: false), map.first,
+                       "A stop no longer on the page is not kept")
+        XCTAssertEqual(map.move(from: nil, .down), map.first, "After a click, the first arrow starts at the top")
+    }
+
+    func testOnlyAKeyboardOpenTakesTheKeyboardBackOnReturn() {
+        let card = shelf(.recentlyAdded, 4)
+        XCTAssertTrue(HomeFocusMap.returnsKeyboard(focus: card, selectedID: id(4)), "Back to the card it opened")
+        XCTAssertFalse(HomeFocusMap.returnsKeyboard(focus: nil, selectedID: id(4)),
+                       "A page made anew from the sidebar or a cleared search leaves the keyboard where it is")
+        XCTAssertFalse(HomeFocusMap.returnsKeyboard(focus: card, selectedID: id(5)), "Opened another way: no ring")
+        XCTAssertFalse(HomeFocusMap.returnsKeyboard(focus: card, selectedID: nil))
+    }
+
     /// What is wired in the views, which unit tests cannot press.
     func testTheHomePageTakesTheKeyboardAsOneStopAndItsFocusIsTheSelection() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -141,6 +162,10 @@ final class HomeFocusTests: XCTestCase {
         XCTAssertTrue(view.contains("withAnimation(reduceMotion ? nil : .smooth)"), "Reduce Motion: no scrolling animation")
         XCTAssertGreaterThanOrEqual(view.components(separatedBy: ".accessibilityAddTraits(.isHeader)").count - 1, 2,
                                     "Row titles are headings, for the rotor")
+        XCTAssertTrue(view.contains("map.entry(keeping: focus, byClick: Self.isClick(NSApp.currentEvent))"),
+                      "A click does not move focus to the picture")
+        XCTAssertTrue(view.contains("HomeFocusMap.returnsKeyboard(focus: focus, selectedID: selectedID)"),
+                      "Appearing takes the keyboard only back from a keyboard-opened page")
         XCTAssertTrue(shell.contains("focusChanged: { selectOnHome($0, browse) }"))
         XCTAssertTrue(shell.contains("guard showsHome, browse.path.isEmpty else { return }"),
                       "A video's page opening over Home keeps the video it opened")

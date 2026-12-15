@@ -84,6 +84,24 @@ struct HomeFocusMap: Equatable {
         return stops[min(column, stops.count - 1)]
     }
 
+    /// Focus when the page takes the keyboard: where it was, or the first
+    /// stop for Tab. A click that gave the page the keyboard puts no ring
+    /// anywhere (and scrolls nowhere); the card clicked opens on its own,
+    /// and the first arrow press starts at the first stop.
+    func entry(keeping current: HomeFocusTarget?, byClick: Bool) -> HomeFocusTarget? {
+        if let current, position(of: current) != nil { return current }
+        return byClick ? nil : first
+    }
+
+    /// Back from a video's page: the keyboard comes back to the page only
+    /// when the page itself had it on the card that opened, never when the
+    /// page appears from the sidebar or a cleared search with a video
+    /// selected elsewhere, which would take the keyboard from them.
+    static func returnsKeyboard(focus: HomeFocusTarget?, selectedID: UUID?) -> Bool {
+        guard let focus, let selectedID else { return false }
+        return focus.id == selectedID
+    }
+
     /// The row a video or link was on, for focus coming back to the page:
     /// the first row that has it.
     func target(for id: UUID) -> HomeFocusTarget? {
