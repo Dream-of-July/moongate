@@ -301,6 +301,10 @@ public final class PipelineRunner {
     /// The 2K/4K playback conversion each running task has behind its other steps (see
     /// `PipelineRunner+BackgroundConversion.swift`).
     var backgroundConversions: [UUID: BackgroundPlaybackConversion] = [:]
+    /// Playback conversions that run in front (the run can use cloud
+    /// recognition): lowered like the background ones while the app draws a
+    /// video itself, and only for as long as they convert.
+    var foregroundPlaybackConversions: [UUID: TaskControlToken] = [:]
     /// The app is drawing a video itself (TV4): background conversions run in the
     /// background band meanwhile (`setSoftwarePlaybackActive`).
     public internal(set) var softwarePlaybackActive = false
@@ -2220,6 +2224,13 @@ public final class PipelineRunner {
             $0.isConversionPending = true
             $0.playbackConversionNote = nil
             self.applyProgress(&$0, id: id, generation: generation, phase: .transcode, phaseProgress: nil)
+        }
+        // Lowered while the app draws a video itself, as a background conversion is.
+        foregroundPlaybackConversions[id] = control
+        if softwarePlaybackActive { control.setBackgroundPriority(true) }
+        defer {
+            if foregroundPlaybackConversions[id] === control { foregroundPlaybackConversions.removeValue(forKey: id) }
+            control.setBackgroundPriority(false)
         }
         let converted: URL
         do {

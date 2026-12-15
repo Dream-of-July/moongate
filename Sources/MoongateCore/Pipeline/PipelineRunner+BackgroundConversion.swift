@@ -452,7 +452,7 @@ extension PipelineRunner {
     // MARK: Software playback
 
     /// The app draws a video itself (TV4) or stopped doing so. Meanwhile every
-    /// background conversion runs in the background band, so the picture keeps
+    /// background conversion, and one run in front, runs in the background band, so the picture keeps
     /// its frames; it is lowered, never paused, so a video watched to the end
     /// still gets its H.265 copy. A pause the person chose is left as it is.
     public func setSoftwarePlaybackActive(_ active: Bool) {
@@ -460,6 +460,9 @@ extension PipelineRunner {
         softwarePlaybackActive = active
         for handle in backgroundConversions.values where handle.isRunning {
             handle.control.setBackgroundPriority(active)
+        }
+        for control in foregroundPlaybackConversions.values {
+            control.setBackgroundPriority(active)
         }
     }
 

@@ -416,6 +416,32 @@ final class BackgroundPlaybackConversionTests: XCTestCase {
         _ = try await until(id, in: runner) { $0.stage == .done }
     }
 
+    /// A conversion run in front (the run can use cloud recognition) is lowered
+    /// too while the app draws a video, and goes back to full speed after; the
+    /// steps after it are not left lowered.
+    func testAConversionInFrontIsLoweredDuringSoftwarePlayback() async throws {
+        let converter = BGConverter()
+        let translator = BGTranslator()
+        let started = expectation(description: "conversion started")
+        converter.onStart = { _, _ in started.fulfill() }
+        let runner = makeRunner(converter: converter, translator: translator, cloud: BGCloudRecognizer())
+        let id = enqueue(in: runner, mode: .srtOnly)
+        await fulfillment(of: [started], timeout: 10)
+        let control = try XCTUnwrap(converter.controls.first)
+        XCTAssertFalse(control.runsAtBackgroundPriority)
+        runner.setSoftwarePlaybackActive(true)
+        XCTAssertTrue(control.runsAtBackgroundPriority, "Lowered while the picture is drawn")
+        XCTAssertFalse(control.isPaused, "Lowered, not paused")
+        runner.setSoftwarePlaybackActive(false)
+        XCTAssertFalse(control.runsAtBackgroundPriority)
+
+        runner.setSoftwarePlaybackActive(true)
+        converter.release.open()
+        _ = try await until(id, in: runner) { $0.stage == .done }
+        XCTAssertFalse(control.runsAtBackgroundPriority, "Only the conversion was lowered")
+        XCTAssertTrue(runner.foregroundPlaybackConversions.isEmpty)
+    }
+
     /// A conversion that starts while the app draws a video starts lowered.
     func testAConversionThatStartsDuringSoftwarePlaybackStartsLowered() async throws {
         let converter = BGConverter()
