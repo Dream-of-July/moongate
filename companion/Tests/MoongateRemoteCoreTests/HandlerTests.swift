@@ -52,6 +52,11 @@ final class HandlerTests: XCTestCase {
         return nil
     }
 
+    func failureMessage(_ reply: RemoteReply) -> String? {
+        if case let .failure(f) = reply { return f.message }
+        return nil
+    }
+
     func testUnpairedDeviceGetsOnlyHelloAndPair() async throws {
         guard case let .json(data) = await handler.handle(.hello(Hello(appVersion: "1", deviceName: "x", deviceModel: "y", decoders: [])), from: "stranger") else {
             return XCTFail("hello must answer")
@@ -95,8 +100,12 @@ final class HandlerTests: XCTestCase {
 
         var flagOnly = request
         flagOnly.paidStepsConfirmed = true
-        let unnamed = failureCode(await handler.handle(.add(flagOnly), from: "phone"))
-        XCTAssertEqual(unnamed, .needsPaidConfirmation, "the confirmed steps must be named")
+        let unnamed = await handler.handle(.add(flagOnly), from: "phone")
+        // A yes that names nothing comes from a phone app older than named
+        // steps: asking it again would loop, so it is told to update.
+        XCTAssertEqual(failureCode(unnamed), .refused, "the confirmed steps must be named")
+        XCTAssertEqual(failureMessage(unnamed), RemoteRequestHandler.phoneTooOld.message)
+        XCTAssertTrue(source.added.isEmpty)
 
         var confirmed = flagOnly
         confirmed.confirmedPaidSteps = [.translation]
@@ -187,7 +196,7 @@ final class HandlerTests: XCTestCase {
         let stale = failureCode(await handler.handle(.control(ControlRequest(taskID: "t", confirming: shown)), from: "phone"))
         XCTAssertEqual(stale, .needsPaidConfirmation)
         let bare = failureCode(await handler.handle(.control(ControlRequest(taskID: "t", action: .confirmPaid, paidStepsConfirmed: true)), from: "phone"))
-        XCTAssertEqual(bare, .needsPaidConfirmation)
+        XCTAssertEqual(bare, .refused, "a yes that names no steps is from an old phone")
         XCTAssertTrue(source.controls.isEmpty)
         guard case .json = await handler.handle(.control(ControlRequest(taskID: "t", confirming: now)), from: "phone") else {
             return XCTFail("confirm the current plan")

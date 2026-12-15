@@ -151,6 +151,9 @@ public final class RemoteRequestHandler: Sendable {
             // Never trust the phone's flag alone: ask what would be paid now,
             // with the Mac's settings at this moment.
             let preview = try await source.previewAdd(add, device: device)
+            if !preview.paidSteps.isEmpty, add.paidStepsConfirmed, add.confirmedPaidSteps.isEmpty {
+                throw Self.phoneTooOld
+            }
             if !add.covers(preview) {
                 throw RemoteFailure(.needsPaidConfirmation, "这次会用到付费服务，需要在手机上单独确认")
             }
@@ -171,6 +174,10 @@ public final class RemoteRequestHandler: Sendable {
             }
             guard task.actions.contains(control.action) else {
                 throw RemoteFailure(.refused, "这个任务现在不能这样操作")
+            }
+            if control.paidStepsConfirmed, control.confirmedPaidSteps.isEmpty,
+               task.paidPlan(for: control.action) != nil {
+                throw Self.phoneTooOld
             }
             // A retry or a subtitle choice that would start paid work needs
             // the same explicit yes as adding a paid link.
@@ -208,6 +215,11 @@ public final class RemoteRequestHandler: Sendable {
         continuation.onTermination = { _ in relay.cancel() }
         return stream
     }
+
+    /// A phone app built before a paid yes named its steps says yes without
+    /// saying to what. Asking again would loop on that phone forever, so it
+    /// is told to update instead (`refused`, whose message every version shows).
+    public static let phoneTooOld = RemoteFailure(.refused, "没能确认付费：手机上的月之门可能太旧，请重新安装后再试")
 
     private func require(_ capability: HostCapability) throws {
         guard source.capabilities.contains(capability) else {
