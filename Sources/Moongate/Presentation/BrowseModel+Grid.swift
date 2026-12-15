@@ -192,13 +192,6 @@ extension BrowseModel {
             .first
     }
 
-    func dragFileURLs(for ids: Set<UUID>) -> [URL] {
-        Self.draggableFiles(
-            cards.map(\.id).filter(ids.contains), in: cards,
-            isBusy: { workspace.canCancelTask(for: $0) }, fileURL: fileURL(for:)
-        )
-    }
-
     /// Items without a file, and items a task still works on, are left out.
     static func draggableFiles(
         _ ids: [UUID], in cards: [ItemCard], isBusy: (UUID) -> Bool, fileURL: (UUID) -> URL?

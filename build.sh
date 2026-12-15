@@ -177,7 +177,7 @@ cat > "$TMP_APP/Contents/Info.plist" <<PLIST
     <key>LSApplicationCategoryType</key>      <string>public.app-category.utilities</string>
     <key>NSHighResolutionCapable</key>        <true/>
     <key>NSPrincipalClass</key>               <string>NSApplication</string>
-    <key>NSHumanReadableCopyright</key>       <string>MIT License</string>
+    <key>NSHumanReadableCopyright</key>       <string>© 2026 月之门 · MIT License</string>
     <key>NSLocalNetworkUsageDescription</key> <string>月之门要在本地网络上直接连接你的 iPhone，用来在手机上看 Mac 里的视频。</string>
     <key>SUFeedURL</key>                      <string>$SPARKLE_FEED_URL</string>
     <key>SUPublicEDKey</key>                  <string>$SPARKLE_PUBLIC_ED_KEY</string>

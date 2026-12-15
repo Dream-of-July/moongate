@@ -218,7 +218,7 @@ private struct CheckForUpdatesCommandButton: View {
     }
 }
 
-/// 系统关于面板：版本之外加上构建标记，替代设置里撤掉的「关于」页。
+/// 系统关于面板：版本之外加上构建标记和随 App 分发的开源组件，替代设置里撤掉的「关于」页。
 @MainActor
 enum AboutPanel {
     static func show() {
@@ -227,6 +227,10 @@ enum AboutPanel {
         if let label = aboutVersionLabel(provenance) {
             options[.version] = label
         }
+        let bundledRuntime = Bundle.main.resourceURL?
+            .appendingPathComponent("asr/runtime/whisper-cli", isDirectory: false)
+        let bundlesWhisper = bundledRuntime.map { FileManager.default.isExecutableFile(atPath: $0.path) } ?? false
+        options[.credits] = credits(creditLines(bundlesWhisperRuntime: bundlesWhisper))
         NSApp.activate()
         NSApp.orderFrontStandardAboutPanel(options: options)
     }
@@ -235,6 +239,25 @@ enum AboutPanel {
     nonisolated static func aboutVersionLabel(_ provenance: BuildProvenance) -> String? {
         guard let marker = provenance.displayLabel else { return nil }
         return "\(provenance.build) · \(marker)"
+    }
+
+    /// What the app ships that asks to be named: Sparkle always, whisper.cpp
+    /// only in a build that carries its runtime. dav1d and the downloaded
+    /// components are not shipped, so they are not listed.
+    nonisolated static func creditLines(bundlesWhisperRuntime: Bool) -> [String] {
+        var lines = ["Sparkle · MIT License"]
+        if bundlesWhisperRuntime { lines.append("whisper.cpp · MIT License") }
+        return lines
+    }
+
+    private static func credits(_ lines: [String]) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        return NSAttributedString(string: lines.joined(separator: "\n"), attributes: [
+            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+            .foregroundColor: NSColor.secondaryLabelColor,
+            .paragraphStyle: paragraph,
+        ])
     }
 }
 

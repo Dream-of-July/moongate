@@ -342,16 +342,6 @@ enum LibraryDisplay {
 
     // MARK: Item facts
 
-    static func videoFormat(_ item: MoongateCore.LibraryItem) -> String? {
-        guard let artifact = item.latestVersion?.artifacts.first(where: {
-            $0.role == .renderedVideo || $0.role == .video
-        }) else {
-            return nil
-        }
-        let format = URL(fileURLWithPath: artifact.relativePath).pathExtension.uppercased()
-        return format.isEmpty ? nil : format
-    }
-
     /// The site a video came from, the way people say it: `youtube.com`.
     static func sourceSite(_ item: MoongateCore.LibraryItem) -> String? {
         guard let source = item.source?.urlString else { return nil }

@@ -47,8 +47,6 @@ enum Stroke {
 
 /// 布局约束。承载与「间距 / 圆角」无关的结构性尺寸。
 enum Layout {
-    // 可读内容最大宽度：避免宽窗口下正文行过长。
-    static let readableContentWidth: CGFloat = 500
     // 网格（以后首页货架）左右下边距；顶部用 Spacing.xxl。
     static let contentInset: CGFloat = 24
     // 任务浮层：空闲和有任务时同宽，浮层不跳宽度。

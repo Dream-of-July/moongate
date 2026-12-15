@@ -309,7 +309,7 @@ moongate-cli    跑完整流水线，作为端到端测试入口
 - 流水线：`Sources/Moongate/QueueManager.swift`、`ViewModel.swift`、`LibraryWorkspaceModel.swift`
 - 界面：`App.swift`、`ContentView.swift`、`AppRootHost.swift`、`LibraryWorkspaceView.swift`、`LibraryList.swift`、`LibraryDetail.swift`、`LibraryInspector.swift`、`LibrarySidebar.swift`、`VideoThumbnail.swift`、`DesignTokens.swift`
 - 字幕输出：`Sources/MoongateCore/Translator.swift`（3232–3252 行的写文件环节）
-- 组件：`Sources/MoongateCore/ComponentFoundation.swift`、`Sources/Moongate/ComponentPreparationService.swift`、`DependencySetupView.swift`
+- 组件：`Sources/MoongateCore/ComponentFoundation.swift`、`Sources/Moongate/Components/ComponentService.swift`（12-15 删掉了没人用的 `ComponentPreparationService`）、`DependencySetupView.swift`
 - 构建与发布：`Package.swift`、`build.sh`、`make-appcast.sh`、`.github/workflows/ci.yml`
 
 ### 删除时的禁区
@@ -659,6 +659,27 @@ moongate-cli    跑完整流水线，作为端到端测试入口
 - 下载位泄漏：下载刚结束时暂停又恢复、而唯一的下载位正被别的任务占着，恢复领回的下载位会在下载这步结束后才到手，之后被下一步的登记覆盖，再也不还。现在领回的下载位交给已经开始的后台转换；没有转换时，下一步登记前先还掉。各补一条测试。
 - 卡片：后台转换做完、还没被下一步接上时，不再一直显示"转换格式 100%"。
 - 付费确认前停掉转换时，把它在下载位队列里的等待也唤醒，免得占掉同一任务下一次取消的唤醒。
+
+### 2026-12-15 界面重做（UI 规格 + Apple TV 方案）全部里程碑完成，TV5 收尾
+
+- 已完成并提交（都在 claude/moongate-next，没有推送；每步一个实现提交加一个复查修正提交，可以单独回退）：
+  - U1 文案和没用的元素（a0650e2、8c77107）；U2 状态说真话（268db8a、e69181d）；U3 外壳、菜单和反馈（41e086f、48be826）。
+  - TV1a 首页（1d5ebf3、94c9d70）；TV1b 首页键盘和 VoiceOver（8865bf0、ebb6909）。
+  - U4 设置改成五页（5e20a06、65495fd）；U5 检查器和选项面板（7ae9c7a、05a0091）；TV2 视频自己的页（56cf67e、2a36ec5）。
+  - TV3a 播放页（0f0ebd9、9d9609e）；TV3b 播放页细节（b8783c1、1c48679）；TV4 AV1 在 App 里直接播（7259465、2ba5bee）。
+  - TV5 收尾：删掉没人用的 `ComponentPreparationService` 和它的测试（单独一个机械提交）；删掉 37 个没人用的文案键（三张表一起删；`L.Queue.*` 有 3 个也没人用，按规则不动）；删掉 4 处换掉的界面留下的死代码（格式行、多选拖出、识别方式开关、没人用的可读宽度令牌）；关于面板的版权改成"© 2026 月之门 · MIT License"，列出随 App 分发的 Sparkle（打包了 whisper.cpp 时也列它）；英文里 3 处"..."改成"…"；改掉"只有一处自定义玻璃"的过时注释。
+- 和规格不一样的地方：
+  - 规格写的是加 Credits.rtf。实际改成在代码里把致谢传给系统关于面板，效果一样，不用改打包脚本拷文件，还能写测试。
+  - dav1d 是运行时从 Homebrew 读的，不随 App 分发，所以致谢里不列。
+- 七月还没定、照旧没做：第 6 节第 5、6、10 条；打包 whisper-cli；全部失败才通知；退出后接着做；"视频自带字幕时"的默认值；字幕来源打分。
+- 要上屏看的（都没在屏幕上看过）：
+  - 首页：980×560 下第一排完整可见；只用键盘走一遍；VoiceOver 转子按排跳；减弱动态效果、降低透明度、增强对比度下大图和白底主按钮。
+  - 视频自己的页：标题、信息行、主按钮在第一屏；Tab 顺序；条目离开资料库时自动退回。
+  - 播放页：全屏时工具栏悬停才出现；Esc 先退全屏；编辑字幕时空格和 ⌥← 不被吃掉；"字幕"合并菜单；"接着看"卡片的位置；字幕不压播放条；续播提示在亮画面上看得清；Now Playing 的标题和封面。
+  - AV1：一个 AV1 视频能直接播、拖动进度时画面跟上；慢的 Mac 上退回转换且先没有声音。
+  - 设置：五页在 680 宽、480 高下不截断。
+  - 关于面板：版权一行和致谢的样子。
+  - 整个 App 用 VoiceOver 走一遍：TV5 只在代码里查了（纯图标按钮都有名字、状态图标都在 Label 里、画面上的字幕层对 VoiceOver 隐藏），没有真的开 VoiceOver 走过。
 
 ## 10. 最终验证 checklist
 

@@ -124,11 +124,6 @@ struct DownloadOptionsDraft: Equatable, Sendable {
         showsTranslationOptions && recognitionChoice != .automatic
     }
 
-    var usesCustomRecognition: Bool {
-        get { recognitionChoice != .automatic }
-        set { recognitionChoice = newValue ? .local : .automatic }
-    }
-
     mutating func useAutomaticRecognition() {
         recognitionChoice = .automatic
     }

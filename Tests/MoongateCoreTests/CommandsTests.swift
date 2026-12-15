@@ -133,6 +133,15 @@ final class CommandsTests: XCTestCase {
                      "Without a stamp the system's own line stays")
     }
 
+    /// The About panel names what the app ships under its licence, and nothing it does not ship.
+    func testTheAboutPanelCreditsWhatTheAppShips() throws {
+        XCTAssertEqual(AboutPanel.creditLines(bundlesWhisperRuntime: false), ["Sparkle · MIT License"])
+        XCTAssertEqual(AboutPanel.creditLines(bundlesWhisperRuntime: true),
+                       ["Sparkle · MIT License", "whisper.cpp · MIT License"])
+        let build = try String(contentsOf: packageRoot().appendingPathComponent("build.sh"), encoding: .utf8)
+        XCTAssertTrue(build.contains("<string>© 2026 月之门 · MIT License</string>"), "Copyright line in Info.plist")
+    }
+
     private func packageRoot() -> URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     }

@@ -28,10 +28,10 @@ enum DropHint: Equatable {
     }
 }
 
-/// The short message and the hint while a link is dragged over the window, on
-/// custom glass: the one non-interrupting feedback the window has (the resume
-/// prompt on the picture is the other piece of custom glass). They share one
-/// container, so one turns into the other.
+/// The short message and the hint while a link is dragged over the window: the
+/// one non-interrupting feedback the window has. They share one glass
+/// container, so one turns into the other. The buttons over pictures (home,
+/// a video's page, the player) use the system's glass button style instead.
 struct FeedbackGlass: View {
     /// Above the bottom edge of the library; below the toolbar on a video's
     /// page, where the playback bar is at the bottom.
