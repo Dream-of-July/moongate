@@ -26,6 +26,10 @@ struct AddLinkSheet: View {
     @State private var choice = SubtitleChoice.translated
     @State private var targetLanguage = "zh-Hans"
     @State private var resolution: String?
+    /// Choices the person made while the stand-in options were showing;
+    /// reading the Mac's later keeps them.
+    @State private var touched: Set<Choice> = []
+    private enum Choice { case subtitles, language, quality }
     /// The Mac's remembered choice; the phone can switch subtitles any time,
     /// so it does not ask.
     @State private var burnIn = false
@@ -172,7 +176,7 @@ struct AddLinkSheet: View {
             Section {
                 subtitlePicker(options)
                 if options.canTranslate, choice == .translated, options.languages.count > 1 {
-                    Picker("翻译成", selection: $targetLanguage) {
+                    Picker("翻译成", selection: picked($targetLanguage, .language)) {
                         ForEach(options.languages) { Text($0.name).tag($0.code) }
                     }
                 }
@@ -191,7 +195,7 @@ struct AddLinkSheet: View {
             }
             if options.resolutions.count > 1 {
                 Section {
-                    Picker("画质", selection: $resolution) {
+                    Picker("画质", selection: picked($resolution, .quality)) {
                         ForEach(options.resolutions, id: \.self) {
                             Text(RemoteWording.resolutionName($0)).tag(Optional($0))
                         }
@@ -208,7 +212,7 @@ struct AddLinkSheet: View {
     }
 
     @ViewBuilder private func subtitlePicker(_ options: AddOptions) -> some View {
-        let picker = Picker("字幕", selection: $choice) {
+        let picker = Picker("字幕", selection: picked($choice, .subtitles)) {
             ForEach(choices(options), id: \.self) { Text(label($0, options)).tag($0) }
         }
         // Three segments stop fitting at the largest text sizes.
@@ -441,15 +445,30 @@ struct AddLinkSheet: View {
 
     private func loadOptions() async {
         guard model.can(.add), options == nil else { return }
+        let kept = (choice: choice, language: targetLanguage, quality: resolution)
         optionsFailed = false
         do {
             let loaded = try await model.addOptions()
             options = loaded
             apply(loaded)
+            // What the person already picked wins over the Mac's defaults,
+            // where the Mac offers it.
+            if touched.contains(.subtitles), choices(loaded).contains(kept.choice) { choice = kept.choice }
+            if touched.contains(.language), loaded.languages.contains(where: { $0.code == kept.language }) {
+                targetLanguage = kept.language
+            }
+            if touched.contains(.quality), let quality = kept.quality, loaded.resolutions.contains(quality) {
+                resolution = quality
+            }
         } catch is CancellationError {
         } catch {
             optionsFailed = true
         }
+    }
+
+    /// A picker binding that remembers the person chose this one.
+    private func picked<Value>(_ value: Binding<Value>, _ field: Choice) -> Binding<Value> {
+        Binding(get: { value.wrappedValue }, set: { value.wrappedValue = $0; touched.insert(field) })
     }
 
     /// Starts from what the Mac remembers from its own add popover.

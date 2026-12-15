@@ -235,7 +235,10 @@ struct TaskControls: View {
     private var paidBlock: some View {
         VStack(alignment: .leading, spacing: 10) {
             notice("需要确认付费才能继续", systemImage: "exclamationmark.circle.fill")
-            if let plan = TaskActionHandling.plan(for: .confirmPaid, of: task, in: model) {
+            // Read once: the line and the button carry the same plan, so the
+            // yes covers exactly what was on screen.
+            let shown = TaskActionHandling.plan(for: .confirmPaid, of: task, in: model)
+            if let plan = shown {
                 Text(RemoteWording.paidSummary(steps: plan.steps, service: plan.service))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -245,10 +248,12 @@ struct TaskControls: View {
             if canControl {
                 HStack(spacing: 10) {
                     // Resume and retry are never offered here: the Mac would
-                    // take them as a yes to pay.
-                    if has(.confirmPaid) { textButton(.confirmPaid, "确认付费", main: true) }
+                    // take them as a yes to pay. Without a plan to show there
+                    // is no yes either: it has to name what it pays for.
+                    if has(.confirmPaid), shown != nil { textButton(.confirmPaid, "确认付费", main: true, paying: shown) }
                     stopButton
                 }
+                if has(.confirmPaid), shown == nil { onMacLine }
             } else {
                 onMacLine
             }
@@ -368,10 +373,14 @@ struct TaskControls: View {
     // MARK: Buttons
 
     /// `main` marks the block's one way forward; it becomes the primary
-    /// button when the host asks for `prominent`.
+    /// button when the host asks for `prominent`. `paying` is the plan shown
+    /// beside a 确认付费 button; it is what the button sends.
     @ViewBuilder
-    private func textButton(_ action: RemoteTask.Action, _ title: String, main: Bool = false, role: ButtonRole? = nil) -> some View {
-        let button = Button(role: role) { tap(action) } label: {
+    private func textButton(_ action: RemoteTask.Action, _ title: String, main: Bool = false,
+                            role: ButtonRole? = nil, paying: RemoteTask.PaidPlan? = nil) -> some View {
+        let button = Button(role: role) {
+            if action == .confirmPaid { confirmPaid(paying) } else { tap(action) }
+        } label: {
             ZStack {
                 Text(title).opacity(sending == action ? 0 : 1)
                 if sending == action { ProgressView() }
@@ -403,22 +412,21 @@ struct TaskControls: View {
     }
 
     private func tap(_ action: RemoteTask.Action) {
-        if action == .confirmPaid {
-            // The button itself says 确认付费 right under what it pays for:
-            // that is the explicit yes, so it sends without a second ask.
-            guard sending == nil else { return }
-            sending = .confirmPaid
-            failure = nil
-            let task = self.task
-            Task {
-                defer { sending = nil }
-                let plan = TaskActionHandling.plan(for: .confirmPaid, of: task, in: model)
-                if case let .failed(message) = await TaskActionHandling.perform(.confirmPaid, task: task, plan: plan, model: model) {
-                    failure = message
-                }
+        request = action
+    }
+
+    /// The button itself says 确认付费 right under what it pays for: that is
+    /// the explicit yes, so it sends that plan without a second ask.
+    private func confirmPaid(_ plan: RemoteTask.PaidPlan?) {
+        guard sending == nil else { return }
+        sending = .confirmPaid
+        failure = nil
+        let task = self.task
+        Task {
+            defer { sending = nil }
+            if case let .failed(message) = await TaskActionHandling.perform(.confirmPaid, task: task, plan: plan, model: model) {
+                failure = message
             }
-        } else {
-            request = action
         }
     }
 }

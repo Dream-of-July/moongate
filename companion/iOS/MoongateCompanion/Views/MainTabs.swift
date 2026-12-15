@@ -262,7 +262,7 @@ private struct HomeHero: View {
     let item: RemoteItem
 
     @State private var player = PlaybackLauncher()
-    /// Glyph box of the round button; grows with text size.
+    /// Smallest height of the Play label; grows with text size.
     @ScaledMetric(relativeTo: .headline) private var glyphSide: CGFloat = 34
 
     private var route: ItemRoute { ItemRoute(itemID: item.id, sourceID: "home.hero.\(item.id)") }
@@ -271,11 +271,13 @@ private struct HomeHero: View {
         VStack(alignment: .leading, spacing: 16) {
             // The width offered sets the size; the picture only fills it, so
             // nothing here depends on the image or on the scroll view's width.
+            // The cover is the way into the details: no second button for it.
             NavigationLink(value: route) {
                 ItemArtwork(item: item, sourceID: route.sourceID)
             }
             .buttonStyle(PressableCard())
-            .accessibilityHidden(true)
+            // The title follows right below; saying it here too reads it twice.
+            .accessibilityLabel("查看详情")
 
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -307,39 +309,29 @@ private struct HomeHero: View {
     private var actions: some View {
         let resumes = model.resumePoint(for: item) != nil
         let short = resumes ? "继续播放" : "播放"
-        return HStack(spacing: 12) {
-            Button {
-                player.play(item, model: model)
-            } label: {
-                HStack(spacing: 8) {
-                    if player.isStarting {
-                        ProgressView().tint(Color(.systemBackground))
-                    } else {
-                        Image(systemName: "play.fill")
-                    }
-                    ViewThatFits(in: .horizontal) {
-                        Text(model.playTitle(for: item))
-                        Text(short)
-                    }
-                    .lineLimit(1)
+        return Button {
+            player.play(item, model: model)
+        } label: {
+            HStack(spacing: 8) {
+                if player.isStarting {
+                    ProgressView().tint(Color(.systemBackground))
+                } else {
+                    Image(systemName: "play.fill")
                 }
-                .font(.headline)
-                .frame(maxWidth: .infinity, minHeight: glyphSide)
+                ViewThatFits(in: .horizontal) {
+                    Text(model.playTitle(for: item))
+                    Text(short)
+                }
+                .lineLimit(1)
             }
-            .primaryButton()
-            .frame(maxWidth: Theme.maxButtonWidth)
-            .disabled(!model.isOnline || player.isStarting)
-            .accessibilityLabel(short)
-            .accessibilityValue(model.remainingWords(for: item) ?? "")
-
-            NavigationLink(value: route) {
-                Image(systemName: "info")
-                    .font(.headline)
-                    .frame(width: glyphSide, height: glyphSide)
-            }
-            .glassCircle()
-            .accessibilityLabel("详情")
+            .font(.headline)
+            .frame(maxWidth: .infinity, minHeight: glyphSide)
         }
+        .primaryButton()
+        .frame(maxWidth: Theme.maxButtonWidth)
+        .disabled(!model.isOnline || player.isStarting)
+        .accessibilityLabel(short)
+        .accessibilityValue(model.remainingWords(for: item) ?? "")
     }
 }
 
@@ -519,6 +511,8 @@ struct SearchView: View {
             }
         }
         .listStyle(.plain)
+        // Like the results: scrolling means looking, so the keyboard goes.
+        .scrollDismissesKeyboard(.immediately)
     }
 
     private var ready: [RemoteItem] {
