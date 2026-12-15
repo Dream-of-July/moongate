@@ -313,6 +313,10 @@ extension LocalizationTables {
         L.Remote.problemAnotherCopy: "Another copy of Moongate is using this library. Pair from that one.",
         L.Remote.problemKeychain: "The pairing could not be saved to the keychain.",
         L.Remote.problemNetwork: "Could not open the connection for iPhone. Check the network and try again.",
+        L.Remote.stepInstall: "Install Moongate on iPhone",
+        L.Remote.stepScan: "Open it and scan this code",
+        L.Remote.stepDone: "Watch this library on your iPhone",
+        L.Remote.pairAnother: "Pair Another iPhone",
 
 
         L.Download.linkPlaceholder: "Paste one or more video links",

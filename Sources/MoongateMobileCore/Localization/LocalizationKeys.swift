@@ -345,6 +345,10 @@ public enum L {
         public static let problemAnotherCopy = "L.Remote.ProblemAnotherCopy"
         public static let problemKeychain = "L.Remote.ProblemKeychain"
         public static let problemNetwork = "L.Remote.ProblemNetwork"
+        public static let stepInstall = "L.Remote.StepInstall"
+        public static let stepScan = "L.Remote.StepScan"
+        public static let stepDone = "L.Remote.StepDone"
+        public static let pairAnother = "L.Remote.PairAnother"
     }
 
     /// 下载优先工作台的新建下载 sheet 专用文案。
