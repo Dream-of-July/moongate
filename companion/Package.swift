@@ -2,8 +2,8 @@
 import PackageDescription
 
 // The iPhone companion: the wire format both ends share, the iroh transport,
-// and a development host that serves a folder. The Moongate app itself does
-// not depend on this package yet (that needs approval for the iroh binary).
+// and a development host that serves a folder. The Moongate app links it
+// through the root Package.swift for its iPhone host.
 let package = Package(
     name: "MoongateCompanion",
     platforms: [.macOS("14.5"), .iOS("26.0")],

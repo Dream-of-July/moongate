@@ -18,9 +18,14 @@ enum DeviceKey {
             kSecReturnData as String: true,
         ]
         var item: CFTypeRef?
-        if SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data, data.count == 32 {
+        let found = SecItemCopyMatching(query as CFDictionary, &item)
+        if found == errSecSuccess, let data = item as? Data, data.count == 32 {
             return data
         }
+        // Only a key that is missing or unusable is replaced. Any other
+        // answer (locked before the first unlock, a passing Keychain error)
+        // keeps the one the Mac knows: replacing it would unpair the phone.
+        guard found == errSecSuccess || found == errSecItemNotFound else { throw DeviceKeyError() }
         var key = Data(count: 32)
         let status = key.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
         guard status == errSecSuccess else { throw DeviceKeyError() }
@@ -92,5 +97,12 @@ struct StoredPairing: Codable, Equatable {
 
     static func clear() {
         UserDefaults.standard.removeObject(forKey: key)
+    }
+
+    /// The Mac whose library, covers and watch history are still kept after
+    /// it dropped this phone, so pairing it again keeps them.
+    static var previousHostID: String? {
+        get { UserDefaults.standard.string(forKey: "pairing.previousHost.v1") }
+        set { UserDefaults.standard.set(newValue, forKey: "pairing.previousHost.v1") }
     }
 }

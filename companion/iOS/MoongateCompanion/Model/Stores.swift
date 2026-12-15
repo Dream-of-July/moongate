@@ -3,8 +3,12 @@ import UIKit
 import MoongateRemoteCore
 
 /// The last library the Mac sent, so the app opens on something even when
-/// the Mac is away.
+/// the Mac is away. Writes and removals go through one queue in the order
+/// they were asked for: an older snapshot cannot land last, and a removal
+/// cannot be undone by a write still on its way.
 enum LibraryCache {
+    private static let queue = DispatchQueue(label: "com.moongate.companion.library-cache", qos: .utility)
+
     private static var url: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -16,17 +20,21 @@ enum LibraryCache {
     }
 
     static func load() -> LibrarySnapshot? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? RemoteJSON.decoder.decode(LibrarySnapshot.self, from: data)
+        queue.sync {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return try? RemoteJSON.decoder.decode(LibrarySnapshot.self, from: data)
+        }
     }
 
     static func save(_ snapshot: LibrarySnapshot) {
-        guard let data = try? RemoteJSON.encoder.encode(snapshot) else { return }
-        try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        queue.async {
+            guard let data = try? RemoteJSON.encoder.encode(snapshot) else { return }
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
     }
 
     static func clear() {
-        try? FileManager.default.removeItem(at: url)
+        queue.async { try? FileManager.default.removeItem(at: url) }
     }
 }
 

@@ -62,6 +62,14 @@ final class WordingLanguageTests: XCTestCase {
         XCTAssertEqual(RemoteWording.modeName(.translation, original: "ja", translation: "zh-Hans"), "中文")
         XCTAssertEqual(RemoteWording.modeName(.original, original: nil, translation: nil), "原文")
         XCTAssertEqual(RemoteWording.modeName(.bilingual, original: "ja", translation: "zh"), "双语")
+        // Only one side known: that side still gets its language.
+        XCTAssertEqual(RemoteWording.modeName(.original, original: "ja", translation: nil), "日语")
+    }
+
+    func testChineseToChineseKeepsTheTwoModesApart() {
+        XCTAssertEqual(RemoteWording.modeName(.original, original: "zh-Hans", translation: "zh-Hant"), "原文")
+        XCTAssertEqual(RemoteWording.modeName(.translation, original: "zh-Hans", translation: "zh-Hant"), "译文")
+        XCTAssertEqual(RemoteWording.modeName(.original, original: "zh", translation: "zh-Hant"), "原文")
     }
 
     func testResolutionNames() {

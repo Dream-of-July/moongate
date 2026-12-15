@@ -71,15 +71,17 @@ struct OfflineNotice: View {
 
     var body: some View {
         if case .offline = model.link {
-            Button { model.connect() } label: {
+            // Retrying cannot help a phone app that is too old: then it is
+            // only the sentence, not a button.
+            Button { if model.canRetry { model.connect() } } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "laptopcomputer.slash")
-                    Text(model.phoneNeedsUpdate ? "请更新手机上的月之门" : "Mac 未连接")
+                    Text(model.offlineTitle)
                         .lineLimit(1)
                     Spacer(minLength: 8)
                     if model.isRetrying {
                         ProgressView()
-                    } else if !model.phoneNeedsUpdate {
+                    } else if model.canRetry {
                         Text("重试").foregroundStyle(.tint)
                     }
                 }
@@ -89,10 +91,12 @@ struct OfflineNotice: View {
             }
             .buttonStyle(.glass)
             .buttonBorderShape(.capsule)
+            .allowsHitTesting(model.canRetry)
             .padding(.horizontal, Theme.margin)
             .padding(.bottom, 4)
-            .accessibilityLabel(model.phoneNeedsUpdate ? "请更新手机上的月之门" : "Mac 未连接")
-            .accessibilityHint("重试")
+            .accessibilityLabel(model.offlineTitle)
+            .accessibilityHint(model.canRetry ? "重试" : "")
+            .accessibilityRemoveTraits(model.canRetry ? [] : .isButton)
         }
     }
 }

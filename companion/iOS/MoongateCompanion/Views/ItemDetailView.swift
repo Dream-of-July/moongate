@@ -124,13 +124,16 @@ struct ItemDetailView: View {
             // present over a dismissing sheet, and nothing would open.
             guard let start = transcriptStart else { return }
             transcriptStart = nil
+            // The Mac may have gone while the sheet was up.
+            guard model.isOnline else { return }
             player.play(item, model: model, from: start, subtitles: subtitles)
         }) {
             if let subtitles {
-                TranscriptSheet(subtitles: subtitles, mode: transcriptMode(for: subtitles)) { start in
+                // Without the Mac the lines are only for reading, as Play is grey.
+                TranscriptSheet(subtitles: subtitles, mode: transcriptMode(for: subtitles), play: model.isOnline ? { start in
                     transcriptStart = start
                     showingTranscript = false
-                }
+                } : nil)
             }
         }
     }
@@ -360,9 +363,9 @@ struct ItemDetailView: View {
                 Text("正在连接 Mac…")
                     .foregroundStyle(.secondary)
             } else {
-                Text("Mac 未连接")
+                Text(model.offlineTitle)
                     .foregroundStyle(.secondary)
-                Button("重试") { model.connect() }
+                if model.canRetry { Button("重试") { model.connect() } }
             }
         }
         .font(.footnote)
@@ -576,38 +579,25 @@ private struct InfoSection: View {
 
 /// The subtitles as a list, opened from the More menu. Tapping a line asks
 /// the page to play from there; the page waits for this sheet to close.
+/// Without `play` (no Mac to play from) the lines are only text.
 struct TranscriptSheet: View {
     @Environment(\.dismiss) private var dismiss
     /// Wide enough for "1:08:23", and grows with the text size.
     @ScaledMetric(relativeTo: .caption) private var timeWidth: CGFloat = 52
     let subtitles: RemoteSubtitles
     let mode: SubtitleMode
-    let play: (Double) -> Void
+    let play: ((Double) -> Void)?
 
     var body: some View {
         NavigationStack {
             List(Array(subtitles.cues.enumerated()), id: \.offset) { _, cue in
-                Button { play(cue.start) } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(Format.clock(max(cue.start, 0)))
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .frame(minWidth: timeWidth, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 3) {
-                            let lines = mode.lines(for: cue)
-                            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                                Text(line.text)
-                                    .font(line.role == .main ? .body : .subheadline)
-                                    .foregroundStyle(line.role == .main ? .primary : .secondary)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .contentShape(.rect)
+                if let play {
+                    Button { play(cue.start) } label: { line(cue) }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("从这里播放")
+                } else {
+                    line(cue)
                 }
-                .buttonStyle(.plain)
-                .accessibilityHint("从这里播放")
             }
             .listStyle(.plain)
             .navigationTitle("字幕全文")
@@ -621,5 +611,25 @@ struct TranscriptSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func line(_ cue: RemoteCue) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(Format.clock(max(cue.start, 0)))
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(minWidth: timeWidth, alignment: .leading)
+            VStack(alignment: .leading, spacing: 3) {
+                let lines = mode.lines(for: cue)
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    Text(line.text)
+                        .font(line.role == .main ? .body : .subheadline)
+                        .foregroundStyle(line.role == .main ? .primary : .secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .contentShape(.rect)
     }
 }

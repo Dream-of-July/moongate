@@ -13,7 +13,7 @@ struct AddLinkSheet: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var text: String
+    @State private var text = ""
     @State private var parsed = ParsedText()
     @FocusState private var editing: Bool
     @State private var clipboardHasLink = false
@@ -39,10 +39,6 @@ struct AddLinkSheet: View {
     @State private var sending: Origin?
     @State private var message: String?
     @State private var detent = PresentationDetent.medium
-
-    init(initialLink: String? = nil) {
-        _text = State(initialValue: initialLink ?? "")
-    }
 
     var body: some View {
         NavigationStack {
@@ -128,12 +124,12 @@ struct AddLinkSheet: View {
         case .offline, .unpaired:
             Section {
                 HStack(spacing: 12) {
-                    Label("Mac 未连接", systemImage: "laptopcomputer.slash")
+                    Label(model.offlineTitle, systemImage: "laptopcomputer.slash")
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 8)
                     if model.isRetrying {
                         ProgressView()
-                    } else {
+                    } else if model.canRetry {
                         Button("重试") { model.connect() }
                             .buttonStyle(.borderless)
                     }

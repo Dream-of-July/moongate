@@ -260,12 +260,16 @@ final class PlayerController: NSObject {
         let clamped = max(0, min(seconds, duration > 0 ? duration - 0.5 : seconds))
         currentTime = clamped
         updateCue(clamped)
-        if isPreparing || player.currentItem?.status != .readyToPlay {
+        // Picked by the item alone, not `isPreparing`: during the resume
+        // seek the item is ready and nothing would read a stored start
+        // again. A rebuild waiting to happen does need it stored.
+        if isRecovering || player.currentItem?.status != .readyToPlay {
             // Not ready yet: land there first, rather than play from 0 and jump.
             pendingStart = (clamped, true)
             if player.rate != 0 { player.pause() }
             return
         }
+        pendingStart = nil
         player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             onMain { self?.updateNowPlaying() }
         }
@@ -422,6 +426,8 @@ final class PlayerController: NSObject {
         player.seek(to: CMTime(seconds: start.time, preferredTimescale: 600), toleranceBefore: before, toleranceAfter: .zero) { [weak self] _ in
             onMain {
                 guard let self, !self.ended else { return }
+                // A start stored meanwhile still has to happen.
+                if self.pendingStart != nil { return self.becameReady() }
                 self.isPreparing = false
                 if self.wantsPlay { self.player.playImmediately(atRate: self.rate) }
                 self.updateNowPlaying()
@@ -452,9 +458,14 @@ final class PlayerController: NSObject {
             if let freshURL = self.freshURL { self.url = await freshURL() }
             guard !self.ended else { return }
             self.isRecovering = false
-            self.recoveredAt = resumeAt
-            self.pendingStart = resumeAt > 0 ? (resumeAt, false) : nil
-            if resumeAt > 0 { self.currentTime = resumeAt }
+            // A seek made while waiting wins over where it broke.
+            if let asked = self.pendingStart {
+                self.recoveredAt = asked.time
+            } else {
+                self.recoveredAt = resumeAt
+                self.pendingStart = resumeAt > 0 ? (resumeAt, false) : nil
+                if resumeAt > 0 { self.currentTime = resumeAt }
+            }
             self.load(Self.makeItem(self.url))
         }
     }
@@ -596,7 +607,10 @@ extension PlayerController: AVPictureInPictureControllerDelegate {
                 self.pip?.contentSource = .init(playerLayer: layer)
             }
             // Closed from the small window with the full player gone: done.
-            if PlayerPresenter.shared.controller !== self { self.end() }
+            if PlayerPresenter.shared.controller !== self {
+                self.end()
+                PlayerPresenter.shared.ended(self)
+            }
         }
     }
 

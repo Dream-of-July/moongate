@@ -41,7 +41,7 @@ struct MoongateCompanionApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
-                .onOpenURL { model.pair(with: $0.absoluteString) }
+                .onOpenURL { model.open(link: $0.absoluteString) }
                 .task {
                     try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
                     model.start()
@@ -65,6 +65,21 @@ struct RootView: View {
                 MainTabs()
             }
         }
+        .alert(switchTitle, isPresented: Binding(
+            get: { model.pendingInvite != nil },
+            set: { if !$0 { model.answerPendingInvite(pair: false) } }
+        )) {
+            Button("配对") { model.answerPendingInvite(pair: true) }
+            Button("取消", role: .cancel) { model.answerPendingInvite(pair: false) }
+        } message: {
+            if let switchMessage { Text(switchMessage) }
+        }
+        .alert(model.linkMessage ?? "", isPresented: Binding(
+            get: { model.linkMessage != nil },
+            set: { if !$0 { model.dismissLinkMessage() } }
+        )) {
+            Button("好") { model.dismissLinkMessage() }
+        }
         .fullScreenCover(isPresented: Binding(
             get: { presenter.controller != nil },
             set: { if !$0 { presenter.close() } }
@@ -76,30 +91,27 @@ struct RootView: View {
     }
 }
 
+extension RootView {
+    /// Pairing the same Mac again keeps everything; another one replaces it.
+    private var isSameMac: Bool { model.pendingInvite?.hostName == model.pairing?.hostName }
+
+    fileprivate var switchTitle: String {
+        let name = model.pendingInvite?.hostName ?? ""
+        return isSameMac ? "重新和“\(name)”配对？" : "换成和“\(name)”配对？"
+    }
+
+    fileprivate var switchMessage: String? {
+        guard !isSameMac, let current = model.pairing?.hostName else { return nil }
+        return "“\(current)”的资料库和观看记录会从这部手机上清除。"
+    }
+}
+
 enum Format {
-    static func duration(_ seconds: Double?) -> String? {
-        guard let seconds, seconds.isFinite, seconds > 0 else { return nil }
-        let s = Int(seconds.rounded())
-        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
-    }
-
-    /// "1 小时 8 分钟" for a detail page.
-    static func longDuration(_ seconds: Double?) -> String? {
-        guard let seconds, seconds.isFinite, seconds > 0 else { return nil }
-        let m = Int((seconds / 60).rounded())
-        if m < 1 { return "\(Int(seconds)) 秒" }
-        return m >= 60 ? "\(m / 60) 小时 \(m % 60) 分钟" : "\(m) 分钟"
-    }
-
     /// "1:05" or "1:02:05", for the player's clock.
     static func clock(_ seconds: Double) -> String {
         guard seconds.isFinite, seconds >= 0 else { return "0:00" }
         let s = Int(seconds)
         return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)
-    }
-
-    static func size(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     static func resolution(_ video: VideoTrackInfo?) -> String? {
@@ -112,11 +124,6 @@ enum Format {
         case 700...: return "720p"
         default: return "\(short)p"
         }
-    }
-
-    static func language(_ code: String?) -> String? {
-        guard let code else { return nil }
-        return Locale(identifier: "zh-Hans").localizedString(forIdentifier: code) ?? code
     }
 
     static func date(_ date: Date) -> String {

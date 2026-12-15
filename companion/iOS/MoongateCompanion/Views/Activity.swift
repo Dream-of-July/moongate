@@ -42,10 +42,12 @@ struct ActivityView: View {
                 ProgressView("正在连接 Mac")
             case .offline, .unpaired:
                 ContentUnavailableView {
-                    Label("Mac 未连接", systemImage: "laptopcomputer.slash")
+                    Label(model.offlineTitle, systemImage: "laptopcomputer.slash")
                 } actions: {
-                    Button("重试") { model.connect() }
-                        .buttonStyle(.glass)
+                    if model.canRetry {
+                        Button("重试") { model.connect() }
+                            .buttonStyle(.glass)
+                    }
                 }
             case .online:
                 ContentUnavailableView {
