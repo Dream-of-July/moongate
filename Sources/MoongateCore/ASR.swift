@@ -1112,6 +1112,18 @@ public enum ASRTranscriptMapper {
         profile: SubtitleTimingProfile = .speech,
         audioActivity: ASRAudioActivity? = nil
     ) -> [SubtitleCue] {
+        sourceCues(from: transcript, profile: profile, retimerThresholds: nil, audioActivity: audioActivity)
+    }
+
+    /// `retimerThresholds` nil: the profile's own. The detection pass passes
+    /// `SubtitleTimingProfileDetector.detectionThresholds` so what is detected never moves when the
+    /// speech profile's onset or hold is tuned.
+    static func sourceCues(
+        from transcript: ASRTranscript,
+        profile: SubtitleTimingProfile,
+        retimerThresholds: SubtitleTimingThresholds?,
+        audioActivity: ASRAudioActivity? = nil
+    ) -> [SubtitleCue] {
         if let duration = transcript.durationSeconds,
            !SubtitleTimecode.isSupportedSeconds(duration) {
             return []
@@ -1129,6 +1141,7 @@ public enum ASRTranscriptMapper {
             planned,
             transcriptDurationSeconds: transcript.durationSeconds,
             profile: profile,
+            thresholds: retimerThresholds,
             audioActivity: audioActivity
         )
     }
@@ -1142,13 +1155,37 @@ public enum ASRTranscriptMapper {
         fileName: String,
         audioActivity: ASRAudioActivity? = nil
     ) -> [SubtitleCue] {
-        let speechCues = sourceCues(from: transcript, profile: .speech)
-        let profile = SubtitleTimingProfileDetector.detect(
+        plannedSourceCues(from: transcript, fileName: fileName, audioActivity: audioActivity).cues
+    }
+
+    /// The cues and the timing profile they were planned with. The profile is stored with the
+    /// subtitle (`LocalASRSourcePlanRecord.timingProfile`) so translation and the lyrics lookup use
+    /// it instead of detecting again from the written cues, whose shape depends on the profile.
+    public static func plannedSourceCues(
+        from transcript: ASRTranscript,
+        fileName: String,
+        audioActivity: ASRAudioActivity? = nil
+    ) -> (cues: [SubtitleCue], profile: SubtitleTimingProfile) {
+        let profile = detectedTimingProfile(of: transcript, fileName: fileName)
+        // Speech never used the audio activity (it guards sung onsets only).
+        let cues = sourceCues(from: transcript, profile: profile, audioActivity: profile == .speech ? nil : audioActivity)
+        return (cues, profile)
+    }
+
+    /// The profile detected from the file name and a first `.speech` pass. That pass is timed with
+    /// the detection thresholds (the speech onset and hold the detector was tuned on), not the
+    /// speech profile's current ones.
+    public static func detectedTimingProfile(of transcript: ASRTranscript, fileName: String) -> SubtitleTimingProfile {
+        let detectionCues = sourceCues(
+            from: transcript,
+            profile: .speech,
+            retimerThresholds: SubtitleTimingProfileDetector.detectionThresholds
+        )
+        return SubtitleTimingProfileDetector.detect(
             fileName: fileName,
-            cues: speechCues,
+            cues: detectionCues,
             languageCode: transcript.languageCode
         )
-        return profile == .speech ? speechCues : sourceCues(from: transcript, profile: profile, audioActivity: audioActivity)
     }
 
     public static func localASRSourceSRTURL(videoURL: URL, languageCode: String) -> URL {
@@ -1164,7 +1201,15 @@ public enum ASRTranscriptMapper {
         videoURL: URL,
         audioActivity: ASRAudioActivity? = nil
     ) throws -> URL {
-        let cues = sourceCues(from: transcript, fileName: videoURL.lastPathComponent, audioActivity: audioActivity)
+        try writePlannedLocalASRSourceSRT(transcript: transcript, videoURL: videoURL, audioActivity: audioActivity).url
+    }
+
+    static func writePlannedLocalASRSourceSRT(
+        transcript: ASRTranscript,
+        videoURL: URL,
+        audioActivity: ASRAudioActivity? = nil
+    ) throws -> (url: URL, profile: SubtitleTimingProfile) {
+        let (cues, profile) = plannedSourceCues(from: transcript, fileName: videoURL.lastPathComponent, audioActivity: audioActivity)
         guard !cues.isEmpty else { throw WhisperCppRecognizerError.emptyTranscript }
         // 命名关口校正：产物文件名的语言后缀必须反映转写内容的真实语言，而非可能被上游
         // （yt-dlp 错报 language）污染的输入标签。这里只改命名，不动 cue 生成/时序/识别。
@@ -1172,7 +1217,7 @@ public enum ASRTranscriptMapper {
         let correctedLanguage = scriptCorrectedLanguageCode(candidate: transcript.languageCode, subtitleText: cueText)
         let outputURL = localASRSourceSRTURL(videoURL: videoURL, languageCode: correctedLanguage)
         try serializeSRT(cues).write(to: outputURL, atomically: true, encoding: .utf8)
-        return outputURL
+        return (outputURL, profile)
     }
 
     private static func normalizedLanguageCode(_ value: String) -> String {
@@ -1382,15 +1427,44 @@ public enum SubtitleTimingProfileDetector {
         return hasDominantRepeatedSubstring(normalized)
     }
 
+    /// Speech onset and hold of the first pass the detector reads. Its shape rules (cue length,
+    /// gaps between cues) were tuned on cues timed this way, so they stay fixed when the speech
+    /// profile's own values change. Single source of truth: whisper-timing-constants.json
+    /// `profileDetection`.
+    static let detectionSpeechOnsetDelaySeconds = 0.2
+    static let detectionSpeechHoldToNextSeconds = 0.7
+
+    /// The speech profile with the detection onset and hold: the timing of the first pass.
+    static var detectionThresholds: SubtitleTimingThresholds {
+        LocalASRSubtitleTimingPlanner.thresholds(for: .speech).with(
+            onsetDelaySeconds: detectionSpeechOnsetDelaySeconds,
+            holdToNextSeconds: detectionSpeechHoldToNextSeconds
+        )
+    }
+
+    /// Cues at each end of the first-pass list searched for whisper's intro/outro boilerplate.
+    /// Single source of truth: Tests/fixtures/whisper-timing-constants.json `profileDetection`.
+    static let creditClusterEdgeCueCount = 3
+
+    /// Boilerplate whisper invents over a song's intro or outro: a credit line (作詞 with
+    /// 作曲 / 編曲 / 初音ミク) or 「ご視聴ありがとうございました」 repeated or closing the text. It
+    /// sits at an end of the recording, so only the first or the last few cues are searched, each
+    /// end on its own: a talk about songwriting says 作詞 and 作曲 mid-video in ordinary sentences
+    /// (a 47-minute lecture was routed to the lyrics profile and lost 13 real phrases).
     private static func hasJapaneseLyricBoilerplateHallucination(_ cues: [SubtitleCue]) -> Bool {
-        let normalized = normalizeJapaneseCueText(cues.map(\.text).joined())
-        let hasCreditCluster = normalized.contains("作詞")
-            && (normalized.contains("作曲") || normalized.contains("編曲") || normalized.contains("初音ミク"))
-        let thankYouCount = normalized.components(separatedBy: "ご視聴ありがとうございました").count - 1
-        let hasTerminalThankYou = normalized.range(of: "ご視聴ありがとうございました").map { range in
-            normalized.distance(from: range.upperBound, to: normalized.endIndex) <= 12
-        } ?? false
-        return hasCreditCluster || thankYouCount >= 2 || hasTerminalThankYou
+        let edge = creditClusterEdgeCueCount
+        let thankYou = "ご視聴ありがとうございました"
+        func isBoilerplate(_ edgeCues: ArraySlice<SubtitleCue>, isEnd: Bool) -> Bool {
+            let normalized = normalizeJapaneseCueText(edgeCues.map(\.text).joined())
+            let hasCreditCluster = normalized.contains("作詞")
+                && (normalized.contains("作曲") || normalized.contains("編曲") || normalized.contains("初音ミク"))
+            let thankYouCount = normalized.components(separatedBy: thankYou).count - 1
+            let hasTerminalThankYou = isEnd && (normalized.range(of: thankYou).map { range in
+                normalized.distance(from: range.upperBound, to: normalized.endIndex) <= 12
+            } ?? false)
+            return hasCreditCluster || thankYouCount >= 2 || hasTerminalThankYou
+        }
+        return isBoilerplate(cues.prefix(edge), isEnd: false) || isBoilerplate(cues.suffix(edge), isEnd: true)
     }
 
     private static func hasJapaneseLyricIntroMusicHallucination(_ cues: [SubtitleCue]) -> Bool {
@@ -1504,15 +1578,32 @@ public struct SubtitleTimingThresholds: Equatable, Sendable {
     /// CJK; lyrics use the smallest gap so sung lines break at every breath. Only consulted in the
     /// over-soft-ceiling zone, so short cues are never affected.
     public let breathGapBreakSeconds: Double
+
+    func with(onsetDelaySeconds: Double, holdToNextSeconds: Double) -> SubtitleTimingThresholds {
+        SubtitleTimingThresholds(
+            maximumCJKCueSeconds: maximumCJKCueSeconds,
+            hardMaximumCJKCueSeconds: hardMaximumCJKCueSeconds,
+            relaxedCJKCueSeconds: relaxedCJKCueSeconds,
+            maximumLatinCueSeconds: maximumLatinCueSeconds,
+            largeSpeechGapSeconds: largeSpeechGapSeconds,
+            onsetDelaySeconds: onsetDelaySeconds,
+            holdToNextSeconds: holdToNextSeconds,
+            residualMaxStandaloneSeconds: residualMaxStandaloneSeconds,
+            breathGapBreakSeconds: breathGapBreakSeconds
+        )
+    }
 }
 
 /// Version of `LocalASRSubtitleTimingPlanner`. Bump it when the planner turns the same cached
 /// transcript into different cues: unedited source subtitles written by an older planner are then
 /// re-planned from the transcript cache when they are next used (`LocalASRSourcePlanStore`).
 /// 1: everything before versions were recorded. 2: Japanese lyric loops counted without overlaps
-/// and keep their first occurrence.
+/// and keep their first occurrence. 3: intro/outro boilerplate only counts at an end of the
+/// recording (a talk mentioning 作詞 and 作曲 is no longer planned as lyrics). 4: speech onset
+/// -0.1 s / hold 0.45 s (detection keeps 0.2 / 0.7), and the planned profile is recorded.
+/// 5: CJK punctuation joins the fragment before it; a word head cut off by a pause moves after it.
 public enum LocalASRCuePlanner {
-    public static let version = 2
+    public static let version = 5
 }
 
 enum LocalASRSubtitleTimingPlanner {
@@ -2547,7 +2638,7 @@ enum LocalASRSubtitleTimingPlanner {
         profile: SubtitleTimingProfile = .speech
     ) -> [SubtitleCue] {
         let thresholds = thresholds(for: profile)
-        let kept = fragments.filter { shouldKeep($0) }
+        let kept = attachingPunctuationFragments(fragments).filter { shouldKeep($0) }
         let profileFiltered = (profile == .lyrics || profile == .japaneseLyrics)
             ? suppressJapaneseLyricBoilerplateHallucinationFragments(kept)
             : kept
@@ -2578,7 +2669,29 @@ enum LocalASRSubtitleTimingPlanner {
                 let candidate = current + [fragment]
                 let gap = fragment.startSeconds - previous.endSeconds
                 if shouldBreak(before: fragment, current: current, candidate: candidate, gap: gap, thresholds: thresholds) {
-                    flushCurrent()
+                    // Japanese lyrics leave word heads to their own phrase rebalancing, which also
+                    // keeps sung fixed phrases (重い瞼こする) together.
+                    if profile != .japaneseLyrics,
+                       gap > thresholds.largeSpeechGapSeconds,
+                       let head = straddledWordHead(current: current, next: fragment) {
+                        // A pause inside a CJK word is a timing artifact (DTW put the word's first
+                        // kana/kanji before the silence) far more often than speech. Carry the head
+                        // over the pause to sit right before the rest of the word.
+                        let headFragments = Array(current[(current.count - head)...])
+                        current.removeLast(head)
+                        flushCurrent()
+                        let step = wordHeadReanchorStepSeconds
+                        current = headFragments.enumerated().map { offset, item in
+                            let start = max(previous.startSeconds, fragment.startSeconds - step * Double(head - offset))
+                            return SubtitleCueSourceFragment(
+                                startSeconds: start,
+                                endSeconds: min(fragment.startSeconds, start + step),
+                                text: item.text
+                            )
+                        }
+                    } else {
+                        flushCurrent()
+                    }
                 }
             }
             current.append(fragment)
@@ -3711,6 +3824,75 @@ enum LocalASRSubtitleTimingPlanner {
         }
     }
 
+    /// Marks whisper.cpp writes as tokens of their own after CJK text (。、？！ and the ASCII forms).
+    /// Single source of truth: whisper-timing-constants.json `cjkAttachablePunctuation`.
+    static let attachablePunctuation: [Character] = ["。", "、", "，", "．", "！", "？", "!", "?", ",", ".", "…", "：", "；"]
+
+    /// whisper.cpp emits CJK punctuation as separate tokens. `shouldKeep` drops punctuation-only
+    /// fragments (a lone "?" used to become a cue of its own), which also threw away every
+    /// Japanese/Chinese sentence end: `endsSentence` never fired for CJK, so cues only broke at a
+    /// pause or the length ceiling, often mid-word. Such a mark now joins the fragment before it
+    /// when that one has CJK or Hangul text and ends at most `attachablePunctuationMaxGapSeconds`
+    /// earlier (same cue, that fragment's times). A mark with nothing before it, after Latin text,
+    /// or alone after a silence (whisper's no-speech "?") is still dropped.
+    static let attachablePunctuationMaxGapSeconds = 1.0
+
+    static func attachingPunctuationFragments(_ fragments: [SubtitleCueSourceFragment]) -> [SubtitleCueSourceFragment] {
+        var result: [SubtitleCueSourceFragment] = []
+        result.reserveCapacity(fragments.count)
+        for fragment in fragments {
+            let mark = fragment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !mark.isEmpty,
+               mark.allSatisfy({ attachablePunctuation.contains($0) }),
+               let previous = result.last,
+               fragment.startSeconds - previous.endSeconds <= attachablePunctuationMaxGapSeconds,
+               containsCJKOrHangulText(previous.text) {
+                result[result.count - 1] = SubtitleCueSourceFragment(
+                    startSeconds: previous.startSeconds,
+                    endSeconds: previous.endSeconds,
+                    text: previous.text + mark
+                )
+                continue
+            }
+            result.append(fragment)
+        }
+        return result
+    }
+
+    private static func containsCJKOrHangulText(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            let v = scalar.value
+            return (0x3040...0x30FF).contains(v) || (0x3400...0x4DBF).contains(v)
+                || (0x4E00...0x9FFF).contains(v) || (0xAC00...0xD7A3).contains(v)
+        }
+    }
+
+    /// Longest word head (in characters) carried over a pause, and the time each carried fragment
+    /// gets right before the rest of its word. Single source of truth:
+    /// whisper-timing-constants.json `wordHeadReanchor`.
+    static let wordHeadReanchorMaxCharacters = 3
+    static let wordHeadReanchorStepSeconds = 0.12
+
+    /// Trailing fragments of `current` (1–2, at most `wordHeadReanchorMaxCharacters`) that start a
+    /// CJK word continuing in `next`. nil when the junction is a word boundary or the head is longer.
+    private static func straddledWordHead(
+        current: [SubtitleCueSourceFragment],
+        next: SubtitleCueSourceFragment
+    ) -> Int? {
+        let candidateText = joinedText(current + [next])
+        guard containsCJK(candidateText) else { return nil }
+        guard CJKWordBoundary.straddles(candidateText, at: joinedText(current).count) else { return nil }
+        for head in 1...min(2, current.count) {
+            let split = current.count - head
+            let headText = joinedText(Array(current[split...]))
+            guard headText.count <= wordHeadReanchorMaxCharacters else { return nil }
+            if split == 0 || !CJKWordBoundary.straddles(candidateText, at: joinedText(Array(current[..<split])).count) {
+                return head
+            }
+        }
+        return nil
+    }
+
     private static func shouldKeep(_ fragment: SubtitleCueSourceFragment) -> Bool {
         guard !fragment.text.isEmpty else { return false }
         guard fragment.endSeconds >= fragment.startSeconds else { return false }
@@ -4182,8 +4364,8 @@ public enum WhisperDTWPreset {
 /// `LocalASRSubtitleTimingPlanner` and adjusts disappearance to better match human timing,
 /// exploiting the asymmetric acceptance window used by the timing eval (start error
 /// -250..+450ms, end error -150..+900ms):
-/// - Appearance: nudge the onset slightly later than the raw whisper/DTW onset (onsetDelaySeconds)
-///   so subtitles don't appear before speech; bounded so short cues keep a readable duration.
+/// - Appearance: shift the onset by the profile's `onsetDelaySeconds` (speech: slightly earlier,
+///   since DTW onsets run late); bounded so short cues keep a readable duration.
 /// - Disappearance: extend the cue toward the next real onset (capped at `holdToNextSeconds`)
 ///   to absorb whisper's habitually-early word ends, never overlapping the next cue. This also
 ///   fixes the old `min(end, nextStart)` clamp that caused both abrupt cut-offs and overlaps
@@ -4191,20 +4373,23 @@ public enum WhisperDTWPreset {
 /// This is deliberately separate from the platform (YouTube auto-caption) timing path, which
 /// keeps human-aligned source anchors that whisper does not have.
 public enum WhisperCueRetimer {
-    /// Onset delay: nudge appearance slightly later than the raw whisper/DTW onset. DTW gives a
-    /// realistic onset but with a small residual early bias, and the eval acceptance window is
-    /// centred around +100..+200ms (slightly late reads better than early). A small delay keeps
-    /// subtitles from appearing before speech. Bounded so short cues keep a readable duration.
-    public static let onsetDelaySeconds = 0.2
+    /// Onset offset for speech, applied to every cue but the first. Measured on the video's own
+    /// clock (after the VAD clock fix), whisper's DTW word onsets run about 0.1 s LATE against
+    /// human and platform captions, not early: +0.2 (2026-06, tuned to an asymmetric eval window
+    /// before `--vad` was ever passed) left speech subtitles a further 0.2 s behind the voice.
+    /// -0.1 puts the median start at the speech onset; still never before the previous cue's end,
+    /// never below 0, and bounded so short cues keep a readable duration.
+    public static let onsetDelaySeconds = -0.1
     /// 整段第一条字幕的提前量(lead-in):视频开头观众等在空屏前,首句早一点出现更自然(不像中途 cue 那样
     /// 需要避让前一条/防早现)。仅作用于 index==0,clamp 到 ≥0。
     public static let firstCueLeadInSeconds = 0.3
     /// Gap kept before the next cue's onset so adjacent cues never overlap.
     public static let interCueGuardSeconds = 0.08
-    /// Maximum extra hold past the last spoken token. whisper ends words noticeably earlier
-    /// than human captions, so holding toward the next onset cuts the dominant early-cutoff
-    /// failures; capped so a long pause never produces a long idle hold.
-    public static let holdToNextSeconds = 0.7
+    /// Maximum extra hold past the last spoken token. whisper ends words a little earlier than
+    /// human captions, so holding toward the next onset cuts early cut-offs; 0.7 kept speech
+    /// cues on screen about 0.3 s past the human end, 0.45 lands close to it. Capped so a long
+    /// pause never produces a long idle hold.
+    public static let holdToNextSeconds = 0.45
     /// Mixed CJK + Latin/number runs are often ASR-glued code switches; use a shorter hold so
     /// pasted English fragments do not linger across the next silence.
     public static let mixedCJKLatinHoldToNextSeconds = 0.45
@@ -4227,8 +4412,19 @@ public enum WhisperCueRetimer {
         profile: SubtitleTimingProfile = .speech,
         audioActivity: ASRAudioActivity? = nil
     ) -> [SubtitleCue] {
+        retime(cues, transcriptDurationSeconds: transcriptDurationSeconds, profile: profile, thresholds: nil, audioActivity: audioActivity)
+    }
+
+    /// `thresholds` nil: the profile's own (the detection pass passes its frozen ones).
+    static func retime(
+        _ cues: [SubtitleCue],
+        transcriptDurationSeconds: Double?,
+        profile: SubtitleTimingProfile,
+        thresholds explicitThresholds: SubtitleTimingThresholds?,
+        audioActivity: ASRAudioActivity? = nil
+    ) -> [SubtitleCue] {
         guard !cues.isEmpty else { return [] }
-        let thresholds = LocalASRSubtitleTimingPlanner.thresholds(for: profile)
+        let thresholds = explicitThresholds ?? LocalASRSubtitleTimingPlanner.thresholds(for: profile)
         let lyricAcousticGuardEnabled = profile == .lyrics || profile == .japaneseLyrics
         var raws: [RawCue] = []
         raws.reserveCapacity(cues.count)
@@ -4369,11 +4565,39 @@ public protocol LocalASRSubtitleGenerator: Sendable {
     /// Called before an existing source subtitle is reused: re-plans it from the transcript cache
     /// when an older cue planner wrote it and nobody changed it since. No recognition runs.
     func refreshStaleSourceSubtitle(_ subtitle: URL) -> LocalASRSourceRefreshOutcome
+
+    /// The timing profile `subtitle` was planned with, while its bytes are what the planner
+    /// wrote; nil otherwise (then whoever needs it detects it from the cues).
+    func plannedTimingProfile(forSubtitle subtitle: URL) -> SubtitleTimingProfile?
+
+    /// Puts the times of subtitles made from a drifted `--vad` transcript back on the video's
+    /// clock (`WhisperCppLocalASRSubtitleGenerator.repairDriftedSubtitleClock`). Text never changes.
+    func repairDriftedSubtitleClock(
+        videoFile: URL,
+        languageCode: String,
+        sourceSubtitle: URL,
+        subtitles: [URL],
+        control: TaskControlToken?
+    ) async -> LocalASRClockRepairResult
 }
 
 public extension LocalASRSubtitleGenerator {
     func refreshStaleSourceSubtitle(_ subtitle: URL) -> LocalASRSourceRefreshOutcome {
         .notTracked
+    }
+
+    func plannedTimingProfile(forSubtitle subtitle: URL) -> SubtitleTimingProfile? {
+        nil
+    }
+
+    func repairDriftedSubtitleClock(
+        videoFile: URL,
+        languageCode: String,
+        sourceSubtitle: URL,
+        subtitles: [URL],
+        control: TaskControlToken?
+    ) async -> LocalASRClockRepairResult {
+        .unavailable
     }
 
     func generateSourceSubtitle(
@@ -5059,10 +5283,15 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
     /// cached transcript it came from, so a later planner fix can re-plan it without whisper.
     public let planStore: LocalASRSourcePlanStore?
 
+    /// whisper.cpp's VAD tool (`whisper-vad-speech-segments`), for repairing the times of
+    /// subtitles made from a drifted transcript. nil: that repair is unavailable.
+    public let vadToolURL: URL?
+
     private let recognizer: any SpeechRecognizer
     private let promptProvider: PromptProvider?
     private let audioActivityDetector: any ASRAudioActivityDetector
-    private let audioExtractor: any ASRAudioExtractor
+    let audioExtractor: any ASRAudioExtractor
+    let vadSegmentsRunner: any ASRVADSegmentsRunner
 
     public init(
         ffmpegURL: URL,
@@ -5073,8 +5302,12 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
         promptProvider: PromptProvider? = nil,
         audioActivityDetector: any ASRAudioActivityDetector = ProcessASRAudioActivityDetector(),
         audioExtractor: any ASRAudioExtractor = ProcessASRAudioExtractor(),
-        transcriptCacheStore: ASRTranscriptCacheStore? = nil
+        transcriptCacheStore: ASRTranscriptCacheStore? = nil,
+        vadToolURL: URL? = nil,
+        vadSegmentsRunner: any ASRVADSegmentsRunner = ProcessASRVADSegmentsRunner()
     ) {
+        self.vadToolURL = vadToolURL
+        self.vadSegmentsRunner = vadSegmentsRunner
         self.ffmpegURL = ffmpegURL
         self.workDirectoryURL = workDirectoryURL
         self.recognizer = recognizer
@@ -5084,6 +5317,10 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
         self.audioActivityDetector = audioActivityDetector
         self.audioExtractor = audioExtractor
         self.planStore = transcriptCacheStore.map(LocalASRSourcePlanStore.init(cacheStore:))
+    }
+
+    public func plannedTimingProfile(forSubtitle subtitle: URL) -> SubtitleTimingProfile? {
+        planStore?.plannedTimingProfile(forSubtitle: subtitle)
     }
 
     public func refreshStaleSourceSubtitle(_ subtitle: URL) -> LocalASRSourceRefreshOutcome {
@@ -5224,18 +5461,20 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
             audioURL: audioURL,
             control: control
         )
-        let outputURL = try ASRTranscriptMapper.writeLocalASRSourceSRT(
+        let (outputURL, timingProfile) = try ASRTranscriptMapper.writePlannedLocalASRSourceSRT(
             transcript: transcript,
             videoURL: videoFile,
             audioActivity: audioActivity
         )
         if let planStore, let cacheKey = request.cacheKey {
-            // Best effort: without a record the subtitle is just never re-planned automatically.
+            // Best effort: without a record the subtitle is just never re-planned automatically,
+            // and translation detects its profile from the cues.
             _ = try? planStore.recordPlannedSubtitle(
                 outputURL,
                 transcriptCacheKey: cacheKey,
                 videoFileName: videoFile.lastPathComponent,
-                audioActivity: audioActivity
+                audioActivity: audioActivity,
+                timingProfile: timingProfile
             )
         }
         progress(ASRProgress(phase: .subtitleSegment, completedUnits: 1, totalUnits: 1))
@@ -5478,12 +5717,7 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
         audioURL: URL,
         control: TaskControlToken?
     ) async throws -> ASRAudioActivity? {
-        let speechCues = ASRTranscriptMapper.sourceCues(from: transcript, profile: .speech)
-        let profile = SubtitleTimingProfileDetector.detect(
-            fileName: videoFile.lastPathComponent,
-            cues: speechCues,
-            languageCode: transcript.languageCode
-        )
+        let profile = ASRTranscriptMapper.detectedTimingProfile(of: transcript, fileName: videoFile.lastPathComponent)
         guard profile == .lyrics || profile == .japaneseLyrics else {
             return nil
         }
@@ -5500,7 +5734,7 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
         }
     }
 
-    private func audioURL(for videoFile: URL, languageCode: String) -> URL {
+    func audioURL(for videoFile: URL, languageCode: String) -> URL {
         workDirectoryURL
             .appendingPathComponent("audio", isDirectory: true)
             .appendingPathComponent("\(stableFileStem(audioSeed(videoFile: videoFile, languageCode: languageCode))).wav", isDirectory: false)
@@ -5518,7 +5752,37 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
         wordTimestamps: Bool,
         dtwTokenTimestamps: Bool
     ) -> String {
-        "local-asr:\(stableFileStem("\(audioSeed(videoFile: videoFile, languageCode: languageCode))\nbackend=\(backendKind.rawValue)\n\(prompt ?? "")\nrp=\(recognitionProfile.rawValue)\nmc=\(maxTextContextTokens.map(String.init) ?? "default")\nvad=\(vadEnabled)\nvm=\(vadModelPath ?? "none")\nwords=\(wordTimestamps)\ndtw=\(dtwTokenTimestamps)\nschema=v4"))"
+        Self.cacheKey(
+            audioSeed: audioSeed(videoFile: videoFile, languageCode: languageCode),
+            prompt: prompt,
+            recognitionProfile: recognitionProfile,
+            maxTextContextTokens: maxTextContextTokens,
+            backendKind: backendKind,
+            vadEnabled: vadEnabled,
+            vadModelPath: vadModelPath,
+            vadModelExists: vadModelPath.map { FileManager.default.fileExists(atPath: $0) } ?? false,
+            wordTimestamps: wordTimestamps,
+            dtwTokenTimestamps: dtwTokenTimestamps
+        )
+    }
+
+    /// The transcript cache key. A run that really used `--vad` (requested and the model on disk)
+    /// gets `vadClock=original`: entries cached before word times were put back on the video's
+    /// clock are drifted and must not be reused. Keys of runs without VAD are unchanged.
+    static func cacheKey(
+        audioSeed: String,
+        prompt: String?,
+        recognitionProfile: ASRRecognitionProfile,
+        maxTextContextTokens: Int?,
+        backendKind: ASRBackendKind,
+        vadEnabled: Bool,
+        vadModelPath: String?,
+        vadModelExists: Bool,
+        wordTimestamps: Bool,
+        dtwTokenTimestamps: Bool
+    ) -> String {
+        let vadClock = vadEnabled && vadModelPath != nil && vadModelExists ? "\nvadClock=original" : ""
+        return "local-asr:\(stableFileStem("\(audioSeed)\nbackend=\(backendKind.rawValue)\n\(prompt ?? "")\nrp=\(recognitionProfile.rawValue)\nmc=\(maxTextContextTokens.map(String.init) ?? "default")\nvad=\(vadEnabled)\nvm=\(vadModelPath ?? "none")\nwords=\(wordTimestamps)\ndtw=\(dtwTokenTimestamps)\nschema=v4\(vadClock)"))"
     }
 
     private func audioSeed(videoFile: URL, languageCode: String) -> String {
@@ -5536,6 +5800,10 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
     }
 
     private func stableFileStem(_ value: String) -> String {
+        Self.stableFileStem(value)
+    }
+
+    private static func stableFileStem(_ value: String) -> String {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
@@ -5611,7 +5879,8 @@ public enum LocalASRGeneratorFactory {
                     metadata: metadata
                 )
             },
-            transcriptCacheStore: transcriptCacheStore
+            transcriptCacheStore: transcriptCacheStore,
+            vadToolURL: ComponentLocator.localRecognitionVADTool(nextTo: runtimeURL)
         )
     }
 
@@ -5665,6 +5934,9 @@ public struct WhisperCppCommandPlan: Equatable, Sendable {
     public var outputJSONURL: URL {
         outputBaseURL.deletingPathExtension().appendingPathExtension("json")
     }
+
+    /// whisper-cli is run with `--vad` (requested and the VAD model is on disk).
+    public var usesVAD: Bool { arguments.contains("--vad") }
 
     public init(
         runtime: ASRRuntimeInfo,
@@ -5809,7 +6081,8 @@ public struct WhisperCppJSONTranscriptParser: Sendable {
         data: Data,
         request: ASRRequest,
         transcriptID: String,
-        createdAt: Date = Date()
+        createdAt: Date = Date(),
+        vadTimeline: WhisperVADTimeline? = nil
     ) throws -> ASRTranscript {
         let root: [String: Any]
         do {
@@ -5834,6 +6107,24 @@ public struct WhisperCppJSONTranscriptParser: Sendable {
         var dtwStarts: [Double?] = []
         var maxEnd: Double?
 
+        // `--vad`: whisper.cpp 1.8.6 maps segment offsets back to the video's clock but leaves
+        // token offsets and t_dtw on its shortened clock (silence removed). Put tokens back on the
+        // video's clock before DTW timing runs, so every later rule sees the real pauses. Skipped
+        // when the tokens already agree with their segments (a whisper.cpp that maps them itself).
+        var wordClock: WhisperVADTimeline?
+        var clockVerdict: WhisperVADClockCheck.Verdict?
+        if let vadTimeline, !vadTimeline.isEmpty {
+            let anchors = segments.compactMap { segment -> WhisperVADClockCheck.Anchor? in
+                guard let segmentInterval = interval(in: segment, offsetValuesAreMilliseconds: true),
+                      let first = parseTokenEntries(in: segment, segmentText: cleanText(segment["text"] as? String)).first
+                else { return nil }
+                return WhisperVADClockCheck.Anchor(segmentStart: segmentInterval.start, firstTokenStart: first.word.startSeconds)
+            }
+            let verdict = WhisperVADClockCheck.verdict(anchors: anchors, timeline: vadTimeline)
+            clockVerdict = verdict
+            if verdict == .remap { wordClock = vadTimeline }
+        }
+
         for segment in segments {
             if let interval = interval(in: segment, offsetValuesAreMilliseconds: true) {
                 maxEnd = max(maxEnd ?? interval.end, interval.end)
@@ -5851,8 +6142,15 @@ public struct WhisperCppJSONTranscriptParser: Sendable {
                 }
             } else {
                 for entry in tokenEntries {
-                    words.append(entry.word)
-                    dtwStarts.append(entry.dtwStart)
+                    if let wordClock {
+                        let start = wordClock.originalSeconds(processed: entry.word.startSeconds, edge: .start)
+                        let end = max(start, wordClock.originalSeconds(processed: entry.word.endSeconds, edge: .end))
+                        words.append(ASRWord(text: entry.word.text, startSeconds: start, endSeconds: end, probability: entry.word.probability))
+                        dtwStarts.append(entry.dtwStart.map { wordClock.originalSeconds(processed: $0, edge: .start) })
+                    } else {
+                        words.append(entry.word)
+                        dtwStarts.append(entry.dtwStart)
+                    }
                 }
             }
         }
@@ -5883,7 +6181,12 @@ public struct WhisperCppJSONTranscriptParser: Sendable {
                 "wordTimestampMode": request.wordTimestamps ? "word" : "segment",
                 "dtwRequested": String(request.wordTimestamps && request.dtwTokenTimestamps),
                 "vadRequested": String(request.vadEnabled)
-            ],
+            ].merging(vadTimeline.map { timeline in
+                [
+                    "wordClock": wordClock != nil ? "vadRemapped" : (clockVerdict?.rawValue ?? "asDecoded"),
+                    "vadSpeechSegments": String(timeline.chunks.count)
+                ]
+            } ?? [:]) { current, _ in current },
             qualitySummary: LocalASRConfidence.assess(
                 words: words,
                 segments: transcriptSegments,
@@ -6317,7 +6620,7 @@ public struct WhisperCppSpeechRecognizer: SpeechRecognizer {
         let transcriptID = request.cacheKey ?? UUID().uuidString
         let outputBaseURL = outputDirectoryURL.appendingPathComponent(Self.stableFileStem(transcriptID), isDirectory: false)
 
-        func run(_ planRequest: ASRRequest, disableGPU: Bool = false) async throws -> (plan: WhisperCppCommandPlan, result: ASRCommandResult) {
+        func run(_ planRequest: ASRRequest, disableGPU: Bool = false) async throws -> (plan: WhisperCppCommandPlan, result: ASRCommandResult, vadLog: [String]) {
             let plan = WhisperCppCommandPlan(
                 runtime: runtime,
                 modelURL: modelURL,
@@ -6325,20 +6628,26 @@ public struct WhisperCppSpeechRecognizer: SpeechRecognizer {
                 outputBaseURL: outputBaseURL,
                 disableGPU: disableGPU
             )
+            // The speech segments `--vad` kept, for putting token times back on the video's clock.
+            // Collected per attempt from the line stream (the stderr tail keeps only 16 KB).
+            let vadLines = LockedStringLines()
             let result = try await commandRunner.runWhisper(plan: plan, control: control) { line in
                 if let parsed = ASRProgressLineParser.whisperCppProgress(from: line) {
                     progress(parsed)
                 }
+                if line.contains("VAD segment") {
+                    vadLines.append(contentsOf: [line])
+                }
             }
             try Task.checkCancellation()
-            return (plan, result)
+            return (plan, result, vadLines.lines())
         }
 
         var disableGPU = false
-        var (plan, result) = try await run(request, disableGPU: disableGPU)
+        var (plan, result, vadLog) = try await run(request, disableGPU: disableGPU)
         if Self.shouldRetryWithoutGPU(result: result) {
             disableGPU = true
-            (plan, result) = try await run(request, disableGPU: disableGPU)
+            (plan, result, vadLog) = try await run(request, disableGPU: disableGPU)
         }
         let usedDTW = request.wordTimestamps
             && request.dtwTokenTimestamps
@@ -6346,7 +6655,7 @@ public struct WhisperCppSpeechRecognizer: SpeechRecognizer {
         if usedDTW, result.status != 0 || !fm.fileExists(atPath: plan.outputJSONURL.path) {
             // Fail-safe: if a model build rejects `-dtw`/`-nfa`, retry once without it so a DTW
             // incompatibility degrades to plain offsets instead of failing the whole run.
-            (plan, result) = try await run(request.disablingDTW(), disableGPU: disableGPU)
+            (plan, result, vadLog) = try await run(request.disablingDTW(), disableGPU: disableGPU)
         }
 
         guard result.status == 0 else {
@@ -6360,7 +6669,10 @@ public struct WhisperCppSpeechRecognizer: SpeechRecognizer {
             data: Data(contentsOf: plan.outputJSONURL),
             request: request,
             transcriptID: transcriptID,
-            createdAt: nowProvider()
+            createdAt: nowProvider(),
+            vadTimeline: plan.usesVAD
+                ? WhisperVADTimeline(speechSegments: WhisperVADTimeline.speechSegments(fromLog: vadLog))
+                : nil
         )
         if let cacheKey = request.cacheKey {
             try cacheStore?.write(
@@ -6505,6 +6817,12 @@ private final class LockedStringLines: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return storage.joined(separator: "\n")
+    }
+
+    func lines() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
     }
 }
 

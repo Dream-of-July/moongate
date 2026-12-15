@@ -1,9 +1,9 @@
 {
   "_comment": "跨端 whisper 字幕时序常量的唯一真值。Swift(WhisperCueRetimer / LocalASRSubtitleTimingPlanner)与 C#(WhisperCueRetimer / LocalAsrSubtitleTimingPlanner)各有一条测试断言本端常量等于此处的值。任何一端改动常量都会让该端测试失败，强制同步另一端与本文件——把 parity 从“巧合一致”变成“结构强制”(ARCH-3)。profiles 段是内容类型 timing profile（speech/lyrics/anime）的每档阈值，两端 thresholds(for:) 表逐档断言等于此处；speech 档必须等于顶层标量常量（零行为退化）。residualMaxStandaloneSeconds=1e308 表示 speech 档不额外约束（用 Double.greatestFiniteMagnitude / double.MaxValue 表示）。languageRecommender 段是 Ready 页语言推荐器评分常量，platformSubtitleQualityGate 段是下载后自动字幕可用性质量门阈值；两端 SubtitleLanguageRecommender / PlatformSubtitleQualityGate(.cs) 各断言本端常量等于此处(ASRContractsTests / AsrContractsTests)。",
   "minimumCueSeconds": 0.3,
-  "onsetDelaySeconds": 0.2,
+  "onsetDelaySeconds": -0.1,
   "interCueGuardSeconds": 0.08,
-  "holdToNextSeconds": 0.7,
+  "holdToNextSeconds": 0.45,
   "mixedCjkLatinHoldToNextSeconds": 0.45,
   "profiles": {
     "speech": {
@@ -12,8 +12,8 @@
       "relaxedCJKCueSeconds": 6.5,
       "maximumLatinCueSeconds": 9.0,
       "largeSpeechGapSeconds": 0.5,
-      "onsetDelaySeconds": 0.2,
-      "holdToNextSeconds": 0.7,
+      "onsetDelaySeconds": -0.1,
+      "holdToNextSeconds": 0.45,
       "breathGapBreakSeconds": 0.35
     },
     "lyrics": {
@@ -129,6 +129,29 @@
       "音乐录影带", "音樂錄影帶", "歌曲", "主题曲", "主題曲", "片头曲", "片頭曲", "片尾曲", "翻唱",
       "뮤직비디오", "노래", "커버곡"
     ]
+  },
+  "profileDetection": {
+    "_comment": "SubtitleTimingProfileDetector 的常量唯一真值。creditClusterEdgeCueCount=whisper 片头片尾套话(作詞+作曲/編曲/初音ミク、ご視聴ありがとうございました)只在首尾各这么多条字幕里找,每端单独判断。speech*=判画像那一遍讲话档排轴用的出现/拖尾(检测规则按它调的,冻结;讲话档自己的数值改了也不动)。",
+    "creditClusterEdgeCueCount": 3,
+    "speechOnsetDelaySeconds": 0.2,
+    "speechHoldToNextSeconds": 0.7
+  },
+  "wordHeadReanchor": {
+    "_comment": "LocalASRSubtitleTimingPlanner 词头搬家:停顿(> largeSpeechGapSeconds)断句且接缝落在 CJK 词中间时,把末尾 1-2 个片段(合计不超过 maxCharacters 字)搬到停顿之后,每片 stepSeconds 倒排在下一片段前。",
+    "maxCharacters": 3,
+    "stepSeconds": 0.12
+  },
+  "cjkAttachablePunctuation": ["。", "、", "，", "．", "！", "？", "!", "?", ",", ".", "…", "：", "；"],
+  "cjkAttachablePunctuationMaxGapSeconds": 1.0,
+  "vadClock": {
+    "_comment": "whisper.cpp --vad 时钟回映射(WhisperVADTimeline / WhisperVADClockCheck)与旧字幕时间修复(LocalASRTranscriptClock / LocalASRSubtitleClockRepair)的常量唯一真值。overlap/insertedSilence=whisper.cpp 默认(16 kHz、厘秒);agreementTolerance=段开头与段内首词吻合容差;transcriptDriftTolerance=最后一段结束减最后一词结束超过此值即判漂移;repair* 为字幕文件逐个判断是否在压缩时钟上的阈值(仅 Swift)。",
+    "overlapSeconds": 0.1,
+    "insertedSilenceSeconds": 0.1,
+    "agreementToleranceSeconds": 0.25,
+    "transcriptDriftToleranceSeconds": 1.0,
+    "repairMinimumRemovedSeconds": 1.0,
+    "repairShortenedClockSlackSeconds": 1.5,
+    "repairSpeechAgreementSeconds": 0.5
   },
   "vadFallback": {
     "_comment": "ASRVADFallbackPolicy(开 VAD 识别把音频整段丢掉时关 VAD 重跑一次)的常量唯一真值。重跑:音频>=minimumAudioSeconds 且 覆盖<lostAudioCoverageCeiling 且 token/分钟<lostAudioWordsPerMinuteCeiling;采用:覆盖增量>=minimumCoverageGain(占音频时长) 且 token>=max(VAD×minimumWordGainFactor, VAD+minimumAdditionalWords) 且 不同片段>=minimumDistinctSegments 且 无 hallucinationIssues。",

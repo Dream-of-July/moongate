@@ -785,6 +785,19 @@ public static class AsrTranscriptMapper
         SubtitleTimingProfile profile = SubtitleTimingProfile.Speech,
         AsrAudioActivity? audioActivity = null)
     {
+        return SourceCues(transcript, profile, retimerThresholds: null, audioActivity);
+    }
+
+    /// <summary>
+    /// <paramref name="retimerThresholds"/> null: the profile's own. The detection pass passes
+    /// <see cref="SubtitleTimingProfileDetector.DetectionThresholds"/>. Mirror of Swift.
+    /// </summary>
+    internal static IReadOnlyList<SubtitleCue> SourceCues(
+        AsrTranscript transcript,
+        SubtitleTimingProfile profile,
+        SubtitleTimingThresholds? retimerThresholds,
+        AsrAudioActivity? audioActivity = null)
+    {
         if (transcript.DurationSeconds is { } duration && !SrtTools.IsSupportedSeconds(duration))
         {
             return [];
@@ -793,6 +806,7 @@ public static class AsrTranscriptMapper
             LocalAsrSubtitleTimingPlanner.PlanCues(SourceFragments(transcript, profile, audioActivity), transcript.DurationSeconds, profile),
             transcript.DurationSeconds,
             profile,
+            retimerThresholds,
             audioActivity);
     }
 
@@ -803,11 +817,29 @@ public static class AsrTranscriptMapper
     public static IReadOnlyList<SubtitleCue> SourceCues(
         AsrTranscript transcript,
         string fileName,
+        AsrAudioActivity? audioActivity = null) =>
+        PlannedSourceCues(transcript, fileName, audioActivity).Cues;
+
+    /// <summary>The cues and the timing profile they were planned with. Mirror of Swift plannedSourceCues.</summary>
+    public static (IReadOnlyList<SubtitleCue> Cues, SubtitleTimingProfile Profile) PlannedSourceCues(
+        AsrTranscript transcript,
+        string fileName,
         AsrAudioActivity? audioActivity = null)
     {
-        var speechCues = SourceCues(transcript, SubtitleTimingProfile.Speech);
-        var profile = SubtitleTimingProfileDetector.Detect(fileName, speechCues, transcript.LanguageCode);
-        return profile == SubtitleTimingProfile.Speech ? speechCues : SourceCues(transcript, profile, audioActivity);
+        var profile = DetectedTimingProfile(transcript, fileName);
+        // Speech never used the audio activity (it guards sung onsets only).
+        var cues = SourceCues(transcript, profile, profile == SubtitleTimingProfile.Speech ? null : audioActivity);
+        return (cues, profile);
+    }
+
+    /// <summary>
+    /// The profile detected from the file name and a first Speech pass timed with the detection
+    /// thresholds (the onset and hold the detector was tuned on). Mirror of Swift.
+    /// </summary>
+    public static SubtitleTimingProfile DetectedTimingProfile(AsrTranscript transcript, string fileName)
+    {
+        var detectionCues = SourceCues(transcript, SubtitleTimingProfile.Speech, SubtitleTimingProfileDetector.DetectionThresholds);
+        return SubtitleTimingProfileDetector.Detect(fileName, detectionCues, transcript.LanguageCode);
     }
 
     public static string LocalAsrSourceSrtPath(string videoFile, string languageCode)
@@ -823,7 +855,7 @@ public static class AsrTranscriptMapper
         string videoFile,
         AsrAudioActivity? audioActivity = null)
     {
-        var cues = SourceCues(transcript, Path.GetFileName(videoFile), audioActivity);
+        var (cues, profile) = PlannedSourceCues(transcript, Path.GetFileName(videoFile), audioActivity);
         if (cues.Count == 0)
         {
             throw new WhisperCppRecognizerException(WhisperCppRecognizerError.EmptyTranscript);
@@ -834,7 +866,9 @@ public static class AsrTranscriptMapper
         var correctedLanguage = ScriptCorrectedLanguageCode(transcript.LanguageCode, cueText);
         var output = LocalAsrSourceSrtPath(videoFile, correctedLanguage);
         Directory.CreateDirectory(Path.GetDirectoryName(output) ?? ".");
-        File.WriteAllText(output, SrtTools.SerializeSrt(cues), Encoding.UTF8);
+        var srt = SrtTools.SerializeSrt(cues);
+        File.WriteAllText(output, srt, Encoding.UTF8);
+        LocalAsrPlannedProfiles.Remember(srt, profile);
         return output;
     }
 
@@ -1058,18 +1092,48 @@ public static class SubtitleTimingProfileDetector
         return HasDominantRepeatedSubstring(normalized);
     }
 
+    /// <summary>
+    /// Speech onset and hold of the first pass the detector reads: its shape rules were tuned on
+    /// cues timed this way, so they stay fixed when the speech profile's values change
+    /// (fixture <c>profileDetection</c>). Mirror of Swift.
+    /// </summary>
+    internal const double DetectionSpeechOnsetDelaySeconds = 0.2;
+    internal const double DetectionSpeechHoldToNextSeconds = 0.7;
+
+    internal static SubtitleTimingThresholds DetectionThresholds =>
+        LocalAsrSubtitleTimingPlanner.Thresholds(SubtitleTimingProfile.Speech) with
+        {
+            OnsetDelaySeconds = DetectionSpeechOnsetDelaySeconds,
+            HoldToNextSeconds = DetectionSpeechHoldToNextSeconds,
+        };
+
+    /// <summary>Cues at each end searched for intro/outro boilerplate (fixture <c>profileDetection</c>).</summary>
+    internal const int CreditClusterEdgeCueCount = 3;
+
+    /// <summary>
+    /// Boilerplate whisper invents over a song's intro or outro (credit line, repeated or closing
+    /// ご視聴ありがとうございました). Only the first or last few cues are searched, each end on its
+    /// own: a talk about songwriting says 作詞 and 作曲 mid-video. Mirror of Swift.
+    /// </summary>
     private static bool HasJapaneseLyricBoilerplateHallucination(IReadOnlyList<SubtitleCue> cues)
     {
-        var normalized = NormalizeJapaneseCueText(string.Concat(cues.Select(cue => cue.Text)));
-        var hasCreditCluster = normalized.Contains("作詞", StringComparison.Ordinal)
-            && (normalized.Contains("作曲", StringComparison.Ordinal)
-                || normalized.Contains("編曲", StringComparison.Ordinal)
-                || normalized.Contains("初音ミク", StringComparison.Ordinal));
-        var thankYouCount = normalized.Split("ご視聴ありがとうございました", StringSplitOptions.None).Length - 1;
-        var thankYouIndex = normalized.IndexOf("ご視聴ありがとうございました", StringComparison.Ordinal);
-        var hasTerminalThankYou = thankYouIndex >= 0
-            && normalized.Length - (thankYouIndex + "ご視聴ありがとうございました".Length) <= 12;
-        return hasCreditCluster || thankYouCount >= 2 || hasTerminalThankYou;
+        var edge = Math.Min(CreditClusterEdgeCueCount, cues.Count);
+        return IsBoilerplate(cues.Take(edge), isEnd: false) || IsBoilerplate(cues.Skip(cues.Count - edge), isEnd: true);
+
+        static bool IsBoilerplate(IEnumerable<SubtitleCue> edgeCues, bool isEnd)
+        {
+            const string thankYou = "ご視聴ありがとうございました";
+            var normalized = NormalizeJapaneseCueText(string.Concat(edgeCues.Select(cue => cue.Text)));
+            var hasCreditCluster = normalized.Contains("作詞", StringComparison.Ordinal)
+                && (normalized.Contains("作曲", StringComparison.Ordinal)
+                    || normalized.Contains("編曲", StringComparison.Ordinal)
+                    || normalized.Contains("初音ミク", StringComparison.Ordinal));
+            var thankYouCount = normalized.Split(thankYou, StringSplitOptions.None).Length - 1;
+            var thankYouIndex = normalized.IndexOf(thankYou, StringComparison.Ordinal);
+            var hasTerminalThankYou = isEnd && thankYouIndex >= 0
+                && normalized.Length - (thankYouIndex + thankYou.Length) <= 12;
+            return hasCreditCluster || thankYouCount >= 2 || hasTerminalThankYou;
+        }
     }
 
     private static bool HasJapaneseLyricIntroMusicHallucination(IReadOnlyList<SubtitleCue> cues)
@@ -1523,7 +1587,7 @@ public static partial class LocalAsrSubtitleTimingPlanner
         SubtitleTimingProfile profile = SubtitleTimingProfile.Speech)
     {
         var thresholds = Thresholds(profile);
-        var kept = fragments
+        var kept = AttachingPunctuationFragments(fragments)
             .Where(ShouldKeep)
             .ToList();
         var profileFiltered = profile is SubtitleTimingProfile.Lyrics or SubtitleTimingProfile.JapaneseLyrics
@@ -1559,7 +1623,29 @@ public static partial class LocalAsrSubtitleTimingPlanner
                 var gap = fragment.StartSeconds - previous.EndSeconds;
                 if (ShouldBreak(fragment, current, candidate, gap, thresholds))
                 {
-                    FlushCurrent();
+                    // Japanese lyrics leave word heads to their own phrase rebalancing. Mirror of Swift.
+                    if (profile != SubtitleTimingProfile.JapaneseLyrics
+                        && gap > thresholds.LargeSpeechGapSeconds
+                        && StraddledWordHead(current, fragment) is { } head)
+                    {
+                        // A pause inside a CJK word is a timing artifact far more often than speech:
+                        // carry the word's head over the pause, right before the rest of the word.
+                        var headFragments = current.GetRange(current.Count - head, head);
+                        current.RemoveRange(current.Count - head, head);
+                        FlushCurrent();
+                        for (var offset = 0; offset < headFragments.Count; offset++)
+                        {
+                            var start = Math.Max(previous.StartSeconds, fragment.StartSeconds - WordHeadReanchorStepSeconds * (head - offset));
+                            current.Add(new SubtitleCueSourceFragment(
+                                start,
+                                Math.Min(fragment.StartSeconds, start + WordHeadReanchorStepSeconds),
+                                headFragments[offset].Text));
+                        }
+                    }
+                    else
+                    {
+                        FlushCurrent();
+                    }
                 }
             }
 
@@ -3494,6 +3580,68 @@ public static partial class LocalAsrSubtitleTimingPlanner
     private static bool ContainsKanji(string text) =>
         text.Any(ch => ch is >= '\u4E00' and <= '\u9FFF');
 
+    /// <summary>Marks whisper.cpp writes as tokens of their own after CJK text (fixture <c>cjkAttachablePunctuation</c>).</summary>
+    internal static readonly IReadOnlyList<char> AttachablePunctuation = ['。', '、', '，', '．', '！', '？', '!', '?', ',', '.', '…', '：', '；'];
+    internal const double AttachablePunctuationMaxGapSeconds = 1.0;
+    internal const int WordHeadReanchorMaxCharacters = 3;
+    internal const double WordHeadReanchorStepSeconds = 0.12;
+
+    /// <summary>
+    /// A punctuation-only fragment joins the fragment before it when that one has CJK or Hangul
+    /// text and ends at most <see cref="AttachablePunctuationMaxGapSeconds"/> earlier, so CJK
+    /// sentence ends survive <see cref="ShouldKeep"/>. Mirror of Swift attachingPunctuationFragments.
+    /// </summary>
+    internal static List<SubtitleCueSourceFragment> AttachingPunctuationFragments(IReadOnlyList<SubtitleCueSourceFragment> fragments)
+    {
+        var result = new List<SubtitleCueSourceFragment>(fragments.Count);
+        foreach (var fragment in fragments)
+        {
+            var mark = fragment.Text.Trim();
+            if (mark.Length > 0
+                && mark.All(AttachablePunctuation.Contains)
+                && result.Count > 0
+                && fragment.StartSeconds - result[^1].EndSeconds <= AttachablePunctuationMaxGapSeconds
+                && ContainsCjkOrHangulText(result[^1].Text))
+            {
+                var previous = result[^1];
+                result[^1] = new SubtitleCueSourceFragment(previous.StartSeconds, previous.EndSeconds, previous.Text + mark);
+                continue;
+            }
+            result.Add(fragment);
+        }
+        return result;
+    }
+
+    private static bool IsHiragana(char c) => c is >= '\u3040' and <= '\u309F';
+
+    private static bool ContainsCjkOrHangulText(string text) =>
+        text.Any(c => c is (>= '\u3040' and <= '\u30FF') or (>= '\u3400' and <= '\u4DBF') or (>= '\u4E00' and <= '\u9FFF') or (>= '\uAC00' and <= '\uD7A3'));
+
+    /// <summary>
+    /// Trailing fragments of <paramref name="current"/> (1–2, at most
+    /// <see cref="WordHeadReanchorMaxCharacters"/>) that start a CJK word continuing in
+    /// <paramref name="next"/>; null at a word boundary or for a longer head. Mirror of Swift.
+    /// </summary>
+    private static int? StraddledWordHead(List<SubtitleCueSourceFragment> current, SubtitleCueSourceFragment next)
+    {
+        var candidateText = JoinedText(current.Append(next));
+        if (!SubtitleTimingPlanner.ContainsCjkText(candidateText)) return null;
+        var junction = JoinedText(current).Length;
+        if (!CjkWordBoundary.Straddles(candidateText, junction)) return null;
+        // The script-run heuristic calls every hiragana|hiragana junction mid-word (ですね|そう),
+        // where macOS's tokenizer sees particles: never move a head on that evidence alone.
+        if (junction > 0 && junction < candidateText.Length
+            && IsHiragana(candidateText[junction - 1]) && IsHiragana(candidateText[junction])) return null;
+        for (var head = 1; head <= Math.Min(2, current.Count); head++)
+        {
+            var split = current.Count - head;
+            var headText = JoinedText(current.Skip(split));
+            if (headText.Length > WordHeadReanchorMaxCharacters) return null;
+            if (split == 0 || !CjkWordBoundary.Straddles(candidateText, JoinedText(current.Take(split)).Length)) return head;
+        }
+        return null;
+    }
+
     private static bool ShouldKeep(SubtitleCueSourceFragment fragment)
     {
         if (fragment.Text.Length == 0) return false;
@@ -3927,11 +4075,15 @@ public static partial class LocalAsrSubtitleTimingPlanner
 /// </summary>
 public static class WhisperCueRetimer
 {
-    public const double OnsetDelaySeconds = 0.2;
+    /// <summary>
+    /// Speech onset offset (all cues but the first). On the video's own clock DTW onsets run about
+    /// 0.1 s late against human captions; -0.1 puts the median start at the voice. Mirror of Swift.
+    /// </summary>
+    public const double OnsetDelaySeconds = -0.1;
     /// <summary>整段第一条字幕的 lead-in 阈值:首词在此秒数内(贴近视频开头)则首条从 0 起显,填掉开头空白。镜像 Swift。</summary>
     public const double FirstCueLeadInSeconds = 0.3;
     public const double InterCueGuardSeconds = 0.08;
-    public const double HoldToNextSeconds = 0.7;
+    public const double HoldToNextSeconds = 0.45;
     public const double MixedCjkLatinHoldToNextSeconds = 0.45;
     private const double MinimumCueSeconds = LocalAsrSubtitleTimingPlanner.MinimumCueSeconds;
     private const double ProfiledMinimumCueSeconds = 0.9;
@@ -3941,11 +4093,20 @@ public static class WhisperCueRetimer
         IReadOnlyList<SubtitleCue> cues,
         double? transcriptDurationSeconds,
         SubtitleTimingProfile profile = SubtitleTimingProfile.Speech,
+        AsrAudioActivity? audioActivity = null) =>
+        Retime(cues, transcriptDurationSeconds, profile, explicitThresholds: null, audioActivity);
+
+    /// <summary><paramref name="thresholds"/> null: the profile's own (the detection pass passes its frozen ones).</summary>
+    internal static IReadOnlyList<SubtitleCue> Retime(
+        IReadOnlyList<SubtitleCue> cues,
+        double? transcriptDurationSeconds,
+        SubtitleTimingProfile profile,
+        SubtitleTimingThresholds? explicitThresholds,
         AsrAudioActivity? audioActivity = null)
     {
         if (cues.Count == 0) return cues;
 
-        var thresholds = LocalAsrSubtitleTimingPlanner.Thresholds(profile);
+        var thresholds = explicitThresholds ?? LocalAsrSubtitleTimingPlanner.Thresholds(profile);
         var lyricAcousticGuardEnabled = profile is SubtitleTimingProfile.Lyrics or SubtitleTimingProfile.JapaneseLyrics;
         var starts = new double[cues.Count];
         var ends = new double[cues.Count];
@@ -4993,8 +5154,7 @@ public sealed class WhisperCppLocalAsrSubtitleGenerator : ILocalAsrSubtitleGener
         TaskControlToken? control,
         CancellationToken ct)
     {
-        var speechCues = AsrTranscriptMapper.SourceCues(transcript, SubtitleTimingProfile.Speech);
-        var profile = SubtitleTimingProfileDetector.Detect(Path.GetFileName(videoFile), speechCues, transcript.LanguageCode);
+        var profile = AsrTranscriptMapper.DetectedTimingProfile(transcript, Path.GetFileName(videoFile));
         if (profile is not (SubtitleTimingProfile.Lyrics or SubtitleTimingProfile.JapaneseLyrics)) return null;
         try
         {
@@ -5034,7 +5194,18 @@ public sealed class WhisperCppLocalAsrSubtitleGenerator : ILocalAsrSubtitleGener
             + "\nvm=" + (string.IsNullOrWhiteSpace(vadModelPath) ? "none" : vadModelPath.Trim())
             + "\nwords=" + BoolCacheValue(wordTimestamps)
             + "\ndtw=" + BoolCacheValue(dtwTokenTimestamps)
-            + "\nschema=v4");
+            + "\nschema=v4"
+            + VadClockCacheSalt(vadEnabled, vadModelPath));
+
+    /// <summary>
+    /// A run that really used --vad (requested and the model on disk) gets <c>vadClock=original</c>:
+    /// entries cached before word times were put back on the video's clock are drifted. Keys of
+    /// runs without VAD are unchanged. Mirror of Swift <c>cacheKey(audioSeed:...)</c>.
+    /// </summary>
+    internal static string VadClockCacheSalt(bool vadEnabled, string? vadModelPath) =>
+        vadEnabled && !string.IsNullOrWhiteSpace(vadModelPath) && File.Exists(vadModelPath.Trim())
+            ? "\nvadClock=original"
+            : "";
 
     private static string BackendKindCacheValue(AsrBackendKind backendKind) =>
         backendKind switch
@@ -5193,6 +5364,9 @@ public sealed record WhisperCppCommandPlan
     public string ExecutablePath => Runtime.ExecutablePath;
 
     public string OutputJsonPath => Path.ChangeExtension(OutputBasePath, ".json");
+
+    /// <summary>whisper-cli runs with --vad (requested and the VAD model is on disk).</summary>
+    public bool UsesVad => Arguments.Contains("--vad");
 
     public static WhisperCppCommandPlan Create(
         AsrRuntimeInfo runtime,
@@ -5465,7 +5639,8 @@ public sealed class WhisperCppJsonTranscriptParser
         byte[] data,
         AsrRequest request,
         string transcriptId,
-        DateTimeOffset? createdAt = null)
+        DateTimeOffset? createdAt = null,
+        WhisperVadTimeline? vadTimeline = null)
     {
         using var document = ParseDocument(data);
         var root = document.RootElement;
@@ -5477,6 +5652,28 @@ public sealed class WhisperCppJsonTranscriptParser
         var dtwStarts = new List<double?>();
         double? maxEnd = null;
         var segmentCount = 0;
+
+        // --vad: whisper.cpp 1.8.6 maps segment offsets back to the video's clock but leaves token
+        // offsets and t_dtw on its shortened clock. Put tokens back on the video's clock before DTW
+        // timing runs; skipped when the tokens already agree with their segments.
+        WhisperVadTimeline? wordClock = null;
+        WhisperVadClockCheck.Verdict? clockVerdict = null;
+        if (vadTimeline is { IsEmpty: false }
+            && (TryGetArray(root, "transcription", out var anchorSegments)
+                || TryGetArray(root, "segments", out anchorSegments)))
+        {
+            var anchors = new List<WhisperVadClockCheck.Anchor>();
+            foreach (var segment in anchorSegments.EnumerateArray())
+            {
+                if (!TryInterval(segment, offsetsAreMilliseconds: true, out var anchorStart, out _)) continue;
+                var anchorText = TryCleanText(segment, out var cleanAnchorText) ? cleanAnchorText : null;
+                var firstEntries = ParseTokenEntries(segment, anchorText);
+                if (firstEntries.Count == 0) continue;
+                anchors.Add(new WhisperVadClockCheck.Anchor(anchorStart, firstEntries[0].Word.StartSeconds));
+            }
+            clockVerdict = WhisperVadClockCheck.Decide(anchors, vadTimeline);
+            if (clockVerdict == WhisperVadClockCheck.Verdict.Remap) wordClock = vadTimeline;
+        }
 
         if (TryGetArray(root, "transcription", out var segments)
             || TryGetArray(root, "segments", out segments))
@@ -5514,8 +5711,18 @@ public sealed class WhisperCppJsonTranscriptParser
                 {
                     foreach (var (word, dtwStart) in tokenEntries)
                     {
-                        words.Add(word);
-                        dtwStarts.Add(dtwStart);
+                        if (wordClock is not null)
+                        {
+                            var start = wordClock.OriginalSeconds(word.StartSeconds, WhisperVadTimeline.Edge.Start);
+                            var end = Math.Max(start, wordClock.OriginalSeconds(word.EndSeconds, WhisperVadTimeline.Edge.End));
+                            words.Add(word with { StartSeconds = start, EndSeconds = end });
+                            dtwStarts.Add(dtwStart is { } dtw ? wordClock.OriginalSeconds(dtw, WhisperVadTimeline.Edge.Start) : null);
+                        }
+                        else
+                        {
+                            words.Add(word);
+                            dtwStarts.Add(dtwStart);
+                        }
                     }
                 }
             }
@@ -5536,6 +5743,20 @@ public sealed class WhisperCppJsonTranscriptParser
         {
             throw new WhisperCppRecognizerException(WhisperCppRecognizerError.EmptyTranscript);
         }
+        var diagnostics = new Dictionary<string, string>
+        {
+            ["segmentCount"] = segmentCount.ToString(CultureInfo.InvariantCulture),
+            ["wordTimestampMode"] = request.WordTimestamps ? "word" : "segment",
+            ["dtwRequested"] = request.DtwTokenTimestamps && request.WordTimestamps ? "True" : "False",
+            ["vadRequested"] = request.VadEnabled ? "True" : "False",
+        };
+        if (vadTimeline is not null)
+        {
+            diagnostics["wordClock"] = wordClock is not null
+                ? "vadRemapped"
+                : clockVerdict is { } verdict ? WhisperVadClockCheck.RawValue(verdict) : "asDecoded";
+            diagnostics["vadSpeechSegments"] = vadTimeline.Chunks.Count.ToString(CultureInfo.InvariantCulture);
+        }
         return new AsrTranscript
         {
             Id = transcriptId,
@@ -5547,13 +5768,7 @@ public sealed class WhisperCppJsonTranscriptParser
             BackendKind = AsrBackendKind.WhisperCpp,
             Segments = transcriptSegments,
             RawText = rawTexts.Count == 0 ? null : string.Join('\n', rawTexts),
-            BackendDiagnostics = new Dictionary<string, string>
-            {
-                ["segmentCount"] = segmentCount.ToString(CultureInfo.InvariantCulture),
-                ["wordTimestampMode"] = request.WordTimestamps ? "word" : "segment",
-                ["dtwRequested"] = request.DtwTokenTimestamps && request.WordTimestamps ? "True" : "False",
-                ["vadRequested"] = request.VadEnabled ? "True" : "False",
-            },
+            BackendDiagnostics = diagnostics,
             QualitySummary = LocalAsrConfidence.Assess(
                 words,
                 languageCode,
@@ -6059,28 +6274,37 @@ public sealed class WhisperCppSpeechRecognizer : ISpeechRecognizer
         var transcriptId = request.CacheKey ?? Guid.NewGuid().ToString("N");
         var outputBasePath = Path.Combine(_outputDirectoryPath, StableFileStem(transcriptId));
 
-        async Task<(WhisperCppCommandPlan Plan, AsrCommandResult Result)> RunAsync(
+        async Task<(WhisperCppCommandPlan Plan, AsrCommandResult Result, List<string> VadLog)> RunAsync(
             AsrRequest planRequest,
             bool disableGpu = false)
         {
             var plan = WhisperCppCommandPlan.Create(_runtime, _modelPath, planRequest, outputBasePath, disableGpu);
+            // The speech segments --vad kept, collected per attempt from the line stream (the
+            // stderr tail keeps only 16 KB).
+            var vadLines = new List<string>();
             var result = await _commandRunner.RunWhisperAsync(plan, control, line =>
             {
                 if (WhisperCppProgressParser.Parse(line) is { } parsed)
                 {
                     progress(parsed);
                 }
+                if (line.Contains("VAD segment", StringComparison.Ordinal))
+                {
+                    lock (vadLines) vadLines.Add(line);
+                }
             }, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
-            return (plan, result);
+            List<string> collected;
+            lock (vadLines) collected = [.. vadLines];
+            return (plan, result, collected);
         }
 
         var disableGpu = false;
-        var (plan, result) = await RunAsync(request, disableGpu).ConfigureAwait(false);
+        var (plan, result, vadLog) = await RunAsync(request, disableGpu).ConfigureAwait(false);
         if (ShouldRetryWithoutGpu(result))
         {
             disableGpu = true;
-            (plan, result) = await RunAsync(request, disableGpu).ConfigureAwait(false);
+            (plan, result, vadLog) = await RunAsync(request, disableGpu).ConfigureAwait(false);
         }
         var usedDtw = request.WordTimestamps
             && request.DtwTokenTimestamps
@@ -6089,7 +6313,7 @@ public sealed class WhisperCppSpeechRecognizer : ISpeechRecognizer
         {
             // Fail-safe: if a model build rejects -dtw/-nfa, retry once without it so a DTW
             // incompatibility degrades to plain offsets instead of failing the whole run.
-            (plan, result) = await RunAsync(request with { DtwTokenTimestamps = false }, disableGpu).ConfigureAwait(false);
+            (plan, result, vadLog) = await RunAsync(request with { DtwTokenTimestamps = false }, disableGpu).ConfigureAwait(false);
         }
 
         if (control?.IsCancelled == true) throw MoongateException.Cancelled();
@@ -6107,7 +6331,10 @@ public sealed class WhisperCppSpeechRecognizer : ISpeechRecognizer
                 path: plan.OutputJsonPath);
         }
 
-        var transcript = _parser.Parse(File.ReadAllBytes(plan.OutputJsonPath), request, transcriptId, _nowProvider());
+        var vadTimeline = plan.UsesVad
+            ? new WhisperVadTimeline(WhisperVadTimeline.SpeechSegmentsFromLog(vadLog))
+            : null;
+        var transcript = _parser.Parse(File.ReadAllBytes(plan.OutputJsonPath), request, transcriptId, _nowProvider(), vadTimeline);
         if (request.CacheKey is { } writeCacheKey)
         {
             _cacheStore?.Write(transcript, writeCacheKey, audioFingerprint, request.LanguageCode);

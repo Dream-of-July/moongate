@@ -186,6 +186,8 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
         } else {
             session.setVideo(nil, hasBurnedSubtitles: files.videoHasBurnedSubtitles)
         }
+        // Old local subtitles on whisper's shortened VAD clock are repaired once, in the background.
+        workspace.repairSubtitleClockIfNeeded(itemID: itemID)
         if let source = workspace.subtitleSource(for: itemID) {
             session.loadSubtitle(
                 key: source.key, screenTextOrigin: ScreenTextOrigin(source), screenText: { source.loadScreenText() }

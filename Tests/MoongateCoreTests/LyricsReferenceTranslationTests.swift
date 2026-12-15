@@ -79,6 +79,22 @@ final class LyricsReferenceStageTests: XCTestCase {
         XCTAssertFalse(log.lines.isEmpty)
     }
 
+    func testThePlannedProfileDecidesWhetherItIsASong() async throws {
+        let search = SearchLog()
+        let stage = stage(search) { _ in .records([], fromCache: false) }
+        // Song-shaped (and titled like one), but planned as speech: no lookup.
+        var asSpeech = input(try subtitle("Sky Band Song.local-asr.ja.srt"))
+        asSpeech.timingProfile = .speech
+        let speech = await stage.run(asSpeech, control: nil) {}
+        XCTAssertEqual(speech, .skipped(.notSong))
+        XCTAssertTrue(search.requests.isEmpty)
+        // Planned as lyrics: looked up even when the cues alone read as talk.
+        var asLyrics = input(try subtitle("Morning talk.local-asr.ja.srt", ["今日はいい天気ですね", "では始めましょう"]))
+        asLyrics.timingProfile = .japaneseLyrics
+        _ = await stage.run(asLyrics, control: nil) {}
+        XCTAssertFalse(search.requests.isEmpty)
+    }
+
     func testOnlyRecognizedSongsAreLookedUp() async throws {
         let search = SearchLog()
         let lookups = LookUpCounter()

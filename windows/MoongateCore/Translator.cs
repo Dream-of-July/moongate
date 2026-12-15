@@ -3123,16 +3123,18 @@ public sealed class ConfiguredTranslator : ISubtitleTranslator
         // 内存视图，但不能写回源 .srt，避免模型改词/重复污染可复查的 ASR 源字幕；
         // 平台自动字幕（YouTube 等）维持原行为，仅在 smart 开启时才重分段，避免影响既有路径与成本。
         var isLocalAsrSource = Path.GetFileName(srtFile).ToLowerInvariant().Contains(".local-asr.");
+        // The profile this run's recognition planned the source with, while it is still that text.
+        var plannedProfile = isLocalAsrSource ? LocalAsrPlannedProfiles.Find(raw) : null;
         // 源语言从文件名推断（如 "video.ja.srt" → "ja"），用于给提示词点名源语言并触发日语重排示例。
         var sourceLanguageCode = TranslationLanguage.SourceLanguageIdentifierFromSubtitleFile(srtFile);
         cues = SanitizedSourceCuesForTranslation(cues, sourceLanguageCode);
         var advice = await MakeTranslationPromptAdviceAsync(cues, ct).ConfigureAwait(false);
         if (advice is null && isLocalAsrSource)
         {
-            advice = LocalAsrLyricsFallbackAdvice(Path.GetFileName(srtFile), cues);
+            advice = LocalAsrLyricsFallbackAdvice(Path.GetFileName(srtFile), cues, plannedProfile);
         }
         var shouldResegment = isLocalAsrSource
-            ? sourceLooksLikeAutoCaption || ShouldResegmentLocalAsr(Path.GetFileName(srtFile), cues, advice)
+            ? sourceLooksLikeAutoCaption || ShouldResegmentLocalAsr(Path.GetFileName(srtFile), cues, advice, plannedProfile)
             : _settings.SmartTranslationPromptsEnabled && (sourceLooksLikeAutoCaption || LooksLikeAutoCaption(cues));
         if (shouldResegment)
         {
@@ -3243,7 +3245,7 @@ public sealed class ConfiguredTranslator : ISubtitleTranslator
         // preset, or a local-ASR source was timed with a lyric profile (same detector as the ASR
         // planner). Mirror of the Swift translate().
         var keepsLineStructure = advice?.Preset == TranslationPromptPreset.SongLyrics
-            || (isLocalAsrSource && LooksLikeLocalAsrLyrics(Path.GetFileName(srtFile), cues));
+            || (isLocalAsrSource && LooksLikeLocalAsrLyrics(Path.GetFileName(srtFile), cues, plannedProfile));
         var readable = SubtitleReadabilityPass.Apply(
             cues,
             translatedLines,
@@ -3554,9 +3556,10 @@ public sealed class ConfiguredTranslator : ISubtitleTranslator
 
     private static TranslationPromptAdvice? LocalAsrLyricsFallbackAdvice(
         string fileName,
-        IReadOnlyList<SubtitleCue> cues)
+        IReadOnlyList<SubtitleCue> cues,
+        SubtitleTimingProfile? plannedProfile)
     {
-        if (!LooksLikeLocalAsrLyrics(fileName, cues)) return null;
+        if (!LooksLikeLocalAsrLyrics(fileName, cues, plannedProfile)) return null;
         var stem = Path.GetFileNameWithoutExtension(fileName)
             .Replace(".local-asr.", " ", StringComparison.OrdinalIgnoreCase)
             .Replace("_", " ", StringComparison.Ordinal)
@@ -3569,11 +3572,11 @@ public sealed class ConfiguredTranslator : ISubtitleTranslator
             TranslationPromptPreset.SongLyrics);
     }
 
-    private static bool LooksLikeLocalAsrLyrics(string fileName, IReadOnlyList<SubtitleCue> cues) =>
-        // Single source of truth: the same detector the ASR planner uses to pick a timing profile.
-        // Keeping one heuristic means the LLM resegmentation preset and the cue-timing profile can
-        // never disagree about whether a clip is a song.
-        SubtitleTimingProfileDetector.Detect(fileName, cues) is SubtitleTimingProfile.Lyrics or SubtitleTimingProfile.JapaneseLyrics;
+    internal static bool LooksLikeLocalAsrLyrics(string fileName, IReadOnlyList<SubtitleCue> cues, SubtitleTimingProfile? plannedProfile) =>
+        // The profile the cues were planned with, when known: detecting again from the written
+        // cues reads a shape the profile itself produced. Otherwise the same detector the ASR
+        // planner uses. Mirror of Swift looksLikeLocalASRLyrics.
+        (plannedProfile ?? SubtitleTimingProfileDetector.Detect(fileName, cues)) is SubtitleTimingProfile.Lyrics or SubtitleTimingProfile.JapaneseLyrics;
 
     private static bool ShouldRetrySourceLanguageLeakage(
         TranslationOutputQualityVerdict verdict,
@@ -3617,11 +3620,12 @@ public sealed class ConfiguredTranslator : ISubtitleTranslator
     private static bool ShouldResegmentLocalAsr(
         string fileName,
         IReadOnlyList<SubtitleCue> cues,
-        TranslationPromptAdvice? advice)
+        TranslationPromptAdvice? advice,
+        SubtitleTimingProfile? plannedProfile)
     {
         if (cues.Count == 0) return false;
         if (advice?.Preset == TranslationPromptPreset.SongLyrics) return true;
-        if (advice is null && LooksLikeLocalAsrLyrics(fileName, cues)) return true;
+        if (advice is null && LooksLikeLocalAsrLyrics(fileName, cues, plannedProfile)) return true;
         return LooksLikeAutoCaption(cues);
     }
 

@@ -3346,10 +3346,10 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         cues = Self.sanitizedSourceCuesForTranslation(cues, sourceLanguageCode: context.sourceLanguage)
         var advice = try await makeTranslationPromptAdvice(cues: cues, context: context, lyricsReference: lyrics)
         if advice == nil, isLocalASRSource {
-            advice = Self.localASRLyricsFallbackAdvice(fileName: srtFile.lastPathComponent, cues: cues)
+            advice = Self.localASRLyricsFallbackAdvice(fileName: srtFile.lastPathComponent, cues: cues, context: context)
         }
         let shouldResegment = isLocalASRSource
-            ? sourceLooksLikeAutoCaption || Self.shouldResegmentLocalASR(fileName: srtFile.lastPathComponent, cues: cues, advice: advice)
+            ? sourceLooksLikeAutoCaption || Self.shouldResegmentLocalASR(fileName: srtFile.lastPathComponent, cues: cues, advice: advice, context: context)
             : settings.smartTranslationPromptsEnabled && (sourceLooksLikeAutoCaption || Self.looksLikeAutoCaption(cues))
         if shouldResegment {
             let reseg = try await resegmentForReadability(
@@ -3457,7 +3457,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         // planner chose the lyrics preset, or a local-ASR source was timed with a lyric
         // profile (same detector as the ASR planner).
         let keepsLineStructure = advice?.preset == .songLyrics
-            || (isLocalASRSource && Self.looksLikeLocalASRLyrics(fileName: srtFile.lastPathComponent, cues: cues))
+            || (isLocalASRSource && Self.looksLikeLocalASRLyrics(fileName: srtFile.lastPathComponent, cues: cues, context: context))
         let readable = SubtitleReadabilityPass.applyTrackingOrigins(
             cues: cues,
             translatedLines: translatedLines,
@@ -3874,9 +3874,10 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
 
     private static func localASRLyricsFallbackAdvice(
         fileName: String,
-        cues: [SubtitleCue]
+        cues: [SubtitleCue],
+        context: TranslationContext
     ) -> TranslationPromptAdvice? {
-        guard looksLikeLocalASRLyrics(fileName: fileName, cues: cues) else { return nil }
+        guard looksLikeLocalASRLyrics(fileName: fileName, cues: cues, context: context) else { return nil }
         let stem = subtitleOutputStem(fileName)
             .replacingOccurrences(of: ".local-asr.", with: " ")
             .replacingOccurrences(of: "_", with: " ")
@@ -3926,11 +3927,12 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         )
     }
 
-    private static func looksLikeLocalASRLyrics(fileName: String, cues: [SubtitleCue]) -> Bool {
-        // Single source of truth: the same detector the ASR planner uses to pick a timing profile.
-        // Keeping one heuristic means the LLM resegmentation preset and the cue-timing profile can
-        // never disagree about whether a clip is a song.
-        let profile = SubtitleTimingProfileDetector.detect(fileName: fileName, cues: cues)
+    static func looksLikeLocalASRLyrics(fileName: String, cues: [SubtitleCue], context: TranslationContext) -> Bool {
+        // The profile the cues were planned with, when the pipeline knows it: detecting again from
+        // the written cues reads a shape the profile itself produced (a talk timed for speech
+        // can read as lyrics). Otherwise the same detector the ASR planner uses.
+        let profile = context.sourceTimingProfile.flatMap(SubtitleTimingProfile.init(rawValue:))
+            ?? SubtitleTimingProfileDetector.detect(fileName: fileName, cues: cues)
         return profile == .lyrics || profile == .japaneseLyrics
     }
 
@@ -4241,13 +4243,14 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
     private static func shouldResegmentLocalASR(
         fileName: String,
         cues: [SubtitleCue],
-        advice: TranslationPromptAdvice?
+        advice: TranslationPromptAdvice?,
+        context: TranslationContext
     ) -> Bool {
         guard !cues.isEmpty else { return false }
         if advice?.preset == .songLyrics {
             return true
         }
-        if advice == nil, looksLikeLocalASRLyrics(fileName: fileName, cues: cues) {
+        if advice == nil, looksLikeLocalASRLyrics(fileName: fileName, cues: cues, context: context) {
             return true
         }
         return looksLikeAutoCaption(cues)

@@ -373,6 +373,7 @@ public final class PipelineRunner {
         info: VideoInfo,
         settings: AppSettings,
         sourceLanguage: String?,
+        timingProfile: SubtitleTimingProfile?,
         id: UUID,
         generation: Int,
         control: TaskControlToken
@@ -385,7 +386,8 @@ public final class PipelineRunner {
             title: info.title,
             uploader: info.uploader,
             mediaDurationSeconds: PlatformSubtitleQualityGate.parseDurationSeconds(info.durationText),
-            languageCode: sourceLanguage ?? TranslationContext.sourceLanguageIdentifier(fromSubtitleFile: sourceSubtitle)
+            languageCode: sourceLanguage ?? TranslationContext.sourceLanguageIdentifier(fromSubtitleFile: sourceSubtitle),
+            timingProfile: timingProfile
         )
         let stage = lyricsReferenceStage
         // The status shows only once LRCLIB is really asked (a song with a title).
@@ -1562,12 +1564,15 @@ public final class PipelineRunner {
         // The translator of this run; asked first whether it can take reference lyrics.
         let translator = makeTranslator(settings)
         // 2a. 参考公开歌词（只对识别出来的歌曲）：在占翻译空位之前查，查不到照常翻译。
+        // The profile this Mac's recognition planned the source with, when it still is that file.
+        let plannedTimingProfile = context.asr.local?.plannedTimingProfile(forSubtitle: sourceSubtitle)
         let lyricsReference = await lookUpLyricsReferenceIfNeeded(
             translator: translator,
             sourceSubtitle: sourceSubtitle,
             info: info,
             settings: settings,
             sourceLanguage: primarySubtitleTrack?.languageCode,
+            timingProfile: plannedTimingProfile,
             id: id,
             generation: generation,
             control: control
@@ -1596,7 +1601,8 @@ public final class PipelineRunner {
             }
             await notePaidStageStarting(.translation, id: id, generation: generation)
             guard ensureRunActive(context) else { return }
-            let translationContext = settings.makeTranslationContext(sourceLanguage: primarySubtitleTrack?.languageCode)
+            var translationContext = settings.makeTranslationContext(sourceLanguage: primarySubtitleTrack?.languageCode)
+            translationContext.sourceTimingProfile = plannedTimingProfile?.rawValue
             let onProgress: @Sendable (Double) -> Void = { [weak self] p in
                 Task { @MainActor in
                     self?.update(id, generation: generation) {

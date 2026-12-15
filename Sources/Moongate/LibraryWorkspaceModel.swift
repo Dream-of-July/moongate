@@ -416,6 +416,8 @@ final class LibraryWorkspaceModel: ObservableObject {
     @Published private(set) var exportJobs: [QueueManager.ExportJob] = []
     /// Items whose subtitle correction is being written (M3c).
     @Published var revisingSubtitleItemIDs: Set<UUID> = []
+    /// Versions whose subtitle times were checked for the old `--vad` clock drift this session.
+    var clockRepairCheckedVersionIDs: Set<UUID> = []
 
     let appModel: ViewModel
     let store: LibraryStore

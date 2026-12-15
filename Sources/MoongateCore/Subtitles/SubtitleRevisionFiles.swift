@@ -296,6 +296,17 @@ public enum SubtitleRevisionMark {
         return updated
     }
 
+    /// `item` after the subtitle times of version `versionID` were put back on the
+    /// video's clock at `now` (`LocalASRSubtitleClockRepair`): a burned video made
+    /// before still shows the old times, so it is marked like a corrected subtitle.
+    public static func recordingRetiming(
+        in item: LibraryItem,
+        versionID: UUID,
+        at now: Date = Date()
+    ) -> LibraryItem? {
+        recordingScreenTextEdit(in: item, versionID: versionID, at: now)
+    }
+
     /// The version's `subtitlesRevisedAt` after a save at `now`. With every
     /// cue back to what was produced, a burned video made before the first
     /// correction matches again, so the mark goes, unless the on-screen text

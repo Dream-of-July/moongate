@@ -18,6 +18,8 @@ public struct LocalASRSourcePlanRecord: Codable, Equatable, Sendable {
     public let videoFileName: String
     public let audioActivity: ASRAudioActivity?
     public let createdAt: Date
+    /// The timing profile the cues were planned with. nil in records written before it was kept.
+    public let timingProfile: SubtitleTimingProfile?
 
     public init(
         cuePlannerVersion: Int,
@@ -26,7 +28,8 @@ public struct LocalASRSourcePlanRecord: Codable, Equatable, Sendable {
         transcriptSHA256: String,
         videoFileName: String,
         audioActivity: ASRAudioActivity?,
-        createdAt: Date = Date()
+        createdAt: Date = Date(),
+        timingProfile: SubtitleTimingProfile? = nil
     ) {
         self.cuePlannerVersion = cuePlannerVersion
         self.sourceSRTSHA256 = sourceSRTSHA256
@@ -35,6 +38,7 @@ public struct LocalASRSourcePlanRecord: Codable, Equatable, Sendable {
         self.videoFileName = videoFileName
         self.audioActivity = audioActivity
         self.createdAt = createdAt
+        self.timingProfile = timingProfile
     }
 }
 
@@ -77,6 +81,7 @@ public struct LocalASRSourcePlanStore: Sendable {
         transcriptCacheKey cacheKey: String,
         videoFileName: String,
         audioActivity: ASRAudioActivity?,
+        timingProfile: SubtitleTimingProfile? = nil,
         plannerVersion: Int = LocalASRCuePlanner.version,
         createdAt: Date = Date()
     ) throws -> LocalASRSourcePlanRecord? {
@@ -91,10 +96,17 @@ public struct LocalASRSourcePlanStore: Sendable {
             transcriptSHA256: try ASRModelStore.sha256(of: entry.transcriptURL),
             videoFileName: videoFileName,
             audioActivity: audioActivity,
-            createdAt: createdAt
+            createdAt: createdAt,
+            timingProfile: timingProfile
         )
         try write(record)
         return record
+    }
+
+    /// The profile `subtitle` was planned with, while its bytes are exactly what was planned.
+    public func plannedTimingProfile(forSubtitle subtitle: URL) -> SubtitleTimingProfile? {
+        guard let data = try? Data(contentsOf: subtitle) else { return nil }
+        return record(forSubtitleData: data)?.timingProfile
     }
 
     public func record(forSubtitleData data: Data) -> LocalASRSourcePlanRecord? {
@@ -121,10 +133,13 @@ public struct LocalASRSourcePlanStore: Sendable {
         guard let entry = try? cacheStore.readEntry(cacheKey: record.transcriptCacheKey),
               let transcriptSHA = try? ASRModelStore.sha256(of: entry.transcriptURL),
               transcriptSHA == record.transcriptSHA256,
-              let transcript = try? cacheStore.readTranscript(entry: entry) else {
+              let transcript = try? cacheStore.readTranscript(entry: entry),
+              // Words on whisper's shortened VAD clock: re-planning would write the same wrong
+              // times again. The clock repair moves the file's times instead.
+              !LocalASRTranscriptClock.isDrifted(transcript) else {
             return .transcriptUnavailable
         }
-        let cues = ASRTranscriptMapper.sourceCues(
+        let (cues, timingProfile) = ASRTranscriptMapper.plannedSourceCues(
             from: transcript,
             fileName: record.videoFileName,
             audioActivity: record.audioActivity
@@ -146,7 +161,8 @@ public struct LocalASRSourcePlanStore: Sendable {
             transcriptCacheKey: record.transcriptCacheKey,
             transcriptSHA256: record.transcriptSHA256,
             videoFileName: record.videoFileName,
-            audioActivity: record.audioActivity
+            audioActivity: record.audioActivity,
+            timingProfile: timingProfile
         ))
         return changed ? .refreshed : .upToDate
     }
