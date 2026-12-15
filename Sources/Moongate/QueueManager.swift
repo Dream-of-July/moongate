@@ -420,6 +420,12 @@ final class QueueManager: ObservableObject {
         runner.resume(id)
     }
 
+    /// The person said yes to the paid step the task stopped before.
+    @discardableResult
+    func confirmPaid(_ id: UUID) -> Bool {
+        runner.continueAfterConfirmation(id)
+    }
+
     func cancel(_ id: UUID) {
         runner.cancel(id)
     }

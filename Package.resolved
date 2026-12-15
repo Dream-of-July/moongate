@@ -1,6 +1,15 @@
 {
-  "originHash" : "f7549f9483f4db91fc587d97634ec2f2a3a8c3ec60cb041ca52cd3369fe7d429",
+  "originHash" : "910aa67f6cdea221c435b2d9e51701dd28af3f2227c21cd3a1d43371da7763c8",
   "pins" : [
+    {
+      "identity" : "iroh-ffi",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/n0-computer/iroh-ffi",
+      "state" : {
+        "revision" : "66a8d619a4d791d458d582f312df6e0ab42bc541",
+        "version" : "1.2.0"
+      }
+    },
     {
       "identity" : "sparkle",
       "kind" : "remoteSourceControl",

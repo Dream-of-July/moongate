@@ -1,5 +1,6 @@
 import AppKit
 import MoongateCore
+import MoongateRemoteHost
 import SwiftUI
 import UserNotifications
 
@@ -9,6 +10,8 @@ struct MoongateApp: App {
     @StateObject private var model: ViewModel
     // 0.7 i18n：运行时界面语言切换器。持久化权威是 AppSettings.appLanguage，运行时权威是 localizer。
     @StateObject private var localizer: Localizer
+    /// The iPhone connection. Off until a phone is paired; see `RemoteHostController`.
+    @StateObject private var remote = RemoteHostController()
 
     init() {
         // SEC-CRED-001：在任何 AppSettings.load()（ViewModel/Localizer 初始化即会触发）之前注入
@@ -28,10 +31,12 @@ struct MoongateApp: App {
         Window(localizer.t(L.App.title), id: "main") {
             ContentView(model: model)
                 .environmentObject(localizer)
+                .environmentObject(remote)
                 .background(WindowAccessor())
                 .onAppear {
                     appDelegate.model = model
                     appDelegate.localizer = localizer
+                    appDelegate.remote = remote
                 }
         }
         .defaultSize(width: 1180, height: 760)
@@ -116,6 +121,7 @@ struct MoongateApp: App {
         Window(localizer.t(L.App.settingsWindowTitle), id: "settings") {
             SettingsView(model: model)
                 .environmentObject(localizer)
+                .environmentObject(remote)
                 .onDisappear {
                     // 关闭设置窗口：复位 showSettings 并消费挂起动作（登录 / 组件安装）。
                     model.showSettings = false
@@ -332,6 +338,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     weak var localizer: Localizer?
+    weak var remote: RemoteHostController?
     private var keepAwake: QueueKeepAwake?
     private var dockProgress: DockProgressController?
 
@@ -395,6 +402,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// to resume next time. Only a force quit, a crash or a power loss leaves job records.
     func applicationWillTerminate(_ notification: Notification) {
         model?.queue.runner.jobRecorder?.discardForGracefulQuit()
+        // Tells the paired phones the Mac is going away; best effort, the
+        // process ends right after.
+        remote?.stop()
     }
 }
 

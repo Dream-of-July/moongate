@@ -391,6 +391,8 @@ final class AddQueue {
     /// What the file holds, so only a change to the links is written.
     @ObservationIgnored private var savedRequests: [PendingAddStore.Request] = []
     @ObservationIgnored private var hasRestoredPending = false
+    /// The links from the last run are back, so an add no longer reads the file.
+    var isRestored: Bool { hasRestoredPending }
     @ObservationIgnored private var pendingIsReadOnly = false
     @ObservationIgnored private let isBusy: @MainActor () -> Bool
     @ObservationIgnored private let cancelCurrent: @MainActor () -> Void

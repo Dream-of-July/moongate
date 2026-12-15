@@ -1,0 +1,264 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		7E3A0C1D9C30000000000011 /* MoongateRemoteKit in Frameworks */ = {isa = PBXBuildFile; productRef = 7E3A0C1D9C30000000000012 /* MoongateRemoteKit */; };
+		7E3A0C1D9C30000000000013 /* MoongateRemoteCore in Frameworks */ = {isa = PBXBuildFile; productRef = 7E3A0C1D9C30000000000014 /* MoongateRemoteCore */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		7E3A0C1D9C3000000000000C /* MoongateCompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MoongateCompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		7E3A0C1D9C30000000000006 /* MoongateCompanion */ = {isa = PBXFileSystemSynchronizedRootGroup; path = MoongateCompanion; sourceTree = "<group>"; };
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		7E3A0C1D9C30000000000009 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7E3A0C1D9C30000000000011 /* MoongateRemoteKit in Frameworks */,
+				7E3A0C1D9C30000000000013 /* MoongateRemoteCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		7E3A0C1D9C30000000000003 = {
+			isa = PBXGroup;
+			children = (
+				7E3A0C1D9C30000000000006 /* MoongateCompanion */,
+				7E3A0C1D9C3000000000000B /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		7E3A0C1D9C3000000000000B /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				7E3A0C1D9C3000000000000C /* MoongateCompanion.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		7E3A0C1D9C3000000000000A /* MoongateCompanion */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7E3A0C1D9C30000000000007 /* Build configuration list for PBXNativeTarget "MoongateCompanion" */;
+			buildPhases = (
+				7E3A0C1D9C30000000000002 /* Sources */,
+				7E3A0C1D9C30000000000009 /* Frameworks */,
+				7E3A0C1D9C30000000000004 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				7E3A0C1D9C30000000000006 /* MoongateCompanion */,
+			);
+			name = MoongateCompanion;
+			packageProductDependencies = (
+				7E3A0C1D9C30000000000012 /* MoongateRemoteKit */,
+				7E3A0C1D9C30000000000014 /* MoongateRemoteCore */,
+			);
+			productName = MoongateCompanion;
+			productReference = 7E3A0C1D9C3000000000000C /* MoongateCompanion.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		7E3A0C1D9C30000000000008 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2720;
+				LastUpgradeCheck = 2720;
+			};
+			buildConfigurationList = 7E3A0C1D9C30000000000001 /* Build configuration list for PBXProject "MoongateCompanion" */;
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				"zh-Hans",
+				Base,
+			);
+			mainGroup = 7E3A0C1D9C30000000000003;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				7E3A0C1D9C30000000000005 /* XCLocalSwiftPackageReference ".." */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 7E3A0C1D9C3000000000000B /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				7E3A0C1D9C3000000000000A /* MoongateCompanion */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		7E3A0C1D9C30000000000004 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		7E3A0C1D9C30000000000002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		7E3A0C1D9C3000000000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		7E3A0C1D9C30000000000010 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		7E3A0C1D9C3000000000000F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_PREVIEWS = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "月之门";
+				INFOPLIST_KEY_NSCameraUsageDescription = "扫描 Mac 上的配对二维码";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "在同一 Wi-Fi 下直接连接你的 Mac，播放更快";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = "";
+				INFOPLIST_KEY_UIStatusBarStyle = UIStatusBarStyleDefault;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.moongate.companion.qy7";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		7E3A0C1D9C3000000000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_PREVIEWS = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "月之门";
+				INFOPLIST_KEY_NSCameraUsageDescription = "扫描 Mac 上的配对二维码";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "在同一 Wi-Fi 下直接连接你的 Mac，播放更快";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = "";
+				INFOPLIST_KEY_UIStatusBarStyle = UIStatusBarStyleDefault;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.moongate.companion.qy7";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		7E3A0C1D9C30000000000001 /* Build configuration list for PBXProject "MoongateCompanion" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7E3A0C1D9C3000000000000D /* Debug */,
+				7E3A0C1D9C30000000000010 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7E3A0C1D9C30000000000007 /* Build configuration list for PBXNativeTarget "MoongateCompanion" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7E3A0C1D9C3000000000000F /* Debug */,
+				7E3A0C1D9C3000000000000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		7E3A0C1D9C30000000000005 /* XCLocalSwiftPackageReference ".." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ..;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		7E3A0C1D9C30000000000012 /* MoongateRemoteKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = MoongateRemoteKit;
+		};
+		7E3A0C1D9C30000000000014 /* MoongateRemoteCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = MoongateRemoteCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 7E3A0C1D9C30000000000008 /* Project object */;
+}

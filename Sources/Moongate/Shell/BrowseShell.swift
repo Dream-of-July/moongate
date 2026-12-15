@@ -1,5 +1,6 @@
 import AppKit
 import MoongateCore
+import MoongateRemoteHost
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -25,6 +26,7 @@ struct BrowseShell: View {
     @State private var heldNotices: [String] = []
     @State private var showsActivity = false
     @EnvironmentObject private var localizer: Localizer
+    @EnvironmentObject private var remote: RemoteHostController
 
     init(model: ViewModel, workspace: LibraryWorkspaceModel, localizer: Localizer) {
         self.model = model
@@ -83,6 +85,7 @@ struct BrowseShell: View {
         .onAppear {
             adds.didSettle = { addDidSettle($0) }
             forwardNotice(model.enqueueNotice)
+            remote.attach(AppRemoteBridge(model: model, workspace: workspace, adds: adds))
         }
         .onChange(of: model.enqueueNotice) { _, notice in forwardNotice(notice) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
