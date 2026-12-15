@@ -220,20 +220,34 @@ struct LocalRecognitionTaskSetupSheet: View {
         start(modelID: entry.id)
     }
 
+    /// A model added from a Hugging Face link is downloaded again from its link: the
+    /// built-in installer does not know its id.
     private func retry() {
         let modelID = download.modelID
+        let link = download.request?.addedFromLink
         download.acknowledge()
-        if let modelID { start(modelID: modelID) } else { install() }
+        if let link {
+            start(modelID: link.modelID, addedFromLink: link)
+        } else if let modelID {
+            start(modelID: modelID)
+        } else {
+            install()
+        }
     }
 
-    private func start(modelID: String) {
+    private func start(modelID: String, addedFromLink link: HuggingFaceModelMetadata? = nil) {
         guard !download.isRunning else { return }
         let storeURL = storeURL
         let model = model
+        var request = request
+        request.addedFromLink = link
         download.start(
             modelID: modelID,
             request: request,
             install: { modelID, progress in
+                if let link {
+                    return try await HuggingFaceModelImporter.install(link, modelsDirectory: storeURL, progress: progress)
+                }
                 let installer = ASRModelLibrary(directoryURL: storeURL).installer()
                 return try await installer.installModel(id: modelID, progress: progress)
             },

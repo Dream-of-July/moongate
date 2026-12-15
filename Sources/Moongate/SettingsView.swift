@@ -60,7 +60,7 @@ struct SettingsLoginRequest: Identifiable, Equatable {
     var id: String { site }
 }
 
-/// 独立设置窗口：顶部五个标签页，每页一张系统分组表单。
+/// 独立设置窗口：左边一栏五页，每页一张系统分组表单。
 /// 草稿只是输入缓冲：普通设置短暂防抖后保存；凭证改动要由明确动作（保存、回车、离开输入框、
 /// 切换分区、关闭窗口）提交。各分区的内容在 Settings*Pane.swift 里。
 struct SettingsView: View {
@@ -141,8 +141,9 @@ struct SettingsView: View {
         lifecycleBound(draftBound(settingsRoot))
     }
 
-    /// 宽度固定，高度可在 480–720 之间拉；不能最小化，也不能全屏（App.swift 的 defaultSize 同一组数）。
-    /// 窗口标题跟着当前页走。
+    /// 像系统设置那样左边一栏列出五页（图标加名称），右边是当前页。Window 场景里标签栏式的
+    /// TabView 只显示文字，侧边栏式才带图标。宽度固定，高度可在 480–720 之间拉；不能最小化，
+    /// 也不能全屏（App.swift 的 defaultSize 同一组数）。窗口标题跟着当前页走。
     private var settingsRoot: some View {
         TabView(selection: paneSelection) {
             ForEach(SettingsPane.allCases) { pane in
@@ -158,6 +159,9 @@ struct SettingsView: View {
                 .badge(pane == .general && updater.updateAvailable ? 1 : 0)
             }
         }
+        .tabViewStyle(.sidebarAdaptable)
+        // 五页总是都看得见，像系统设置：没有收起侧边栏的按钮。
+        .toolbar(removing: .sidebarToggle)
         .frame(width: Layout.settingsWidth)
         .frame(minHeight: Layout.settingsMinHeight, idealHeight: Layout.settingsIdealHeight, maxHeight: Layout.settingsMaxHeight)
         .navigationTitle(paneSelection.wrappedValue.title(localizer))
@@ -183,7 +187,12 @@ struct SettingsView: View {
                 absorbExternalSettingsChange(from: oldValue, to: newValue)
             }
             .onChange(of: draft.appLanguage) {
-                localizer.setLanguage(AppLanguage(rawValue: draft.appLanguage) ?? .auto)
+                let language = AppLanguage(rawValue: draft.appLanguage) ?? .auto
+                localizer.setLanguage(language)
+                // The system translation status line is worded by the core: switch it now
+                // (not when the setting is saved) and word the line again.
+                CoreL10n.setAppLanguage(language)
+                refreshDraftRuntimeReadiness()
             }
             .onChange(of: draft.translationTargetLanguage) {
                 refreshDraftRuntimeReadiness()

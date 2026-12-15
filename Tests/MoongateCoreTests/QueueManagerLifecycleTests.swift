@@ -613,7 +613,7 @@ final class QueueManagerLifecycleTests: XCTestCase {
         XCTAssertFalse(queue.pause(id))
         queue.retry(id)
         XCTAssertTrue((try XCTUnwrap(queue.items.first { $0.id == id })).stage == QueueManager.ItemStage.cancelling)
-        queue.clearFinished()
+        queue.runner.clearFinished()
         XCTAssertEqual(queue.items.count, 1)
 
         // The fake completes successfully after cancellation; cancellation must still win.

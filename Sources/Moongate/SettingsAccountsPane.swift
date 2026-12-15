@@ -43,7 +43,8 @@ extension SettingsView {
         let isSignedIn: Bool = siteLoginStates[site.key] == .ready
         return LabeledContent {
             if isSignedIn {
-                Button(localizer.t(L.Settings.signOut), role: .destructive) {
+                // 行内按钮只是打开确认框，红色的「破坏性」样式留给确认框里的按钮。
+                Button(localizer.t(L.Settings.signOut)) {
                     pendingSignOutSiteKey = site.key
                     showSignOutConfirm = true
                 }

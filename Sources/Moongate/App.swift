@@ -280,16 +280,46 @@ private struct StartAllCommandButton: View {
     }
 }
 
-/// 退出确认文案：队列里有未到终态（含已暂停）的任务时给出提示，否则返回 nil。
-@MainActor
-private func abortConfirmationMessage(for model: ViewModel, localizer: Localizer) -> String? {
-    let count = model.queue.openTaskCount
-    guard count > 0 else { return nil }
-    let paused = model.queue.pausedOpenTaskCount
-    if paused > 0 {
-        return localizer.t(L.App.abortPausedTasks, count, paused)
+/// 退出确认的两句话：队列里有未到终态（含已暂停）的任务，或识别模型还在下载时给出，否则为 nil。
+/// 任务优先说；模型也在下载时，补充说明里再加一句下载会怎样。
+struct QuitConfirmation: Equatable {
+    let message: String
+    let informativeText: String
+
+    static func make(
+        openTasks: Int,
+        pausedTasks: Int,
+        modelDownloading: Bool,
+        language: ResolvedLanguage
+    ) -> QuitConfirmation? {
+        let downloadNote = LocalizedStrings.string(L.App.abortModelDownloadInformativeText, language: language)
+        guard openTasks > 0 else {
+            guard modelDownloading else { return nil }
+            return QuitConfirmation(
+                message: LocalizedStrings.string(L.App.abortModelDownload, language: language),
+                informativeText: downloadNote
+            )
+        }
+        let message = pausedTasks > 0
+            ? LocalizedStrings.format(L.App.abortPausedTasks, language: language, [openTasks, pausedTasks])
+            : LocalizedStrings.format(L.App.abortRunningTasks, language: language, [openTasks])
+        var informative = LocalizedStrings.string(L.App.abortInformativeText, language: language)
+        if modelDownloading {
+            informative += (language == .en ? " " : "") + downloadNote
+        }
+        return QuitConfirmation(message: message, informativeText: informative)
     }
-    return localizer.t(L.App.abortRunningTasks, count)
+}
+
+@MainActor
+private func quitConfirmation(for model: ViewModel, localizer: Localizer) -> QuitConfirmation? {
+    QuitConfirmation.make(
+        openTasks: model.queue.openTaskCount,
+        pausedTasks: model.queue.pausedOpenTaskCount,
+        // 下载到一半退出不会丢：已经下好的部分留着，下次接着下。但得先问一句。
+        modelDownloading: LocalRecognitionModelDownload.shared.isRunning,
+        language: localizer.resolved
+    )
 }
 
 /// 退出前的确认弹窗。返回 true 表示用户选择退出。
@@ -297,10 +327,10 @@ private func abortConfirmationMessage(for model: ViewModel, localizer: Localizer
 /// 叫"Cancel"时才把 Esc 交给它，中文标题拿不到，所以弹窗期间自己把 Esc
 /// 接到"取消"上：Esc 和回车都不会退出。
 @MainActor
-private func confirmAbortDownload(message: String, localizer: Localizer) -> Bool {
+private func confirmAbortDownload(_ confirmation: QuitConfirmation, localizer: Localizer) -> Bool {
     let alert = NSAlert()
-    alert.messageText = message
-    alert.informativeText = localizer.t(L.App.abortInformativeText)
+    alert.messageText = confirmation.message
+    alert.informativeText = confirmation.informativeText
     alert.alertStyle = .warning
     let cancel = alert.addButton(withTitle: localizer.t(L.Common.cancel))
     let quit = alert.addButton(withTitle: localizer.t(L.App.abortTasks))
@@ -445,10 +475,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let model, let localizer, let message = abortConfirmationMessage(for: model, localizer: localizer) else {
+        guard let model, let localizer, let confirmation = quitConfirmation(for: model, localizer: localizer) else {
             return .terminateNow
         }
-        guard confirmAbortDownload(message: message, localizer: localizer) else { return .terminateCancel }
+        guard confirmAbortDownload(confirmation, localizer: localizer) else { return .terminateCancel }
         abortAllTasks(model)
         return .terminateNow
     }

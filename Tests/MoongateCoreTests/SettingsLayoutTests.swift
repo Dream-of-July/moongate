@@ -50,6 +50,27 @@ final class SettingsLayoutTests: XCTestCase {
         XCTAssertTrue(sheet.contains("isForTask"))
     }
 
+    /// The capability sheet also opens on the main window, where Settings is not open.
+    func testTheDownloadingLineDoesNotTalkAboutSettings() {
+        let words: [ResolvedLanguage: String] = [.en: "Settings", .zhHans: "设置", .zhHant: "設定"]
+        for (language, word) in words {
+            let line = LocalizedStrings.string(L.Settings.localRecognitionDownloadingDetail, language: language)
+            XCTAssertFalse(line.contains(word), "\(language.rawValue): \(line)")
+        }
+    }
+
+    /// Switching the interface language words the system translation line again, in the
+    /// new language: the core wrote it, so the core's language changes first.
+    func testSwitchingTheLanguageRewordsTheTranslationStatusLine() throws {
+        let view = settingsSource("SettingsView.swift")
+        let handler = try XCTUnwrap(view.components(separatedBy: ".onChange(of: draft.appLanguage) {").dropFirst().first)
+        let end = try XCTUnwrap(handler.range(of: ".onChange("))
+        let body = handler[..<end.lowerBound]
+        let core = try XCTUnwrap(body.range(of: "CoreL10n.setAppLanguage(language)"))
+        let refresh = try XCTUnwrap(body.range(of: "refreshDraftRuntimeReadiness()"))
+        XCTAssertLessThan(core.lowerBound, refresh.lowerBound)
+    }
+
     // MARK: Components summary
 
     func testTheComponentsRowIsOneLineWithTheOldestCheck() {
@@ -75,6 +96,42 @@ final class SettingsLayoutTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.string(L.Components.checkNow, language: .zhHans), "立即检查")
     }
 
+    /// The Details sheet writes the last check in the interface language, as Storage does.
+    func testTheLastCheckDateFollowsTheInterfaceLanguage() {
+        let date = Date(timeIntervalSince1970: 1_000_000_000)
+        let english = DownloadComponentRowState.checkDateText(date, language: .en)
+        let chinese = DownloadComponentRowState.checkDateText(date, language: .zhHans)
+        XCTAssertTrue(english.contains("2001"), english)
+        XCTAssertFalse(english.contains("年"), english)
+        XCTAssertTrue(chinese.contains("年"), chinese)
+        XCTAssertFalse(settingsSource("Components/DownloadComponentRows.swift").contains(".formatted(date:"),
+                       "the system language is not the interface language")
+    }
+
+    /// A row button that only opens a confirmation is not red; the confirmation's button is.
+    func testRowButtonsThatOnlyAskFirstAreNotDestructive() {
+        let accounts = settingsSource("SettingsAccountsPane.swift")
+        XCTAssertEqual(accounts.components(separatedBy: "Button(localizer.t(L.Settings.signOut), role: .destructive)").count - 1, 1,
+                       "only the confirmation's Sign Out is destructive")
+        let remote = settingsSource("SettingsRemoteSection.swift")
+        XCTAssertEqual(remote.components(separatedBy: "Button(localizer.t(L.Remote.remove), role: .destructive)").count - 1, 1,
+                       "only the confirmation's Remove is destructive")
+        XCTAssertTrue(remote.contains("Button(localizer.t(L.Remote.remove)) {"))
+    }
+
+    /// English buttons are in title case, one spelling per action, with typographic
+    /// apostrophes in Settings.
+    func testEnglishButtonsUseTitleCaseAndSettingsUseCurlyApostrophes() {
+        func en(_ key: String) -> String { LocalizedStrings.string(key, language: .en) }
+        XCTAssertEqual(en(L.Settings.appleActionRefresh), en(L.Settings.localRecognitionRecheck))
+        XCTAssertEqual(en(L.Settings.localRecognitionCancelDownload), en(L.Models.cancelDownload))
+        XCTAssertEqual(en(L.Settings.appleActionOpenLanguageSettings), "Open Language Settings")
+        XCTAssertEqual(en(L.Settings.localRecognitionDownloadEnable), "Download and Enable")
+        for (key, value) in LocalizedStrings.table(for: .en) where key.hasPrefix("L.Settings.") {
+            XCTAssertFalse(value.contains("'"), "\(key): \(value)")
+        }
+    }
+
     // MARK: Window
 
     func testTheWindowIsFixedWidthRemembersItsPageAndTitlesItself() {
@@ -89,7 +146,10 @@ final class SettingsLayoutTests: XCTestCase {
         let deepLink = view.range(of: "applyPendingSettingsPane()\n")
         XCTAssertNotNil(restore)
         if let restore, let deepLink { XCTAssertLessThan(restore.lowerBound, deepLink.lowerBound) }
-        XCTAssertEqual(Layout.settingsWidth, 680)
+        // The pages are listed in a sidebar with their symbols, as in System Settings: the
+        // window is the old 680 page plus about 200 for the sidebar.
+        XCTAssertTrue(view.contains(".tabViewStyle(.sidebarAdaptable)"))
+        XCTAssertEqual(Layout.settingsWidth, 880)
         XCTAssertTrue(settingsSource("App.swift").contains(".defaultSize(width: Layout.settingsWidth, height: Layout.settingsIdealHeight)"))
     }
 

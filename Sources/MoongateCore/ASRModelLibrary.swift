@@ -129,6 +129,22 @@ public struct ASRModelLibrary: Sendable {
             return total + size
         }
     }
+
+    /// Bytes of half-done downloads (`.<file>.download`) in the models folder and the added
+    /// models' folder, whichever model they were for, a link whose row is gone included.
+    /// They are hidden files, so a folder size that skips hidden files leaves them out.
+    public func partialDownloadBytes() -> Int64 {
+        let fm = FileManager.default
+        return [directoryURL, customDirectoryURL].reduce(0) { total, folder in
+            let names = (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
+            return names.reduce(total) { subtotal, name in
+                guard name.hasPrefix("."), name.hasSuffix(".download") else { return subtotal }
+                let path = folder.appendingPathComponent(name, isDirectory: false).path
+                let size = (try? fm.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value ?? 0
+                return subtotal + size
+            }
+        }
+    }
 }
 
 /// Which unfinished tasks would still run a model file: deleting it would leave them

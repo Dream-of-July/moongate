@@ -108,14 +108,12 @@ final class LocalRecognitionModelDownload: ObservableObject {
                     guard let fraction = progress.fraction else { return }
                     Task { @MainActor in self?.report(fraction, runID: runID) }
                 }
-                if Task.isCancelled {
-                    self?.end(runID: runID, phase: .idle)
-                } else {
-                    self?.succeed(
-                        Outcome(modelID: modelID, installedPath: status.installedURL.path),
-                        runID: runID
-                    )
-                }
+                // A status means the file is installed, even if Cancel came during the
+                // last check: it is applied, not dropped with the model left on disk unused.
+                self?.succeed(
+                    Outcome(modelID: modelID, installedPath: status.installedURL.path),
+                    runID: runID
+                )
             } catch {
                 let cancelled = Task.isCancelled || error is CancellationError
                 self?.end(runID: runID, phase: cancelled ? .idle : .failed, failure: FailureKind.classify(error))
@@ -123,7 +121,9 @@ final class LocalRecognitionModelDownload: ObservableObject {
         }
     }
 
-    /// The explicit Cancel button. The unfinished file is not kept.
+    /// The explicit Cancel button. The unfinished file is not kept. Once the bytes are all
+    /// there and the installer is checking and moving the file, it is too late: the model
+    /// is installed and applied as if Cancel had not been pressed.
     func cancel() {
         guard let task, phase != .cancelling else { return }
         phase = .cancelling

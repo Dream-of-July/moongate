@@ -52,7 +52,8 @@ enum Layout {
     // 任务浮层：空闲和有任务时同宽，浮层不跳宽度。
     static let activityPopoverWidth: CGFloat = 380
     // 设置窗口：宽度固定，高度在这两个值之间可拉；每页在最矮时滚动，不截断。
-    static let settingsWidth: CGFloat = 680
+    // 宽度是左边的页面栏（约 200）加上页面本身（680，和以前没有侧边栏时一样宽）。
+    static let settingsWidth: CGFloat = 880
     static let settingsMinHeight: CGFloat = 480
     static let settingsIdealHeight: CGFloat = 600
     static let settingsMaxHeight: CGFloat = 720

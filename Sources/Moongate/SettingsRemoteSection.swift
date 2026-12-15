@@ -33,7 +33,8 @@ struct SettingsRemoteSection: View {
 
     private func deviceRow(_ device: RemoteHostController.Device) -> some View {
         LabeledContent {
-            Button(localizer.t(L.Remote.remove), role: .destructive) {
+            // 行内按钮只是打开确认框，红色的「破坏性」样式留给确认框里的按钮。
+            Button(localizer.t(L.Remote.remove)) {
                 pendingRemoval = device
             }
         } label: {

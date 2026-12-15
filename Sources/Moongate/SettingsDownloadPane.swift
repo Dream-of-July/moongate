@@ -63,8 +63,4 @@ extension SettingsView {
     static func subtitleOutcome(forStoredMode rawValue: String?) -> DownloadSubtitleOutcome {
         DownloadSubtitleOutcome(subtitleMode: rawValue.flatMap { ChineseSubtitleMode(rawValue: $0) } ?? .off)
     }
-
-    static func storedSubtitleMode(for outcome: DownloadSubtitleOutcome) -> ChineseSubtitleMode {
-        outcome.subtitleMode
-    }
 }
