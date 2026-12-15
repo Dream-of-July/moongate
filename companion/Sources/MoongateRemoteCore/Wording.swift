@@ -8,8 +8,8 @@ public enum RemoteWording {
     public static func status(_ stage: RemoteStage) -> String {
         switch stage {
         case .queued: return "排队中"
-        // Reading the link, fetching tools: to a person it is all getting
-        // the video.
+        // Reading the link, fetching the speech model or tools: to a person
+        // it is all getting the video.
         case .preparing: return "下载中"
         case .downloading: return "下载中"
         case .recognizing: return "识别中"
@@ -29,8 +29,9 @@ public enum RemoteWording {
     /// stage is not moving.
     public static func status(_ stage: RemoteStage, progress: Double?) -> String {
         let word = status(stage)
-        // The share while preparing is not the download's: no number yet.
-        guard let progress, progress.isFinite, isMoving(stage), stage != .preparing else { return word }
+        // Kept while preparing too: a speech-model download is long and its
+        // share is real, and the bar under the label shows it anyway.
+        guard let progress, progress.isFinite, isMoving(stage) else { return word }
         let percent = Int((min(max(progress, 0), 1) * 100).rounded(.down))
         return "\(word) \(percent)%"
     }

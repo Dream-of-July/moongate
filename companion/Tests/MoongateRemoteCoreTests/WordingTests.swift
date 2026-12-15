@@ -13,10 +13,10 @@ final class WordingTests: XCTestCase {
         XCTAssertEqual(RemoteWording.status(.recognizing), "识别中")
         XCTAssertEqual(RemoteWording.status(.translating), "翻译中")
         XCTAssertEqual(RemoteWording.status(.queued), "排队中")
-        // Getting ready reads as downloading, without a share that would
-        // jump when the real download starts.
+        // Getting ready (link, speech model, tools) reads as downloading,
+        // with its share like the bar under it.
         XCTAssertEqual(RemoteWording.status(.preparing), "下载中")
-        XCTAssertEqual(RemoteWording.status(.preparing, progress: 0.03), "下载中")
+        XCTAssertEqual(RemoteWording.status(.preparing, progress: 0.35), "下载中 35%")
         XCTAssertEqual(RemoteWording.status(.needsAttention), "需要处理")
         // Every stage has words.
         for stage in RemoteStage.allCases { XCTAssertFalse(RemoteWording.status(stage).isEmpty) }
