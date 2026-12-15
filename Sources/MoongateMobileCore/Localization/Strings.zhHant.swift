@@ -996,6 +996,7 @@ extension LocalizationTables {
         L.Models.speedRating: "速度",
         L.Models.accuracyRating: "準確度",
         L.Models.manageInRecognition: "在「語音辨識」中管理",
+        L.Models.firstModelDetail: "越大越準，也越慢。之後可以在「語音辨識」裡換。",
         L.Lyrics.settingToggle: "歌曲參考公開歌詞",
         L.Lyrics.settingFooter: "只把歌名和頻道名稱傳給 LRCLIB，不上傳聲音。",
         L.Lyrics.sourceLabel: "參考了公開歌詞",

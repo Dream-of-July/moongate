@@ -256,6 +256,75 @@ enum RecognitionModelChoice {
     }
 }
 
+/// The first model, when recognition on this Mac is set up and the settings point at none
+/// that is there. A model already on this Mac is used without asking; otherwise the person
+/// picks one to download, and that one becomes the model in use.
+enum RecognitionFirstModel {
+    /// Models already on this Mac, in the order to try them (each is checked before it is
+    /// used): the recommended one, then the largest that fits this Mac's memory, then the
+    /// rest from smallest up. Empty: nothing to use, the person picks one.
+    static func adoptionOrder(
+        onDisk: [ASRModelInfo],
+        customIDs: Set<String> = [],
+        recommendedID: String,
+        physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
+    ) -> [ASRModelInfo] {
+        func requiredMB(_ model: ASRModelInfo) -> Int {
+            customIDs.contains(model.id)
+                ? RecognitionModelPresentation.estimatedMemoryMB(fileSizeBytes: model.sizeBytes)
+                : model.memoryRequiredMB
+        }
+        let recommended = onDisk.filter { $0.id == recommendedID }
+        let others = onDisk.filter { $0.id != recommendedID }
+        let fitting = others
+            .filter { !RecognitionModelPresentation.isMemoryTight(requiredMB: requiredMB($0), physicalMemoryBytes: physicalMemoryBytes) }
+            .sorted { $0.sizeBytes > $1.sizeBytes }
+        let tight = others
+            .filter { model in !fitting.contains { $0.id == model.id } }
+            .sorted { $0.sizeBytes < $1.sizeBytes }
+        return recommended + fitting + tight
+    }
+
+    /// A row the picker can download: not one this Mac has no room for.
+    static func canDownload(_ row: RecognitionModelRow) -> Bool {
+        !row.entry.isInstalled && row.entry.installState != .insufficientDiskSpace
+    }
+
+    /// The row picked when the list opens: the recommended one, else the smallest that
+    /// fits this Mac, else the smallest there is room for. Nil when none can be downloaded.
+    static func initialSelection(_ rows: [RecognitionModelRow]) -> String? {
+        let downloadable = rows.filter(canDownload)
+        return (downloadable.first { $0.isRecommended }
+            ?? downloadable.first { !$0.isMemoryTight }
+            ?? downloadable.first)?.id
+    }
+
+    /// The selection to keep when the list is read again (a download was cancelled, or
+    /// failed): the person's own pick while it can still be downloaded.
+    static func selection(keeping current: String?, in rows: [RecognitionModelRow]) -> String? {
+        if let current, let row = rows.first(where: { $0.id == current }), canDownload(row) { return current }
+        return initialSelection(rows)
+    }
+
+    /// The settings once the picked model is downloaded: it is the model in use and
+    /// recognition is on. How subtitles are made changes only when the recognition program
+    /// is there too (`targetMode`); without it the mode is left as it was.
+    static func settings(
+        _ settings: AppSettings,
+        afterDownload outcome: LocalRecognitionModelDownload.Outcome,
+        targetMode: SubtitleRecognitionMode?
+    ) -> AppSettings {
+        var updated = settings
+        updated.localASRModelID = outcome.modelID
+        updated.localASRModelPath = outcome.installedPath
+        updated.localASREnabled = true
+        if let targetMode {
+            updated.subtitleRecognitionMode = targetMode
+        }
+        return updated
+    }
+}
+
 /// A model a reprocess can be asked to use.
 struct RecognitionModelOption: Identifiable, Equatable {
     /// The model id the option stands for; "" is "the current model".

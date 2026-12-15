@@ -271,7 +271,7 @@ struct SettingsView: View {
                     // 「其他方式」只给等着的那个任务用；从设置里直接打开时没有任务。
                     isForTask: activeQueuedCapabilityTaskID != nil,
                     onRecheck: recheckExistingLocalRecognition,
-                    onInstall: installRecommendedLocalRecognitionModel,
+                    onInstall: { installLocalRecognitionModel(id: $0, origin: .capabilitySetup) },
                     onCancel: cancelLocalRecognitionInstall,
                     onRetry: retryLocalRecognitionInstall,
                     onUseAutomatic: useAutomaticSubtitles,

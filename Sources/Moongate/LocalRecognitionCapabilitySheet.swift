@@ -5,7 +5,8 @@ import MoongateCore
 
 enum LocalRecognitionCapabilityPresentation: Equatable {
     case runtimeMissing
-    case modelRequired(sizeBytes: Int64)
+    /// No model yet: the sheet lists the models to pick one.
+    case modelRequired
     case downloading(progress: Double?)
     case cancelling
     case failed(LocalRecognitionModelDownload.FailureKind)
@@ -16,13 +17,15 @@ enum LocalRecognitionCapabilityPresentation: Equatable {
 /// 每个状态只有一个主要动作；其余出路收在「其他方式」里，而且只在为某个任务打开时才有：
 /// 没有任务时那几项点了什么都不会发生。
 /// 这里只讲结果和可选的出路，不出现内部组件名或安装诊断。
+/// 还没有模型时，列出模型让人自己挑一个再下载（推荐的那个先选好）；挑中的就是以后用的。
 struct LocalRecognitionCapabilitySheet: View {
     let presentation: LocalRecognitionCapabilityPresentation
     let canDismiss: Bool
     /// 为一个等着识别的任务打开：「其他方式」给这个任务换一种做法。
     var isForTask: Bool = false
     let onRecheck: () -> Void
-    let onInstall: () -> Void
+    /// Downloads the model picked in the list (its id) and makes it the one in use.
+    let onInstall: (String) -> Void
     let onCancel: () -> Void
     let onRetry: () -> Void
     let onUseAutomatic: () -> Void
@@ -31,16 +34,30 @@ struct LocalRecognitionCapabilitySheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var localizer: Localizer
+    @StateObject private var models = RecognitionModelList()
+    @State private var selectedModelID: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.xl) {
             header
+            if presentation == .modelRequired {
+                modelPicker
+            }
             progress
             footer
         }
         .padding(Spacing.xxl)
         .frame(width: 440)
         .interactiveDismissDisabled(!canDismiss)
+        // Read again each time the list is shown: after a cancelled or failed download the
+        // half-done file and the free space have changed.
+        .task(id: presentation == .modelRequired) {
+            guard presentation == .modelRequired else { return }
+            models.reload(directoryURL: LocalRecognitionReadiness.modelStoreURL)
+        }
+        .onChange(of: models.snapshot) { _, _ in
+            selectedModelID = RecognitionFirstModel.selection(keeping: selectedModelID, in: pickerRows)
+        }
     }
 
     // MARK: 标题与说明
@@ -54,13 +71,10 @@ struct LocalRecognitionCapabilitySheet: View {
                 detail: localizer.t(L.Settings.localRecognitionRuntimeMissingDetail),
                 image: "captions.bubble"
             )
-        case .modelRequired(let sizeBytes):
+        case .modelRequired:
             capabilityHeader(
                 title: localizer.t(L.Settings.localRecognitionModelRequiredTitle),
-                detail: localizer.t(
-                    L.Settings.localRecognitionModelRequiredDetail,
-                    ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
-                ),
+                detail: localizer.t(L.Models.firstModelDetail),
                 image: "arrow.down.circle"
             )
         case .downloading:
@@ -162,9 +176,10 @@ struct LocalRecognitionCapabilitySheet: View {
             .keyboardShortcut(.defaultAction)
         case .modelRequired:
             Button(localizer.t(L.Settings.localRecognitionDownloadEnable)) {
-                onInstall()
+                if let id = downloadableSelection { onInstall(id) }
             }
             .keyboardShortcut(.defaultAction)
+            .disabled(downloadableSelection == nil)
         case .downloading:
             Button(localizer.t(L.Settings.localRecognitionCancelDownload)) {
                 onCancel()
@@ -182,6 +197,93 @@ struct LocalRecognitionCapabilitySheet: View {
             }
             .keyboardShortcut(.defaultAction)
         }
+    }
+
+    // MARK: 选模型
+
+    /// 和「语音识别」页同一套记号：名称，下面是语言、速度、准确度、大小，推荐的带星。
+    /// 空间不够的那一行选不了，并且说要多少；内存偏小的照样能选，只是说一声。
+    /// 双击一行等于选它再点下载。
+    @ViewBuilder
+    private var modelPicker: some View {
+        if models.snapshot == nil {
+            HStack {
+                Spacer(minLength: 0)
+                ProgressView().controlSize(.small)
+                Spacer(minLength: 0)
+            }
+            .frame(height: Self.rowHeight * 3)
+        } else {
+            let rows = pickerRows
+            List(rows, selection: $selectedModelID) { row in
+                VStack(alignment: .leading, spacing: Spacing.xxs) {
+                    Text(row.name)
+                    modelSummary(row)
+                }
+                .padding(.vertical, Spacing.xxs)
+                .selectionDisabled(!RecognitionFirstModel.canDownload(row))
+            }
+            .contextMenu(forSelectionType: String.self, menu: { _ in EmptyView() }) { ids in
+                guard let id = ids.first,
+                      let row = rows.first(where: { $0.id == id }),
+                      RecognitionFirstModel.canDownload(row) else { return }
+                onInstall(id)
+            }
+            .listStyle(.bordered)
+            .alternatingRowBackgrounds(.disabled)
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(CGFloat(max(rows.count, 1)) * Self.rowHeight, Self.rowHeight * 7))
+            .accessibilityLabel(localizer.t(L.Models.sectionTitle))
+        }
+    }
+
+    private static let rowHeight: CGFloat = 40
+
+    private var pickerRows: [RecognitionModelRow] {
+        guard let snapshot = models.snapshot else { return [] }
+        return RecognitionModelRow.builtInRows(
+            entries: snapshot.entries,
+            recommendedID: RecognitionModelPresentation.recommendedModelID(),
+            t: { localizer.t($0) },
+            formatSize: Self.formatSize
+        )
+    }
+
+    private var downloadableSelection: String? {
+        guard let id = selectedModelID,
+              let row = pickerRows.first(where: { $0.id == id }),
+              RecognitionFirstModel.canDownload(row) else { return nil }
+        return id
+    }
+
+    @ViewBuilder
+    private func modelSummary(_ row: RecognitionModelRow) -> some View {
+        if row.entry.installState == .insufficientDiskSpace {
+            SettingsWarningLine(text: localizer.t(
+                L.Models.needsSpace,
+                Self.formatSize(models.snapshot?.requiredFreeBytes[row.id] ?? row.entry.status.sizeBytes)
+            ))
+        } else if row.isMemoryTight {
+            SettingsWarningLine(text: row.summary)
+        } else if let speed = row.speed, let accuracy = row.accuracy {
+            let recommended: String = localizer.t(L.Models.recommended)
+            RecognitionModelTraitsLine(
+                isEnglishOnly: row.isEnglishOnly,
+                languageName: localizer.t(row.isEnglishOnly ? L.Models.languageEnglish : L.Models.languageMultilingual),
+                speed: speed,
+                accuracy: accuracy,
+                sizeText: row.sizeText,
+                isRecommended: row.isRecommended,
+                speedName: localizer.t(L.Models.speedRating),
+                accuracyName: localizer.t(L.Models.accuracyRating),
+                recommendedName: recommended,
+                accessibilityText: row.isRecommended ? row.summary + " · " + recommended : row.summary
+            )
+        }
+    }
+
+    private static func formatSize(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     /// 失败按原因说：网络、空间、其他。

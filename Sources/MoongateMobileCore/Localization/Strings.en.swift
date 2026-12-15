@@ -995,6 +995,7 @@ extension LocalizationTables {
         L.Models.speedRating: "Speed",
         L.Models.accuracyRating: "Accuracy",
         L.Models.manageInRecognition: "Manage in Recognition",
+        L.Models.firstModelDetail: "Larger models are more accurate but slower. You can switch later in Recognition.",
         L.Lyrics.settingToggle: "Check songs against public lyrics",
         L.Lyrics.settingFooter: "Only the title and channel name are sent to LRCLIB; no audio is uploaded.",
         L.Lyrics.sourceLabel: "Checked against public lyrics",

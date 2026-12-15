@@ -1106,6 +1106,8 @@ public enum L {
         public static let accuracyRating = "L.Models.AccuracyRating"
         /// The arrow beside the model in use (Subtitles) and the models' size (Storage).
         public static let manageInRecognition = "L.Models.ManageInRecognition"
+        /// First-time setup: the line above the model picker.
+        public static let firstModelDetail = "L.Models.FirstModelDetail"
     }
 
     /// The Mac's home page: a large picture, then shelves of videos.
