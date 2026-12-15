@@ -511,6 +511,8 @@ struct SearchView: View {
             }
         }
         .listStyle(.plain)
+        // Like the results: scrolling means looking, so the keyboard goes.
+        .scrollDismissesKeyboard(.immediately)
     }
 
     private var ready: [RemoteItem] {
