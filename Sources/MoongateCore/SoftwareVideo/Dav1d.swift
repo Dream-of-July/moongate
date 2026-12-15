@@ -276,10 +276,6 @@ public final class Dav1dDecoder {
     /// scale must not depend on which sample was read last.
     private var timescale: CMTimeScale = 0
     private var sourceEnded = false
-    /// Presentation time of the sample most recently handed to dav1d since
-    /// the last flush. After a decode error the renderer resumes at the
-    /// first keyframe after this.
-    public private(set) var lastSentTime = CMTime.invalid
     /// get_picture calls answered "again" since the last send. dav1d drains
     /// its frame threads on the second call in a row, so at the end of the
     /// source only two in a row mean everything was returned.
@@ -310,7 +306,6 @@ public final class Dav1dDecoder {
         sourceEnded = false
         emptyPollsSinceSend = 0
         samplesSent = 0
-        lastSentTime = .invalid
         awaitingKeyframe = false
     }
 
@@ -353,7 +348,6 @@ public final class Dav1dDecoder {
                     let pts = rescaled(sample.presentationTime)
                     // 0 = unknown: the caller substitutes the track's frame duration.
                     let duration = sample.duration.isValid && sample.duration > .zero ? rescaled(sample.duration).value : 0
-                    lastSentTime = sample.presentationTime
                     let r = sample.withBytes { bytes, count in
                         mg_decoder_send(context, bytes, count, pts.value, duration)
                     }
