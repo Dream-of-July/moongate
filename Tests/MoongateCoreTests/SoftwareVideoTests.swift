@@ -874,6 +874,34 @@ final class BackgroundPriorityTests: XCTestCase {
         XCTAssertTrue(waitForBackground(process.processIdentifier, true))
     }
 
+    /// Playback stops (the flag goes back) just as the converter registers a
+    /// new ffmpeg: whichever call queues last, the process ends up where the
+    /// flag says, not lowered for the rest of the conversion.
+    func testRacingCallsLeaveTheProcessInTheBandTheFlagSays() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["30"]
+        try process.run()
+        defer { process.terminate() }
+        let pid = process.processIdentifier
+        let token = TaskControlToken()
+        for _ in 0..<30 {
+            token.setBackgroundPriority(true)
+            DispatchQueue.concurrentPerform(iterations: 2) { index in
+                if index == 0 { token.setActivePID(pid) } else { token.setBackgroundPriority(false) }
+            }
+            TaskControlToken.signalQueue.sync {}
+            XCTAssertFalse(token.runsAtBackgroundPriority)
+            XCTAssertTrue(waitForBackground(pid, false))
+            token.setActivePID(0)
+        }
+        // And the other way round.
+        token.setActivePID(pid)
+        token.setBackgroundPriority(true)
+        TaskControlToken.signalQueue.sync {}
+        XCTAssertTrue(waitForBackground(pid, true))
+    }
+
     /// The background band shows as scheduling priority 4 (31 is the default);
     /// `getpriority` does not report it for another process.
     private func waitForBackground(_ pid: Int32, _ expected: Bool) -> Bool {

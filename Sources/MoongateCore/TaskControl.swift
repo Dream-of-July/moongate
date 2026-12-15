@@ -36,7 +36,7 @@ public final class TaskControlToken: @unchecked Sendable {
 
     /// 信号发送统一走串行后台队列：pgrep 枚举进程树有可感耗时，不能卡主线程；
     /// 串行保证 pause→resume 连点时信号顺序不乱。
-    private static let signalQueue = DispatchQueue(label: "moongate.taskcontrol.signal", qos: .userInitiated)
+    static let signalQueue = DispatchQueue(label: "moongate.taskcontrol.signal", qos: .userInitiated)
 
     private struct WeakChild {
         weak var token: TaskControlToken?
@@ -113,9 +113,7 @@ public final class TaskControlToken: @unchecked Sendable {
         let shouldPause = paused && pid != 0
         let lowers = backgroundPriority && pid != 0
         lock.unlock()
-        if lowers {
-            Self.signalQueue.async { Self.setBackgroundPriority(true, tree: pid) }
-        }
+        if lowers { syncBackgroundPriority() }
         if shouldPause {
             Self.signalQueue.async { Self.signalTree(pid, SIGSTOP) }
         }
@@ -135,8 +133,20 @@ public final class TaskControlToken: @unchecked Sendable {
         backgroundPriority = on
         let pid = activePID
         lock.unlock()
-        if pid != 0 {
-            Self.signalQueue.async { Self.setBackgroundPriority(on, tree: pid) }
+        if pid != 0 { syncBackgroundPriority() }
+    }
+
+    /// Puts the child process in the band the flag says when the queue gets to
+    /// it, not when this was called: a new pid registered while the flag flips
+    /// back would otherwise queue its lowering after the restore and leave the
+    /// process lowered for good.
+    private func syncBackgroundPriority() {
+        Self.signalQueue.async { [self] in
+            lock.lock()
+            let on = backgroundPriority
+            let pid = activePID
+            lock.unlock()
+            Self.setBackgroundPriority(on, tree: pid)
         }
     }
 
