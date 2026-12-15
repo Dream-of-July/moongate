@@ -397,15 +397,42 @@ final class BrowseModel: ObservableObject {
             }
             return
         }
-        // The home page selects only the card with its keyboard
-        // (`BrowseShell.selectOnHome`): a video selected elsewhere (an import,
-        // a restored selection, an options sheet) would be a selection no ring
-        // shows, which the Video menu still acts on.
-        guard !Self.showsHome(
-            destination: workspace.sidebarDestination, searchText: workspace.searchText, homeEnabled: HomeSwitch.isOn(in: defaults)
-        ) else { return }
-        path = []
-        selection = [id]
+        switch Self.adoption(
+            showsHome: Self.showsHome(
+                destination: workspace.sidebarDestination, searchText: workspace.searchText, homeEnabled: HomeSwitch.isOn(in: defaults)
+            ),
+            pageIsOpen: !path.isEmpty
+        ) {
+        case .select:
+            path = []
+            selection = [id]
+        case .closePage:
+            // The page would otherwise stay on its video while the window's
+            // selection, and the information beside the player, name another.
+            path = []
+            selection = []
+        case .ignore:
+            break
+        }
+    }
+
+    enum Adoption: Equatable {
+        /// Closes any page and selects the video.
+        case select
+        /// Closes the page over the home page and selects nothing.
+        case closePage
+        /// The home page is in front: it keeps what it has.
+        case ignore
+    }
+
+    /// What a video the workspace selects does to the window. The home page
+    /// selects only the card with its keyboard (`BrowseShell.selectOnHome`):
+    /// a video selected elsewhere (an import, a restored selection, an options
+    /// sheet) would be a selection no ring shows, which the Video menu still
+    /// acts on. A page over it closes, as it does everywhere else.
+    static func adoption(showsHome: Bool, pageIsOpen: Bool) -> Adoption {
+        guard showsHome else { return .select }
+        return pageIsOpen ? .closePage : .ignore
     }
 
     /// The home page is in front of the library: chosen in the sidebar and no

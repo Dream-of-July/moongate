@@ -333,6 +333,15 @@ final class CommandsTests: XCTestCase {
         XCTAssertFalse(BrowseModel.showsHome(destination: .home, searchText: "", homeEnabled: false))
     }
 
+    func testAPageOverTheHomePageClosesWhenTheWorkspaceSelectsAnotherVideo() {
+        // Kept open, the player would show one video while its information
+        // pane, read from the workspace's selection, acts on another.
+        XCTAssertEqual(BrowseModel.adoption(showsHome: true, pageIsOpen: true), .closePage)
+        XCTAssertEqual(BrowseModel.adoption(showsHome: true, pageIsOpen: false), .ignore)
+        XCTAssertEqual(BrowseModel.adoption(showsHome: false, pageIsOpen: true), .select)
+        XCTAssertEqual(BrowseModel.adoption(showsHome: false, pageIsOpen: false), .select)
+    }
+
     func testAVideoThatIsGoneFallsBackToTheLibrary() throws {
         let saved = BrowseSceneState(
             destination: .all, layout: .grid, order: .recent, showsInspector: false, openItemID: a
