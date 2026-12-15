@@ -19,11 +19,19 @@ final class NowPlayingController {
 
     private var center: MPNowPlayingInfoCenter { .default() }
 
+    /// The page whose video Control Center shows. Going from one video
+    /// straight to another, the new page can come in before the old one has
+    /// gone; the old one's `stop` must not clear what the new one put there.
+    private(set) static weak var owner: NowPlayingController?
+
+    var ownsNowPlaying: Bool { Self.owner === self }
+
     /// Follows the session's player, a new one too when another file of the
     /// video opens.
     func follow(_ session: PlaybackSession, title: String) {
         self.session = session
         self.title = title
+        Self.owner = self
         if targets.isEmpty { addCommands() }
         guard session.player !== player else { return refresh() }
         observe(session.player)
@@ -39,12 +47,17 @@ final class NowPlayingController {
 
     /// The page is gone: nothing of it stays in Control Center.
     func stop() {
+        let commands = targets.map(\.0)
         for (command, target) in targets { command.removeTarget(target) }
         targets = []
         observations = []
         jumpObserver = nil
         player = nil
         session = nil
+        guard ownsNowPlaying else { return }
+        Self.owner = nil
+        // No video left: the media keys go back to other apps.
+        for command in commands { command.isEnabled = false }
         center.nowPlayingInfo = nil
         center.playbackState = .stopped
     }
@@ -73,6 +86,7 @@ final class NowPlayingController {
     }
 
     private func refresh() {
+        guard ownsNowPlaying else { return }
         guard let player, session != nil else {
             center.nowPlayingInfo = nil
             return

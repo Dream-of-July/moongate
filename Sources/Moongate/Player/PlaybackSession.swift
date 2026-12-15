@@ -170,7 +170,8 @@ final class PlaybackSession {
     /// file was missing or could not play here for a while) it opens paused.
     static let playsOnAcrossGap: TimeInterval = 10
     /// Playback was asked for while the start was being set; it begins after.
-    @ObservationIgnored private var playsAfterStart = false
+    /// Observed: the Controls menu already says Pause then.
+    private var playsAfterStart = false
     /// Tells a finished seek whether it is still the one that counts.
     @ObservationIgnored private var startGeneration = 0
     @ObservationIgnored private var itemIsReady = false
@@ -603,9 +604,20 @@ final class PlaybackSession {
     /// Previous and Next Line need lines to go to.
     var canStepLines: Bool { player != nil && document?.cues.isEmpty == false }
 
+    /// Where the skips and the line steps go from: the place playback is
+    /// about to start at while the player is still getting there, so a skip
+    /// in the first moment does not throw the resume point away for 0:10.
+    private var controlTime: Double {
+        pendingStart?.seconds ?? currentTime
+    }
+
+    /// What Play/Pause will do next: Pause while playing, and also while a
+    /// play that was asked for waits for the start place.
+    var togglePauses: Bool { isPlaying || playsAfterStart || (player?.rate ?? 0) != 0 }
+
     /// Play or Pause, as the space bar and the media keys do.
     func togglePlayback() {
-        if isPlaying || playsAfterStart || (player?.rate ?? 0) != 0 {
+        if togglePauses {
             pause()
         } else if let duration, pendingStart == nil, currentTime >= duration - 0.5 {
             // Watched to the end: Play starts it again.
@@ -623,7 +635,7 @@ final class PlaybackSession {
     /// Back or forward by `seconds`, never past either end.
     func skip(by seconds: Double) {
         guard player != nil else { return }
-        var target = currentTime + seconds
+        var target = controlTime + seconds
         if let duration { target = min(target, duration) }
         seek(to: target)
     }
@@ -633,7 +645,7 @@ final class PlaybackSession {
     /// line can be heard again.
     func stepLine(forward: Bool) {
         guard let document,
-              let index = LineStep.target(starts: document.cues.map(\.start), at: currentTime, forward: forward)
+              let index = LineStep.target(starts: document.cues.map(\.start), at: controlTime, forward: forward)
         else { return }
         seek(toCue: index)
     }

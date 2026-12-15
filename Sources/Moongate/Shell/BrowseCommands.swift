@@ -314,7 +314,7 @@ struct PlaybackMenuItems: View {
     var body: some View {
         let session = session
         let canControl = session?.canControlPlayback == true
-        Button(localizer.t(session?.isPlaying == true ? L.Playback.pause : L.Playback.play)) {
+        Button(localizer.t(session?.togglePauses == true ? L.Playback.pause : L.Playback.play)) {
             session?.togglePlayback()
         }
         .disabled(!canControl)

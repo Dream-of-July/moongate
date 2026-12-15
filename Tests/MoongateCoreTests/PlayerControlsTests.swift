@@ -294,4 +294,21 @@ final class PlayerControlsTests: XCTestCase {
         let page = try source("Player/PlayerPage.swift")
         XCTAssertTrue(page.contains("nowPlaying.stop()"), "Nothing of a closed page stays in Control Center")
     }
+
+    func testTheOldPageGoingDoesNotClearTheNewVideosNowPlaying() throws {
+        let (first, _, _) = try readySession()
+        let (second, _, _) = try readySession()
+        let old = NowPlayingController(), new = NowPlayingController()
+        old.follow(first, title: "Old")
+        // Straight from one video to the next: the new page comes in first.
+        new.follow(second, title: "New")
+        old.stop()
+        XCTAssertTrue(new.ownsNowPlaying)
+        XCTAssertEqual(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyTitle] as? String, "New")
+        XCTAssertTrue(MPRemoteCommandCenter.shared().togglePlayPauseCommand.isEnabled)
+        new.stop()
+        XCTAssertNil(NowPlayingController.owner)
+        XCTAssertFalse(MPRemoteCommandCenter.shared().togglePlayPauseCommand.isEnabled, "The keys go back to other apps")
+        XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+    }
 }

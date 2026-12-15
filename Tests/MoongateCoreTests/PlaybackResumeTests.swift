@@ -229,6 +229,31 @@ final class PlaybackResumeSessionTests: XCTestCase {
         XCTAssertEqual(session.resumeNotice?.seconds, 90, "Says so on the picture")
     }
 
+    func testASkipBeforeTheResumePointIsReachedGoesFromThere() throws {
+        leftAt(90)
+        let (session, _) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        let cues = [0.0, 95, 200].map { SubtitleDocument.Cue(start: $0, end: $0 + 10, original: "line \($0)") }
+        session.setDocument(SubtitleDocument(targetLanguage: nil, style: .originalOnly, cues: cues))
+
+        // The player is still at 0:00, on its way to 1:30.
+        session.skip(by: 10)
+        XCTAssertEqual(session.currentCueIndex, 1, "1:40, not 0:10")
+    }
+
+    func testWhilePlayWaitsForTheResumePointTheMenuAlreadySaysPause() throws {
+        leftAt(90)
+        let (session, _) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        XCTAssertFalse(session.togglePauses)
+        session.startPlayback()
+        XCTAssertTrue(session.togglePauses, "Play was asked for: the item says Pause")
+        session.togglePlayback()
+        XCTAssertFalse(session.togglePauses)
+        session.itemBecameReady(duration: 600)
+        XCTAssertEqual(try XCTUnwrap(session.player).rate, 0, "Paused before it was there: it stays paused")
+    }
+
     func testARestoredPageGoesBackToThePlaceWithoutPlaying() throws {
         leftAt(90)
         let (session, clock) = makeSession()
