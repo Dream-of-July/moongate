@@ -330,7 +330,17 @@ final class LocalizerTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyleBilingual, language: .zhHant), "雙語")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyleChineseOnly, language: .zhHans), "只有译文")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.loginSection, language: .zhHant), "站點登入")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.clearLoginAction, language: .en), "Clear login info")
+        // The confirmation button repeats the row it confirms, without the ellipsis.
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.clearLoginAction, language: .en), "Clear All Sign-Ins")
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.clearLoginAction, language: .zhHans), "清除所有登录")
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.clearLoginAction, language: .zhHant), "清除所有登入")
+    }
+
+    /// The recovery sheet lists 12 names and then the rest, which can be one.
+    func testTheRecoveryRemainderReadsRightForOneVideo() {
+        XCTAssertEqual(LocalizedStrings.format(L.Library.recoveryAdditional, language: .en, [1]), "And 1 more")
+        XCTAssertEqual(LocalizedStrings.format(L.Library.recoveryAdditional, language: .zhHans, [1]), "还有 1 个视频")
+        XCTAssertEqual(LocalizedStrings.format(L.Library.recoveryAdditional, language: .zhHant, [1]), "還有 1 支影片")
     }
 
     func testAppAndSummaryStringsAreLocalized() {

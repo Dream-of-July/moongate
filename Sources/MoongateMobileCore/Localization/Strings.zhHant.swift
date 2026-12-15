@@ -161,7 +161,7 @@ extension LocalizationTables {
         L.Settings.loginSection: "站點登入",
         L.Settings.clearAppLogin: "清除所有登入…",
         L.Settings.clearLoginDialogTitle: "清除月之門儲存的所有登入？",
-        L.Settings.clearLoginAction: "清除登入資訊",
+        L.Settings.clearLoginAction: "清除所有登入",
         L.Settings.clearLoginHelp: "瀏覽器裡的登入不受影響。",
         L.Settings.storageSection: "儲存",
         L.Settings.storageSupportData: "月之門的資料",

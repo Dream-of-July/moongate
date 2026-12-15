@@ -150,6 +150,13 @@ final class MacOSProductInvariantTests: XCTestCase {
         }
     }
 
+    /// English asks for another try one way, as the Chinese tables do (请再试一次).
+    func testEnglishAsksToTryAgainOneWay() throws {
+        let source = try String(contentsOf: localizationDirectory().appendingPathComponent("Strings.en.swift"), encoding: .utf8)
+        let offenders = source.components(separatedBy: "\n").filter { $0.localizedCaseInsensitiveContains("please try again") }
+        XCTAssertTrue(offenders.isEmpty, "Use \"Try again.\" like the rest of the table: \(offenders)")
+    }
+
     // MARK: - Source loading
 
     private struct SourceFile {
