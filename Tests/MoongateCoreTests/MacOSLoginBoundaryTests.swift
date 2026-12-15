@@ -71,22 +71,30 @@ final class MacOSLoginBoundaryTests: XCTestCase {
         XCTAssertTrue(finishBody.contains("localizer.t(L.Login.finishSignInFirst)"))
     }
 
-    /// 图标按钮必须有无障碍标签；「在浏览器中打开」只能由用户点击触发。
-    func testBrowserControlsAreLabelledAndOpenInBrowserIsUserInitiated() throws {
+    /// 图标按钮必须有无障碍标签。没有「在浏览器中打开」：下载不读浏览器的登录，
+    /// 那个按钮只会把人引到用不上的地方；窗口也不自己打开浏览器。
+    func testBrowserControlsAreLabelledAndThereIsNoWayOutToTheBrowser() throws {
         let source = try loginWebViewSource()
         let controlsBody = try XCTUnwrap(functionBody(prefix: "private var browserControls", in: source))
-        let makeBody = try XCTUnwrap(functionBody(prefix: "func makeNSView", in: source))
-        let updateBody = try XCTUnwrap(functionBody(prefix: "func updateNSView", in: source))
 
         XCTAssertTrue(controlsBody.contains(".labelStyle(.iconOnly)"))
-        for key in ["L.Login.back", "L.Login.reload", "L.Login.openInBrowser"] {
+        for key in ["L.Login.back", "L.Login.reload"] {
             XCTAssertTrue(controlsBody.contains(".accessibilityLabel(localizer.t(\(key)))"), key)
             XCTAssertTrue(controlsBody.contains(".help(localizer.t(\(key)))"), key)
         }
-        XCTAssertEqual(source.components(separatedBy: "NSWorkspace.shared.open").count - 1, 1)
-        XCTAssertTrue(controlsBody.contains("openCurrentPageInBrowser()"))
-        XCTAssertFalse(makeBody.contains("NSWorkspace.shared.open"))
-        XCTAssertFalse(updateBody.contains("NSWorkspace.shared.open"))
+        XCTAssertFalse(source.contains("NSWorkspace.shared.open"))
+        XCTAssertFalse(source.contains("L.Login.openInBrowser"))
+    }
+
+    /// 状态只在已登录时出现；验证模式只有副标题。
+    func testTheStatusIsShownOnlyOnceSignedIn() throws {
+        let source = try loginWebViewSource()
+        let statusBody = try XCTUnwrap(functionBody(prefix: "private var statusText", in: source))
+
+        XCTAssertTrue(statusBody.contains("guard knownSite != nil, verdict == .ready else { return nil }"))
+        XCTAssertTrue(statusBody.contains("localizer.t(L.Login.statusSignedIn)"))
+        XCTAssertFalse(source.contains("L.Login.statusSignedOut"))
+        XCTAssertFalse(source.contains("L.Login.statusVerify"))
     }
 
     /// cookie 内容绝不显示、绝不写日志；地址栏只显示 host，不带可能含令牌的路径与查询参数。

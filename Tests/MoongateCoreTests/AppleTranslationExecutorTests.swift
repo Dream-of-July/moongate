@@ -151,7 +151,7 @@ final class AppleTranslationExecutorTests: XCTestCase {
             _ = try await executor.translate(request)
             XCTFail("Expected missing source language to fail before runtime execution.")
         } catch MoongateError.translateFailed(let message) {
-            XCTAssertTrue(message.contains("源语言"))
+            XCTAssertTrue(message.contains("原文语言"))
         }
     }
 

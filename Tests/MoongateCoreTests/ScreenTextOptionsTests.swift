@@ -325,7 +325,10 @@ final class ScreenTextOptionsTests: XCTestCase {
             CoreL10n.t(L.ScreenText.consentMessage),
             "画面截图会上传到你的翻译服务，画面里的聊天记录等内容也会被发送。"
         )
-        XCTAssertEqual(CoreL10n.t(L.ScreenText.consentAllow), "允许并开启")
+        // The same question and button as in Settings.
+        XCTAssertEqual(CoreL10n.t(L.ScreenText.consentTitle), CoreL10n.t(L.ScreenText.judgementConfirmTitle))
+        XCTAssertEqual(CoreL10n.t(L.ScreenText.consentAllow), "允许上传截图")
+        XCTAssertEqual(CoreL10n.t(L.ScreenText.consentAllow), CoreL10n.t(L.ScreenText.judgementConfirmAction))
         XCTAssertEqual(CoreL10n.t(L.ScreenText.consentTextOnly), "只发文字")
         XCTAssertEqual(CoreL10n.t(L.ScreenText.consentCancel), "取消")
         XCTAssertEqual(CoreL10n.t(L.ScreenText.noteNotFinished, "原因"), "画面翻译没完成：原因")

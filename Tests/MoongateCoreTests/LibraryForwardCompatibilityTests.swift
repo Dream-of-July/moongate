@@ -769,8 +769,8 @@ final class LibraryForwardCompatibilityTests: XCTestCase {
         let previous = CoreL10n.language
         defer { CoreL10n.setLanguage(previous) }
         CoreL10n.setLanguage(.zhHans)
-        let wait = "请等正在进行的任务完成后再找。"
-        let paused = "有暂停的下载，请先继续或取消它。"
+        let wait = "任务还在进行，结束后再找。"
+        let paused = "有暂停的任务，先继续或取消它。"
 
         XCTAssertNil(LibraryWorkspaceModel.findOnDiskBlocker([]))
         XCTAssertNil(LibraryWorkspaceModel.findOnDiskBlocker([(.queued, true), (.done, false), (.cancelled, false)]))

@@ -405,13 +405,15 @@ final class PlayerSubtitleTests: XCTestCase {
         for language in ResolvedLanguage.allCases {
             for key in keys {
                 let text = LocalizedStrings.string(key, language: language)
-                for avoided in ["软字幕", "軟字幕", "拷贝", "拷貝", "這個影片", "soft subtitle"] {
+                // macOS says 拷贝 / 拷貝 for Copy, so 复制 / 複製 is the word to avoid.
+                for avoided in ["软字幕", "軟字幕", "复制", "複製", "這個影片", "soft subtitle"] {
                     XCTAssertFalse(text.contains(avoided), "\(language) \(key): \(text)")
                 }
             }
         }
-        XCTAssertEqual(LocalizedStrings.string(L.Subtitles.copyCue, language: .zhHans), "复制")
-        XCTAssertEqual(LocalizedStrings.string(L.Subtitles.copyCue, language: .zhHant), "複製")
+        // macOS calls it 拷贝 / 拷貝.
+        XCTAssertEqual(LocalizedStrings.string(L.Subtitles.copyCue, language: .zhHans), "拷贝")
+        XCTAssertEqual(LocalizedStrings.string(L.Subtitles.copyCue, language: .zhHant), "拷貝")
         XCTAssertTrue(LocalizedStrings.string(L.Subtitles.burnedVideoHelp, language: .zhHans).contains("压进画面"))
         XCTAssertTrue(LocalizedStrings.string(L.Subtitles.burnedVideoHelp, language: .zhHant).contains("壓進畫面"))
     }

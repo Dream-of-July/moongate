@@ -312,7 +312,7 @@ struct BrowseShell: View {
         ToolbarItemGroup {
             ActivityButton(browse: browse, workspace: workspace, isPresented: $showsActivity)
             Button(localizer.t(L.Library.newDownload), systemImage: "plus") { presentAdd(with: nil) }
-                .help(localizer.t(L.Library.newDownloadHelp))
+                .help(localizer.t(L.Library.newDownload))
                 .popover(isPresented: addIsPresented, arrowEdge: .bottom) {
                     if let addPopover {
                         AddPopover(
@@ -390,7 +390,7 @@ struct BrowseShell: View {
         if ids.count == 1, let id = ids.first, let entry = adds.entry(id) {
             PendingAddMenu(entry: entry, adds: adds, model: model)
         } else if ids.isEmpty {
-            Button(localizer.t(L.Library.newDownload)) { workspace.requestNewDownload() }
+            Button(localizer.t(L.App.newDownloadMenu)) { workspace.requestNewDownload() }
             Button(localizer.t(L.Library.startAll)) { workspace.startAllWaitingTasks() }
                 .disabled(!workspace.hasWaitingTasks)
         } else {
@@ -512,8 +512,6 @@ struct BrowseShell: View {
                     LibraryDisplay.emptyFilterTitle(destination, localizer: localizer),
                     systemImage: LibraryDisplay.emptyFilterSymbol(destination)
                 )
-            } description: {
-                Text(localizer.t(L.Library.emptyFilterDetail))
             } actions: {
                 if emptyStateKind?.offersShowAll == true {
                     Button(localizer.t(L.Library.showAllVideos)) { workspace.sidebarDestination = .all }
@@ -533,13 +531,14 @@ struct BrowseShell: View {
                 showInFinder: { workspace.showLibraryFileInFinder() }
             )
         case .emptyLibrary:
+            // Not blue: the prominent style is kept for confirming a sheet.
             ContentUnavailableView {
-                Label(localizer.t(L.Library.emptyLibraryTitle), systemImage: "arrow.down.circle")
+                Label(localizer.t(L.Library.emptyLibraryTitle), systemImage: "tray")
             } description: {
                 Text(localizer.t(L.Library.emptyLibraryDetail))
             } actions: {
-                Button(localizer.t(L.Library.newDownload)) { workspace.requestNewDownload() }
-                    .buttonStyle(.borderedProminent)
+                Button(localizer.t(L.App.newDownloadMenu)) { workspace.requestNewDownload() }
+                    .buttonStyle(.bordered)
                     .controlSize(.large)
             }
         }
@@ -599,8 +598,6 @@ private struct BrowseDialogs: ViewModifier {
                 } else {
                     ContentUnavailableView {
                         Label(localizer.t(L.Library.missingVideoRecord), systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(localizer.t(L.Library.missingVideoRecordDetail))
                     } actions: {
                         Button(localizer.t(L.Common.close)) { workspace.dismissProcessingSheet() }
                             .keyboardShortcut(.cancelAction)

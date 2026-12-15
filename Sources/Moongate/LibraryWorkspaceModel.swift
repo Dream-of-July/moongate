@@ -952,13 +952,10 @@ final class LibraryWorkspaceModel: ObservableObject {
         case .supported:
             selectedItemID = itemID
             playbackRequest = PlaybackRequest(itemID: itemID, fromBeginning: fromBeginning)
-        case .undecodable(let codec):
+        case .undecodable:
             selectedItemID = itemID
             guard !explainsInPlace else { return }
-            showToast(
-                codec.map { CoreL10n.t(L.Library.pictureUndecodableCodec, $0) } ?? CoreL10n.t(L.Library.pictureUndecodable),
-                style: .warning
-            )
+            showToast(CoreL10n.t(L.Library.pictureUndecodable), style: .warning)
         case .checking:
             selectedItemID = itemID
             Task {

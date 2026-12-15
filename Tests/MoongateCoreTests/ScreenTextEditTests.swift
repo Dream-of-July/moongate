@@ -629,7 +629,7 @@ final class ScreenTextEditTests: XCTestCase {
                 XCTAssertNotEqual(LocalizedStrings.string(key, language: language), key, "\(key) is missing in \(language)")
             }
         }
-        XCTAssertEqual(LocalizedStrings.string(L.ScreenText.listTab, language: .zhHans), "画面文字")
+        XCTAssertEqual(LocalizedStrings.string(L.ScreenText.listTab, language: .zhHans), "画面翻译")
         XCTAssertEqual(LocalizedStrings.string(L.ScreenText.listGlossesSection, language: .zhHans), "名词注释")
         XCTAssertEqual(LocalizedStrings.string(L.ScreenText.listShowAll, language: .zhHans), "显示全部")
         XCTAssertEqual(LocalizedStrings.string(L.ScreenText.glossUnverified, language: .zhHans), "没有来源，未显示")

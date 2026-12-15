@@ -66,12 +66,11 @@ private struct ActivityList: View {
     var body: some View {
         Group {
             if browse.activity.isEmpty {
-                ContentUnavailableView(
-                    localizer.t(L.Library.activityIdle),
-                    systemImage: "checkmark.circle",
-                    description: Text(localizer.t(L.Library.activityIdleDetail))
-                )
-                .frame(width: 320, height: 180)
+                // The title says it all; a check mark would read as "finished".
+                ContentUnavailableView {
+                    Text(localizer.t(L.Library.activityIdle))
+                }
+                .frame(width: 320, height: 120)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {

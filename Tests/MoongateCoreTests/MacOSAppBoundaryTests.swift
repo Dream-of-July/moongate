@@ -284,22 +284,28 @@ final class MacOSAppBoundaryTests: XCTestCase {
         XCTAssertLessThan(fallback.lowerBound, configuration.lowerBound)
     }
 
-    func testAbortConfirmationExplainsChoicesWithoutChangingButtonsOrReturnMapping() throws {
+    /// 取消 first (Return lands on it), 退出 second and destructive; Esc is wired to
+    /// 取消 too, because NSAlert only gives Esc to a button titled "Cancel".
+    func testAbortConfirmationCancelsOnReturnAndEscAndMarksQuitDestructive() throws {
         let source = try appSource()
         let body = try XCTUnwrap(functionBody(prefix: "private func confirmAbortDownload", in: source))
 
         XCTAssertTrue(body.contains("alert.informativeText ="))
         XCTAssertTrue(body.contains("localizer.t(L.App.abortInformativeText)"))
-        XCTAssertTrue(body.contains("localizer.t(L.App.keepTasks)"))
-        XCTAssertTrue(body.contains("localizer.t(L.App.abortTasks)"))
         XCTAssertTrue(body.contains("return alert.runModal() == .alertSecondButtonReturn"))
 
-        let keepButton = try XCTUnwrap(body.range(of: "alert.addButton(withTitle: localizer.t(L.App.keepTasks))"))
-        let abortButton = try XCTUnwrap(body.range(of: "alert.addButton(withTitle: localizer.t(L.App.abortTasks))"))
-        let abortReturn = try XCTUnwrap(body.range(of: ".alertSecondButtonReturn"))
+        let cancelButton = try XCTUnwrap(body.range(of: "let cancel = alert.addButton(withTitle: localizer.t(L.Common.cancel))"))
+        let quitButton = try XCTUnwrap(body.range(of: "let quit = alert.addButton(withTitle: localizer.t(L.App.abortTasks))"))
+        let quitReturn = try XCTUnwrap(body.range(of: ".alertSecondButtonReturn"))
+        XCTAssertLessThan(cancelButton.lowerBound, quitButton.lowerBound)
+        XCTAssertLessThan(quitButton.lowerBound, quitReturn.lowerBound)
+        XCTAssertTrue(body.contains("quit.hasDestructiveAction = true"))
 
-        XCTAssertLessThan(keepButton.lowerBound, abortButton.lowerBound)
-        XCTAssertLessThan(abortButton.lowerBound, abortReturn.lowerBound)
+        // Esc (key code 53) on this alert clicks 取消; the monitor is removed afterwards.
+        XCTAssertTrue(body.contains("NSEvent.addLocalMonitorForEvents(matching: .keyDown)"))
+        XCTAssertTrue(body.contains("event.keyCode == 53, event.window === alert.window"))
+        XCTAssertTrue(body.contains("cancel.performClick(nil)"))
+        XCTAssertTrue(body.contains("NSEvent.removeMonitor(escapeMonitor)"))
 
         let messageBody = try XCTUnwrap(functionBody(prefix: "private func abortConfirmationMessage", in: source))
         XCTAssertTrue(messageBody.contains("localizer.t(L.App.abortPausedTasks"))

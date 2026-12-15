@@ -28,9 +28,9 @@ enum DropHint: Equatable {
     }
 }
 
-/// The only custom glass in the app: the short message above the bottom edge
-/// and the hint while a link is dragged over the window. They share one
-/// container, so one turns into the other.
+/// The short message above the bottom edge and the hint while a link is
+/// dragged over the window, on custom glass. They share one container, so one
+/// turns into the other.
 struct FeedbackGlass: View {
     @ObservedObject var workspace: LibraryWorkspaceModel
     /// What a drop over the window would do, or nil when nothing is dragged.
@@ -70,9 +70,12 @@ struct FeedbackGlass: View {
 
     private func message(_ toast: LibraryWorkspaceModel.Toast) -> some View {
         HStack(spacing: Spacing.lg) {
-            Image(systemName: toast.style == .warning ? "exclamationmark.triangle.fill" : "info.circle")
-                .foregroundStyle(toast.style == .warning ? AnyShapeStyle(Color.orange) : look.secondaryStyle)
-                .accessibilityHidden(true)
+            // Only a warning gets a symbol; an "i" before plain news adds nothing.
+            if toast.style == .warning {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .accessibilityHidden(true)
+            }
             WidthCap(width: 360) {
                 Text(toast.message)
                     .lineLimit(3)
@@ -93,7 +96,7 @@ struct FeedbackGlass: View {
 /// How the two pieces of feedback look under the system's accessibility
 /// settings. Glass is the default; Reduce Transparency gets a solid,
 /// high-contrast plate, Reduce Motion a plain fade instead of the morph, and
-/// Increase Contrast a visible edge and full-strength secondary text.
+/// Increase Contrast a visible edge.
 struct FeedbackLook: Equatable {
     var reduceTransparency = false
     var reduceMotion = false
@@ -107,10 +110,6 @@ struct FeedbackLook: Equatable {
     /// Reduce Motion still fades, briefly; only the morph and its movement
     /// are dropped.
     var animation: Animation { reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.3) }
-
-    var secondaryStyle: AnyShapeStyle {
-        increasedContrast ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)
-    }
 }
 
 /// Glass, or the solid plate that replaces it.

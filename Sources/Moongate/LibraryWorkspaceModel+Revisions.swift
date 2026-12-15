@@ -60,16 +60,14 @@ extension LibraryWorkspaceModel {
                 self.showToast(CoreL10n.t(L.Revisions.blankField), style: .warning)
                 return completion(nil)
             case .failure(let error):
-                self.showToast(CoreL10n.t(L.Revisions.saveFailed, error.localizedDescription), style: .warning)
+                DiagnosticLog.shared.error("subtitle edit could not be saved: \(error.localizedDescription)", category: "revisions")
+                self.showToast(CoreL10n.t(L.Revisions.saveFailed), style: .warning)
                 return completion(nil)
             }
             // The files carry the correction now; show it even if the record
-            // below cannot be written.
+            // below cannot be written. A VTT kept as downloaded needs no word:
+            // the edit is on screen either way.
             completion(written.document)
-            if !written.outcome.rewroteSubtitle {
-                // A VTT is kept as downloaded; say where the edit went.
-                self.showToast(CoreL10n.t(L.Revisions.fileUnchanged))
-            }
             do {
                 _ = try await self.store.mutate { library in
                     let versionRoot = library.items.first { $0.id == itemID }?

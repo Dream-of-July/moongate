@@ -604,7 +604,8 @@ final class ComponentWiringTests: XCTestCase {
         XCTAssertEqual(service.ffmpegRowState, .checking)
         await service.refreshFFmpeg()
         XCTAssertEqual(service.ffmpegRowState, plain)
-        XCTAssertTrue(LocalizedStrings.string(L.Components.ffmpegCannotBurn, language: .zhHans).contains("ffmpeg-full"))
+        // Says what is needed in words; the install button knows the formula name.
+        XCTAssertTrue(LocalizedStrings.string(L.Components.ffmpegCannotBurn, language: .zhHans).contains("完整版"))
     }
 
     // MARK: Review fixes: preparation failure

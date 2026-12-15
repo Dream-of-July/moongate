@@ -124,6 +124,32 @@ final class MacOSProductInvariantTests: XCTestCase {
         }
     }
 
+    /// The app calls itself 月之门 / Moongate, never "App", "本 App", "应用" or "the app".
+    /// Other apps may still be called that ("默认 App", "其他 App"), and 应用到 means "apply to".
+    func testTheTablesNameTheAppOneWay() throws {
+        let rules: [(table: String, otherApps: [String], selfNames: [String])] = [
+            ("Strings.en.swift", ["Default App", "Another App"], [#"(?i)\bapp\b"#]),
+            ("Strings.zhHans.swift", ["默认 App", "其他 App"], ["App", "应用(?![到于])"]),
+            ("Strings.zhHant.swift", ["預設 App", "其他 App"], ["App", "應用(?![到於])"]),
+        ]
+        let entry = try NSRegularExpression(pattern: #"^\s*(L\.[A-Za-z0-9_.]+): "(.*)",$"#, options: [.anchorsMatchLines])
+        for rule in rules {
+            let source = try String(contentsOf: localizationDirectory().appendingPathComponent(rule.table), encoding: .utf8)
+            let text = source as NSString
+            let selfNames = try rule.selfNames.map { try NSRegularExpression(pattern: $0) }
+            var offenders: [String] = []
+            for match in entry.matches(in: source, range: NSRange(location: 0, length: text.length)) {
+                var value = text.substring(with: match.range(at: 2))
+                for name in rule.otherApps { value = value.replacingOccurrences(of: name, with: "") }
+                let range = NSRange(location: 0, length: (value as NSString).length)
+                if selfNames.contains(where: { $0.firstMatch(in: value, range: range) != nil }) {
+                    offenders.append(text.substring(with: match.range(at: 1)))
+                }
+            }
+            XCTAssertTrue(offenders.isEmpty, "\(rule.table) calls the app something other than its name: \(offenders)")
+        }
+    }
+
     // MARK: - Source loading
 
     private struct SourceFile {

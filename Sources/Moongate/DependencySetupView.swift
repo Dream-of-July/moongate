@@ -154,6 +154,7 @@ final class DependencyInstaller: ObservableObject {
         inFlightFormulas = []
         let attempted = components.filter { attemptedFormulas.contains($0.formula) }
         if status != 0 {
+            DiagnosticLog.shared.error("homebrew install exited with status \(status)", category: "components")
             error = .installIncomplete(status)
         } else if attempted.contains(where: { !$0.isInstalled }) || !allInstalled {
             error = .installCompletedButMissing
@@ -491,8 +492,9 @@ struct DependencySetupSheet: View {
             return localizer.t(L.Dependency.brewLaunchFailed, reason)
         case .installCompletedButMissing:
             return localizer.t(L.Dependency.installCompletedButMissing)
-        case .installIncomplete(let status):
-            return localizer.t(L.Dependency.installIncomplete, Int(status))
+        case .installIncomplete:
+            // The exit status is in the log below and in the diagnostics.
+            return localizer.t(L.Dependency.installIncomplete)
         }
     }
 }

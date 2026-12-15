@@ -734,7 +734,7 @@ final class PlayerScreenTextTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.string(L.Subtitles.glossLayer, language: .zhHant), "名詞註釋")
         let keys = [
             L.Subtitles.screenTextLayer, L.Subtitles.glossLayer, L.Subtitles.layersMenu,
-            L.Subtitles.layersHelp, L.Subtitles.layersUnavailableHelp,
+            L.Subtitles.layersUnavailableHelp,
         ]
         for language in ResolvedLanguage.allCases {
             XCTAssertEqual(

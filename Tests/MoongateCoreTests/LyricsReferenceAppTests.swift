@@ -81,7 +81,7 @@ final class LyricsReferenceAppTests: XCTestCase {
         let used = LibraryProcessingConfiguration(subtitleMode: "srtOnly", targetLanguage: "zh-Hans", lyricsReference: "lrclib:41")
         XCTAssertEqual(
             BrowseWording.subtitleOutcome(used, localizer: localizer),
-            localizer.t(L.Library.subtitleOutcomeTranslatedFile) + " · 参考 LRCLIB 歌词"
+            localizer.t(L.Library.subtitleOutcomeTranslatedFile) + " · 参考了公开歌词"
         )
         for configuration in [
             LibraryProcessingConfiguration(subtitleMode: "srtOnly", targetLanguage: "zh-Hans"),
@@ -89,7 +89,8 @@ final class LyricsReferenceAppTests: XCTestCase {
             LibraryProcessingConfiguration(subtitleMode: "off", lyricsReference: "lrclib:41"),
         ] {
             XCTAssertFalse(
-                BrowseWording.subtitleOutcome(configuration, localizer: localizer)?.contains("LRCLIB") == true,
+                BrowseWording.subtitleOutcome(configuration, localizer: localizer)?
+                    .contains(localizer.t(L.Lyrics.sourceLabel)) == true,
                 String(describing: configuration.lyricsReference)
             )
         }
@@ -101,16 +102,16 @@ final class LyricsReferenceAppTests: XCTestCase {
             lyricsDurationSeconds: 200, mediaDurationSeconds: 202, versionMismatch: false,
             coveredCueRatio: 0.8, matchedCueCount: 12, changedCueCount: 3, algorithmVersion: 1
         )
-        XCTAssertEqual(LyricsReferenceWording.inspectorLine(reference, localizer: localizer), "参考了 LRCLIB 歌词 · 改字 3 句")
+        XCTAssertEqual(LyricsReferenceWording.inspectorLine(reference, localizer: localizer), "参考了公开歌词 · 改了 3 句")
         reference.versionMismatch = true
         XCTAssertEqual(
             LyricsReferenceWording.inspectorLine(reference, localizer: localizer),
-            "参考了 LRCLIB 歌词 · 改字 3 句 · 版本可能不同"
+            "参考了公开歌词 · 改了 3 句\n参考的歌词版本可能不同"
         )
-        XCTAssertEqual(LyricsReferenceWording.inspectorLine(nil, localizer: localizer), "参考 LRCLIB 歌词")
+        XCTAssertEqual(LyricsReferenceWording.inspectorLine(nil, localizer: localizer), "参考了公开歌词")
         XCTAssertEqual(
             LyricsReferenceWording.inspectorLine(reference, localizer: Localizer(language: .en)),
-            "LRCLIB lyrics · lines changed: 3 · Version may differ"
+            "Checked against public lyrics · lines changed: 3\nThe lyrics may be from a different version"
         )
     }
 
@@ -191,8 +192,8 @@ final class LyricsReferenceAppTests: XCTestCase {
                 XCTAssertFalse(table.t(key).isEmpty)
             }
         }
-        XCTAssertEqual(Localizer(language: .zhHant).t(L.Lyrics.inspectorChanged, 2), "參考了 LRCLIB 歌詞 · 改字 2 句")
-        // Says what is sent, and that recognition wins.
+        XCTAssertEqual(Localizer(language: .zhHant).t(L.Lyrics.inspectorChanged, 2), "參考了公開歌詞 · 改了 2 句")
+        // Says only what is sent and what is not.
         let footer = localizer.t(L.Lyrics.settingFooter)
         XCTAssertTrue(footer.contains("歌名和频道名"))
         XCTAssertTrue(footer.contains("不上传声音"))

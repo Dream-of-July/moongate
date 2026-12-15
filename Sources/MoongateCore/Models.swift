@@ -24,11 +24,11 @@ public enum MoongateError: LocalizedError, Sendable {
         switch self {
         case .binaryNotFound(let name):
             // yt-dlp and deno are prepared by the app itself (the download components), so the
-            // advice points there; ffmpeg still comes from Homebrew.
+            // advice points there; ffmpeg is installed from Settings › Storage & Components.
             if Self.appManagedBinaries.contains(name) {
                 return CoreL10n.t(L.Core.errorManagedComponentNotFound, name)
             }
-            return CoreL10n.t(L.Core.errorBinaryNotFound, name, name)
+            return CoreL10n.t(L.Core.errorBinaryNotFound, name)
         case .sniffFailed(let reason):
             return CoreL10n.t(L.Core.errorSniffFailed, reason)
         case .analyzeFailed(let reason):

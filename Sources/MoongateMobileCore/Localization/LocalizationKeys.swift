@@ -23,7 +23,6 @@ public enum L {
         public static let abortRunningTasks = "L.App.AbortRunningTasks"
         public static let abortPausedTasks = "L.App.AbortPausedTasks"
         public static let abortInformativeText = "L.App.AbortInformativeText"
-        public static let keepTasks = "L.App.KeepTasks"
         public static let abortTasks = "L.App.AbortTasks"
     }
 
@@ -42,7 +41,6 @@ public enum L {
         public static let batchAdded = "L.Main.BatchAdded"
         public static let batchDuplicateCount = "L.Main.BatchDuplicateCount"
         public static let batchFailedCount = "L.Main.BatchFailedCount"
-        public static let batchFailedSuffix = "L.Main.BatchFailedSuffix"
     }
 
     public enum Ready {
@@ -282,8 +280,6 @@ public enum L {
         public static let subtitleSignIn = "L.Login.SubtitleSignIn"
         public static let subtitleVerify = "L.Login.SubtitleVerify"
         public static let statusSignedIn = "L.Login.StatusSignedIn"
-        public static let statusSignedOut = "L.Login.StatusSignedOut"
-        public static let statusVerify = "L.Login.StatusVerify"
         public static let finishSignInFirst = "L.Login.FinishSignInFirst"
         public static let finishVerificationFirst = "L.Login.FinishVerificationFirst"
         public static let saveFailed = "L.Login.SaveFailed"
@@ -292,8 +288,6 @@ public enum L {
         public static let backHint = "L.Login.BackHint"
         public static let reload = "L.Login.Reload"
         public static let reloadHint = "L.Login.ReloadHint"
-        public static let openInBrowser = "L.Login.OpenInBrowser"
-        public static let openInBrowserHint = "L.Login.OpenInBrowserHint"
         public static let loading = "L.Login.Loading"
         public static let loadFailed = "L.Login.LoadFailed"
     }
@@ -451,10 +445,8 @@ public enum L {
         public static let searchVideos = "L.Library.SearchVideos"
         public static let startAll = "L.Library.StartAll"
         public static let newDownload = "L.Library.NewDownload"
-        public static let newDownloadHelp = "L.Library.NewDownloadHelp"
         public static let activity = "L.Library.Activity"
         public static let activityIdle = "L.Library.ActivityIdle"
-        public static let activityIdleDetail = "L.Library.ActivityIdleDetail"
         public static let activityRunning = "L.Library.ActivityRunning"
         public static let showAs = "L.Library.ShowAs"
         public static let layoutGrid = "L.Library.LayoutGrid"
@@ -476,7 +468,6 @@ public enum L {
         public static let hideInspector = "L.Library.HideInspector"
         public static let noSelectedVideo = "L.Library.NoSelectedVideo"
         public static let missingVideoRecord = "L.Library.MissingVideoRecord"
-        public static let missingVideoRecordDetail = "L.Library.MissingVideoRecordDetail"
         public static let moveToTrashConfirmation = "L.Library.MoveToTrashConfirmation"
         public static let moveToTrash = "L.Library.MoveToTrash"
         public static let moveToTrashEllipsis = "L.Library.MoveToTrashEllipsis"
@@ -504,7 +495,6 @@ public enum L {
         public static let openInDefaultApp = "L.Library.OpenInDefaultApp"
         public static let openWithOtherApp = "L.Library.OpenWithOtherApp"
         public static let pictureUndecodable = "L.Library.PictureUndecodable"
-        public static let pictureUndecodableCodec = "L.Library.PictureUndecodableCodec"
         public static let viewInfo = "L.Library.ViewInfo"
         public static let continueTask = "L.Library.ContinueTask"
         public static let pause = "L.Library.Pause"
@@ -610,7 +600,6 @@ public enum L {
         public static let dropToDownload = "L.Library.DropToDownload"
         public static let clipboardHasNoLinks = "L.Library.ClipboardHasNoLinks"
         public static let itemCount = "L.Library.ItemCount"
-        public static let emptyFilterDetail = "L.Library.EmptyFilterDetail"
         public static let emptyActive = "L.Library.EmptyActive"
         public static let emptyNeedsAttention = "L.Library.EmptyNeedsAttention"
         public static let emptyCompleted = "L.Library.EmptyCompleted"
@@ -729,7 +718,6 @@ public enum L {
         public static let burnInDetail = "L.Add.BurnInDetail"
         public static let translateInto = "L.Add.TranslateInto"
         public static let noTranslation = "L.Add.NoTranslation"
-        public static let subtitleFileNeedsLanguage = "L.Add.SubtitleFileNeedsLanguage"
         public static let translationNotReady = "L.Add.TranslationNotReady"
         public static let editLinks = "L.Add.EditLinks"
         public static let waitingToResolve = "L.Add.WaitingToResolve"
@@ -784,7 +772,6 @@ public enum L {
         public static let modeTranslation = "L.Subtitles.ModeTranslation"
         public static let modeBilingual = "L.Subtitles.ModeBilingual"
         public static let modeOff = "L.Subtitles.ModeOff"
-        public static let modePickerHelp = "L.Subtitles.ModePickerHelp"
         public static let burnedVideoHelp = "L.Subtitles.BurnedVideoHelp"
         public static let noSubtitleHelp = "L.Subtitles.NoSubtitleHelp"
         public static let inspectorPicker = "L.Subtitles.InspectorPicker"
@@ -804,7 +791,6 @@ public enum L {
         public static let screenTextLayer = "L.Subtitles.ScreenTextLayer"
         public static let glossLayer = "L.Subtitles.GlossLayer"
         public static let layersMenu = "L.Subtitles.LayersMenu"
-        public static let layersHelp = "L.Subtitles.LayersHelp"
         public static let layersUnavailableHelp = "L.Subtitles.LayersUnavailableHelp"
     }
 
@@ -842,7 +828,6 @@ public enum L {
         public static let waitingForSlot = "L.Export.WaitingForSlot"
         public static let burnDone = "L.Export.BurnDone"
         public static let burnFailed = "L.Export.BurnFailed"
-        public static let burnCancelled = "L.Export.BurnCancelled"
         public static let notEnoughSpace = "L.Export.NotEnoughSpace"
         public static let notEnoughTemporarySpace = "L.Export.NotEnoughTemporarySpace"
         public static let burnUnavailable = "L.Export.BurnUnavailable"
@@ -857,7 +842,6 @@ public enum L {
         public static let confirmExportTitle = "L.Files.ConfirmExportTitle"
         public static let confirmVersionTitle = "L.Files.ConfirmVersionTitle"
         public static let confirmDetail = "L.Files.ConfirmDetail"
-        public static let moved = "L.Files.Moved"
         public static let moveFailed = "L.Files.MoveFailed"
         public static let busy = "L.Files.Busy"
         public static let subtitleOutcomeOriginalFile = "L.Files.SubtitleOutcomeOriginalFile"
@@ -875,7 +859,6 @@ public enum L {
         public static let busy = "L.Revisions.Busy"
         public static let cueMoved = "L.Revisions.CueMoved"
         public static let saveFailed = "L.Revisions.SaveFailed"
-        public static let fileUnchanged = "L.Revisions.FileUnchanged"
         public static let staleBurn = "L.Revisions.StaleBurn"
         public static let regenerate = "L.Revisions.Regenerate"
         public static let unavailable = "L.Revisions.Unavailable"
@@ -902,6 +885,8 @@ public enum L {
         public static let valueNotSet = "L.Diagnostics.ValueNotSet"
         /// Alert title when the file could not be written.
         public static let saveFailed = "L.Diagnostics.SaveFailed"
+        /// What to do next; the system's error goes to the log.
+        public static let saveFailedDetail = "L.Diagnostics.SaveFailedDetail"
     }
 
     /// Translations of on-screen text and term glosses.
@@ -981,8 +966,10 @@ public enum L {
     public enum Glosses {
         public static let optionTitle = "L.Glosses.OptionTitle"
         public static let optionHelp = "L.Glosses.OptionHelp"
-        /// Why the option cannot be turned on; also the reason in a task's note.
+        /// Why glosses could not be made, in a task's note.
         public static let unavailableReason = "L.Glosses.UnavailableReason"
+        /// The disabled checkbox's tooltip: what makes it available.
+        public static let unavailableHelp = "L.Glosses.UnavailableHelp"
         public static let statusPicking = "L.Glosses.StatusPicking"
         public static let statusVerifying = "L.Glosses.StatusVerifying"
         public static let noteNotFinished = "L.Glosses.NoteNotFinished"

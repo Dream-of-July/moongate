@@ -273,10 +273,12 @@ enum DiagnosticsExporter {
             do {
                 try Data(text.utf8).write(to: url, options: .atomic)
             } catch {
+                // The system's wording goes to the log, not into the alert.
+                DiagnosticLog.shared.error("diagnostics file could not be saved: \(error.localizedDescription)", category: "diagnostics")
                 let alert = NSAlert()
                 alert.alertStyle = .warning
                 alert.messageText = CoreL10n.t(L.Diagnostics.saveFailed)
-                alert.informativeText = LinkFailureClassifier.sanitizedReason(error.localizedDescription)
+                alert.informativeText = CoreL10n.t(L.Diagnostics.saveFailedDetail)
                 alert.runModal()
             }
         }

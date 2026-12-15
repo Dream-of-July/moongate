@@ -23,7 +23,9 @@ struct LibraryAccessProblemView: View {
                 checkForUpdates: checkForUpdates,
                 retry: retry
             )
-            .buttonStyle(.borderedProminent)
+            // Not blue: the prominent style is kept for confirming a sheet.
+            .buttonStyle(.bordered)
+            .controlSize(.large)
             Button(localizer.t(L.Library.revealInFinder), action: showInFinder)
         }
     }
@@ -83,7 +85,8 @@ struct LibraryUnreadableItemsView: View {
             Text(localizer.t(L.Library.unreadableItems, count))
         } actions: {
             LibraryCheckForUpdatesButton(updater: updater, action: checkForUpdates)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
+                .controlSize(.large)
             Button(localizer.t(L.Library.revealInFinder), action: showInFinder)
         }
     }

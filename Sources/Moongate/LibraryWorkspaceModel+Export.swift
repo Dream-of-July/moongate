@@ -51,7 +51,9 @@ extension LibraryWorkspaceModel {
             } catch SubtitleFileExport.WriteError.empty {
                 self.showToast(CoreL10n.t(L.Export.subtitleEmpty), style: .warning)
             } catch {
-                self.showToast(CoreL10n.t(L.Export.subtitleWriteFailed, error.localizedDescription), style: .warning)
+                // The system's wording goes to the log, not on screen.
+                DiagnosticLog.shared.error("subtitle export failed: \(error.localizedDescription)", category: "export")
+                self.showToast(CoreL10n.t(L.Export.subtitleWriteFailed), style: .warning)
             }
         }
     }
@@ -87,10 +89,11 @@ extension LibraryWorkspaceModel {
         let output: URL
         switch result {
         case .failure(MoongateError.cancelled):
-            showToast(CoreL10n.t(L.Export.burnCancelled))
+            // The person stopped it; nothing to tell them.
             return
         case .failure(let error):
-            showToast(CoreL10n.t(L.Export.burnFailed, error.localizedDescription), style: .warning)
+            DiagnosticLog.shared.error("burned export failed: \(error.localizedDescription)", category: "export")
+            showToast(CoreL10n.t(L.Export.burnFailed), style: .warning)
             return
         case .success(let url):
             output = url
@@ -124,7 +127,8 @@ extension LibraryWorkspaceModel {
                 // The video went away meanwhile: a file the library does not
                 // list would only take space.
                 _ = try? FileManager.default.trashItem(at: output, resultingItemURL: nil)
-                self.showToast(CoreL10n.t(L.Export.burnFailed, error.localizedDescription), style: .warning)
+                DiagnosticLog.shared.error("burned export could not be recorded: \(error.localizedDescription)", category: "export")
+                self.showToast(CoreL10n.t(L.Export.burnFailed), style: .warning)
             }
         }
     }
@@ -185,8 +189,8 @@ extension LibraryWorkspaceModel {
                     }
                     library.items[index] = updated.item
                 }
+                // The file list shows the result; no message on top.
                 try await self.reloadLibrary()
-                self.showToast(CoreL10n.t(L.Files.moved))
             } catch {
                 self.libraryOperationFailed(error)
             }
@@ -217,7 +221,8 @@ extension LibraryWorkspaceModel {
             )
             try? await self.reloadLibrary()
             if let first = outcome.failed.first {
-                self.showToast(CoreL10n.t(L.Import.failed, first.name, first.reason), style: .warning)
+                DiagnosticLog.shared.error("import failed: \(first.reason)", category: "import")
+                self.showToast(CoreL10n.t(L.Import.failed, first.name), style: .warning)
             } else if let notice = saveLocation.notice, !outcome.imported.isEmpty {
                 self.showToast(notice, style: .warning)
             } else if outcome.imported.count == 1, let id = outcome.imported.first {

@@ -92,7 +92,8 @@ extension LibraryWorkspaceModel {
             Result { try ScreenTextEditSave.write(document, to: url) }
         }.value
         if case .failure(let error) = result {
-            showToast(CoreL10n.t(L.Revisions.saveFailed, error.localizedDescription), style: .warning)
+            DiagnosticLog.shared.error("screen text edit could not be saved: \(error.localizedDescription)", category: "revisions")
+            showToast(CoreL10n.t(L.Revisions.saveFailed), style: .warning)
             return false
         }
         // The file carries the edit now, whatever becomes of the record.

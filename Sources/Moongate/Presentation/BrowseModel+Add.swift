@@ -226,11 +226,6 @@ final class AddPopoverModel {
         linkText = (existing + added).joined(separator: "\n")
     }
 
-    /// Why a choice cannot be picked with the current options, or nil.
-    func unavailableReasonKey(for choice: AddChoice) -> String? {
-        choice.subtitleOutcome(translatingTo: options.targetLanguage) == nil ? L.Add.subtitleFileNeedsLanguage : nil
-    }
-
     /// `settings` should already carry the credentials, so the translation
     /// check sees what a run would see.
     func pick(_ choice: AddChoice, settings: AppSettings) -> Pick {

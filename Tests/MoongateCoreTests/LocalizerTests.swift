@@ -156,7 +156,7 @@ final class LocalizerTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.string(L.Library.allVideos, language: .en), "All Videos")
         XCTAssertEqual(LocalizedStrings.string(L.Library.allVideos, language: .zhHant), "全部影片")
         XCTAssertEqual(LocalizedStrings.string(L.Library.localRecognitionUnavailable, language: .zhHant), "本機辨識尚未準備好")
-        XCTAssertEqual(LocalizedStrings.format(L.Library.recoveryFound, language: .zhHant, [2]), "發現 2 支已有影片")
+        XCTAssertEqual(LocalizedStrings.format(L.Library.recoveryFound, language: .zhHant, [2]), "找到 2 支以前下載的影片")
     }
 
     func testReadyPageFormatAndSubtitleStringsAreLocalized() {
@@ -307,7 +307,8 @@ final class LocalizerTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.string(L.Settings.paneGeneral, language: .en), "General")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.notificationsSection, language: .zhHans), "完成提醒")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.completionSound, language: .zhHant), "佇列完成時播放提示音")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.localASRSection, language: .en), "Subtitle Recognition")
+        // Named like the picker inside it.
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.localASRSection, language: .en), "Subtitle Source")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleRecognitionAutomatic, language: .zhHans), "自动（推荐）")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRSection, language: .en), "Cloud Recognition")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASREnabled, language: .zhHans), "使用云端识别")
@@ -323,10 +324,11 @@ final class LocalizerTests: XCTestCase {
             "这个模型会先用本机识别生成时间轴参考，再把云端文本对齐到这条时间轴。"
         )
         XCTAssertEqual(LocalizedStrings.string(L.Settings.storageSection, language: .zhHans), "存储")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.styleSection, language: .zhHans), "字幕样式")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyle, language: .en), "Translated subtitle style")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyleBilingual, language: .zhHant), "雙語（原文 + 譯文）")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyleChineseOnly, language: .zhHans), "仅译文")
+        // The section is used for playback too; only the style row is about burning in.
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.styleSection, language: .zhHans), "字幕外观")
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyle, language: .en), "Burned-in subtitles")
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyleBilingual, language: .zhHant), "雙語")
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyleChineseOnly, language: .zhHans), "只有译文")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.loginSection, language: .zhHant), "站點登入")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.clearLoginAction, language: .en), "Clear login info")
     }
@@ -334,14 +336,20 @@ final class LocalizerTests: XCTestCase {
     func testAppAndSummaryStringsAreLocalized() {
         XCTAssertEqual(
             LocalizedStrings.format(L.App.abortRunningTasks, language: .en, [2]),
-            "Downloads are still in progress (2)."
+            "Quit with unfinished tasks (2)?"
         )
+        // The paused count is still passed but no longer said: it does not help decide.
         XCTAssertEqual(
             LocalizedStrings.format(L.App.abortPausedTasks, language: .zhHant, [3, 1]),
-            "仍有 3 個下載未完成（含 1 個已暫停）。"
+            "還有 3 個任務沒完成，要結束嗎？"
         )
-        XCTAssertEqual(LocalizedStrings.string(L.App.keepTasks, language: .en), "Keep Downloading")
-        XCTAssertEqual(LocalizedStrings.string(L.App.abortTasks, language: .zhHant), "停止下載")
+        XCTAssertEqual(
+            LocalizedStrings.format(L.App.abortPausedTasks, language: .zhHans, [3, 1]),
+            LocalizedStrings.format(L.App.abortRunningTasks, language: .zhHans, [3])
+        )
+        XCTAssertEqual(LocalizedStrings.string(L.App.abortTasks, language: .en), "Quit")
+        XCTAssertEqual(LocalizedStrings.string(L.App.abortTasks, language: .zhHans), "退出")
+        XCTAssertEqual(LocalizedStrings.string(L.App.abortTasks, language: .zhHant), "結束")
     }
 
     func testLoginStringsAreLocalized() {
@@ -349,10 +357,11 @@ final class LocalizerTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.format(L.Login.title, language: .zhHant, ["YouTube"]), "登入 YouTube")
         XCTAssertEqual(LocalizedStrings.format(L.Login.verifyTitle, language: .zhHans, ["example.com"]), "验证 example.com")
         // 状态指示只说「是否已登录」，不再出现「检测到 Cookie」这种实现细节。
-        XCTAssertEqual(LocalizedStrings.string(L.Login.statusSignedIn, language: .zhHans), "已登录，可以继续")
-        XCTAssertEqual(LocalizedStrings.string(L.Login.statusSignedOut, language: .zhHans), "尚未登录")
-        XCTAssertEqual(LocalizedStrings.string(L.Login.statusSignedOut, language: .en), "Not signed in yet")
-        XCTAssertEqual(LocalizedStrings.string(L.Login.loadFailed, language: .zhHant), "頁面載入失敗，請檢查網路後重試")
+        XCTAssertEqual(LocalizedStrings.string(L.Login.statusSignedIn, language: .zhHans), "已登录")
+        XCTAssertEqual(LocalizedStrings.string(L.Login.statusSignedIn, language: .en), "Signed in")
+        // Names the button that helps.
+        XCTAssertEqual(LocalizedStrings.string(L.Login.loadFailed, language: .zhHans), "页面打不开。检查网络后点重新载入。")
+        XCTAssertEqual(LocalizedStrings.string(L.Login.loadFailed, language: .zhHant), "頁面打不開。檢查網路後按重新載入。")
     }
 
     func testDependencySetupStringsAreLocalized() {
@@ -361,10 +370,9 @@ final class LocalizerTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.string(L.Dependency.title, language: .zhHant), "安裝下載元件")
         XCTAssertEqual(LocalizedStrings.string(L.Dependency.openBrew, language: .en), "Open brew.sh")
         XCTAssertEqual(LocalizedStrings.string(L.Dependency.statusInstalled, language: .zhHant), "已安裝")
-        XCTAssertEqual(
-            LocalizedStrings.format(L.Dependency.installIncomplete, language: .en, [7]),
-            "Installation did not finish (exit code 7). Check the log."
-        )
+        // The exit status goes to the log, not into the sentence.
+        XCTAssertEqual(LocalizedStrings.string(L.Dependency.installIncomplete, language: .en), "The installation didn’t finish.")
+        XCTAssertEqual(LocalizedStrings.string(L.Dependency.installIncomplete, language: .zhHans), "安装没有完成。")
         XCTAssertEqual(
             LocalizedStrings.format(L.Dependency.componentAccessibilityLabel, language: .zhHant, ["ffmpeg", "字幕燒錄"]),
             "ffmpeg，字幕燒錄"

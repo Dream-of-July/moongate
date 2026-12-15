@@ -178,9 +178,9 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
     private func explanation(
         _ processing: ProcessingSummary?, _ details: LibraryWorkspaceModel.LiveQueueDetails?
     ) -> String {
-        if files.videoExists, case .undecodable(let codec) = files.embeddedPlayback {
-            return codec.map { localizer.t(L.Library.pictureUndecodableCodec, $0) }
-                ?? localizer.t(L.Library.pictureUndecodable)
+        // The codec's name means nothing here; the inspector keeps the format.
+        if files.videoExists, case .undecodable = files.embeddedPlayback {
+            return localizer.t(L.Library.pictureUndecodable)
         }
         if files.videoURL != nil, !files.videoExists, processing?.state == .completed {
             return localizer.t(L.Library.videoMovedDetail)
@@ -276,15 +276,17 @@ struct SubtitleModePicker: View {
         }
         .pickerStyle(.segmented)
         .disabled(!session.canSwitchMode)
-        .help(help)
+        .help(help ?? "")
         .accessibilityLabel(localizer.t(L.Subtitles.modePicker))
-        .accessibilityHint(help)
+        .accessibilityHint(help ?? "")
     }
 
-    private var help: String {
+    /// Only says why the switch is off or starts off; the segments name
+    /// themselves.
+    private var help: String? {
         if session.subtitleState == .none { return localizer.t(L.Subtitles.noSubtitleHelp) }
         if session.videoHasBurnedSubtitles { return localizer.t(L.Subtitles.burnedVideoHelp) }
-        return localizer.t(L.Subtitles.modePickerHelp)
+        return nil
     }
 
     static func title(_ mode: SubtitleDisplayMode, localizer: Localizer) -> String {
@@ -309,14 +311,16 @@ struct SubtitleLayersMenu: View {
         } label: {
             Label(localizer.t(L.Subtitles.layersMenu), systemImage: "text.viewfinder")
         }
-        .help(help)
+        // The toolbar shows only the symbol, so its name is the tooltip;
+        // when there is nothing to switch on, the reason is.
+        .help(unavailableReason ?? localizer.t(L.Subtitles.layersMenu))
         .accessibilityLabel(localizer.t(L.Subtitles.layersMenu))
-        .accessibilityHint(help)
+        .accessibilityHint(unavailableReason ?? "")
     }
 
-    private var help: String {
+    private var unavailableReason: String? {
         session.canToggleScreenText || session.canToggleGlosses
-            ? localizer.t(L.Subtitles.layersHelp)
+            ? nil
             : localizer.t(L.Subtitles.layersUnavailableHelp)
     }
 }

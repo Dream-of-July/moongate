@@ -36,13 +36,14 @@ enum BrowseWording {
 
 /// How the inspector names a translation that was checked against public lyrics.
 enum LyricsReferenceWording {
-    /// "参考了 LRCLIB 歌词 · 改字 N 句", and "· 版本可能不同" when the lyrics' length is
-    /// far from the video's. Without the record (the file could not be read) only the source.
+    /// "参考了公开歌词 · 改了 N 句", and on a line of its own "参考的歌词版本可能不同"
+    /// when the lyrics' length is far from the video's. Without the record (the
+    /// file could not be read) only the source.
     @MainActor
     static func inspectorLine(_ reference: SubtitleDocument.LyricsReference?, localizer: Localizer) -> String {
         guard let reference else { return localizer.t(L.Lyrics.sourceLabel) }
         let line = localizer.t(L.Lyrics.inspectorChanged, reference.changedCueCount)
-        return reference.versionMismatch ? line + " · " + localizer.t(L.Lyrics.versionMayDiffer) : line
+        return reference.versionMismatch ? line + "\n" + localizer.t(L.Lyrics.versionMayDiffer) : line
     }
 }
 

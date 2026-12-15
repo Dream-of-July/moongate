@@ -512,8 +512,8 @@ final class M3bExportImportTests: XCTestCase {
         XCTAssertTrue(links.showsQualityPicker)
 
         XCTAssertEqual(LocalizedStrings.string(L.Import.videoOnly, language: .zhHans), "只导入视频")
-        XCTAssertEqual(LocalizedStrings.string(L.Import.dropToImport, language: .zhHant), "放開即可匯入影片")
-        XCTAssertEqual(LocalizedStrings.string(L.Import.dropToImport, language: .en), "Drop to Import Videos")
+        XCTAssertEqual(LocalizedStrings.string(L.Import.dropToImport, language: .zhHant), "放開即可匯入")
+        XCTAssertEqual(LocalizedStrings.string(L.Import.dropToImport, language: .en), "Drop to Import")
     }
 
     func testDroppingFilesPromisesAnImportNotADownload() {

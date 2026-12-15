@@ -159,9 +159,10 @@ final class AddTests: XCTestCase {
         let settings = AppSettings()  // no translation set up: none is needed
         let popover = AddPopoverModel(links: ["https://example.com/a"], settings: settings, defaults: defaults)
         popover.options.targetLanguage = nil
-        XCTAssertNil(popover.unavailableReasonKey(for: .subtitleFile))
-        XCTAssertNil(popover.unavailableReasonKey(for: .videoOnly))
-        XCTAssertNil(popover.unavailableReasonKey(for: .burnIn))
+        // Every choice has an outcome without a language, so none is ever disabled for it.
+        for choice in AddChoice.allCases {
+            XCTAssertNotNil(choice.subtitleOutcome(translatingTo: nil), "\(choice)")
+        }
         guard case .start(let links, let configuration) = popover.pick(.subtitleFile, settings: settings) else {
             return XCTFail("Expected a start")
         }

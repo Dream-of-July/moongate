@@ -247,15 +247,25 @@ private func abortConfirmationMessage(for model: ViewModel, localizer: Localizer
     return localizer.t(L.App.abortRunningTasks, count)
 }
 
-/// 退出前的确认弹窗。返回 true 表示用户选择中止。
+/// 退出前的确认弹窗。返回 true 表示用户选择退出。
+/// "取消"在前，回车落在它上面；"退出"标为破坏性。NSAlert 只在取消按钮
+/// 叫"Cancel"时才把 Esc 交给它，中文标题拿不到，所以弹窗期间自己把 Esc
+/// 接到"取消"上：Esc 和回车都不会退出。
 @MainActor
 private func confirmAbortDownload(message: String, localizer: Localizer) -> Bool {
     let alert = NSAlert()
     alert.messageText = message
     alert.informativeText = localizer.t(L.App.abortInformativeText)
     alert.alertStyle = .warning
-    alert.addButton(withTitle: localizer.t(L.App.keepTasks))
-    alert.addButton(withTitle: localizer.t(L.App.abortTasks))
+    let cancel = alert.addButton(withTitle: localizer.t(L.Common.cancel))
+    let quit = alert.addButton(withTitle: localizer.t(L.App.abortTasks))
+    quit.hasDestructiveAction = true
+    let escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        guard event.keyCode == 53, event.window === alert.window else { return event }
+        cancel.performClick(nil)
+        return nil
+    }
+    defer { if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) } }
     return alert.runModal() == .alertSecondButtonReturn
 }
 

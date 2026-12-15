@@ -732,7 +732,7 @@ final class PlatformTargetSubtitleTests: XCTestCase {
         item.chineseMode = .burnIn
         let localizer = Localizer(language: .zhHans)
         let pending = localizer.t(L.PlatformSubtitles.choicePending)
-        XCTAssertEqual(pending, "待选字幕来源")
+        XCTAssertEqual(pending, "等你选择字幕来源")
 
         // Downloading: one more part of the progress line, in the running tone.
         let downloading = card(for: item, localizer: localizer)

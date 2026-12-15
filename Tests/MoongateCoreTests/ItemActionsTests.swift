@@ -236,7 +236,9 @@ final class WordingTests: XCTestCase {
         XCTAssertTrue(hans(BrowseWording.subtitleOutcomeKey(.burnIn)).contains("字幕压进画面"))
         XCTAssertTrue(hans(BrowseWording.subtitleOutcomeKey(.burnOriginal)).contains("字幕压进画面"))
         XCTAssertTrue(hans(BrowseWording.subtitleOutcomeKey(.srtOnly)).contains("字幕文件"))
-        XCTAssertTrue(hans(L.Library.artifactRenderedVideo).contains("字幕压进画面"))
+        // The choice names the action (字幕压进画面); the file it makes is the result.
+        XCTAssertEqual(hans(L.Library.artifactRenderedVideo), "压好字幕的视频")
+        XCTAssertTrue(hans(L.Export.artifact).hasPrefix(hans(L.Library.artifactRenderedVideo)))
         XCTAssertTrue(hans(L.Library.artifactSourceSubtitle).contains("字幕文件"))
         XCTAssertTrue(hans(L.Library.artifactTranslatedSubtitle).contains("字幕文件"))
         XCTAssertTrue(hans(L.Library.burning).contains("压进画面"))

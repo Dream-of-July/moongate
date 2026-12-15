@@ -100,18 +100,22 @@ struct LoginSheet: View {
                     .lineLimit(1)
             }
             Spacer(minLength: Spacing.lg)
-            statusIndicator
+            if let statusText {
+                statusIndicator(statusText)
+            }
         }
         .padding(.horizontal, Spacing.xl)
         .padding(.vertical, Spacing.lg)
     }
 
-    private var statusIndicator: some View {
+    /// Only "signed in" is worth saying: before that the subtitle already
+    /// says what to do.
+    private func statusIndicator(_ text: String) -> some View {
         Label {
-            Text(statusText)
+            Text(text)
         } icon: {
-            Image(systemName: statusSymbolName)
-                .foregroundStyle(statusTint)
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(Color.green)
         }
         .font(.subheadline)
         .foregroundStyle(.secondary)
@@ -160,7 +164,7 @@ struct LoginSheet: View {
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
             .disabled(isSaving || isFinished)
-            .accessibilityValue(statusText)
+            .accessibilityValue(statusText ?? "")
         }
         .padding(.horizontal, Spacing.xl)
         .padding(.vertical, Spacing.lg)
@@ -194,19 +198,6 @@ struct LoginSheet: View {
             .help(localizer.t(L.Login.reload))
             .accessibilityLabel(localizer.t(L.Login.reload))
             .accessibilityHint(localizer.t(L.Login.reloadHint))
-
-            Button {
-                openCurrentPageInBrowser()
-            } label: {
-                Label {
-                    Text(localizer.t(L.Login.openInBrowser))
-                } icon: {
-                    Image(systemName: "safari")
-                }
-            }
-            .help(localizer.t(L.Login.openInBrowser))
-            .accessibilityLabel(localizer.t(L.Login.openInBrowser))
-            .accessibilityHint(localizer.t(L.Login.openInBrowserHint))
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
@@ -230,31 +221,10 @@ struct LoginSheet: View {
         knownSite != nil ? localizer.t(L.Login.subtitleSignIn) : localizer.t(L.Login.subtitleVerify)
     }
 
-    private var statusText: String {
-        guard knownSite != nil else { return localizer.t(L.Login.statusVerify) }
-        switch verdict {
-        case .ready:
-            return localizer.t(L.Login.statusSignedIn)
-        case .signedOut, .empty:
-            return localizer.t(L.Login.statusSignedOut)
-        }
-    }
-
-    private var statusSymbolName: String {
-        guard knownSite != nil else { return "info.circle" }
-        switch verdict {
-        case .ready:
-            return "checkmark.circle.fill"
-        case .signedOut, .empty:
-            return "person.crop.circle.badge.questionmark"
-        }
-    }
-
-    private var statusTint: Color {
-        if knownSite != nil, verdict == .ready {
-            return Color.green
-        }
-        return Color.secondary
+    /// Nil until a known site is signed in; a verification has no status.
+    private var statusText: String? {
+        guard knownSite != nil, verdict == .ready else { return nil }
+        return localizer.t(L.Login.statusSignedIn)
     }
 
     private var siteDisplayName: String {
@@ -263,11 +233,6 @@ struct LoginSheet: View {
             return localizer.t(L.Login.siteBilibili)
         }
         return "YouTube"
-    }
-
-    private var currentPageURL: URL? {
-        guard !currentURL.isEmpty else { return nil }
-        return URL(string: currentURL)
     }
 
     private var resolvedStartURL: URL {
@@ -304,11 +269,6 @@ struct LoginSheet: View {
         }
         return URL(string: "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fwww.youtube.com")
             ?? fallback
-    }
-
-    private func openCurrentPageInBrowser() {
-        let url = currentPageURL ?? resolvedStartURL
-        NSWorkspace.shared.open(url)
     }
 
     // MARK: 判定、自动保存与完成

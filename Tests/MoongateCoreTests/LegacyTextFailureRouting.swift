@@ -12,6 +12,14 @@ enum LegacyTextFailureRouting {
     private static let ffmpegMarkers = ["ffmpeg", "ffprobe"]
     private static let runtimeMarkers = ["deno", "javascript runtime", "js runtime", "script runtime"]
 
+    /// The burn-in sentence as it read when this routing was frozen. Records written then
+    /// carry it, so the reference keeps recognising it next to today's wording.
+    private static let frozenSubtitleComponentMissing = [
+        "Burning in subtitles needs the video processing component installed first.",
+        "把字幕压进画面需要先安装视频处理组件。",
+        "把字幕壓進畫面需要先安裝影片處理元件。",
+    ]
+
     /// `DownloadComponentRepair.problem(in:)`.
     static func problem(in text: String) -> ComponentProblem? {
         let lower = text.lowercased()
@@ -20,7 +28,10 @@ enum LegacyTextFailureRouting {
                 lower.contains(LocalizedStrings.string(key, language: language).lowercased())
             }
         }
-        if mentions(L.Download.failureSubtitleComponentMissing) { return .subtitleRenderer }
+        if frozenSubtitleComponentMissing.contains(where: { lower.contains($0.lowercased()) })
+            || mentions(L.Download.failureSubtitleComponentMissing) {
+            return .subtitleRenderer
+        }
         if mentions(L.Components.preparationFailed) { return .preparation }
         return nil
     }

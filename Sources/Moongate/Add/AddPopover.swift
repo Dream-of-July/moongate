@@ -96,26 +96,14 @@ struct AddPopover: View {
     // MARK: Choices
 
     private var choices: some View {
-        VStack(alignment: .leading, spacing: Spacing.sm) {
-            HStack(spacing: Spacing.md) {
-                ForEach(AddChoice.allCases) { choice in
-                    choiceButton(choice)
-                }
-            }
-            if let reason = unavailableReason {
-                Text(reason)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        HStack(spacing: Spacing.md) {
+            ForEach(AddChoice.allCases) { choice in
+                choiceButton(choice)
             }
         }
     }
 
-    private var unavailableReason: String? {
-        AddChoice.allCases.lazy.compactMap { popover.unavailableReasonKey(for: $0) }.first.map { localizer.t($0) }
-    }
-
     private func choiceButton(_ choice: AddChoice) -> some View {
-        let reason = popover.unavailableReasonKey(for: choice).map { localizer.t($0) }
         let number = Character(String(choice.rawValue))
         return Button { pick(choice) } label: {
             VStack(spacing: Spacing.xs) {
@@ -146,8 +134,8 @@ struct AddPopover: View {
         .buttonStyle(AddChoiceButtonStyle())
         // Number keys would type into the link field while it is being edited.
         .keyboardShortcut(linkFieldFocused ? nil : KeyboardShortcut(KeyEquivalent(number), modifiers: []))
-        .disabled(reason != nil || (!popover.isImportingFiles && popover.links.isEmpty))
-        .help(reason ?? localizer.t(L.Add.choiceShortcut, choice.rawValue))
+        .disabled(!popover.isImportingFiles && popover.links.isEmpty)
+        .help(localizer.t(L.Add.choiceShortcut, choice.rawValue))
         .accessibilityHint(localizer.t(L.Add.choiceShortcut, choice.rawValue))
     }
 
@@ -177,7 +165,6 @@ struct AddPopover: View {
                 .accessibilityHidden(true)
             Text(localizer.t(L.Add.translationNotReady))
                 .font(.callout)
-                .help(popover.translationProblem ?? "")
             Spacer(minLength: Spacing.md)
             Button(localizer.t(L.Download.actionTranslationSettings)) {
                 model.openSettings(paneID: "aiServices")
@@ -271,7 +258,7 @@ struct AddPopover: View {
                     .lineLimit(1)
                     .fixedSize()
                     .disabled(!availability.isAvailable)
-                    .help(availability.reasonText ?? localizer.t(L.Glosses.optionHelp))
+                    .help(localizer.t(availability.isAvailable ? L.Glosses.optionHelp : L.Glosses.unavailableHelp))
             }
             Spacer(minLength: 0)
         }

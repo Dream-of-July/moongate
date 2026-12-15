@@ -13,17 +13,24 @@ final class CoreRuntimeLocalizationTests: XCTestCase {
             MoongateError.binaryNotFound("yt-dlp").errorDescription,
             "Cannot find yt-dlp. Install the download components, then try again."
         )
-        // ffmpeg is the one binary that still comes from Homebrew.
+        // ffmpeg is the one binary that still comes from Homebrew; the sentence points at the
+        // settings page that installs it, not at a Terminal command.
         XCTAssertEqual(
             MoongateError.binaryNotFound("ffmpeg").errorDescription,
-            "Cannot find ffmpeg. Confirm it was installed with Homebrew (brew install ffmpeg)."
+            "Cannot find ffmpeg. You can install it in Settings › Storage & Components."
         )
+        // It must not read as the app's own download components, which install yt-dlp and deno.
+        for language in ResolvedLanguage.allCases {
+            CoreL10n.setLanguage(language)
+            let text = MoongateError.binaryNotFound("ffmpeg").errorDescription ?? ""
+            XCTAssertNotEqual(LinkFailureClassifier.classify(diagnostic: text), .componentMissing, text)
+        }
+        CoreL10n.setLanguage(.en)
 
         CoreL10n.setLanguage(.zhHant)
         XCTAssertEqual(MoongateError.cancelled.errorDescription, "已取消")
-        XCTAssertTrue(
-            MoongateError.loginRequired("youtube.com").errorDescription?.contains("前往登入") == true
-        )
+        // The sign-in button sits next to it, so the sentence does not describe it.
+        XCTAssertEqual(MoongateError.loginRequired("youtube.com").errorDescription, "youtube.com 需要登入才能下載。")
     }
 
     /// A missing yt-dlp is repaired from the app's own download components, never with
@@ -74,7 +81,7 @@ final class CoreRuntimeLocalizationTests: XCTestCase {
         } catch MoongateError.translateFailed(let message) {
             XCTAssertEqual(
                 message,
-                "Apple Translation 需要明確來源語言。請先選擇或推斷來源字幕語言後重試。"
+                "系統翻譯要先知道原文語言，選好原文語言後再試一次。"
             )
         }
     }

@@ -691,10 +691,11 @@ final class ViewModel: ObservableObject {
         for item: QueueManager.QueueItem,
         urlString: String
     ) -> NewDownloadIssue {
+        // The task's own card says what is missing; the notice only says it waits.
         let status = item.statusText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let reason = status.isEmpty
             ? CoreL10n.t(L.Download.noticeRecognitionNotReady)
-            : CoreL10n.t(L.Download.noticeWaitingForSetup, status)
+            : CoreL10n.t(L.Download.noticeWaitingForSetup)
         let recovery: NewDownloadIssue.Recovery = item.request.subtitleSourcePolicy == .cloudASR
             ? .cloudRecognition(queueID: item.id)
             : .localRecognition(queueID: item.id)
@@ -717,11 +718,10 @@ final class ViewModel: ObservableObject {
         if result.duplicateCount > 0 {
             parts.append(CoreL10n.t(L.Main.batchDuplicateCount, result.duplicateCount))
         }
+        // Each link keeps its reason on its own card.
         let failures = result.issues.filter(\.keepsLink)
-        if let first = failures.first {
-            let sample = first.host.isEmpty ? first.reason : first.host + " — " + first.reason
-            let suffix = failures.count > 1 ? CoreL10n.t(L.Main.batchFailedSuffix) : ""
-            parts.append(CoreL10n.t(L.Main.batchFailedCount, failures.count, sample, suffix))
+        if !failures.isEmpty {
+            parts.append(CoreL10n.t(L.Main.batchFailedCount, failures.count))
         }
         if let attention = result.issues.first(where: { !$0.keepsLink }) {
             parts.append(attention.reason)
