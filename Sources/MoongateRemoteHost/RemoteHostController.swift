@@ -47,6 +47,9 @@ public final class RemoteHostController: ObservableObject {
         case anotherCopy
         /// The Keychain did not give or keep the phone keys.
         case keychain
+        /// A removed phone could not be taken out of the Keychain; it may be
+        /// back after the app opens again.
+        case removalNotSaved
         /// The network endpoint could not start.
         case network
     }
@@ -62,8 +65,8 @@ public final class RemoteHostController: ObservableObject {
     /// The phone that paired while the invite was open.
     @Published public private(set) var justPaired: String?
     @Published public private(set) var problem: Problem?
-    /// Whether the service is up.
-    @Published public private(set) var isServing = false
+    /// Whether the service is up. No view shows it, so it is not published.
+    public private(set) var isServing = false
 
     public static let pairedFlagKey = "remote.hasPairedDevices"
 
@@ -82,6 +85,10 @@ public final class RemoteHostController: ObservableObject {
     private var server: RemoteServing?
     private var source: AppLibrarySource?
     private var pairingRequested = false
+    /// Who opened the pairing window: only that view closes it.
+    private var pairingOwner: UUID?
+    /// Phones removed whose removal is not in the Keychain yet.
+    private var unsavedRemovals: Set<String> = []
     private var transition: Task<Void, Never>?
     private var expiry: Task<Void, Never>?
     private var retry: Task<Void, Never>?
@@ -152,7 +159,9 @@ public final class RemoteHostController: ObservableObject {
 
     // MARK: Pairing
 
-    public func startPairing() {
+    /// Opens a pairing window for the view `owner`, replacing any other's.
+    public func startPairing(owner: UUID? = nil) {
+        pairingOwner = owner
         problem = nil
         justPaired = nil
         inviteExpired = false
@@ -174,7 +183,11 @@ public final class RemoteHostController: ObservableObject {
         }
     }
 
-    public func cancelPairing() {
+    /// Closes the pairing window. A view passes the `owner` it opened it
+    /// with, so closing one view leaves a window another view opened alone.
+    public func cancelPairing(owner: UUID? = nil) {
+        if let owner, owner != pairingOwner { return }
+        pairingOwner = nil
         gate?.closeWindow()
         expiry?.cancel()
         invite = nil
@@ -185,7 +198,9 @@ public final class RemoteHostController: ObservableObject {
 
     /// Forgets a phone. It can no longer connect; its open streams end now.
     public func forget(_ deviceID: String) {
-        gate?.forget(deviceID)
+        guard let gate else { return }
+        unsavedRemovals.insert(deviceID)
+        gate.forget(deviceID)
         source?.dropSubscribers()
     }
 
@@ -208,6 +223,9 @@ public final class RemoteHostController: ObservableObject {
         }
         self.store = store
         let gate = PairingGate(store: store)
+        gate.observeWindowClosed { [weak self] closed in
+            Task { @MainActor in self?.windowClosed(closed) }
+        }
         self.gate = gate
         publish(gate.pairedDevices)
     }
@@ -310,17 +328,55 @@ public final class RemoteHostController: ObservableObject {
     }
 
     private func devicesSaved(_ paired: [PairedDevice], saved: Bool) {
-        let known = Set(devices.map(\.id))
+        let before = devices
         publish(paired)
+        // Removed here or from the phone itself.
+        for gone in Set(before.map(\.id)).subtracting(paired.map(\.id)).sorted() {
+            DiagnosticLog.shared.info("phone removed: \(RemoteAudit.shortID(gone))\(saved ? "" : " (not saved)")", category: "remote")
+        }
         defaults.set(!paired.isEmpty, forKey: Self.pairedFlagKey)
-        if !saved { problem = .keychain }
-        if invite != nil, let fresh = paired.first(where: { !known.contains($0.id) }) {
-            justPaired = fresh.name
+        // A removed phone that paired again is no longer a removal.
+        unsavedRemovals.subtract(paired.map(\.id))
+        if saved {
+            unsavedRemovals.removeAll()
+            if problem == .keychain || problem == .removalNotSaved { problem = nil }
+        } else if !unsavedRemovals.isEmpty {
+            problem = .removalNotSaved
+        } else if !Self.onlyLastSeenChanged(from: before, to: paired) {
+            // A missed "last connected" time is not worth an error that
+            // hides an open code; the next save writes it.
+            problem = .keychain
+        }
+        evaluate()
+    }
+
+    /// The open window closed by itself: a phone used the code (also one
+    /// that was paired before), or wrong codes closed it.
+    private func windowClosed(_ closed: PairingGate.WindowClosed) {
+        switch closed {
+        case .paired(let device):
+            DiagnosticLog.shared.info("phone paired: \(RemoteAudit.shortID(device.id))", category: "remote")
+            guard invite != nil else { return }
+            justPaired = device.name
             expiry?.cancel()
             invite = nil
             pairingRequested = false
+            pairingOwner = nil
+            evaluate()
+        case .tooManyWrongCodes:
+            guard invite != nil else { return }
+            cancelPairing()
+            inviteExpired = true
         }
-        evaluate()
+    }
+
+    static func onlyLastSeenChanged(from before: [Device], to after: [PairedDevice]) -> Bool {
+        let old = Dictionary(before.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        guard old.count == after.count else { return false }
+        return after.allSatisfy { device in
+            guard let known = old[device.id] else { return false }
+            return known.name == device.name && known.model == device.model && known.pairedAt == device.pairedAt
+        }
     }
 
     private func publish(_ paired: [PairedDevice]) {

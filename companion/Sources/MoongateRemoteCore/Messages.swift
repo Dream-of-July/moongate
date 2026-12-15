@@ -460,7 +460,8 @@ public struct ControlRequest: Codable, Equatable, Sendable {
     public var taskID: String
     public var action: RemoteTask.Action
     /// Set only after the phone showed that this action costs money and the
-    /// person said yes with an explicit action. `confirmPaid` needs no flag.
+    /// person said yes with an explicit action. A `confirmPaid` for a task
+    /// that shows a plan must carry that plan (`init(taskID:confirming:)`).
     public var paidStepsConfirmed: Bool
     /// The task's `paidPlan(for:)` the person saw and said yes to. If the
     /// Mac would now pay for more, or pay someone else, it refuses and the

@@ -13,8 +13,9 @@ struct RemotePhoneButton: View {
     @State private var isPresented = false
 
     var body: some View {
-        Button(localizer.t(L.Remote.pairTitle), systemImage: "iphone") { isPresented.toggle() }
-            .help(localizer.t(L.Remote.pairTitle))
+        // It lists the paired phones as often as it pairs one.
+        Button(localizer.t(L.Remote.sectionTitle), systemImage: "iphone") { isPresented.toggle() }
+            .help(localizer.t(L.Remote.sectionTitle))
             .popover(isPresented: $isPresented, arrowEdge: .bottom) {
                 RemotePhonePanel()
                     .environmentObject(remote)
@@ -24,19 +25,21 @@ struct RemotePhoneButton: View {
 }
 
 /// Paired phones with when each last connected, or the pairing steps and
-/// code. Closing it closes an open pairing window, as the Settings sheet does.
+/// code. Closing it closes the pairing window it opened, as the Settings
+/// sheet does; one the Settings sheet opened stays open.
 private struct RemotePhonePanel: View {
     @EnvironmentObject private var remote: RemoteHostController
     @EnvironmentObject private var localizer: Localizer
     /// Chosen with "Pair Another", or at once with no phone paired.
     @State private var pairingChosen = false
+    @State private var owner = UUID()
 
     var body: some View {
         let mode = RemotePhonePanelMode(hasDevices: !remote.devices.isEmpty, pairingChosen: pairingChosen)
         Group {
             switch mode {
             case .devices: devices
-            case .pairing: RemotePairingContent()
+            case .pairing: RemotePairingContent(owner: owner)
             }
         }
         .padding(Spacing.xl)
@@ -46,10 +49,10 @@ private struct RemotePhonePanel: View {
             // here instead of the list taking its place.
             guard mode == .pairing else { return }
             pairingChosen = true
-            remote.startPairing()
+            remote.startPairing(owner: owner)
         }
         .onDisappear {
-            if remote.invite != nil || remote.isPreparingInvite { remote.cancelPairing() }
+            if remote.invite != nil || remote.isPreparingInvite { remote.cancelPairing(owner: owner) }
         }
     }
 
@@ -74,7 +77,7 @@ private struct RemotePhonePanel: View {
             }
             Button(localizer.t(L.Remote.pairAnother), systemImage: "plus") {
                 pairingChosen = true
-                remote.startPairing()
+                remote.startPairing(owner: owner)
             }
             .frame(maxWidth: .infinity)
         }
@@ -89,6 +92,8 @@ private struct RemotePhonePanel: View {
 struct RemotePairingContent: View {
     @EnvironmentObject private var remote: RemoteHostController
     @EnvironmentObject private var localizer: Localizer
+    /// The view that opens the window; a new code stays its own.
+    let owner: UUID
 
     var body: some View {
         let phase = RemotePairingPhase(remote)
@@ -158,7 +163,7 @@ struct RemotePairingContent: View {
     }
 
     private func retry(_ titleKey: String) -> some View {
-        Button(localizer.t(titleKey), systemImage: "arrow.clockwise") { remote.startPairing() }
+        Button(localizer.t(titleKey), systemImage: "arrow.clockwise") { remote.startPairing(owner: owner) }
     }
 
     static func lastSeen(_ device: RemoteHostController.Device, localizer: Localizer) -> String {

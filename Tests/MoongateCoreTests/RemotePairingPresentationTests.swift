@@ -26,36 +26,38 @@ final class RemotePairingPresentationTests: XCTestCase {
     // MARK: Pairing phase
 
     func testAProblemComesBeforeEverythingElse() {
-        let phase = RemotePairingPhase(problem: .network, justPaired: "iPhone", invite: invite, inviteExpired: true)
+        let phase = RemotePairingPhase(problem: .network, justPaired: "iPhone", invite: invite, isPreparing: true)
         XCTAssertEqual(phase, .problem(.network))
         XCTAssertFalse(phase.showsSteps)
     }
 
     func testAJustPairedPhoneIsConfirmedWithoutTheSteps() {
-        let phase = RemotePairingPhase(problem: nil, justPaired: "七月的 iPhone", invite: nil, inviteExpired: false)
+        let phase = RemotePairingPhase(problem: nil, justPaired: "七月的 iPhone", invite: nil, isPreparing: false)
         XCTAssertEqual(phase, .paired("七月的 iPhone"))
         XCTAssertFalse(phase.showsSteps)
         XCTAssertFalse(phase.canRetry)
     }
 
     func testAnOpenInviteShowsTheStepsAndTheCode() {
-        let phase = RemotePairingPhase(problem: nil, justPaired: nil, invite: invite, inviteExpired: false)
+        let phase = RemotePairingPhase(problem: nil, justPaired: nil, invite: invite, isPreparing: false)
         XCTAssertEqual(phase, .invite(invite))
         XCTAssertTrue(phase.showsSteps)
         XCTAssertFalse(phase.canRetry)
     }
 
     func testAnExpiredCodeOffersANewOne() {
-        let phase = RemotePairingPhase(problem: nil, justPaired: nil, invite: nil, inviteExpired: true)
+        let phase = RemotePairingPhase(problem: nil, justPaired: nil, invite: nil, isPreparing: false)
         XCTAssertEqual(phase, .expired)
         XCTAssertTrue(phase.showsSteps)
         XCTAssertTrue(phase.canRetry)
     }
 
-    func testWithNothingYetItIsPreparing() {
-        let phase = RemotePairingPhase(problem: nil, justPaired: nil, invite: nil, inviteExpired: false)
+    func testItIsPreparingOnlyWhileTheServiceComesUp() {
+        let phase = RemotePairingPhase(problem: nil, justPaired: nil, invite: nil, isPreparing: true)
         XCTAssertEqual(phase, .preparing)
         XCTAssertTrue(phase.showsSteps)
+        // A window closed from elsewhere is not left on an endless spinner.
+        XCTAssertEqual(RemotePairingPhase(problem: nil, justPaired: nil, invite: nil, isPreparing: false), .expired)
     }
 
     func testOnlyProblemsThatCanClearOfferRetry() {
@@ -63,6 +65,7 @@ final class RemotePairingPresentationTests: XCTestCase {
         XCTAssertTrue(RemotePairingPhase.problem(.network).canRetry)
         XCTAssertFalse(RemotePairingPhase.problem(.anotherCopy).canRetry, "The other copy keeps the library")
         XCTAssertFalse(RemotePairingPhase.problem(.keychain).canRetry)
+        XCTAssertFalse(RemotePairingPhase.problem(.removalNotSaved).canRetry)
     }
 
     func testTimeLeftReadsAsMinutesAndSeconds() {
@@ -97,8 +100,22 @@ final class RemotePairingPresentationTests: XCTestCase {
         }
     }
 
+    // MARK: Text for the phone
+
+    @MainActor
+    func testThePhoneGetsLanguageNamesInItsOwnLanguageWhateverTheMacUses() throws {
+        let key = try XCTUnwrap(TranslationTargetLanguages.nameKey(for: "zh-Hans"))
+        let chinese = LocalizedStrings.string(key, language: .zhHans)
+        XCTAssertNotEqual(chinese, LocalizedStrings.string(key, language: .en))
+        let before = CoreL10n.language
+        defer { CoreL10n.setLanguage(before) }
+        CoreL10n.setLanguage(.en)
+        XCTAssertEqual(AppRemoteBridge.phoneLanguageName("zh-Hans"), chinese)
+        XCTAssertEqual(AppRemoteBridge.phoneLanguageName("xx-unknown"), "xx-unknown")
+    }
+
     func testTheNewPairingCopyIsLocalizedInEveryLanguage() {
-        for key in [L.Remote.stepInstall, L.Remote.stepScan, L.Remote.stepDone, L.Remote.pairAnother] {
+        for key in [L.Remote.stepInstall, L.Remote.stepScan, L.Remote.stepDone, L.Remote.pairAnother, L.Remote.problemRemovalNotSaved] {
             for language in ResolvedLanguage.allCases {
                 XCTAssertNotEqual(LocalizedStrings.string(key, language: language), key, "\(language.rawValue) \(key)")
             }

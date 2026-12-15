@@ -13,6 +13,9 @@ struct SettingsRemoteSection: View {
     @EnvironmentObject private var localizer: Localizer
     @State private var showsPairing = false
     @State private var pendingRemoval: RemoteHostController.Device?
+    /// The sheet's claim on the pairing window, so the home page's popover
+    /// closing does not close it, nor this sheet the popover's.
+    @State private var pairingOwner = UUID()
 
     var body: some View {
         Section {
@@ -44,11 +47,11 @@ struct SettingsRemoteSection: View {
 
     private var pairRow: some View {
         Button(localizer.t(L.Remote.pair)) {
-            remote.startPairing()
+            remote.startPairing(owner: pairingOwner)
             showsPairing = true
         }
         .sheet(isPresented: $showsPairing) {
-            RemotePairingSheet()
+            RemotePairingSheet(owner: pairingOwner)
                 .environmentObject(remote)
                 .environmentObject(localizer)
         }
@@ -71,6 +74,7 @@ struct SettingsRemoteSection: View {
         case .notReady: L.Remote.problemNotReady
         case .anotherCopy: L.Remote.problemAnotherCopy
         case .keychain: L.Remote.problemKeychain
+        case .removalNotSaved: L.Remote.problemRemovalNotSaved
         case .network: L.Remote.problemNetwork
         }
     }
@@ -82,18 +86,19 @@ private struct RemotePairingSheet: View {
     @EnvironmentObject private var remote: RemoteHostController
     @EnvironmentObject private var localizer: Localizer
     @Environment(\.dismiss) private var dismiss
+    let owner: UUID
 
     var body: some View {
         VStack(spacing: Spacing.xl) {
             Text(localizer.t(L.Remote.pairTitle))
                 .font(.headline)
-            RemotePairingContent()
+            RemotePairingContent(owner: owner)
             buttons
         }
         .padding(Spacing.xxl)
         .frame(width: 360)
         .onDisappear {
-            if remote.invite != nil || remote.isPreparingInvite { remote.cancelPairing() }
+            if remote.invite != nil || remote.isPreparingInvite { remote.cancelPairing(owner: owner) }
         }
     }
 
@@ -106,7 +111,7 @@ private struct RemotePairingSheet: View {
                     .keyboardShortcut(.defaultAction)
             } else {
                 Button(localizer.t(L.Common.cancel)) {
-                    remote.cancelPairing()
+                    remote.cancelPairing(owner: owner)
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)

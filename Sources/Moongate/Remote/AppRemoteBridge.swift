@@ -173,10 +173,7 @@ final class AppRemoteBridge: RemoteAppBridge {
             glosses: remembered.glosses && remembered.offersGlosses && glossesWork
         )
         let languages = TranslationTargetLanguages.choices(including: remembered.targetLanguage).map { code in
-            HostAddDefaults.Language(
-                code: code,
-                name: TranslationTargetLanguages.nameKey(for: code).map { CoreL10n.t($0) } ?? code
-            )
+            HostAddDefaults.Language(code: code, name: Self.phoneLanguageName(code))
         }
         return HostAddDefaults(
             choice: choice,
@@ -232,8 +229,17 @@ final class AppRemoteBridge: RemoteAppBridge {
             policy: configuration.subtitleSourcePolicy,
             cloudRecognitionAvailable: model.queue.hasCloudASRGenerator
                 || (settings.cloudASREnabled && settings.cloudASRConsentAccepted),
-            setupProblem: translates ? AddPopoverModel.translationSetupProblem(in: model.settings) : nil
+            setupProblem: translates && AddPopoverModel.translationSetupProblem(in: model.settings) != nil
+                ? PaidStepPlanner.translationNotSetUp : nil
         )
+    }
+
+    // The iPhone app is in Chinese only, and every sentence the host sends
+    // it is too; text in the Mac's interface language would mix into it.
+
+    /// A language's name as the phone shows it, whatever the Mac's language.
+    static func phoneLanguageName(_ code: String) -> String {
+        TranslationTargetLanguages.nameKey(for: code).map { LocalizedStrings.string($0, language: .zhHans) } ?? code
     }
 
     static func addChoice(_ output: HostAddChoice.Output) -> AddChoice {

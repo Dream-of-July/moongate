@@ -314,6 +314,7 @@ extension LocalizationTables {
         L.Remote.problemAnotherCopy: "另一个月之门正在使用这个资料库，请在那边配对。",
         L.Remote.problemKeychain: "配对信息没能存进钥匙串。",
         L.Remote.problemNetwork: "没能开启手机连接，请检查网络后再试。",
+        L.Remote.problemRemovalNotSaved: "没能把移除记进钥匙串，月之门重新打开后这部手机可能还能连接。如果它又出现在列表里，请再移除一次。",
         L.Remote.stepInstall: "在 iPhone 上装好月之门",
         L.Remote.stepScan: "打开它，扫描这个二维码",
         L.Remote.stepDone: "手机上就能看这里的视频",

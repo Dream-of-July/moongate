@@ -42,6 +42,9 @@ public struct RemoteRoute: Sendable, Equatable, CustomStringConvertible {
     }
 
     public var description: String { "\(kind.rawValue) \(rttMs)ms \(remote)" }
+    /// For the Mac's diagnostic log: the kind of path and its delay, never
+    /// the phone's address.
+    public var logDescription: String { "\(kind.rawValue) \(rttMs)ms" }
 }
 
 /// Runs `body` with a deadline.

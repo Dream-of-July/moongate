@@ -97,11 +97,21 @@ public final class PairingGate: @unchecked Sendable {
         var wrongAttempts = 0
     }
 
+    /// Why an open window closed by itself, so the host can stop showing
+    /// its code.
+    public enum WindowClosed: Equatable, Sendable {
+        /// A phone used the code; it may be one that was paired before.
+        case paired(PairedDevice)
+        /// Too many wrong codes.
+        case tooManyWrongCodes
+    }
+
     private let lock = NSLock()
     private let store: DeviceStore
     private let now: @Sendable () -> Date
     private var devices: [PairedDevice]
     private var window: Window?
+    private var onWindowClosed: (@Sendable (WindowClosed) -> Void)?
 
     public init(store: DeviceStore, now: @escaping @Sendable () -> Date = { Date() }) {
         self.store = store
@@ -118,6 +128,12 @@ public final class PairingGate: @unchecked Sendable {
         return (code, expires)
     }
 
+    /// Called, off the gate's lock, when a phone used the code or wrong
+    /// codes closed the window. Not called for `closeWindow()` or expiry.
+    public func observeWindowClosed(_ handler: @escaping @Sendable (WindowClosed) -> Void) {
+        lock.lock(); onWindowClosed = handler; lock.unlock()
+    }
+
     public func closeWindow() {
         lock.lock(); window = nil; lock.unlock()
     }
@@ -129,15 +145,24 @@ public final class PairingGate: @unchecked Sendable {
     }
 
     public func pair(code: String, deviceID: String, name: String, model: String) -> Result<PairedDevice, RemoteFailure> {
+        let (result, closed, handler) = lockedPair(code: code, deviceID: deviceID, name: name, model: model)
+        if let closed { handler?(closed) }
+        return result
+    }
+
+    private func lockedPair(code: String, deviceID: String, name: String, model: String)
+        -> (Result<PairedDevice, RemoteFailure>, WindowClosed?, (@Sendable (WindowClosed) -> Void)?) {
         lock.lock(); defer { lock.unlock() }
         guard var w = window, w.expiresAt > now() else {
             window = nil
-            return .failure(RemoteFailure(.pairingClosed, "配对码已过期，请在 Mac 上重新显示二维码"))
+            return (.failure(RemoteFailure(.pairingClosed, "配对码已过期，请在 Mac 上重新显示二维码")), nil, nil)
         }
         guard Self.constantTimeEqual(code, w.code) else {
             w.wrongAttempts += 1
-            window = w.wrongAttempts >= Self.maxWrongAttempts ? nil : w
-            return .failure(RemoteFailure(.pairingCodeWrong, "配对码不对，请重新扫描 Mac 上的二维码"))
+            let tooMany = w.wrongAttempts >= Self.maxWrongAttempts
+            window = tooMany ? nil : w
+            return (.failure(RemoteFailure(.pairingCodeWrong, "配对码不对，请重新扫描 Mac 上的二维码")),
+                    tooMany ? .tooManyWrongCodes : nil, onWindowClosed)
         }
         window = nil
         let device = PairedDevice(
@@ -150,7 +175,7 @@ public final class PairingGate: @unchecked Sendable {
         devices.removeAll { $0.id == deviceID }
         devices.append(device)
         store.save(devices)
-        return .success(device)
+        return (.success(device), .paired(device), onWindowClosed)
     }
 
     public func isPaired(_ deviceID: String) -> Bool {

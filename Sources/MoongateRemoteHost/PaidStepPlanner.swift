@@ -93,6 +93,9 @@ public enum PaidStepPlanner {
     }
 
     static let screenshotConsentNeeded = "画面翻译要发送截图，请先在 Mac 上同意一次"
+    /// Why the phone cannot add with translation, in the phone's language
+    /// (Chinese); the details, in the Mac's language, are on the Mac.
+    public static let translationNotSetUp = "Mac 上的翻译还没设置好，请先在 Mac 上设置"
 
     /// Cloud recognition runs for an explicit cloud policy, and may step in
     /// for weak local recognition under the automatic one.
@@ -104,16 +107,22 @@ public enum PaidStepPlanner {
         }
     }
 
-    /// The service the person pays: the translation service for the
-    /// language steps, else the cloud recognition service.
+    /// Who the person pays, in run order: the cloud recognition service for
+    /// recognition, the translation service for the language steps. Both are
+    /// named when both are paid ("OpenAI、DeepSeek"), so a yes to one does not
+    /// cover a change of the other.
     static func service(for steps: [Step], settings: AppSettings) -> String? {
-        let usesLanguageService = steps.contains { $0 != .cloudRecognition }
-        if usesLanguageService {
+        var names: [String] = []
+        if steps.contains(.cloudRecognition) {
+            names.append(serviceName(baseURL: settings.cloudASRBaseURL) ?? genericRecognitionService)
+        }
+        if steps.contains(where: { $0 != .cloudRecognition }) {
             let translation = settings.effectiveTranslationConfig
             let config = translation.engine.requiresCloudConfiguration ? translation : settings.effectiveSummaryConfig
-            return serviceName(baseURL: config.baseURL) ?? genericLanguageService
+            let name = serviceName(baseURL: config.baseURL) ?? genericLanguageService
+            if !names.contains(name) { names.append(name) }
         }
-        return serviceName(baseURL: settings.cloudASRBaseURL) ?? genericRecognitionService
+        return names.isEmpty ? nil : names.joined(separator: "、")
     }
 
     static let genericLanguageService = "AI 翻译服务"

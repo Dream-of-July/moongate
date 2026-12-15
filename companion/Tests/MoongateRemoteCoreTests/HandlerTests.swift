@@ -17,7 +17,8 @@ final class FakeSource: RemoteHostSource, @unchecked Sendable {
         guard id == "f1" else { throw RemoteFailure(.notFound, "no") }
         return ServedFile(url: URL(fileURLWithPath: "/dev/null"), size: 100)
     }
-    func events() -> AsyncStream<RemoteEvent> { AsyncStream { $0.finish() } }
+    var eventStream: AsyncStream<RemoteEvent>?
+    func events() -> AsyncStream<RemoteEvent> { eventStream ?? AsyncStream { $0.finish() } }
     func previewAdd(_ request: AddRequest, device: PairedDevice) async throws -> AddPreview {
         AddPreview(links: request.links, paidSteps: request.targetLanguage == nil ? [] : paid, paidService: "DeepSeek")
     }
@@ -176,6 +177,24 @@ final class HandlerTests: XCTestCase {
         XCTAssertEqual(source.controls.last?.confirmedPaidService, "DeepSeek")
     }
 
+    func testConfirmPaidMustCoverThePlanTheTaskShowsNow() async {
+        await pairPhone()
+        let shown = RemoteTask.PaidPlan(action: .confirmPaid, steps: [.translation], service: "DeepSeek")
+        // The Mac switched service and added glosses after the phone showed its card.
+        let now = RemoteTask.PaidPlan(action: .confirmPaid, steps: [.translation, .glosses], service: "OpenAI")
+        source.tasks["t"] = RemoteTask(id: "t", title: "v", state: .waiting, stage: .needsAttention, attention: .paidConfirmation,
+                                       actions: [.confirmPaid, .cancel], paidPlans: [now])
+        let stale = failureCode(await handler.handle(.control(ControlRequest(taskID: "t", confirming: shown)), from: "phone"))
+        XCTAssertEqual(stale, .needsPaidConfirmation)
+        let bare = failureCode(await handler.handle(.control(ControlRequest(taskID: "t", action: .confirmPaid, paidStepsConfirmed: true)), from: "phone"))
+        XCTAssertEqual(bare, .needsPaidConfirmation)
+        XCTAssertTrue(source.controls.isEmpty)
+        guard case .json = await handler.handle(.control(ControlRequest(taskID: "t", confirming: now)), from: "phone") else {
+            return XCTFail("confirm the current plan")
+        }
+        XCTAssertEqual(source.controls.map(\.action), [.confirmPaid])
+    }
+
     func testPaidAddWithAnotherServiceIsAskedAgain() async {
         await pairPhone()
         source.paid = [.translation]
@@ -189,6 +208,21 @@ final class HandlerTests: XCTestCase {
         let data = Data(#"{"taskID":"t","action":"pause"}"#.utf8)
         let request = try RemoteJSON.decoder.decode(ControlRequest.self, from: data)
         XCTAssertFalse(request.paidStepsConfirmed)
+    }
+
+    func testEventsStopForAPhoneRemovedAfterItSubscribed() async {
+        await pairPhone()
+        let (upstream, feed) = AsyncStream<RemoteEvent>.makeStream()
+        source.eventStream = upstream
+        guard case let .events(events) = await handler.handle(.subscribe, from: "phone") else { return XCTFail("subscribe") }
+        var iterator = events.makeAsyncIterator()
+        feed.yield(.library(revision: "r1"))
+        let first = await iterator.next()
+        XCTAssertEqual(first, .library(revision: "r1"))
+        gate.forget("phone")
+        feed.yield(.library(revision: "r2"))
+        let after = await iterator.next()
+        XCTAssertNil(after, "the removed phone hears nothing more")
     }
 
     func testUnpairForgetsDevice() async {

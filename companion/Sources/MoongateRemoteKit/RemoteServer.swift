@@ -62,24 +62,30 @@ public final class RemoteServer: @unchecked Sendable {
         }
         let peer = connection.remoteId().description
         let short = connection.remoteId().fmtShort()
-        log("\(short) 连上：\(RemoteRoute.of(connection))")
+        // No addresses in the log: people share it, and it would carry the
+        // phone's home and public IPs.
+        log("\(short) 连上：\(RemoteRoute.of(connection).logDescription)")
         let watcher = Task { [log] in
             var last = ""
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 let r = RemoteRoute.of(connection)
-                let now = "\(r.kind) \(r.remote)"
-                if now != last { log("\(short) 线路：\(r)"); last = now }
+                if r.kind.rawValue != last { log("\(short) 线路：\(r.logDescription)"); last = r.kind.rawValue }
             }
         }
         defer { watcher.cancel() }
-        while true {
-            do {
-                let bi = try await connection.acceptBi()
-                Task { [weak self] in await self?.handle(bi, peer: peer, short: short) }
-            } catch {
-                log("\(short) 断开")
-                return
+        // Requests end with their connection: an event stream waiting for
+        // the next change, or a file read, must not outlive it.
+        await withDiscardingTaskGroup { group in
+            while true {
+                do {
+                    let bi = try await connection.acceptBi()
+                    group.addTask { [weak self] in await self?.handle(bi, peer: peer, short: short) }
+                } catch {
+                    log("\(short) 断开")
+                    group.cancelAll()
+                    return
+                }
             }
         }
     }
@@ -112,7 +118,7 @@ public final class RemoteServer: @unchecked Sendable {
 
             case let .file(file, offset, length):
                 try await send.writeAll(buf: try Frame.encode(ReplyHeader(ok: true, byteCount: length, totalSize: file.size)))
-                let sent = try await stream(file, offset: offset, length: length, to: send)
+                let sent = try await stream(file, offset: offset, length: length, to: send, peer: peer)
                 if sent < length {
                     // The phone stopped reading: a seek or a closed player.
                     return
@@ -133,13 +139,15 @@ public final class RemoteServer: @unchecked Sendable {
 
     /// Returns how many bytes went out; fewer than `length` means the phone
     /// stopped the stream.
-    private func stream(_ file: ServedFile, offset: Int64, length: Int64, to send: SendStream) async throws -> Int64 {
+    /// Stops early when the connection ended or the phone was removed
+    /// on the Mac while the read was going.
+    private func stream(_ file: ServedFile, offset: Int64, length: Int64, to send: SendStream, peer: String) async throws -> Int64 {
         guard length > 0 else { return 0 }
         let handle = try FileHandle(forReadingFrom: file.url)
         defer { try? handle.close() }
         try handle.seek(toOffset: UInt64(offset))
         var left = length, sent: Int64 = 0
-        while left > 0 {
+        while left > 0, !Task.isCancelled, handler.gate.isPaired(peer) {
             let n = Int(min(left, Int64(RemoteProtocol.chunkSize)))
             guard let chunk = try handle.read(upToCount: n), !chunk.isEmpty else { break }
             do {

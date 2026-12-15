@@ -347,6 +347,7 @@ public enum L {
         public static let problemAnotherCopy = "L.Remote.ProblemAnotherCopy"
         public static let problemKeychain = "L.Remote.ProblemKeychain"
         public static let problemNetwork = "L.Remote.ProblemNetwork"
+        public static let problemRemovalNotSaved = "L.Remote.ProblemRemovalNotSaved"
         public static let stepInstall = "L.Remote.StepInstall"
         public static let stepScan = "L.Remote.StepScan"
         public static let stepDone = "L.Remote.StepDone"
