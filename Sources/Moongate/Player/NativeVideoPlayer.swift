@@ -40,7 +40,6 @@ struct NativeVideoPlayer: NSViewRepresentable {
             picture?.show(session.softwareRenderer, covers: session.decodesInSoftware)
         }
         context.coordinator.picture = picture
-        context.coordinator.allowsPictureInPicture = playerView.allowsPictureInPicturePlayback
         Self.configureSoftwarePicture(playerView, coordinator: context.coordinator, session: session)
         session.attachView()
         context.coordinator.session = session
@@ -66,18 +65,20 @@ struct NativeVideoPlayer: NSViewRepresentable {
         )
     }
 
-    /// The system's floating bar, with its speed menu. Now Playing is the
-    /// page's own (`NowPlayingController`), with the library's title and cover.
+    /// The system's floating bar, with its speed menu and its Picture in
+    /// Picture button (off by default on macOS). Now Playing is the page's own
+    /// (`NowPlayingController`), with the library's title and cover.
     static func configure(_ playerView: AVPlayerView) {
         playerView.controlsStyle = .floating
         playerView.videoGravity = .resizeAspect
         playerView.updatesNowPlayingInfoCenter = false
+        playerView.allowsPictureInPicturePlayback = true
     }
 
     /// A picture the app draws has no Picture in Picture: the system's own
     /// path would show nothing (TV4). AirPlay video is off in the session.
     static func configureSoftwarePicture(_ playerView: AVPlayerView, coordinator: Coordinator, session: PlaybackSession) {
-        let allows = !session.decodesInSoftware && coordinator.allowsPictureInPicture
+        let allows = !session.decodesInSoftware
         if playerView.allowsPictureInPicturePlayback != allows { playerView.allowsPictureInPicturePlayback = allows }
         coordinator.picture?.show(session.softwareRenderer, covers: session.decodesInSoftware)
     }
@@ -99,8 +100,6 @@ struct NativeVideoPlayer: NSViewRepresentable {
         weak var session: PlaybackSession?
         weak var overlay: SubtitleOverlayHost?
         weak var picture: SoftwareVideoView?
-        /// The view's own setting, given back for a file the system draws.
-        var allowsPictureInPicture = false
         private var handledPlaybackRequestID: UUID?
         private var spaceMonitor: Any?
 

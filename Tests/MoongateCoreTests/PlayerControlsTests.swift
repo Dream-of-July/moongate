@@ -263,6 +263,29 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertEqual(view.controlsStyle, .floating)
     }
 
+    /// PLAYER-3: AVPlayerView's Picture in Picture is off by default on macOS,
+    /// so the button never appeared, not even for files the system decodes.
+    func testPictureInPictureIsOfferedOnlyForAPictureTheSystemDraws() {
+        let view = AVPlayerView()
+        NativeVideoPlayer.configure(view)
+        XCTAssertTrue(view.allowsPictureInPicturePlayback)
+        let coordinator = NativeVideoPlayer.Coordinator()
+
+        let system = PlaybackSession(defaults: defaults)
+        system.setVideo(URL(fileURLWithPath: "/nonexistent-h264.mp4"), hasBurnedSubtitles: false)
+        NativeVideoPlayer.configureSoftwarePicture(view, coordinator: coordinator, session: system)
+        XCTAssertTrue(view.allowsPictureInPicturePlayback)
+
+        let software = PlaybackSession(defaults: defaults)
+        software.softwarePlaybackCheck = { _, _ in nil }
+        software.setVideo(URL(fileURLWithPath: "/nonexistent-av1.mp4"), hasBurnedSubtitles: false, decodesInSoftware: true)
+        NativeVideoPlayer.configureSoftwarePicture(view, coordinator: coordinator, session: software)
+        XCTAssertFalse(view.allowsPictureInPicturePlayback, "the system's Picture in Picture would show nothing")
+
+        NativeVideoPlayer.configureSoftwarePicture(view, coordinator: coordinator, session: system)
+        XCTAssertTrue(view.allowsPictureInPicturePlayback, "given back for the next file the system draws")
+    }
+
     func testNowPlayingSaysTheTitleLengthPlaceAndSpeed() {
         let info = NowPlayingInfo.make(title: "Talk", duration: 600, elapsed: 90, rate: 1.5, defaultRate: 1.5, artwork: nil)
         XCTAssertEqual(info[MPMediaItemPropertyTitle] as? String, "Talk")
