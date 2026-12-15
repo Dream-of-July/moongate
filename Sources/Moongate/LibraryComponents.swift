@@ -525,6 +525,9 @@ extension BrowseItemEntry {
 struct LibraryStatusLabel: View {
     let status: LibraryStatusLine
     var text: String?
+    /// One line under a cover or in a list row; the task popover lets a failure's
+    /// sentence wrap, so a warning such as "may cost money" is not cut off.
+    var lineLimit = 1
     /// `.increased` on a selected (accent-highlighted) row, where a fixed
     /// orange would lose contrast.
     @Environment(\.backgroundProminence) private var prominence
@@ -532,7 +535,8 @@ struct LibraryStatusLabel: View {
     var body: some View {
         Label {
             Text(text ?? status.text)
-                .lineLimit(1)
+                .lineLimit(lineLimit)
+                .fixedSize(horizontal: false, vertical: lineLimit > 1)
         } icon: {
             Image(systemName: status.symbol)
                 .foregroundStyle(usesWarningColor ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))

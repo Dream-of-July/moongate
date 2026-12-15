@@ -151,7 +151,7 @@ private struct ActivityRow: View {
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 } else {
-                    LibraryStatusLabel(status: card.status, text: card.failure?.message)
+                    LibraryStatusLabel(status: card.status, text: card.failure?.message, lineLimit: 3)
                         .font(.caption)
                         .help(card.failure?.message ?? "")
                 }
@@ -247,7 +247,7 @@ private struct FailedLinkRow: View {
                     .truncationMode(.middle)
                     .help(entry.link)
                 if let issue = entry.failure {
-                    LibraryStatusLabel(status: card.status)
+                    LibraryStatusLabel(status: card.status, lineLimit: 3)
                         .font(.caption)
                         // The downloader's own words, for whoever wants them.
                         .help(issue.detail ?? "")

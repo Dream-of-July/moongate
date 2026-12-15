@@ -18,7 +18,7 @@ final class ComponentFixTitleTests: XCTestCase {
             (AppLanguage.zhHans, "更新下载组件", "检查下载组件…", "重新准备下载组件", "安装下载组件…"),
             (.zhHant, "更新下載元件", "檢查下載元件…", "重新準備下載元件", "安裝下載元件…"),
             (.en, "Update Download Components", "Check Download Components…",
-             "Prepare Download Components Again", "Install Download Components…"),
+             "Repair Download Components", "Install Download Components…"),
         ] {
             let localizer = Localizer(language: language)
             XCTAssertEqual(
