@@ -5,76 +5,38 @@ import MoongateCore
 
 // MARK: - 字幕
 
+/// 「字幕与翻译」页按处理顺序分四段：翻译（SettingsTranslationPane）、字幕来源、字幕外观、
+/// 高级（SettingsTranslationPane）。云端识别在「语音识别」页。
 extension SettingsView {
     @ViewBuilder
     var subtitlesPane: some View {
-        styleSection
-        platformSubtitlesSection
-        screenTextSection
         recognitionSection
-        lyricsReferenceSection
-        cloudRecognitionServiceSection
+        styleSection
     }
 
-    // MARK: 参考公开歌词
-
-    /// 识别出来的歌曲在翻译前查一下公开歌词。不花钱、不上传声音，打开时不弹确认框；
-    /// 发出去的只有歌名和频道名，说明写在分区下面，不和「本机识别不上传」那句放在一起。
-    private var lyricsReferenceSection: some View {
-        Section {
-            Toggle(localizer.t(L.Lyrics.settingToggle), isOn: $draft.lyricsReferenceEnabled)
-        } footer: {
-            Text(localizer.t(L.Lyrics.settingFooter))
-        }
-    }
-
-    // MARK: 视频自带译文语言的字幕
-
-    /// 视频自带翻译目标语言的人工字幕时：每次询问、直接用、还是照常 AI 翻译。
-    private var platformSubtitlesSection: some View {
-        Section {
-            Picker(
-                localizer.t(
-                    L.PlatformSubtitles.settingTitle,
-                    PlatformSubtitleWording.languageName(draft.translationTargetLanguage, localizer: localizer)
-                ),
-                selection: $draft.platformTargetSubtitleChoice
-            ) {
-                Text(localizer.t(L.PlatformSubtitles.settingAsk)).tag(PlatformTargetSubtitlePreference.ask)
-                Text(localizer.t(L.PlatformSubtitles.settingUsePlatform)).tag(PlatformTargetSubtitlePreference.usePlatform)
-                Text(localizer.t(L.PlatformSubtitles.settingAITranslate)).tag(PlatformTargetSubtitlePreference.aiTranslate)
-            }
-        } footer: {
-            Text(localizer.t(L.PlatformSubtitles.settingFooter))
-        }
-    }
-
-    // MARK: 画面翻译
+    // MARK: 画面翻译时上传（在「高级」里）
 
     /// 画面翻译判断哪些文字重要时发什么。选「文字和截图」而还没同意过上传时先问一次；
     /// 不同意就保持「只发文字」。
-    private var screenTextSection: some View {
-        Section {
-            Picker(localizer.t(L.ScreenText.judgementTitle), selection: screenTextJudgementBinding) {
-                Text(localizer.t(L.ScreenText.judgementWithScreenshots)).tag(ScreenTextJudgement.textWithScreenshots)
-                Text(localizer.t(L.ScreenText.judgementTextOnly)).tag(ScreenTextJudgement.textOnly)
-            }
-            .confirmationDialog(
-                localizer.t(L.ScreenText.judgementConfirmTitle),
-                isPresented: $showScreenTextScreenshotConfirm
-            ) {
-                Button(localizer.t(L.ScreenText.judgementConfirmAction)) {
-                    draft.screenTextJudgement = .textWithScreenshots
-                    draft.screenTextScreenshotConsentAccepted = true
-                }
-                Button(localizer.t(L.Common.cancel), role: .cancel) {}
-            } message: {
-                Text(localizer.t(L.ScreenText.consentMessage))
-            }
-        } header: {
-            Text(localizer.t(L.ScreenText.optionTitle))
-        } footer: {
+    var screenTextJudgementPicker: some View {
+        Picker(selection: screenTextJudgementBinding) {
+            Text(localizer.t(L.ScreenText.judgementWithScreenshots)).tag(ScreenTextJudgement.textWithScreenshots)
+            Text(localizer.t(L.ScreenText.judgementTextOnly)).tag(ScreenTextJudgement.textOnly)
+        } label: {
+            Text(localizer.t(L.ScreenText.judgementTitle))
             Text(localizer.t(L.ScreenText.judgementHelp))
+        }
+        .confirmationDialog(
+            localizer.t(L.ScreenText.judgementConfirmTitle),
+            isPresented: $showScreenTextScreenshotConfirm
+        ) {
+            Button(localizer.t(L.ScreenText.judgementConfirmAction)) {
+                draft.screenTextJudgement = .textWithScreenshots
+                draft.screenTextScreenshotConsentAccepted = true
+            }
+            Button(localizer.t(L.Common.cancel), role: .cancel) {}
+        } message: {
+            Text(localizer.t(L.ScreenText.consentMessage))
         }
     }
 
@@ -94,14 +56,11 @@ extension SettingsView {
         )
     }
 
-    // MARK: 字幕样式
+    // MARK: 字幕外观
 
+    /// 播放和压进画面用同一套样式。最后一项「压进画面的字幕」只管压字幕。
     private var styleSection: some View {
         Section {
-            Picker(localizer.t(L.Settings.subtitleStyle), selection: $draft.subtitleStyle) {
-                Text(localizer.t(L.Settings.subtitleStyleBilingual)).tag(SubtitleStyle.bilingual)
-                Text(localizer.t(L.Settings.subtitleStyleChineseOnly)).tag(SubtitleStyle.chineseOnly)
-            }
             Picker(localizer.t(L.Settings.subtitleFontScale), selection: $draft.subtitleFontScale) {
                 Text(localizer.t(L.Settings.subtitleFontScaleSmall)).tag(SubtitleFontScale.small)
                 Text(localizer.t(L.Settings.subtitleFontScaleStandard)).tag(SubtitleFontScale.standard)
@@ -115,6 +74,10 @@ extension SettingsView {
             Picker(localizer.t(L.Settings.subtitleColor), selection: $draft.subtitleColor) {
                 Text(localizer.t(L.Settings.subtitleColorWhite)).tag(SubtitleColor.white)
                 Text(localizer.t(L.Settings.subtitleColorYellow)).tag(SubtitleColor.yellow)
+            }
+            Picker(localizer.t(L.Settings.subtitleStyle), selection: $draft.subtitleStyle) {
+                Text(localizer.t(L.Settings.subtitleStyleBilingual)).tag(SubtitleStyle.bilingual)
+                Text(localizer.t(L.Settings.subtitleStyleChineseOnly)).tag(SubtitleStyle.chineseOnly)
             }
             // 实时预览：随上面四项即时重绘。纯视觉示意，不调用嵌入字幕的处理流程。
             HStack {
@@ -138,9 +101,9 @@ extension SettingsView {
         }
     }
 
-    // MARK: 没有字幕时怎么办
+    // MARK: 字幕来源
 
-    /// 这里只说结果：要不要在这台 Mac 上生成字幕、现在能不能用、用的是哪个模型。
+    /// 这里只说结果：字幕从哪里来、本机识别现在能不能用、用的是哪个模型、歌曲要不要参考公开歌词。
     /// 背后用到的文件和组件不在这里展示；模型的下载和管理在「语音识别」页。
     private var recognitionSection: some View {
         Section {
@@ -149,30 +112,33 @@ extension SettingsView {
                 Text(localizer.t(L.Settings.subtitleRecognitionAlwaysLocal)).tag(SubtitleRecognitionMode.alwaysLocal)
                 Text(localizer.t(L.Settings.subtitleRecognitionPlatformOnly)).tag(SubtitleRecognitionMode.platformOnly)
             }
-            LabeledContent {
-                if case .downloading(let fraction) = localRecognitionDownload.phase {
-                    HStack(spacing: Spacing.md) {
+            LabeledContent(localizer.t(L.Settings.localRecognitionRow)) {
+                HStack(spacing: Spacing.md) {
+                    if case .downloading(let fraction) = localRecognitionDownload.phase {
                         ProgressView(value: fraction)
-                            .frame(width: 120)
+                            .frame(width: Layout.settingsProgressWidth)
+                            .accessibilityLabel(localizer.t(L.Settings.localRecognitionDownloadingTitle))
                         Button(localizer.t(L.Settings.localRecognitionCancelDownload)) {
                             cancelLocalRecognitionInstall()
                         }
-                    }
-                } else if localRecognitionDownload.phase == .cancelling {
-                    ProgressView()
-                        .controlSize(.small)
-                } else if !localRecognitionIsAvailable {
-                    Button(localizer.t(L.Settings.localRecognitionEnable)) {
-                        // 「自动」下启用只是让本机识别可用，不把方式改成「始终在本机」。
-                        let keepsAutomatic: Bool = draft.subtitleRecognitionMode == .automatic
-                        presentLocalRecognitionCapability(targetMode: keepsAutomatic ? .automatic : .alwaysLocal)
+                    } else if localRecognitionDownload.phase == .cancelling {
+                        ProgressView()
+                            .controlSize(.small)
+                            .accessibilityLabel(localizer.t(L.Settings.localRecognitionCancellingTitle))
+                    } else {
+                        Text(localizer.t(localRecognitionIsAvailable
+                            ? L.Settings.localRecognitionStatusOn
+                            : L.Settings.localRecognitionStatusOff))
+                            .foregroundStyle(.secondary)
+                        if !localRecognitionIsAvailable {
+                            Button(localizer.t(L.Settings.localRecognitionEnable)) {
+                                // 「自动」下启用只是让本机识别可用，不把方式改成「始终在本机」。
+                                let keepsAutomatic: Bool = draft.subtitleRecognitionMode == .automatic
+                                presentLocalRecognitionCapability(targetMode: keepsAutomatic ? .automatic : .alwaysLocal)
+                            }
+                        }
                     }
                 }
-            } label: {
-                SettingsStatusLabel(
-                    text: localizer.t(localRecognitionStatusKey),
-                    tone: localRecognitionIsAvailable && !localRecognitionDownload.isRunning ? .positive : .neutral
-                )
             }
             // 选哪个模型、下载和删除都在「语音识别」页；这里只说现在用的是哪个。
             LabeledContent(localizer.t(L.Models.rowTitle)) {
@@ -184,24 +150,16 @@ extension SettingsView {
                     }
                 }
             }
+            // 识别出来的歌曲在翻译前查一下公开歌词。不花钱、不上传声音，打开时不弹确认框；
+            // 发出去的只有歌名和频道名，写在开关下面。
+            Toggle(isOn: $draft.lyricsReferenceEnabled) {
+                Text(localizer.t(L.Lyrics.settingToggle))
+                Text(localizer.t(L.Lyrics.settingFooter))
+            }
         } header: {
             Text(localizer.t(L.Settings.localASRSection))
         } footer: {
             Text(localizer.t(L.Settings.recognitionFooter))
-        }
-    }
-
-    /// 下载期间状态行说的是下载，其余时候说能不能用。
-    private var localRecognitionStatusKey: String {
-        switch localRecognitionDownload.phase {
-        case .downloading:
-            return L.Settings.localRecognitionDownloadingTitle
-        case .cancelling:
-            return L.Settings.localRecognitionCancellingTitle
-        case .idle, .failed, .finished:
-            return localRecognitionIsAvailable
-                ? L.Settings.localRecognitionStatusOn
-                : L.Settings.localRecognitionStatusOff
         }
     }
 
@@ -220,95 +178,6 @@ extension SettingsView {
         )
     }
 
-    // MARK: 云端识别（默认关闭，需要明确同意）
-
-    /// 云端识别会上传音频并可能产生费用：只有一个开关，打开时先弹确认框，
-    /// 确认后才同时写入「允许」和「同意」，服务地址和密钥也才出现。关掉只关「允许」。
-    private var cloudRecognitionServiceSection: some View {
-        Section {
-            Toggle(localizer.t(L.Settings.cloudASREnabled), isOn: cloudRecognitionBinding)
-                .confirmationDialog(
-                    localizer.t(L.Settings.cloudASRConfirmTitle),
-                    isPresented: $showCloudRecognitionConfirm
-                ) {
-                    Button(localizer.t(L.Settings.cloudASRConfirmAction)) {
-                        draft.setCloudRecognitionEnabled(true)
-                    }
-                    Button(localizer.t(L.Common.cancel), role: .cancel) {}
-                } message: {
-                    Text(localizer.t(L.Settings.cloudASRConfirmMessage))
-                }
-            if draft.cloudRecognitionEnabled {
-                cloudRecognitionServiceFields
-            }
-        } header: {
-            Text(localizer.t(L.Settings.cloudASRSection))
-        } footer: {
-            Text(localizer.t(draft.cloudRecognitionEnabled
-                ? L.Settings.cloudASRFooterEnabled
-                : L.Settings.cloudASRFooterDisabled))
-        }
-    }
-
-    private var cloudRecognitionBinding: Binding<Bool> {
-        Binding(
-            get: { draft.cloudRecognitionEnabled },
-            set: { isOn in
-                if isOn {
-                    // 先问清楚：确认框里点「打开」才真的打开。
-                    showCloudRecognitionConfirm = true
-                } else {
-                    draft.setCloudRecognitionEnabled(false)
-                }
-            }
-        )
-    }
-
-    @ViewBuilder
-    private var cloudRecognitionServiceFields: some View {
-        TextField(localizer.t(L.Settings.serviceURL), text: $draft.cloudASRBaseURL)
-            .autocorrectionDisabled()
-        TextField(localizer.t(L.Settings.cloudASRModel), text: $draft.cloudASRModel)
-            .autocorrectionDisabled()
-        LabeledContent(localizer.t(L.Settings.apiKey)) {
-            HStack(spacing: Spacing.md) {
-                SecureField(localizer.t(L.Settings.apiKey), text: $draft.cloudASRAuthToken)
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .frame(minWidth: 160)
-                    .focused($cloudASRAuthTokenFocused)
-                    .onSubmit { _ = commitDraftImmediately() }
-                if draft.cloudASRAuthToken != model.settings.cloudASRAuthToken {
-                    Button(localizer.t(L.Settings.saveKey)) {
-                        _ = commitDraftImmediately()
-                    }
-                } else if !draft.cloudASRAuthToken.isEmpty {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                        .accessibilityLabel(localizer.t(L.Settings.keySaved))
-                }
-            }
-        }
-        .onChange(of: cloudASRAuthTokenFocused) { wasFocused, isFocused in
-            guard wasFocused, !isFocused else { return }
-            _ = commitDraftImmediately()
-        }
-        if pendingCloudRecognitionTaskID != nil {
-            LabeledContent(localizer.t(L.Settings.localRecognitionCloudTaskHint)) {
-                Button(localizer.t(L.Settings.localRecognitionSaveCloudTask)) {
-                    saveCloudRecognitionForPendingTask()
-                }
-            }
-        }
-    }
-
-    private func saveCloudRecognitionForPendingTask() {
-        guard commitDraftImmediately(), let queueID = pendingCloudRecognitionTaskID else { return }
-        guard model.refreshQueuedCloudRecognitionCapability(id: queueID) else { return }
-        pendingCloudRecognitionTaskID = nil
-        model.settingsNotice = localizer.t(L.Settings.localRecognitionCloudTaskSaved)
-    }
-
     // MARK: 本机识别的状态与启用流程
 
     /// 状态行说的是事实：这台 Mac 现在能不能自己生成字幕。
@@ -321,24 +190,14 @@ extension SettingsView {
     }
 
     var localRecognitionCapabilityPresentation: LocalRecognitionCapabilityPresentation {
-        switch localRecognitionDownload.phase {
-        case .cancelling:
-            return .cancelling
-        case .downloading(let progress):
-            return .downloading(progress: progress)
-        case .failed:
-            return .failed
-        case .idle, .finished:
-            break
-        }
-        guard availableLocalASRRuntimePath != nil else {
-            return LocalRecognitionCapabilityPresentation.runtimeMissing
-        }
-        if localASRModelReady {
-            return LocalRecognitionCapabilityPresentation.enabled
-        }
-        let bytes = recommendedModelForDevice()?.sizeBytes ?? 0
-        return LocalRecognitionCapabilityPresentation.modelRequired(sizeBytes: bytes)
+        _ = localASRModelCatalogVersion
+        // Same states as the main window's sheet: LocalRecognitionCapabilityPresentation.runtimeMissing,
+        // LocalRecognitionCapabilityPresentation.modelRequired, LocalRecognitionCapabilityPresentation.enabled.
+        return LocalRecognitionReadiness.presentation(
+            settings: draft,
+            download: localRecognitionDownload,
+            storeURL: localASRModelStoreURL
+        )
     }
 
     func consumePendingLocalRecognitionCapabilityRequest() {
@@ -353,9 +212,11 @@ extension SettingsView {
         let queueID = model.cloudRecognitionConfigurationRequestQueueID
         model.cloudRecognitionConfigurationRequestQueueID = nil
         pendingCloudRecognitionTaskID = queueID
-        // 同时到达的分区跳转（旧标识指向「账号」）不再生效。
+        // 同时到达的分区跳转（旧标识指向「账号」）不再生效。云端识别在「语音识别」页，
+        // 那一段自己说为什么被带到这里。
         model.pendingSettingsPaneID = nil
-        selectedPane = .subtitlesTranslation
+        showsCloudRecognitionSetupHint = true
+        selectedPane = .recognition
     }
 
     var activeQueuedCapabilityTaskID: UUID? {
@@ -396,7 +257,6 @@ extension SettingsView {
         guard availableLocalASRRuntimePath != nil, localASRModelReady else { return }
         draft.localASREnabled = true
         draft.subtitleRecognitionMode = localRecognitionTargetMode
-        model.settingsNotice = nil
         if commitDraftImmediately(), let queueID = activeQueuedCapabilityTaskID {
             _ = model.refreshQueuedLocalRecognitionCapability(id: queueID)
         }
@@ -467,9 +327,6 @@ extension SettingsView {
     }
 
     func localRecognitionDownloadPhaseChanged(from oldPhase: LocalRecognitionModelDownload.Phase) {
-        if oldPhase == .cancelling, localRecognitionDownload.phase == .idle {
-            model.settingsNotice = nil
-        }
         applyFinishedLocalRecognitionDownloadIfNeeded()
     }
 
@@ -544,8 +401,9 @@ extension SettingsView {
         if let queueID = activeQueuedCapabilityTaskID {
             _ = model.applyQueuedRecognitionFallback(id: queueID, fallback: .cloudRecognition)
             pendingCloudRecognitionTaskID = queueID
+            showsCloudRecognitionSetupHint = true
         }
-        selectedPane = .subtitlesTranslation
+        selectedPane = .recognition
     }
 
     func continueWithVideoOnly() {
@@ -558,30 +416,12 @@ extension SettingsView {
     }
 
     var availableLocalASRRuntimePath: String? {
-        let path = draft.localASRRuntimePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !path.isEmpty, FileManager.default.isExecutableFile(atPath: path) else { return nil }
-        return path
-    }
-
-    /// The built-in model the settings point at, with its state. Only its own file is looked
-    /// at: every pane of the window is built again on each tab switch, keystroke and
-    /// download step, and checking the whole list each time kept the main thread busy.
-    var selectedCatalogLocalASRModel: ASRModelCatalogEntry? {
-        _ = localASRModelCatalogVersion
-        let selectedID = draft.localASRModelID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !selectedID.isEmpty,
-              let model = ASRModelManifest.recommendedWhisperCpp.models.first(where: { $0.id == selectedID }),
-              let status = try? ASRModelStore(directoryURL: localASRModelStoreURL).status(for: model) else {
-            return nil
-        }
-        return ASRModelCatalogEntry(model: model, status: status)
+        LocalRecognitionReadiness.runtimePath(in: draft)
     }
 
     func recommendedModelForDevice() -> ASRModelCatalogEntry? {
-        let entries = unsortedLocalASRModelCatalogEntries
-        guard !entries.isEmpty else { return nil }
-        let preferredID = RecognitionModelPresentation.recommendedModelID()
-        return entries.first(where: { $0.id == preferredID }) ?? entries.first
+        _ = localASRModelCatalogVersion
+        return LocalRecognitionReadiness.recommendedModel(storeURL: localASRModelStoreURL)
     }
 
     /// The model in use, by name. Not "Whisper" or a file location: the person picks
@@ -602,47 +442,19 @@ extension SettingsView {
     }
 
     var localASRModelReady: Bool {
-        if let entry = selectedCatalogLocalASRModel {
-            if case .installed = entry.installState {
-                return true
-            }
-        }
-        if let imported = importedLocalASRModelURL {
-            return FileManager.default.fileExists(atPath: imported.path)
-        }
-        return false
-    }
-
-    var unsortedLocalASRModelCatalogEntries: [ASRModelCatalogEntry] {
         _ = localASRModelCatalogVersion
-        let store = ASRModelStore(directoryURL: localASRModelStoreURL)
-        return (try? ASRModelCatalog(manifest: .recommendedWhisperCpp, store: store).entries) ?? []
+        return LocalRecognitionReadiness.modelReady(in: draft, storeURL: localASRModelStoreURL)
     }
 
     var localASRModelStoreURL: URL {
-        AppSettings.supportDirectory
-            .appendingPathComponent("asr", isDirectory: true)
-            .appendingPathComponent("models", isDirectory: true)
+        LocalRecognitionReadiness.modelStoreURL
     }
 
     var localASRVADStoreURL: URL {
-        AppSettings.supportDirectory
-            .appendingPathComponent("asr", isDirectory: true)
-            .appendingPathComponent("vad", isDirectory: true)
+        LocalRecognitionReadiness.helperStoreURL
     }
 
     func useLocalASRModel(_ entry: ASRModelCatalogEntry) {
-        draft.localASREnabled = draft.subtitleRecognitionMode != .platformOnly
-        draft.localASRModelID = entry.id
-        draft.localASRModelPath = entry.installedURL.path
-    }
-
-    var importedLocalASRModelURL: URL? {
-        _ = localASRModelCatalogVersion
-        let path = draft.localASRModelPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !path.isEmpty else { return nil }
-        let isCatalogModel = ASRModelManifest.recommendedWhisperCpp.models.contains { $0.id == draft.localASRModelID }
-        guard !isCatalogModel else { return nil }
-        return URL(fileURLWithPath: path)
+        draft = LocalRecognitionReadiness.settings(draft, using: entry)
     }
 }

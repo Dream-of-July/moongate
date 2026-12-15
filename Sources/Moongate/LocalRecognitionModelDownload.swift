@@ -42,6 +42,25 @@ final class LocalRecognitionModelDownload: ObservableObject {
         case finished(Outcome)
     }
 
+    /// Why a download failed, in the three ways the capability sheet can say it.
+    enum FailureKind: Equatable {
+        case network
+        case space
+        case other
+
+        static func classify(_ error: Error) -> FailureKind {
+            if let installer = error as? ASRModelInstallerError, case .insufficientDiskSpace = installer { return .space }
+            if error as? CustomASRModelError == .insufficientSpace { return .space }
+            if error as? HuggingFaceLinkError == .network { return .network }
+            if error is URLError { return .network }
+            let nsError = error as NSError
+            if nsError.domain == NSCocoaErrorDomain, nsError.code == NSFileWriteOutOfSpaceError { return .space }
+            if nsError.domain == NSPOSIXErrorDomain, nsError.code == Int(ENOSPC) { return .space }
+            if nsError.domain == NSURLErrorDomain { return .network }
+            return .other
+        }
+    }
+
     typealias Install = @Sendable (
         _ modelID: String,
         _ progress: @escaping @Sendable (ASRProgress) -> Void
@@ -51,6 +70,8 @@ final class LocalRecognitionModelDownload: ObservableObject {
     /// The model being downloaded, or the one whose download failed (Retry asks for it
     /// again). nil once the download is over.
     @Published private(set) var modelID: String?
+    /// Set while `phase` is `.failed`.
+    @Published private(set) var failureKind: FailureKind?
     private(set) var request: Request?
 
     private var task: Task<Void, Never>?
@@ -79,6 +100,7 @@ final class LocalRecognitionModelDownload: ObservableObject {
         self.request = request
         self.finishUnattended = finishUnattended
         self.modelID = modelID
+        failureKind = nil
         phase = .downloading(progress: 0)
         task = Task { [weak self] in
             do {
@@ -96,7 +118,7 @@ final class LocalRecognitionModelDownload: ObservableObject {
                 }
             } catch {
                 let cancelled = Task.isCancelled || error is CancellationError
-                self?.end(runID: runID, phase: cancelled ? .idle : .failed)
+                self?.end(runID: runID, phase: cancelled ? .idle : .failed, failure: FailureKind.classify(error))
             }
         }
     }
@@ -135,6 +157,7 @@ final class LocalRecognitionModelDownload: ObservableObject {
             phase = .idle
             request = nil
             modelID = nil
+            failureKind = nil
         case .idle, .downloading, .cancelling:
             break
         }
@@ -161,7 +184,7 @@ final class LocalRecognitionModelDownload: ObservableObject {
         if let request { apply?(outcome, request) }
     }
 
-    private func end(runID: Int, phase: Phase) {
+    private func end(runID: Int, phase: Phase, failure: FailureKind? = nil) {
         guard runID == self.runID else { return }
         task = nil
         finishUnattended = nil
@@ -169,6 +192,7 @@ final class LocalRecognitionModelDownload: ObservableObject {
             request = nil
             modelID = nil
         }
+        failureKind = phase == .failed ? (failure ?? .other) : nil
         self.phase = phase
     }
 }

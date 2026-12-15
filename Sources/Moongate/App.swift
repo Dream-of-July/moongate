@@ -130,13 +130,14 @@ struct MoongateApp: App {
                     model.consumePendingSettingsActions()
                 }
         }
-        .defaultSize(width: 820, height: 640)
+        // 和 SettingsView 的 frame 同一组数：宽度固定，高度 480–720。
+        .defaultSize(width: Layout.settingsWidth, height: Layout.settingsIdealHeight)
         .windowResizability(.contentSize)
     }
 
-    /// 欢迎页、登录或组件安装正占着主窗口时，新建下载和查找都没有意义。
+    /// 登录、组件安装或本机识别面板正占着主窗口时，新建下载和查找都没有意义。
     private var rootFlowIsBusy: Bool {
-        model.showDependencySetup || model.loginSite != nil
+        model.showDependencySetup || model.loginSite != nil || model.localRecognitionTaskSetupID != nil
     }
 }
 

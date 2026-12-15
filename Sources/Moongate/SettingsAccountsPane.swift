@@ -7,21 +7,32 @@ import MoongateCore
 // MARK: - 账号
 
 extension SettingsView {
+    /// 页名已经说明了是登录，所以站点那一段不要标题。「清除所有登录…」只在有登录时出现，
+    /// 它的说明只写在确认框里。
     @ViewBuilder
     var accountsPane: some View {
         Section {
             ForEach(CookieSites.all, id: \.key) { site in
                 siteLoginRow(site)
             }
-        } header: {
-            Text(localizer.t(L.Settings.loginSection))
         } footer: {
             Text(localizer.t(L.Settings.loginFooter))
         }
-        Section {
-            clearAllLoginsRow
-        } footer: {
-            Text(localizer.t(L.Settings.clearLoginHelp))
+        .confirmationDialog(
+            localizer.t(L.Settings.signOutDialogTitle, pendingSignOutSiteName),
+            isPresented: $showSignOutConfirm
+        ) {
+            Button(localizer.t(L.Settings.signOut), role: .destructive) {
+                signOutPendingSite()
+            }
+            Button(localizer.t(L.Common.cancel), role: .cancel) {}
+        } message: {
+            Text(localizer.t(L.Settings.signOutDialogMessage))
+        }
+        if hasAnySavedLogin {
+            Section {
+                clearAllLoginsRow
+            }
         }
         SettingsRemoteSection()
     }
@@ -59,10 +70,13 @@ extension SettingsView {
     }
 
     private var clearAllLoginsRow: some View {
-        Button(localizer.t(L.Settings.clearAppLogin), role: .destructive) {
-            showClearConfirm = true
+        HStack {
+            Spacer(minLength: 0)
+            // 行内按钮只是打开确认框，红色的「破坏性」样式留给确认框里的按钮。
+            Button(localizer.t(L.Settings.clearAppLogin)) {
+                showClearConfirm = true
+            }
         }
-        .disabled(!hasAnySavedLogin)
         .confirmationDialog(
             localizer.t(L.Settings.clearLoginDialogTitle),
             isPresented: $showClearConfirm
@@ -73,17 +87,6 @@ extension SettingsView {
             Button(localizer.t(L.Common.cancel), role: .cancel) {}
         } message: {
             Text(localizer.t(L.Settings.clearLoginHelp))
-        }
-        .confirmationDialog(
-            localizer.t(L.Settings.signOutDialogTitle, pendingSignOutSiteName),
-            isPresented: $showSignOutConfirm
-        ) {
-            Button(localizer.t(L.Settings.signOut), role: .destructive) {
-                signOutPendingSite()
-            }
-            Button(localizer.t(L.Common.cancel), role: .cancel) {}
-        } message: {
-            Text(localizer.t(L.Settings.signOutDialogMessage))
         }
     }
 

@@ -8,11 +8,13 @@ import MoongateCore
 enum RootSheet: String, Identifiable, CaseIterable {
     case login
     case dependencySetup
+    /// 一个等着识别的任务要用本机识别：能力面板开在主窗口上。
+    case localRecognition
 
     var id: String { rawValue }
 
     /// 多个请求同时存在时的呈现顺序。欢迎页已退役：下载组件在第一次下载时由 App 自己准备。
-    static let presentationOrder: [RootSheet] = [.login, .dependencySetup]
+    static let presentationOrder: [RootSheet] = [.login, .dependencySetup, .localRecognition]
 }
 
 /// 主窗口根视图：浏览窗口 + 根级 sheet 路由。
@@ -70,6 +72,7 @@ struct ContentView: View {
                 openWindow(id: "settings")
             }
             .onChange(of: model.showDependencySetup) { reconcileSheets() }
+            .onChange(of: model.localRecognitionTaskSetupID) { reconcileSheets() }
             .onChange(of: model.loginSite) { reconcileSheets() }
             .onChange(of: presentedSheet) { oldValue, newValue in
                 sheetDidChange(from: oldValue, to: newValue)
@@ -89,6 +92,8 @@ struct ContentView: View {
             return model.loginSite != nil
         case .dependencySetup:
             return model.showDependencySetup
+        case .localRecognition:
+            return model.localRecognitionTaskSetupID != nil
         }
     }
 
@@ -117,6 +122,8 @@ struct ContentView: View {
             if model.loginSite != nil { model.cancelLogin() }
         case .dependencySetup:
             if model.showDependencySetup { model.closeDependencySetup() }
+        case .localRecognition:
+            model.localRecognitionTaskSetupID = nil
         }
     }
 
@@ -128,6 +135,11 @@ struct ContentView: View {
         case .dependencySetup:
             DependencySetupSheet(model: model)
                 .environmentObject(localizer)
+        case .localRecognition:
+            if let queueID = model.localRecognitionTaskSetupID {
+                LocalRecognitionTaskSetupSheet(model: model, queueID: queueID)
+                    .environmentObject(localizer)
+            }
         }
     }
 

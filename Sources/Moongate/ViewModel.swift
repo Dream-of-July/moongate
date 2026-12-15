@@ -100,6 +100,9 @@ final class ViewModel: ObservableObject {
     /// A transient request from a queue/library recovery action. The Settings
     /// view consumes it once and presents the user-facing capability sheet.
     @Published var localRecognitionCapabilitySetupRequest: LocalRecognitionCapabilitySetupRequest?
+    /// A waiting task that needs recognition on this Mac: its capability sheet opens on the
+    /// main window, where the task is, instead of sending the person to Settings.
+    @Published var localRecognitionTaskSetupID: UUID?
     /// A queued cloud-recognition recovery needs the service editor, not the
     /// local capability sheet. Preserve the originating task until Settings
     /// saves the service snapshot back into that queued configuration.
@@ -124,8 +127,12 @@ final class ViewModel: ObservableObject {
             }
         }
     }
-    /// 设置窗里的提示（保存失败 / 请先配置翻译服务）
+    /// 设置窗口底部那一条：只用来说设置没能保存。别的提示写在出错的那一段里。
     @Published var settingsNotice: String?
+    /// 下载组件窗是为了把字幕压进画面才打开的：窗里多说一句为什么要完整版 ffmpeg。
+    @Published var dependencySetupIsForBurning = false
+    /// 主窗口的一条警告（轻提示）。设置窗口关着时，添加浮层里的保存失败靠它让人看到。
+    var showMainWindowWarning: ((String) -> Void)?
     /// 入队成功后的一行轻提示（如「已加入队列」）
     @Published var enqueueNotice: String?
     /// 批量粘贴多链接时的进度文案（解析中显示，如「批量解析中（2/5）」）
@@ -1852,10 +1859,10 @@ final class ViewModel: ObservableObject {
         openSettings(paneID: "subtitlesLanguage")
     }
 
+    /// From a task the sheet opens on the main window (`LocalRecognitionTaskSetupSheet`); the
+    /// name stays because every recovery entry point calls it.
     func openLocalASRSettings(forQueuedTaskID queueID: UUID) {
-        settingsNotice = nil
-        localRecognitionCapabilitySetupRequest = .queuedTask(queueID)
-        openSettings(paneID: "subtitlesLanguage")
+        localRecognitionTaskSetupID = queueID
     }
 
     /// Keeps the ready-page recovery entry point stable while the queued-task
@@ -1865,7 +1872,7 @@ final class ViewModel: ObservableObject {
     }
 
     func openCloudASRSettings(forQueuedTaskID queueID: UUID?) {
-        settingsNotice = CoreL10n.t(L.Ready.cloudASRSetupRequired)
+        // 为什么带到这里，由「云端识别」那一段自己说（L.Settings.cloudASRSetupHint）。
         cloudRecognitionConfigurationRequestQueueID = queueID
         cloudRecognitionConfigurationRequested = true
         openSettings(paneID: "servicesAccounts")
@@ -1904,7 +1911,7 @@ final class ViewModel: ObservableObject {
 
     private func dependenciesReady(for mode: ChineseSubtitleMode) -> Bool {
         guard burnerComponentMissing(for: mode) else { return true }
-        settingsNotice = CoreL10n.t(L.Settings.installFfmpegFullNotice)
+        dependencySetupIsForBurning = true
         showDependencySetup = true
         return false
     }
@@ -2002,7 +2009,7 @@ final class ViewModel: ObservableObject {
             settingsNotice = nil
             return true
         } catch {
-            settingsNotice = CoreL10n.t(L.Settings.saveFailed, error.localizedDescription)
+            reportSettingsSaveFailure(error)
             return false
         }
     }
@@ -2105,7 +2112,7 @@ final class ViewModel: ObservableObject {
 
     // MARK: - 设置与站点登录
 
-    /// 保存设置；失败时把原因写进 settingsNotice。
+    /// 保存设置；失败时设置窗口底部说一句「没能保存」，系统给的原因只进诊断日志。
     @discardableResult
     func saveSettings() -> Bool {
         do {
@@ -2113,9 +2120,14 @@ final class ViewModel: ObservableObject {
             settingsNotice = nil
             return true
         } catch {
-            settingsNotice = CoreL10n.t(L.Settings.saveFailed, error.localizedDescription)
+            reportSettingsSaveFailure(error)
             return false
         }
+    }
+
+    func reportSettingsSaveFailure(_ error: Error) {
+        DiagnosticLog.shared.error("settings save failed: \(error.localizedDescription)", category: "settings")
+        settingsNotice = CoreL10n.t(L.Settings.saveFailed)
     }
 
     /// 设置窗里点「登录 ××」：先保存设置再收起设置窗。保存失败则保持设置窗打开、不进入登录
@@ -2156,14 +2168,14 @@ final class ViewModel: ObservableObject {
 
     func closeDependencySetup() {
         showDependencySetup = false
-        // The sheet was the answer to this notice; closing it answers it too.
-        // Any other notice (a failed save) stays.
-        if settingsNotice == CoreL10n.t(L.Settings.installFfmpegFullNotice) { settingsNotice = nil }
+        // The sheet was the answer to why it opened; closing it answers that too.
+        // A failed save is another matter and stays.
+        dependencySetupIsForBurning = false
     }
 
     func completeDependencySetup() {
         showDependencySetup = false
-        settingsNotice = nil
+        dependencySetupIsForBurning = false
     }
 
     /// 队列中某个登录类失败项点「登录」：打开对应站点登录窗，登录成功后自动重试该站点全部失败项。

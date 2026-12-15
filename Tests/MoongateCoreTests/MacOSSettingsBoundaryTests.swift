@@ -68,8 +68,9 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
         XCTAssertTrue(editor.contains("Button(localizer.t(L.Settings.saveKey)) { saveKey() }"))
         XCTAssertTrue(try XCTUnwrap(body(of: "saveKey", in: editor)).contains("commitDraft()"))
 
-        let subtitles = try settingsFile("SettingsSubtitlesPane.swift")
-        XCTAssertTrue(subtitles.contains("SecureField(localizer.t(L.Settings.apiKey), text: $draft.cloudASRAuthToken)"))
+        // The cloud recognition section moved to the Recognition page with its key field.
+        let recognition = try settingsFile("SettingsRecognitionPane.swift")
+        XCTAssertTrue(recognition.contains("SecureField(localizer.t(L.Settings.apiKey), text: $draft.cloudASRAuthToken)"))
     }
 
     // MARK: 分区
@@ -112,21 +113,33 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
         let form = try XCTUnwrap(body(of: "settingsPaneForm", in: source))
         XCTAssertTrue(form.contains("Form {"))
         XCTAssertTrue(form.contains(".formStyle(.grouped)"))
-        for pane in ["generalPane", "subtitlesPane", "translationPane", "recognitionModelsPane", "accountsPane",
-                     "storagePane"] {
+        for pane in ["generalPane", "subtitlesPane", "translationPane", "advancedSection", "recognitionModelsPane",
+                     "accountsPane", "storagePane"] {
             XCTAssertTrue(form.contains(pane), pane)
         }
+        // Subtitles & Translation in the order the work happens: translation, where subtitles
+        // come from, how they look, then Advanced last.
+        let order = ["translationPane", "subtitlesPane", "advancedSection"].compactMap { form.range(of: $0)?.lowerBound }
+        XCTAssertEqual(order.count, 3)
+        XCTAssertEqual(order, order.sorted())
         XCTAssertFalse(form.contains("aboutPane"))
         XCTAssertFalse(FileManager.default.fileExists(
             atPath: packageRoot().appendingPathComponent("Sources/Moongate/SettingsAboutPane.swift").path
         ))
 
-        // 每页至少有一段说明文字（Section footer），而不是一排没有解释的开关。
-        for file in ["SettingsGeneralPane.swift", "SettingsDownloadPane.swift", "SettingsSubtitlesPane.swift",
-                     "SettingsTranslationPane.swift", "SettingsRecognitionPane.swift", "SettingsAccountsPane.swift",
-                     "SettingsStoragePane.swift"] {
+        // Spec 2.24: a footer only where the section needs a sentence. A control's own
+        // explanation is its subtitle line (a second Text in the label), and a footer that was
+        // not true ("新下载" said fields were filled in) is gone.
+        for file in ["SettingsSubtitlesPane.swift", "SettingsTranslationPane.swift", "SettingsRecognitionPane.swift",
+                     "SettingsAccountsPane.swift", "SettingsStoragePane.swift"] {
             XCTAssertTrue(try settingsFile(file).contains("} footer: {"), file)
         }
+        for file in ["SettingsGeneralPane.swift", "SettingsDownloadPane.swift"] {
+            XCTAssertFalse(try settingsFile(file).contains("} footer: {"), file)
+        }
+        let general = try settingsFile("SettingsGeneralPane.swift")
+        XCTAssertTrue(general.contains("Text(localizer.t(L.Settings.appLanguageFooter))"), "the language picker's subtitle")
+        XCTAssertFalse(try settingsFile("SettingsDownloadPane.swift").contains("L.Settings.downloadDefaultsFooter"))
     }
 
     func testGeneralTabShowsUpdateBadgeWithAccessibleValueAndBlockedUpdatesLandThere() throws {
@@ -153,14 +166,23 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
         let source = try settingsFile("SettingsDownloadPane.swift")
 
         XCTAssertTrue(source.contains("DownloadSubtitleOutcome"))
-        XCTAssertTrue(source.contains("draft.lastSubtitleMode"))
+        // The 默认字幕 picker is gone; its key is kept and still merged (resuming old tasks uses it).
+        XCTAssertTrue(try settingsFile("SettingsView.swift").contains("merged.lastSubtitleMode = newValue.lastSubtitleMode"))
         // 格式和清晰度与「新建下载」共用同一组选项；存取由 DownloadDefaultsTests 验证。
         XCTAssertTrue(source.contains("$draft.defaultDownloadFormat"))
         XCTAssertTrue(source.contains("$draft.defaultDownloadResolution"))
         XCTAssertTrue(source.contains("ForEach(DownloadFormatChoice.allCases)"))
         XCTAssertTrue(source.contains("ForEach(DownloadResolution.allCases)"))
+        // Spec 2.24: the add popover overwrote 默认字幕 every time, so the picker is gone (the
+        // key stays: resuming old tasks falls back on it). The target language is set once,
+        // on the Subtitles & Translation page.
+        let defaults = try XCTUnwrap(body(of: "downloadDefaultsSection", in: source))
+        XCTAssertFalse(defaults.contains("L.Settings.defaultSubtitles"))
+        XCTAssertFalse(defaults.contains("targetLanguagePicker"))
+        XCTAssertTrue(defaults.contains("L.Settings.downloadDefaultsSection"))
+        XCTAssertTrue(try XCTUnwrap(body(of: "translationServiceSection", in: try settingsFile("SettingsTranslationPane.swift")))
+            .contains("targetLanguagePicker"))
         XCTAssertTrue(source.contains("$draft.translationTargetLanguage"))
-        XCTAssertTrue(source.contains("L.Settings.defaultSubtitles"))
         // 新下载的默认值在「通用」页。
         XCTAssertTrue(try XCTUnwrap(body(of: "generalPane", in: try settingsFile("SettingsGeneralPane.swift")))
             .contains("downloadDefaultsSection"))
@@ -214,7 +236,12 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
         XCTAssertFalse(source.contains("translationAdvancedExpanded"))
         let pane = try XCTUnwrap(body(of: "translationPane", in: source))
         XCTAssertTrue(pane.contains("translationServiceSection"))
-        XCTAssertTrue(pane.contains("translationBehaviorSection"))
+        // Source language and planning are in the one Advanced section at the end of the page.
+        let advanced = try XCTUnwrap(body(of: "advancedSection", in: source))
+        XCTAssertTrue(advanced.contains("translationBehaviorSection"))
+        XCTAssertTrue(advanced.contains("screenTextJudgementPicker"))
+        XCTAssertTrue(advanced.contains("separateServicesSection"))
+        XCTAssertTrue(advanced.contains("L.Settings.advancedSection"))
 
         // 平时编辑的那组服务字段还接在界面上。
         for field in ["$draft.aiBaseURL", "$draft.aiModel", "$draft.aiAuthToken",
@@ -267,7 +294,10 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
     // MARK: 云端识别
 
     func testCloudRecognitionTurnsOnOnlyThroughItsConfirmation() throws {
-        let source = try settingsFile("SettingsSubtitlesPane.swift")
+        // Moved with its section to the Recognition page (spec 2.26).
+        let source = try settingsFile("SettingsRecognitionPane.swift")
+        XCTAssertTrue(try XCTUnwrap(body(of: "recognitionModelsPane", in: source)).contains("cloudRecognitionServiceSection"))
+        XCTAssertFalse(try settingsFile("SettingsSubtitlesPane.swift").contains("cloudRecognitionServiceSection"))
         let sectionBody = try XCTUnwrap(body(of: "cloudRecognitionServiceSection", in: source))
 
         // 一个开关；打开先弹确认框，确认按钮才写入（两项一起写见 SettingsMergeTests）。
@@ -324,6 +354,11 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
         let source = try settingsFile("SettingsAccountsPane.swift")
 
         XCTAssertEqual(source.components(separatedBy: ".confirmationDialog(").count - 1, 2)
+        // 「清除所有登录…」 only when there is a login to clear; its explanation is in the dialog.
+        let pane = try XCTUnwrap(body(of: "accountsPane", in: source))
+        XCTAssertTrue(pane.contains("if hasAnySavedLogin {"))
+        XCTAssertFalse(pane.contains("L.Settings.loginSection"), "the page name already says it")
+        XCTAssertFalse(pane.contains("Text(localizer.t(L.Settings.clearLoginHelp))"), "said once, in the dialog")
         try assertOnlyCalledFromConfirmation("signOutPendingSite", in: source)
         try assertOnlyCalledFromConfirmation("clearAllLogins", in: source)
         XCTAssertTrue(source.contains("Text(localizer.t(L.Settings.clearLoginHelp))"))
@@ -350,10 +385,20 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
         let standard = try XCTUnwrap(body(of: "standard", in: service))
         XCTAssertTrue(standard.contains("DependencySetup.check()"))
         XCTAssertFalse(source.contains("componentStatus =="), "No second, separate ffmpeg check in the pane")
+        // The components sheet opens on the Settings window (where it was asked for), after
+        // the draft is saved; Settings no longer closes to show it on the main window.
         let open = try XCTUnwrap(body(of: "openComponentSetup", in: source))
-        XCTAssertTrue(open.contains("model.requestDependencySetup()"))
+        XCTAssertTrue(open.contains("guard commitDraftImmediately() else { return }"))
+        XCTAssertTrue(open.contains("showComponentSetup = true"))
+        XCTAssertFalse(open.contains("closeSettingsRevealingMainWindow"))
         XCTAssertEqual(source.components(separatedBy: "openComponentSetup()").count - 1, 2,
                        "组件面板只由按钮打开：一次定义、一次调用")
+        let view = try settingsFile("SettingsView.swift")
+        XCTAssertTrue(view.contains("DependencySetupSheet(model: model, onClose: { showComponentSetup = false })"))
+        XCTAssertTrue(view.contains("ComponentDetailsSheet(service: model.components"))
+        // ffmpeg is only mentioned when it needs something.
+        let components = try XCTUnwrap(body(of: "componentsSection", in: source))
+        XCTAssertTrue(components.contains("if model.components.ffmpegRowState.offersInstall {"))
 
         // 设置本身不安装、不更新、不下载任何组件。
         let sources = try allSettingsSources()
@@ -367,14 +412,21 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
     func testStorageRemovalIsConfirmedAndNeverTouchesDownloads() throws {
         let source = try settingsFile("SettingsStoragePane.swift")
 
-        XCTAssertEqual(source.components(separatedBy: ".confirmationDialog(").count - 1, 2)
-        try assertOnlyCalledFromConfirmation("deleteAllLocalRecognitionAssets", in: source)
+        // Deleting every model moved to the Recognition page, where the models are (spec 2.27);
+        // Storage keeps only the cache.
+        XCTAssertEqual(source.components(separatedBy: ".confirmationDialog(").count - 1, 1)
         try assertOnlyCalledFromConfirmation("clearRecognitionCache", in: source)
+        XCTAssertFalse(source.contains("deleteAllLocalRecognitionAssets"))
+        let recognition = try settingsFile("SettingsRecognitionPane.swift")
+        try assertOnlyCalledFromConfirmation("deleteAllLocalRecognitionAssets", in: recognition)
 
-        // 已下载的视频在这里只显示大小；删除只在资料库里逐个进行，才知道有没有任务在用。
+        // 已下载的视频在这里只显示大小（「保存位置」下的「已用」）；删除只在资料库里逐个进行，
+        // 才知道有没有任务在用。
         XCTAssertFalse(source.contains("trashItem"))
         XCTAssertTrue(source.contains("ViewModel.appDownloadsDirectory"))
-        XCTAssertTrue(source.contains("size: storageSizes[\"downloads\"],\n                actionTitle: nil,"))
+        let location = try XCTUnwrap(body(of: "saveLocationSection", in: source))
+        XCTAssertTrue(location.contains("storageSizes[\"downloads\"].map { localizer.t(L.Settings.storageUsed, formattedSize($0)) }"))
+        XCTAssertFalse(location.contains("Button(role: .destructive"))
         XCTAssertFalse(source.contains(".downloadsDirectory, in: .userDomainMask"))
 
         // 失败提示可照做，不带内部路径或系统原始错误。

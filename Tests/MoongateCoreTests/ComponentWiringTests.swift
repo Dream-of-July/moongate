@@ -123,19 +123,23 @@ final class ComponentWiringTests: XCTestCase {
         XCTAssertTrue(service.scheduleDailyCheck(after: .zero) { true } == check, "Scheduled once per launch")
     }
 
-    /// Cancel on the components sheet answers the notice that asked for it; a
-    /// failed save is another matter and stays.
+    /// Why the components sheet opened (to burn subtitles) is said in the sheet itself, not
+    /// in the Settings notice bar; closing it forgets the reason. A failed save is another
+    /// matter and stays.
     func testClosingTheComponentsSheetClearsOnlyItsOwnNotice() {
         let model = ViewModel(updater: UpdateService(startsUpdater: false))
-        model.settingsNotice = CoreL10n.t(L.Settings.installFfmpegFullNotice)
+        model.dependencySetupIsForBurning = true
         model.showDependencySetup = true
         model.closeDependencySetup()
         XCTAssertFalse(model.showDependencySetup)
-        XCTAssertNil(model.settingsNotice)
+        XCTAssertFalse(model.dependencySetupIsForBurning)
+        XCTAssertNil(model.settingsNotice, "the notice bar only ever says a save failed")
 
         model.settingsNotice = "save failed"
+        model.dependencySetupIsForBurning = true
         model.showDependencySetup = true
-        model.closeDependencySetup()
+        model.completeDependencySetup()
+        XCTAssertFalse(model.dependencySetupIsForBurning)
         XCTAssertEqual(model.settingsNotice, "save failed")
     }
 

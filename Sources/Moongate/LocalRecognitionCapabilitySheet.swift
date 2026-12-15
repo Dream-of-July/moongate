@@ -8,16 +8,19 @@ enum LocalRecognitionCapabilityPresentation: Equatable {
     case modelRequired(sizeBytes: Int64)
     case downloading(progress: Double?)
     case cancelling
-    case failed
+    case failed(LocalRecognitionModelDownload.FailureKind)
     case enabled
 }
 
 /// 说明「在这台 Mac 上识别字幕」现在能不能用，以及下一步做什么。
-/// 每个状态只有一个主要动作；其余出路收在「其他方式」里。
+/// 每个状态只有一个主要动作；其余出路收在「其他方式」里，而且只在为某个任务打开时才有：
+/// 没有任务时那几项点了什么都不会发生。
 /// 这里只讲结果和可选的出路，不出现内部组件名或安装诊断。
 struct LocalRecognitionCapabilitySheet: View {
     let presentation: LocalRecognitionCapabilityPresentation
     let canDismiss: Bool
+    /// 为一个等着识别的任务打开：「其他方式」给这个任务换一种做法。
+    var isForTask: Bool = false
     let onRecheck: () -> Void
     let onInstall: () -> Void
     let onCancel: () -> Void
@@ -69,14 +72,15 @@ struct LocalRecognitionCapabilitySheet: View {
         case .cancelling:
             capabilityHeader(
                 title: localizer.t(L.Settings.localRecognitionCancellingTitle),
-                detail: localizer.t(L.Settings.localRecognitionCancellingDetail),
+                detail: nil,
                 image: "xmark.circle"
             )
-        case .failed:
+        case .failed(let kind):
             capabilityHeader(
                 title: localizer.t(L.Settings.localRecognitionDownloadFailedTitle),
-                detail: localizer.t(L.Settings.localRecognitionDownloadFailedDetail),
-                image: "exclamationmark.triangle"
+                detail: localizer.t(Self.failureDetailKey(kind)),
+                image: "exclamationmark.triangle",
+                isProblem: true
             )
         case .enabled:
             capabilityHeader(
@@ -119,8 +123,9 @@ struct LocalRecognitionCapabilitySheet: View {
         }
     }
 
-    /// 还不能用的时候，总有不依赖本机识别的出路。
+    /// 还不能用的时候，等着的那个任务总有不依赖本机识别的出路。
     private var showsOtherWays: Bool {
+        guard isForTask else { return false }
         switch presentation {
         case .runtimeMissing, .modelRequired, .failed:
             return true
@@ -179,19 +184,31 @@ struct LocalRecognitionCapabilitySheet: View {
         }
     }
 
-    private func capabilityHeader(title: String, detail: String, image: String) -> some View {
+    /// 失败按原因说：网络、空间、其他。
+    static func failureDetailKey(_ kind: LocalRecognitionModelDownload.FailureKind) -> String {
+        switch kind {
+        case .network: return L.Settings.localRecognitionFailedNetwork
+        case .space: return L.Settings.localRecognitionFailedSpace
+        case .other: return L.Settings.localRecognitionFailedOther
+        }
+    }
+
+    /// 图标平时是中性色；只有出了问题才用橙色（颜色只表达含义）。
+    private func capabilityHeader(title: String, detail: String?, image: String, isProblem: Bool = false) -> some View {
         HStack(alignment: .top, spacing: Spacing.lg) {
             Image(systemName: image)
                 .font(.title)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(isProblem ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
                 .frame(width: 32)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 Text(title)
                     .font(.headline)
-                Text(detail)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let detail {
+                    Text(detail)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }

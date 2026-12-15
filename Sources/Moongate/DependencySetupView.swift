@@ -162,11 +162,13 @@ final class DependencyInstaller: ObservableObject {
     }
 }
 
-/// 下载组件窗：yt-dlp 和 deno 显示 App 托管的版本、来源和「立即检查更新 / 回到上一版」；
-/// ffmpeg 来自 Homebrew，缺的时候一个主按钮安装（没有 Homebrew → 去官网）。
+/// 下载组件窗：只列 Homebrew 的组件（ffmpeg），缺的时候一个主按钮安装（没有 Homebrew → 去官网）。
+/// yt-dlp 和 deno 由月之门自己更新，它们的版本和「回到上一版」在设置 › 存储与组件 › 详细信息。
 /// 打开这个窗口本身只做本机检查，不联网、不安装。
+/// 从设置打开时它是设置窗口的 sheet，`onClose` 由设置给；从主窗口打开时为 nil，走主窗口的收起。
 struct DependencySetupSheet: View {
     @ObservedObject var model: ViewModel
+    var onClose: (() -> Void)? = nil
     @StateObject private var installer = DependencyInstaller()
     @EnvironmentObject private var localizer: Localizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -210,11 +212,14 @@ struct DependencySetupSheet: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: Spacing.sm) {
             Text(localizer.t(headerTitleKey))
-                .font(.title3.weight(.semibold))
-            Text(localizer.t(L.Components.sheetDescription))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                .font(.headline)
+            // 只在为压字幕打开时多说一句：别的时候标题已经够了。
+            if model.dependencySetupIsForBurning {
+                Text(localizer.t(L.Components.sheetBurnDescription))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Spacing.xxl)
@@ -231,9 +236,6 @@ struct DependencySetupSheet: View {
 
     private var componentSection: some View {
         Section {
-            if model.components.isEnabled {
-                ManagedComponentRows(service: model.components)
-            }
             if installer.hasChecked {
                 ForEach(installer.homebrewComponents) { component in
                     componentRow(component)
@@ -244,8 +246,6 @@ struct DependencySetupSheet: View {
         } footer: {
             if installer.hasChecked, installer.brewAvailable, !installer.allInstalled {
                 installFootnote
-            } else {
-                Text(localizer.t(L.Components.ffmpegFooter))
             }
         }
     }
@@ -277,14 +277,11 @@ struct DependencySetupSheet: View {
         .accessibilityValue(componentStatusText(component))
     }
 
-    /// 安装前说清楚会发生什么：用 Homebrew 安装哪些东西。
+    /// 安装前说清楚会发生什么，一行：会用 Homebrew 安装：ffmpeg-full。
     private var installFootnote: some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
-            Text(localizer.t(L.Dependency.installNotice))
-                .fixedSize(horizontal: false, vertical: true)
-            Text(installer.missingFormulaList)
-                .textSelection(.enabled)
-        }
+        Text(localizer.t(L.Dependency.installNoticeLine, installer.missingFormulaList))
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
     }
 
     // MARK: - 没有 Homebrew
@@ -390,10 +387,11 @@ struct DependencySetupSheet: View {
     private var closeButton: some View {
         Button {
             installer.cancel()
-            model.closeDependencySetup()
+            close()
         } label: {
             Text(localizer.t(L.Dependency.cancelInstallAndClose))
         }
+        .keyboardShortcut(.cancelAction)
         .help(localizer.t(L.Dependency.closeRunningHelp))
         .accessibilityHint(localizer.t(L.Dependency.closeRunningHelp))
     }
@@ -406,9 +404,19 @@ struct DependencySetupSheet: View {
 
     private var cancelButton: some View {
         Button(localizer.t(L.Common.cancel)) {
-            model.closeDependencySetup()
+            close()
         }
         .keyboardShortcut(.cancelAction)
+    }
+
+    /// 取消或关掉：设置里的 sheet 交给设置收起；主窗口的走它自己的收起。
+    private func close() {
+        if let onClose {
+            model.dependencySetupIsForBurning = false
+            onClose()
+        } else {
+            model.closeDependencySetup()
+        }
     }
 
     /// 任何时候只有一个主按钮：缺 ffmpeg → 安装（没有 Homebrew → 去官网）；其余 → 完成。
@@ -425,7 +433,12 @@ struct DependencySetupSheet: View {
 
     private var doneButton: some View {
         Button(localizer.t(L.Dependency.done)) {
-            model.completeDependencySetup()
+            if let onClose {
+                model.dependencySetupIsForBurning = false
+                onClose()
+            } else {
+                model.completeDependencySetup()
+            }
         }
         .buttonStyle(.borderedProminent)
         .keyboardShortcut(.defaultAction)
@@ -450,6 +463,7 @@ struct DependencySetupSheet: View {
             }
         }
         .buttonStyle(.borderedProminent)
+        .keyboardShortcut(.defaultAction)
         .help(localizer.t(L.Dependency.openBrewHelp))
         .accessibilityHint(localizer.t(L.Dependency.openBrewHint))
     }

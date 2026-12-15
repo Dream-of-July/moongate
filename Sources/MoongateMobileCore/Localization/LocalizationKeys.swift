@@ -92,6 +92,21 @@ public enum L {
     }
 
     public enum Settings {
+        public static let localRecognitionFailedOther = "L.Settings.LocalRecognitionFailedOther"
+        public static let localRecognitionFailedSpace = "L.Settings.LocalRecognitionFailedSpace"
+        public static let localRecognitionFailedNetwork = "L.Settings.LocalRecognitionFailedNetwork"
+        public static let storageClearCacheMessage = "L.Settings.StorageClearCacheMessage"
+        public static let storageUsed = "L.Settings.StorageUsed"
+        public static let connectionUnreachable = "L.Settings.ConnectionUnreachable"
+        public static let connectionBadAddress = "L.Settings.ConnectionBadAddress"
+        public static let connectionBadKey = "L.Settings.ConnectionBadKey"
+        public static let translationPlanningHelp = "L.Settings.TranslationPlanningHelp"
+        public static let sourceLanguageHelp = "L.Settings.SourceLanguageHelp"
+        public static let localRecognitionRow = "L.Settings.LocalRecognitionRow"
+        public static let advancedSection = "L.Settings.AdvancedSection"
+        public static let openNotificationSettings = "L.Settings.OpenNotificationSettings"
+        public static let notificationsOff = "L.Settings.NotificationsOff"
+        public static let cloudASRSetupHint = "L.Settings.CloudASRSetupHint"
         public static let languageSection = "L.Settings.LanguageSection"
         public static let appLanguage = "L.Settings.AppLanguage"
         public static let defaultSourceLanguage = "L.Settings.DefaultSourceLanguage"
@@ -289,6 +304,7 @@ public enum L {
     }
 
     public enum Dependency {
+        public static let installNoticeLine = "L.Dependency.InstallNoticeLine"
         public static let title = "L.Dependency.Title"
         public static let summaryChecking = "L.Dependency.SummaryChecking"
         public static let checkingAccessibility = "L.Dependency.CheckingAccessibility"
@@ -748,6 +764,11 @@ public enum L {
     // MARK: m2
     /// App-managed download components (yt-dlp, deno) and the ffmpeg row next to them.
     public enum Components {
+        public static let sheetBurnDescription = "L.Components.SheetBurnDescription"
+        public static let resultFailedPlain = "L.Components.ResultFailedPlain"
+        public static let ffmpegMissing = "L.Components.FfmpegMissing"
+        public static let details = "L.Components.Details"
+        public static let lastCheckedShort = "L.Components.LastCheckedShort"
         public static let preparing = "L.Components.Preparing"
         public static let updating = "L.Components.Updating"
         public static let preparationFailed = "L.Components.PreparationFailed"
@@ -1026,6 +1047,9 @@ public enum L {
 
     /// Recognition models: the Recognition settings page, reprocessing with another model.
     public enum Models {
+        public static let deleteAllConfirmMessage = "L.Models.DeleteAllConfirmMessage"
+        public static let deleteAllConfirmTitle = "L.Models.DeleteAllConfirmTitle"
+        public static let deleteAll = "L.Models.DeleteAll"
         public static let paneTitle = "L.Models.PaneTitle"
         public static let sectionTitle = "L.Models.SectionTitle"
         public static let rowTitle = "L.Models.RowTitle"

@@ -76,6 +76,8 @@ struct SettingsView: View {
     @State var draft = AppSettings()
     @State var settingsDraftCoordinator = SettingsDraftCoordinator()
     @State var selectedPane: SettingsPane? = .general
+    /// 上次看的那一页，跟着窗口场景存（不进 settings.json）。打开时跳转请求优先。
+    @SceneStorage("settings.selectedPane") private var lastPaneID: String = SettingsPane.general.rawValue
 
     // MARK: 翻译
     @State var draftRuntimeReadiness: TranslationReadiness?
@@ -96,6 +98,8 @@ struct SettingsView: View {
     @State var pendingModelDeletion: RecognitionModelRow?
     @State var modelImportInProgress = false
     @State var modelLinkImport: RecognitionModelLinkImport?
+    /// 添加、删除模型没成功时，在模型列表那一段里说（不在窗口底部）。
+    @State var recognitionModelProblem: String?
 
     // MARK: 账号
     @State var siteLoginStates: [String: CookieExportVerdict] = [:]
@@ -110,12 +114,21 @@ struct SettingsView: View {
     @State var storageCalculating = false
     @State var showDeleteModelsConfirm = false
     @State var showClearCacheConfirm = false
-    @State var storageFeedback: String?
+    /// 清除缓存没成功时，在那一段里说。成功不另说：数字变成 0 就是回答。
+    @State var storageProblem: String?
     @State var downloadsFolderProblem: String?
+    /// 下载组件窗和组件详细信息，都开在设置窗口上。
+    @State var showComponentSetup = false
+    @State var showComponentDetails = false
+
+    // MARK: 通用
+    @State var notificationsDeniedBySystem = false
 
     // MARK: 云端识别
     @State var showCloudRecognitionConfirm = false
     @State var showScreenTextScreenshotConfirm = false
+    /// 从任务或添加浮层的「设置云端识别」进来：那一段说一句为什么来这里，直到填好为止。
+    @State var showsCloudRecognitionSetupHint = false
 
     init(model: ViewModel) {
         self.model = model
@@ -126,6 +139,8 @@ struct SettingsView: View {
         lifecycleBound(draftBound(settingsRoot))
     }
 
+    /// 宽度固定，高度可在 480–720 之间拉；不能最小化，也不能全屏（App.swift 的 defaultSize 同一组数）。
+    /// 窗口标题跟着当前页走。
     private var settingsRoot: some View {
         TabView(selection: paneSelection) {
             ForEach(SettingsPane.allCases) { pane in
@@ -141,7 +156,11 @@ struct SettingsView: View {
                 .badge(pane == .general && updater.updateAvailable ? 1 : 0)
             }
         }
-        .frame(minWidth: 640, idealWidth: 700, maxWidth: 820, minHeight: 520, idealHeight: 620)
+        .frame(width: Layout.settingsWidth)
+        .frame(minHeight: Layout.settingsMinHeight, idealHeight: Layout.settingsIdealHeight, maxHeight: Layout.settingsMaxHeight)
+        .navigationTitle(paneSelection.wrappedValue.title(localizer))
+        .windowMinimizeBehavior(.disabled)
+        .windowFullScreenBehavior(.disabled)
     }
 
     /// 标签页总得选中一页；旧的可选值仍保留，方便跳转请求直接赋值。
@@ -175,6 +194,11 @@ struct SettingsView: View {
                 if settingsDraftCoordinator.requiresExplicitCommit {
                     _ = commitDraftImmediately()
                 }
+                // 保存失败的提示属于刚才那一页的修改；换页就收起（再失败会再出现）。
+                model.settingsNotice = nil
+                if let selectedPane {
+                    lastPaneID = selectedPane.rawValue
+                }
             }
     }
 
@@ -191,6 +215,8 @@ struct SettingsView: View {
                 // 打开设置即补齐凭证，使密钥输入框反映已保存的状态、连接检查可用。
                 model.hydrateCredentials()
                 draft = sanitizeRemovedRecognitionExpertSettings(model.settings)
+                // 先回到上次那一页，再让跳转请求（「设置翻译…」等）覆盖它。
+                selectedPane = SettingsPane(rawValue: lastPaneID) ?? .general
                 applyPendingSettingsPane()
                 refreshLoginStatus()
                 refreshDraftRuntimeReadiness()
@@ -230,6 +256,8 @@ struct SettingsView: View {
                     presentation: localRecognitionCapabilityPresentation,
                     // 下载中可以关掉面板，进度留在设置里；只有正在取消时要等它收尾。
                     canDismiss: localRecognitionDownload.phase != .cancelling,
+                    // 「其他方式」只给等着的那个任务用；从设置里直接打开时没有任务。
+                    isForTask: activeQueuedCapabilityTaskID != nil,
                     onRecheck: recheckExistingLocalRecognition,
                     onInstall: installRecommendedLocalRecognitionModel,
                     onCancel: cancelLocalRecognitionInstall,
@@ -242,6 +270,24 @@ struct SettingsView: View {
             }
             .sheet(item: $settingsLoginRequest, onDismiss: { refreshLoginStatus() }) { request in
                 settingsLoginSheet(for: request)
+            }
+            .sheet(isPresented: $showComponentSetup, onDismiss: {
+                model.dependencySetupIsForBurning = false
+                Task { await model.components.refreshFFmpeg() }
+            }) {
+                DependencySetupSheet(model: model, onClose: { showComponentSetup = false })
+                    .environmentObject(localizer)
+            }
+            .sheet(isPresented: $showComponentDetails) {
+                ComponentDetailsSheet(service: model.components, onDone: { showComponentDetails = false })
+                    .environmentObject(localizer)
+            }
+            // 设置窗口回到前面时重查一遍：可能刚在访达里腾出了空间，或在系统设置里打开了通知。
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+                guard let window = note.object as? NSWindow,
+                      window.identifier?.rawValue.contains("settings") == true else { return }
+                localASRModelCatalogVersion += 1
+                Task { await refreshNotificationPermission() }
             }
     }
 
@@ -279,18 +325,6 @@ struct SettingsView: View {
     func commitDraftImmediately() -> Bool {
         settingsDraftCoordinator.commitImmediately {
             persistDraft(draft)
-        }
-    }
-
-    /// 接下来的流程（欢迎页、组件安装）出现在主窗口上：先把主窗口带到最前，再关掉设置窗口。
-    /// 挂起的动作在这里直接消费，不只靠设置窗口的 onDisappear：它没触发时请求会无声丢掉。
-    /// 两处都会调用，但每个请求只会被消费一次。
-    func closeSettingsRevealingMainWindow() {
-        MainWindowPresenter.shared.show()
-        dismissWindow(id: "settings")
-        DispatchQueue.main.async {
-            model.showSettings = false
-            model.consumePendingSettingsActions()
         }
     }
 
@@ -340,6 +374,19 @@ struct SettingsView: View {
         if oldValue.localASRRuntimePath != newValue.localASRRuntimePath {
             merged.localASRRuntimePath = newValue.localASRRuntimePath
         }
+        // 主窗口的本机识别面板（从任务打开）会启用识别、换模型。
+        if oldValue.localASRModelID != newValue.localASRModelID {
+            merged.localASRModelID = newValue.localASRModelID
+        }
+        if oldValue.localASRModelPath != newValue.localASRModelPath {
+            merged.localASRModelPath = newValue.localASRModelPath
+        }
+        if oldValue.localASREnabled != newValue.localASREnabled {
+            merged.localASREnabled = newValue.localASREnabled
+        }
+        if oldValue.subtitleRecognitionMode != newValue.subtitleRecognitionMode {
+            merged.subtitleRecognitionMode = newValue.subtitleRecognitionMode
+        }
         if oldValue.onboardingCompleted != newValue.onboardingCompleted {
             merged.onboardingCompleted = newValue.onboardingCompleted
         }
@@ -377,8 +424,10 @@ struct SettingsView: View {
             case .general:
                 generalPane
             case .subtitlesTranslation:
-                subtitlesPane
+                // 按处理顺序：翻译、字幕来源、字幕外观、高级。
                 translationPane
+                subtitlesPane
+                advancedSection
             case .recognition:
                 recognitionModelsPane
             case .servicesAccounts:
@@ -398,18 +447,28 @@ struct SettingsView: View {
             .accessibilityValue(showsUpdateBadge ? localizer.t(L.Update.updateAvailableStatus) : "")
     }
 
+    /// 只有一种消息：设置没能保存。别的问题都写在出错的那一段里，成功不另说。
+    /// 可以关掉，换页也会收起。
     @ViewBuilder
     private var settingsNoticeBar: some View {
         if let notice = model.settingsNotice {
             HStack(spacing: Spacing.md) {
-                Image(systemName: "exclamationmark.circle")
+                Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
                     .accessibilityHidden(true)
                 Text(notice)
                     .font(.callout)
-                    .foregroundStyle(.secondary)
                     .lineLimit(2)
                 Spacer()
+                Button {
+                    model.settingsNotice = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(localizer.t(L.Common.close))
+                .help(localizer.t(L.Common.close))
             }
             .padding(.horizontal, Spacing.xl)
             .padding(.vertical, Spacing.md)

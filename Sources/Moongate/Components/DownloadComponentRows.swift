@@ -108,7 +108,33 @@ struct DownloadComponentRowState: Equatable, Identifiable {
         }
     }
 
-    /// One line about the components record, or nil when it is fine.
+    /// The one line under 「下载组件」 in Settings > 存储与组件: 「自动更新 · 上次检查：今天 18:00」
+    /// when the app keeps both, otherwise where they come from. The oldest check is the one
+    /// shown, so the line never says more than is true for both.
+    static func summary(
+        rows: [DownloadComponentRowState],
+        t: (String) -> String,
+        formatDate: (Date) -> String
+    ) -> String {
+        let managed = rows.filter { $0.managedID != nil }
+        guard !managed.isEmpty else { return t(L.Components.notInstalled) }
+        if managed.contains(where: { $0.source == .missing }) { return t(L.Components.notInstalledYet) }
+        if managed.allSatisfy({ $0.source == .managed }) {
+            let dates = managed.map(\.lastCheckedAt)
+            guard !dates.contains(nil), let oldest = dates.compactMap({ $0 }).min() else {
+                return t(L.Components.sourceManaged) + " · " + t(L.Components.neverChecked)
+            }
+            return t(L.Components.sourceManaged) + " · " + String(format: t(L.Components.lastCheckedShort), formatDate(oldest))
+        }
+        var sources: [String] = []
+        for key in managed.map(\.sourceKey) where !sources.contains(key) {
+            sources.append(key)
+        }
+        return sources.map(t).joined(separator: " · ")
+    }
+
+    /// One line about the components record, or nil when it is fine. Not shown in Settings
+    /// any more (the app repairs the record itself); kept for diagnostics.
     static func manifestNoticeKey(statuses: [ManagedComponentStatus]) -> String? {
         if statuses.contains(where: \.manifestUnreadable) { return L.Components.manifestUnreadable }
         if statuses.contains(where: { $0.setAsideManifestPath != nil }) { return L.Components.manifestSetAside }
@@ -177,8 +203,15 @@ extension ComponentService.ManualResult {
         case .alreadyCurrent(let version): localizer.t(L.Components.resultCurrent, version)
         case .overridden: localizer.t(L.Components.resultOverridden)
         case .rolledBack(let version): localizer.t(L.Components.resultRolledBack, version)
-        case .failed(let reason): localizer.t(L.Components.resultFailed, LinkFailureClassifier.sanitizedReason(reason))
+        // What went wrong in the tool's own words is in the hover text and the diagnostics.
+        case .failed: localizer.t(L.Components.resultFailedPlain)
         }
+    }
+
+    /// The tool's own reason for a failure, cleaned of paths and keys, for the hover text.
+    var failureDetail: String? {
+        if case .failed(let reason) = self { return LinkFailureClassifier.sanitizedReason(reason) }
+        return nil
     }
 
     var isFailure: Bool {
@@ -197,9 +230,6 @@ struct ManagedComponentRows: View {
     var body: some View {
         ForEach(rows.filter { $0.managedID != nil }) { row in
             ManagedComponentRow(row: row, service: service)
-        }
-        if let key = DownloadComponentRowState.manifestNoticeKey(statuses: service.statuses) {
-            SettingsStatusLabel(text: localizer.t(key), tone: .warning)
         }
     }
 
@@ -261,6 +291,7 @@ private struct ManagedComponentRow: View {
                 .accessibilityElement(children: .combine)
             } else if let id = row.managedID, let result = service.manualResults[id] {
                 SettingsStatusLabel(text: result.line(localizer), tone: result.isFailure ? .warning : .positive)
+                    .help(result.failureDetail ?? "")
             }
         }
         .accessibilityElement(children: .contain)
@@ -285,5 +316,45 @@ private struct ManagedComponentRow: View {
             }
         }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// 「详细信息…」: the two components the app keeps, with version, source, last check,
+/// 「立即检查」 and 「回到上一版」. A sheet on the Settings window.
+struct ComponentDetailsSheet: View {
+    let service: ComponentService
+    let onDone: () -> Void
+    @EnvironmentObject private var localizer: Localizer
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(localizer.t(L.Components.sectionTitle))
+                .font(.headline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Spacing.xxl)
+                .padding(.top, Spacing.xxl)
+                .padding(.bottom, Spacing.md)
+            Form {
+                Section {
+                    ManagedComponentRows(service: service)
+                }
+            }
+            .formStyle(.grouped)
+            .frame(minHeight: 180)
+            Divider()
+            HStack {
+                Spacer(minLength: 0)
+                Button(localizer.t(L.Common.done), action: onDone)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.horizontal, Spacing.xxl)
+            .padding(.vertical, Spacing.lg)
+        }
+        .frame(width: 520)
+        // Only Done is shown, so Esc closes it too.
+        .onExitCommand(perform: onDone)
+        .task {
+            await service.refreshStatuses()
+        }
     }
 }

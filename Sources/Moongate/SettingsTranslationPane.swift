@@ -59,15 +59,12 @@ enum SettingsServiceSlot: Equatable {
 // MARK: - 翻译
 
 extension SettingsView {
+    /// 「字幕与翻译」的第一段：从添加浮层点「设置翻译…」进来的人，第一眼看到的就是翻译服务。
     /// 只有一个服务编辑框。以前另配过的字幕翻译服务、翻译规划服务仍然有效：
-    /// 各显示一行，点「改用上面的服务」才改回跟随，已填的内容照旧保存。
+    /// 在「高级」里各显示一行，点「改用主服务」才改回跟随，已填的内容照旧保存。
     @ViewBuilder
     var translationPane: some View {
         translationServiceSection
-        translationBehaviorSection
-        if showsSeparateServicesSection {
-            separateServicesSection
-        }
     }
 
     // MARK: 一个翻译服务
@@ -85,6 +82,7 @@ extension SettingsView {
             } else {
                 primaryServiceEditor
             }
+            platformSubtitlesPicker
         } header: {
             Text(localizer.t(L.Settings.translationSection))
         } footer: {
@@ -375,22 +373,55 @@ extension SettingsView {
         #endif
     }
 
-    // MARK: 高级：原声语言与翻译方式
+    // MARK: 视频自带译文语言的字幕
 
-    private var translationBehaviorSection: some View {
+    /// 视频自带翻译目标语言的人工字幕时：每次询问、直接用、还是照常翻译。决定花不花钱，所以在翻译这一段。
+    private var platformSubtitlesPicker: some View {
+        Picker(selection: $draft.platformTargetSubtitleChoice) {
+            Text(localizer.t(L.PlatformSubtitles.settingAsk)).tag(PlatformTargetSubtitlePreference.ask)
+            Text(localizer.t(L.PlatformSubtitles.settingUsePlatform)).tag(PlatformTargetSubtitlePreference.usePlatform)
+            Text(localizer.t(L.PlatformSubtitles.settingAITranslate)).tag(PlatformTargetSubtitlePreference.aiTranslate)
+        } label: {
+            Text(localizer.t(
+                L.PlatformSubtitles.settingTitle,
+                PlatformSubtitleWording.languageName(draft.translationTargetLanguage, localizer: localizer)
+            ))
+            Text(localizer.t(L.PlatformSubtitles.settingFooter))
+        }
+    }
+
+    // MARK: 高级：视频语言、翻译规划、画面翻译、以前另配的服务
+
+    /// 页面最后一段，少数人用：每项自己带一行说明，不另开 sheet。
+    var advancedSection: some View {
         Section {
-            Picker(localizer.t(L.Settings.defaultSourceLanguage), selection: $draft.preferredSourceLanguage) {
-                ForEach(ViewModel.sourceLanguagePreferenceOptions) { option in
-                    Text(preferredSourceLanguageLabel(option.code)).tag(option.code)
-                }
+            translationBehaviorSection
+            screenTextJudgementPicker
+            if showsSeparateServicesSection {
+                separateServicesSection
             }
-            Toggle(localizer.t(L.Settings.smartTranslationPrompts), isOn: $draft.smartTranslationPromptsEnabled)
-                .disabled(!summaryCanGenerateText && !draft.smartTranslationPromptsEnabled)
-        } footer: {
+        } header: {
+            Text(localizer.t(L.Settings.advancedSection))
+        }
+    }
+
+    @ViewBuilder
+    private var translationBehaviorSection: some View {
+        Picker(selection: $draft.preferredSourceLanguage) {
+            ForEach(ViewModel.sourceLanguagePreferenceOptions) { option in
+                Text(preferredSourceLanguageLabel(option.code)).tag(option.code)
+            }
+        } label: {
+            Text(localizer.t(L.Settings.defaultSourceLanguage))
+            Text(localizer.t(L.Settings.sourceLanguageHelp))
+        }
+        Toggle(isOn: $draft.smartTranslationPromptsEnabled) {
+            Text(localizer.t(L.Settings.smartTranslationPrompts))
             Text(localizer.t(summaryCanGenerateText
-                ? L.Settings.translationBehaviorFooter
+                ? L.Settings.translationPlanningHelp
                 : L.Settings.translationPlanningNeedsService))
         }
+        .disabled(!summaryCanGenerateText && !draft.smartTranslationPromptsEnabled)
     }
 
     /// 翻译规划和内容总结都要能生成文本的服务；系统翻译做不到。
@@ -421,21 +452,20 @@ extension SettingsView {
         !draft.summaryFollowsDefault && draft.smartTranslationPromptsEnabled
     }
 
+    @ViewBuilder
     private var separateServicesSection: some View {
-        Section {
-            if showsSeparateTranslationNotice {
-                LabeledContent(localizer.t(L.Settings.separateTranslationInUse)) {
-                    Button(localizer.t(L.Settings.useMainService)) {
-                        draft.translationFollowsDefault = true
-                        refreshDraftRuntimeReadiness()
-                    }
+        if showsSeparateTranslationNotice {
+            LabeledContent(localizer.t(L.Settings.separateTranslationInUse)) {
+                Button(localizer.t(L.Settings.useMainService)) {
+                    draft.translationFollowsDefault = true
+                    refreshDraftRuntimeReadiness()
                 }
             }
-            if showsSeparateSummaryNotice {
-                LabeledContent(localizer.t(L.Settings.separateSummaryInUse)) {
-                    Button(localizer.t(L.Settings.useMainService)) {
-                        draft.summaryFollowsDefault = true
-                    }
+        }
+        if showsSeparateSummaryNotice {
+            LabeledContent(localizer.t(L.Settings.separateSummaryInUse)) {
+                Button(localizer.t(L.Settings.useMainService)) {
+                    draft.summaryFollowsDefault = true
                 }
             }
         }

@@ -62,10 +62,15 @@ final class MacOSDependencyBoundaryTests: XCTestCase {
         let closeButton = try XCTUnwrap(functionBody(prefix: "private var closeButton", in: source))
         XCTAssertTrue(closeButton.contains("localizer.t(L.Dependency.cancelInstallAndClose)"))
         XCTAssertTrue(closeButton.contains("installer.cancel()"))
-        XCTAssertTrue(closeButton.contains("model.closeDependencySetup()"))
+        XCTAssertTrue(closeButton.contains("close()"))
         XCTAssertTrue(closeButton.contains(".help(localizer.t(L.Dependency.closeRunningHelp))"))
         XCTAssertTrue(closeButton.contains(".accessibilityHint(localizer.t(L.Dependency.closeRunningHelp))"))
-        XCTAssertFalse(closeButton.contains("keyboardShortcut"), "安装进行中时 Esc 不能顺手把安装终止掉")
+        // Spec 2.27 / §6 12: every sheet has a cancel action, the running install's
+        // "cancel install and close" too (its label says what Esc does).
+        XCTAssertTrue(closeButton.contains(".keyboardShortcut(.cancelAction)"))
+        let close = try XCTUnwrap(functionBody(prefix: "private func close()", in: source))
+        XCTAssertTrue(close.contains("model.closeDependencySetup()"), "from the main window it closes the main window's sheet")
+        XCTAssertTrue(close.contains("onClose()"), "from Settings, Settings closes its own sheet")
         XCTAssertFalse(closeButton.contains("installer.install()"))
         XCTAssertFalse(closeButton.contains("NSWorkspace.shared.open"))
 
@@ -83,7 +88,7 @@ final class MacOSDependencyBoundaryTests: XCTestCase {
         XCTAssertTrue(shows.contains("installer.hasChecked && !installer.allInstalled"))
         let cancel = try XCTUnwrap(functionBody(prefix: "private var cancelButton", in: source))
         XCTAssertTrue(cancel.contains("localizer.t(L.Common.cancel)"))
-        XCTAssertTrue(cancel.contains("model.closeDependencySetup()"))
+        XCTAssertTrue(cancel.contains("close()"))
         XCTAssertTrue(cancel.contains(".keyboardShortcut(.cancelAction)"))
         XCTAssertFalse(cancel.contains("installer.cancel()"), "Nothing is installing when it shows")
     }
@@ -112,7 +117,12 @@ final class MacOSDependencyBoundaryTests: XCTestCase {
             to: "private func dependencyErrorText",
             in: source
         ))
-        XCTAssertTrue(sheet.contains("ManagedComponentRows(service: model.components)"),
+        // yt-dlp / deno look after themselves: their version, check now and roll back are in
+        // Settings > Storage > Details…, not in the ffmpeg install sheet.
+        XCTAssertFalse(sheet.contains("ManagedComponentRows("))
+        let details = try String(contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/Components/DownloadComponentRows.swift"))
+        let detailsSheet = try XCTUnwrap(sourceSlice(from: "struct ComponentDetailsSheet: View {", to: "\n}\n", in: details))
+        XCTAssertTrue(detailsSheet.contains("ManagedComponentRows(service: service)"),
                       "yt-dlp / deno rows: managed version, source, check now and roll back")
         XCTAssertTrue(sheet.contains("ForEach(installer.homebrewComponents)"))
         XCTAssertFalse(sheet.contains(".task { installer.install"), "打开窗口不会自动安装")

@@ -44,6 +44,24 @@ struct SettingsStatusLabel: View {
     }
 }
 
+/// 一行说明，前面一个橙色三角：出了问题、要你动手。颜色只上图标，文字用默认色
+/// （系统橙在白底上对比度不够正文用）。
+struct SettingsWarningLine: View {
+    let text: String
+
+    var body: some View {
+        Label {
+            Text(text)
+                .font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .imageScale(.small)
+        }
+    }
+}
+
 // MARK: - 翻译服务编辑器
 
 enum SettingsServiceCheckState: Equatable {
@@ -52,7 +70,41 @@ enum SettingsServiceCheckState: Equatable {
     case connected
     /// 服务可以连接，但还没有选模型。
     case needsModel
-    case failure(String)
+    /// 一句照着做就行的话，和服务器原话（只进悬停提示）。
+    case failure(ServiceConnectionFailure, detail: String)
+}
+
+/// 检查连接失败时说的三种话。按状态码分：密钥、地址或模型、连不上；原话只放进悬停提示。
+enum ServiceConnectionFailure: Equatable {
+    case badKey
+    case badAddressOrModel
+    case unreachable
+
+    /// 引擎把失败的请求写成「HTTP 401：…」；没有状态码的（断网、超时、看不懂的回复）算连不上。
+    static func classify(_ detail: String) -> ServiceConnectionFailure {
+        guard let status = httpStatus(in: detail) else { return .unreachable }
+        switch status {
+        case 401, 403: return .badKey
+        case 400, 404, 405, 410, 422: return .badAddressOrModel
+        default: return .unreachable
+        }
+    }
+
+    static func httpStatus(in detail: String) -> Int? {
+        let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("HTTP ") else { return nil }
+        let digits = trimmed.dropFirst(5).prefix { $0.isNumber }
+        guard digits.count == 3 else { return nil }
+        return Int(digits)
+    }
+
+    var messageKey: String {
+        switch self {
+        case .badKey: return L.Settings.connectionBadKey
+        case .badAddressOrModel: return L.Settings.connectionBadAddress
+        case .unreachable: return L.Settings.connectionUnreachable
+        }
+    }
 }
 
 /// 一个 API 翻译服务的地址、密钥和模型。主服务与「高级」里的单独服务共用它。
@@ -192,13 +244,26 @@ struct SettingsServiceEditor: View {
 
     // MARK: 检查连接
 
+    /// 没检查过时只有按钮（填好地址和密钥前它本来就是灰的，不用再写一句提示）。
+    @ViewBuilder
     private var checkRow: some View {
-        LabeledContent {
-            Button(localizer.t(L.Settings.checkConnection)) { checkConnection() }
-                .disabled(!canCheck)
-        } label: {
-            checkStatus
+        if checkState == .idle {
+            HStack {
+                Spacer(minLength: 0)
+                checkButton
+            }
+        } else {
+            LabeledContent {
+                checkButton
+            } label: {
+                checkStatus
+            }
         }
+    }
+
+    private var checkButton: some View {
+        Button(localizer.t(L.Settings.checkConnection)) { checkConnection() }
+            .disabled(!canCheck)
     }
 
     private var canCheck: Bool {
@@ -211,8 +276,7 @@ struct SettingsServiceEditor: View {
     private var checkStatus: some View {
         switch checkState {
         case .idle:
-            Text(localizer.t(L.Settings.checkConnectionHint))
-                .foregroundStyle(.secondary)
+            EmptyView()
         case .checking:
             HStack(spacing: Spacing.md) {
                 ProgressView()
@@ -225,10 +289,9 @@ struct SettingsServiceEditor: View {
             SettingsStatusLabel(text: localizer.t(L.Settings.connectionOK), tone: .positive)
         case .needsModel:
             SettingsStatusLabel(text: localizer.t(L.Settings.connectionNeedsModel), tone: .neutral)
-        case .failure(let message):
-            SettingsStatusLabel(text: message, tone: .warning)
-                .lineLimit(4)
-                .help(message)
+        case .failure(let failure, let detail):
+            SettingsStatusLabel(text: localizer.t(failure.messageKey), tone: .warning)
+                .help(detail)
         }
     }
 
@@ -256,7 +319,7 @@ struct SettingsServiceEditor: View {
             fetchedModels = models
             guard hasModel else {
                 if let listFailure {
-                    checkState = .failure(localizer.t(L.Settings.connectionFailed, listFailure))
+                    checkState = .failure(ServiceConnectionFailure.classify(listFailure), detail: listFailure)
                 } else {
                     checkState = .needsModel
                 }
@@ -268,7 +331,8 @@ struct SettingsServiceEditor: View {
                 checkState = .connected
             } catch {
                 guard !Task.isCancelled else { return }
-                checkState = .failure(localizer.t(L.Settings.connectionFailed, Self.reason(error)))
+                let detail = Self.reason(error)
+                checkState = .failure(ServiceConnectionFailure.classify(detail), detail: detail)
             }
         }
     }
@@ -345,17 +409,12 @@ struct SubtitleStylePreview: View {
         .accessibilityLabel(accessibilityLabelText)
     }
 
-    /// 模拟视频画面：中性深色渐变 + 极淡的 film 占位符，暗示这是一块视频画面。
+    /// 模拟视频画面：中性深色渐变。
     private var videoBackdrop: some View {
         LinearGradient(
             colors: [Color(white: 0.22), Color(white: 0.12)],
             startPoint: .top,
             endPoint: .bottom
-        )
-        .overlay(
-            Image(systemName: "film")
-                .font(.system(size: 34, weight: .regular))
-                .foregroundStyle(.white.opacity(0.06))
         )
     }
 

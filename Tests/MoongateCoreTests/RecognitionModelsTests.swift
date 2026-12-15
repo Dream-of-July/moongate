@@ -120,7 +120,11 @@ final class RecognitionModelsTests: XCTestCase {
 
     func testTheSubtitlesPaneChecksOnlyTheModelInUseWhileItDraws() throws {
         let subtitles = try String(contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/SettingsSubtitlesPane.swift"))
-        let selected = try XCTUnwrap(body(of: "var selectedCatalogLocalASRModel", in: subtitles))
+        // Settings and the main window's setup sheet share one readiness check.
+        let readiness = try String(contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/LocalRecognitionTaskSetup.swift"))
+        let selected = try XCTUnwrap(body(of: "static func selectedCatalogModel", in: readiness))
+        XCTAssertTrue(try XCTUnwrap(body(of: "static func modelReady", in: readiness)).contains("selectedCatalogModel("))
+        XCTAssertTrue(try XCTUnwrap(body(of: "var localASRModelReady", in: subtitles)).contains("LocalRecognitionReadiness.modelReady"))
         XCTAssertFalse(selected.contains("unsortedLocalASRModelCatalogEntries"), "not the whole list on every redraw")
         XCTAssertFalse(selected.contains("ASRModelCatalog("))
         let name = try XCTUnwrap(body(of: "var currentRecognitionModelName", in: subtitles))
@@ -132,7 +136,9 @@ final class RecognitionModelsTests: XCTestCase {
         let actions = try XCTUnwrap(body(of: "private func recognitionModelActions", in: page))
         XCTAssertTrue(actions.contains("Text(localizer.t(L.Models.inUseByTask))"), "menus show no tooltips")
         let delete = try XCTUnwrap(body(of: "func deleteLocalRecognitionModel", in: page))
-        XCTAssertTrue(delete.contains("model.settingsNotice = localizer.t(L.Models.inUseByTask)"), "not a silent no-op")
+        // Said in the model list's own section, not in the window's notice bar (spec 2.24).
+        XCTAssertTrue(delete.contains("recognitionModelProblem = localizer.t(L.Models.inUseByTask)"), "not a silent no-op")
+        XCTAssertFalse(page.contains("model.settingsNotice ="))
     }
 
     // MARK: - Which tasks use a model
@@ -366,7 +372,9 @@ final class RecognitionModelsTests: XCTestCase {
         XCTAssertTrue(page.contains(".disabled(download.isRunning)"), "one download at a time")
         XCTAssertTrue(page.contains(".disabled(inUse)"), "a model a task needs cannot be deleted")
         XCTAssertTrue(page.contains("pendingModelDeletion = row"), "deleting asks first")
-        XCTAssertEqual(page.components(separatedBy: ".confirmationDialog(").count - 1, 1)
+        // Deleting one model, deleting all of them (moved here from Storage), and turning on
+        // cloud recognition (moved here from Subtitles) each ask first.
+        XCTAssertEqual(page.components(separatedBy: ".confirmationDialog(").count - 1, 3)
         XCTAssertTrue(page.contains("Task.detached"), "model files are checked off the main thread")
         for term in ["sha256", "Whisper", "VAD", "runtime", "print("] {
             XCTAssertFalse(page.contains(term), term)

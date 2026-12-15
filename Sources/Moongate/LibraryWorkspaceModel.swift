@@ -540,6 +540,9 @@ final class LibraryWorkspaceModel: ObservableObject {
             }
             .store(in: &notificationSubscriptions)
 
+        model.showMainWindowWarning = { [weak self] message in
+            self?.showToast(message, style: .warning)
+        }
         Task { [weak self] in
             await self?.bootstrap()
         }
@@ -2264,7 +2267,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 400_000_000)
             guard let self else { return }
-            self.appModel.settingsNotice = CoreL10n.t(L.Settings.installFfmpegFullNotice)
+            self.appModel.dependencySetupIsForBurning = true
             self.appModel.showDependencySetup = true
         }
     }
@@ -2479,6 +2482,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     private var isPresentingSheet: Bool {
         processingSheet != nil || showRecoverySheet || showBackupSheet
             || appModel.showDependencySetup || appModel.loginSite != nil
+            || appModel.localRecognitionTaskSetupID != nil
             || MainWindowPresenter.shared.window?.attachedSheet != nil
     }
 

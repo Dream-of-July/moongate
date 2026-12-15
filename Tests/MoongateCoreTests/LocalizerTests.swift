@@ -249,7 +249,8 @@ final class LocalizerTests: XCTestCase {
             }
         }
         XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRSection, language: .zhHans), "云端识别")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.localRecognitionStatusOff, language: .zhHant), "本機辨識：未啟用")
+        // Spec §3: the row's label says 本機辨識, so the status is the state alone.
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.localRecognitionStatusOff, language: .zhHant), "未啟用")
         XCTAssertEqual(LocalizedStrings.string(L.Dependency.checking, language: .zhHans), "正在检查下载组件…")
         // Stored wording stays as it was.
         XCTAssertEqual(LocalizedStrings.string(L.Queue.phaseBurn, language: .zhHans), "压进画面")

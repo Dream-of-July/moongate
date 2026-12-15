@@ -53,4 +53,11 @@ enum Layout {
     static let contentInset: CGFloat = 24
     // 任务浮层：空闲和有任务时同宽，浮层不跳宽度。
     static let activityPopoverWidth: CGFloat = 380
+    // 设置窗口：宽度固定，高度在这两个值之间可拉；每页在最矮时滚动，不截断。
+    static let settingsWidth: CGFloat = 680
+    static let settingsMinHeight: CGFloat = 480
+    static let settingsIdealHeight: CGFloat = 600
+    static let settingsMaxHeight: CGFloat = 720
+    // 设置里进度条的宽度（下载识别模型、下载组件）。
+    static let settingsProgressWidth: CGFloat = 120
 }

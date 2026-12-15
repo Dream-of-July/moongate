@@ -49,48 +49,41 @@ final class RecognitionModelList: ObservableObject {
 // MARK: - 语音识别
 
 extension SettingsView {
+    /// 模型列表（最后一行是「添加模型…」）、自己添加的模型（有才出现）、云端识别、全部删除。
     @ViewBuilder
     var recognitionModelsPane: some View {
         recognitionModelListSection
-        customRecognitionModelsSection
+        if showsCustomRecognitionModelsSection {
+            customRecognitionModelsSection
+        }
+        cloudRecognitionServiceSection
+        if (recognitionModels.snapshot?.installedBytes ?? 0) > 0 {
+            deleteAllRecognitionModelsSection
+        }
     }
 
-    // MARK: 自己添加的模型
+    // MARK: 添加模型
 
-    /// 自己添加的模型和内置的一样能用、能删；「添加…」从这台 Mac 上选文件。
-    private var customRecognitionModelsSection: some View {
-        Section {
-            if let snapshot = recognitionModels.snapshot {
-                ForEach(customRecognitionModelRows(snapshot)) { row in
-                    recognitionModelRow(row)
-                }
-                if let metadata = pendingLinkDownload(snapshot) {
-                    pendingLinkDownloadRow(metadata)
-                }
+    /// 列表的最后一行：从这台 Mac 上选文件，或从 Hugging Face 链接下载。
+    private var addRecognitionModelRow: some View {
+        HStack(spacing: Spacing.md) {
+            Spacer(minLength: 0)
+            if modelImportInProgress {
+                ProgressView().controlSize(.small)
+                Text(localizer.t(L.Models.importing))
+                    .foregroundStyle(.secondary)
             }
-            HStack(spacing: Spacing.md) {
-                Spacer(minLength: 0)
-                if modelImportInProgress {
-                    ProgressView().controlSize(.small)
-                    Text(localizer.t(L.Models.importing))
-                        .foregroundStyle(.secondary)
+            Menu(localizer.t(L.Models.addMenu)) {
+                Button(localizer.t(L.Models.addFile)) {
+                    chooseRecognitionModelFile()
                 }
-                Menu(localizer.t(L.Models.addMenu)) {
-                    Button(localizer.t(L.Models.addFile)) {
-                        chooseRecognitionModelFile()
-                    }
-                    Button(localizer.t(L.Models.addLink)) {
-                        modelLinkImport = RecognitionModelLinkImport()
-                    }
-                    .disabled(localRecognitionDownload.isRunning)
+                Button(localizer.t(L.Models.addLink)) {
+                    modelLinkImport = RecognitionModelLinkImport()
                 }
-                .fixedSize()
-                .disabled(modelImportInProgress)
+                .disabled(localRecognitionDownload.isRunning)
             }
-        } header: {
-            Text(localizer.t(L.Models.customSection))
-        } footer: {
-            Text(localizer.t(L.Models.customFooter))
+            .fixedSize()
+            .disabled(modelImportInProgress)
         }
         .sheet(isPresented: modelLinkImportBinding) {
             RecognitionModelLinkSheet(
@@ -109,6 +102,81 @@ extension SettingsView {
             )
             .environmentObject(localizer)
         }
+    }
+
+    // MARK: 自己添加的模型
+
+    /// 只在有自己添加的模型、或链接下载正在进行（或失败待重试）时出现。
+    private var showsCustomRecognitionModelsSection: Bool {
+        guard let snapshot = recognitionModels.snapshot else { return false }
+        return !customRecognitionModelRows(snapshot).isEmpty || pendingLinkDownload(snapshot) != nil
+    }
+
+    /// 自己添加的模型和内置的一样能用、能删。
+    private var customRecognitionModelsSection: some View {
+        Section {
+            if let snapshot = recognitionModels.snapshot {
+                ForEach(customRecognitionModelRows(snapshot)) { row in
+                    recognitionModelRow(row)
+                }
+                if let metadata = pendingLinkDownload(snapshot) {
+                    pendingLinkDownloadRow(metadata)
+                }
+            }
+        } header: {
+            Text(localizer.t(L.Models.customSection))
+        } footer: {
+            Text(localizer.t(L.Models.customFooter))
+        }
+    }
+
+    // MARK: 全部删除（原在「存储与组件」）
+
+    private var deleteAllRecognitionModelsSection: some View {
+        Section {
+            HStack {
+                Spacer(minLength: 0)
+                // 行内按钮只是打开确认框，红色的「破坏性」样式留给确认框里的按钮。
+                Button(localizer.t(L.Models.deleteAll)) {
+                    showDeleteModelsConfirm = true
+                }
+            }
+            .confirmationDialog(
+                localizer.t(L.Models.deleteAllConfirmTitle),
+                isPresented: $showDeleteModelsConfirm
+            ) {
+                Button(localizer.t(L.Models.delete), role: .destructive) {
+                    deleteAllLocalRecognitionAssets()
+                }
+                Button(localizer.t(L.Common.cancel), role: .cancel) {}
+            } message: {
+                // 和删除单个模型同一套判断：还有任务要用时先说清楚后果。
+                Text(localizer.t(localRecognitionFilesAreInUse ? L.Models.storageInUse : L.Models.deleteAllConfirmMessage))
+            }
+        }
+    }
+
+    /// Unfinished tasks that would still run one of the models in the models folder.
+    private var localRecognitionFilesAreInUse: Bool {
+        !ASRModelUsage.tasks(usingModelsIn: localASRModelStoreURL, in: model.queue.items).isEmpty
+    }
+
+    /// 识别模型作为一个整体删除；它由哪些文件组成不在界面上展开。
+    private func deleteAllLocalRecognitionAssets() {
+        recognitionModelProblem = nil
+        do {
+            try LocalRecognitionReadiness.removeAllRecognitionFiles()
+        } catch {
+            // 给出可以照做的提示，不暴露内部位置或原始的文件系统错误。
+            recognitionModelProblem = localizer.t(L.Models.deleteFailed)
+            localASRModelCatalogVersion += 1
+            return
+        }
+        draft = LocalRecognitionReadiness.settingsWithoutRecognitionFiles(draft)
+        _ = commitDraftImmediately()
+        localASRModelCatalogVersion += 1
+        storageSizes["asrModels"] = nil
+        storageSizes["vad"] = nil
     }
 
     private var modelLinkImportBinding: Binding<Bool> {
@@ -181,9 +249,12 @@ extension SettingsView {
     func downloadRecognitionModelFromLink(_ metadata: HuggingFaceModelMetadata) {
         guard !localRecognitionDownload.isRunning else { return }
         clearLocalRecognitionInstallFailure()
-        model.settingsNotice = nil
+        recognitionModelProblem = nil
         let storeURL = localASRModelStoreURL
         let model = model
+        let reportNotAModel: @MainActor () -> Void = { [self] in
+            recognitionModelProblem = localizer.t(L.Models.importNotModel)
+        }
         localRecognitionDownload.start(
             modelID: metadata.modelID,
             request: .init(
@@ -196,7 +267,7 @@ extension SettingsView {
                 do {
                     return try await HuggingFaceModelImporter.install(metadata, modelsDirectory: storeURL, progress: progress)
                 } catch CustomASRModelError.notAModel {
-                    await MainActor.run { model.settingsNotice = CoreL10n.t(L.Models.importNotModel) }
+                    await reportNotAModel()
                     throw CustomASRModelError.notAModel
                 }
             },
@@ -225,7 +296,7 @@ extension SettingsView {
             case .downloading(let fraction):
                 HStack(spacing: Spacing.sm) {
                     ProgressView(value: fraction ?? 0)
-                        .frame(width: 96)
+                        .frame(width: Layout.settingsProgressWidth)
                     cancelDownloadButton { cancelLocalRecognitionInstall() }
                 }
             case .failed:
@@ -292,7 +363,7 @@ extension SettingsView {
     func importRecognitionModelFile(_ url: URL) {
         guard !modelImportInProgress else { return }
         modelImportInProgress = true
-        model.settingsNotice = nil
+        recognitionModelProblem = nil
         let directory = localASRModelStoreURL
         Task { @MainActor in
             let result = await Task.detached(priority: .userInitiated) {
@@ -311,7 +382,7 @@ extension SettingsView {
                 localASRModelCatalogVersion += 1
                 storageSizes["asrModels"] = nil
             case .failure(let error):
-                model.settingsNotice = localizer.t(Self.importMessageKey(for: error))
+                recognitionModelProblem = localizer.t(Self.importMessageKey(for: error))
             }
         }
     }
@@ -340,6 +411,10 @@ extension SettingsView {
                     LabeledContent(localizer.t(L.Models.currentOther, name)) {
                         recognitionModelInUseLabel
                     }
+                }
+                addRecognitionModelRow
+                if let recognitionModelProblem {
+                    SettingsStatusLabel(text: recognitionModelProblem, tone: .warning)
                 }
             } else {
                 HStack {
@@ -396,26 +471,33 @@ extension SettingsView {
             }
         } label: {
             VStack(alignment: .leading, spacing: Spacing.xxs) {
-                HStack(spacing: Spacing.sm) {
-                    Text(row.name)
-                    if row.isRecommended {
-                        Text(localizer.t(L.Models.recommended))
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.tint)
-                            .padding(.horizontal, Spacing.sm)
-                            .padding(.vertical, 1)
-                            .background(.tint.opacity(0.12), in: Capsule())
-                    }
-                }
-                Text(row.summary)
-                    .font(.caption)
-                    .foregroundStyle(row.isMemoryTight ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                Text(row.name)
+                recognitionModelSummary(row)
             }
         }
         .contextMenu {
             if row.entry.isInstalled {
                 recognitionModelActions(row)
             }
+        }
+    }
+
+    /// 「语言 · 说明 · 大小」，推荐的那个末尾接「 · 推荐」。放不下（空间不够）或这台 Mac 内存偏小时，
+    /// 这一行带一个橙色三角：颜色只上图标，文字用默认色。
+    @ViewBuilder
+    private func recognitionModelSummary(_ row: RecognitionModelRow) -> some View {
+        if !row.entry.isInstalled, row.entry.installState == .insufficientDiskSpace,
+           localRecognitionDownload.modelID != row.id {
+            SettingsWarningLine(text: localizer.t(
+                L.Models.needsSpace,
+                formattedModelSize(recognitionModels.snapshot?.requiredFreeBytes[row.id] ?? row.entry.status.sizeBytes)
+            ))
+        } else if row.isMemoryTight {
+            SettingsWarningLine(text: row.summary)
+        } else {
+            Text(row.isRecommended ? row.summary + " · " + localizer.t(L.Models.recommended) : row.summary)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -448,7 +530,7 @@ extension SettingsView {
         } else if isThisDownload, case .downloading(let fraction) = download.phase {
             HStack(spacing: Spacing.sm) {
                 ProgressView(value: fraction ?? 0)
-                    .frame(width: 96)
+                    .frame(width: Layout.settingsProgressWidth)
                 cancelDownloadButton { cancelLocalRecognitionInstall() }
             }
         } else if isThisDownload, download.phase == .cancelling {
@@ -458,15 +540,9 @@ extension SettingsView {
                 retryLocalRecognitionInstall()
             }
         } else if row.entry.installState == .insufficientDiskSpace {
-            Button(localizer.t(
-                L.Models.needsSpace,
-                formattedModelSize(recognitionModels.snapshot?.requiredFreeBytes[row.id] ?? row.entry.status.sizeBytes)
-            )) {
-                localASRModelCatalogVersion += 1
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
-            .help(localizer.t(L.Models.needsSpaceHelp))
+            // 腾出空间后，窗口回到前面时会自动重查（SettingsView 的 didBecomeKey）。
+            Button(localizer.t(L.Models.download)) {}
+                .disabled(true)
         } else {
             Button(localizer.t(L.Models.download)) {
                 installLocalRecognitionModel(id: row.id, origin: .modelList)
@@ -527,14 +603,15 @@ extension SettingsView {
         guard row.entry.isInstalled else { return }
         // A task may have started with this model while the confirmation was open.
         guard !recognitionModelIsUsedByATask(row) else {
-            model.settingsNotice = localizer.t(L.Models.inUseByTask)
+            recognitionModelProblem = localizer.t(L.Models.inUseByTask)
             return
         }
+        recognitionModelProblem = nil
         let library = ASRModelLibrary.withAddedModels(directoryURL: localASRModelStoreURL)
         do {
             try library.delete(id: row.id)
         } catch {
-            model.settingsNotice = localizer.t(L.Models.deleteFailed)
+            recognitionModelProblem = localizer.t(L.Models.deleteFailed)
             return
         }
         let snapshot = recognitionModels.snapshot
@@ -551,6 +628,98 @@ extension SettingsView {
         }
         localASRModelCatalogVersion += 1
         storageSizes["asrModels"] = nil
+    }
+
+    // MARK: 云端识别（默认关闭，需要明确同意）
+
+    /// 云端识别会上传音频并可能产生费用：只有一个开关，打开时先弹确认框，
+    /// 确认后才同时写入「允许」和「同意」，服务地址和密钥也才出现。关掉只关「允许」。
+    var cloudRecognitionServiceSection: some View {
+        Section {
+            Toggle(localizer.t(L.Settings.cloudASREnabled), isOn: cloudRecognitionBinding)
+                .confirmationDialog(
+                    localizer.t(L.Settings.cloudASRConfirmTitle),
+                    isPresented: $showCloudRecognitionConfirm
+                ) {
+                    Button(localizer.t(L.Settings.cloudASRConfirmAction)) {
+                        draft.setCloudRecognitionEnabled(true)
+                    }
+                    Button(localizer.t(L.Common.cancel), role: .cancel) {}
+                } message: {
+                    Text(localizer.t(L.Settings.cloudASRConfirmMessage))
+                }
+            if draft.cloudRecognitionEnabled {
+                cloudRecognitionServiceFields
+            }
+            if showsCloudRecognitionSetupHint, !draft.isCloudASRConfigured {
+                SettingsStatusLabel(text: localizer.t(L.Settings.cloudASRSetupHint), tone: .warning)
+            }
+        } header: {
+            Text(localizer.t(L.Settings.cloudASRSection))
+        } footer: {
+            Text(localizer.t(draft.cloudRecognitionEnabled
+                ? L.Settings.cloudASRFooterEnabled
+                : L.Settings.cloudASRFooterDisabled))
+        }
+    }
+
+    private var cloudRecognitionBinding: Binding<Bool> {
+        Binding(
+            get: { draft.cloudRecognitionEnabled },
+            set: { isOn in
+                if isOn {
+                    // 先问清楚：确认框里点「打开」才真的打开。
+                    showCloudRecognitionConfirm = true
+                } else {
+                    draft.setCloudRecognitionEnabled(false)
+                }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private var cloudRecognitionServiceFields: some View {
+        TextField(localizer.t(L.Settings.serviceURL), text: $draft.cloudASRBaseURL)
+            .autocorrectionDisabled()
+        TextField(localizer.t(L.Settings.cloudASRModel), text: $draft.cloudASRModel)
+            .autocorrectionDisabled()
+        LabeledContent(localizer.t(L.Settings.apiKey)) {
+            HStack(spacing: Spacing.md) {
+                SecureField(localizer.t(L.Settings.apiKey), text: $draft.cloudASRAuthToken)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(minWidth: 160)
+                    .focused($cloudASRAuthTokenFocused)
+                    .onSubmit { _ = commitDraftImmediately() }
+                if draft.cloudASRAuthToken != model.settings.cloudASRAuthToken {
+                    Button(localizer.t(L.Settings.saveKey)) {
+                        _ = commitDraftImmediately()
+                    }
+                } else if !draft.cloudASRAuthToken.isEmpty {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .accessibilityLabel(localizer.t(L.Settings.keySaved))
+                }
+            }
+        }
+        .onChange(of: cloudASRAuthTokenFocused) { wasFocused, isFocused in
+            guard wasFocused, !isFocused else { return }
+            _ = commitDraftImmediately()
+        }
+        if pendingCloudRecognitionTaskID != nil {
+            LabeledContent(localizer.t(L.Settings.localRecognitionCloudTaskHint)) {
+                Button(localizer.t(L.Settings.localRecognitionSaveCloudTask)) {
+                    saveCloudRecognitionForPendingTask()
+                }
+            }
+        }
+    }
+
+    private func saveCloudRecognitionForPendingTask() {
+        guard commitDraftImmediately(), let queueID = pendingCloudRecognitionTaskID else { return }
+        guard model.refreshQueuedCloudRecognitionCapability(id: queueID) else { return }
+        // 按钮消失就是回答；成功不再另弹一条提示。
+        pendingCloudRecognitionTaskID = nil
     }
 }
 

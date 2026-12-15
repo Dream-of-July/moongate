@@ -11,6 +11,9 @@ import MoongateCore
 /// 并发数、编码方式、「缩放到 1080p」和「始终 H.264」不再单独列出：这台 Mac 按自动值运行，
 /// 只有输出格式选 MP4（H.264）时压制才强制 H.264（见 `AppSettings.automaticMediaHandling`）。
 /// 存着的旧值不改，Windows 读同一份设置时照旧。
+///
+/// 默认字幕不在这里：添加浮层每次都会覆盖它，而字幕形态本来就不预填。它的存储键
+/// `lastSubtitleMode` 还在，续跑旧任务时拿它兜底。目标语言只在「字幕与翻译」里。
 extension SettingsView {
     var downloadDefaultsSection: some View {
         Section {
@@ -29,22 +32,12 @@ extension SettingsView {
                     Text(localizer.t(resolution.localizationKey)).tag(resolution)
                 }
             }
-            Picker(localizer.t(L.Settings.defaultSubtitles), selection: defaultSubtitleOutcomeBinding) {
-                ForEach(DownloadSubtitleOutcome.allCases) { outcome in
-                    Text(localizer.t(outcome.localizationKey)).tag(outcome)
-                }
-            }
-            if defaultOutcomeNeedsTranslation {
-                targetLanguagePicker
-            }
         } header: {
             Text(localizer.t(L.Settings.downloadDefaultsSection))
-        } footer: {
-            Text(localizer.t(L.Settings.downloadDefaultsFooter))
         }
     }
 
-    /// 翻译目标语言。下载分区和翻译分区显示的是同一项设置。
+    /// 翻译目标语言，只在「字幕与翻译」的翻译那一段。
     var targetLanguagePicker: some View {
         Picker(localizer.t(L.Download.targetLanguage), selection: $draft.translationTargetLanguage) {
             ForEach(
@@ -53,18 +46,6 @@ extension SettingsView {
                 Text(TranslationTargetLanguages.name(for: code, localizer: localizer)).tag(code)
             }
         }
-    }
-
-    private var defaultOutcomeNeedsTranslation: Bool {
-        let outcome: DownloadSubtitleOutcome = Self.subtitleOutcome(forStoredMode: draft.lastSubtitleMode)
-        return outcome == .translatedFile || outcome == .embeddedTranslation
-    }
-
-    private var defaultSubtitleOutcomeBinding: Binding<DownloadSubtitleOutcome> {
-        Binding(
-            get: { Self.subtitleOutcome(forStoredMode: draft.lastSubtitleMode) },
-            set: { draft.lastSubtitleMode = Self.storedSubtitleMode(for: $0).rawValue }
-        )
     }
 
     private var defaultFormatNote: String? {

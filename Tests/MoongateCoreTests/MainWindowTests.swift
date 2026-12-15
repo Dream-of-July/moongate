@@ -11,8 +11,8 @@ final class MainWindowTests: XCTestCase {
     // MARK: Root sheets
 
     func testRootSheetsAreRepairsOnlyWithoutNewDownloadOrWelcome() {
-        XCTAssertEqual(RootSheet.presentationOrder, [.login, .dependencySetup],
-                       "The welcome sheet is retired: components are prepared on the first download")
+        XCTAssertEqual(RootSheet.presentationOrder, [.login, .dependencySetup, .localRecognition],
+                       "The welcome sheet is retired: components are prepared on the first download; a waiting task's recognition setup opens where the task is")
         XCTAssertEqual(Set(RootSheet.allCases), Set(RootSheet.presentationOrder),
                        "Every root sheet has a place in the order, so none is lost")
     }

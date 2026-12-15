@@ -324,7 +324,9 @@ extension ViewModel {
             try persistLaunchSettings(stored)
             settings = stored
         } catch {
-            settingsNotice = CoreL10n.t(L.Settings.saveFailed, error.localizedDescription)
+            // The popover sits on the main window; Settings may well be closed.
+            DiagnosticLog.shared.error("settings save failed: \(error.localizedDescription)", category: "settings")
+            showMainWindowWarning?(CoreL10n.t(L.Settings.saveFailed))
         }
     }
 }
