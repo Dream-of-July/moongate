@@ -5518,7 +5518,37 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
         wordTimestamps: Bool,
         dtwTokenTimestamps: Bool
     ) -> String {
-        "local-asr:\(stableFileStem("\(audioSeed(videoFile: videoFile, languageCode: languageCode))\nbackend=\(backendKind.rawValue)\n\(prompt ?? "")\nrp=\(recognitionProfile.rawValue)\nmc=\(maxTextContextTokens.map(String.init) ?? "default")\nvad=\(vadEnabled)\nvm=\(vadModelPath ?? "none")\nwords=\(wordTimestamps)\ndtw=\(dtwTokenTimestamps)\nschema=v4"))"
+        Self.cacheKey(
+            audioSeed: audioSeed(videoFile: videoFile, languageCode: languageCode),
+            prompt: prompt,
+            recognitionProfile: recognitionProfile,
+            maxTextContextTokens: maxTextContextTokens,
+            backendKind: backendKind,
+            vadEnabled: vadEnabled,
+            vadModelPath: vadModelPath,
+            vadModelExists: vadModelPath.map { FileManager.default.fileExists(atPath: $0) } ?? false,
+            wordTimestamps: wordTimestamps,
+            dtwTokenTimestamps: dtwTokenTimestamps
+        )
+    }
+
+    /// The transcript cache key. A run that really used `--vad` (requested and the model on disk)
+    /// gets `vadClock=original`: entries cached before word times were put back on the video's
+    /// clock are drifted and must not be reused. Keys of runs without VAD are unchanged.
+    static func cacheKey(
+        audioSeed: String,
+        prompt: String?,
+        recognitionProfile: ASRRecognitionProfile,
+        maxTextContextTokens: Int?,
+        backendKind: ASRBackendKind,
+        vadEnabled: Bool,
+        vadModelPath: String?,
+        vadModelExists: Bool,
+        wordTimestamps: Bool,
+        dtwTokenTimestamps: Bool
+    ) -> String {
+        let vadClock = vadEnabled && vadModelPath != nil && vadModelExists ? "\nvadClock=original" : ""
+        return "local-asr:\(stableFileStem("\(audioSeed)\nbackend=\(backendKind.rawValue)\n\(prompt ?? "")\nrp=\(recognitionProfile.rawValue)\nmc=\(maxTextContextTokens.map(String.init) ?? "default")\nvad=\(vadEnabled)\nvm=\(vadModelPath ?? "none")\nwords=\(wordTimestamps)\ndtw=\(dtwTokenTimestamps)\nschema=v4\(vadClock)"))"
     }
 
     private func audioSeed(videoFile: URL, languageCode: String) -> String {
@@ -5536,6 +5566,10 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
     }
 
     private func stableFileStem(_ value: String) -> String {
+        Self.stableFileStem(value)
+    }
+
+    private static func stableFileStem(_ value: String) -> String {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
@@ -5665,6 +5699,9 @@ public struct WhisperCppCommandPlan: Equatable, Sendable {
     public var outputJSONURL: URL {
         outputBaseURL.deletingPathExtension().appendingPathExtension("json")
     }
+
+    /// whisper-cli is run with `--vad` (requested and the VAD model is on disk).
+    public var usesVAD: Bool { arguments.contains("--vad") }
 
     public init(
         runtime: ASRRuntimeInfo,
@@ -5809,7 +5846,8 @@ public struct WhisperCppJSONTranscriptParser: Sendable {
         data: Data,
         request: ASRRequest,
         transcriptID: String,
-        createdAt: Date = Date()
+        createdAt: Date = Date(),
+        vadTimeline: WhisperVADTimeline? = nil
     ) throws -> ASRTranscript {
         let root: [String: Any]
         do {
@@ -5834,6 +5872,24 @@ public struct WhisperCppJSONTranscriptParser: Sendable {
         var dtwStarts: [Double?] = []
         var maxEnd: Double?
 
+        // `--vad`: whisper.cpp 1.8.6 maps segment offsets back to the video's clock but leaves
+        // token offsets and t_dtw on its shortened clock (silence removed). Put tokens back on the
+        // video's clock before DTW timing runs, so every later rule sees the real pauses. Skipped
+        // when the tokens already agree with their segments (a whisper.cpp that maps them itself).
+        var wordClock: WhisperVADTimeline?
+        var clockVerdict: WhisperVADClockCheck.Verdict?
+        if let vadTimeline, !vadTimeline.isEmpty {
+            let anchors = segments.compactMap { segment -> WhisperVADClockCheck.Anchor? in
+                guard let segmentInterval = interval(in: segment, offsetValuesAreMilliseconds: true),
+                      let first = parseTokenEntries(in: segment, segmentText: cleanText(segment["text"] as? String)).first
+                else { return nil }
+                return WhisperVADClockCheck.Anchor(segmentStart: segmentInterval.start, firstTokenStart: first.word.startSeconds)
+            }
+            let verdict = WhisperVADClockCheck.verdict(anchors: anchors, timeline: vadTimeline)
+            clockVerdict = verdict
+            if verdict == .remap { wordClock = vadTimeline }
+        }
+
         for segment in segments {
             if let interval = interval(in: segment, offsetValuesAreMilliseconds: true) {
                 maxEnd = max(maxEnd ?? interval.end, interval.end)
@@ -5851,8 +5907,15 @@ public struct WhisperCppJSONTranscriptParser: Sendable {
                 }
             } else {
                 for entry in tokenEntries {
-                    words.append(entry.word)
-                    dtwStarts.append(entry.dtwStart)
+                    if let wordClock {
+                        let start = wordClock.originalSeconds(processed: entry.word.startSeconds, edge: .start)
+                        let end = max(start, wordClock.originalSeconds(processed: entry.word.endSeconds, edge: .end))
+                        words.append(ASRWord(text: entry.word.text, startSeconds: start, endSeconds: end, probability: entry.word.probability))
+                        dtwStarts.append(entry.dtwStart.map { wordClock.originalSeconds(processed: $0, edge: .start) })
+                    } else {
+                        words.append(entry.word)
+                        dtwStarts.append(entry.dtwStart)
+                    }
                 }
             }
         }
@@ -5883,7 +5946,12 @@ public struct WhisperCppJSONTranscriptParser: Sendable {
                 "wordTimestampMode": request.wordTimestamps ? "word" : "segment",
                 "dtwRequested": String(request.wordTimestamps && request.dtwTokenTimestamps),
                 "vadRequested": String(request.vadEnabled)
-            ],
+            ].merging(vadTimeline.map { timeline in
+                [
+                    "wordClock": wordClock != nil ? "vadRemapped" : (clockVerdict?.rawValue ?? "asDecoded"),
+                    "vadSpeechSegments": String(timeline.chunks.count)
+                ]
+            } ?? [:]) { current, _ in current },
             qualitySummary: LocalASRConfidence.assess(
                 words: words,
                 segments: transcriptSegments,
@@ -6317,7 +6385,7 @@ public struct WhisperCppSpeechRecognizer: SpeechRecognizer {
         let transcriptID = request.cacheKey ?? UUID().uuidString
         let outputBaseURL = outputDirectoryURL.appendingPathComponent(Self.stableFileStem(transcriptID), isDirectory: false)
 
-        func run(_ planRequest: ASRRequest, disableGPU: Bool = false) async throws -> (plan: WhisperCppCommandPlan, result: ASRCommandResult) {
+        func run(_ planRequest: ASRRequest, disableGPU: Bool = false) async throws -> (plan: WhisperCppCommandPlan, result: ASRCommandResult, vadLog: [String]) {
             let plan = WhisperCppCommandPlan(
                 runtime: runtime,
                 modelURL: modelURL,
@@ -6325,20 +6393,26 @@ public struct WhisperCppSpeechRecognizer: SpeechRecognizer {
                 outputBaseURL: outputBaseURL,
                 disableGPU: disableGPU
             )
+            // The speech segments `--vad` kept, for putting token times back on the video's clock.
+            // Collected per attempt from the line stream (the stderr tail keeps only 16 KB).
+            let vadLines = LockedStringLines()
             let result = try await commandRunner.runWhisper(plan: plan, control: control) { line in
                 if let parsed = ASRProgressLineParser.whisperCppProgress(from: line) {
                     progress(parsed)
                 }
+                if line.contains("VAD segment") {
+                    vadLines.append(contentsOf: [line])
+                }
             }
             try Task.checkCancellation()
-            return (plan, result)
+            return (plan, result, vadLines.lines())
         }
 
         var disableGPU = false
-        var (plan, result) = try await run(request, disableGPU: disableGPU)
+        var (plan, result, vadLog) = try await run(request, disableGPU: disableGPU)
         if Self.shouldRetryWithoutGPU(result: result) {
             disableGPU = true
-            (plan, result) = try await run(request, disableGPU: disableGPU)
+            (plan, result, vadLog) = try await run(request, disableGPU: disableGPU)
         }
         let usedDTW = request.wordTimestamps
             && request.dtwTokenTimestamps
@@ -6346,7 +6420,7 @@ public struct WhisperCppSpeechRecognizer: SpeechRecognizer {
         if usedDTW, result.status != 0 || !fm.fileExists(atPath: plan.outputJSONURL.path) {
             // Fail-safe: if a model build rejects `-dtw`/`-nfa`, retry once without it so a DTW
             // incompatibility degrades to plain offsets instead of failing the whole run.
-            (plan, result) = try await run(request.disablingDTW(), disableGPU: disableGPU)
+            (plan, result, vadLog) = try await run(request.disablingDTW(), disableGPU: disableGPU)
         }
 
         guard result.status == 0 else {
@@ -6360,7 +6434,10 @@ public struct WhisperCppSpeechRecognizer: SpeechRecognizer {
             data: Data(contentsOf: plan.outputJSONURL),
             request: request,
             transcriptID: transcriptID,
-            createdAt: nowProvider()
+            createdAt: nowProvider(),
+            vadTimeline: plan.usesVAD
+                ? WhisperVADTimeline(speechSegments: WhisperVADTimeline.speechSegments(fromLog: vadLog))
+                : nil
         )
         if let cacheKey = request.cacheKey {
             try cacheStore?.write(
@@ -6505,6 +6582,12 @@ private final class LockedStringLines: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return storage.joined(separator: "\n")
+    }
+
+    func lines() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
     }
 }
 

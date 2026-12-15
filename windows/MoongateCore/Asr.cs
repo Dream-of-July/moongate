@@ -5034,7 +5034,18 @@ public sealed class WhisperCppLocalAsrSubtitleGenerator : ILocalAsrSubtitleGener
             + "\nvm=" + (string.IsNullOrWhiteSpace(vadModelPath) ? "none" : vadModelPath.Trim())
             + "\nwords=" + BoolCacheValue(wordTimestamps)
             + "\ndtw=" + BoolCacheValue(dtwTokenTimestamps)
-            + "\nschema=v4");
+            + "\nschema=v4"
+            + VadClockCacheSalt(vadEnabled, vadModelPath));
+
+    /// <summary>
+    /// A run that really used --vad (requested and the model on disk) gets <c>vadClock=original</c>:
+    /// entries cached before word times were put back on the video's clock are drifted. Keys of
+    /// runs without VAD are unchanged. Mirror of Swift <c>cacheKey(audioSeed:...)</c>.
+    /// </summary>
+    internal static string VadClockCacheSalt(bool vadEnabled, string? vadModelPath) =>
+        vadEnabled && !string.IsNullOrWhiteSpace(vadModelPath) && File.Exists(vadModelPath.Trim())
+            ? "\nvadClock=original"
+            : "";
 
     private static string BackendKindCacheValue(AsrBackendKind backendKind) =>
         backendKind switch
@@ -5193,6 +5204,9 @@ public sealed record WhisperCppCommandPlan
     public string ExecutablePath => Runtime.ExecutablePath;
 
     public string OutputJsonPath => Path.ChangeExtension(OutputBasePath, ".json");
+
+    /// <summary>whisper-cli runs with --vad (requested and the VAD model is on disk).</summary>
+    public bool UsesVad => Arguments.Contains("--vad");
 
     public static WhisperCppCommandPlan Create(
         AsrRuntimeInfo runtime,
@@ -5465,7 +5479,8 @@ public sealed class WhisperCppJsonTranscriptParser
         byte[] data,
         AsrRequest request,
         string transcriptId,
-        DateTimeOffset? createdAt = null)
+        DateTimeOffset? createdAt = null,
+        WhisperVadTimeline? vadTimeline = null)
     {
         using var document = ParseDocument(data);
         var root = document.RootElement;
@@ -5477,6 +5492,28 @@ public sealed class WhisperCppJsonTranscriptParser
         var dtwStarts = new List<double?>();
         double? maxEnd = null;
         var segmentCount = 0;
+
+        // --vad: whisper.cpp 1.8.6 maps segment offsets back to the video's clock but leaves token
+        // offsets and t_dtw on its shortened clock. Put tokens back on the video's clock before DTW
+        // timing runs; skipped when the tokens already agree with their segments.
+        WhisperVadTimeline? wordClock = null;
+        WhisperVadClockCheck.Verdict? clockVerdict = null;
+        if (vadTimeline is { IsEmpty: false }
+            && (TryGetArray(root, "transcription", out var anchorSegments)
+                || TryGetArray(root, "segments", out anchorSegments)))
+        {
+            var anchors = new List<WhisperVadClockCheck.Anchor>();
+            foreach (var segment in anchorSegments.EnumerateArray())
+            {
+                if (!TryInterval(segment, offsetsAreMilliseconds: true, out var anchorStart, out _)) continue;
+                var anchorText = TryCleanText(segment, out var cleanAnchorText) ? cleanAnchorText : null;
+                var firstEntries = ParseTokenEntries(segment, anchorText);
+                if (firstEntries.Count == 0) continue;
+                anchors.Add(new WhisperVadClockCheck.Anchor(anchorStart, firstEntries[0].Word.StartSeconds));
+            }
+            clockVerdict = WhisperVadClockCheck.Decide(anchors, vadTimeline);
+            if (clockVerdict == WhisperVadClockCheck.Verdict.Remap) wordClock = vadTimeline;
+        }
 
         if (TryGetArray(root, "transcription", out var segments)
             || TryGetArray(root, "segments", out segments))
@@ -5514,8 +5551,18 @@ public sealed class WhisperCppJsonTranscriptParser
                 {
                     foreach (var (word, dtwStart) in tokenEntries)
                     {
-                        words.Add(word);
-                        dtwStarts.Add(dtwStart);
+                        if (wordClock is not null)
+                        {
+                            var start = wordClock.OriginalSeconds(word.StartSeconds, WhisperVadTimeline.Edge.Start);
+                            var end = Math.Max(start, wordClock.OriginalSeconds(word.EndSeconds, WhisperVadTimeline.Edge.End));
+                            words.Add(word with { StartSeconds = start, EndSeconds = end });
+                            dtwStarts.Add(dtwStart is { } dtw ? wordClock.OriginalSeconds(dtw, WhisperVadTimeline.Edge.Start) : null);
+                        }
+                        else
+                        {
+                            words.Add(word);
+                            dtwStarts.Add(dtwStart);
+                        }
                     }
                 }
             }
@@ -5536,6 +5583,20 @@ public sealed class WhisperCppJsonTranscriptParser
         {
             throw new WhisperCppRecognizerException(WhisperCppRecognizerError.EmptyTranscript);
         }
+        var diagnostics = new Dictionary<string, string>
+        {
+            ["segmentCount"] = segmentCount.ToString(CultureInfo.InvariantCulture),
+            ["wordTimestampMode"] = request.WordTimestamps ? "word" : "segment",
+            ["dtwRequested"] = request.DtwTokenTimestamps && request.WordTimestamps ? "True" : "False",
+            ["vadRequested"] = request.VadEnabled ? "True" : "False",
+        };
+        if (vadTimeline is not null)
+        {
+            diagnostics["wordClock"] = wordClock is not null
+                ? "vadRemapped"
+                : clockVerdict is { } verdict ? WhisperVadClockCheck.RawValue(verdict) : "asDecoded";
+            diagnostics["vadSpeechSegments"] = vadTimeline.Chunks.Count.ToString(CultureInfo.InvariantCulture);
+        }
         return new AsrTranscript
         {
             Id = transcriptId,
@@ -5547,13 +5608,7 @@ public sealed class WhisperCppJsonTranscriptParser
             BackendKind = AsrBackendKind.WhisperCpp,
             Segments = transcriptSegments,
             RawText = rawTexts.Count == 0 ? null : string.Join('\n', rawTexts),
-            BackendDiagnostics = new Dictionary<string, string>
-            {
-                ["segmentCount"] = segmentCount.ToString(CultureInfo.InvariantCulture),
-                ["wordTimestampMode"] = request.WordTimestamps ? "word" : "segment",
-                ["dtwRequested"] = request.DtwTokenTimestamps && request.WordTimestamps ? "True" : "False",
-                ["vadRequested"] = request.VadEnabled ? "True" : "False",
-            },
+            BackendDiagnostics = diagnostics,
             QualitySummary = LocalAsrConfidence.Assess(
                 words,
                 languageCode,
@@ -6059,28 +6114,37 @@ public sealed class WhisperCppSpeechRecognizer : ISpeechRecognizer
         var transcriptId = request.CacheKey ?? Guid.NewGuid().ToString("N");
         var outputBasePath = Path.Combine(_outputDirectoryPath, StableFileStem(transcriptId));
 
-        async Task<(WhisperCppCommandPlan Plan, AsrCommandResult Result)> RunAsync(
+        async Task<(WhisperCppCommandPlan Plan, AsrCommandResult Result, List<string> VadLog)> RunAsync(
             AsrRequest planRequest,
             bool disableGpu = false)
         {
             var plan = WhisperCppCommandPlan.Create(_runtime, _modelPath, planRequest, outputBasePath, disableGpu);
+            // The speech segments --vad kept, collected per attempt from the line stream (the
+            // stderr tail keeps only 16 KB).
+            var vadLines = new List<string>();
             var result = await _commandRunner.RunWhisperAsync(plan, control, line =>
             {
                 if (WhisperCppProgressParser.Parse(line) is { } parsed)
                 {
                     progress(parsed);
                 }
+                if (line.Contains("VAD segment", StringComparison.Ordinal))
+                {
+                    lock (vadLines) vadLines.Add(line);
+                }
             }, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
-            return (plan, result);
+            List<string> collected;
+            lock (vadLines) collected = [.. vadLines];
+            return (plan, result, collected);
         }
 
         var disableGpu = false;
-        var (plan, result) = await RunAsync(request, disableGpu).ConfigureAwait(false);
+        var (plan, result, vadLog) = await RunAsync(request, disableGpu).ConfigureAwait(false);
         if (ShouldRetryWithoutGpu(result))
         {
             disableGpu = true;
-            (plan, result) = await RunAsync(request, disableGpu).ConfigureAwait(false);
+            (plan, result, vadLog) = await RunAsync(request, disableGpu).ConfigureAwait(false);
         }
         var usedDtw = request.WordTimestamps
             && request.DtwTokenTimestamps
@@ -6089,7 +6153,7 @@ public sealed class WhisperCppSpeechRecognizer : ISpeechRecognizer
         {
             // Fail-safe: if a model build rejects -dtw/-nfa, retry once without it so a DTW
             // incompatibility degrades to plain offsets instead of failing the whole run.
-            (plan, result) = await RunAsync(request with { DtwTokenTimestamps = false }, disableGpu).ConfigureAwait(false);
+            (plan, result, vadLog) = await RunAsync(request with { DtwTokenTimestamps = false }, disableGpu).ConfigureAwait(false);
         }
 
         if (control?.IsCancelled == true) throw MoongateException.Cancelled();
@@ -6107,7 +6171,10 @@ public sealed class WhisperCppSpeechRecognizer : ISpeechRecognizer
                 path: plan.OutputJsonPath);
         }
 
-        var transcript = _parser.Parse(File.ReadAllBytes(plan.OutputJsonPath), request, transcriptId, _nowProvider());
+        var vadTimeline = plan.UsesVad
+            ? new WhisperVadTimeline(WhisperVadTimeline.SpeechSegmentsFromLog(vadLog))
+            : null;
+        var transcript = _parser.Parse(File.ReadAllBytes(plan.OutputJsonPath), request, transcriptId, _nowProvider(), vadTimeline);
         if (request.CacheKey is { } writeCacheKey)
         {
             _cacheStore?.Write(transcript, writeCacheKey, audioFingerprint, request.LanguageCode);
