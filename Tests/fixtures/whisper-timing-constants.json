@@ -136,6 +136,13 @@
     "speechOnsetDelaySeconds": 0.2,
     "speechHoldToNextSeconds": 0.7
   },
+  "wordHeadReanchor": {
+    "_comment": "LocalASRSubtitleTimingPlanner 词头搬家:停顿(> largeSpeechGapSeconds)断句且接缝落在 CJK 词中间时,把末尾 1-2 个片段(合计不超过 maxCharacters 字)搬到停顿之后,每片 stepSeconds 倒排在下一片段前。",
+    "maxCharacters": 3,
+    "stepSeconds": 0.12
+  },
+  "cjkAttachablePunctuation": ["。", "、", "，", "．", "！", "？", "!", "?", ",", ".", "…", "：", "；"],
+  "cjkAttachablePunctuationMaxGapSeconds": 1.0,
   "vadClock": {
     "_comment": "whisper.cpp --vad 时钟回映射(WhisperVADTimeline / WhisperVADClockCheck)与旧字幕时间修复(LocalASRTranscriptClock / LocalASRSubtitleClockRepair)的常量唯一真值。overlap/insertedSilence=whisper.cpp 默认(16 kHz、厘秒);agreementTolerance=段开头与段内首词吻合容差;transcriptDriftTolerance=最后一段结束减最后一词结束超过此值即判漂移;repair* 为字幕文件逐个判断是否在压缩时钟上的阈值(仅 Swift)。",
     "overlapSeconds": 0.1,

@@ -1601,8 +1601,9 @@ public struct SubtitleTimingThresholds: Equatable, Sendable {
 /// and keep their first occurrence. 3: intro/outro boilerplate only counts at an end of the
 /// recording (a talk mentioning 作詞 and 作曲 is no longer planned as lyrics). 4: speech onset
 /// -0.1 s / hold 0.45 s (detection keeps 0.2 / 0.7), and the planned profile is recorded.
+/// 5: CJK punctuation joins the fragment before it; a word head cut off by a pause moves after it.
 public enum LocalASRCuePlanner {
-    public static let version = 4
+    public static let version = 5
 }
 
 enum LocalASRSubtitleTimingPlanner {
@@ -2637,7 +2638,7 @@ enum LocalASRSubtitleTimingPlanner {
         profile: SubtitleTimingProfile = .speech
     ) -> [SubtitleCue] {
         let thresholds = thresholds(for: profile)
-        let kept = fragments.filter { shouldKeep($0) }
+        let kept = attachingPunctuationFragments(fragments).filter { shouldKeep($0) }
         let profileFiltered = (profile == .lyrics || profile == .japaneseLyrics)
             ? suppressJapaneseLyricBoilerplateHallucinationFragments(kept)
             : kept
@@ -2668,7 +2669,29 @@ enum LocalASRSubtitleTimingPlanner {
                 let candidate = current + [fragment]
                 let gap = fragment.startSeconds - previous.endSeconds
                 if shouldBreak(before: fragment, current: current, candidate: candidate, gap: gap, thresholds: thresholds) {
-                    flushCurrent()
+                    // Japanese lyrics leave word heads to their own phrase rebalancing, which also
+                    // keeps sung fixed phrases (重い瞼こする) together.
+                    if profile != .japaneseLyrics,
+                       gap > thresholds.largeSpeechGapSeconds,
+                       let head = straddledWordHead(current: current, next: fragment) {
+                        // A pause inside a CJK word is a timing artifact (DTW put the word's first
+                        // kana/kanji before the silence) far more often than speech. Carry the head
+                        // over the pause to sit right before the rest of the word.
+                        let headFragments = Array(current[(current.count - head)...])
+                        current.removeLast(head)
+                        flushCurrent()
+                        let step = wordHeadReanchorStepSeconds
+                        current = headFragments.enumerated().map { offset, item in
+                            let start = max(previous.startSeconds, fragment.startSeconds - step * Double(head - offset))
+                            return SubtitleCueSourceFragment(
+                                startSeconds: start,
+                                endSeconds: min(fragment.startSeconds, start + step),
+                                text: item.text
+                            )
+                        }
+                    } else {
+                        flushCurrent()
+                    }
                 }
             }
             current.append(fragment)
@@ -3799,6 +3822,75 @@ enum LocalASRSubtitleTimingPlanner {
                 || (0x30A0...0x30FF).contains(value)
                 || (0x4E00...0x9FFF).contains(value)
         }
+    }
+
+    /// Marks whisper.cpp writes as tokens of their own after CJK text (。、？！ and the ASCII forms).
+    /// Single source of truth: whisper-timing-constants.json `cjkAttachablePunctuation`.
+    static let attachablePunctuation: [Character] = ["。", "、", "，", "．", "！", "？", "!", "?", ",", ".", "…", "：", "；"]
+
+    /// whisper.cpp emits CJK punctuation as separate tokens. `shouldKeep` drops punctuation-only
+    /// fragments (a lone "?" used to become a cue of its own), which also threw away every
+    /// Japanese/Chinese sentence end: `endsSentence` never fired for CJK, so cues only broke at a
+    /// pause or the length ceiling, often mid-word. Such a mark now joins the fragment before it
+    /// when that one has CJK or Hangul text and ends at most `attachablePunctuationMaxGapSeconds`
+    /// earlier (same cue, that fragment's times). A mark with nothing before it, after Latin text,
+    /// or alone after a silence (whisper's no-speech "?") is still dropped.
+    static let attachablePunctuationMaxGapSeconds = 1.0
+
+    static func attachingPunctuationFragments(_ fragments: [SubtitleCueSourceFragment]) -> [SubtitleCueSourceFragment] {
+        var result: [SubtitleCueSourceFragment] = []
+        result.reserveCapacity(fragments.count)
+        for fragment in fragments {
+            let mark = fragment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !mark.isEmpty,
+               mark.allSatisfy({ attachablePunctuation.contains($0) }),
+               let previous = result.last,
+               fragment.startSeconds - previous.endSeconds <= attachablePunctuationMaxGapSeconds,
+               containsCJKOrHangulText(previous.text) {
+                result[result.count - 1] = SubtitleCueSourceFragment(
+                    startSeconds: previous.startSeconds,
+                    endSeconds: previous.endSeconds,
+                    text: previous.text + mark
+                )
+                continue
+            }
+            result.append(fragment)
+        }
+        return result
+    }
+
+    private static func containsCJKOrHangulText(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            let v = scalar.value
+            return (0x3040...0x30FF).contains(v) || (0x3400...0x4DBF).contains(v)
+                || (0x4E00...0x9FFF).contains(v) || (0xAC00...0xD7A3).contains(v)
+        }
+    }
+
+    /// Longest word head (in characters) carried over a pause, and the time each carried fragment
+    /// gets right before the rest of its word. Single source of truth:
+    /// whisper-timing-constants.json `wordHeadReanchor`.
+    static let wordHeadReanchorMaxCharacters = 3
+    static let wordHeadReanchorStepSeconds = 0.12
+
+    /// Trailing fragments of `current` (1–2, at most `wordHeadReanchorMaxCharacters`) that start a
+    /// CJK word continuing in `next`. nil when the junction is a word boundary or the head is longer.
+    private static func straddledWordHead(
+        current: [SubtitleCueSourceFragment],
+        next: SubtitleCueSourceFragment
+    ) -> Int? {
+        let candidateText = joinedText(current + [next])
+        guard containsCJK(candidateText) else { return nil }
+        guard CJKWordBoundary.straddles(candidateText, at: joinedText(current).count) else { return nil }
+        for head in 1...min(2, current.count) {
+            let split = current.count - head
+            let headText = joinedText(Array(current[split...]))
+            guard headText.count <= wordHeadReanchorMaxCharacters else { return nil }
+            if split == 0 || !CJKWordBoundary.straddles(candidateText, at: joinedText(Array(current[..<split])).count) {
+                return head
+            }
+        }
+        return nil
     }
 
     private static func shouldKeep(_ fragment: SubtitleCueSourceFragment) -> Bool {

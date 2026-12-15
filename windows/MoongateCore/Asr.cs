@@ -1587,7 +1587,7 @@ public static partial class LocalAsrSubtitleTimingPlanner
         SubtitleTimingProfile profile = SubtitleTimingProfile.Speech)
     {
         var thresholds = Thresholds(profile);
-        var kept = fragments
+        var kept = AttachingPunctuationFragments(fragments)
             .Where(ShouldKeep)
             .ToList();
         var profileFiltered = profile is SubtitleTimingProfile.Lyrics or SubtitleTimingProfile.JapaneseLyrics
@@ -1623,7 +1623,29 @@ public static partial class LocalAsrSubtitleTimingPlanner
                 var gap = fragment.StartSeconds - previous.EndSeconds;
                 if (ShouldBreak(fragment, current, candidate, gap, thresholds))
                 {
-                    FlushCurrent();
+                    // Japanese lyrics leave word heads to their own phrase rebalancing. Mirror of Swift.
+                    if (profile != SubtitleTimingProfile.JapaneseLyrics
+                        && gap > thresholds.LargeSpeechGapSeconds
+                        && StraddledWordHead(current, fragment) is { } head)
+                    {
+                        // A pause inside a CJK word is a timing artifact far more often than speech:
+                        // carry the word's head over the pause, right before the rest of the word.
+                        var headFragments = current.GetRange(current.Count - head, head);
+                        current.RemoveRange(current.Count - head, head);
+                        FlushCurrent();
+                        for (var offset = 0; offset < headFragments.Count; offset++)
+                        {
+                            var start = Math.Max(previous.StartSeconds, fragment.StartSeconds - WordHeadReanchorStepSeconds * (head - offset));
+                            current.Add(new SubtitleCueSourceFragment(
+                                start,
+                                Math.Min(fragment.StartSeconds, start + WordHeadReanchorStepSeconds),
+                                headFragments[offset].Text));
+                        }
+                    }
+                    else
+                    {
+                        FlushCurrent();
+                    }
                 }
             }
 
@@ -3557,6 +3579,68 @@ public static partial class LocalAsrSubtitleTimingPlanner
 
     private static bool ContainsKanji(string text) =>
         text.Any(ch => ch is >= '\u4E00' and <= '\u9FFF');
+
+    /// <summary>Marks whisper.cpp writes as tokens of their own after CJK text (fixture <c>cjkAttachablePunctuation</c>).</summary>
+    internal static readonly IReadOnlyList<char> AttachablePunctuation = ['。', '、', '，', '．', '！', '？', '!', '?', ',', '.', '…', '：', '；'];
+    internal const double AttachablePunctuationMaxGapSeconds = 1.0;
+    internal const int WordHeadReanchorMaxCharacters = 3;
+    internal const double WordHeadReanchorStepSeconds = 0.12;
+
+    /// <summary>
+    /// A punctuation-only fragment joins the fragment before it when that one has CJK or Hangul
+    /// text and ends at most <see cref="AttachablePunctuationMaxGapSeconds"/> earlier, so CJK
+    /// sentence ends survive <see cref="ShouldKeep"/>. Mirror of Swift attachingPunctuationFragments.
+    /// </summary>
+    internal static List<SubtitleCueSourceFragment> AttachingPunctuationFragments(IReadOnlyList<SubtitleCueSourceFragment> fragments)
+    {
+        var result = new List<SubtitleCueSourceFragment>(fragments.Count);
+        foreach (var fragment in fragments)
+        {
+            var mark = fragment.Text.Trim();
+            if (mark.Length > 0
+                && mark.All(AttachablePunctuation.Contains)
+                && result.Count > 0
+                && fragment.StartSeconds - result[^1].EndSeconds <= AttachablePunctuationMaxGapSeconds
+                && ContainsCjkOrHangulText(result[^1].Text))
+            {
+                var previous = result[^1];
+                result[^1] = new SubtitleCueSourceFragment(previous.StartSeconds, previous.EndSeconds, previous.Text + mark);
+                continue;
+            }
+            result.Add(fragment);
+        }
+        return result;
+    }
+
+    private static bool IsHiragana(char c) => c is >= '\u3040' and <= '\u309F';
+
+    private static bool ContainsCjkOrHangulText(string text) =>
+        text.Any(c => c is (>= '\u3040' and <= '\u30FF') or (>= '\u3400' and <= '\u4DBF') or (>= '\u4E00' and <= '\u9FFF') or (>= '\uAC00' and <= '\uD7A3'));
+
+    /// <summary>
+    /// Trailing fragments of <paramref name="current"/> (1–2, at most
+    /// <see cref="WordHeadReanchorMaxCharacters"/>) that start a CJK word continuing in
+    /// <paramref name="next"/>; null at a word boundary or for a longer head. Mirror of Swift.
+    /// </summary>
+    private static int? StraddledWordHead(List<SubtitleCueSourceFragment> current, SubtitleCueSourceFragment next)
+    {
+        var candidateText = JoinedText(current.Append(next));
+        if (!SubtitleTimingPlanner.ContainsCjkText(candidateText)) return null;
+        var junction = JoinedText(current).Length;
+        if (!CjkWordBoundary.Straddles(candidateText, junction)) return null;
+        // The script-run heuristic calls every hiragana|hiragana junction mid-word (ですね|そう),
+        // where macOS's tokenizer sees particles: never move a head on that evidence alone.
+        if (junction > 0 && junction < candidateText.Length
+            && IsHiragana(candidateText[junction - 1]) && IsHiragana(candidateText[junction])) return null;
+        for (var head = 1; head <= Math.Min(2, current.Count); head++)
+        {
+            var split = current.Count - head;
+            var headText = JoinedText(current.Skip(split));
+            if (headText.Length > WordHeadReanchorMaxCharacters) return null;
+            if (split == 0 || !CjkWordBoundary.Straddles(candidateText, JoinedText(current.Take(split)).Length)) return head;
+        }
+        return null;
+    }
 
     private static bool ShouldKeep(SubtitleCueSourceFragment fragment)
     {
