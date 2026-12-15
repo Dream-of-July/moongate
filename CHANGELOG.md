@@ -4,9 +4,9 @@
 
 This project follows semantic versioning (major.minor.patch).
 
-## Unreleased
+## 1.0.0-beta.1
 
-Not released yet. These are the changes finished after 0.9.5.
+The last beta before 1.0. These are the changes finished after 0.9.5.
 
 ### Subtitle timing
 
@@ -25,6 +25,16 @@ Not released yet. These are the changes finished after 0.9.5.
 - AV1 videos play in the app (needs dav1d from Homebrew and a Mac fast enough to decode them); otherwise they are converted first, as before.
 - Home works from the keyboard alone, and VoiceOver reads every item.
 - Pair Moongate on an iPhone by scanning a code to browse and control this Mac's library from the phone.
+
+### 1.0 beta polish (macOS only)
+
+- The Home toolbar has an iPhone button: it opens the pairing QR code with three short steps. The README explains how to sign and install the iPhone app yourself.
+- The Resume button shows how far you got: the watched part is solid, the rest is glass.
+- "…" buttons are as big as the buttons beside them, and a card's "…" now opens.
+- A video page with nothing under its picture lets the picture fill the window.
+- Needs Attention leaves the sidebar while it is empty.
+- ＋ can import videos from the Mac, and an empty library offers it too.
+- Recognition models show speed as bolts and accuracy as dots; Settings uses more icons and fewer explanation lines.
 
 ### Interface (macOS only)
 

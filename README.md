@@ -5,7 +5,7 @@
 A gateway to video, subtitles, and your local collection.
 
 ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-1f1f1f?style=flat-square)
-![version](https://img.shields.io/badge/version-0.9.5-1f1f1f?style=flat-square)
+![version](https://img.shields.io/badge/version-1.0.0--beta.1-1f1f1f?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-1f1f1f?style=flat-square)
 
 Paste a video link, pick how you want subtitles, and the download starts. Finished videos sit in a cover grid; open one to play it full-window with subtitles drawn over the picture. Native apps for macOS and Windows.
@@ -57,7 +57,7 @@ The version and build number are written once, in `VERSION` and `BUILD_NUMBER` a
 
 The app itself pulls in only Sparkle 2 via SwiftPM, for macOS self-updates.
 
-Release/update packaging is separate from the local install build: `./make-sparkle-zip.sh` creates `Moongate-macOS-v0.9.5.zip` for Sparkle, then `./make-appcast.sh` signs that ZIP into `docs/appcast.xml` after it is uploaded to the matching GitHub Release. `./make-dmg.sh` remains the manual drag-install fallback.
+Release/update packaging is separate from the local install build: `./make-sparkle-zip.sh` creates `Moongate-macOS-v1.0.0-beta.1.zip` for Sparkle, then `./make-appcast.sh` signs that ZIP into `docs/appcast.xml` after it is uploaded to the matching GitHub Release. `./make-dmg.sh` remains the manual drag-install fallback.
 
 ### Windows
 
@@ -65,7 +65,7 @@ Release/update packaging is separate from the local install build: `./make-spark
 ./build-windows.sh
 ```
 
-Produces `Moongate-Windows-Setup-v0.9.5.exe` (plus a `.sha256`). Double-click to install — no admin rights — and the first launch auto-downloads yt-dlp / ffmpeg / deno. Details in [docs/WINDOWS.md](docs/WINDOWS.md).
+Produces `Moongate-Windows-Setup-v1.0.0-beta.1.exe` (plus a `.sha256`). Double-click to install — no admin rights — and the first launch auto-downloads yt-dlp / ffmpeg / deno. Details in [docs/WINDOWS.md](docs/WINDOWS.md).
 
 ## iPhone
 

@@ -81,7 +81,8 @@ public class ReleaseSurfaceTests
         Assert.Contains("-DAPPVERSION=\"$VERSION\"", Read("build-windows.sh"));
 
         // README badge + CHANGELOG section must track the release too.
-        Assert.Contains($"version-{ReleaseVersion}-", Read("README.md"));
+        // shields.io reads "-" as a separator, so a pre-release version is written with "--".
+        Assert.Contains($"version-{ReleaseVersion.Replace("-", "--")}-", Read("README.md"));
         Assert.Contains($"## {ReleaseVersion}", Read("CHANGELOG.md"));
     }
 
