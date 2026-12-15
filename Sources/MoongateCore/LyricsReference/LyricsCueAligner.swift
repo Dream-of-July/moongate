@@ -85,6 +85,12 @@ public struct LyricsCueAligner: Sendable {
             let ratio = Double(fragment.units) / Double(reading.count)
             guard thresholds.correctionLengthRatio.contains(ratio),
                   fragment.units <= reading.count + thresholds.correctionMaximumExtraUnits else { continue }
+            guard !Self.overwritesHeardLyricPhrase(
+                cueUnits: reading.units,
+                fragmentUnits: Array(lyrics.units[fragment.range]),
+                lyricUnits: lyrics.units,
+                phraseUnits: thresholds.protectedLyricPhraseUnits
+            ) else { continue }
             let original = cues[cueIndex].text
             guard Self.surfaceKey(fragment.text) != Self.surfaceKey(original), !fragment.text.isEmpty else { continue }
             output[cueIndex] = SubtitleCue(
@@ -107,7 +113,7 @@ public struct LyricsCueAligner: Sendable {
 
     /// The lyric text of units `start..<end`, widened to whole words, and how many
     /// units the widened text has.
-    static func lyricFragment(lyrics: LyricsSequence, start: Int, end: Int) -> (text: String, units: Int)? {
+    static func lyricFragment(lyrics: LyricsSequence, start: Int, end: Int) -> (text: String, units: Int, range: Range<Int>)? {
         guard start < end, start >= 0, end <= lyrics.count else { return nil }
         let firstLine = lyrics.unitLines[start]
         let lastLine = lyrics.unitLines[end - 1]
@@ -142,7 +148,64 @@ public struct LyricsCueAligner: Sendable {
             text += piece
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : (trimmed, max(0, widenedEnd - widenedStart))
+        guard !trimmed.isEmpty, widenedStart <= widenedEnd else { return nil }
+        return (trimmed, widenedEnd - widenedStart, widenedStart..<widenedEnd)
+    }
+
+    /// True when a unit the correction would change or drop sits inside a run of
+    /// `phraseUnits` recognized units that the lyrics contain exactly as heard.
+    ///
+    /// Recognition that hears a real phrase of the song is not mishearing: a cover or
+    /// a TV version can sing that phrase where the record has other words, and the
+    /// record would then overwrite what was sung. Misheard text (sounds off, or words
+    /// the song does not have) is not protected.
+    static func overwritesHeardLyricPhrase(
+        cueUnits: [UInt32], fragmentUnits: [UInt32], lyricUnits: [UInt32], phraseUnits: Int
+    ) -> Bool {
+        guard phraseUnits > 0, cueUnits.count >= phraseUnits, lyricUnits.count >= phraseUnits else { return false }
+        let changed = changedUnitPositions(from: cueUnits, to: fragmentUnits)
+        guard !changed.isEmpty else { return false }
+        var lyricRuns = Set<ArraySlice<UInt32>>()
+        for start in 0...(lyricUnits.count - phraseUnits) {
+            lyricRuns.insert(lyricUnits[start..<(start + phraseUnits)])
+        }
+        for start in 0...(cueUnits.count - phraseUnits) {
+            let window = start..<(start + phraseUnits)
+            guard changed.contains(where: { window.contains($0) }) else { continue }
+            if lyricRuns.contains(cueUnits[window]) { return true }
+        }
+        return false
+    }
+
+    /// Positions in `source` that an edit to `target` substitutes or deletes
+    /// (insertions change no recognized unit). Ties prefer keeping a unit.
+    static func changedUnitPositions(from source: [UInt32], to target: [UInt32]) -> Set<Int> {
+        let rows = source.count, columns = target.count
+        guard rows > 0 else { return [] }
+        guard columns > 0 else { return Set(0..<rows) }
+        var cost = Array(repeating: Array(repeating: 0, count: columns + 1), count: rows + 1)
+        for i in 0...rows { cost[i][0] = i }
+        for j in 0...columns { cost[0][j] = j }
+        for i in 1...rows {
+            for j in 1...columns {
+                let substitution = cost[i - 1][j - 1] + (source[i - 1] == target[j - 1] ? 0 : 1)
+                cost[i][j] = min(substitution, cost[i - 1][j] + 1, cost[i][j - 1] + 1)
+            }
+        }
+        var changed = Set<Int>()
+        var i = rows, j = columns
+        while i > 0 || j > 0 {
+            if i > 0, j > 0, cost[i][j] == cost[i - 1][j - 1] + (source[i - 1] == target[j - 1] ? 0 : 1) {
+                if source[i - 1] != target[j - 1] { changed.insert(i - 1) }
+                i -= 1; j -= 1
+            } else if j > 0, cost[i][j] == cost[i][j - 1] + 1 {
+                j -= 1
+            } else {
+                changed.insert(i - 1)
+                i -= 1
+            }
+        }
+        return changed
     }
 
     private static func isLatinLetterOrDigit(_ scalar: Unicode.Scalar) -> Bool {

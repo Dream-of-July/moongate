@@ -98,7 +98,7 @@ public struct LyricsScoringReport: Sendable, Equatable {
 /// recognized cues to the lyrics in reading space.
 public struct LyricsCandidateScorer: Sendable {
     /// Bumped with any change of the scoring or the alignment rules.
-    public static let algorithmVersion = 1
+    public static let algorithmVersion = 2
 
     public let normalizer: any LyricsReadingNormalizing
     public let thresholds: LyricsReferenceThresholds

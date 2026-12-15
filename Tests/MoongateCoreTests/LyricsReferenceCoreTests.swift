@@ -392,6 +392,40 @@ final class LyricsCueAlignerTests: XCTestCase {
         XCTAssertEqual(withoutAnchors.cues[1].text, middle)
     }
 
+    func testCorrectionNeverOverwritesAPhraseTheLyricsHaveAsHeard() {
+        // A cover sings 待ってる here; the record has 勝ってる at this place but
+        // 待ってる in another line. Recognition heard a real phrase of the song, so
+        // the record must not overwrite it. Without that other line, the same cue
+        // reads as a mishearing and is corrected.
+        let recordLine = "勝ってる 勝ってる泣きながら"
+        let elsewhere = "待ってる 待ってる歌いながら"
+        let withPhrase = [SyntheticLyrics.skyLines[0], recordLine, SyntheticLyrics.skyLines[1], elsewhere]
+        let withoutPhrase = [SyntheticLyrics.skyLines[0], recordLine, SyntheticLyrics.skyLines[1], SyntheticLyrics.skyLines[2]]
+        let cues = SyntheticLyrics.cues(["ほしぞらの下で君を待ってる", "待ってる待ってる泣きながら", "風が拭いて心が揺れる"])
+        let aligner = LyricsCueAligner(normalizer: normalizer)
+
+        let protected = aligner.align(cues: cues, reference: reference(withPhrase))
+        XCTAssertEqual(protected.cues[1].text, "待ってる待ってる泣きながら")
+        XCTAssertNil(protected.corrections[1])
+        // Its neighbours are still corrected, and the cue is still on the path.
+        XCTAssertEqual(protected.cues[0].text, "星空の下で君を待ってる")
+        XCTAssertEqual(protected.cues[2].text, "風が吹いて心が揺れる")
+        XCTAssertEqual(protected.matchedCueCount, 3)
+        assertSameTiming(protected.cues, cues)
+
+        let misheard = aligner.align(cues: cues, reference: reference(withoutPhrase))
+        XCTAssertEqual(misheard.cues[1].text, recordLine)
+    }
+
+    func testChangedUnitsAreSubstitutionsAndDeletionsOnly() {
+        func units(_ text: String) -> [UInt32] { text.unicodeScalars.map(\.value) }
+        XCTAssertEqual(LyricsCueAligner.changedUnitPositions(from: units("abcd"), to: units("abcd")), [])
+        XCTAssertEqual(LyricsCueAligner.changedUnitPositions(from: units("abcd"), to: units("abxd")), [2])
+        XCTAssertEqual(LyricsCueAligner.changedUnitPositions(from: units("abcd"), to: units("abd")), [2])
+        XCTAssertEqual(LyricsCueAligner.changedUnitPositions(from: units("abcd"), to: units("abcde")), [])
+        XCTAssertEqual(LyricsCueAligner.changedUnitPositions(from: units("ab"), to: []), [0, 1])
+    }
+
     func testWeakTierChangesNothing() {
         let cues = SyntheticLyrics.cues(["ほしぞらの下で君を待ってる", "風が拭いて心が揺れる"])
         let result = LyricsCueAligner(normalizer: normalizer).align(cues: cues, reference: reference(tier: .weak))

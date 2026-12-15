@@ -159,6 +159,12 @@ public struct LyricsReferenceThresholds: Sendable, Equatable, Codable {
     public var correctionLengthRatio: ClosedRange<Double> = 0.8...1.25
     /// …and at most this many units longer.
     public var correctionMaximumExtraUnits = 3
+    /// A correction never changes a unit inside a run of this many recognized units
+    /// that the lyrics contain as heard: a phrase of about four or five syllables, so
+    /// one short common word alone does not protect a cue. Calibrated on a cover
+    /// whose TV version sings other words than the record (7–10 all gave the same
+    /// result there).
+    public var protectedLyricPhraseUnits = 10
 
     // Translation context.
     public var contextExtraLines = 2
