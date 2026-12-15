@@ -1034,5 +1034,14 @@ extension LocalizationTables {
         L.Home.heroPage: "%1$d of %2$d",
         L.Home.heroNext: "Next",
         L.Home.seeAll: "See All",
+        L.Detail.minutes: "%d min",
+        L.Detail.hours: "%d hr",
+        L.Detail.hoursMinutes: "%1$d hr %2$d min",
+        L.Detail.stepDownload: "Download",
+        L.Detail.stepConvert: "Convert",
+        L.Detail.stepRecognize: "Recognize subtitles",
+        L.Detail.stepTranslate: "Translate subtitles",
+        L.Detail.stepBurn: "Burn in subtitles",
+        L.Detail.steps: "Steps",
     ]
 }

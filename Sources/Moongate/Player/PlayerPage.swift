@@ -51,7 +51,8 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
         .background { Color.black.ignoresSafeArea() }
         .navigationTitle(item?.title ?? "")
         .navigationSubtitle(item.flatMap(LibraryDisplay.sourceSite) ?? "")
-        .onExitCommand { browse.path = [] }
+        // One page back: to the video's page when it was played from there.
+        .onExitCommand { browse.goBack() }
         // The whole toolbar in one place, so its order is the one written:
         // subtitles | share, export | transcript.
         .toolbar {

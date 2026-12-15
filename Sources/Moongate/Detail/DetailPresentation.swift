@@ -1,0 +1,196 @@
+import Foundation
+import MoongateCore
+
+/// What takes the main button's place on a video's page. There is one main
+/// thing to do on the page; everything else is in the round buttons and "…".
+enum DetailMainAction: Equatable {
+    /// Play, or go on where it was left. `problem`: the subtitles did not
+    /// finish, yet the video plays (a partial success).
+    case play(problem: String?)
+    /// A task is working on it: its progress and its steps. Pause and Cancel are in "…".
+    case progress
+    /// The task asks which subtitle to use.
+    case subtitleQuestion
+    /// One sentence and the one fix, when there is one.
+    case problem(message: String, fix: LibraryWorkspaceModel.ItemAction?)
+    /// Its video file is not where the library expects it.
+    case missingFile
+    /// Waiting (not started, waiting for a slot): what it waits for, and Start
+    /// when starting is the way on.
+    case waiting(LibraryStatusLine, text: String, start: LibraryWorkspaceModel.ItemAction?)
+    /// Anything else the card's one action is, such as Download Again.
+    case action(LibraryWorkspaceModel.ItemAction)
+    case none
+
+    /// Decided from the same card, action and question as the grid and the
+    /// inspector, so the three never disagree.
+    static func decide(
+        card: ItemCard, primary: LibraryWorkspaceModel.ItemAction?, asksSubtitleChoice: Bool
+    ) -> DetailMainAction {
+        if card.activity != nil { return .progress }
+        if asksSubtitleChoice { return .subtitleQuestion }
+        if primary == .play { return .play(problem: card.failure?.message) }
+        switch InspectorStatusRow.make(card: card, action: primary, asksForSubtitleChoice: false) {
+        case .problem(_, let message, let fix):
+            return .problem(message: message, fix: fix)
+        case .progress(let status, let text):
+            let start = primary.flatMap { action -> LibraryWorkspaceModel.ItemAction? in
+                switch action {
+                case .start, .fixRecognition: return action
+                default: return nil
+                }
+            }
+            return .waiting(status, text: text, start: start)
+        case .hidden, .note:
+            break
+        }
+        switch primary {
+        case .locateFile?: return .missingFile
+        case .pause?, .resume?, nil: return .none
+        case let action?: return .action(action)
+        }
+    }
+
+    /// The card action the page already shows as a button, so "…" does not
+    /// offer it twice.
+    var shownAction: LibraryWorkspaceModel.ItemAction? {
+        switch self {
+        case .play: return .play
+        case .problem(_, let fix): return fix
+        case .missingFile: return .locateFile
+        case .waiting(_, _, let start): return start
+        case .action(let action): return action
+        case .progress, .subtitleQuestion, .none: return nil
+        }
+    }
+}
+
+/// What the "…" button of a video's page holds: the video's own menu less
+/// what the page shows elsewhere. Play and Play from Beginning are the main
+/// and round buttons, Pin is a round button, Share and Show Info are in the
+/// toolbar.
+enum DetailMenu {
+    static func actions(_ actions: BrowseItemActions, main: DetailMainAction) -> BrowseItemActions {
+        var result = actions
+        let shown = main.shownAction
+        result.task.removeAll { entry in
+            switch entry.command {
+            case .primary(let action): return action == .play || action == shown
+            case .playFromBeginning: return true
+            // The page asks the question with its own two buttons.
+            case .useOwnSubtitles, .translateWithAI: return main == .subtitleQuestion
+            default: return false
+            }
+        }
+        result.file.removeAll { [.showInfo, .share, .pin, .unpin].contains($0.command) }
+        return result
+    }
+}
+
+/// One step of a running task, as the page lists them.
+struct DetailStep: Equatable, Identifiable {
+    enum Kind: CaseIterable {
+        case download
+        case convert
+        case recognize
+        case translate
+        case burn
+    }
+
+    enum State: Equatable {
+        case done
+        case current
+        case upcoming
+    }
+
+    let kind: Kind
+    let state: State
+
+    var id: Kind { kind }
+}
+
+/// The steps this task really takes, in the order the pipeline runs them.
+/// Not a fixed four: the video's own subtitle skips recognition, the
+/// original-language mode has no translation, and converting and burning in
+/// happen only for some videos.
+enum DetailSteps {
+    /// `downloads`: the video comes from a link; an imported file has no download.
+    static func make(
+        configuration: LibraryProcessingConfiguration, state: LibraryItemState, downloads: Bool
+    ) -> [DetailStep] {
+        let mode = configuration.subtitleMode.flatMap(ChineseSubtitleMode.init(rawValue:))
+        let source = configuration.subtitleSource.flatMap(SubtitleSourceKind.init(rawValue:))
+        let current = currentKind(state)
+        var kinds: [DetailStep.Kind] = []
+        if downloads || current == .download { kinds.append(.download) }
+        // Converting for playback is only known once it runs.
+        if current == .convert { kinds.append(.convert) }
+        if source == .localASR || source == .cloudASR || current == .recognize { kinds.append(.recognize) }
+        if (mode?.requiresTranslation == true && !configuration.usesPlatformTranslation) || current == .translate {
+            kinds.append(.translate)
+        }
+        if mode?.requiresBurner == true || current == .burn { kinds.append(.burn) }
+        guard let current, let position = kinds.firstIndex(of: current) else { return [] }
+        return kinds.enumerated().map { index, kind in
+            DetailStep(kind: kind, state: index < position ? .done : index == position ? .current : .upcoming)
+        }
+    }
+
+    static func currentKind(_ state: LibraryItemState) -> DetailStep.Kind? {
+        switch state {
+        case .downloading: return .download
+        case .transcoding: return .convert
+        case .transcribing: return .recognize
+        case .translating: return .translate
+        case .burning: return .burn
+        case .queued, .cancelling, .completed, .partialSuccess, .needsAttention, .interrupted, .failed, .cancelled:
+            return nil
+        }
+    }
+
+    static func titleKey(_ kind: DetailStep.Kind) -> String {
+        switch kind {
+        case .download: return L.Detail.stepDownload
+        case .convert: return L.Detail.stepConvert
+        case .recognize: return L.Detail.stepRecognize
+        case .translate: return L.Detail.stepTranslate
+        case .burn: return L.Detail.stepBurn
+        }
+    }
+}
+
+/// The line under the title and the few words beside it.
+enum DetailWording {
+    /// Site · length · date added; what is not known is left out.
+    @MainActor
+    static func infoLine(site: String, duration: Double?, addedAt: Date, localizer: Localizer) -> String {
+        var parts: [String] = []
+        if !site.isEmpty { parts.append(site) }
+        if let duration, let length = self.duration(duration, localizer: localizer) { parts.append(length) }
+        parts.append(addedAt.formatted(date: .abbreviated, time: .omitted))
+        return parts.joined(separator: " · ")
+    }
+
+    /// "24 分钟", "1 小时 12 分钟"; nil for an unknown length.
+    @MainActor
+    static func duration(_ seconds: Double, localizer: Localizer) -> String? {
+        guard seconds.isFinite, seconds > 0 else { return nil }
+        let minutes = max(1, Int((seconds / 60).rounded()))
+        guard minutes >= 60 else { return localizer.t(L.Detail.minutes, minutes) }
+        guard minutes % 60 > 0 else { return localizer.t(L.Detail.hours, minutes / 60) }
+        return localizer.t(L.Detail.hoursMinutes, minutes / 60, minutes % 60)
+    }
+
+    /// "4K" for a 4K picture. Codec names and lesser sizes say nothing a
+    /// person needs before playing.
+    static func resolutionBadge(width: Double, height: Double) -> String? {
+        let long = max(width, height), short = min(width, height)
+        return long >= 3800 || short >= 2100 ? "4K" : nil
+    }
+
+    /// "62%", or nil while the amount is unknown.
+    static func percent(_ activity: ItemCard.Activity) -> String? {
+        guard !activity.isPaused, let progress = activity.shownProgress else { return nil }
+        return BrowseAccessibility.percent(progress)
+    }
+}

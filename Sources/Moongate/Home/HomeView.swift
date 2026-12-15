@@ -8,6 +8,8 @@ struct HomeView: View {
     let layout: HomeLayout
     /// Opens a video's page, or a link card's fix.
     let open: (UUID) -> Void
+    /// Plays at once: the picture's Play, a card's play button.
+    let play: (UUID) -> Void
     let playFromBeginning: (UUID) -> Void
     /// The same context menu as the grid's, for one card.
     let menu: (UUID) -> AnyView
@@ -43,7 +45,7 @@ struct HomeView: View {
                                 height: HomeMetrics.heroHeight(windowHeight: window.size.height),
                                 isCompact: window.size.height < HomeMetrics.compactHeroBelow,
                                 isFocused: focusedID(in: .hero) != nil,
-                                open: open,
+                                play: play,
                                 menu: menu
                             )
                             .id(HomeFocusSection.hero)
@@ -54,7 +56,7 @@ struct HomeView: View {
                         ForEach(layout.shelves) { shelf in
                             HomeShelfRow(
                                 shelf: shelf, cardWidth: cardWidth, focusedID: focusedID(in: .shelf(shelf.kind)),
-                                open: open, playFromBeginning: playFromBeginning, menu: menu,
+                                open: open, play: play, playFromBeginning: playFromBeginning, menu: menu,
                                 showDestination: showDestination
                             )
                             .id(HomeFocusSection.shelf(shelf.kind))
@@ -71,7 +73,7 @@ struct HomeView: View {
                                 ForEach(layout.grid) { card in
                                     HomeCard(
                                         card: card, isFocused: focusedID(in: .grid) == card.id,
-                                        open: open, playFromBeginning: playFromBeginning, menu: menu
+                                        open: open, play: play, playFromBeginning: playFromBeginning, menu: menu
                                     )
                                     .id(HomeFocusTarget(section: .grid, id: card.id))
                                 }
@@ -94,7 +96,8 @@ struct HomeView: View {
             .onMoveCommand { move($0, in: map) }
             .onKeyPress(.return) {
                 guard hasKeyboard, let focus else { return .ignored }
-                open(focus.id)
+                // The picture's one button is Play; a card opens its page.
+                if focus.section == .hero { play(focus.id) } else { open(focus.id) }
                 return .handled
             }
             .onChange(of: map) { old, new in focus = new.resolve(focus, previous: old) }
@@ -198,7 +201,7 @@ private struct HomeHero: View {
     let isCompact: Bool
     /// The page's keyboard is on the picture: Return plays it.
     let isFocused: Bool
-    let open: (UUID) -> Void
+    let play: (UUID) -> Void
     let menu: (UUID) -> AnyView
     @State private var isHovered = false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -217,14 +220,9 @@ private struct HomeHero: View {
     var body: some View {
         let card = card
         ZStack(alignment: .bottomLeading) {
-            Color.black
-                .overlay {
-                    VideoThumbnail(
-                        url: card.coverURL, cornerRadius: 0, placeholderFont: .largeTitle,
-                        videoFileURL: card.videoFileURL, showsProgressWhileLoading: false
-                    )
-                }
-                .clipped()
+            // A frame from the video itself, as on its own page (TV2).
+            HeroPicture(coverURL: card.coverURL, videoFileURL: card.videoFileURL)
+                .id(card.id)
                 // The picture carries on under the sidebar and the toolbar.
                 .backgroundExtensionEffect()
                 .overlay {
@@ -272,7 +270,7 @@ private struct HomeHero: View {
                     .lineLimit(1)
             }
             HStack(spacing: Spacing.lg) {
-                Button { open(card.id) } label: {
+                Button { play(card.id) } label: {
                     Label(playTitle(card), systemImage: "play.fill")
                         .foregroundStyle(.black)
                 }
@@ -355,6 +353,7 @@ private struct HomeShelfRow: View {
     /// The card with the page's keyboard, when it is on this row.
     let focusedID: UUID?
     let open: (UUID) -> Void
+    let play: (UUID) -> Void
     let playFromBeginning: (UUID) -> Void
     let menu: (UUID) -> AnyView
     let showDestination: (LibraryWorkspaceModel.SidebarDestination) -> Void
@@ -370,7 +369,7 @@ private struct HomeShelfRow: View {
                         ForEach(shelf.cards) { card in
                             HomeCard(
                                 card: card, isFocused: card.id == focusedID,
-                                open: open, playFromBeginning: playFromBeginning, menu: menu
+                                open: open, play: play, playFromBeginning: playFromBeginning, menu: menu
                             )
                             .frame(width: cardWidth, height: CoverCell.height(forWidth: cardWidth))
                             .id(card.id)
@@ -426,7 +425,8 @@ private struct HomeShelfRow: View {
     }
 }
 
-/// A card on a shelf: the grid's cover cell, a click away from playing.
+/// A card on a shelf: the grid's cover cell, a click away from its page and
+/// its play button away from playing (D2).
 /// Not a button, so Tab does not stop on every card: the page is one stop
 /// and the arrows move between cards. The card with the keyboard has the
 /// grid's selection ring, because it is what the Video menu acts on.
@@ -434,6 +434,7 @@ private struct HomeCard: View {
     let card: ItemCard
     let isFocused: Bool
     let open: (UUID) -> Void
+    let play: (UUID) -> Void
     let playFromBeginning: (UUID) -> Void
     let menu: (UUID) -> AnyView
     @State private var isHovered = false
@@ -443,10 +444,13 @@ private struct HomeCard: View {
     var body: some View {
         CoverCell(card: card, isSelected: isFocused, isEmphasized: true)
             .contentShape(.rect)
-            // VoiceOver: pressing plays, as a click does; the buttons that
-            // show on hover are actions, so they are never out of reach.
+            // VoiceOver: pressing opens the page, as a click does; the buttons
+            // that show on hover are actions, so they are never out of reach.
             .accessibilityAction { open(card.id) }
             .accessibilityActions {
+                if canPlay {
+                    Button(localizer.t(L.Library.play)) { play(card.id) }
+                }
                 if card.link == nil, card.showsWatchedProgress {
                     Button(localizer.t(L.Library.playFromBeginning)) { playFromBeginning(card.id) }
                 }
@@ -460,8 +464,22 @@ private struct HomeCard: View {
             }
             .overlay {
                 if isHovered, card.link == nil {
-                    // In the cover's bottom corner, clear of the pin at its top.
+                    // In the cover's bottom corners, clear of the pin at its top:
+                    // play on the left, "…" on the right.
                     GeometryReader { cell in
+                        if canPlay {
+                            Button(localizer.t(L.Library.play), systemImage: "play.fill") { play(card.id) }
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.glass)
+                                .buttonBorderShape(.circle)
+                                .help(localizer.t(L.Library.play))
+                                .padding(Spacing.md)
+                                .environment(\.colorScheme, .dark)
+                                .frame(
+                                    width: cell.size.width, height: (cell.size.width * 9 / 16).rounded(),
+                                    alignment: .bottomLeading
+                                )
+                        }
                         Menu { menu(card.id) } label: {
                             Label(localizer.t(L.Models.moreActions), systemImage: "ellipsis")
                                 .labelStyle(.iconOnly)
@@ -483,5 +501,10 @@ private struct HomeCard: View {
             }
             .onHover { isHovered = $0 }
             .contextMenu { menu(card.id) }
+    }
+
+    /// A finished video with no task on it; anything else plays from its page.
+    private var canPlay: Bool {
+        card.link == nil && card.activity == nil && card.status.isComplete
     }
 }

@@ -1453,6 +1453,8 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// Find: moves keyboard focus to the library's search field, or on a
     /// video's page to the search field of its transcript.
     func presentSearch() {
+        // A video's page has nothing to search, and no search field.
+        guard page != .detail else { return NSSound.beep() }
         if let request = page.findRequest {
             showInspector = true
             post(request)

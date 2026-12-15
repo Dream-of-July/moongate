@@ -1,0 +1,351 @@
+import Foundation
+import MoongateCore
+import MoongateMobileCore
+import XCTest
+@testable import Moongate
+
+/// TV2: a video's own page, the way to it and back, and what it shows.
+@MainActor
+final class DetailPageTests: XCTestCase {
+    private let a = UUID()
+    private let b = UUID()
+
+    // MARK: Routing
+
+    func testAHomeCardOpensTheVideosPageAndPlayGoesOnTopOfIt() {
+        var navigation = BrowseNavigation()
+        navigation.showDetail(a)
+        XCTAssertEqual(navigation.path, [.detail])
+        XCTAssertEqual(navigation.page, .detail)
+        XCTAssertEqual(navigation.openItemID, a)
+
+        navigation.showPlayer(a)
+        XCTAssertEqual(navigation.path, [.detail, .player], "Played from its page, the player is pushed over it")
+        XCTAssertEqual(navigation.page, .player)
+        XCTAssertEqual(navigation.openItemID, a)
+
+        navigation.goBack()
+        XCTAssertEqual(navigation.path, [.detail], "Back from the player is the video's page, not the library")
+        XCTAssertEqual(navigation.openItemID, a)
+        navigation.goBack()
+        XCTAssertEqual(navigation.path, [])
+        XCTAssertEqual(navigation.page, .library)
+        XCTAssertNil(navigation.openItemID)
+        XCTAssertEqual(navigation.detailItemID, a, "Kept, so a leaving page does not go blank")
+        navigation.goBack()
+        XCTAssertEqual(navigation.path, [], "Nothing further back")
+    }
+
+    func testTheGridStillPlaysAtOnceAndAnotherVideoKeepsThePath() {
+        var navigation = BrowseNavigation()
+        navigation.showPlayer(a)
+        XCTAssertEqual(navigation.path, [.player], "Double-click in the grid: the player only (D2)")
+        navigation.showPlayer(b)
+        XCTAssertEqual(navigation.path, [.player], "Another video changes the page's content, not the stack")
+        XCTAssertEqual(navigation.openItemID, b)
+
+        navigation.showDetail(a)
+        XCTAssertEqual(navigation.path, [.detail])
+        navigation.showDetail(b)
+        XCTAssertEqual(navigation.path, [.detail])
+        XCTAssertEqual(navigation.openItemID, b)
+    }
+
+    func testAPageAboutAVideoThatLeftTheLibraryCloses() {
+        var navigation = BrowseNavigation()
+        navigation.showDetail(a)
+        navigation.showPlayer(a)
+        navigation.closePages(keeping: { $0 != self.a })
+        XCTAssertEqual(navigation.path, [], "Its page and its player both go")
+
+        navigation.showPlayer(b)
+        navigation.closePages(keeping: { $0 == self.a })
+        XCTAssertEqual(navigation.path, [])
+
+        navigation.showDetail(a)
+        navigation.closePages(keeping: { $0 == self.a })
+        XCTAssertEqual(navigation.path, [.detail], "A video still there stays open")
+    }
+
+    func testTheWindowBringsBackTheVideosPageUnderThePlayer() throws {
+        var navigation = BrowseNavigation()
+        navigation.showDetail(a)
+        navigation.showPlayer(a)
+        XCTAssertEqual(navigation.openPlayerItemID, a)
+        XCTAssertEqual(navigation.openDetailItemID, a)
+        navigation.goBack()
+        XCTAssertNil(navigation.openPlayerItemID, "The player is closed")
+        XCTAssertEqual(navigation.openDetailItemID, a)
+
+        let saved = BrowseSceneState(
+            destination: .home, layout: .grid, order: .recent, showsInspector: false,
+            openItemID: nil, detailItemID: a
+        )
+        let restored = try XCTUnwrap(BrowseSceneState.decode(saved.encoded()))
+        XCTAssertEqual(restored, saved)
+        XCTAssertEqual(restored.detailItem(exists: { $0 == self.a }), a)
+        XCTAssertNil(restored.detailItem(exists: { _ in false }), "A video that is gone opens nothing")
+    }
+
+    func testAStateWithoutTheVideosPageStillReadsBothWays() throws {
+        // Saved before TV2: no detail key.
+        let old = #"{"destination":{"all":{}},"layout":"grid","order":"recent","showsInspector":false,"openItemID":"\#(a.uuidString)"}"#
+        let restored = try XCTUnwrap(BrowseSceneState.decode(old))
+        XCTAssertNil(restored.detailItemID)
+        XCTAssertEqual(restored.openItem(exists: { _ in true }), a)
+        // Saved now without a video's page: the key is left out, so the file is what an older version wrote.
+        let plain = BrowseSceneState(destination: .all, layout: .grid, order: .recent, showsInspector: false, openItemID: nil)
+        XCTAssertFalse(plain.encoded().contains("detailItemID"))
+    }
+
+    // MARK: Commands on a video's page
+
+    func testAVideosPageActsOnItsVideoLikeTheLibraryDoes() {
+        let facts = BrowseCommandAvailability.Facts(
+            exists: { _ in true }, isPinned: { _ in false }, hasFile: { _ in true }, hasSourceLink: { _ in true }
+        )
+        var detail = BrowseCommandAvailability.evaluate(
+            selection: [a], openItemID: a, page: .detail, order: [a, b], facts: facts
+        )
+        XCTAssertEqual(detail.targets, [a])
+        XCTAssertTrue(detail.canOpen, "⌘↓ plays the page's video")
+        XCTAssertTrue(detail.canGoBack)
+        XCTAssertTrue(detail.canShowActivity, "Its toolbar has the task ring")
+        XCTAssertFalse(detail.canArrange(hasWindow: true))
+        XCTAssertFalse(detail.canQuickLook)
+        detail.showsHome = true
+        XCTAssertTrue(detail.canToggleInspector(hasWindow: true), "Show Info works on a page opened from Home")
+
+        let player = BrowseCommandAvailability.evaluate(selection: [a], openItemID: a, order: [a, b], facts: facts)
+        XCTAssertEqual(player.page, .player, "Without a page, an open video is the player, as before")
+        XCTAssertFalse(player.canOpen)
+        XCTAssertFalse(player.canShowActivity)
+    }
+
+    func testAVideosPageHasTheLibrarysInspectorAndNothingToFind() {
+        XCTAssertEqual(BrowsePage.detail.inspectorToggle(isShown: false), BrowsePage.library.inspectorToggle(isShown: false))
+        XCTAssertNil(BrowsePage.detail.findRequest)
+        XCTAssertNil(BrowsePage.detail.infoRequest)
+        XCTAssertNil(BrowsePage.detail.requestOnShowingInspector)
+        let actions = BrowseItemActions(task: [BrowseItemEntry(command: .playFromBeginning, targets: [a])])
+        XCTAssertEqual(PlayFromBeginningTarget.resolve(page: .detail, hasPlayer: false, actions: actions), .item(a))
+    }
+
+    // MARK: Main button
+
+    private func card(
+        status: LibraryStatusLine = LibraryStatusLine(text: "", symbol: "", tone: .normal, isComplete: true),
+        activity: ItemCard.Activity? = nil,
+        failure: Moongate.Failure? = nil
+    ) -> ItemCard {
+        ItemCard(
+            id: a, title: "video", coverURL: nil, status: status, activity: activity, failure: failure,
+            isPinned: false, site: "youtube.com", addedAt: Date()
+        )
+    }
+
+    func testTheMainButtonIsPlayOrWhatTheVideoNeeds() {
+        XCTAssertEqual(DetailMainAction.decide(card: card(), primary: .play, asksSubtitleChoice: false), .play(problem: nil))
+
+        let running = card(
+            status: LibraryStatusLine(text: "正在翻译字幕", symbol: "character.bubble", tone: .active),
+            activity: ItemCard.Activity(progress: 0.62, isPaused: false, detail: "")
+        )
+        XCTAssertEqual(DetailMainAction.decide(card: running, primary: .pause, asksSubtitleChoice: false), .progress,
+                       "Progress takes the button's place; Pause is in …")
+
+        let failed = card(
+            status: LibraryStatusLine(text: "需要登录", symbol: "person.crop.circle.badge.exclamationmark", tone: .warning),
+            failure: Moongate.Failure(kind: .signInRequired, message: "要先登录。", action: .login)
+        )
+        XCTAssertEqual(DetailMainAction.decide(card: failed, primary: .login, asksSubtitleChoice: false),
+                       .problem(message: "要先登录。", fix: .login))
+
+        let partial = card(
+            status: LibraryStatusLine(text: "部分完成", symbol: "exclamationmark.triangle.fill", tone: .warning),
+            failure: Moongate.Failure(kind: .subtitlesUnfinished, message: "字幕没做完。", action: .play)
+        )
+        XCTAssertEqual(DetailMainAction.decide(card: partial, primary: .play, asksSubtitleChoice: false),
+                       .play(problem: "字幕没做完。"), "A video whose subtitles did not finish still plays first")
+
+        XCTAssertEqual(DetailMainAction.decide(card: card(), primary: .locateFile, asksSubtitleChoice: false), .missingFile)
+        XCTAssertEqual(DetailMainAction.decide(card: card(), primary: .play, asksSubtitleChoice: true), .subtitleQuestion)
+
+        let waiting = LibraryStatusLine(text: "未开始", symbol: "clock", tone: .normal)
+        XCTAssertEqual(DetailMainAction.decide(card: card(status: waiting), primary: .start, asksSubtitleChoice: false),
+                       .waiting(waiting, text: "未开始", start: .start))
+        XCTAssertEqual(DetailMainAction.decide(card: card(status: waiting), primary: .pause, asksSubtitleChoice: false),
+                       .waiting(waiting, text: "未开始", start: nil), "Pause is never the main button")
+        XCTAssertEqual(DetailMainAction.decide(card: card(), primary: .downloadAgain, asksSubtitleChoice: false),
+                       .action(.downloadAgain))
+        XCTAssertEqual(DetailMainAction.decide(card: card(), primary: nil, asksSubtitleChoice: false), .none)
+    }
+
+    func testTheMoreMenuLeavesOutWhatThePageShowsElsewhere() {
+        let entries: (BrowseItemCommand...) -> [BrowseItemEntry] = { commands in
+            commands.map { BrowseItemEntry(command: $0, targets: [self.a]) }
+        }
+        let actions = BrowseItemActions(
+            task: entries(.primary(.play), .playFromBeginning, .reprocess),
+            file: entries(.showInfo, .pin, .share, .copySourceLink, .revealInFinder),
+            removal: entries(.moveToTrash),
+            export: entries(.exportSubtitleFile, .exportBurnedVideo)
+        )
+        let menu = DetailMenu.actions(actions, main: .play(problem: nil))
+        XCTAssertEqual(menu.task.map(\.command), [.reprocess])
+        XCTAssertEqual(menu.file.map(\.command), [.copySourceLink, .revealInFinder])
+        XCTAssertEqual(menu.removal.map(\.command), [.moveToTrash])
+        XCTAssertEqual(menu.export.map(\.command), [.exportSubtitleFile, .exportBurnedVideo], "Export is in …")
+
+        let fixing = BrowseItemActions(task: entries(.primary(.login), .retry, .cancel))
+        XCTAssertEqual(DetailMenu.actions(fixing, main: .problem(message: "", fix: .login)).task.map(\.command),
+                       [.retry, .cancel], "The fix is the main button, not in … again")
+        let running = BrowseItemActions(task: entries(.primary(.pause), .cancel))
+        XCTAssertEqual(DetailMenu.actions(running, main: .progress).task.map(\.command), [.primary(.pause), .cancel],
+                       "Pause and Cancel while a task runs")
+        let asking = BrowseItemActions(task: entries(.useOwnSubtitles, .translateWithAI, .cancel))
+        XCTAssertEqual(DetailMenu.actions(asking, main: .subtitleQuestion).task.map(\.command), [.cancel])
+    }
+
+    // MARK: Steps
+
+    func testTheStepsAreTheOnesThisTaskTakes() {
+        func kinds(_ configuration: LibraryProcessingConfiguration, _ state: LibraryItemState, downloads: Bool = true)
+            -> [DetailStep.Kind] {
+            DetailSteps.make(configuration: configuration, state: state, downloads: downloads).map(\.kind)
+        }
+        let recognizedAndTranslated = LibraryProcessingConfiguration(subtitleMode: "srtOnly", subtitleSource: "localASR")
+        XCTAssertEqual(kinds(recognizedAndTranslated, .translating), [.download, .recognize, .translate])
+        let ownSubtitle = LibraryProcessingConfiguration(subtitleMode: "srtOnly", subtitleSource: "manual")
+        XCTAssertEqual(kinds(ownSubtitle, .downloading), [.download, .translate], "The video's own subtitle: no recognition")
+        let platformTranslation = LibraryProcessingConfiguration(
+            subtitleMode: "srtOnly", subtitleSource: "manual",
+            translationSource: PlatformTargetSubtitle.librarySourceValue
+        )
+        XCTAssertEqual(kinds(platformTranslation, .downloading), [.download], "Its own translation: nothing to translate")
+        let originalBurned = LibraryProcessingConfiguration(subtitleMode: "burnOriginal", subtitleSource: "cloudASR")
+        XCTAssertEqual(kinds(originalBurned, .burning), [.download, .recognize, .burn])
+        XCTAssertEqual(kinds(LibraryProcessingConfiguration(subtitleMode: "off"), .transcoding), [.download, .convert],
+                       "Converting is listed while it runs")
+        XCTAssertEqual(kinds(recognizedAndTranslated, .transcribing, downloads: false), [.recognize, .translate],
+                       "An imported file has no download")
+
+        let steps = DetailSteps.make(configuration: recognizedAndTranslated, state: .transcribing, downloads: true)
+        XCTAssertEqual(steps.map(\.state), [.done, .current, .upcoming])
+        XCTAssertEqual(DetailSteps.make(configuration: recognizedAndTranslated, state: .completed, downloads: true), [],
+                       "Nothing to list once nothing runs")
+    }
+
+    // MARK: Wording
+
+    func testTheInfoLineSaysSiteLengthAndDate() {
+        let localizer = Localizer(language: .zhHans)
+        XCTAssertEqual(DetailWording.duration(24 * 60 + 10, localizer: localizer), "24 分钟")
+        XCTAssertEqual(DetailWording.duration(72 * 60, localizer: localizer), "1 小时 12 分钟")
+        XCTAssertEqual(DetailWording.duration(120 * 60, localizer: localizer), "2 小时")
+        XCTAssertEqual(DetailWording.duration(20, localizer: localizer), "1 分钟")
+        XCTAssertNil(DetailWording.duration(0, localizer: localizer))
+        XCTAssertNil(DetailWording.duration(.nan, localizer: localizer))
+
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let day = date.formatted(date: .abbreviated, time: .omitted)
+        XCTAssertEqual(
+            DetailWording.infoLine(site: "YouTube", duration: 1440, addedAt: date, localizer: localizer),
+            "YouTube · 24 分钟 · \(day)"
+        )
+        XCTAssertEqual(DetailWording.infoLine(site: "", duration: nil, addedAt: date, localizer: localizer), day,
+                       "An imported video has no site; an unknown length is left out")
+        XCTAssertEqual(DetailWording.duration(72 * 60, localizer: Localizer(language: .en)), "1 hr 12 min")
+        XCTAssertEqual(DetailWording.duration(72 * 60, localizer: Localizer(language: .zhHant)), "1 小時 12 分鐘")
+    }
+
+    func testOnlyA4KPictureGetsAWord() {
+        XCTAssertEqual(DetailWording.resolutionBadge(width: 3840, height: 2160), "4K")
+        XCTAssertEqual(DetailWording.resolutionBadge(width: 2160, height: 3840), "4K", "A portrait 4K video too")
+        XCTAssertNil(DetailWording.resolutionBadge(width: 1920, height: 1080))
+        XCTAssertEqual(DetailWording.percent(ItemCard.Activity(progress: 0.62, isPaused: false, detail: "")), "62%")
+        XCTAssertNil(DetailWording.percent(ItemCard.Activity(progress: 0.62, isPaused: true, detail: "")))
+        XCTAssertNil(DetailWording.percent(ItemCard.Activity(progress: 0.3, isPaused: false, detail: "", isIndeterminate: true)))
+    }
+
+    func testEveryNewWordIsInAllThreeLanguages() {
+        let keys = [
+            L.Detail.minutes, L.Detail.hours, L.Detail.hoursMinutes, L.Detail.steps,
+            L.Detail.stepDownload, L.Detail.stepConvert, L.Detail.stepRecognize, L.Detail.stepTranslate, L.Detail.stepBurn,
+        ]
+        for language in ResolvedLanguage.allCases {
+            for key in keys {
+                XCTAssertNotNil(LocalizedStrings.table(for: language)[key], "\(key) in \(language)")
+            }
+        }
+        XCTAssertEqual(LocalizedStrings.string(L.Detail.stepBurn, language: .zhHans), "字幕压进画面")
+    }
+
+    // MARK: Large picture
+
+    func testTheLargePictureIsTakenFromTheMiddleAtAFewWidths() {
+        XCTAssertEqual(HeroFrameLoader.pixelWidth(points: 800, scale: 2), 1920)
+        XCTAssertEqual(HeroFrameLoader.pixelWidth(points: 1000, scale: 2), 2560)
+        XCTAssertEqual(HeroFrameLoader.pixelWidth(points: 3000, scale: 2), 3840, "Never more than a screen needs")
+        XCTAssertEqual(HeroFrameLoader.pixelWidth(points: 500, scale: 1), 1280)
+        XCTAssertEqual(HeroFrameLoader.frameTime(forDuration: 600), 300)
+        XCTAssertEqual(HeroFrameLoader.frameTime(forDuration: .nan), 0)
+
+        let video = URL(fileURLWithPath: "/Videos/a video.mp4")
+        let arguments = HeroFrameLoader.ffmpegArguments(video, at: 300, pixelWidth: 2560)
+        XCTAssertEqual(arguments.first, "-nostdin")
+        XCTAssertTrue(arguments.contains("/Videos/a video.mp4"), "The path is one argument, never through a shell")
+        XCTAssertEqual(arguments.suffix(7), ["-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "3", "-"])
+        XCTAssertTrue(arguments.contains { $0.contains("min(2560,iw)") })
+
+        let date = Date(timeIntervalSince1970: 1)
+        XCTAssertNotEqual(
+            CoverCacheKey.heroFrame(fileURL: video, modifiedAt: date, pixelWidth: 1920),
+            CoverCacheKey.heroFrame(fileURL: video, modifiedAt: date, pixelWidth: 2560)
+        )
+        XCTAssertNotEqual(
+            CoverCacheKey.heroFrame(fileURL: video, modifiedAt: date, pixelWidth: 1920),
+            CoverCacheKey.videoFrame(fileURL: video, modifiedAt: date), "Not the grid's cover frame"
+        )
+    }
+
+    // MARK: Wiring the views
+
+    private func source(_ path: String) throws -> String {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        return try String(contentsOf: root.appendingPathComponent("Sources/Moongate/" + path), encoding: .utf8)
+    }
+
+    func testTheViewsRouteThroughTheVideosPage() throws {
+        let shell = try source("Shell/BrowseShell.swift")
+        XCTAssertTrue(shell.contains("else { browse.showDetail(id) }"), "A home card opens the video's page")
+        XCTAssertTrue(shell.contains("play: { browse.open($0) }"), "The picture's Play plays at once")
+        XCTAssertTrue(shell.contains(".navigationDestination(for: BrowseRoute.self)"))
+        let detail = try XCTUnwrap(shell.range(of: "private func detailPage(").map { String(shell[$0.upperBound...].prefix(900)) })
+        XCTAssertTrue(detail.contains("taskTools(browse)\n            ToolbarSpacer(.fixed)\n            itemTools(on: .detail)"),
+                      "Its toolbar: tasks and ＋ | Share | Show Info (D9)")
+        XCTAssertTrue(detail.contains(".toolbar(removing: .search)"), "No search on a video's page")
+        XCTAssertTrue(detail.contains(".inspector(isPresented: $workspace.showInspector)"))
+
+        let player = try source("Player/PlayerPage.swift")
+        XCTAssertTrue(player.contains(".onExitCommand { browse.goBack() }"), "Esc goes back one page, not to the root")
+        XCTAssertFalse(player.contains(".onExitCommand { browse.path = [] }"))
+
+        let page = try source("Detail/DetailPage.swift")
+        XCTAssertTrue(page.contains(".onExitCommand { browse.goBack() }"))
+        XCTAssertTrue(page.contains(".backgroundExtensionEffect()"))
+        XCTAssertTrue(page.contains("DetailMenu.actions(actions, main: main)"), "… holds the video's own menu")
+        XCTAssertFalse(page.contains(".glassProminent"), "The main button is white, not the accent colour")
+
+        let home = try source("Home/HomeView.swift")
+        XCTAssertTrue(home.contains("if focus.section == .hero { play(focus.id) } else { open(focus.id) }"),
+                      "Return plays the picture and opens a card's page")
+        XCTAssertTrue(home.contains("Button { play(card.id) } label: {\n                    Label(playTitle(card)"))
+        XCTAssertTrue(home.contains("HeroPicture(coverURL: card.coverURL, videoFileURL: card.videoFileURL)"),
+                      "Home's picture is a frame of the video too")
+
+        let workspace = try source("LibraryWorkspaceModel.swift")
+        XCTAssertTrue(workspace.contains("guard page != .detail else { return NSSound.beep() }"), "⌘F has nothing to find there")
+    }
+}

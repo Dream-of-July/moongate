@@ -48,15 +48,18 @@ struct BrowseCommandAvailability: Equatable {
     var showsHome = false
 
     /// The View menu's inspector item. The home page has none: it selects
-    /// nothing and its toolbar has no inspector button.
-    func canToggleInspector(hasWindow: Bool) -> Bool { hasWindow && !showsHome }
+    /// nothing and its toolbar has no inspector button. A video's page or
+    /// the player opened over it has one.
+    func canToggleInspector(hasWindow: Bool) -> Bool { hasWindow && (!showsHome || page != .library) }
 
     /// Quick Look previews the selected files on the library page, as Space does.
     var canQuickLook: Bool { page == .library && canReveal }
 
+    /// `page`: the page in front; without it, the player when a video is open.
     static func evaluate(
         selection: Set<UUID>,
         openItemID: UUID?,
+        page: BrowsePage? = nil,
         order: [UUID],
         facts: Facts
     ) -> BrowseCommandAvailability {
@@ -65,12 +68,13 @@ struct BrowseCommandAvailability: Equatable {
             .filter(facts.exists)
         let single = result.single
 
-        result.page = BrowsePage(openItemID: openItemID)
+        result.page = page ?? BrowsePage(openItemID: openItemID)
         result.canGoBack = openItemID != nil
-        // The activity button and the library's own tools live on the library
-        // page, not on the full page.
-        result.canShowActivity = openItemID == nil
-        result.canOpen = openItemID == nil && single != nil
+        // The activity button lives on the library page and on a video's
+        // page, not on the player.
+        result.canShowActivity = result.page != .player
+        // A video's page plays its video, as its Play button does.
+        result.canOpen = result.page != .player && single != nil
         result.canReveal = result.targets.contains(where: facts.hasFile)
         result.canCopySourceLink = single.map(facts.hasSourceLink) ?? false
         if !result.targets.isEmpty {
@@ -99,7 +103,7 @@ enum PlayFromBeginningTarget: Equatable {
         switch page {
         case .player:
             return hasPlayer ? .openPlayer : nil
-        case .library:
+        case .library, .detail:
             return actions.entry(.playFromBeginning)?.targets.first.map { .item($0) }
         }
     }
@@ -107,13 +111,15 @@ enum PlayFromBeginningTarget: Equatable {
 
 // MARK: - Pages
 
-/// The two pages of the main window, as the inspector and Find see them.
+/// The pages of the main window, as the inspector and Find see them.
 /// In the library the inspector holds the selected video's information and
-/// Find goes to the library's search field. On a video's own page the
-/// toolbar has no library search: the inspector's toggle is about the
-/// transcript, and Find searches that transcript.
+/// Find goes to the library's search field. A video's page (detail) has the
+/// same inspector and nothing to find. On the player the toolbar has no
+/// library search: the inspector's toggle is about the transcript, and Find
+/// searches that transcript.
 enum BrowsePage: Equatable {
     case library
+    case detail
     case player
 
     init(openItemID: UUID?) {
@@ -128,7 +134,7 @@ enum BrowsePage: Equatable {
 
     func inspectorToggle(isShown: Bool) -> InspectorToggle {
         switch self {
-        case .library:
+        case .library, .detail:
             return InspectorToggle(titleKey: isShown ? L.Library.hideInfo : L.Library.showInfo, systemImage: "info")
         case .player:
             return InspectorToggle(
@@ -191,10 +197,12 @@ extension BrowseModel {
         toggle()
     }
 
-    /// Leaves the full page. The video stays selected in the library.
+    /// One page back: the player to the video's page it came from, a
+    /// video's page to the library or the home page. The video stays
+    /// selected there.
     func goBack() {
         guard canGoBack else { return }
-        path = []
+        navigation.goBack()
     }
 }
 
@@ -221,20 +229,26 @@ struct BrowseSceneState: Codable, Equatable {
     var layout: String
     var order: String
     var showsInspector: Bool
+    /// The video playing on the whole page.
     var openItemID: UUID?
+    /// New with the video's page, and left out when there is none. A version
+    /// before it skips the key: it brings back the player, or the library.
+    var detailItemID: UUID?
 
     init(
         destination: LibraryWorkspaceModel.SidebarDestination,
         layout: BrowseLayout,
         order: BrowseOrder,
         showsInspector: Bool,
-        openItemID: UUID?
+        openItemID: UUID?,
+        detailItemID: UUID? = nil
     ) {
         self.destination = Destination(destination)
         self.layout = layout.rawValue
         self.order = order.rawValue
         self.showsInspector = showsInspector
         self.openItemID = openItemID
+        self.detailItemID = detailItemID
     }
 
     var browseLayout: BrowseLayout? { BrowseLayout(rawValue: layout) }
@@ -283,6 +297,12 @@ struct BrowseSceneState: Codable, Equatable {
     func openItem(exists: (UUID) -> Bool) -> UUID? {
         guard let openItemID, exists(openItemID) else { return nil }
         return openItemID
+    }
+
+    /// The video's page to show again, under the player when that is open too.
+    func detailItem(exists: (UUID) -> Bool) -> UUID? {
+        guard let detailItemID, exists(detailItemID) else { return nil }
+        return detailItemID
     }
 }
 

@@ -60,8 +60,6 @@ struct ItemCard: Identifiable, Equatable {
     }
 }
 
-struct PlayerRoute: Hashable {}
-
 /// Where Video > Quick Look reaches the preview of the grid or the list.
 @MainActor
 final class QuickLookCommand {
@@ -134,20 +132,26 @@ final class BrowseModel: ObservableObject {
             shareSelection()
         }
     }
-    /// The full page is one fixed place in the navigation. Showing another
-    /// video changes its content only: a navigation stack whose path is
-    /// replaced while a page is open does not go back any more.
-    var path: [PlayerRoute] = [] {
+    /// The pages pushed over the library: a video's page, the player, or both.
+    var navigation = BrowseNavigation() {
         didSet {
-            guard path != oldValue else { return }
-            workspace.page = BrowsePage(openItemID: openItemID)
+            guard navigation != oldValue else { return }
+            workspace.page = navigation.page
             dropHiddenSelection()
             shareSelection()
         }
     }
-    /// Kept after going back, so the page does not go blank while it leaves.
-    private(set) var playerItemID: UUID?
-    var openItemID: UUID? { path.isEmpty ? nil : playerItemID }
+    /// The navigation stack's path; emptied, it is back in the library.
+    var path: [BrowseRoute] {
+        get { navigation.path }
+        set { navigation.path = newValue }
+    }
+    /// Kept after going back, so a page does not go blank while it leaves.
+    var detailItemID: UUID? { navigation.detailItemID }
+    var playerItemID: UUID? { navigation.playerItemID }
+    /// The video of the page in front; nil in the library.
+    var openItemID: UUID? { navigation.openItemID }
+    var page: BrowsePage { navigation.page }
     var layout: BrowseLayout {
         didSet { defaults.set(layout.rawValue, forKey: Self.layoutKey) }
     }
@@ -258,7 +262,7 @@ final class BrowseModel: ObservableObject {
 
         // Items that are gone cannot stay selected or open.
         let known = Set(workspace.envelope.items.map(\.id))
-        if let open = openItemID, !known.contains(open) { path = [] }
+        navigation.closePages(keeping: known.contains)
         dropHiddenSelection()
     }
 
@@ -404,16 +408,25 @@ final class BrowseModel: ObservableObject {
         }
     }
 
+    /// A video's own page: its picture, Play and what it needs. The home
+    /// page's cards open it; the grid plays at once (D2).
+    func showDetail(_ id: UUID) {
+        navigation.showDetail(id)
+        // Going back finds it selected, as after playing.
+        selection = [id]
+        shareSelection()
+    }
+
     /// Opens the full page, and starts the video when it can be shown there:
     /// where it was left, or from the beginning. A page brought back after a
-    /// relaunch opens without playing, at the place it was left.
+    /// relaunch opens without playing, at the place it was left. Over a
+    /// video's page it is pushed on top, so going back returns there.
     func open(_ id: UUID, startsPlayback: Bool = true, fromBeginning: Bool = false) {
         // Forgotten first, so the page does not go back to it even when it
         // cannot play here.
         if fromBeginning { playbackPositions.remove(id) }
         let files = workspace.fileStatus(for: id)
-        playerItemID = id
-        path = [PlayerRoute()]
+        navigation.showPlayer(id)
         // Going back finds it selected, wherever it was opened from.
         selection = [id]
         shareSelection()

@@ -1136,6 +1136,19 @@ public enum L {
         public static let seeAll = "L.Home.SeeAll"
     }
 
+    /// A video's own page (TV2).
+    public enum Detail {
+        public static let minutes = "L.Detail.Minutes"
+        public static let hours = "L.Detail.Hours"
+        public static let hoursMinutes = "L.Detail.HoursMinutes"
+        public static let stepDownload = "L.Detail.StepDownload"
+        public static let stepConvert = "L.Detail.StepConvert"
+        public static let stepRecognize = "L.Detail.StepRecognize"
+        public static let stepTranslate = "L.Detail.StepTranslate"
+        public static let stepBurn = "L.Detail.StepBurn"
+        public static let steps = "L.Detail.Steps"
+    }
+
     public enum Lyrics {
         public static let settingToggle = "L.Lyrics.SettingToggle"
         public static let settingFooter = "L.Lyrics.SettingFooter"

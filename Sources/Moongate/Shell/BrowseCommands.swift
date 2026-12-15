@@ -86,6 +86,7 @@ extension BrowseCommandTarget {
         var availability = BrowseCommandAvailability.evaluate(
             selection: browse.selection,
             openItemID: browse.openItemID,
+            page: browse.page,
             order: browse.commandOrder,
             facts: BrowseCommandAvailability.Facts(
                 exists: { workspace.item(for: $0) != nil },
@@ -297,7 +298,7 @@ private struct SubtitleMenuItems: View {
 
     /// The page stays alive a moment after going back; only an open one counts.
     private var session: PlaybackSession? {
-        target?.browse.openItemID == nil ? nil : focusedSession
+        target?.browse.page == .player ? focusedSession : nil
     }
 
     static let shortcuts: [(SubtitleDisplayMode, KeyEquivalent)] = [
@@ -555,7 +556,8 @@ struct BrowseSceneRestoration: ViewModifier {
             layout: browse.layout,
             order: browse.order,
             showsInspector: workspace.showInspector,
-            openItemID: browse.openItemID
+            openItemID: browse.navigation.openPlayerItemID,
+            detailItemID: browse.navigation.openDetailItemID
         )
     }
 
@@ -597,7 +599,11 @@ struct BrowseSceneRestoration: ViewModifier {
     private func openPendingItem() {
         guard workspace.isLoaded, !waitsForDestination, let saved = pending else { return }
         pending = nil
-        if let id = saved.openItem(exists: { workspace.item(for: $0) != nil }) {
+        let exists = { (id: UUID) in workspace.item(for: id) != nil }
+        if let id = saved.detailItem(exists: exists) {
+            browse.showDetail(id)
+        }
+        if let id = saved.openItem(exists: exists) {
             browse.open(id, startsPlayback: false)
         }
         isRestored = true

@@ -55,7 +55,8 @@ final class ShellFeedbackTests: XCTestCase {
 
     func testTheShellPlacesFeedbackOverTheContentAndWarnsAboutDropsWithoutLinks() throws {
         let shell = try source("Shell/BrowseShell.swift")
-        XCTAssertTrue(shell.contains(".overlay(alignment: FeedbackGlass.alignment(onPlayerPage: !browse.path.isEmpty))"))
+        // Only the player has the playback bar at the bottom; a video's page (TV2) does not.
+        XCTAssertTrue(shell.contains(".overlay(alignment: FeedbackGlass.alignment(onPlayerPage: browse.page == .player))"))
         XCTAssertFalse(shell.contains(".overlay(alignment: .bottom) {\n            FeedbackGlass"),
                        "Not over the sidebar any more")
         let drop = try XCTUnwrap(shell.range(of: ".dropDestination(for: String.self)").map { String(shell[$0.upperBound...].prefix(600)) })

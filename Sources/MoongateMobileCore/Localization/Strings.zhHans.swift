@@ -1034,5 +1034,14 @@ extension LocalizationTables {
         L.Home.heroPage: "第 %1$d 个，共 %2$d 个",
         L.Home.heroNext: "下一个",
         L.Home.seeAll: "查看全部",
+        L.Detail.minutes: "%d 分钟",
+        L.Detail.hours: "%d 小时",
+        L.Detail.hoursMinutes: "%1$d 小时 %2$d 分钟",
+        L.Detail.stepDownload: "下载",
+        L.Detail.stepConvert: "转换格式",
+        L.Detail.stepRecognize: "识别字幕",
+        L.Detail.stepTranslate: "翻译字幕",
+        L.Detail.stepBurn: "字幕压进画面",
+        L.Detail.steps: "步骤",
     ]
 }

@@ -54,25 +54,30 @@ struct BrowseShell: View {
             NavigationStack(path: $browse.path) {
                 library(browse)
                     .inspector(isPresented: inspectorIsPresented) { inspectorContent }
-                    .navigationDestination(for: PlayerRoute.self) { _ in
-                        if let id = browse.playerItemID {
-                            // An inspector outside the stack stays hidden on a
-                            // pushed page, so the player page has its own, with
-                            // the transcript beside the video's information.
-                            PlayerPage(
-                                itemID: id, browse: browse, workspace: workspace,
-                                appearance: SubtitleOverlayAppearance(settings: model.settings),
-                                info: { inspectorPage },
-                                itemTools: { itemTools(on: .player) }
-                            )
-                                .id(id)
+                    .navigationDestination(for: BrowseRoute.self) { route in
+                        switch route {
+                        case .detail:
+                            if let id = browse.detailItemID { detailPage(id, browse) }
+                        case .player:
+                            if let id = browse.playerItemID {
+                                // An inspector outside the stack stays hidden on a
+                                // pushed page, so the player page has its own, with
+                                // the transcript beside the video's information.
+                                PlayerPage(
+                                    itemID: id, browse: browse, workspace: workspace,
+                                    appearance: SubtitleOverlayAppearance(settings: model.settings),
+                                    info: { inspectorPage },
+                                    itemTools: { itemTools(on: .player) }
+                                )
+                                    .id(id)
+                            }
                         }
                     }
             }
             // Over the content, not the sidebar, so it is centred on what it is
             // about. A video's page has the system's playback bar at the
             // bottom, so there it hangs below the toolbar instead.
-            .overlay(alignment: FeedbackGlass.alignment(onPlayerPage: !browse.path.isEmpty)) {
+            .overlay(alignment: FeedbackGlass.alignment(onPlayerPage: browse.page == .player)) {
                 FeedbackGlass(
                     workspace: workspace,
                     dropHint: DropHint.current(isLinkTargeted: isDropTargeted, isFileTargeted: isFileDropTargeted)
@@ -163,7 +168,7 @@ struct BrowseShell: View {
         let (videos, rejected) = LocalVideoImport.partition(urls)
         workspace.rejectNonVideos(rejected)
         guard !videos.isEmpty else { return }
-        addIsSheet = !browseHolder.path.isEmpty
+        addIsSheet = browseHolder.page == .player
         addPopover = AddPopoverModel(files: videos, recognition: workspace.importRecognition, settings: model.settings)
     }
 
@@ -231,8 +236,8 @@ struct BrowseShell: View {
             return
         }
         let links = ViewModel.extractURLs(from: text ?? model.clipboardLinksForNewDownload() ?? "")
-        // The popover hangs from ＋; a video's page has none, so it is a sheet there.
-        addIsSheet = !browseHolder.path.isEmpty
+        // The popover hangs from ＋; the player has none, so it is a sheet there.
+        addIsSheet = browseHolder.page == .player
         addPopover = AddPopoverModel(links: links, settings: model.settings)
     }
 
@@ -336,9 +341,12 @@ struct BrowseShell: View {
         if showsHome {
             HomeView(
                 layout: homeLayout(browse),
+                // A card opens the video's page; its play button and the
+                // picture's Play play at once (D2).
                 open: { id in
-                    if let entry = adds.entry(id) { openPendingAdd(entry) } else { browse.open(id) }
+                    if let entry = adds.entry(id) { openPendingAdd(entry) } else { browse.showDetail(id) }
                 },
+                play: { browse.open($0) },
                 playFromBeginning: { browse.open($0, fromBeginning: true) },
                 menu: { AnyView(menu(for: [$0], browse)) },
                 showNeedsAttention: { workspace.sidebarDestination = .needsAttention },
@@ -497,6 +505,25 @@ struct BrowseShell: View {
             Button(localizer.t(toggle.titleKey), systemImage: toggle.systemImage) { workspace.toggleInspector() }
                 .help(localizer.t(toggle.titleKey))
         }
+    }
+
+    /// A video's own page: its tasks and ＋, Share, then Show Info (D9). No
+    /// search: it has nothing to search, and typing would send it back.
+    /// Export is in its "…".
+    private func detailPage(_ id: UUID, _ browse: BrowseModel) -> some View {
+        DetailPage(
+            itemID: id, browse: browse, workspace: workspace, positions: browse.playbackPositions,
+            run: { browse.run($0, confirmTrash: { requestTrash($0) }) }
+        )
+        .toolbar {
+            taskTools(browse)
+            ToolbarSpacer(.fixed)
+            itemTools(on: .detail)
+        }
+        .toolbar(removing: .search)
+        // An inspector outside the stack stays hidden on a pushed page.
+        .inspector(isPresented: $workspace.showInspector) { inspectorContent }
+        .id(id)
     }
 
     private var shareLabel: some View {

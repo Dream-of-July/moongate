@@ -50,6 +50,13 @@ enum CoverCacheKey {
         return digest("frame-v1\u{0}\(fileURL.standardizedFileURL.path)\u{0}\(milliseconds)")
     }
 
+    /// A large picture for the home page and a video's page, at one of a few
+    /// widths, so a resized window finds the one already made.
+    static func heroFrame(fileURL: URL, modifiedAt: Date, pixelWidth: Int) -> String {
+        let milliseconds = Int64((modifiedAt.timeIntervalSince1970 * 1000).rounded())
+        return digest("hero-v1\u{0}\(fileURL.standardizedFileURL.path)\u{0}\(milliseconds)\u{0}\(pixelWidth)")
+    }
+
     private static func digest(_ text: String) -> String {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }

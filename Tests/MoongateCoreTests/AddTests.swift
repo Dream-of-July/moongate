@@ -278,7 +278,9 @@ final class AddTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/Moongate/Shell/BrowseShell.swift"))
         XCTAssertFalse(shell.contains("asyncAfter(deadline: .now() + 0.35)"), "No more leaving the video to add")
-        XCTAssertTrue(shell.contains("addIsSheet = !browseHolder.path.isEmpty"))
+        // The player has no ＋; a video's page (TV2) has one, so the popover hangs from it there.
+        XCTAssertTrue(shell.contains("addIsSheet = browseHolder.page == .player"))
+        XCTAssertFalse(shell.contains("addIsSheet = !browseHolder.path.isEmpty"))
         XCTAssertTrue(shell.contains(".sheet(isPresented: addSheetIsPresented) { addContent(isSheet: true) }"))
         XCTAssertTrue(shell.contains("private var adds: AddQueue { workspace.adds }"), "One queue, kept by the workspace")
         let popover = try String(contentsOf: URL(fileURLWithPath: #filePath)
