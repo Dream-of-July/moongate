@@ -14,6 +14,9 @@ struct LibraryStatusLine: Equatable {
     let text: String
     let symbol: String
     let tone: Tone
+    /// The task finished. Only then does a cover say where and when the video came
+    /// from instead of a status word, and no symbol goes with it.
+    var isComplete = false
 }
 
 /// Turns library and queue state into the words and symbols the workspace
@@ -76,12 +79,22 @@ enum LibraryDisplay {
                 tone: .warning
             )
         }
-        // Stopped before translating until the person picks the subtitles.
+        // Stopped before translating until the person picks the subtitles. Nothing
+        // is wrong, so not in the warning colour.
         if processing.state == .needsAttention, details?.platformSubtitleQuestion != nil {
             return LibraryStatusLine(
                 text: localizer.t(L.PlatformSubtitles.waitingForChoice),
                 symbol: "captions.bubble",
-                tone: .warning
+                tone: .normal
+            )
+        }
+        // Resumed after a force quit and stopped before a step that may cost money.
+        // Nothing failed: it waits for a yes.
+        if processing.state == .failed, details?.awaitingPaidConfirmation != nil {
+            return LibraryStatusLine(
+                text: localizer.t(L.Library.awaitingConfirmation),
+                symbol: "pause.circle",
+                tone: .normal
             )
         }
         if let attention = processing.attention {
@@ -109,7 +122,14 @@ enum LibraryDisplay {
                 symbol: stageSymbol(processing.state),
                 tone: .active
             )
-        case .cancelling, .completed, .cancelled:
+        case .completed:
+            return LibraryStatusLine(
+                text: stageLabel(processing, localizer: localizer),
+                symbol: stageSymbol(processing.state),
+                tone: .normal,
+                isComplete: true
+            )
+        case .cancelling, .cancelled:
             return LibraryStatusLine(
                 text: stageLabel(processing, localizer: localizer),
                 symbol: stageSymbol(processing.state),
@@ -266,6 +286,31 @@ enum LibraryDisplay {
         return parts.isEmpty ? localizer.t(L.Library.processing) : parts.joined(separator: " · ")
     }
 
+    /// The short line a cover and a list row show while a task runs: what it is doing
+    /// and, once known, how long is left. Speed, conversion percentages and the other
+    /// steps' notes stay in the task popover (`liveDetail`).
+    static func compactDetail(
+        _ status: LibraryStatusLine,
+        details: LibraryWorkspaceModel.LiveQueueDetails?,
+        localizer: Localizer
+    ) -> String {
+        // Preparing or updating the download components comes before the stage itself.
+        let lead = details?.componentActivity?.line(localizer) ?? status.text
+        guard let remaining = remainingTime(details, localizer: localizer) else { return lead }
+        return "\(lead) · \(remaining)"
+    }
+
+    /// "剩余 3 分钟" or "约 3 分钟" once the task knows; nil while it is paused,
+    /// waits for a slot or has no estimate yet.
+    static func remainingTime(_ details: LibraryWorkspaceModel.LiveQueueDetails?, localizer: Localizer) -> String? {
+        guard let details, !details.isPaused, !details.isWaitingForSlot,
+              let seconds = details.remainingSeconds else { return nil }
+        let minutes = max(1, Int((seconds / 60).rounded(.up)))
+        return details.remainingIsApproximate
+            ? localizer.t(L.Library.approximateMinutes, minutes)
+            : localizer.t(L.Library.remainingMinutes, minutes)
+    }
+
     /// What a finished video still has to say: the on-screen text step did not
     /// complete, or sent text only, or the 2K/4K playback conversion kept the
     /// original. nil while it runs or when it needs attention, where the status
@@ -395,6 +440,8 @@ enum LibraryDisplay {
         case .fixRecognition(let recovery): return recovery.actionTitle
         case .pause: return localizer.t(L.Library.pause)
         case .resume: return localizer.t(L.Library.continueTask)
+        case .continuePaid(.translation): return localizer.t(L.Library.continueTranslation)
+        case .continuePaid(.cloudRecognition): return localizer.t(L.Library.continueRecognition)
         case .login: return localizer.t(L.Download.actionLogin)
         case .updateComponents:
             return localizer.t(componentsOutdated ? L.Download.actionUpdateComponents : L.Download.actionCheckComponents)
@@ -411,7 +458,7 @@ enum LibraryDisplay {
 
     static func actionSymbol(_ action: LibraryWorkspaceModel.ItemAction) -> String {
         switch action {
-        case .start, .resume, .play: return "play.fill"
+        case .start, .resume, .continuePaid, .play: return "play.fill"
         case .pause: return "pause.fill"
         case .login: return "person.crop.circle"
         case .updateComponents: return "shippingbox"
@@ -472,8 +519,9 @@ extension BrowseItemEntry {
     }
 }
 
-/// Symbol plus text for a status. The tone picks a style that stays legible
-/// on a selected list row.
+/// Symbol plus text for a status. Orange marks something to fix, on the symbol
+/// only: orange text is too faint to read on a light background. The tone picks
+/// a style that stays legible on a selected list row.
 struct LibraryStatusLabel: View {
     let status: LibraryStatusLine
     var text: String?
@@ -487,9 +535,10 @@ struct LibraryStatusLabel: View {
                 .lineLimit(1)
         } icon: {
             Image(systemName: status.symbol)
+                .foregroundStyle(usesWarningColor ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
                 .accessibilityHidden(true)
         }
-        .foregroundStyle(usesWarningColor ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
+        .foregroundStyle(.secondary)
     }
 
     private var usesWarningColor: Bool {

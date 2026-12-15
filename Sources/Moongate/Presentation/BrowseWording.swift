@@ -54,9 +54,18 @@ enum BrowseAccessibility {
     static func coverLabel(_ card: ItemCard) -> String { card.title }
 
     /// Where the video stands, how far a task has got, and whether it is pinned.
+    /// It follows the line under the cover: a finished video says its site and
+    /// date, any other one its status word, then what went wrong.
     @MainActor
     static func coverValue(_ card: ItemCard, localizer: Localizer) -> String {
-        var parts = [card.failure?.message ?? card.status.text]
+        var parts: [String]
+        if card.status.isComplete {
+            let date = card.addedAt.formatted(date: .abbreviated, time: .omitted)
+            parts = [card.site, date]
+        } else {
+            parts = [card.status.text]
+        }
+        if let message = card.failure?.message { parts.append(message) }
         if let activity = card.activity {
             if let progress = activity.shownProgress, !activity.isPaused {
                 parts.append(percent(progress))

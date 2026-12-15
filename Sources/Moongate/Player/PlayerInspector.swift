@@ -43,6 +43,8 @@ struct PlayerInspector<Info: View>: View {
     let session: PlaybackSession
     var editing: TranscriptEditing = .readOnly
     var screenTextEditing: ScreenTextEditing = .readOnly
+    /// The task still making the subtitles, if one runs.
+    var subtitlesInProgress: TranscriptProgress? = nil
     /// From the inspector toggle, Find or Show Info: show a tab, perhaps
     /// search the transcript.
     var request: InspectorRequest?
@@ -70,7 +72,7 @@ struct PlayerInspector<Info: View>: View {
             switch tab.shown(hasScreenText: hasScreenText) {
             case .transcript:
                 TranscriptList(
-                    session: session, editing: editing,
+                    session: session, editing: editing, inProgress: subtitlesInProgress,
                     searchRequest: request.flatMap { $0.tab == .transcript && $0.focusesSearch ? $0 : nil },
                     consumeSearchRequest: consumeRequest
                 )
@@ -90,10 +92,22 @@ struct PlayerInspector<Info: View>: View {
     }
 }
 
+/// Where a task that is still making a video's subtitles is, in the card's words.
+struct TranscriptProgress: Equatable {
+    /// The status: "正在识别字幕", "排队中", "已暂停"…
+    let step: String
+    /// How far it is, as the task popover says it; empty when there is nothing to add.
+    let detail: String
+    /// Working now, so a spinner turns; not while paused or waiting.
+    let isWorking: Bool
+}
+
 /// Every cue, the current one marked, searchable; a click plays from there.
 struct TranscriptList: View {
     let session: PlaybackSession
     var editing: TranscriptEditing = .readOnly
+    /// The video has no subtitles yet because its task is still making them.
+    var inProgress: TranscriptProgress? = nil
     /// Find on the player page: the search field takes focus, then gives it back.
     var searchRequest: InspectorRequest?
     var consumeSearchRequest: (UUID) -> Void = { _ in }
@@ -117,9 +131,27 @@ struct TranscriptList: View {
                 .accessibilityLabel(localizer.t(L.Subtitles.loadingTranscript))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .none:
-            Text(localizer.t(L.Subtitles.noSubtitleHelp))
-                .foregroundStyle(.secondary)
+            if let inProgress {
+                // Not "no subtitles": they are on their way.
+                VStack(spacing: Spacing.sm) {
+                    if inProgress.isWorking { ProgressView().controlSize(.small) }
+                    Text(inProgress.step)
+                    if !inProgress.detail.isEmpty {
+                        Text(inProgress.detail)
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, Spacing.lg)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityElement(children: .combine)
+            } else {
+                Text(localizer.t(L.Subtitles.noSubtitleHelp))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         case .loaded:
             list(Transcript.filter(rows, query: query))
         }

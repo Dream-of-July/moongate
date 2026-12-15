@@ -29,6 +29,9 @@ final class PlaybackSession {
     private(set) var videoHasBurnedSubtitles = false
     /// The picture's size once AVFoundation knows it.
     private(set) var videoSize: CGSize?
+    /// The open file could not be played after all (AVPlayerItem failed). The page
+    /// says so instead of staying black.
+    private(set) var failedToOpen = false
 
     /// The subtitle switch only acts on a picture that is on screen and a
     /// subtitle that was read. Without a picture (missing, undecodable or
@@ -227,6 +230,7 @@ final class PlaybackSession {
         player?.pause()
         self.url = url
         videoSize = nil
+        failedToOpen = false
         duration = nil
         itemIsReady = false
         startGeneration += 1
@@ -468,6 +472,13 @@ final class PlaybackSession {
         guard let item = player.currentItem else { return }
         let itemID = ObjectIdentifier(item)
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            if item.status == .failed {
+                Task { @MainActor [weak self] in
+                    guard let self, self.player?.currentItem.map(ObjectIdentifier.init) == itemID else { return }
+                    self.itemFailedToOpen()
+                }
+                return
+            }
             guard item.status == .readyToPlay else { return }
             let seconds = item.duration.seconds
             let duration: Double? = seconds.isFinite && seconds > 0 ? seconds : nil
@@ -493,6 +504,15 @@ final class PlaybackSession {
                     self.playbackReachedEnd()
                 }
             }
+    }
+
+    /// The player could not open the file. What it says why stays in the log.
+    func itemFailedToOpen() {
+        guard !failedToOpen else { return }
+        failedToOpen = true
+        // No path or query in the log.
+        let reason = LinkFailureClassifier.sanitizedReason(player?.currentItem?.error?.localizedDescription ?? "")
+        DiagnosticLog.shared.error("player could not open the video: \(reason)", category: "player")
     }
 
     private func removePositionObservers() {

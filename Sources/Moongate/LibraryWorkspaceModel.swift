@@ -168,6 +168,9 @@ final class LibraryWorkspaceModel: ObservableObject {
         /// How far the 2K/4K playback conversion is while it runs behind another step.
         /// nil while none does (the conversion in front shows as the stage itself).
         var backgroundConversionFraction: Double? = nil
+        /// The paid step a task resumed after a force quit waits before, until the
+        /// person says yes. nil for every other task.
+        var awaitingPaidConfirmation: JobRecord.PaidStage? = nil
     }
 
     /// Whether the bars should animate rather than show a fraction. Only the on-screen
@@ -242,6 +245,8 @@ final class LibraryWorkspaceModel: ObservableObject {
         case fixRecognition(QueuedReadinessRecovery)
         case pause
         case resume
+        /// Yes to the paid step a resumed task stopped before; its title names the step.
+        case continuePaid(JobRecord.PaidStage)
         case login
         case updateComponents
         case retry
@@ -704,9 +709,9 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     private func failedTaskAction(for itemID: UUID, queueItem: QueueManager.QueueItem) -> ItemAction {
-        // Resumed after a force quit and stopped before a paid stage: Continue says yes.
-        if queueItem.awaitingPaidConfirmation != nil {
-            return .resume
+        // Resumed after a force quit and stopped before a paid stage: the button says yes.
+        if let stage = queueItem.awaitingPaidConfirmation {
+            return .continuePaid(stage)
         }
         if queueItem.needsLogin != nil {
             return .login
@@ -852,7 +857,9 @@ final class LibraryWorkspaceModel: ObservableObject {
             openQueuedReadinessRecovery(for: itemID)
         case .pause:
             pauseTask(for: itemID)
-        case .resume:
+        case .resume, .continuePaid:
+            // Resuming a task that waits before a paid step is the yes to it
+            // (`PipelineRunner.resume`).
             resumeTask(for: itemID)
         case .login:
             openLogin(for: itemID)
@@ -1281,8 +1288,10 @@ final class LibraryWorkspaceModel: ObservableObject {
         guard let queueItem = queueItem(for: itemID) else {
             return savedPartialRetry(for: itemID) != nil && primaryAction(for: itemID) != .retry
         }
-        // Waiting for the subtitle choice is answered in the inspector, not retried.
-        guard case .failed = queueItem.stage, queueItem.needsLogin == nil, !queueItem.awaitingSubtitleSourceChoice else {
+        // Waiting for the subtitle choice is answered by choosing, not retried. Waiting
+        // for a yes to a paid step is not broken either: its one button continues.
+        guard case .failed = queueItem.stage, queueItem.needsLogin == nil, !queueItem.awaitingSubtitleSourceChoice,
+              queueItem.awaitingPaidConfirmation == nil else {
             return false
         }
         return primaryAction(for: itemID) != .retry
@@ -2979,6 +2988,7 @@ private struct QueueLibrarySnapshot: Sendable {
     let screenTextNote: String?
     let platformSubtitleQuestion: String?
     let backgroundConversionFraction: Double?
+    let awaitingPaidConfirmation: JobRecord.PaidStage?
     /// The task's 2K/4K playback conversion failed and the original was kept.
     /// Saved on the version, so the library still says so after a restart.
     let playbackConversionKeptOriginal: Bool
@@ -3022,6 +3032,7 @@ private struct QueueLibrarySnapshot: Sendable {
         backgroundConversionFraction = item.progressPhase == .transcode
             ? nil
             : item.backgroundConversionProgress.flatMap { $0 < 1 ? $0 : nil }
+        awaitingPaidConfirmation = item.stage.isFailed ? item.awaitingPaidConfirmation : nil
         playbackConversionKeptOriginal = item.playbackConversionNote != nil
         createdAt = now
         updatedAt = now
@@ -3288,7 +3299,8 @@ private extension LibraryWorkspaceModel.LiveQueueDetails {
             isProgressIndeterminate: snapshot.isProgressIndeterminate,
             screenTextNote: snapshot.screenTextNote,
             platformSubtitleQuestion: snapshot.platformSubtitleQuestion,
-            backgroundConversionFraction: snapshot.backgroundConversionFraction
+            backgroundConversionFraction: snapshot.backgroundConversionFraction,
+            awaitingPaidConfirmation: snapshot.awaitingPaidConfirmation
         )
     }
 }

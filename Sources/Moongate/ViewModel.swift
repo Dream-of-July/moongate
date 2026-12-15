@@ -595,10 +595,12 @@ final class ViewModel: ObservableObject {
                 failure: error.moongateFailure
             )
         case .binaryNotFound(let name):
+            // The component's name is a tool name: it goes to the detail, not the sentence.
             return keptLinkIssue(
                 url: urlString,
                 title: title,
-                reason: CoreL10n.t(L.Download.failureComponentMissing, name),
+                reason: CoreL10n.t(L.Download.failureComponentsNeeded),
+                detail: name,
                 kind: .componentMissing,
                 recovery: .components,
                 failure: error.moongateFailure
@@ -631,8 +633,10 @@ final class ViewModel: ObservableObject {
     }
 
     /// `failure` is the engine's classification of the raw output; its kind decides the
-    /// sentence and the recovery. Without one (the app's own sniff sentences, a failed
-    /// launch) the sentence is shown as it is, never re-classified by its text.
+    /// sentence and the recovery. With one, the text is the downloader's own output: the
+    /// card says the app's sentence and the text goes to the detail (tooltip, diagnostics).
+    /// Without one (the app's own sniff sentences, a failed launch) the sentence is shown
+    /// as it is, never re-classified by its text.
     private static func newDownloadIssue(
         diagnostic: String,
         failure: MoongateCore.Failure?,
@@ -659,7 +663,7 @@ final class ViewModel: ObservableObject {
             recovery = .components
         case .unsupported:
             // 嗅探阶段给出的已经是写给人看的句子；下载器的原始报错则换成统一说法。
-            if classified == .other, let detail {
+            if failure == nil, classified == .other, let detail {
                 reason = detail
                 shownDetail = nil
             } else {
@@ -667,7 +671,7 @@ final class ViewModel: ObservableObject {
             }
             recovery = .none
         case .loginRequired, .other:
-            if let detail {
+            if failure == nil, let detail {
                 reason = detail
                 shownDetail = nil
             } else {

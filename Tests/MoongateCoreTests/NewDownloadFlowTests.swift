@@ -78,7 +78,11 @@ final class NewDownloadFlowTests: XCTestCase {
         )
         XCTAssertEqual(missing.kind, .componentMissing)
         XCTAssertEqual(missing.recovery, .components)
-        XCTAssertTrue(missing.reason.contains("yt-dlp"))
+        // The component's name is a tool name: the card says the app's sentence, and the
+        // name stays in the detail (tooltip, diagnostics).
+        XCTAssertEqual(missing.reason, CoreL10n.t(L.Download.failureComponentsNeeded))
+        XCTAssertFalse(missing.reason.contains("yt-dlp"))
+        XCTAssertEqual(missing.detail, "yt-dlp")
 
         let outdated = ViewModel.newDownloadIssue(
             for: try classified(
@@ -127,6 +131,27 @@ final class NewDownloadFlowTests: XCTestCase {
         XCTAssertFalse(issue.reason.contains("SECRET1"))
         XCTAssertFalse(issue.reason.contains("SECRET2"))
         XCTAssertFalse(issue.reason.contains("\n"))
+    }
+
+    /// The app's own sentences are shown as they are. What the downloader said, once the
+    /// engine classified it, is not a sentence for people: the card says the app's
+    /// sentence and the downloader's words stay in the detail (tooltip, diagnostics).
+    func testTheDownloadersOwnWordsGoToTheDetail() throws {
+        let raw = "ERROR: [youtube] abc123: Video unavailable https://cdn.example.com/a?token=SECRET1"
+        let downloader = ViewModel.newDownloadIssue(for: try classified(raw), urlString: link, title: nil)
+        XCTAssertEqual(downloader.reason, CoreL10n.t(L.Download.failureUnknown))
+        let detail = try XCTUnwrap(downloader.detail)
+        XCTAssertTrue(detail.contains("Video unavailable"), detail)
+        XCTAssertFalse(detail.contains("SECRET1"))
+        XCTAssertEqual(downloader.recovery, .retry)
+
+        let sniffed = ViewModel.newDownloadIssue(
+            for: MoongateError.sniffFailed(CoreL10n.t(L.Core.pageLoadFailed)),
+            urlString: "https://example.com/page",
+            title: nil
+        )
+        XCTAssertEqual(sniffed.reason, CoreL10n.t(L.Core.pageLoadFailed), "The app's own sentence, as it is")
+        XCTAssertNil(sniffed.detail)
     }
     /// yt-dlp and deno are the app's to repair; only ffmpeg still opens the component sheet.
     /// The card's classified failure says which component; the text is never read.

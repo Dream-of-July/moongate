@@ -23,6 +23,8 @@ struct CoverCell: View {
                 Text(card.title)
                     .font(.callout.weight(.medium))
                     .lineLimit(2)
+                    // A link differs at its end, not its start.
+                    .truncationMode(card.link == nil ? .tail : .middle)
                     .multilineTextAlignment(.leading)
                 statusLine
             }
@@ -30,6 +32,7 @@ struct CoverCell: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .help(card.linkHelp)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(card.title)
         .accessibilityValue(accessibilityValue)
@@ -91,27 +94,45 @@ struct CoverCell: View {
         }
     }
 
+    @ViewBuilder
     private var statusLine: some View {
-        LibraryStatusLabel(status: card.status, text: statusText)
+        let label = LibraryStatusLabel(status: card.status, text: card.statusText(in: .cover))
             .font(.caption)
             .monospacedDigit()
-            .labelStyle(.titleAndIcon)
-    }
-
-    /// A finished video says where and when it came from; anything else says
-    /// where it stands.
-    private var statusText: String {
-        if let activity = card.activity, !activity.detail.isEmpty { return activity.detail }
-        guard card.activity == nil, card.failure == nil, card.status.tone == .normal else {
-            return card.status.text
+        // Most videos are finished; a symbol before each of them is noise.
+        if card.status.isComplete {
+            label.labelStyle(.titleOnly)
+        } else {
+            label.labelStyle(.titleAndIcon)
         }
-        if let note = card.note { return note }
-        let date = card.addedAt.formatted(date: .abbreviated, time: .omitted)
-        return card.site.isEmpty ? date : "\(card.site) · \(date)"
     }
 
     private var accessibilityValue: String {
         BrowseAccessibility.coverValue(card, localizer: localizer)
+    }
+}
+
+extension ItemCard {
+    enum StatusPlace {
+        /// The line under a cover in the grid.
+        case cover
+        /// The list's status column, which has its own Site and Added columns.
+        case listColumn
+    }
+
+    /// The one status line of a video. Only a finished video says where and when
+    /// it came from (in the grid; the list has columns for that), or what it still
+    /// has to say; every other video says where it stands. A running task gives
+    /// its step and the time left.
+    func statusText(in place: StatusPlace) -> String {
+        if status.isComplete {
+            if let note { return note }
+            guard place == .cover else { return "" }
+            let date = addedAt.formatted(date: .abbreviated, time: .omitted)
+            return site.isEmpty ? date : "\(site) · \(date)"
+        }
+        if let activity, !activity.compactDetail.isEmpty { return activity.compactDetail }
+        return status.text
     }
 }
 

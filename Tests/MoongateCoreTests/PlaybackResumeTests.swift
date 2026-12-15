@@ -448,6 +448,20 @@ final class PlaybackResumeSessionTests: XCTestCase {
         await waitUntil { store.position(for: itemID) == nil }
     }
 
+    /// A file the player cannot open after all is said on the page instead of a black
+    /// picture; another file starts afresh.
+    func testAFileThatWillNotOpenSaysSoUntilAnotherOneComes() {
+        let (session, _) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        XCTAssertFalse(session.failedToOpen)
+        session.itemFailedToOpen()
+        XCTAssertTrue(session.failedToOpen)
+        session.setVideo(url, hasBurnedSubtitles: false)
+        XCTAssertTrue(session.failedToOpen, "The same file stays as it was")
+        session.setVideo(URL(fileURLWithPath: "/nonexistent-other.mp4"), hasBurnedSubtitles: false)
+        XCTAssertFalse(session.failedToOpen)
+    }
+
     func testPausingAndQuittingSave() async throws {
         let (session, clock) = makeSession()
         session.setVideo(url, hasBurnedSubtitles: false)

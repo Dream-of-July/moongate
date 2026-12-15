@@ -11,6 +11,11 @@ enum BrowseItemCommand: Equatable {
     /// The one action that moves a video forward: start, pause, resume, sign
     /// in, update components, locate the file, play, download again…
     case primary(LibraryWorkspaceModel.ItemAction)
+    /// The video has its own subtitle in the target language and its task asks
+    /// which to use: that one…
+    case useOwnSubtitles
+    /// …or a translation with AI.
+    case translateWithAI
     /// A video that was left part way: play it from the start instead.
     case playFromBeginning
     case retry
@@ -70,6 +75,8 @@ struct BrowseItemActions: Equatable {
         var exportOptions: (UUID) -> ItemExportOptions? = { _ in nil }
         /// The built-in player remembers where the video was left.
         var hasSavedPosition: (UUID) -> Bool = { _ in false }
+        /// The task asks whether to use the video's own subtitle or translate with AI.
+        var asksSubtitleSource: (UUID) -> Bool = { _ in false }
     }
 
     var task: [BrowseItemEntry] = []
@@ -120,6 +127,12 @@ struct BrowseItemActions: Equatable {
 
     private static func single(_ id: UUID, facts: Facts) -> BrowseItemActions {
         var result = BrowseItemActions()
+        // The question the task waits on (or will ask) comes first: answering it is
+        // what moves the video on.
+        if facts.asksSubtitleSource(id) {
+            result.task.append(BrowseItemEntry(command: .useOwnSubtitles, targets: [id]))
+            result.task.append(BrowseItemEntry(command: .translateWithAI, targets: [id]))
+        }
         let primary = facts.primaryAction(id)
         // Retry is one command whether it is the main action or follows a fix.
         if primary == .retry || facts.offersSecondaryRetry(id) {
@@ -194,6 +207,8 @@ struct BrowseItemActions: Equatable {
 /// tests can check every route without a library on disk.
 enum BrowseItemCall: Equatable {
     case perform(LibraryWorkspaceModel.ItemAction, UUID)
+    /// Answers the task's subtitle question.
+    case chooseSubtitle(PlatformTargetSubtitleUse, UUID)
     /// The full page, which plays what it can.
     case open(UUID)
     /// The full page, playing from the start.
@@ -221,6 +236,10 @@ extension BrowseItemEntry {
         switch command {
         case .primary(let action):
             return targets.map { action == .play ? .open($0) : .perform(action, $0) }
+        case .useOwnSubtitles:
+            return targets.prefix(1).map { .chooseSubtitle(.platform, $0) }
+        case .translateWithAI:
+            return targets.prefix(1).map { .chooseSubtitle(.ai, $0) }
         case .playFromBeginning:
             return targets.prefix(1).map { .openFromBeginning($0) }
         case .retry:
@@ -259,6 +278,8 @@ extension BrowseItemCommand {
     func title(localizer: Localizer) -> String {
         switch self {
         case .primary(let action): return LibraryDisplay.actionTitle(action, localizer: localizer)
+        case .useOwnSubtitles: return localizer.t(L.PlatformSubtitles.useOwnCommand)
+        case .translateWithAI: return localizer.t(L.PlatformSubtitles.useAI)
         case .playFromBeginning: return localizer.t(L.Library.playFromBeginning)
         case .retry: return localizer.t(L.Common.retry)
         case .cancel: return localizer.t(L.Library.cancelDownload)
@@ -304,7 +325,8 @@ extension LibraryWorkspaceModel {
             // Whether files exist is checked once, when the confirmation
             // opens, never while the menu redraws.
             canTrash: { [unowned self] in canMoveToTrash(itemID: $0) },
-            exportOptions: { [unowned self] in exportOptions(for: $0) }
+            exportOptions: { [unowned self] in exportOptions(for: $0) },
+            asksSubtitleSource: { [unowned self] in platformSubtitleQuestion(for: $0) != nil }
         )
     }
 }
@@ -333,6 +355,7 @@ extension BrowseModel {
         for call in entry.calls {
             switch call {
             case .perform(let action, let id): perform(action, on: id)
+            case .chooseSubtitle(let use, let id): workspace.choosePlatformSubtitle(use, itemID: id)
             case .open(let id): open(id)
             case .openFromBeginning(let id): open(id, fromBeginning: true)
             case .cancelTask(let id): workspace.cancelTask(for: id)

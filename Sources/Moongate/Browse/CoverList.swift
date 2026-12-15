@@ -77,6 +77,7 @@ struct CoverList: View {
                     Text(card.title)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .help(card.linkHelp)
                     if card.isPinned {
                         Image(systemName: "pin.fill")
                             .font(.caption)
@@ -98,14 +99,21 @@ struct CoverList: View {
                             .progressViewStyle(.linear)
                             .frame(width: 72)
                             .accessibilityLabel(card.status.text)
-                        Text(activity.detail.isEmpty ? card.status.text : activity.detail)
+                        Text(card.statusText(in: .listColumn))
                             .monospacedDigit()
                             .lineLimit(1)
                             .foregroundStyle(.secondary)
                     }
-                } else {
-                    LibraryStatusLabel(status: card.status, text: card.failure == nil ? card.note : nil)
+                } else if card.status.isComplete {
+                    // Finished is the usual case: the column stays empty unless the
+                    // video still has something to say.
+                    Text(card.statusText(in: .listColumn))
+                        .lineLimit(1)
+                        .foregroundStyle(.secondary)
                         .help(card.note ?? "")
+                } else {
+                    LibraryStatusLabel(status: card.status, text: card.statusText(in: .listColumn))
+                        .help(card.failure?.message ?? card.note ?? "")
                 }
             }
             .width(min: 120, ideal: 200)

@@ -204,7 +204,8 @@ final class FailureConsumerParityTests: XCTestCase {
                             XCTAssertEqual(typed.failure, wrapped.failure, label)
                             let text: LegacyTextFailureRouting.AddCard
                             if let card = LegacyTextFailureRouting.addCard(for: wrapped.legacy) {
-                                text = card
+                                // Classified: the downloader's text is the detail now, not the sentence.
+                                text = card.withDownloaderTextInDetail()
                             } else {
                                 // Sign-in: never classified by text, so the plain error gives the reference.
                                 let plain = ViewModel.newDownloadIssue(for: wrapped.legacy, urlString: url, title: nil)
@@ -485,4 +486,24 @@ private func waitForParityFailure(id: UUID, in queue: QueueManager) async throws
     }
     XCTFail("Timed out waiting for the item to fail")
     throw CancellationError()
+}
+
+extension LegacyTextFailureRouting.AddCard {
+    /// What the frozen text routing's card is once the engine classified the failure. The
+    /// routing showed the downloader's own text as the sentence when it found no kind; the
+    /// card now says the app's sentence and keeps that text as its detail (tooltip,
+    /// diagnostics). Every other card is unchanged: its sentence was already the app's.
+    func withDownloaderTextInDetail() -> Self {
+        let sentences = [
+            L.Download.failureNetwork, L.Download.failureComponentsNeeded, L.Download.failureComponentOutdated,
+            L.Download.failureUnsupported, L.Download.failureUnknown,
+        ].map { CoreL10n.t($0) }
+        guard detail == nil, !sentences.contains(reason) else { return self }
+        return .init(
+            kind: kind,
+            reason: CoreL10n.t(kind == .unsupported ? L.Download.failureUnsupported : L.Download.failureUnknown),
+            detail: reason,
+            recovery: recovery
+        )
+    }
 }

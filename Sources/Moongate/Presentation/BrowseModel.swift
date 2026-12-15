@@ -24,19 +24,36 @@ struct ItemCard: Identifiable, Equatable {
     var note: String? = nil
     /// Where the video was left in the built-in player, if it is remembered.
     var watched: PlaybackPosition? = nil
+    /// The whole link of a link still being added, for its tooltip; its title is
+    /// the short form.
+    var link: String? = nil
+    /// A link that could not be read: the downloader's own words behind the
+    /// card's sentence, for its tooltip only.
+    var linkDetail: String? = nil
 
     /// The watched line under the cover: not while a task's bar is there.
     var showsWatchedProgress: Bool { activity == nil && (watched?.fraction ?? 0) > 0 }
+
+    /// A link card's tooltip: the whole link, then what the downloader said.
+    /// Empty for a video.
+    var linkHelp: String {
+        guard let link else { return "" }
+        guard let linkDetail, !linkDetail.isEmpty else { return link }
+        return link + "\n" + linkDetail
+    }
 
     struct Activity: Equatable {
         /// The last known amount; totals such as the toolbar's keep using it.
         let progress: Double?
         let isPaused: Bool
-        /// Speed and remaining time, or empty.
+        /// Speed and remaining time, or empty. The task popover shows it.
         let detail: String
         /// Working, but how far is unknown right now (see
         /// `LiveQueueDetails.isProgressIndeterminate`).
         var isIndeterminate = false
+        /// The step and the time left, for the line under a cover and the list's
+        /// status column (`LibraryDisplay.compactDetail`). Empty: the status says it.
+        var compactDetail = ""
 
         /// What a bar shows: nil animates it.
         var shownProgress: Double? { isIndeterminate ? nil : progress }
@@ -202,11 +219,8 @@ final class BrowseModel: ObservableObject {
     private func card(for projected: LibraryProjectedItem) -> ItemCard {
         let item = projected.item
         let exporting = workspace.exportJob(for: item.id).map { job in
-            ItemCard.Activity(
-                progress: job.progress,
-                isPaused: false,
-                detail: localizer.t(job.isWaitingForSlot ? L.Export.waitingForSlot : L.Export.burning)
-            )
+            let detail = localizer.t(job.isWaitingForSlot ? L.Export.waitingForSlot : L.Export.burning)
+            return ItemCard.Activity(progress: job.progress, isPaused: false, detail: detail, compactDetail: detail)
         }
         return Self.card(
             for: item,
@@ -231,6 +245,7 @@ final class BrowseModel: ObservableObject {
         watched: PlaybackPosition? = nil,
         localizer: Localizer
     ) -> ItemCard {
+        var status = LibraryDisplay.status(processing, details: details, localizer: localizer)
         var activity: ItemCard.Activity?
         if let processing, LibraryDisplay.showsProgress(processing) {
             let isPaused = details?.isPaused == true
@@ -238,10 +253,13 @@ final class BrowseModel: ObservableObject {
                 progress: processing.progress,
                 isPaused: isPaused,
                 detail: isPaused ? "" : LibraryDisplay.liveDetail(details, localizer: localizer),
-                isIndeterminate: !isPaused && details?.isProgressIndeterminate == true
+                isIndeterminate: !isPaused && details?.isProgressIndeterminate == true,
+                compactDetail: LibraryDisplay.compactDetail(status, details: details, localizer: localizer)
             )
         } else if let exporting {
             activity = exporting
+            // Making a video with burned subtitles: not "Completed" while it runs.
+            status = LibraryStatusLine(text: exporting.compactDetail, symbol: "captions.bubble", tone: .active)
         }
         let failure = Failure.kind(
             state: processing?.state,
@@ -261,7 +279,7 @@ final class BrowseModel: ObservableObject {
             id: item.id,
             title: item.title,
             coverURL: item.thumbnail.flatMap { URL(string: $0.urlString) },
-            status: LibraryDisplay.status(processing, details: details, localizer: localizer),
+            status: status,
             activity: activity,
             failure: failure,
             isPinned: item.isPinned,

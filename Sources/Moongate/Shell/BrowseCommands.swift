@@ -288,6 +288,14 @@ private struct BrowseVideoMenuItems: View {
 
         Divider()
 
+        // The subtitle question the video's task asks, only while it asks.
+        if let entry = actions.entry(.useOwnSubtitles) {
+            Button(entry.command.title(localizer: localizer)) { target?.run(entry) }
+        }
+        if let entry = actions.entry(.translateWithAI) {
+            Button(entry.command.title(localizer: localizer)) { target?.run(entry) }
+        }
+
         // The card's one action, when Open and Show in Finder do not already
         // cover it: start, pause, resume, sign in, update components…
         if let primary = actions.primary, case .primary(let action) = primary.command,

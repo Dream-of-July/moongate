@@ -6,6 +6,10 @@ import SwiftUI
 struct ActivityButton: View {
     let browse: BrowseModel
     @ObservedObject var workspace: LibraryWorkspaceModel
+    /// Links that could not be read show here too: in the Completed, Pinned or
+    /// tag views and while searching, their cards are not on screen.
+    let adds: AddQueue
+    let model: ViewModel
     /// The window owns it, so the View menu can open it too.
     @Binding var isPresented: Bool
     @EnvironmentObject private var localizer: Localizer
@@ -30,7 +34,7 @@ struct ActivityButton: View {
             running: running.count, progress: browse.overallProgress, localizer: localizer
         ))
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-            ActivityList(browse: browse, workspace: workspace) { isPresented = false }
+            ActivityList(browse: browse, workspace: workspace, adds: adds, model: model) { isPresented = false }
                 .environmentObject(localizer)
         }
     }
@@ -40,10 +44,14 @@ struct ActivityButton: View {
         if isRunning {
             ZStack {
                 Circle().stroke(.tertiary, lineWidth: 2)
-                Circle()
-                    .trim(from: 0, to: max(0.03, browse.overallProgress ?? 0.03))
-                    .stroke(.primary, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
+                // Only a known amount is drawn; an unknown one is the plain ring,
+                // not a sliver that looks stuck.
+                if let progress = browse.overallProgress {
+                    Circle()
+                        .trim(from: 0, to: min(max(progress, 0), 1))
+                        .stroke(.primary, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
                 Image(systemName: "arrow.down")
                     .font(.system(size: 8, weight: .bold))
             }
@@ -56,16 +64,23 @@ struct ActivityButton: View {
 }
 
 /// Running tasks first, then what needs the person: one sentence and the one
-/// button that helps.
+/// button that helps. Links that could not be read come last.
 private struct ActivityList: View {
     let browse: BrowseModel
     @ObservedObject var workspace: LibraryWorkspaceModel
+    let adds: AddQueue
+    let model: ViewModel
     let dismiss: () -> Void
     @EnvironmentObject private var localizer: Localizer
 
+    private var failedLinks: [AddQueue.Entry] {
+        adds.entries.filter { $0.failure != nil }
+    }
+
     var body: some View {
+        let links = failedLinks
         Group {
-            if browse.activity.isEmpty {
+            if browse.activity.isEmpty, links.isEmpty {
                 // The title says it all; a check mark would read as "finished".
                 ContentUnavailableView {
                     Text(localizer.t(L.Library.activityIdle))
@@ -76,7 +91,13 @@ private struct ActivityList: View {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(browse.activity) { card in
                             ActivityRow(card: card, browse: browse, workspace: workspace, dismiss: dismiss)
-                            if card.id != browse.activity.last?.id {
+                            if card.id != browse.activity.last?.id || !links.isEmpty {
+                                Divider().padding(.horizontal, Spacing.xl)
+                            }
+                        }
+                        ForEach(links) { entry in
+                            FailedLinkRow(entry: entry, adds: adds, model: model, dismiss: dismiss)
+                            if entry.id != links.last?.id {
                                 Divider().padding(.horizontal, Spacing.xl)
                             }
                         }
@@ -134,6 +155,18 @@ private struct ActivityRow: View {
                         .font(.caption)
                         .help(card.failure?.message ?? "")
                 }
+                // The task asks which subtitle to use: answering is what moves it on.
+                if workspace.platformSubtitleQuestion(for: card.id) != nil {
+                    HStack(spacing: Spacing.md) {
+                        Button(localizer.t(L.PlatformSubtitles.useOwnCommand)) {
+                            workspace.choosePlatformSubtitle(.platform, itemID: card.id)
+                        }
+                        Button(localizer.t(L.PlatformSubtitles.useAI)) {
+                            workspace.choosePlatformSubtitle(.ai, itemID: card.id)
+                        }
+                    }
+                    .controlSize(.small)
+                }
                 if card.failure != nil, let action {
                     HStack(spacing: Spacing.md) {
                         Button(
@@ -182,9 +215,73 @@ private struct ActivityRow: View {
 
     private func run(_ action: LibraryWorkspaceModel.ItemAction) {
         switch action {
-        case .start, .pause, .resume, .retry, .restart: break
+        case .start, .pause, .resume, .continuePaid, .retry, .restart: break
         default: dismiss() // It opens something else.
         }
         browse.perform(action, on: card.id)
+    }
+}
+
+/// A link that could not be read: why, the fix, and Retry when trying again can
+/// help. An unsupported link only goes away.
+private struct FailedLinkRow: View {
+    let entry: AddQueue.Entry
+    let adds: AddQueue
+    let model: ViewModel
+    let dismiss: () -> Void
+    @EnvironmentObject private var localizer: Localizer
+
+    var body: some View {
+        let card = AddQueue.card(for: entry, localizer: localizer)
+        HStack(alignment: .top, spacing: Spacing.lg) {
+            Color.clear
+                .overlay { VideoThumbnail(url: nil, cornerRadius: 0, placeholderFont: .caption) }
+                .frame(width: 72, height: 41)
+                .clipShape(.rect(cornerRadius: Radius.control, style: .continuous))
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                Text(card.title)
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(entry.link)
+                if let issue = entry.failure {
+                    LibraryStatusLabel(status: card.status)
+                        .font(.caption)
+                        // The downloader's own words, for whoever wants them.
+                        .help(issue.detail ?? "")
+                    fixes(for: issue)
+                }
+            }
+            Spacer(minLength: 0)
+            Button(localizer.t(L.Add.remove), systemImage: "xmark") { adds.remove(entry.id) }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help(localizer.t(L.Add.remove))
+        }
+        .padding(.horizontal, Spacing.xl)
+        .padding(.vertical, Spacing.md)
+    }
+
+    @ViewBuilder
+    private func fixes(for issue: NewDownloadIssue) -> some View {
+        let fix = PendingAddFix.title(for: issue, adds: adds, model: model, localizer: localizer)
+        let retries = PendingAddFix.canRetry(issue)
+        if fix != nil || retries {
+            HStack(spacing: Spacing.md) {
+                if let fix {
+                    Button(fix) {
+                        // Each fix opens something else, or works on the card.
+                        dismiss()
+                        PendingAddFix.perform(issue, entryID: entry.id, adds: adds, model: model)
+                    }
+                }
+                if retries {
+                    Button(localizer.t(L.Common.retry)) { adds.retry(entry.id) }
+                }
+            }
+            .controlSize(.small)
+        }
     }
 }

@@ -5,7 +5,8 @@ import SwiftUI
 import XCTest
 @testable import Moongate
 
-/// An outdated download component is updated; a missing one is checked.
+/// An outdated download component is updated; a missing one is checked on a video, and on
+/// a link that could not be added it is prepared again by the app or installed from the sheet.
 @MainActor
 final class ComponentFixTitleTests: XCTestCase {
     private func issue(_ kind: LinkFailureKind?) -> NewDownloadIssue {
@@ -13,10 +14,11 @@ final class ComponentFixTitleTests: XCTestCase {
     }
 
     func testAnOutdatedComponentSaysUpdateAndAMissingOneKeepsItsLabel() {
-        for (language, update, check) in [
-            (AppLanguage.zhHans, "更新下载组件", "检查下载组件…"),
-            (.zhHant, "更新下載元件", "檢查下載元件…"),
-            (.en, "Update Download Components", "Check Download Components…"),
+        for (language, update, check, repair, install) in [
+            (AppLanguage.zhHans, "更新下载组件", "检查下载组件…", "重新准备下载组件", "安装下载组件…"),
+            (.zhHant, "更新下載元件", "檢查下載元件…", "重新準備下載元件", "安裝下載元件…"),
+            (.en, "Update Download Components", "Check Download Components…",
+             "Prepare Download Components Again", "Install Download Components…"),
         ] {
             let localizer = Localizer(language: language)
             XCTAssertEqual(
@@ -28,8 +30,24 @@ final class ComponentFixTitleTests: XCTestCase {
             XCTAssertEqual(LibraryDisplay.actionTitle(.updateComponents, localizer: localizer), check)
 
             XCTAssertEqual(PendingAddFix.title(for: issue(.componentOutdated), localizer: localizer), update)
-            XCTAssertEqual(PendingAddFix.title(for: issue(.componentMissing), localizer: localizer), check)
-            XCTAssertEqual(PendingAddFix.title(for: issue(nil), localizer: localizer), check)
+            XCTAssertEqual(
+                PendingAddFix.title(for: issue(.componentOutdated), repair: .update(.outdatedDownloader), localizer: localizer),
+                update
+            )
+            // No repair the app can make (ffmpeg, or component management off): the sheet installs.
+            XCTAssertEqual(PendingAddFix.title(for: issue(.componentMissing), localizer: localizer), install)
+            XCTAssertEqual(
+                PendingAddFix.title(for: issue(.componentMissing), repair: .homebrewSheet, localizer: localizer), install
+            )
+            XCTAssertEqual(PendingAddFix.title(for: issue(nil), localizer: localizer), install)
+            // yt-dlp or deno: the app prepares them again itself, no sheet opens.
+            XCTAssertEqual(PendingAddFix.title(for: issue(.componentMissing), repair: .install, localizer: localizer), repair)
+            XCTAssertEqual(
+                PendingAddFix.title(
+                    for: issue(.componentMissing), repair: .update(.missingScriptRuntime), localizer: localizer
+                ),
+                repair
+            )
         }
     }
 

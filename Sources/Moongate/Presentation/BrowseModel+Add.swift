@@ -746,7 +746,8 @@ extension AddQueue {
         var failure: Failure?
         switch entry.state {
         case .waiting:
-            status = LibraryStatusLine(text: localizer.t(L.Add.waitingToResolve), symbol: "clock", tone: .active)
+            // The same wait as a task's for a free slot, in the same words.
+            status = LibraryStatusLine(text: localizer.t(L.Library.waitingForSlot), symbol: "clock", tone: .normal)
         case .resolving:
             status = LibraryStatusLine(text: localizer.t(L.Add.resolving), symbol: "link", tone: .active)
             activity = ItemCard.Activity(progress: nil, isPaused: false, detail: "")
@@ -756,7 +757,7 @@ extension AddQueue {
             if let componentActivity, componentActivity.purpose == purpose { shown = componentActivity }
             let line = shown.line(localizer)
             status = LibraryStatusLine(text: line, symbol: "shippingbox", tone: .active)
-            activity = ItemCard.Activity(progress: shown.fraction, isPaused: false, detail: line)
+            activity = ItemCard.Activity(progress: shown.fraction, isPaused: false, detail: line, compactDetail: line)
         case .failed(let issue):
             status = LibraryStatusLine(text: issue.reason, symbol: "exclamationmark.triangle.fill", tone: .warning)
             failure = Failure(
@@ -771,7 +772,7 @@ extension AddQueue {
         if case .failed(let issue) = entry.state, let known = issue.title, !known.isEmpty {
             title = known
         } else {
-            title = entry.link
+            title = shortLink(entry.link)
         }
         return ItemCard(
             id: entry.id,
@@ -782,8 +783,22 @@ extension AddQueue {
             failure: failure,
             isPinned: false,
             site: LinkFailureClassifier.displayHost(for: entry.link),
-            addedAt: entry.addedAt
+            addedAt: entry.addedAt,
+            link: entry.link,
+            linkDetail: entry.failure?.detail
         )
+    }
+
+    /// A link as a card's title: without `https://` and `www.`, which every link
+    /// has. The whole link stays in the tooltip and in Copy Link.
+    static func shortLink(_ link: String) -> String {
+        var short = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["https://", "http://"] where short.lowercased().hasPrefix(prefix) {
+            short.removeFirst(prefix.count)
+            break
+        }
+        if short.lowercased().hasPrefix("www.") { short.removeFirst(4) }
+        return short.isEmpty ? link : short
     }
 }
 

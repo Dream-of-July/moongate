@@ -1,3 +1,4 @@
+import AppKit
 import MoongateCore
 import SwiftUI
 
@@ -22,7 +23,7 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
 
     var body: some View {
         Group {
-            if isPlayable, let player = session.player {
+            if isPlayable, !session.failedToOpen, let player = session.player {
                 NativeVideoPlayer(
                     session: session,
                     player: player,
@@ -39,8 +40,9 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
                     ResumeNoticeChip(session: session)
                         .padding(Spacing.xl)
                 }
-            } else if isPlayable || (files.videoExists && files.embeddedPlayback == .checking) {
-                ProgressView()
+            } else if !session.failedToOpen, isPlayable || (files.videoExists && files.embeddedPlayback == .checking) {
+                // Black first: most files open at once, and a spinner would only flash.
+                DelayedProgressView(delay: DelayedProgressView.player)
             } else {
                 unavailable
             }
@@ -62,6 +64,7 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
         .inspector(isPresented: $workspace.showInspector) {
             PlayerInspector(
                 session: session, editing: transcriptEditing, screenTextEditing: screenTextEditing,
+                subtitlesInProgress: subtitlesInProgress,
                 request: workspace.inspectorRequest,
                 consumeRequest: { [workspace] id in workspace.consumeInspectorRequest(id: id) },
                 info: info
@@ -116,12 +119,28 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
         }
     }
 
+    /// The video's task is still making its subtitles: the transcript says which step
+    /// it is on, not that there are none. nil when no task runs.
+    private var subtitlesInProgress: TranscriptProgress? {
+        let processing = workspace.processing(for: itemID)
+        guard let state = processing?.state, state.isActive, state != .cancelling else { return nil }
+        let details = workspace.queueDetails(for: itemID)
+        let status = LibraryDisplay.status(processing, details: details, localizer: localizer)
+        // Paused or waiting for a slot: the status says it all, and nothing turns.
+        let isWorking = details?.isPaused != true && details?.isWaitingForSlot != true && state != .queued
+        return TranscriptProgress(
+            step: status.text,
+            detail: isWorking ? LibraryDisplay.liveDetail(details, localizer: localizer) : "",
+            isWorking: isWorking
+        )
+    }
+
     // MARK: Subtitle switch
 
     @ToolbarContentBuilder
     private var subtitleTools: some ToolbarContent {
         ToolbarItemGroup {
-            SubtitleModePicker(session: session)
+            SubtitleModePicker(session: session, inProgress: subtitlesInProgress?.step)
             SubtitleLayersMenu(session: session)
         }
     }
@@ -138,21 +157,36 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
     private var unavailable: some View {
         let processing = workspace.processing(for: itemID)
         let details = workspace.queueDetails(for: itemID)
-        return VStack(spacing: Spacing.xl) {
-            if LibraryDisplay.showsProgress(processing), let processing {
-                ProgressView(value: details?.isProgressIndeterminate == true ? nil : processing.progress)
-                    .progressViewStyle(.linear)
-                    .tint(details?.isPaused == true ? Color.secondary : Color.accentColor)
-                    .frame(width: 280)
+        let reason = PlayerUnavailableReason.decide(
+            files: files, processing: processing, details: details, failedToOpen: session.failedToOpen,
+            conversionKeptOriginal: item?.latestVersion?.playbackConversionKeptOriginal == true
+        )
+        let status = LibraryDisplay.status(processing, details: details, localizer: localizer)
+        let progress = shownProgress(reason, processing: processing, details: details)
+        let description = secondLine(reason, progress: progress, processing: processing, details: details)
+        return ContentUnavailableView {
+            Label {
+                Text(title(reason, status: status))
+            } icon: {
+                Image(systemName: symbol(reason, status: status))
             }
-            Text(explanation(processing, details))
-                .font(.title3.weight(.medium))
-                .monospacedDigit()
-                .multilineTextAlignment(.center)
-                .textSelection(.enabled)
-            actions
+        } description: {
+            VStack(spacing: Spacing.md) {
+                if let progress {
+                    ProgressView(value: progress.fraction)
+                        .progressViewStyle(.linear)
+                        .tint(details?.isPaused == true ? Color.secondary : Color.accentColor)
+                        .frame(width: 280)
+                }
+                if let description {
+                    Text(description)
+                        .monospacedDigit()
+                        .textSelection(.enabled)
+                }
+            }
+        } actions: {
+            actions(reason)
         }
-        .padding(Spacing.xxxl)
         .frame(maxWidth: 520)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
@@ -175,47 +209,146 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
         .environment(\.colorScheme, .dark)
     }
 
-    private func explanation(
-        _ processing: ProcessingSummary?, _ details: LibraryWorkspaceModel.LiveQueueDetails?
-    ) -> String {
-        // The codec's name means nothing here; the inspector keeps the format.
-        if files.videoExists, case .undecodable = files.embeddedPlayback {
-            return localizer.t(L.Library.pictureUndecodable)
-        }
-        if files.videoURL != nil, !files.videoExists, processing?.state == .completed {
-            return localizer.t(L.Library.videoMovedDetail)
-        }
-        if let problem = LibraryDisplay.problemDetail(processing, details: details, localizer: localizer) {
-            return problem
-        }
-        return LibraryDisplay.status(processing, details: details, localizer: localizer).text
+    private struct ShownProgress {
+        /// nil animates the bar.
+        let fraction: Double?
     }
 
-    private var actions: some View {
-        HStack(spacing: Spacing.lg) {
-            if files.videoExists, !files.externalPlayers.isEmpty {
-                Menu(localizer.t(L.Library.openWithOtherApp)) {
-                    ForEach(files.externalPlayers) { player in
-                        Button(player.name) { workspace.openSelectedVideo(with: player) }
+    /// A bar while something runs: the conversion, or the task the video waits for.
+    private func shownProgress(
+        _ reason: PlayerUnavailableReason,
+        processing: ProcessingSummary?,
+        details: LibraryWorkspaceModel.LiveQueueDetails?
+    ) -> ShownProgress? {
+        switch reason {
+        case .converting:
+            return ShownProgress(fraction: details?.backgroundConversionFraction ?? processing?.progress)
+        case .processing:
+            guard LibraryDisplay.showsProgress(processing), let processing else { return nil }
+            return ShownProgress(fraction: details?.isProgressIndeterminate == true ? nil : processing.progress)
+        case .undecodable, .unsupportedFormat, .cannotOpen, .fileMissing:
+            return nil
+        }
+    }
+
+    private func title(_ reason: PlayerUnavailableReason, status: LibraryStatusLine) -> String {
+        switch reason {
+        case .converting: return localizer.t(L.Library.playerConverting)
+        // The codec's name means nothing here; the inspector keeps the format.
+        case .undecodable: return localizer.t(L.Library.pictureUndecodable)
+        case .unsupportedFormat: return localizer.t(L.Library.playerUnsupportedFormat)
+        case .cannotOpen: return localizer.t(L.Library.playerCannotOpen)
+        case .fileMissing: return localizer.t(L.Library.playerFileMissing)
+        case .processing: return status.text
+        }
+    }
+
+    private func symbol(_ reason: PlayerUnavailableReason, status: LibraryStatusLine) -> String {
+        switch reason {
+        case .converting: return "arrow.triangle.2.circlepath"
+        case .undecodable, .unsupportedFormat, .cannotOpen: return "play.slash"
+        case .fileMissing: return "questionmark.folder"
+        case .processing: return status.symbol
+        }
+    }
+
+    /// How far it is and how long is left, in the card's words; or what helps.
+    private func secondLine(
+        _ reason: PlayerUnavailableReason,
+        progress: ShownProgress?,
+        processing: ProcessingSummary?,
+        details: LibraryWorkspaceModel.LiveQueueDetails?
+    ) -> String? {
+        switch reason {
+        case .converting, .processing:
+            if reason == .processing,
+               let problem = LibraryDisplay.problemDetail(processing, details: details, localizer: localizer) {
+                return problem
+            }
+            var parts: [String] = []
+            if let fraction = progress?.fraction, details?.isPaused != true {
+                parts.append(BrowseAccessibility.percent(fraction))
+            }
+            // A conversion behind another step has no time of its own.
+            if reason == .processing || details?.backgroundConversionFraction == nil,
+               let remaining = LibraryDisplay.remainingTime(details, localizer: localizer) {
+                parts.append(remaining)
+            }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        case .undecodable(let conversionFailed):
+            return conversionFailed ? localizer.t(L.Library.playerConversionFailed) : nil
+        case .unsupportedFormat, .cannotOpen, .fileMissing:
+            return nil
+        }
+    }
+
+    @ViewBuilder
+    private func actions(_ reason: PlayerUnavailableReason) -> some View {
+        Group {
+            switch reason {
+            case .converting, .undecodable, .unsupportedFormat, .cannotOpen:
+                if files.videoExists, !files.externalPlayers.isEmpty {
+                    Menu(localizer.t(L.Library.openWithOtherApp)) {
+                        ForEach(files.externalPlayers) { player in
+                            Button(player.name) { workspace.openSelectedVideo(with: player) }
+                        }
                     }
+                    .menuStyle(.button)
+                    .fixedSize()
+                } else if reason == .unsupportedFormat || reason == .cannotOpen, files.videoExists,
+                          let url = files.videoURL {
+                    Button(localizer.t(L.Library.openInDefaultApp)) { NSWorkspace.shared.open(url) }
+                } else if case .undecodable = reason, files.videoExists {
+                    // Nothing installed here can show this picture.
+                    Button(localizer.t(L.Library.revealInFinder)) { workspace.revealInFinder(itemID: itemID) }
                 }
-                .menuStyle(.button)
-                .fixedSize()
-            } else if files.videoExists, files.embeddedPlayback == .unavailable {
-                Button(localizer.t(L.Library.openInDefaultApp)) { workspace.play(itemID: itemID) }
-            } else if files.videoExists {
-                // Nothing installed here can show this picture.
-                Button(localizer.t(L.Library.revealInFinder)) { workspace.revealInFinder(itemID: itemID) }
-            } else if let action = workspace.primaryAction(for: itemID) {
-                Button(
-                    LibraryDisplay.actionTitle(
-                        action, componentsOutdated: workspace.componentsAreOutdated(for: itemID), localizer: localizer
-                    ),
-                    systemImage: LibraryDisplay.actionSymbol(action)
-                ) { browse.perform(action, on: itemID) }
+            case .fileMissing, .processing:
+                if let action = workspace.primaryAction(for: itemID) {
+                    Button(
+                        LibraryDisplay.actionTitle(
+                            action, componentsOutdated: workspace.componentsAreOutdated(for: itemID), localizer: localizer
+                        ),
+                        systemImage: LibraryDisplay.actionSymbol(action)
+                    ) { browse.perform(action, on: itemID) }
+                }
             }
         }
         .controlSize(.large)
+    }
+}
+
+/// Why the picture is not on the player page, checked in this order: a conversion
+/// that will make it playable, a picture this Mac cannot decode, a format the
+/// built-in player does not open, a file that would not open after all, a file
+/// that is gone, and last the task the video still waits for.
+enum PlayerUnavailableReason: Equatable {
+    case converting
+    /// `conversionFailed`: the playback conversion was tried and kept the original.
+    case undecodable(conversionFailed: Bool)
+    case unsupportedFormat
+    case cannotOpen
+    case fileMissing
+    case processing
+
+    @MainActor
+    static func decide(
+        files: LibraryWorkspaceModel.FileStatus,
+        processing: ProcessingSummary?,
+        details: LibraryWorkspaceModel.LiveQueueDetails?,
+        failedToOpen: Bool,
+        conversionKeptOriginal: Bool = false
+    ) -> PlayerUnavailableReason {
+        let converts = processing?.state == .transcoding || details?.backgroundConversionFraction != nil
+        // A paused conversion still makes the video playable once it goes on: the task's
+        // own line says it is paused, with Resume, rather than "this Mac cannot play it".
+        if converts { return details?.isPaused == true ? .processing : .converting }
+        if files.videoExists, case .undecodable = files.embeddedPlayback {
+            return .undecodable(conversionFailed: conversionKeptOriginal)
+        }
+        if files.videoExists, files.embeddedPlayback == .unavailable { return .unsupportedFormat }
+        if failedToOpen { return .cannotOpen }
+        if files.videoURL != nil, !files.videoExists, processing?.state == .completed { return .fileMissing }
+        return .processing
     }
 }
 
@@ -261,6 +394,8 @@ struct ResumeNoticeChip: View {
 /// video with burned subtitles it starts off and says why.
 struct SubtitleModePicker: View {
     let session: PlaybackSession
+    /// The step of the task still making the subtitles, said instead of "none".
+    var inProgress: String? = nil
     @EnvironmentObject private var localizer: Localizer
 
     var body: some View {
@@ -284,7 +419,7 @@ struct SubtitleModePicker: View {
     /// Only says why the switch is off or starts off; the segments name
     /// themselves.
     private var help: String? {
-        if session.subtitleState == .none { return localizer.t(L.Subtitles.noSubtitleHelp) }
+        if session.subtitleState == .none { return inProgress ?? localizer.t(L.Subtitles.noSubtitleHelp) }
         if session.videoHasBurnedSubtitles { return localizer.t(L.Subtitles.burnedVideoHelp) }
         return nil
     }

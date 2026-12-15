@@ -176,8 +176,9 @@ final class ClassifiedErrorTests: XCTestCase {
                     let label = "\(name) \(stage.rawValue) \(hasCookies)"
                     let typed = ViewModel.newDownloadIssue(for: wrapped, urlString: Self.youtube, title: "T")
                     let plain = ViewModel.newDownloadIssue(for: wrapped.legacy, urlString: Self.youtube, title: "T")
-                    if let text = LegacyTextFailureRouting.addCard(for: wrapped.legacy) {
-                        // The sentence the text routing made of it, now from the typed failure.
+                    if let text = LegacyTextFailureRouting.addCard(for: wrapped.legacy)?.withDownloaderTextInDetail() {
+                        // The sentence the text routing made of it, now from the typed failure,
+                        // with the downloader's own text moved to the detail.
                         XCTAssertEqual(
                             LegacyTextFailureRouting.AddCard(
                                 kind: typed.kind, reason: typed.reason, detail: typed.detail, recovery: typed.recovery

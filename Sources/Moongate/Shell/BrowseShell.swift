@@ -310,7 +310,7 @@ struct BrowseShell: View {
         }
         ToolbarSpacer(.fixed)
         ToolbarItemGroup {
-            ActivityButton(browse: browse, workspace: workspace, isPresented: $showsActivity)
+            ActivityButton(browse: browse, workspace: workspace, adds: adds, model: model, isPresented: $showsActivity)
             Button(localizer.t(L.Library.newDownload), systemImage: "plus") { presentAdd(with: nil) }
                 .help(localizer.t(L.Library.newDownload))
                 .popover(isPresented: addIsPresented, arrowEdge: .bottom) {
@@ -503,7 +503,11 @@ struct BrowseShell: View {
     private var emptyState: some View {
         switch emptyStateKind {
         case nil:
-            EmptyView()
+            // Reading a large library: nothing for half a second, then a plain spinner,
+            // so a slow read does not look like an empty library.
+            if !workspace.isLoaded {
+                DelayedProgressView(delay: DelayedProgressView.library)
+            }
         case .search(let text):
             ContentUnavailableView.search(text: text)
         case .filter(let destination):

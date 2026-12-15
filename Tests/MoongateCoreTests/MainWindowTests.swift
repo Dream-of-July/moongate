@@ -1,4 +1,5 @@
 import AVKit
+import MoongateCore
 import MoongateMobileCore
 import XCTest
 @testable import Moongate
@@ -87,11 +88,95 @@ final class MainWindowTests: XCTestCase {
         }
 
         XCTAssertEqual(title(.login(site: "example.com", url: nil)), localizer.t(L.Download.actionLogin))
-        XCTAssertEqual(title(.components), localizer.t(L.Download.actionCheckComponents))
+        // The fix says what it does: the app prepares the components again itself, or
+        // the component sheet installs them.
+        XCTAssertEqual(title(.components), localizer.t(L.Download.actionInstallComponents))
+        XCTAssertEqual(
+            PendingAddFix.title(for: .components, repairsAutomatically: true, localizer: localizer),
+            localizer.t(L.Download.actionRepairComponents)
+        )
+        XCTAssertEqual(
+            PendingAddFix.title(for: .components, componentsOutdated: true, repairsAutomatically: true, localizer: localizer),
+            localizer.t(L.Download.actionUpdateComponents)
+        )
         XCTAssertEqual(title(.translationSettings), localizer.t(L.Download.actionTranslationSettings))
         XCTAssertEqual(title(.localRecognition(queueID: UUID())), localizer.t(L.Download.actionOpenSettings))
         XCTAssertEqual(title(.cloudRecognition(queueID: UUID())), localizer.t(L.Download.actionOpenSettings))
         XCTAssertNil(title(.retry), "Retrying is the card's own action, not a separate fix")
         XCTAssertNil(title(.none))
+    }
+
+    // MARK: Player page without a picture
+
+    /// Why the picture is not there, in this order: a conversion that will make it
+    /// playable, a picture this Mac cannot decode, a format the player does not open,
+    /// a file that would not open after all, a file that is gone, and last the task
+    /// the video still waits for.
+    func testThePlayerPageSaysWhyThereIsNoPicture() {
+        typealias Reason = PlayerUnavailableReason
+        let video = URL(fileURLWithPath: "/nonexistent-player-page.mkv")
+        func files(_ playback: EmbeddedPlayback, exists: Bool = true) -> LibraryWorkspaceModel.FileStatus {
+            LibraryWorkspaceModel.FileStatus(videoURL: video, videoExists: exists, embeddedPlayback: playback)
+        }
+        func details(paused: Bool = false, conversion: Double? = nil) -> LibraryWorkspaceModel.LiveQueueDetails {
+            LibraryWorkspaceModel.LiveQueueDetails(
+                queueID: UUID(), speedText: nil, remainingSeconds: nil, remainingIsApproximate: false,
+                isEstimatingRemaining: false, isPaused: paused, isWaitingForSlot: false,
+                failureReason: nil, failureKind: nil, queuedReadiness: nil,
+                backgroundConversionFraction: conversion
+            )
+        }
+        let transcoding = ProcessingSummary(state: .transcoding, stage: .transcode, progress: 0.5)
+        let translating = ProcessingSummary(state: .translating, stage: .translate, progress: 0.5)
+        let completed = ProcessingSummary(state: .completed, stage: .complete, progress: 1)
+        let downloading = ProcessingSummary(state: .downloading, stage: .download, progress: 0.2)
+        let undecodable = files(.undecodable(codec: "av01"))
+
+        XCTAssertEqual(
+            Reason.decide(files: undecodable, processing: transcoding, details: details(), failedToOpen: false),
+            .converting
+        )
+        XCTAssertEqual(
+            Reason.decide(files: undecodable, processing: translating, details: details(conversion: 0.3), failedToOpen: false),
+            .converting, "Converting behind another step"
+        )
+        XCTAssertEqual(
+            Reason.decide(files: undecodable, processing: transcoding, details: details(paused: true), failedToOpen: false),
+            .processing, "Paused: the task says so, with Resume, not that this Mac cannot play it"
+        )
+        XCTAssertEqual(
+            Reason.decide(files: undecodable, processing: completed, details: nil, failedToOpen: false),
+            .undecodable(conversionFailed: false)
+        )
+        XCTAssertEqual(
+            Reason.decide(
+                files: undecodable, processing: completed, details: nil, failedToOpen: false, conversionKeptOriginal: true
+            ),
+            .undecodable(conversionFailed: true)
+        )
+        XCTAssertEqual(
+            Reason.decide(files: files(.unavailable), processing: completed, details: nil, failedToOpen: false),
+            .unsupportedFormat
+        )
+        XCTAssertEqual(
+            Reason.decide(files: files(.supported), processing: completed, details: nil, failedToOpen: true),
+            .cannotOpen
+        )
+        XCTAssertEqual(
+            Reason.decide(files: files(.supported, exists: false), processing: completed, details: nil, failedToOpen: false),
+            .fileMissing
+        )
+        XCTAssertEqual(
+            Reason.decide(files: LibraryWorkspaceModel.FileStatus(), processing: downloading, details: details(), failedToOpen: false),
+            .processing
+        )
+
+        let localizer = Localizer(language: .zhHans)
+        XCTAssertEqual(localizer.t(L.Library.playerConverting), "正在转换格式，完成后就能在这里播放")
+        XCTAssertEqual(localizer.t(L.Library.pictureUndecodable), "这台 Mac 播放不了这个视频的画面")
+        XCTAssertEqual(localizer.t(L.Library.playerConversionFailed), "格式没转换成功")
+        XCTAssertEqual(localizer.t(L.Library.playerUnsupportedFormat), "这个格式不能在这里播放")
+        XCTAssertEqual(localizer.t(L.Library.playerCannotOpen), "这个视频打不开")
+        XCTAssertEqual(localizer.t(L.Library.playerFileMissing), "找不到这个视频文件")
     }
 }

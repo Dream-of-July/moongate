@@ -13,12 +13,17 @@ final class ItemActionsTests: XCTestCase {
     private let failed = UUID()
     private let queued = UUID()
     private let fixable = UUID()
+    private let asking = UUID()
+    private let paid = UUID()
 
     /// `done`: finished, pinned, with a file and a link. `running`: a
     /// download. `failed`: a task that failed and can run again. `queued`: not
     /// started yet. `fixable`: components must be updated, then retried.
+    /// `asking`: stopped until the person says which subtitle to use. `paid`:
+    /// resumed after a force quit, waiting for a yes before translating again.
     private func facts() -> BrowseItemActions.Facts {
         let done = done, running = running, failed = failed, queued = queued, fixable = fixable
+        let asking = asking, paid = paid
         return BrowseItemActions.Facts(
             primaryAction: { id in
                 switch id {
@@ -27,6 +32,7 @@ final class ItemActionsTests: XCTestCase {
                 case failed: return .retry
                 case queued: return .start
                 case fixable: return .updateComponents
+                case paid: return .continuePaid(.translation)
                 default: return nil
                 }
             },
@@ -37,7 +43,8 @@ final class ItemActionsTests: XCTestCase {
             hasFile: { $0 == done || $0 == fixable },
             hasSourceLink: { $0 == done },
             isPinned: { $0 == done },
-            canTrash: { $0 != running && $0 != queued }
+            canTrash: { $0 != running && $0 != queued },
+            asksSubtitleSource: { $0 == asking }
         )
     }
 
@@ -80,6 +87,37 @@ final class ItemActionsTests: XCTestCase {
         XCTAssertEqual(commands(actions([fixable]).task), [.primary(.updateComponents), .retry])
         XCTAssertEqual(actions([fixable]).primary?.command, .primary(.updateComponents))
         XCTAssertNil(actions([failed]).primary)
+    }
+
+    func testATaskThatAsksWhichSubtitleOffersBothAnswersFirst() {
+        let result = actions([asking])
+        XCTAssertEqual(Array(commands(result.task).prefix(2)), [.useOwnSubtitles, .translateWithAI])
+        XCTAssertEqual(result.entry(.useOwnSubtitles)?.calls, [.chooseSubtitle(.platform, asking)])
+        XCTAssertEqual(result.entry(.translateWithAI)?.calls, [.chooseSubtitle(.ai, asking)])
+        XCTAssertNil(result.entry(.retry), "Answered by choosing, not retried")
+        XCTAssertNil(actions([asking, done]).entry(.useOwnSubtitles), "One video's question")
+        XCTAssertNil(actions([done]).entry(.useOwnSubtitles), "Nothing to ask")
+
+        let localizer = Localizer(language: .zhHans)
+        XCTAssertEqual(BrowseItemCommand.useOwnSubtitles.title(localizer: localizer), "用自带字幕")
+        XCTAssertEqual(BrowseItemCommand.translateWithAI.title(localizer: localizer), "用 AI 翻译")
+        let english = Localizer(language: .en)
+        XCTAssertEqual(BrowseItemCommand.useOwnSubtitles.title(localizer: english), "Use the Video’s Subtitles")
+        XCTAssertEqual(BrowseItemCommand.translateWithAI.title(localizer: english), "Translate with AI")
+    }
+
+    /// Retry would pay again just like Continue, without saying so: the one button
+    /// names the step it continues.
+    func testAPaidStepThatWaitsForAYesHasNoRetry() {
+        let result = actions([paid])
+        XCTAssertEqual(commands(result.task), [.primary(.continuePaid(.translation))])
+        XCTAssertNil(result.entry(.retry))
+        XCTAssertEqual(result.primary?.calls, [.perform(.continuePaid(.translation), paid)])
+        XCTAssertEqual(
+            BrowseItemCommand.primary(.continuePaid(.translation)).title(localizer: Localizer(language: .zhHans)),
+            "继续翻译"
+        )
+        XCTAssertEqual(actions([paid, failed]).entry(.retry)?.targets, [failed], "Several: not retried either")
     }
 
     func testEveryActionOfTheOldWindowIsStillOffered() {
@@ -342,7 +380,10 @@ final class BrowseAccessibilityTests: XCTestCase {
     func testAFailedCoverSaysWhatWentWrong() {
         let localizer = Localizer(language: .en)
         let failure = Failure(kind: .network, message: "No connection", action: .retry)
-        XCTAssertEqual(BrowseAccessibility.coverValue(card(failure: failure), localizer: localizer), "No connection")
+        // The status word the cover shows, then the sentence about it.
+        XCTAssertEqual(
+            BrowseAccessibility.coverValue(card(failure: failure), localizer: localizer), "Downloading, No connection"
+        )
         let paused = card(activity: .init(progress: 0.5, isPaused: true, detail: ""))
         XCTAssertEqual(BrowseAccessibility.coverValue(paused, localizer: localizer), "Downloading",
                        "A paused task's progress is not read as moving")

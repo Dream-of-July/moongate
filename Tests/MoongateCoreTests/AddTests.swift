@@ -442,9 +442,12 @@ final class AddTests: XCTestCase {
         XCTAssertEqual(PendingAddFix.call(for: local, entryID: UUID(), entries: [], ffmpegMissing: { false }), .localRecognition(queueID: localID))
         let cloud = NewDownloadIssue(url: "", host: "", reason: "", recovery: .cloudRecognition(queueID: cloudID), keepsLink: true)
         XCTAssertEqual(PendingAddFix.call(for: cloud, entryID: UUID(), entries: [], ffmpegMissing: { false }), .cloudRecognition(queueID: cloudID))
+        // An unsupported link would fail the same way again: double-clicking it only beeps,
+        // and its menu has no Retry.
         let none = NewDownloadIssue(url: "", host: "", reason: "", recovery: .none, keepsLink: true)
-        let noneID = UUID()
-        XCTAssertEqual(PendingAddFix.call(for: none, entryID: noneID, entries: [], ffmpegMissing: { false }), .retry(noneID))
+        XCTAssertEqual(PendingAddFix.call(for: none, entryID: UUID(), entries: [], ffmpegMissing: { false }), .unavailable)
+        XCTAssertFalse(PendingAddFix.canRetry(none))
+        XCTAssertTrue(PendingAddFix.canRetry(offline.failure!))
     }
 
     /// A queue whose links fail with `issue` until `fixed` is set.

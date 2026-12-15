@@ -3,7 +3,8 @@ import MoongateCore
 import SwiftUI
 
 /// The context menu of a link that is still being added: its fix, Retry,
-/// and the way out.
+/// and the way out. A link that is not supported gets no Retry: it would
+/// only fail again.
 struct PendingAddMenu: View {
     let entry: AddQueue.Entry
     let adds: AddQueue
@@ -12,10 +13,12 @@ struct PendingAddMenu: View {
 
     var body: some View {
         if case .failed(let issue) = entry.state {
-            if let title = PendingAddFix.title(for: issue, localizer: localizer) {
+            if let title = PendingAddFix.title(for: issue, adds: adds, model: model, localizer: localizer) {
                 Button(title) { PendingAddFix.perform(issue, entryID: entry.id, adds: adds, model: model) }
             }
-            Button(localizer.t(L.Common.retry)) { adds.retry(entry.id) }
+            if PendingAddFix.canRetry(issue) {
+                Button(localizer.t(L.Common.retry)) { adds.retry(entry.id) }
+            }
             Divider()
             copyLink
             Button(localizer.t(L.Add.remove)) { adds.remove(entry.id) }
@@ -52,21 +55,56 @@ enum PendingAddFix {
         case localRecognition(queueID: UUID)
         case cloudRecognition(queueID: UUID)
         case retry(UUID)
+        /// A link that is not supported: nothing helps, so nothing is done.
+        case unavailable
     }
 
-    /// The fix's title for a failed link. An outdated component is updated, so it says so;
-    /// a missing one keeps the wording that checks.
-    static func title(for issue: NewDownloadIssue, localizer: Localizer) -> String? {
-        title(for: issue.recovery, componentsOutdated: issue.kind == .componentOutdated, localizer: localizer)
+    /// Whether trying the link again could work. An unsupported link fails the same way.
+    static func canRetry(_ issue: NewDownloadIssue) -> Bool {
+        if case .none = issue.recovery { return false }
+        return true
+    }
+
+    /// The fix's title for a failed link, saying what the fix does. An outdated component
+    /// is updated; a missing one is prepared again by the app itself (`repair` is
+    /// automatic) or installed from the component sheet.
+    static func title(
+        for issue: NewDownloadIssue, repair: DownloadComponentRepair? = nil, localizer: Localizer
+    ) -> String? {
+        title(
+            for: issue.recovery, componentsOutdated: issue.kind == .componentOutdated,
+            repairsAutomatically: repair?.isAutomatic == true, localizer: localizer
+        )
+    }
+
+    /// The same, with the repair the click would make.
+    static func title(
+        for issue: NewDownloadIssue, adds: AddQueue, model: ViewModel, localizer: Localizer
+    ) -> String? {
+        let repair: DownloadComponentRepair?
+        if case .components = issue.recovery, issue.kind != .componentOutdated, adds.components != nil {
+            repair = DownloadComponentRepair.repair(for: issue) { model.components.isMergingFFmpegMissing() }
+        } else {
+            // Without component management the sheet is the only fix.
+            repair = nil
+        }
+        return title(for: issue, repair: repair, localizer: localizer)
     }
 
     static func title(
-        for recovery: NewDownloadIssue.Recovery, componentsOutdated: Bool = false, localizer: Localizer
+        for recovery: NewDownloadIssue.Recovery, componentsOutdated: Bool = false,
+        repairsAutomatically: Bool = false, localizer: Localizer
     ) -> String? {
         switch recovery {
         case .login: localizer.t(L.Download.actionLogin)
         case .components:
-            localizer.t(componentsOutdated ? L.Download.actionUpdateComponents : L.Download.actionCheckComponents)
+            if componentsOutdated {
+                localizer.t(L.Download.actionUpdateComponents)
+            } else if repairsAutomatically {
+                localizer.t(L.Download.actionRepairComponents)
+            } else {
+                localizer.t(L.Download.actionInstallComponents)
+            }
         case .translationSettings: localizer.t(L.Download.actionTranslationSettings)
         case .localRecognition, .cloudRecognition: localizer.t(L.Download.actionOpenSettings)
         case .retry, .none: nil
@@ -107,12 +145,15 @@ enum PendingAddFix {
             return .localRecognition(queueID: queueID)
         case .cloudRecognition(let queueID):
             return .cloudRecognition(queueID: queueID)
-        case .retry, .none:
+        case .retry:
             return .retry(entryID)
+        case .none:
+            return .unavailable
         }
     }
 
-    /// Double-clicking a failed card does the same as its first menu item.
+    /// Double-clicking a failed card does the same as its first menu item; on a link
+    /// nothing can help, it beeps.
     static func perform(_ issue: NewDownloadIssue, entryID: UUID, adds: AddQueue, model: ViewModel) {
         let retry: @MainActor ([UUID]) -> Void = { [weak adds] ids in adds?.retry(ids) }
         // Only asked for a failure that names no component and has no type: then no ffmpeg at
@@ -147,6 +188,8 @@ enum PendingAddFix {
             model.openCloudASRSettings(forQueuedTaskID: queueID)
         case .retry(let id):
             adds.retry(id)
+        case .unavailable:
+            NSSound.beep()
         }
     }
 
