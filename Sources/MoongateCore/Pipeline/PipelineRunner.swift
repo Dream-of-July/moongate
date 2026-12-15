@@ -3145,15 +3145,15 @@ public final class PipelineRunner {
         switch stage {
         case .translation:
             return CoreL10n.text(
-                en: "Moongate closed before the translation finished. Continue translates again with your translation service, which may cost money.",
-                zhHans: "月之门上次意外关闭时翻译还没完成。点「继续」会重新调用翻译服务，可能产生费用。",
-                zhHant: "月之門上次意外關閉時翻譯還沒完成。點「繼續」會重新呼叫翻譯服務，可能產生費用。"
+                en: "The last translation didn’t finish. Continuing calls the translation service again, which may cost money.",
+                zhHans: "上次翻译没做完。继续会再调用一次翻译服务，可能收费。",
+                zhHant: "上次翻譯沒做完。繼續會再呼叫一次翻譯服務，可能收費。"
             )
         case .cloudRecognition:
             return CoreL10n.text(
-                en: "Moongate closed before cloud recognition finished. Continue uploads the audio and recognizes it again, which may cost money.",
-                zhHans: "月之门上次意外关闭时云端识别还没完成。点「继续」会重新上传音频识别，可能产生费用。",
-                zhHant: "月之門上次意外關閉時雲端識別還沒完成。點「繼續」會重新上傳音訊識別，可能產生費用。"
+                en: "The last cloud recognition didn’t finish. Continuing uploads the audio again, which may cost money.",
+                zhHans: "上次云端识别没做完。继续会重新上传音频，可能收费。",
+                zhHant: "上次雲端識別沒做完。繼續會重新上傳音訊，可能收費。"
             )
         }
     }
