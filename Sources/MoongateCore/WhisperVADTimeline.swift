@@ -90,10 +90,18 @@ public struct WhisperVADTimeline: Equatable, Sendable {
         return last.originalEnd - last.processedEnd
     }
 
-    /// Maps a shortened-clock time to the original clock. Inside a chunk this is whisper.cpp's own
-    /// linear map. In the inserted silence between two chunks whisper.cpp interpolates across the
-    /// whole removed gap; a word edge there is snapped instead (a start to the next chunk's start,
-    /// an end to the previous chunk's end), so a word never stretches over silence it did not hear.
+    /// Maps a shortened-clock time to the original clock. Inside a chunk the chunk's whole span
+    /// (speech plus its overlap tail) is scaled onto the speech span. That is NOT exactly what
+    /// whisper.cpp does: its segment times are a plain shift (`originalStart + (value -
+    /// processedStart)`, the overlap tail landing after the speech end), checked on 1.8.6 against
+    /// a 48-minute talk (segment ends equal the shifted last-token ends; the scaled map is up to
+    /// 0.10 s early near a chunk's end). The scaled map is kept on purpose: every timing constant
+    /// and profile decision since was measured on it, and the plain shift measured worse against
+    /// human captions on the timing regression samples (ends 0.05–0.10 s later, one TED talk read as
+    /// lyrics). Switching means re-tuning the speech onset / hold and the detector together.
+    /// In the inserted silence between two chunks whisper.cpp interpolates across the whole removed
+    /// gap; a word edge there is snapped instead (a start to the next chunk's start, an end to the
+    /// previous chunk's end), so a word never stretches over silence it did not hear.
     public func originalSeconds(processed value: Double, edge: Edge) -> Double {
         guard let first = chunks.first, let last = chunks.last else { return value }
         if value <= first.processedStart { return first.originalStart - (first.processedStart - value) }

@@ -78,7 +78,9 @@ public sealed class WhisperVadTimeline
     public double RemovedSeconds => Chunks.Count == 0 ? 0 : Chunks[^1].OriginalEnd - Chunks[^1].ProcessedEnd;
 
     /// <summary>
-    /// Maps a shortened-clock time to the original clock. Inside a chunk: whisper.cpp's linear map.
+    /// Maps a shortened-clock time to the original clock. Inside a chunk the chunk's span (speech
+    /// plus overlap) is scaled onto the speech span: deliberately not whisper.cpp's plain shift,
+    /// because the timing constants were measured on this map (see the Swift comment).
     /// In the inserted silence between two chunks a start snaps to the next chunk's start and an
     /// end to the previous chunk's end, so a word never stretches over silence it did not hear.
     /// </summary>
