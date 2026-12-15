@@ -364,6 +364,63 @@ final class RecognitionModelsTests: XCTestCase {
         XCTAssertEqual(RecognitionModelPresentation.estimatedMemoryMB(fileSizeBytes: 1_048_576_000), 1_812)
     }
 
+    /// The list draws speed as 1–4 bolts and accuracy as 1–4 dots instead of a note in
+    /// words; screen readers still hear the note.
+    func testEveryBuiltInModelHasASpeedAndAnAccuracyLevel() throws {
+        let expected: [String: (speed: Int, accuracy: Int)] = [
+            "whisper.cpp:tiny-q5_1": (4, 1), "whisper.cpp:tiny-q8_0": (4, 1),
+            "whisper.cpp:base-q5_1": (4, 2), "whisper.cpp:base-q8_0": (4, 2),
+            "whisper.cpp:small-q5_1": (3, 2), "whisper.cpp:small-q8_0": (3, 2), "whisper.cpp:small.en-q5_1": (3, 2),
+            "whisper.cpp:medium-q5_0": (2, 3),
+            "whisper.cpp:large-v3-turbo-q5_0": (3, 3),
+            "whisper.cpp:large-v3-q5_0": (1, 4), "whisper.cpp:large-v3": (1, 4),
+        ]
+        XCTAssertEqual(Set(RecognitionModelPresentation.builtIn.map(\.id)), Set(expected.keys))
+        for model in RecognitionModelPresentation.builtIn {
+            let levels = try XCTUnwrap(expected[model.id], model.id)
+            XCTAssertEqual(model.speed, levels.speed, model.id)
+            XCTAssertEqual(model.accuracy, levels.accuracy, model.id)
+            XCTAssertTrue((1...4).contains(model.speed), model.id)
+            XCTAssertTrue((1...4).contains(model.accuracy), model.id)
+        }
+        // Every model in the manifest has levels: none is left to fall back to words.
+        for model in ASRModelManifest.recommendedWhisperCpp.models {
+            XCTAssertNotNil(RecognitionModelPresentation.builtIn(id: model.id), model.id)
+        }
+        // Faster models are never also rated more accurate than slower ones in the main list.
+        let listed = RecognitionModelPresentation.builtIn.filter(\.listedByDefault)
+        for a in listed { for b in listed where a.speed > b.speed {
+            XCTAssertLessThanOrEqual(a.accuracy, b.accuracy, "\(a.id) vs \(b.id)")
+        } }
+
+        // The rows carry the levels; the sentence stays for screen readers.
+        let manifest = ASRModelManifest.recommendedWhisperCpp
+        let store = ASRModelStore(directoryURL: directory, availableCapacityProvider: { _ in 1 << 40 })
+        let entries = try manifest.models.map { ASRModelCatalogEntry(model: $0, status: try store.status(for: $0)) }
+        let t: (String) -> String = { LocalizedStrings.string($0, language: .zhHans) }
+        let rows = RecognitionModelRow.builtInRows(
+            entries: entries, recommendedID: "", physicalMemoryBytes: 16 << 30, t: t, formatSize: { "\($0 / 1_000_000) MB" }
+        )
+        let small = try XCTUnwrap(rows.first { $0.id == "whisper.cpp:small-q5_1" })
+        XCTAssertEqual(small.speed, 3)
+        XCTAssertEqual(small.accuracy, 2)
+        XCTAssertFalse(small.isEnglishOnly)
+        XCTAssertEqual(small.sizeText, "190 MB")
+        XCTAssertTrue(small.summary.contains("均衡"), "the old note is what screen readers say")
+        for row in rows {
+            XCTAssertNotNil(row.speed, row.id)
+            XCTAssertNotNil(row.accuracy, row.id)
+        }
+
+        // The page draws them as symbols, and keeps the words for screen readers.
+        let components = try String(contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/SettingsComponents.swift"))
+        XCTAssertTrue(components.contains("\"bolt.fill\""))
+        XCTAssertTrue(components.contains(".accessibilityLabel(accessibilityText)"))
+        let page = try String(contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/SettingsRecognitionPane.swift"))
+        XCTAssertTrue(page.contains("RecognitionModelTraitsLine("))
+        XCTAssertTrue(page.contains("accessibilityText: row.isRecommended ? row.summary"))
+    }
+
     // MARK: - The page itself
 
     func testTheRecognitionPageListsModelsWithNativeControlsAndConfirmsDeletes() throws {
@@ -382,8 +439,13 @@ final class RecognitionModelsTests: XCTestCase {
 
         let subtitles = try String(contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/SettingsSubtitlesPane.swift"))
         let section = try XCTUnwrap(body(of: "private var recognitionSection", in: subtitles))
-        XCTAssertTrue(section.contains("selectedPane = .recognition"), "Manage… opens the Recognition page, no sheet")
-        XCTAssertTrue(section.contains("currentRecognitionModelName"))
+        // One row says which model is in use; its arrow opens the Recognition page, no sheet.
+        // No second "识别模型" row repeats it.
+        XCTAssertTrue(section.contains("localRecognitionRow"))
+        XCTAssertFalse(section.contains("L.Models.rowTitle"))
+        let row = try XCTUnwrap(body(of: "private var localRecognitionRow", in: subtitles))
+        XCTAssertTrue(row.contains("selectedPane = .recognition"), "the arrow opens the Recognition page, no sheet")
+        XCTAssertTrue(row.contains("currentRecognitionModelName"))
     }
 
     // MARK: - Reprocessing with another model

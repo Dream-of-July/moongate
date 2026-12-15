@@ -11,7 +11,12 @@ struct RecognitionModelPresentation: Equatable {
     let name: String
     let nameIsKey: Bool
     let languageKey: String
+    /// Said in words only to screen readers: on screen the two ratings below stand for it.
     let noteKey: String
+    /// How fast, 1 (slowest) to 4 (fastest): drawn as that many bolts.
+    let speed: Int
+    /// How accurate, 1 to 4: drawn as that many filled dots.
+    let accuracy: Int
     /// Older variants stay out of the list unless they are already installed.
     let listedByDefault: Bool
 
@@ -27,27 +32,38 @@ struct RecognitionModelPresentation: Equatable {
     /// Built-in models in the order they are listed: smallest first.
     static let builtIn: [RecognitionModelPresentation] = [
         .init(id: "whisper.cpp:tiny-q5_1", name: "Tiny", nameIsKey: false,
-              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteFastest, listedByDefault: true),
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteFastest,
+              speed: 4, accuracy: 1, listedByDefault: true),
         .init(id: "whisper.cpp:tiny-q8_0", name: "Tiny q8_0", nameIsKey: false,
-              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteFastest, listedByDefault: false),
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteFastest,
+              speed: 4, accuracy: 1, listedByDefault: false),
         .init(id: "whisper.cpp:base-q5_1", name: "Base", nameIsKey: false,
-              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteVeryFast, listedByDefault: true),
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteVeryFast,
+              speed: 4, accuracy: 2, listedByDefault: true),
         .init(id: "whisper.cpp:base-q8_0", name: "Base q8_0", nameIsKey: false,
-              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteVeryFast, listedByDefault: false),
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteVeryFast,
+              speed: 4, accuracy: 2, listedByDefault: false),
         .init(id: "whisper.cpp:small-q5_1", name: "Small", nameIsKey: false,
-              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteBalanced, listedByDefault: true),
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteBalanced,
+              speed: 3, accuracy: 2, listedByDefault: true),
         .init(id: "whisper.cpp:small-q8_0", name: "Small q8_0", nameIsKey: false,
-              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteBalanced, listedByDefault: false),
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteBalanced,
+              speed: 3, accuracy: 2, listedByDefault: false),
         .init(id: "whisper.cpp:small.en-q5_1", name: "Small", nameIsKey: false,
-              languageKey: L.Models.languageEnglish, noteKey: L.Models.noteBalanced, listedByDefault: false),
+              languageKey: L.Models.languageEnglish, noteKey: L.Models.noteBalanced,
+              speed: 3, accuracy: 2, listedByDefault: false),
         .init(id: "whisper.cpp:medium-q5_0", name: "Medium", nameIsKey: false,
-              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteMoreAccurate, listedByDefault: true),
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteMoreAccurate,
+              speed: 2, accuracy: 3, listedByDefault: true),
         .init(id: "whisper.cpp:large-v3-turbo-q5_0", name: "Large v3 Turbo", nameIsKey: false,
-              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteAccurateFast, listedByDefault: true),
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteAccurateFast,
+              speed: 3, accuracy: 3, listedByDefault: true),
         .init(id: "whisper.cpp:large-v3-q5_0", name: "Large v3", nameIsKey: false,
-              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteMostAccurate, listedByDefault: true),
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteMostAccurate,
+              speed: 1, accuracy: 4, listedByDefault: true),
         .init(id: "whisper.cpp:large-v3", name: L.Models.nameLargeV3Full, nameIsKey: true,
-              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteMostAccurateSlowest, listedByDefault: true),
+              languageKey: L.Models.languageMultilingual, noteKey: L.Models.noteMostAccurateSlowest,
+              speed: 1, accuracy: 4, listedByDefault: true),
     ]
 
     static func builtIn(id: String) -> RecognitionModelPresentation? {
@@ -99,11 +115,20 @@ struct RecognitionModelRow: Identifiable, Equatable {
     let entry: ASRModelCatalogEntry
     let name: String
     /// "Multilingual · Balanced · 190 MB"; on a Mac with little memory for the model the
-    /// middle part says so instead.
+    /// middle part says so instead. On screen a built-in model shows it as marks (a globe,
+    /// bolts, dots); this sentence is what screen readers say.
     let summary: String
     let isRecommended: Bool
     let isMemoryTight: Bool
     let isCustom: Bool
+    /// Built-in models only: 1–4 bolts and 1–4 dots. Nil for an added model, which
+    /// says where it came from in words.
+    var speed: Int? = nil
+    var accuracy: Int? = nil
+    /// Only English, not every language: marked "EN" instead of a globe.
+    var isEnglishOnly = false
+    /// "190 MB".
+    var sizeText = ""
 
     var id: String { entry.id }
 
@@ -128,7 +153,11 @@ struct RecognitionModelRow: Identifiable, Equatable {
                 summary: "\(t(presentation.languageKey)) · \(note) · \(formatSize(entry.sizeBytes))",
                 isRecommended: entry.id == recommendedID && !tight,
                 isMemoryTight: tight,
-                isCustom: false
+                isCustom: false,
+                speed: presentation.speed,
+                accuracy: presentation.accuracy,
+                isEnglishOnly: presentation.languageKey == L.Models.languageEnglish,
+                sizeText: formatSize(entry.sizeBytes)
             )
         }
     }
@@ -157,7 +186,8 @@ struct RecognitionModelRow: Identifiable, Equatable {
                 summary: "\(note) · \(formatSize(model.sizeBytes))",
                 isRecommended: false,
                 isMemoryTight: tight,
-                isCustom: true
+                isCustom: true,
+                sizeText: formatSize(model.sizeBytes)
             )
         }
     }

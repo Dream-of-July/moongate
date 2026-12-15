@@ -53,13 +53,19 @@ extension SettingsView {
                 }
             }
         } label: {
-            VStack(alignment: .leading, spacing: Spacing.xxs) {
+            // 状态不再写一行字：已登录时名称旁一个绿勾，按钮（退出登录 / 登录…）本身也说明了状态。
+            HStack(spacing: Spacing.xs) {
                 Text(siteDisplayName(site))
-                Text(localizer.t(isSignedIn ? L.Settings.loginStatusSignedIn : L.Settings.loginStatusSignedOut))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                if isSignedIn {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .imageScale(.small)
+                        .help(localizer.t(L.Settings.loginStatusSignedIn))
+                        .accessibilityHidden(true)
+                }
             }
         }
+        .accessibilityValue(localizer.t(isSignedIn ? L.Settings.loginStatusSignedIn : L.Settings.loginStatusSignedOut))
     }
 
     private func siteDisplayName(_ site: CookieSite) -> String {

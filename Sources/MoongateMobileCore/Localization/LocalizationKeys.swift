@@ -103,6 +103,8 @@ public enum L {
         public static let translationPlanningHelp = "L.Settings.TranslationPlanningHelp"
         public static let sourceLanguageHelp = "L.Settings.SourceLanguageHelp"
         public static let localRecognitionRow = "L.Settings.LocalRecognitionRow"
+        /// The lock beside it: what the old footer said in a sentence.
+        public static let localRecognitionPrivacy = "L.Settings.LocalRecognitionPrivacy"
         public static let advancedSection = "L.Settings.AdvancedSection"
         public static let openNotificationSettings = "L.Settings.OpenNotificationSettings"
         public static let notificationsOff = "L.Settings.NotificationsOff"
@@ -1092,6 +1094,11 @@ public enum L {
         public static let originalMissingUsesCurrent = "L.Models.OriginalMissingUsesCurrent"
         public static let reprocessEditsNote = "L.Models.ReprocessEditsNote"
         public static let inspectorRecognition = "L.Models.InspectorRecognition"
+        /// The model list draws speed and accuracy as marks; these name them in tooltips.
+        public static let speedRating = "L.Models.SpeedRating"
+        public static let accuracyRating = "L.Models.AccuracyRating"
+        /// The arrow beside the model in use (Subtitles) and the models' size (Storage).
+        public static let manageInRecognition = "L.Models.ManageInRecognition"
     }
 
     /// The Mac's home page: a large picture, then shelves of videos.

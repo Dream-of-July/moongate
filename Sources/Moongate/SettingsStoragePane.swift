@@ -47,7 +47,7 @@ extension SettingsView {
                 .fixedSize()
                 .help(DownloadsFolder.displayPath(draftDownloadsFolder))
             } label: {
-                Text(localizer.t(L.Settings.saveLocation))
+                Label(localizer.t(L.Settings.saveLocation), systemImage: "folder")
                 Text(storageSizes["downloads"].map { localizer.t(L.Settings.storageUsed, formattedSize($0)) }
                     ?? localizer.t(L.Settings.storageCalculating))
             }
@@ -135,17 +135,30 @@ extension SettingsView {
             .filter { $0.managedID != nil }
         return VStack(alignment: .leading, spacing: Spacing.xs) {
             LabeledContent {
+                // 两个图标按钮：立即检查、详细信息（文字在悬停和读屏里）。
                 HStack(spacing: Spacing.md) {
-                    Button(localizer.t(L.Components.checkNow)) {
+                    Button {
                         Task { await checkAllComponentsNow(rows) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .imageScale(.large)
                     }
+                    .buttonStyle(.borderless)
+                    .help(localizer.t(L.Components.checkNow))
+                    .accessibilityLabel(localizer.t(L.Components.checkNow))
                     .disabled(service.manualOperation != nil || !rows.contains(where: \.canCheckNow))
-                    Button(localizer.t(L.Components.details)) {
+                    Button {
                         showComponentDetails = true
+                    } label: {
+                        Image(systemName: "info.circle")
+                            .imageScale(.large)
                     }
+                    .buttonStyle(.borderless)
+                    .help(localizer.t(L.Components.details).replacingOccurrences(of: "…", with: ""))
+                    .accessibilityLabel(localizer.t(L.Components.details).replacingOccurrences(of: "…", with: ""))
                 }
             } label: {
-                Text(localizer.t(L.Components.sectionTitle))
+                Label(localizer.t(L.Components.sectionTitle), systemImage: "shippingbox")
                 Text(DownloadComponentRowState.summary(rows: rows, t: { localizer.t($0) }, formatDate: componentCheckDate))
             }
             if service.manualOperation != nil {
@@ -221,15 +234,19 @@ extension SettingsView {
     /// 能腾的只有这两样：识别模型在「语音识别」页管，这里给个入口；字幕缓存只能在这里清。
     private var storageSection: some View {
         Section {
+            // 模型只在「语音识别」页管：这里只有大小和一个过去的箭头。
             storageRow(
                 title: localizer.t(L.Settings.storageLocalRecognitionFiles),
+                systemImage: "waveform",
                 size: storageSizes.isEmpty ? nil : localRecognitionStorageBytes,
-                actionTitle: localizer.t(L.Models.manage),
+                actionTitle: localizer.t(L.Models.manageInRecognition),
+                actionSymbol: "arrow.forward.circle",
                 actionNeedsContent: false,
                 action: { selectedPane = .recognition }
             )
             storageRow(
                 title: localizer.t(L.Settings.storageCache),
+                systemImage: "internaldrive",
                 size: storageSizes["cache"],
                 actionTitle: localizer.t(L.Settings.storageClearCacheEllipsis),
                 action: { showClearCacheConfirm = true }
@@ -256,12 +273,14 @@ extension SettingsView {
 
     private func storageRow(
         title: String,
+        systemImage: String,
         size: Int64?,
         actionTitle: String?,
+        actionSymbol: String? = nil,
         actionNeedsContent: Bool = true,
         action: (() -> Void)?
     ) -> some View {
-        LabeledContent(title) {
+        LabeledContent {
             HStack(spacing: Spacing.lg) {
                 if let size {
                     Text(formattedSize(size))
@@ -270,11 +289,23 @@ extension SettingsView {
                     Text(localizer.t(L.Settings.storageCalculating))
                 }
                 if let action, let actionTitle {
-                    // 行内按钮只是打开确认框，红色的「破坏性」样式留给确认框里的按钮。
-                    Button(actionTitle, action: action)
-                        .disabled(actionNeedsContent && (size ?? 0) == 0)
+                    if let actionSymbol {
+                        Button(action: action) {
+                            Image(systemName: actionSymbol)
+                                .imageScale(.large)
+                        }
+                        .buttonStyle(.borderless)
+                        .help(actionTitle)
+                        .accessibilityLabel(actionTitle)
+                    } else {
+                        // 行内按钮只是打开确认框，红色的「破坏性」样式留给确认框里的按钮。
+                        Button(actionTitle, action: action)
+                            .disabled(actionNeedsContent && (size ?? 0) == 0)
+                    }
                 }
             }
+        } label: {
+            Label(title, systemImage: systemImage)
         }
     }
 

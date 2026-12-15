@@ -62,6 +62,72 @@ struct SettingsWarningLine: View {
     }
 }
 
+// MARK: - 识别模型的特点
+
+/// 一个内置模型的特点，用记号代替说明文字：语言（地球 = 多语言，EN = 只支持英语）、
+/// 速度（亮几个闪电）、准确度（亮几个圆点）、大小，推荐的那个带一颗星。
+/// 读屏读的是原来那句话（`accessibilityText`），记号本身不读。
+struct RecognitionModelTraitsLine: View {
+    let isEnglishOnly: Bool
+    let languageName: String
+    let speed: Int
+    let accuracy: Int
+    let sizeText: String
+    let isRecommended: Bool
+    let speedName: String
+    let accuracyName: String
+    let recommendedName: String
+    let accessibilityText: String
+
+    static let scale = 4
+
+    var body: some View {
+        HStack(spacing: Spacing.md) {
+            Group {
+                if isEnglishOnly {
+                    Text(verbatim: "EN")
+                        .font(.caption2.weight(.semibold))
+                } else {
+                    Image(systemName: "globe")
+                }
+            }
+            .help(languageName)
+            RecognitionModelRating(level: speed, filled: "bolt.fill", empty: "bolt")
+                .help(speedName)
+            RecognitionModelRating(level: accuracy, filled: "circle.fill", empty: "circle")
+                .help(accuracyName)
+            Text(sizeText)
+                .monospacedDigit()
+            if isRecommended {
+                Image(systemName: "star.fill")
+                    .foregroundStyle(.yellow)
+                    .help(recommendedName)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
+    }
+}
+
+/// 1–4 级：亮的用实心符号，其余用空心、更淡。
+struct RecognitionModelRating: View {
+    let level: Int
+    let filled: String
+    let empty: String
+
+    var body: some View {
+        HStack(spacing: 1) {
+            ForEach(0..<RecognitionModelTraitsLine.scale, id: \.self) { index in
+                Image(systemName: index < level ? filled : empty)
+                    .foregroundStyle(index < level ? AnyShapeStyle(.secondary) : AnyShapeStyle(.quaternary))
+            }
+        }
+        .imageScale(.small)
+    }
+}
+
 // MARK: - 翻译服务编辑器
 
 enum SettingsServiceCheckState: Equatable {

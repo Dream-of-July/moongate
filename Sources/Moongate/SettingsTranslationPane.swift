@@ -72,10 +72,12 @@ extension SettingsView {
     private var translationServiceSection: some View {
         Section {
             targetLanguagePicker
-            Picker(localizer.t(L.Settings.translationService), selection: translationProviderBinding) {
+            Picker(selection: translationProviderBinding) {
                 ForEach(offeredTranslationProviders) { provider in
                     Text(localizer.t(provider.localizationKey)).tag(provider)
                 }
+            } label: {
+                Label(localizer.t(L.Settings.translationService), systemImage: "character.bubble")
             }
             if selectedTranslationProvider == .apple {
                 appleTranslationStatusRow
@@ -86,9 +88,10 @@ extension SettingsView {
         } header: {
             Text(localizer.t(L.Settings.translationSection))
         } footer: {
-            Text(localizer.t(selectedTranslationProvider == .apple
-                ? L.Settings.translationAppleFooter
-                : L.Settings.translationServiceFooter))
+            // 系统翻译不用说明（选项名已经写着「本机」）；API 服务说一句密钥存在哪里。
+            if selectedTranslationProvider != .apple {
+                Text(localizer.t(L.Settings.translationServiceFooter))
+            }
         }
     }
 
@@ -382,10 +385,10 @@ extension SettingsView {
             Text(localizer.t(L.PlatformSubtitles.settingUsePlatform)).tag(PlatformTargetSubtitlePreference.usePlatform)
             Text(localizer.t(L.PlatformSubtitles.settingAITranslate)).tag(PlatformTargetSubtitlePreference.aiTranslate)
         } label: {
-            Text(localizer.t(
+            Label(localizer.t(
                 L.PlatformSubtitles.settingTitle,
                 PlatformSubtitleWording.languageName(draft.translationTargetLanguage, localizer: localizer)
-            ))
+            ), systemImage: "text.bubble")
             Text(localizer.t(L.PlatformSubtitles.settingFooter))
         }
     }
@@ -412,8 +415,8 @@ extension SettingsView {
                 Text(preferredSourceLanguageLabel(option.code)).tag(option.code)
             }
         } label: {
+            // 「自动（推荐）」已经说明什么时候不用改，不再另写一行。
             Text(localizer.t(L.Settings.defaultSourceLanguage))
-            Text(localizer.t(L.Settings.sourceLanguageHelp))
         }
         Toggle(isOn: $draft.smartTranslationPromptsEnabled) {
             Text(localizer.t(L.Settings.smartTranslationPrompts))

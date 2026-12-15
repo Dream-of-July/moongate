@@ -73,16 +73,27 @@ extension SettingsView {
                 Text(localizer.t(L.Models.importing))
                     .foregroundStyle(.secondary)
             }
-            Menu(localizer.t(L.Models.addMenu)) {
-                Button(localizer.t(L.Models.addFile)) {
+            // 一个加号：添加模型只有这两种方式，菜单项自己说明。
+            Menu {
+                Button {
                     chooseRecognitionModelFile()
+                } label: {
+                    Label(localizer.t(L.Models.addFile), systemImage: "doc")
                 }
-                Button(localizer.t(L.Models.addLink)) {
+                Button {
                     modelLinkImport = RecognitionModelLinkImport()
+                } label: {
+                    Label(localizer.t(L.Models.addLink), systemImage: "link")
                 }
                 .disabled(localRecognitionDownload.isRunning)
+            } label: {
+                Image(systemName: "plus")
+                    .accessibilityLabel(addRecognitionModelTitle)
             }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
             .fixedSize()
+            .help(addRecognitionModelTitle)
             .disabled(modelImportInProgress)
         }
         .sheet(isPresented: modelLinkImportBinding) {
@@ -102,6 +113,11 @@ extension SettingsView {
             )
             .environmentObject(localizer)
         }
+    }
+
+    /// "添加模型", without the ellipsis a menu title carries.
+    private var addRecognitionModelTitle: String {
+        localizer.t(L.Models.addMenu).replacingOccurrences(of: "…", with: "")
     }
 
     // MARK: 自己添加的模型
@@ -301,7 +317,7 @@ extension SettingsView {
                 }
             case .failed:
                 HStack(spacing: Spacing.sm) {
-                    Button(localizer.t(L.Common.retry)) {
+                    recognitionModelIconButton(L.Common.retry, systemImage: "arrow.clockwise") {
                         retryLocalRecognitionInstall()
                     }
                     cancelDownloadButton {
@@ -349,7 +365,7 @@ extension SettingsView {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [UTType(filenameExtension: "bin") ?? .data]
-        panel.prompt = localizer.t(L.Models.addMenu).replacingOccurrences(of: "…", with: "")
+        panel.prompt = addRecognitionModelTitle
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             Task { @MainActor in
@@ -400,7 +416,7 @@ extension SettingsView {
 
     // MARK: 模型列表
 
-    /// 每个模型一行：名称、语言 · 说明 · 大小，行尾是这一刻能做的那一件事。
+    /// 每个模型一行：名称，下面是语言、速度、准确度和大小的记号；行尾是这一刻能做的那一件事。
     private var recognitionModelListSection: some View {
         Section {
             if let snapshot = recognitionModels.snapshot {
@@ -426,12 +442,8 @@ extension SettingsView {
         } header: {
             Text(localizer.t(L.Models.sectionTitle))
         } footer: {
-            VStack(alignment: .leading, spacing: Spacing.xs) {
-                Text(localizer.t(L.Models.footer))
-                if let bytes = recognitionModels.snapshot?.installedBytes, bytes > 0 {
-                    Text(localizer.t(L.Models.totalSize, formattedModelSize(bytes)))
-                }
-            }
+            // 已下载的模型一共多大，在「存储与组件」里说，这里不重复。
+            Text(localizer.t(L.Models.footer))
         }
         .task(id: localASRModelCatalogVersion) {
             recognitionModels.reload(directoryURL: localASRModelStoreURL)
@@ -467,6 +479,7 @@ extension SettingsView {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
+                    .help(localizer.t(L.Models.moreActions))
                 }
             }
         } label: {
@@ -482,8 +495,8 @@ extension SettingsView {
         }
     }
 
-    /// 「语言 · 说明 · 大小」，推荐的那个末尾接「 · 推荐」。放不下（空间不够）或这台 Mac 内存偏小时，
-    /// 这一行带一个橙色三角：颜色只上图标，文字用默认色。
+    /// 内置模型用记号（地球或 EN、闪电、圆点、大小，推荐的带星）；自己添加的模型说它从哪来。
+    /// 放不下（空间不够）或这台 Mac 内存偏小时，整行是橙色三角加文字：颜色只上图标。
     @ViewBuilder
     private func recognitionModelSummary(_ row: RecognitionModelRow) -> some View {
         if !row.entry.isInstalled, row.entry.installState == .insufficientDiskSpace,
@@ -494,8 +507,22 @@ extension SettingsView {
             ))
         } else if row.isMemoryTight {
             SettingsWarningLine(text: row.summary)
+        } else if let speed = row.speed, let accuracy = row.accuracy {
+            let recommended: String = localizer.t(L.Models.recommended)
+            RecognitionModelTraitsLine(
+                isEnglishOnly: row.isEnglishOnly,
+                languageName: localizer.t(row.isEnglishOnly ? L.Models.languageEnglish : L.Models.languageMultilingual),
+                speed: speed,
+                accuracy: accuracy,
+                sizeText: row.sizeText,
+                isRecommended: row.isRecommended,
+                speedName: localizer.t(L.Models.speedRating),
+                accuracyName: localizer.t(L.Models.accuracyRating),
+                recommendedName: recommended,
+                accessibilityText: row.isRecommended ? row.summary + " · " + recommended : row.summary
+            )
         } else {
-            Text(row.isRecommended ? row.summary + " · " + localizer.t(L.Models.recommended) : row.summary)
+            Text(row.summary)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -514,7 +541,8 @@ extension SettingsView {
         }
     }
 
-    /// 行尾控件，按状态取一种：正在使用 / 使用 / 进度和取消 / 重试 / 空间不足 / 下载。
+    /// 行尾控件，按状态取一种，都是图标（悬停和读屏是原来的文字）：正在使用（实心勾）/
+    /// 使用（空心圈，像单选）/ 进度和取消 / 重试 / 空间不足 / 下载。
     @ViewBuilder
     private func recognitionModelControl(_ row: RecognitionModelRow) -> some View {
         let download = localRecognitionDownload
@@ -523,7 +551,7 @@ extension SettingsView {
             if isCurrentRecognitionModel(row) {
                 recognitionModelInUseLabel
             } else {
-                Button(localizer.t(L.Models.use)) {
+                recognitionModelIconButton(L.Models.use, systemImage: "circle") {
                     useLocalASRModel(row.entry)
                 }
             }
@@ -536,15 +564,15 @@ extension SettingsView {
         } else if isThisDownload, download.phase == .cancelling {
             ProgressView().controlSize(.small)
         } else if isThisDownload, download.phase == .failed {
-            Button(localizer.t(L.Common.retry)) {
+            recognitionModelIconButton(L.Common.retry, systemImage: "arrow.clockwise") {
                 retryLocalRecognitionInstall()
             }
         } else if row.entry.installState == .insufficientDiskSpace {
             // 腾出空间后，窗口回到前面时会自动重查（SettingsView 的 appearsActive）。
-            Button(localizer.t(L.Models.download)) {}
+            recognitionModelIconButton(L.Models.download, systemImage: "arrow.down.circle") {}
                 .disabled(true)
         } else {
-            Button(localizer.t(L.Models.download)) {
+            recognitionModelIconButton(L.Models.download, systemImage: "arrow.down.circle") {
                 installLocalRecognitionModel(id: row.id, origin: .modelList)
             }
             .disabled(download.isRunning)
@@ -552,8 +580,26 @@ extension SettingsView {
     }
 
     private var recognitionModelInUseLabel: some View {
-        Label(localizer.t(L.Models.inUse), systemImage: "checkmark")
-            .foregroundStyle(.secondary)
+        Image(systemName: "checkmark.circle.fill")
+            .foregroundStyle(.tint)
+            .imageScale(.large)
+            .help(localizer.t(L.Models.inUse))
+            .accessibilityLabel(localizer.t(L.Models.inUse))
+    }
+
+    /// A row's action as a symbol; its words are the tooltip and what screen readers say.
+    private func recognitionModelIconButton(
+        _ titleKey: String,
+        systemImage: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .imageScale(.large)
+        }
+        .buttonStyle(.borderless)
+        .help(localizer.t(titleKey))
+        .accessibilityLabel(localizer.t(titleKey))
     }
 
     // MARK: 状态
@@ -636,7 +682,9 @@ extension SettingsView {
     /// 确认后才同时写入「允许」和「同意」，服务地址和密钥也才出现。关掉只关「允许」。
     var cloudRecognitionServiceSection: some View {
         Section {
-            Toggle(localizer.t(L.Settings.cloudASREnabled), isOn: cloudRecognitionBinding)
+            Toggle(isOn: cloudRecognitionBinding) {
+                Label(localizer.t(L.Settings.cloudASREnabled), systemImage: "icloud")
+            }
                 .confirmationDialog(
                     localizer.t(L.Settings.cloudASRConfirmTitle),
                     isPresented: $showCloudRecognitionConfirm
@@ -657,9 +705,10 @@ extension SettingsView {
         } header: {
             Text(localizer.t(L.Settings.cloudASRSection))
         } footer: {
-            Text(localizer.t(draft.cloudRecognitionEnabled
-                ? L.Settings.cloudASRFooterEnabled
-                : L.Settings.cloudASRFooterDisabled))
+            // 关着时开关名已经说清楚；打开后才说上传和费用。
+            if draft.cloudRecognitionEnabled {
+                Text(localizer.t(L.Settings.cloudASRFooterEnabled))
+            }
         }
     }
 

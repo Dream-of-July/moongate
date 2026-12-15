@@ -22,15 +22,17 @@ extension SettingsView {
                     Text(localizer.t(format.localizationKey)).tag(format)
                 }
             } label: {
-                Text(localizer.t(L.Download.outputFormat))
+                Label(localizer.t(L.Download.outputFormat), systemImage: "film")
                 if let note = defaultFormatNote {
                     Text(note)
                 }
             }
-            Picker(localizer.t(L.Download.quality), selection: $draft.defaultDownloadResolution) {
+            Picker(selection: $draft.defaultDownloadResolution) {
                 ForEach(DownloadResolution.allCases) { resolution in
                     Text(localizer.t(resolution.localizationKey)).tag(resolution)
                 }
+            } label: {
+                Label(localizer.t(L.Download.quality), systemImage: "sparkles.tv")
             }
         } header: {
             Text(localizer.t(L.Settings.downloadDefaultsSection))
@@ -39,12 +41,14 @@ extension SettingsView {
 
     /// 翻译目标语言，只在「字幕与翻译」的翻译那一段。
     var targetLanguagePicker: some View {
-        Picker(localizer.t(L.Download.targetLanguage), selection: $draft.translationTargetLanguage) {
+        Picker(selection: $draft.translationTargetLanguage) {
             ForEach(
                 TranslationTargetLanguages.choices(including: draft.translationTargetLanguage), id: \.self
             ) { code in
                 Text(TranslationTargetLanguages.name(for: code, localizer: localizer)).tag(code)
             }
+        } label: {
+            Label(localizer.t(L.Download.targetLanguage), systemImage: "globe")
         }
     }
 
