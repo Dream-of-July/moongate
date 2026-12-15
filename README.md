@@ -67,6 +67,33 @@ Release/update packaging is separate from the local install build: `./make-spark
 
 Produces `Moongate-Windows-Setup-v0.9.5.exe` (plus a `.sha256`). Double-click to install — no admin rights — and the first launch auto-downloads yt-dlp / ffmpeg / deno. Details in [docs/WINDOWS.md](docs/WINDOWS.md).
 
+## iPhone
+
+The iPhone app plays the videos on your Mac: your library, subtitles and progress, at home or away. It connects straight to the Mac, and the videos stay there. It is not on the App Store, so you build and install it yourself.
+
+**You need**
+
+- A Mac with Xcode 26 or later, and an iPhone on iOS 26 or later with a cable.
+- An Apple ID, added in Xcode › Settings › Accounts. A free one works, but the app stops opening after 7 days and has to be installed again; with a paid Apple Developer Program membership it lasts a year.
+
+**Steps**
+
+1. Open `companion/iOS/MoongateCompanion.xcodeproj` in Xcode. The first time, Xcode downloads one package (iroh); wait for it to finish.
+2. Select the MoongateCompanion target › Signing & Capabilities. Choose your Team, and change Bundle Identifier to one of your own, for example `com.yourname.moongate`. The one in the project belongs to another team.
+3. Connect and unlock the iPhone, pick it as the run destination at the top of the window, and press Run (⌘R).
+4. If the iPhone asks for Developer Mode, turn it on in Settings › Privacy & Security › Developer Mode; the phone restarts. Then press Run again.
+5. The first time, the app won't open until you trust it: Settings › General › VPN & Device Management › your Apple ID › Trust.
+6. On the Mac, open Moongate, click the iPhone button in the Home toolbar, and scan the code with the app (it is called 月之门 on the phone). Allow the camera, and local network access for faster playback on the same Wi-Fi.
+
+Paired phones are listed in the same popover and in Settings › Accounts › iPhone, where you can remove one.
+
+**Common problems**
+
+- **The app stopped opening after a week.** A free Apple ID signs it for 7 days. Connect the phone and press Run in Xcode again.
+- **Xcode says Developer Mode is off, or the phone isn't listed.** Turn on Developer Mode as in step 4, unlock the phone, and tap Trust on the "Trust This Computer?" prompt.
+- **Scanning the code doesn't connect, or the app can't reach the Mac.** Both need to be online, and Moongate must be open on the Mac and the Mac awake (a closed laptop lid puts it to sleep). A proxy or VPN on either side can slow the connection or block it; try once with it off. A code lasts 10 minutes; if it ran out, make a new one.
+- **Xcode stalls while building.** Keep the repository outside an iCloud-synced folder (Desktop and Documents when iCloud Drive syncs them).
+
 ## Translation services
 
 Pick one in Settings:
@@ -106,7 +133,7 @@ Run `moongate-cli` with no arguments for the full usage.
 
 ## Platform support
 
-macOS and Windows are the released native apps. iOS and Android remain in-development surfaces and are **not** part of the current release matrix — do not treat source-boundary tests or local smoke checks as mobile release readiness.
+macOS and Windows are the released native apps. iOS and Android remain in-development surfaces and are **not** part of the current release matrix — do not treat source-boundary tests or local smoke checks as mobile release readiness. The iPhone app that plays a Mac's library is built and installed by hand; see [iPhone](#iphone).
 
 ## Known limitations
 

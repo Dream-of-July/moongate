@@ -1,4 +1,3 @@
-import AppKit
 import MoongateRemoteHost
 import SwiftUI
 #if canImport(MoongateCore)
@@ -39,9 +38,7 @@ struct SettingsRemoteSection: View {
             }
         } label: {
             Text(device.name)
-            Text(device.lastSeenAt.map {
-                localizer.t(L.Remote.lastSeen, $0.formatted(date: .abbreviated, time: .shortened))
-            } ?? localizer.t(L.Remote.neverSeen))
+            Text(RemotePairingContent.lastSeen(device, localizer: localizer))
         }
     }
 
@@ -79,8 +76,8 @@ struct SettingsRemoteSection: View {
     }
 }
 
-/// The pairing code, the time it has left, and a way out. It closes the
-/// pairing window when it goes away, whatever closed it.
+/// The pairing steps and code from `RemotePairingContent`, and a way out.
+/// It closes the pairing window when it goes away, whatever closed it.
 private struct RemotePairingSheet: View {
     @EnvironmentObject private var remote: RemoteHostController
     @EnvironmentObject private var localizer: Localizer
@@ -90,8 +87,7 @@ private struct RemotePairingSheet: View {
         VStack(spacing: Spacing.xl) {
             Text(localizer.t(L.Remote.pairTitle))
                 .font(.headline)
-            content
-                .frame(minHeight: 280)
+            RemotePairingContent()
             buttons
         }
         .padding(Spacing.xxl)
@@ -102,80 +98,19 @@ private struct RemotePairingSheet: View {
     }
 
     @ViewBuilder
-    private var content: some View {
-        if let problem = remote.problem {
-            Label(localizer.t(SettingsRemoteSection.problemKey(problem)), systemImage: "exclamationmark.triangle")
-                .multilineTextAlignment(.center)
-        } else if let name = remote.justPaired {
-            Label(localizer.t(L.Remote.paired, name), systemImage: "checkmark.circle.fill")
-        } else if let invite = remote.invite {
-            VStack(spacing: Spacing.lg) {
-                RemotePairingCode(text: invite.url)
-                Text(localizer.t(L.Remote.scanHint))
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(localizer.t(L.Remote.expiresIn, Self.remaining(until: invite.expiresAt, now: context.date)))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-            }
-        } else if remote.inviteExpired {
-            Text(localizer.t(L.Remote.expired))
-                .foregroundStyle(.secondary)
-        } else {
-            ProgressView(localizer.t(L.Remote.preparing))
-        }
-    }
-
-    @ViewBuilder
     private var buttons: some View {
         HStack {
-            if let invite = remote.invite {
-                Button(localizer.t(L.Remote.copyLink)) {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(invite.url, forType: .string)
-                }
-            }
             Spacer()
             if remote.problem != nil || remote.justPaired != nil {
                 Button(localizer.t(L.Common.done)) { dismiss() }
                     .keyboardShortcut(.defaultAction)
             } else {
-                if remote.inviteExpired {
-                    Button(localizer.t(L.Remote.tryAgain)) { remote.startPairing() }
-                        .keyboardShortcut(.defaultAction)
-                }
                 Button(localizer.t(L.Common.cancel)) {
                     remote.cancelPairing()
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
             }
-        }
-    }
-
-    /// "9:41": minutes and seconds left.
-    static func remaining(until date: Date, now: Date) -> String {
-        let seconds = max(0, Int(date.timeIntervalSince(now).rounded(.up)))
-        return String(format: "%d:%02d", seconds / 60, seconds % 60)
-    }
-}
-
-/// The QR code a phone scans. Drawn pixel for pixel, black on white in both
-/// appearances, so every camera reads it.
-private struct RemotePairingCode: View {
-    let text: String
-
-    var body: some View {
-        if let image = RemoteQRCode.image(for: text) {
-            Image(decorative: image, scale: 1)
-                .interpolation(.none)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 200, height: 200)
-                .padding(Spacing.md)
-                .background(.white, in: .rect(cornerRadius: Radius.card))
         }
     }
 }

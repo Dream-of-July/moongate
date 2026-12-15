@@ -67,6 +67,33 @@ App 自身仅通过 SwiftPM 引入 Sparkle 2，用于 macOS 自更新。
 
 产出 `Moongate-Windows-Setup-v0.9.5.exe`（附 `.sha256`）。双击安装、无需管理员权限，首次启动自动下载 yt-dlp / ffmpeg / deno。详见 [docs/WINDOWS.zh-Hans.md](docs/WINDOWS.zh-Hans.md)。
 
+## iPhone
+
+手机端用来播放 Mac 上的视频：资料库、字幕和播放进度都在，在家在外都能看。它直接连到你的 Mac，视频都留在 Mac 上。手机端没有上架 App Store，需要自己构建安装。
+
+**需要准备**
+
+- 一台装有 Xcode 26 或更新版本的 Mac；一部 iOS 26 或更新版本的 iPhone，和一根数据线。
+- 一个 Apple ID，在 Xcode › 设置 › 账户 里添加。免费账号就能用，但 App 7 天后会打不开，要重新安装；加入付费的 Apple Developer Program 后一年有效。
+
+**步骤**
+
+1. 用 Xcode 打开 `companion/iOS/MoongateCompanion.xcodeproj`。第一次打开时 Xcode 会下载一个依赖包（iroh），等它下完。
+2. 选中 MoongateCompanion 这个 target › Signing & Capabilities：Team 选你自己的，Bundle Identifier 改成你自己的，比如 `com.yourname.moongate`。工程里原来那个属于别的开发者团队，用不了。
+3. 用数据线连上 iPhone 并解锁，在窗口顶部把运行目标选成这部手机，点运行（⌘R）。
+4. 如果手机提示要打开开发者模式：设置 › 隐私与安全性 › 开发者模式，打开后手机会重启。重启后再点一次运行。
+5. 第一次打开前要先信任开发者：设置 › 通用 › VPN与设备管理 › 你的 Apple ID › 信任。
+6. 在 Mac 上打开月之门，点首页工具栏的手机图标，用手机上的月之门扫码。允许使用相机；允许访问本地网络，同一 Wi-Fi 下播放会更快。
+
+配对过的手机会列在同一个弹出面板里，也在 设置 › 账号 › iPhone 里，可以在那里移除。
+
+**常见问题**
+
+- **用了一周打不开了。** 免费 Apple ID 的签名只有 7 天。连上手机，在 Xcode 里再点一次运行就好。
+- **Xcode 说开发者模式没开，或者找不到手机。** 按第 4 步打开开发者模式；解锁手机，在"要信任此电脑吗？"的提示里点信任。
+- **扫码后连不上，或者手机找不到 Mac。** 两台都要联网；Mac 上的月之门要开着，Mac 不能睡眠（笔记本合盖会睡眠）。任意一端开着代理或 VPN，都可能让连接变慢或连不上，可以先关掉试一次。二维码 10 分钟内有效，过期了就重新生成。
+- **Xcode 构建卡住不动。** 不要把仓库放在 iCloud 同步的文件夹里（iCloud 云盘同步"桌面"和"文稿"时，这两个文件夹也算）。
+
 ## 翻译服务
 
 在设置里选一种：
@@ -106,7 +133,7 @@ swift run --scratch-path ~/Library/Caches/vdl-build moongate-cli download <url> 
 
 ## 平台支持
 
-macOS 与 Windows 是发布中的原生 App。iOS 与 Android 仍是开发中的面，**不**属于当前发布矩阵——不要把源码边界测试或本地烟测当作移动端发布就绪。
+macOS 与 Windows 是发布中的原生 App。iOS 与 Android 仍是开发中的面，**不**属于当前发布矩阵——不要把源码边界测试或本地烟测当作移动端发布就绪。播放 Mac 资料库的 iPhone 手机端需要自己构建安装，见 [iPhone](#iphone)。
 
 ## 已知限制
 

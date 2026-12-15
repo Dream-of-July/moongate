@@ -472,10 +472,12 @@ struct BrowseShell: View {
         taskTools(browse)
     }
 
-    /// The home page has no selection, so no Share or inspector: its tasks,
-    /// ＋ and the search field (D9).
+    /// The home page has no selection, so no Share or inspector: the iPhone
+    /// button, its tasks, ＋ and the search field (D9). Pairing lives on the
+    /// home page only, so the library's and a video's toolbars stay as they are.
     @ToolbarContentBuilder
     private func homeTools(_ browse: BrowseModel) -> some ToolbarContent {
+        ToolbarItem { RemotePhoneButton() }
         taskTools(browse)
         ToolbarSpacer(.fixed)
         DefaultToolbarItem(kind: .search, placement: .automatic)
