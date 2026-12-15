@@ -117,7 +117,8 @@ enum HeroFrameLoader {
                     return ThumbnailCGImage(frame)
                 }
                 try Task.checkCancellation()
-                guard let frame = await ffmpegFrame(fileURL, pixelWidth: pixelWidth) else {
+                guard let ffmpeg = ComponentLocator.standard.locate(.ffmpeg) else { throw FrameError.noFFmpeg }
+                guard let frame = await ffmpegFrame(fileURL, ffmpeg: ffmpeg, pixelWidth: pixelWidth) else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
                 return ThumbnailCGImage(frame)
@@ -125,7 +126,7 @@ enum HeroFrameLoader {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            FailedFrames.shared.insert(key)
+            if remembersFailure(error) { FailedFrames.shared.insert(key) }
             throw error
         }
         let encoded = await Task.detached(priority: .utility) {
@@ -170,10 +171,21 @@ enum HeroFrameLoader {
         return try await generator.image(at: time).image
     }
 
-    /// For a picture the system cannot decode. Without ffmpeg there is no
-    /// picture, and the cover stands in.
-    private static func ffmpegFrame(_ fileURL: URL, pixelWidth: Int) async -> CGImage? {
-        guard let ffmpeg = ComponentLocator.standard.locate(.ffmpeg) else { return nil }
+    enum FrameError: Error {
+        /// ffmpeg is not installed yet: the cover stands in for now.
+        case noFFmpeg
+    }
+
+    /// A file that cannot be decoded fails the same way every time, so it is
+    /// not tried again this session. Missing ffmpeg is not the file's fault:
+    /// once the components are installed the picture is tried again.
+    static func remembersFailure(_ error: Error) -> Bool {
+        if case FrameError.noFFmpeg? = error as? FrameError { return false }
+        return true
+    }
+
+    /// For a picture the system cannot decode.
+    private static func ffmpegFrame(_ fileURL: URL, ffmpeg: ComponentLocator.Location, pixelWidth: Int) async -> CGImage? {
         let duration = (try? await AVURLAsset(url: fileURL).load(.duration).seconds) ?? 0
         let outcome = try? await ProcessRunner().run(
             ProcessSpec(

@@ -514,6 +514,9 @@ final class AddQueue {
     /// counts them and its popover lists them, whatever the window shows.
     var inFlight: [Entry] { entries.filter { $0.failure == nil } }
 
+    /// Links that could not be read: Needs Attention lists them.
+    var failedCount: Int { entries.count - inFlight.count }
+
     func contains(_ id: UUID) -> Bool { entries.contains { $0.id == id } }
 
     func retry(_ id: UUID) {

@@ -258,8 +258,17 @@ extension LibraryWorkspaceModel {
             } else if outcome.imported.count > 1 {
                 self.showToast(CoreL10n.t(L.Import.importedCount, outcome.imported.count))
             }
-            if outcome.imported.count == 1 { self.selectedItemID = outcome.imported.first }
+            if Self.selectsImportedVideo(importedCount: outcome.imported.count, page: self.page) {
+                self.selectedItemID = outcome.imported.first
+            }
         }
+    }
+
+    /// One imported video is selected in the library. A video's page or the
+    /// player stays on what it shows: selecting would close it, and the
+    /// toast already says the video was imported.
+    static func selectsImportedVideo(importedCount: Int, page: BrowsePage) -> Bool {
+        importedCount == 1 && page == .library
     }
 
     /// One line for files that are not videos.

@@ -98,7 +98,8 @@ extension BrowseCommandTarget {
         )
         // The home page's shelves have no grid, list or order to change; a
         // search from it shows the grid again.
-        availability.showsHome = workspace.sidebarDestination == .home && HomeSwitch.isOn
+        availability.isHome = workspace.sidebarDestination == .home && HomeSwitch.isOn
+        availability.showsHome = availability.isHome
             && workspace.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return availability
     }
@@ -619,7 +620,7 @@ struct BrowseSceneRestoration: ViewModifier {
             ? saved.sidebarDestination(
                 knownTags: workspace.availableTags.map(\.name),
                 homeEnabled: homeEnabled,
-                needsAttentionIsEmpty: workspace.sidebarCount(for: .needsAttention) == 0
+                needsAttentionIsEmpty: workspace.needsAttentionCount == 0
             )
             : saved.storedDestination(homeEnabled: homeEnabled))
         finishIfLoaded()
@@ -643,7 +644,7 @@ struct BrowseSceneRestoration: ViewModifier {
         let destination = pending.sidebarDestination(
             knownTags: workspace.availableTags.map(\.name),
             homeEnabled: homeEnabled,
-            needsAttentionIsEmpty: workspace.sidebarCount(for: .needsAttention) == 0
+            needsAttentionIsEmpty: workspace.needsAttentionCount == 0
         )
         if destination != workspace.sidebarDestination { setDestination(destination) }
         openPendingItem()

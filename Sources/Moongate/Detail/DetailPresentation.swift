@@ -41,7 +41,9 @@ enum DetailMainAction: Equatable {
         case .progress(let status, let text):
             let start = primary.flatMap { action -> LibraryWorkspaceModel.ItemAction? in
                 switch action {
-                case .start, .fixRecognition, .resume: return action
+                // A cancelled task, or one left queued when the app quit,
+                // goes on only with Download Again or Retry.
+                case .start, .fixRecognition, .resume, .downloadAgain, .retry: return action
                 default: return nil
                 }
             }
@@ -82,6 +84,8 @@ enum DetailMenu {
         result.task.removeAll { entry in
             switch entry.command {
             case .primary(let action): return action == .play || action == shown
+            // Retry is its own command even when it is the card's action.
+            case .retry: return shown == .retry
             case .playFromBeginning: return true
             // The page asks the question with its own two buttons.
             case .useOwnSubtitles, .translateWithAI: return main == .subtitleQuestion

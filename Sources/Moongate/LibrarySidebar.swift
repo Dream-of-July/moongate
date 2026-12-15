@@ -39,12 +39,13 @@ struct LibrarySidebar: View {
                 // Shown while something waits on you, or while it is open, so
                 // the row is not pulled away when the last one is dealt with.
                 // Home still links to it ("N need attention").
-                if workspace.sidebarCount(for: .needsAttention) > 0 || workspace.sidebarDestination == .needsAttention {
+                // Links that could not be read count too, as on Home.
+                if workspace.needsAttentionCount > 0 || workspace.sidebarDestination == .needsAttention {
                     label(
                         .needsAttention,
                         systemImage: "exclamationmark.triangle",
                         badgeFilter: .needsAttention,
-                        attentionTint: workspace.sidebarCount(for: .needsAttention) > 0
+                        attentionTint: workspace.needsAttentionCount > 0
                     )
                         .tag(LibraryWorkspaceModel.SidebarDestination.needsAttention)
                 }
@@ -88,7 +89,7 @@ struct LibrarySidebar: View {
             }
         }
         if let filter = badgeFilter {
-            label.badge(workspace.sidebarCount(for: filter))
+            label.badge(filter == .needsAttention ? workspace.needsAttentionCount : workspace.sidebarCount(for: filter))
         } else {
             label
         }

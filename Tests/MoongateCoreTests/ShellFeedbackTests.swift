@@ -76,7 +76,7 @@ final class ShellFeedbackTests: XCTestCase {
         let sidebar = try source("LibrarySidebar.swift")
         XCTAssertTrue(sidebar.contains("badgeFilter: .active"))
         XCTAssertTrue(sidebar.contains("badgeFilter: .needsAttention"))
-        XCTAssertTrue(sidebar.contains("attentionTint: workspace.sidebarCount(for: .needsAttention) > 0"))
+        XCTAssertTrue(sidebar.contains("attentionTint: workspace.needsAttentionCount > 0"))
         XCTAssertTrue(sidebar.contains("Image(systemName: systemImage).foregroundStyle(.orange)"))
         XCTAssertFalse(sidebar.contains("Text(title).foregroundStyle"), "Orange text does not reach 4.5:1")
     }
@@ -86,7 +86,8 @@ final class ShellFeedbackTests: XCTestCase {
     func testNeedsAttentionShowsOnlyWhenItHasSomethingOrIsOpen() throws {
         let sidebar = try source("LibrarySidebar.swift")
         XCTAssertTrue(sidebar.contains(
-            "if workspace.sidebarCount(for: .needsAttention) > 0 || workspace.sidebarDestination == .needsAttention {"
+            // Videos and links that could not be read, as Home counts them.
+            "if workspace.needsAttentionCount > 0 || workspace.sidebarDestination == .needsAttention {"
         ))
         let home = try source("Home/HomeView.swift")
         XCTAssertTrue(home.contains("L.Home.needsAttentionCount"), "Home keeps its way in")
