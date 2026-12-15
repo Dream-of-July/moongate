@@ -273,6 +273,21 @@ enum ControlBarClearance {
     }
 }
 
+/// The pointer as the subtitle needs it, from samples. Pure, for tests.
+enum ControlBarPointer {
+    static let sampleSeconds: TimeInterval = 0.2
+
+    struct State: Equatable {
+        var inside = false
+        var movedRecently = false
+    }
+
+    static func state(inside: Bool, lastMoveAt: Date, now: Date) -> State {
+        guard inside else { return State() }
+        return State(inside: true, movedRecently: now.timeIntervalSince(lastMoveAt) < ControlBarClearance.restSeconds)
+    }
+}
+
 // MARK: - AppKit host
 
 /// Sits in `AVPlayerView.contentOverlayView`, under the playback controls, and
@@ -284,7 +299,11 @@ final class SubtitleOverlayHost: NSView {
     private let videoSize: () -> CGSize?
     /// Followed here, where the pointer is known, and read by the subtitle.
     let chrome = PlayerChrome()
-    private var restTask: Task<Void, Never>?
+    /// The pointer is sampled, not tracked: a tracking area inside AVKit's
+    /// overlay kept the system's playback bar from ever hiding (12-15).
+    private var pointerTimer: Timer?
+    private var lastPointer: NSPoint?
+    private var lastMoveAt = Date.distantPast
 
     init(playerView: AVPlayerView, session: PlaybackSession, appearance: SubtitleOverlayAppearance,
          videoSize: @escaping () -> CGSize?) {
@@ -296,32 +315,38 @@ final class SubtitleOverlayHost: NSView {
         hosting.rootView = SubtitleOverlayView(session: session, appearance: appearance, chrome: chrome)
         autoresizingMask = [.width, .height]
         addSubview(hosting)
-        // Clicks still go to the player (`hitTest` is nil); the tracking area
-        // only reports where the pointer is.
-        addTrackingArea(NSTrackingArea(
-            rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect],
-            owner: self, userInfo: nil
-        ))
     }
 
-    override func mouseEntered(with event: NSEvent) { pointerMoved() }
-    override func mouseMoved(with event: NSEvent) { pointerMoved() }
-
-    override func mouseExited(with event: NSEvent) {
-        restTask?.cancel()
-        chrome.pointerInside = false
-        chrome.pointerMovedRecently = false
-    }
-
-    private func pointerMoved() {
-        if !chrome.pointerInside { chrome.pointerInside = true }
-        if !chrome.pointerMovedRecently { chrome.pointerMovedRecently = true }
-        restTask?.cancel()
-        restTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(ControlBarClearance.restSeconds))
-            guard !Task.isCancelled else { return }
-            self?.chrome.pointerMovedRecently = false
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        pointerTimer?.invalidate()
+        pointerTimer = nil
+        guard window != nil else {
+            apply(ControlBarPointer.State())
+            return
         }
+        let timer = Timer(timeInterval: ControlBarPointer.sampleSeconds, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.samplePointer() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pointerTimer = timer
+    }
+
+    private func samplePointer() {
+        guard let window, window.isVisible else {
+            apply(ControlBarPointer.State())
+            return
+        }
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        let now = Date()
+        if let lastPointer, lastPointer != point { lastMoveAt = now }
+        lastPointer = point
+        apply(ControlBarPointer.state(inside: bounds.contains(point), lastMoveAt: lastMoveAt, now: now))
+    }
+
+    private func apply(_ state: ControlBarPointer.State) {
+        if chrome.pointerInside != state.inside { chrome.pointerInside = state.inside }
+        if chrome.pointerMovedRecently != state.movedRecently { chrome.pointerMovedRecently = state.movedRecently }
     }
 
     @available(*, unavailable)

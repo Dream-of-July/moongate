@@ -221,6 +221,23 @@ final class PlayerDetailsTests: XCTestCase {
         XCTAssertTrue(overlay.contains("frame.verticalMargin + lift"))
         XCTAssertTrue(overlay.contains("override func hitTest(_ point: NSPoint) -> NSView? { nil }"),
                       "The pointer is followed without taking clicks from the player")
+        XCTAssertFalse(overlay.contains("NSTrackingArea"),
+                       "A tracking area inside AVKit's overlay keeps the playback bar from ever hiding")
+    }
+
+    func testThePointerSamplesSayWhetherItRested() {
+        let now = Date(timeIntervalSinceReferenceDate: 1000)
+        XCTAssertEqual(ControlBarPointer.state(inside: false, lastMoveAt: now, now: now), .init(),
+                       "Outside the player nothing shows")
+        XCTAssertEqual(ControlBarPointer.state(inside: true, lastMoveAt: now.addingTimeInterval(-1), now: now),
+                       .init(inside: true, movedRecently: true))
+        XCTAssertEqual(
+            ControlBarPointer.state(
+                inside: true, lastMoveAt: now.addingTimeInterval(-ControlBarClearance.restSeconds), now: now
+            ),
+            .init(inside: true, movedRecently: false),
+            "Resting as long as AVKit waits counts as rested"
+        )
     }
 
     // MARK: Transcript
