@@ -1058,18 +1058,33 @@ public static class SubtitleTimingProfileDetector
         return HasDominantRepeatedSubstring(normalized);
     }
 
+    /// <summary>Cues at each end searched for intro/outro boilerplate (fixture <c>profileDetection</c>).</summary>
+    internal const int CreditClusterEdgeCueCount = 3;
+
+    /// <summary>
+    /// Boilerplate whisper invents over a song's intro or outro (credit line, repeated or closing
+    /// ご視聴ありがとうございました). Only the first or last few cues are searched, each end on its
+    /// own: a talk about songwriting says 作詞 and 作曲 mid-video. Mirror of Swift.
+    /// </summary>
     private static bool HasJapaneseLyricBoilerplateHallucination(IReadOnlyList<SubtitleCue> cues)
     {
-        var normalized = NormalizeJapaneseCueText(string.Concat(cues.Select(cue => cue.Text)));
-        var hasCreditCluster = normalized.Contains("作詞", StringComparison.Ordinal)
-            && (normalized.Contains("作曲", StringComparison.Ordinal)
-                || normalized.Contains("編曲", StringComparison.Ordinal)
-                || normalized.Contains("初音ミク", StringComparison.Ordinal));
-        var thankYouCount = normalized.Split("ご視聴ありがとうございました", StringSplitOptions.None).Length - 1;
-        var thankYouIndex = normalized.IndexOf("ご視聴ありがとうございました", StringComparison.Ordinal);
-        var hasTerminalThankYou = thankYouIndex >= 0
-            && normalized.Length - (thankYouIndex + "ご視聴ありがとうございました".Length) <= 12;
-        return hasCreditCluster || thankYouCount >= 2 || hasTerminalThankYou;
+        var edge = Math.Min(CreditClusterEdgeCueCount, cues.Count);
+        return IsBoilerplate(cues.Take(edge), isEnd: false) || IsBoilerplate(cues.Skip(cues.Count - edge), isEnd: true);
+
+        static bool IsBoilerplate(IEnumerable<SubtitleCue> edgeCues, bool isEnd)
+        {
+            const string thankYou = "ご視聴ありがとうございました";
+            var normalized = NormalizeJapaneseCueText(string.Concat(edgeCues.Select(cue => cue.Text)));
+            var hasCreditCluster = normalized.Contains("作詞", StringComparison.Ordinal)
+                && (normalized.Contains("作曲", StringComparison.Ordinal)
+                    || normalized.Contains("編曲", StringComparison.Ordinal)
+                    || normalized.Contains("初音ミク", StringComparison.Ordinal));
+            var thankYouCount = normalized.Split(thankYou, StringSplitOptions.None).Length - 1;
+            var thankYouIndex = normalized.IndexOf(thankYou, StringComparison.Ordinal);
+            var hasTerminalThankYou = isEnd && thankYouIndex >= 0
+                && normalized.Length - (thankYouIndex + thankYou.Length) <= 12;
+            return hasCreditCluster || thankYouCount >= 2 || hasTerminalThankYou;
+        }
     }
 
     private static bool HasJapaneseLyricIntroMusicHallucination(IReadOnlyList<SubtitleCue> cues)

@@ -1382,15 +1382,29 @@ public enum SubtitleTimingProfileDetector {
         return hasDominantRepeatedSubstring(normalized)
     }
 
+    /// Cues at each end of the first-pass list searched for whisper's intro/outro boilerplate.
+    /// Single source of truth: Tests/fixtures/whisper-timing-constants.json `profileDetection`.
+    static let creditClusterEdgeCueCount = 3
+
+    /// Boilerplate whisper invents over a song's intro or outro: a credit line (作詞 with
+    /// 作曲 / 編曲 / 初音ミク) or 「ご視聴ありがとうございました」 repeated or closing the text. It
+    /// sits at an end of the recording, so only the first or the last few cues are searched, each
+    /// end on its own: a talk about songwriting says 作詞 and 作曲 mid-video in ordinary sentences
+    /// (a 47-minute lecture was routed to the lyrics profile and lost 13 real phrases).
     private static func hasJapaneseLyricBoilerplateHallucination(_ cues: [SubtitleCue]) -> Bool {
-        let normalized = normalizeJapaneseCueText(cues.map(\.text).joined())
-        let hasCreditCluster = normalized.contains("作詞")
-            && (normalized.contains("作曲") || normalized.contains("編曲") || normalized.contains("初音ミク"))
-        let thankYouCount = normalized.components(separatedBy: "ご視聴ありがとうございました").count - 1
-        let hasTerminalThankYou = normalized.range(of: "ご視聴ありがとうございました").map { range in
-            normalized.distance(from: range.upperBound, to: normalized.endIndex) <= 12
-        } ?? false
-        return hasCreditCluster || thankYouCount >= 2 || hasTerminalThankYou
+        let edge = creditClusterEdgeCueCount
+        let thankYou = "ご視聴ありがとうございました"
+        func isBoilerplate(_ edgeCues: ArraySlice<SubtitleCue>, isEnd: Bool) -> Bool {
+            let normalized = normalizeJapaneseCueText(edgeCues.map(\.text).joined())
+            let hasCreditCluster = normalized.contains("作詞")
+                && (normalized.contains("作曲") || normalized.contains("編曲") || normalized.contains("初音ミク"))
+            let thankYouCount = normalized.components(separatedBy: thankYou).count - 1
+            let hasTerminalThankYou = isEnd && (normalized.range(of: thankYou).map { range in
+                normalized.distance(from: range.upperBound, to: normalized.endIndex) <= 12
+            } ?? false)
+            return hasCreditCluster || thankYouCount >= 2 || hasTerminalThankYou
+        }
+        return isBoilerplate(cues.prefix(edge), isEnd: false) || isBoilerplate(cues.suffix(edge), isEnd: true)
     }
 
     private static func hasJapaneseLyricIntroMusicHallucination(_ cues: [SubtitleCue]) -> Bool {
@@ -1510,9 +1524,10 @@ public struct SubtitleTimingThresholds: Equatable, Sendable {
 /// transcript into different cues: unedited source subtitles written by an older planner are then
 /// re-planned from the transcript cache when they are next used (`LocalASRSourcePlanStore`).
 /// 1: everything before versions were recorded. 2: Japanese lyric loops counted without overlaps
-/// and keep their first occurrence.
+/// and keep their first occurrence. 3: intro/outro boilerplate only counts at an end of the
+/// recording (a talk mentioning 作詞 and 作曲 is no longer planned as lyrics).
 public enum LocalASRCuePlanner {
-    public static let version = 2
+    public static let version = 3
 }
 
 enum LocalASRSubtitleTimingPlanner {

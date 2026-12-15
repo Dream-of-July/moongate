@@ -130,6 +130,10 @@
       "뮤직비디오", "노래", "커버곡"
     ]
   },
+  "profileDetection": {
+    "_comment": "SubtitleTimingProfileDetector 的常量唯一真值。creditClusterEdgeCueCount=whisper 片头片尾套话(作詞+作曲/編曲/初音ミク、ご視聴ありがとうございました)只在首尾各这么多条字幕里找,每端单独判断。",
+    "creditClusterEdgeCueCount": 3
+  },
   "vadClock": {
     "_comment": "whisper.cpp --vad 时钟回映射(WhisperVADTimeline / WhisperVADClockCheck)与旧字幕时间修复(LocalASRTranscriptClock / LocalASRSubtitleClockRepair)的常量唯一真值。overlap/insertedSilence=whisper.cpp 默认(16 kHz、厘秒);agreementTolerance=段开头与段内首词吻合容差;transcriptDriftTolerance=最后一段结束减最后一词结束超过此值即判漂移;repair* 为字幕文件逐个判断是否在压缩时钟上的阈值(仅 Swift)。",
     "overlapSeconds": 0.1,
