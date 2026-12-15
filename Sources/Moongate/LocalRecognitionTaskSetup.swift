@@ -204,7 +204,11 @@ struct LocalRecognitionTaskSetupSheet: View {
         }
         if settings != model.settings {
             model.settings = settings
-            guard model.saveSettings() else { return }
+            guard model.saveSettings() else {
+                // Settings may be closed: say it on this window, where the person is.
+                model.showMainWindowWarning?(CoreL10n.t(L.Settings.saveFailed))
+                return
+            }
         }
         if ready {
             _ = model.refreshQueuedLocalRecognitionCapability(id: queueID)

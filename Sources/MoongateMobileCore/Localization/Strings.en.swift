@@ -102,7 +102,7 @@ extension LocalizationTables {
         L.Settings.connectionBadKey: "The key is wrong.",
         L.Settings.translationPlanningHelp: "Reads the whole transcript before translating: smoother, but slower and uses more quota.",
         L.Settings.sourceLanguageHelp: "Change it only when automatic detection gets it wrong.",
-        L.Settings.localRecognitionRow: "Recognition on This Mac",
+        L.Settings.localRecognitionRow: "Recognition on this Mac",
         L.Settings.advancedSection: "Advanced",
         L.Settings.openNotificationSettings: "Open Notification Settings…",
         L.Settings.notificationsOff: "Notifications for Moongate are off in System Settings, so you'll only hear a sound.",

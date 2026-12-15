@@ -71,6 +71,8 @@ struct SettingsView: View {
     /// 也不依赖 showSettings 是否和窗口状态一致（从「窗口」菜单或状态恢复打开时它可能是 false）。
     @Environment(\.openWindow) var openWindow
     @Environment(\.dismissWindow) var dismissWindow
+    /// 设置窗口是不是在最前面（成为 key 时为 true）。
+    @Environment(\.appearsActive) private var windowAppearsActive
 
     // MARK: 草稿
     @State var draft = AppSettings()
@@ -190,12 +192,13 @@ struct SettingsView: View {
                 refreshDraftRuntimeReadiness()
             }
             .onChange(of: selectedPane) {
+                // 保存失败的提示属于刚才那一页的修改；换页就收起。先收起再落盘：
+                // 换页这一次保存要是又失败，提示得留着，不能被马上抹掉。
+                model.settingsNotice = nil
                 // 换分区也算离开了凭证输入框：把被凭证改动暂停的保存一并落盘。
                 if settingsDraftCoordinator.requiresExplicitCommit {
                     _ = commitDraftImmediately()
                 }
-                // 保存失败的提示属于刚才那一页的修改；换页就收起（再失败会再出现）。
-                model.settingsNotice = nil
                 if let selectedPane {
                     lastPaneID = selectedPane.rawValue
                 }
@@ -283,9 +286,9 @@ struct SettingsView: View {
                     .environmentObject(localizer)
             }
             // 设置窗口回到前面时重查一遍：可能刚在访达里腾出了空间，或在系统设置里打开了通知。
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
-                guard let window = note.object as? NSWindow,
-                      window.identifier?.rawValue.contains("settings") == true else { return }
+            // 看的是这个视图自己所在的窗口，不去猜系统给窗口起的标识。
+            .onChange(of: windowAppearsActive) { _, isActive in
+                guard isActive else { return }
                 localASRModelCatalogVersion += 1
                 Task { await refreshNotificationPermission() }
             }

@@ -540,7 +540,7 @@ extension SettingsView {
                 retryLocalRecognitionInstall()
             }
         } else if row.entry.installState == .insufficientDiskSpace {
-            // 腾出空间后，窗口回到前面时会自动重查（SettingsView 的 didBecomeKey）。
+            // 腾出空间后，窗口回到前面时会自动重查（SettingsView 的 appearsActive）。
             Button(localizer.t(L.Models.download)) {}
                 .disabled(true)
         } else {

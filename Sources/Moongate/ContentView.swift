@@ -137,7 +137,9 @@ struct ContentView: View {
                 .environmentObject(localizer)
         case .localRecognition:
             if let queueID = model.localRecognitionTaskSetupID {
+                // A different task asking while the sheet is up gets its own sheet state.
                 LocalRecognitionTaskSetupSheet(model: model, queueID: queueID)
+                    .id(queueID)
                     .environmentObject(localizer)
             }
         }

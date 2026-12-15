@@ -125,6 +125,25 @@ final class SettingsLayoutTests: XCTestCase {
         XCTAssertTrue(workspace.contains("model.showMainWindowWarning = { [weak self] message in"))
     }
 
+    /// Switching pages clears the bar first and saves second, so a save that fails on the
+    /// switch itself is still said.
+    func testSwitchingPagesKeepsAFailureOfTheSaveItMakes() throws {
+        let view = settingsSource("SettingsView.swift")
+        let handler = try XCTUnwrap(view.components(separatedBy: ".onChange(of: selectedPane) {").dropFirst().first)
+        let clear = try XCTUnwrap(handler.range(of: "model.settingsNotice = nil"))
+        let commit = try XCTUnwrap(handler.range(of: "commitDraftImmediately()"))
+        XCTAssertLessThan(clear.lowerBound, commit.lowerBound)
+    }
+
+    /// The task's recognition sheet is on the main window; Settings may be closed, so a
+    /// failed save there is said on the main window. A second task gets a fresh sheet.
+    func testTheTaskRecognitionSheetSaysAFailedSaveOnTheMainWindow() {
+        let sheet = settingsSource("LocalRecognitionTaskSetup.swift")
+        XCTAssertTrue(sheet.contains("model.showMainWindowWarning?(CoreL10n.t(L.Settings.saveFailed))"))
+        let root = settingsSource("ContentView.swift")
+        XCTAssertTrue(root.contains("LocalRecognitionTaskSetupSheet(model: model, queueID: queueID)\n                    .id(queueID)"))
+    }
+
     // MARK: Notifications
 
     func testTurnedOffNotificationsAreSaidWithAWayToTurnThemOn() {
@@ -134,7 +153,11 @@ final class SettingsLayoutTests: XCTestCase {
         XCTAssertTrue(general.contains("L.Settings.openNotificationSettings"))
         XCTAssertTrue(general.contains("x-apple.systempreferences:com.apple.Notifications-Settings.extension"))
         // Checked again when Settings comes back to the front.
-        XCTAssertTrue(settingsSource("SettingsView.swift").contains("NSWindow.didBecomeKeyNotification"))
+        // It follows this window's own state, not a guess at the system's window identifier.
+        let view = settingsSource("SettingsView.swift")
+        XCTAssertTrue(view.contains("@Environment(\\.appearsActive) private var windowAppearsActive"))
+        XCTAssertTrue(view.contains(".onChange(of: windowAppearsActive)"))
+        XCTAssertFalse(view.contains("identifier?.rawValue.contains(\"settings\")"))
     }
 
     // MARK: Helpers
