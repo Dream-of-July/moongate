@@ -4369,11 +4369,31 @@ public protocol LocalASRSubtitleGenerator: Sendable {
     /// Called before an existing source subtitle is reused: re-plans it from the transcript cache
     /// when an older cue planner wrote it and nobody changed it since. No recognition runs.
     func refreshStaleSourceSubtitle(_ subtitle: URL) -> LocalASRSourceRefreshOutcome
+
+    /// Puts the times of subtitles made from a drifted `--vad` transcript back on the video's
+    /// clock (`WhisperCppLocalASRSubtitleGenerator.repairDriftedSubtitleClock`). Text never changes.
+    func repairDriftedSubtitleClock(
+        videoFile: URL,
+        languageCode: String,
+        sourceSubtitle: URL,
+        subtitles: [URL],
+        control: TaskControlToken?
+    ) async -> LocalASRClockRepairResult
 }
 
 public extension LocalASRSubtitleGenerator {
     func refreshStaleSourceSubtitle(_ subtitle: URL) -> LocalASRSourceRefreshOutcome {
         .notTracked
+    }
+
+    func repairDriftedSubtitleClock(
+        videoFile: URL,
+        languageCode: String,
+        sourceSubtitle: URL,
+        subtitles: [URL],
+        control: TaskControlToken?
+    ) async -> LocalASRClockRepairResult {
+        .unavailable
     }
 
     func generateSourceSubtitle(
@@ -5059,10 +5079,15 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
     /// cached transcript it came from, so a later planner fix can re-plan it without whisper.
     public let planStore: LocalASRSourcePlanStore?
 
+    /// whisper.cpp's VAD tool (`whisper-vad-speech-segments`), for repairing the times of
+    /// subtitles made from a drifted transcript. nil: that repair is unavailable.
+    public let vadToolURL: URL?
+
     private let recognizer: any SpeechRecognizer
     private let promptProvider: PromptProvider?
     private let audioActivityDetector: any ASRAudioActivityDetector
-    private let audioExtractor: any ASRAudioExtractor
+    let audioExtractor: any ASRAudioExtractor
+    let vadSegmentsRunner: any ASRVADSegmentsRunner
 
     public init(
         ffmpegURL: URL,
@@ -5073,8 +5098,12 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
         promptProvider: PromptProvider? = nil,
         audioActivityDetector: any ASRAudioActivityDetector = ProcessASRAudioActivityDetector(),
         audioExtractor: any ASRAudioExtractor = ProcessASRAudioExtractor(),
-        transcriptCacheStore: ASRTranscriptCacheStore? = nil
+        transcriptCacheStore: ASRTranscriptCacheStore? = nil,
+        vadToolURL: URL? = nil,
+        vadSegmentsRunner: any ASRVADSegmentsRunner = ProcessASRVADSegmentsRunner()
     ) {
+        self.vadToolURL = vadToolURL
+        self.vadSegmentsRunner = vadSegmentsRunner
         self.ffmpegURL = ffmpegURL
         self.workDirectoryURL = workDirectoryURL
         self.recognizer = recognizer
@@ -5500,7 +5529,7 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
         }
     }
 
-    private func audioURL(for videoFile: URL, languageCode: String) -> URL {
+    func audioURL(for videoFile: URL, languageCode: String) -> URL {
         workDirectoryURL
             .appendingPathComponent("audio", isDirectory: true)
             .appendingPathComponent("\(stableFileStem(audioSeed(videoFile: videoFile, languageCode: languageCode))).wav", isDirectory: false)
@@ -5645,7 +5674,8 @@ public enum LocalASRGeneratorFactory {
                     metadata: metadata
                 )
             },
-            transcriptCacheStore: transcriptCacheStore
+            transcriptCacheStore: transcriptCacheStore,
+            vadToolURL: ComponentLocator.localRecognitionVADTool(nextTo: runtimeURL)
         )
     }
 

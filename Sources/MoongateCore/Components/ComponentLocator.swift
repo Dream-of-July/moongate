@@ -231,6 +231,28 @@ public struct ComponentLocator: Sendable {
     /// Executable names of the local recognition runtime (whisper.cpp's CLI).
     public static let localRecognitionRuntimeNames = ["whisper-cli", "whisper-cli.exe"]
 
+    /// whisper.cpp's VAD tool, shipped beside whisper-cli (bundled runtime, Homebrew).
+    public static let localRecognitionVADToolNames = ["whisper-vad-speech-segments", "whisper-vad-speech-segments.exe"]
+
+    /// The VAD tool next to the local recognition runtime `runtime` (its folder, then that
+    /// folder's `bin`), else in a standard Homebrew bin. nil when none is there: only the repair
+    /// of old drifted subtitle times needs it, and it is skipped without one.
+    public static func localRecognitionVADTool(
+        nextTo runtime: URL,
+        isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+    ) -> URL? {
+        let folder = runtime.deletingLastPathComponent()
+        var folders = [folder, folder.appendingPathComponent("bin", isDirectory: true)]
+        folders.append(contentsOf: standardHomebrewPrefixes.map { URL(fileURLWithPath: "\($0)/bin", isDirectory: true) })
+        for directory in folders {
+            for name in localRecognitionVADToolNames {
+                let candidate = directory.appendingPathComponent(name, isDirectory: false)
+                if isExecutable(candidate.path) { return candidate }
+            }
+        }
+        return nil
+    }
+
     /// `<support>/asr/runtime`: where a staged runtime and its manifest live.
     public static var defaultLocalRecognitionRuntimeDirectory: URL {
         AppSettings.supportDirectory

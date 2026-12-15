@@ -282,6 +282,18 @@ public struct SubtitleDocument: Codable, Sendable, Equatable {
     /// The earliest first change among the corrected cues.
     public var earliestRevision: Date? { cues.compactMap { $0.revision?.firstEditedAt }.min() }
 
+    /// The same cues with new times (`retime(start, end)`), everything else kept. Times only
+    /// ever move together with their cue, so the order and every correction stay.
+    public func retimingCues(_ retime: (Double, Double) -> (Double, Double)) -> SubtitleDocument {
+        var copy = self
+        copy.cues = Self.normalized(cues.map { cue in
+            var moved = cue
+            (moved.start, moved.end) = retime(cue.start, cue.end)
+            return moved
+        })
+        return copy
+    }
+
     public func key(at index: Int) -> CueKey? {
         cues.indices.contains(index) ? CueKey(index: index, start: cues[index].start) : nil
     }

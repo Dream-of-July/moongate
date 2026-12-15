@@ -130,6 +130,16 @@
       "뮤직비디오", "노래", "커버곡"
     ]
   },
+  "vadClock": {
+    "_comment": "whisper.cpp --vad 时钟回映射(WhisperVADTimeline / WhisperVADClockCheck)与旧字幕时间修复(LocalASRTranscriptClock / LocalASRSubtitleClockRepair)的常量唯一真值。overlap/insertedSilence=whisper.cpp 默认(16 kHz、厘秒);agreementTolerance=段开头与段内首词吻合容差;transcriptDriftTolerance=最后一段结束减最后一词结束超过此值即判漂移;repair* 为字幕文件逐个判断是否在压缩时钟上的阈值(仅 Swift)。",
+    "overlapSeconds": 0.1,
+    "insertedSilenceSeconds": 0.1,
+    "agreementToleranceSeconds": 0.25,
+    "transcriptDriftToleranceSeconds": 1.0,
+    "repairMinimumRemovedSeconds": 1.0,
+    "repairShortenedClockSlackSeconds": 1.5,
+    "repairSpeechAgreementSeconds": 0.5
+  },
   "vadFallback": {
     "_comment": "ASRVADFallbackPolicy(开 VAD 识别把音频整段丢掉时关 VAD 重跑一次)的常量唯一真值。重跑:音频>=minimumAudioSeconds 且 覆盖<lostAudioCoverageCeiling 且 token/分钟<lostAudioWordsPerMinuteCeiling;采用:覆盖增量>=minimumCoverageGain(占音频时长) 且 token>=max(VAD×minimumWordGainFactor, VAD+minimumAdditionalWords) 且 不同片段>=minimumDistinctSegments 且 无 hallucinationIssues。",
     "minimumAudioSeconds": 30,

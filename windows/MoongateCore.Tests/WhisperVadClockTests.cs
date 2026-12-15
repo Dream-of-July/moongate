@@ -255,6 +255,23 @@ public class WhisperVadClockTests
         }
     }
 
+    [Fact]
+    public void VadClockConstantsMatchCrossPlatformFixture()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Tests", "fixtures", "whisper-timing-constants.json")))
+        {
+            directory = directory.Parent;
+        }
+        Assert.NotNull(directory);
+        using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(
+            Path.Combine(directory!.FullName, "Tests", "fixtures", "whisper-timing-constants.json")));
+        var clock = document.RootElement.GetProperty("vadClock");
+        Assert.Equal(WhisperVadTimeline.DefaultOverlapSeconds, clock.GetProperty("overlapSeconds").GetDouble());
+        Assert.Equal(WhisperVadTimeline.InsertedSilenceSeconds, clock.GetProperty("insertedSilenceSeconds").GetDouble());
+        Assert.Equal(WhisperVadClockCheck.AgreementToleranceSeconds, clock.GetProperty("agreementToleranceSeconds").GetDouble());
+    }
+
     private static void AssertClockConsistent(AsrTranscript transcript)
     {
         var wordIndex = 0;

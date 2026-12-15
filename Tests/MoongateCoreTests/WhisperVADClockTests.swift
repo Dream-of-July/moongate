@@ -259,6 +259,22 @@ final class WhisperVADClockTests: XCTestCase {
         assertClockConsistent(transcript)
     }
 
+    func testVADClockConstantsMatchCrossPlatformFixture() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("fixtures/whisper-timing-constants.json")
+        let fixture = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let clock = try XCTUnwrap(fixture["vadClock"] as? [String: Any])
+        func value(_ key: String) throws -> Double { try XCTUnwrap((clock[key] as? NSNumber)?.doubleValue, key) }
+        XCTAssertEqual(WhisperVADTimeline.defaultOverlapSeconds, try value("overlapSeconds"))
+        XCTAssertEqual(WhisperVADTimeline.insertedSilenceSeconds, try value("insertedSilenceSeconds"))
+        XCTAssertEqual(WhisperVADClockCheck.agreementToleranceSeconds, try value("agreementToleranceSeconds"))
+        XCTAssertEqual(LocalASRTranscriptClock.driftToleranceSeconds, try value("transcriptDriftToleranceSeconds"))
+        XCTAssertEqual(LocalASRSubtitleClockRepair.minimumRemovedSeconds, try value("repairMinimumRemovedSeconds"))
+        XCTAssertEqual(LocalASRSubtitleClockRepair.shortenedClockSlackSeconds, try value("repairShortenedClockSlackSeconds"))
+        XCTAssertEqual(LocalASRSubtitleClockRepair.speechAgreementSeconds, try value("repairSpeechAgreementSeconds"))
+    }
+
     // MARK: Cache key
 
     func testCacheKeyChangesOnlyForRunsThatUsedVAD() {

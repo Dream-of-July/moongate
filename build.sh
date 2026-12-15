@@ -97,6 +97,12 @@ copy_whisper_cpp_runtime() {
     mkdir -p "$runtime_dst"
     ditto "$MOONGATE_WHISPER_CPP_RUNTIME_DIR" "$runtime_dst"
     codesign --force --sign - "$runtime_dst/whisper-cli" 2>/dev/null || true
+    # Optional: whisper.cpp's VAD tool repairs the times of old subtitles made with --vad.
+    if [[ -x "$runtime_dst/whisper-vad-speech-segments" ]]; then
+        codesign --force --sign - "$runtime_dst/whisper-vad-speech-segments" 2>/dev/null || true
+    else
+        echo "提示：runtime 里没有 whisper-vad-speech-segments，旧字幕时间修复会跳过。" >&2
+    fi
     local runtime_sha runtime_arch
     runtime_sha="$(shasum -a 256 "$runtime_dst/whisper-cli" | awk '{print $1}')"
     runtime_arch="$(uname -m)"
