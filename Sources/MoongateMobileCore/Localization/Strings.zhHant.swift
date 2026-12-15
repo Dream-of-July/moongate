@@ -1003,6 +1003,7 @@ extension LocalizationTables {
         L.Home.recentlyAdded: "最近加入",
         L.Home.needsAttentionCount: "%d 支影片需要處理",
         L.Home.resumeMinutesLeft: "繼續播放 · 剩 %d 分鐘",
+        L.Home.resumeAccessibility: "繼續播放，剩 %1$d 分鐘，已看 %2$d%%",
         L.Home.heroPage: "第 %1$d 個，共 %2$d 個",
         L.Home.heroNext: "下一個",
         L.Home.seeAll: "查看全部",

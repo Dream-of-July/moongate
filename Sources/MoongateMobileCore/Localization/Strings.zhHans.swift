@@ -1002,6 +1002,7 @@ extension LocalizationTables {
         L.Home.recentlyAdded: "最近添加",
         L.Home.needsAttentionCount: "%d 个视频需要处理",
         L.Home.resumeMinutesLeft: "继续播放 · 剩 %d 分钟",
+        L.Home.resumeAccessibility: "继续播放，剩 %1$d 分钟，已看 %2$d%%",
         L.Home.heroPage: "第 %1$d 个，共 %2$d 个",
         L.Home.heroNext: "下一个",
         L.Home.seeAll: "查看全部",

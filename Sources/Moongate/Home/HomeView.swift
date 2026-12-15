@@ -270,15 +270,7 @@ private struct HomeHero: View {
                     .lineLimit(1)
             }
             HStack(spacing: Spacing.lg) {
-                Button { play(card.id) } label: {
-                    Label(playTitle(card), systemImage: "play.fill")
-                        .foregroundStyle(.black)
-                }
-                // White, not blue: the one main button of the page (12-14).
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .tint(.white)
-                .controlSize(.extraLarge)
+                ResumeButton(card: card, localizer: localizer) { play(card.id) }
                 // Return plays it while the picture has the page's keyboard.
                 .overlay {
                     if isFocused {
@@ -288,26 +280,13 @@ private struct HomeHero: View {
                             .allowsHitTesting(false)
                     }
                 }
-                Menu { menu(card.id) } label: {
-                    Label(localizer.t(L.Models.moreActions), systemImage: "ellipsis")
-                        .labelStyle(.iconOnly)
-                }
-                .menuIndicator(.hidden)
-                .menuStyle(.button)
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .controlSize(.extraLarge)
-                .fixedSize()
-                .help(localizer.t(L.Models.moreActions))
+                MoreMenuButton(
+                    title: localizer.t(L.Models.moreActions), diameter: HeroButtonMetrics.capsuleHeight
+                ) { menu(card.id) }
             }
             .padding(.top, Spacing.xs)
         }
         .frame(maxWidth: 560, alignment: .leading)
-    }
-
-    private func playTitle(_ card: ItemCard) -> String {
-        guard card.showsWatchedProgress, let watched = card.watched else { return localizer.t(L.Library.play) }
-        return localizer.t(L.Home.resumeMinutesLeft, HomeShelves.minutesLeft(watched))
     }
 
     /// The dots are always there with more than one video; Next only while
@@ -437,7 +416,7 @@ private struct HomeCard: View {
     let play: (UUID) -> Void
     let playFromBeginning: (UUID) -> Void
     let menu: (UUID) -> AnyView
-    @State private var isHovered = false
+    @State private var hover = HomeCardHover()
     @Environment(\.colorSchemeContrast) private var contrast
     @EnvironmentObject private var localizer: Localizer
 
@@ -459,37 +438,31 @@ private struct HomeCard: View {
             // A light highlight on hover, no zoom or shadow: that is tvOS's.
             .background {
                 RoundedRectangle(cornerRadius: Radius.coverRing, style: .continuous)
-                    .fill(Color.primary.opacity(isHovered ? (contrast == .increased ? 0.12 : 0.06) : 0))
+                    .fill(Color.primary.opacity(hover.isPointerInside ? (contrast == .increased ? 0.12 : 0.06) : 0))
                     .padding(-Spacing.xs)
             }
             .overlay {
-                if isHovered, card.link == nil {
+                // While the "…" menu is open the pointer counts as gone; the
+                // buttons stay, or the menu would close the moment it opened.
+                if hover.showsButtons, card.link == nil {
                     // In the cover's bottom corners, clear of the pin at its top:
                     // play on the left, "…" on the right.
                     GeometryReader { cell in
                         if canPlay {
-                            Button(localizer.t(L.Library.play), systemImage: "play.fill") { play(card.id) }
-                                .labelStyle(.iconOnly)
-                                .buttonStyle(.glass)
-                                .buttonBorderShape(.circle)
-                                .help(localizer.t(L.Library.play))
-                                .padding(Spacing.md)
-                                .environment(\.colorScheme, .dark)
-                                .frame(
-                                    width: cell.size.width, height: (cell.size.width * 9 / 16).rounded(),
-                                    alignment: .bottomLeading
-                                )
+                            RoundGlassButton(
+                                title: localizer.t(L.Library.play), systemImage: "play.fill",
+                                diameter: HeroButtonMetrics.cardButtonDiameter
+                            ) { play(card.id) }
+                            .padding(Spacing.md)
+                            .environment(\.colorScheme, .dark)
+                            .frame(
+                                width: cell.size.width, height: (cell.size.width * 9 / 16).rounded(),
+                                alignment: .bottomLeading
+                            )
                         }
-                        Menu { menu(card.id) } label: {
-                            Label(localizer.t(L.Models.moreActions), systemImage: "ellipsis")
-                                .labelStyle(.iconOnly)
-                        }
-                        .menuIndicator(.hidden)
-                        .menuStyle(.button)
-                        .buttonStyle(.glass)
-                        .buttonBorderShape(.circle)
-                        .fixedSize()
-                        .help(localizer.t(L.Models.moreActions))
+                        MoreMenuButton(
+                            title: localizer.t(L.Models.moreActions), diameter: HeroButtonMetrics.cardButtonDiameter
+                        ) { menu(card.id) }
                         .padding(Spacing.md)
                         .environment(\.colorScheme, .dark)
                         .frame(
@@ -499,7 +472,13 @@ private struct HomeCard: View {
                     }
                 }
             }
-            .onHover { isHovered = $0 }
+            .onHover { hover.pointer(inside: $0) }
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+                hover.menuBegan()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+                hover.menuEnded()
+            }
             .contextMenu { menu(card.id) }
     }
 

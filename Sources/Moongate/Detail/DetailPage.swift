@@ -215,35 +215,10 @@ struct DetailPage: View {
         }
     }
 
-    /// The page's one main button: white, not blue (12-14), with a thin line
-    /// under it for how much was watched.
+    /// The page's one main button: white, not blue (12-14); how much was
+    /// watched is the solid part of the capsule.
     private func playButton(_ card: ItemCard) -> some View {
-        let watched = card.showsWatchedProgress ? card.watched : nil
-        return VStack(spacing: Spacing.sm) {
-            Button { browse.open(itemID) } label: {
-                Label(
-                    watched.map { localizer.t(L.Home.resumeMinutesLeft, HomeShelves.minutesLeft($0)) }
-                        ?? localizer.t(L.Library.play),
-                    systemImage: "play.fill"
-                )
-                .foregroundStyle(.black)
-                .frame(maxWidth: .infinity)
-            }
-            .modifier(DetailMainButtonStyle())
-            if let watched {
-                Capsule()
-                    .fill(.white.opacity(0.3))
-                    .overlay(alignment: .leading) {
-                        GeometryReader { bar in
-                            Capsule().fill(.white).frame(width: bar.size.width * watched.fraction)
-                        }
-                    }
-                    .frame(height: 3)
-                    .padding(.horizontal, Spacing.lg)
-                    .accessibilityHidden(true)
-            }
-        }
-        .fixedSize(horizontal: true, vertical: false)
+        ResumeButton(card: card, localizer: localizer) { browse.open(itemID) }
     }
 
     /// A fix or another card action in the main button's place.
@@ -315,35 +290,23 @@ struct DetailPage: View {
                 workspace.setPinned(!isPinned, itemID: itemID)
             }
             if !BrowseItemMenu.groups(menu).isEmpty {
-                Menu {
+                MoreMenuButton(title: localizer.t(L.Models.moreActions), diameter: HeroButtonMetrics.capsuleHeight) {
                     BrowseItemMenu(
                         actions: menu,
                         componentsOutdated: { workspace.componentsAreOutdated(for: $0) },
                         shareURL: { browse.fileURL(for: $0) },
                         run: run
                     )
-                } label: {
-                    Label(localizer.t(L.Models.moreActions), systemImage: "ellipsis")
-                        .labelStyle(.iconOnly)
                 }
-                .menuIndicator(.hidden)
-                .menuStyle(.button)
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .controlSize(.extraLarge)
-                .fixedSize()
-                .help(localizer.t(L.Models.moreActions))
             }
         }
     }
 
+    /// As tall as the capsule beside it.
     private func roundButton(_ key: String, systemImage: String, action: @escaping () -> Void) -> some View {
-        Button(localizer.t(key), systemImage: systemImage, action: action)
-            .labelStyle(.iconOnly)
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .controlSize(.extraLarge)
-            .help(localizer.t(key))
+        RoundGlassButton(
+            title: localizer.t(key), systemImage: systemImage, diameter: HeroButtonMetrics.capsuleHeight, action: action
+        )
     }
 
     // MARK: Steps
@@ -392,7 +355,8 @@ struct DetailPage: View {
     }
 }
 
-/// The white main button of the home page and a video's page.
+/// The white main button for a fix or another action on a video's page;
+/// Play is `ResumeButton`, the same size.
 struct DetailMainButtonStyle: ViewModifier {
     func body(content: Content) -> some View {
         content

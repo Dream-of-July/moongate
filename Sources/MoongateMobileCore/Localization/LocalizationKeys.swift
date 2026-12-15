@@ -1102,6 +1102,8 @@ public enum L {
         public static let recentlyAdded = "L.Home.RecentlyAdded"
         public static let needsAttentionCount = "L.Home.NeedsAttentionCount"
         public static let resumeMinutesLeft = "L.Home.ResumeMinutesLeft"
+        /// What VoiceOver reads for the picture's Play while part way: minutes left, then percent watched.
+        public static let resumeAccessibility = "L.Home.ResumeAccessibility"
         public static let heroPage = "L.Home.HeroPage"
         public static let heroNext = "L.Home.HeroNext"
         public static let seeAll = "L.Home.SeeAll"
