@@ -3379,7 +3379,15 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
             var merged: [Int: String] = [:]
             var completedCues = 0
             let allCues = cues
-            let chunkReferences = lyricsContext?.chunkReferences(for: chunkRanges)
+            // From Simplified into Traditional Chinese (say), the answer for a cue can be its
+            // lyric line as written: then that is not an echo.
+            let chunkReferences = lyricsContext?.chunkReferences(
+                for: chunkRanges,
+                keepsAlignedLines: LyricsTranslationContext.staysInLanguage(
+                    source: context.sourceLanguage ?? lyricsContext?.reference.languageCode,
+                    target: context.targetLanguage
+                )
+            )
             try await withThrowingTaskGroup(of: (Range<Int>, [Int: String]).self) { group in
                 var nextChunk = 0
                 func scheduleNext() async throws {
@@ -3734,7 +3742,8 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
             referenceEchoes: lyrics?.echoKeys,
             sourceTexts: lyrics == nil ? [:] : Dictionary(uniqueKeysWithValues: chunk.enumerated().map {
                 (startNumber + $0.offset, Self.flattened($0.element.text))
-            })
+            }),
+            alignedLines: lyrics?.alignedKeys ?? [:]
         )
         let missing = (startNumber..<startNumber + chunk.count)
             .filter { (map[$0] ?? "").isEmpty }
@@ -3814,7 +3823,8 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                 reply.text,
                 expectedRange: number..<number + 1,
                 referenceEchoes: lyrics?.echoKeys,
-                sourceTexts: [number: original]
+                sourceTexts: [number: original],
+                alignedLines: lyrics?.alignedKeys ?? [:]
             )
             let retryText = retryMap[number]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             repaired[number] = retryText.isEmpty ? original : retryText
@@ -4032,11 +4042,15 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
     ///     of a number wins, except that a real translation replaces a line that only
     ///     repeats the cue's own text. Without echo keys the last line wins, as before.
     ///   - sourceTexts: by number, the cue texts sent (only read with `referenceEchoes`).
+    ///   - alignedLines: by number, the echo keys of the lyric lines that cue sits on, when
+    ///     the translation stays in the lyrics' language; such a line counts as the cue's
+    ///     own text (only read with `referenceEchoes`).
     static func parseReply(
         _ reply: String,
         expectedRange: Range<Int>? = nil,
         referenceEchoes: Set<String>? = nil,
-        sourceTexts: [Int: String] = [:]
+        sourceTexts: [Int: String] = [:],
+        alignedLines: [Int: Set<String>] = [:]
     ) -> [Int: String] {
         var map: [Int: String] = [:]
         // Numbers whose kept line is only the cue's own text.
@@ -4050,6 +4064,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
             if let referenceEchoes {
                 let key = LyricsTranslationContext.echoKey(text)
                 let isOwnText = sourceTexts[number].map(LyricsTranslationContext.echoKey) == key
+                    || alignedLines[number]?.contains(key) == true
                 if referenceEchoes.contains(key), !isOwnText { continue }
                 if let kept = map[number] {
                     // An empty line, or only the cue's own text, gives way to a real line.

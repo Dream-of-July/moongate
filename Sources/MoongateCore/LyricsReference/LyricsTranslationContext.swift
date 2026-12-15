@@ -15,6 +15,11 @@ struct LyricsTranslationContext: Sendable {
         /// A reply line equal to one of these is an echo, not a translation, unless
         /// it is that cue's own text (see `ConfiguredTranslator.parseReply`).
         let echoKeys: Set<String>
+        /// By reply number: the echo keys of the lyric lines that cue sits on. Only when
+        /// the translation stays in the lyrics' language (Simplified to Traditional
+        /// Chinese, say): there the right answer for a cue can be its lyric line word for
+        /// word, which is then the cue's own line, not an echo. Empty otherwise.
+        var alignedKeys: [Int: Set<String>] = [:]
     }
 
     /// Aligns `cues` to the lyrics. nil where there is no reading normaliser
@@ -58,13 +63,17 @@ struct LyricsTranslationContext: Sendable {
     }
 
     /// A lyric line as it may appear in a request: no `|` (the reply format), no
-    /// leading `12|` that reads like a numbered line.
+    /// leading `12|` that reads like a numbered line, and no 【】 brackets, so a line
+    /// of the (public, anyone-can-edit) record can never pass for the block's own
+    /// header or footer and end the reference early.
     static func escaped(_ line: String) -> String {
         var text = line.trimmingCharacters(in: .whitespacesAndNewlines)
         if let match = text.range(of: #"^\s*[0-9０-９]+\s*[|｜]\s*"#, options: .regularExpression) {
             text.removeSubrange(match)
         }
         return text.replacingOccurrences(of: "|", with: "｜")
+            .replacingOccurrences(of: "【", with: "〔")
+            .replacingOccurrences(of: "】", with: "〕")
             .replacingOccurrences(of: "\n", with: " ")
     }
 
@@ -76,11 +85,25 @@ struct LyricsTranslationContext: Sendable {
             .joined(separator: " ")
     }
 
+    /// Whether a translation from `source` into `target` stays in one language (only
+    /// the script changes, as zh to zh-Hant): its reply can repeat a lyric line exactly.
+    static func staysInLanguage(source: String?, target: String?) -> Bool {
+        func primary(_ code: String?) -> String? {
+            code?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                .split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init)
+        }
+        guard let source = primary(source), let target = primary(target), !source.isEmpty else { return false }
+        return source == target
+    }
+
     /// The reference block of every chunk, by the chunk's first cue index. A chunk
     /// with no cue on the path through the lyrics gets none. Each block holds the
     /// lines its cues reach plus `contextExtraLines` around them, within the size
     /// limits; all blocks together never exceed the lyrics themselves.
-    func chunkReferences(for ranges: [Range<Int>]) -> [Int: ChunkReference] {
+    ///
+    /// - Parameter keepsAlignedLines: the translation stays in the lyrics' language
+    ///   (`staysInLanguage`): a cue's reply may be the lyric line it sits on.
+    func chunkReferences(for ranges: [Range<Int>], keepsAlignedLines: Bool = false) -> [Int: ChunkReference] {
         let lines = reference.lines.map(Self.escaped)
         var budget = reference.lines.reduce(0) { $0 + $1.count }
         var result: [Int: ChunkReference] = [:]
@@ -110,9 +133,18 @@ struct LyricsTranslationContext: Sendable {
                 lyricCharacters += line.count
             }
             budget -= lyricCharacters
+            var alignedKeys: [Int: Set<String>] = [:]
+            if keepsAlignedLines {
+                for cueIndex in range {
+                    guard let reached = alignment.lyricLinesByCue[cueIndex] else { continue }
+                    // Reply numbers start at 1.
+                    alignedKeys[cueIndex + 1] = Set(reached.filter(lines.indices.contains).map { Self.echoKey(lines[$0]) })
+                }
+            }
             result[range.lowerBound] = ChunkReference(
                 block: picked.isEmpty ? nil : picked.joined(separator: "\n"),
-                echoKeys: Set(picked.map(Self.echoKey))
+                echoKeys: Set(picked.map(Self.echoKey)),
+                alignedKeys: alignedKeys
             )
         }
         return result

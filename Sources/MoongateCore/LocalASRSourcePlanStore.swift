@@ -41,7 +41,8 @@ public struct LocalASRSourcePlanRecord: Codable, Equatable, Sendable {
 /// The result of looking at an existing local-ASR source subtitle before it is reused.
 public enum LocalASRSourceRefreshOutcome: String, Equatable, Sendable {
     /// No record for these exact bytes: written before planner versions existed, edited since,
-    /// or not made by the cue planner. Left as it is.
+    /// or not made by the cue planner. Also a subtitle corrected in Moongate (its subtitle
+    /// document sits beside it), even when its text reads as recognized again. Left as it is.
     case notTracked
     /// Planned by the current planner. Left as it is.
     case upToDate
@@ -105,7 +106,13 @@ public struct LocalASRSourcePlanStore: Sendable {
     /// Re-plans `subtitle` from its cached transcript when an older planner wrote it and its bytes
     /// are still exactly what that planner wrote. Never throws: anything unexpected leaves the
     /// subtitle as it is.
+    ///
+    /// A subtitle with a subtitle document beside it was corrected in Moongate: the document
+    /// keeps the corrections by cue position, so new cues would no longer match them, even
+    /// when every correction was put back and the file reads as planned again.
     public func refreshIfStale(_ subtitle: URL) -> LocalASRSourceRefreshOutcome {
+        let document = SubtitleDocument.sidecarURL(forTranslatedSubtitle: subtitle)
+        guard !FileManager.default.fileExists(atPath: document.path) else { return .notTracked }
         guard let data = try? Data(contentsOf: subtitle),
               let record = record(forSubtitleData: data) else {
             return .notTracked

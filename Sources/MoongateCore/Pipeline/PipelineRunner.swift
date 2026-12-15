@@ -1444,6 +1444,14 @@ public final class PipelineRunner {
             target: settings.translationTargetLanguage
         )
         if sourceMatchesTarget {
+            // A finished translation used as it is (a new style, a burn that failed) keeps
+            // the lyrics it was checked against, so the new version still names them.
+            if let lyricsNote = Self.lyricsReferenceNote(forTranslatedSubtitle: sourceSubtitle) {
+                update(id, generation: generation) {
+                    $0.lyricsReferenceSource = lyricsNote.source
+                    $0.lyricsChangedCueCount = lyricsNote.changedCueCount
+                }
+            }
             // Both ends below (finishing, or burning) wait for the conversion.
             guard await joinPlaybackConversion(&downloadFiles, context: context) else { return }
             // srtOnly：原目标语言字幕即结果；若源是 VTT，先转成 SRT，保持模式语义。

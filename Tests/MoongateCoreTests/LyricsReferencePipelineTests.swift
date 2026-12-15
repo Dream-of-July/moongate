@@ -84,7 +84,70 @@ final class LyricsReferencePipelineTests: XCTestCase {
         XCTAssertNotNil(item.translatedSubtitle)
     }
 
+    func testAFinishedTranslationUsedAsItIsKeepsItsLyricsRecord() async throws {
+        // A reprocess that only changes the style hands the pipeline the finished
+        // translation; nothing is translated or looked up, but the new version must
+        // still say which lyrics that translation was checked against.
+        let translator = LyricsAwareFakeTranslator()
+        let search = SearchLog()
+        let queue = makeQueue(translator: translator, search: search) { _ in .records([Self.song], fromCache: false) }
+        let name = "Sky Band Song restyled"
+        let video = directory.appendingPathComponent("\(name).mp4")
+        try Data().write(to: video)
+        let recognized = directory.appendingPathComponent("\(name).local-asr.ja.srt")
+        try serializeSRT(SyntheticLyrics.cues(LyricsReferenceStageTests.recognizedSky))
+            .write(to: recognized, atomically: true, encoding: .utf8)
+        let translated = try await translator.translate(
+            srtFile: recognized, style: .bilingual, context: TranslationContext(),
+            lyricsReference: Self.acceptedSong, control: nil, progress: { _ in }
+        )
+        let sidecar = SubtitleDocument.sidecarURL(forTranslatedSubtitle: translated)
+        // As `ViewModel` hands over a completed subtitle that is reused as it is.
+        let track = ReprocessWorkspace.subtitleTrack(kind: .importedFile, file: translated, finishedTranslationLanguage: "zh-Hans")
+        let request = DownloadRequest(
+            url: "https://example.com/\(UUID().uuidString)",
+            videoID: "lyrics-\(UUID().uuidString)",
+            formatID: "best",
+            subtitleLangs: [],
+            autoSubtitleLangs: [],
+            subtitleTracks: [track],
+            primarySubtitleTrackID: track.id,
+            preferredSubtitleLanguageCode: "zh-Hans",
+            subtitleSourcePolicy: .importedFile,
+            destinationDirectory: directory
+        )
+        var settings = AppSettings(localASREnabled: true)
+        settings.translationTargetLanguage = "zh-Hans"
+        let id = queue.runner.enqueueReprocess(
+            info: VideoInfo(
+                sourceURL: request.url, videoID: request.videoID, title: name, durationText: nil,
+                thumbnailURL: nil, uploader: "Sky Band Official", formats: [FormatChoice(id: "best", label: "Best")], subtitles: []
+            ),
+            request: request,
+            chineseMode: .srtOnly,
+            settings: settings,
+            existingFiles: [video, recognized, translated, sidecar],
+            libraryItemID: UUID(),
+            libraryVersionID: UUID(),
+            reuseExistingArtifacts: true,
+            startImmediately: false
+        )
+
+        XCTAssertTrue(queue.start(id: id))
+        let item = try await waitFor(id, in: queue) { $0.stage == .done }
+
+        XCTAssertTrue(search.requests.isEmpty)
+        XCTAssertEqual(translator.references.count, 1, "only the fixture's own translation")
+        XCTAssertEqual(item.lyricsReferenceSource, "lrclib:41")
+        XCTAssertEqual(item.lyricsChangedCueCount, 2)
+    }
+
     // MARK: - Fixtures
+
+    nonisolated static let acceptedSong = AcceptedLyricsReference(
+        candidate: song, lines: SyntheticLyrics.skyLines, languageCode: "ja", tier: .strong,
+        coverage: 0.9, matchedCueCount: 6, versionMismatch: false, mediaDurationSeconds: nil, algorithmVersion: 101
+    )
 
     nonisolated static let song = SyntheticLyrics.candidate(id: 41, track: "Sky Band Song", artist: "Sky Band", lines: SyntheticLyrics.skyLines)
 

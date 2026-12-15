@@ -422,23 +422,30 @@ final class CLIRunSession {
         // A resumed job keeps its own choices but takes the current service setup (the
         // record keeps no addresses or tokens), like a retry in the app.
         let current = settings
-        runner.retrySettingsRefresher = { task in
-            var refreshed = task
-            refreshed.translationBaseURL = current.translationBaseURL
-            refreshed.aiBaseURL = current.aiBaseURL
-            refreshed.summaryBaseURL = current.summaryBaseURL
-            refreshed.cloudASRBaseURL = current.cloudASRBaseURL
-            refreshed.translationAuthToken = current.translationAuthToken
-            refreshed.aiAuthToken = current.aiAuthToken
-            refreshed.summaryAuthToken = current.summaryAuthToken
-            refreshed.cloudASRAuthToken = current.cloudASRAuthToken
-            // Whether screenshots may be uploaded is today's answer, not the record's.
-            refreshed.screenTextJudgement = current.screenTextJudgement
-            refreshed.screenTextScreenshotConsentAccepted = current.screenTextScreenshotConsentAccepted
-            return refreshed
-        }
+        runner.retrySettingsRefresher = { task in Self.resumedSettings(task, current: current) }
         runner.syncLocalASRGenerator(from: settings)
         return runner
+    }
+
+    /// The settings a resumed job runs with: its own choices, today's service setup.
+    static func resumedSettings(_ task: AppSettings, current: AppSettings) -> AppSettings {
+        var refreshed = task
+        refreshed.translationBaseURL = current.translationBaseURL
+        refreshed.aiBaseURL = current.aiBaseURL
+        refreshed.summaryBaseURL = current.summaryBaseURL
+        refreshed.cloudASRBaseURL = current.cloudASRBaseURL
+        refreshed.translationAuthToken = current.translationAuthToken
+        refreshed.aiAuthToken = current.aiAuthToken
+        refreshed.summaryAuthToken = current.summaryAuthToken
+        refreshed.cloudASRAuthToken = current.cloudASRAuthToken
+        // Whether screenshots may be uploaded is today's answer, not the record's.
+        refreshed.screenTextJudgement = current.screenTextJudgement
+        refreshed.screenTextScreenshotConsentAccepted = current.screenTextScreenshotConsentAccepted
+        // Looking up public lyrics sends the title and channel name to LRCLIB. Turned off in
+        // the state directory, it stays off for a resumed job too, also one recorded by a
+        // build without the setting (it reads as on), as in the app. A job's own "off" stays.
+        if !current.lyricsReferenceEnabled { refreshed.lyricsReferenceEnabled = false }
+        return refreshed
     }
 
     /// Prepares yt-dlp and deno under the state directory. A failure is the summary.

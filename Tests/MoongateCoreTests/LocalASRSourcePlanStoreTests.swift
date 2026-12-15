@@ -73,6 +73,20 @@ final class LocalASRSourcePlanStoreTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: subtitle, encoding: .utf8), edited)
     }
 
+    func testSubtitleCorrectedInMoongateIsNeverRewrittenEvenOnceItReadsAsPlannedAgain() throws {
+        // Every correction was put back, so the bytes match the record again; the subtitle
+        // document beside it still keys its history by cue position.
+        let subtitle = try writeStaleSubtitle()
+        let document = SubtitleDocument.sidecarURL(forTranslatedSubtitle: subtitle)
+        try Data("{}".utf8).write(to: document)
+
+        XCTAssertEqual(planStore.refreshIfStale(subtitle), .notTracked)
+        XCTAssertEqual(try String(contentsOf: subtitle, encoding: .utf8), Self.olderPlannerOutput)
+
+        try FileManager.default.removeItem(at: document)
+        XCTAssertEqual(planStore.refreshIfStale(subtitle), .refreshed, "the same file without a document is re-planned")
+    }
+
     func testSubtitleWithoutRecordIsLeftAlone() throws {
         let subtitle = directory.appendingPathComponent("legacy.local-asr.en.srt")
         try Self.olderPlannerOutput.write(to: subtitle, atomically: true, encoding: .utf8)
