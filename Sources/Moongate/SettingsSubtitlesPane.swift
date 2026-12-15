@@ -357,6 +357,12 @@ extension SettingsView {
 
     func localRecognitionDownloadPhaseChanged(from oldPhase: LocalRecognitionModelDownload.Phase) {
         applyFinishedLocalRecognitionDownloadIfNeeded()
+        // A cancel deletes the partial file and a failure keeps it: read the
+        // disk again so the row offers Download or Continue as it now stands.
+        switch localRecognitionDownload.phase {
+        case .idle, .failed: recognitionModels.reload(directoryURL: localASRModelStoreURL)
+        default: break
+        }
     }
 
     /// 下载在设置开着时完成：写进草稿并启用，和以前一样。

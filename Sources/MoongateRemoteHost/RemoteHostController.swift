@@ -61,7 +61,8 @@ public final class RemoteHostController: ObservableObject {
     /// Getting the service up for a pairing invite.
     @Published public private(set) var isPreparingInvite = false
     /// The last invite ran out before a phone used it.
-    @Published public private(set) var inviteExpired = false
+    /// Read by tests; no view shows it since the pairing views follow `invite`.
+    public private(set) var inviteExpired = false
     /// The phone that paired while the invite was open.
     @Published public private(set) var justPaired: String?
     @Published public private(set) var problem: Problem?

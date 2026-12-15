@@ -414,8 +414,6 @@ final class RecognitionModelsTests: XCTestCase {
         XCTAssertEqual(RecognitionModelPresentation.estimatedMemoryMB(fileSizeBytes: 1_048_576_000), 1_812)
     }
 
-    /// The list draws speed as 1–4 bolts and accuracy as 1–4 dots instead of a note in
-    /// words; screen readers still hear the note.
     /// The reprocess picker lists models by name alone: no two built-in models share one.
     func testNoTwoBuiltInModelsShareAName() {
         let names = RecognitionModelPresentation.builtIn.map { $0.displayName { $0 } }
@@ -423,6 +421,8 @@ final class RecognitionModelsTests: XCTestCase {
         XCTAssertEqual(RecognitionModelPresentation.builtIn(id: "whisper.cpp:small.en-q5_1")?.name, "Small.en")
     }
 
+    /// The list draws speed as 1–4 bolts and accuracy as 1–4 dots instead of a note in
+    /// words; screen readers still hear the note.
     func testEveryBuiltInModelHasASpeedAndAnAccuracyLevel() throws {
         let expected: [String: (speed: Int, accuracy: Int)] = [
             "whisper.cpp:tiny-q5_1": (4, 1), "whisper.cpp:tiny-q8_0": (4, 1),
