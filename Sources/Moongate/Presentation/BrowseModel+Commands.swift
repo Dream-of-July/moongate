@@ -47,6 +47,10 @@ struct BrowseCommandAvailability: Equatable {
     /// The home page is shown in place of the grid.
     var showsHome = false
 
+    /// The View menu's inspector item. The home page has none: it selects
+    /// nothing and its toolbar has no inspector button.
+    func canToggleInspector(hasWindow: Bool) -> Bool { hasWindow && !showsHome }
+
     /// Quick Look previews the selected files on the library page, as Space does.
     var canQuickLook: Bool { page == .library && canReveal }
 

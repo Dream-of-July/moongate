@@ -228,12 +228,17 @@ private struct BrowseViewMenuItems: View {
 
         // As in Finder: 显示检查器 here on every page, 显示简介 (⌘I) in the Video
         // menu. The toolbar button is the one named for the page's content.
-        let inspectorTitle = BrowsePage.inspectorMenuTitleKey(isShown: target?.workspace.showInspector == true)
+        // The home page has no inspector, so the item is off there rather than
+        // toggling one nobody can see.
+        let canToggleInspector = availability.canToggleInspector(hasWindow: target != nil)
+        let inspectorTitle = BrowsePage.inspectorMenuTitleKey(
+            isShown: target?.workspace.showInspector == true && canToggleInspector
+        )
         Button(localizer.t(inspectorTitle)) {
             target?.workspace.toggleInspector()
         }
         .keyboardShortcut("i", modifiers: [.command, .option])
-        .disabled(target == nil)
+        .disabled(!canToggleInspector)
 
         Button(localizer.t(L.Library.showActivity)) { target?.showActivity() }
             .keyboardShortcut("l", modifiers: [.command, .option])

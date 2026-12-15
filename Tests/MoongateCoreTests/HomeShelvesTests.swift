@@ -178,5 +178,7 @@ final class HomeShelvesTests: XCTestCase {
             }
         }
         XCTAssertEqual(LocalizedStrings.format(L.Home.resumeMinutesLeft, language: .zhHans, [12]), "继续播放 · 剩 12 分钟")
+        // zh-Hant counts videos with 支, as the rest of the app does.
+        XCTAssertEqual(LocalizedStrings.format(L.Home.needsAttentionCount, language: .zhHant, [2]), "2 支影片需要處理")
     }
 }

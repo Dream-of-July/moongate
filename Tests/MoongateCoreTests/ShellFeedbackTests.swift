@@ -31,6 +31,7 @@ final class ShellFeedbackTests: XCTestCase {
 
     func testASearchInOneFilterOffersAllVideos() {
         XCTAssertFalse(BrowseEmptyState.offersSearchInAll(destination: .all), "All uses the system's view")
+        XCTAssertFalse(BrowseEmptyState.offersSearchInAll(destination: .home), "Home already searches all videos")
         for destination: LibraryWorkspaceModel.SidebarDestination in [.active, .completed, .needsAttention, .pinned, .tag("x")] {
             XCTAssertTrue(BrowseEmptyState.offersSearchInAll(destination: destination), "\(destination)")
         }

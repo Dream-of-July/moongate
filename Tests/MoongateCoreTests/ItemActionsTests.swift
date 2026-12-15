@@ -318,6 +318,7 @@ final class EmptyStateTests: XCTestCase {
         XCTAssertEqual(state, .filter(.tag("music")))
         XCTAssertEqual(state?.offersShowAll, true)
         XCTAssertEqual(decide(destination: .all, isLibraryEmpty: false)?.offersShowAll, false)
+        XCTAssertEqual(decide(destination: .home, isLibraryEmpty: false)?.offersShowAll, false, "Home shows all videos")
         XCTAssertEqual(BrowseEmptyState.emptyLibrary.offersShowAll, false)
     }
 

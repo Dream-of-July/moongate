@@ -53,7 +53,7 @@ struct BrowseShell: View {
         } detail: {
             NavigationStack(path: $browse.path) {
                 library(browse)
-                    .inspector(isPresented: $workspace.showInspector) { inspectorContent }
+                    .inspector(isPresented: inspectorIsPresented) { inspectorContent }
                     .navigationDestination(for: PlayerRoute.self) { _ in
                         if let id = browse.playerItemID {
                             // An inspector outside the stack stays hidden on a
@@ -95,13 +95,16 @@ struct BrowseShell: View {
         } isTargeted: { isDropTargeted = $0 }
         .onPasteCommand(of: [.url, .utf8PlainText, .plainText]) { _ in pasteLinks() }
         .modifier(AddRequests(model: model, adds: adds, workspace: workspace, present: presentAdd(with:)))
-        .onChange(of: workspace.sidebarDestination) { _, destination in
+        .onChange(of: workspace.sidebarDestination) {
             browse.path = []
-            // The home page selects nothing, so no command acts on a hidden video.
-            if destination == .home { browse.selection = [] }
+            clearSelectionOnHome(browse)
         }
         .sheet(isPresented: addSheetIsPresented) { addContent(isSheet: true) }
-        .onChange(of: workspace.searchText) { browse.path = [] }
+        .onChange(of: workspace.searchText) {
+            browse.path = []
+            // Clearing a search made from the home page brings the page back.
+            clearSelectionOnHome(browse)
+        }
         .onAppear {
             adds.didSettle = { addDidSettle($0) }
             forwardNotice(model.enqueueNotice)
@@ -192,6 +195,15 @@ struct BrowseShell: View {
         Binding(get: { addPopover != nil && !addIsSheet }, set: { if !$0 { addPopover = nil } })
     }
 
+    /// The home page selects nothing and its toolbar has no inspector button,
+    /// so the inspector stays out of it; it comes back in the library as it was.
+    private var inspectorIsPresented: Binding<Bool> {
+        Binding(
+            get: { workspace.showInspector && !showsHome },
+            set: { if !showsHome { workspace.showInspector = $0 } }
+        )
+    }
+
     private var addSheetIsPresented: Binding<Bool> {
         Binding(get: { addPopover != nil && addIsSheet }, set: { if !$0 { addPopover = nil } })
     }
@@ -278,6 +290,14 @@ struct BrowseShell: View {
     /// The home page is chosen in the sidebar. Its toolbar stays while a search
     /// shows results, so nothing jumps under the pointer as one types.
     private var isHome: Bool { homeEnabled && workspace.sidebarDestination == .home }
+
+    /// The home page selects nothing, so no command acts on a video or a link
+    /// that is no longer on screen.
+    private func clearSelectionOnHome(_ browse: BrowseModel) {
+        guard showsHome else { return }
+        browse.selection = []
+        adds.selected = []
+    }
 
     /// Searching from the home page shows the results as the grid.
     private var showsHome: Bool {

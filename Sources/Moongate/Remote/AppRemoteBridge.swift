@@ -32,7 +32,7 @@ final class AppRemoteBridge: RemoteAppBridge {
 
     var hostVersion: String { model.updater.currentVersion }
 
-    /// The add queue is made once per main window, so it names the window's models.
+    /// The add queue is made once with the library's models, so it names them.
     var attachmentID: ObjectIdentifier { ObjectIdentifier(adds) }
 
     /// Waits for the library and the links from the last run, then says

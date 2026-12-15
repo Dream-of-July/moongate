@@ -338,6 +338,26 @@ final class CommandsTests: XCTestCase {
         XCTAssertFalse(availability.canArrange(hasWindow: true))
     }
 
+    func testTheHomePageHasNoInspectorToToggle() throws {
+        var availability = BrowseCommandAvailability.evaluate(
+            selection: [], openItemID: nil, order: [a, b, c], facts: facts()
+        )
+        XCTAssertTrue(availability.canToggleInspector(hasWindow: true))
+        XCTAssertFalse(availability.canToggleInspector(hasWindow: false))
+        availability.showsHome = true
+        XCTAssertFalse(availability.canToggleInspector(hasWindow: true), "Nothing to show it for on the home page")
+        let shell = try String(
+            contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/Shell/BrowseShell.swift"), encoding: .utf8
+        )
+        XCTAssertTrue(shell.contains("get: { workspace.showInspector && !showsHome }"),
+                      "The inspector is hidden on the home page and comes back in the library")
+        // Entering the home page, or clearing a search made from it, drops the
+        // selection, videos and links alike, so no menu command acts on a card
+        // that is not on screen.
+        XCTAssertEqual(shell.components(separatedBy: "clearSelectionOnHome(browse)").count - 1, 2)
+        XCTAssertTrue(shell.contains("browse.selection = []\n        adds.selected = []"))
+    }
+
     func testANewWindowStartsOnTheHomePageOnlyWhileItIsOn() {
         XCTAssertEqual(BrowseSceneState.destinationWithoutSavedState(homeEnabled: true), .home)
         XCTAssertEqual(BrowseSceneState.destinationWithoutSavedState(homeEnabled: false), .all,

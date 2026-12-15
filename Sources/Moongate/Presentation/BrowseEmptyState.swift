@@ -35,15 +35,15 @@ enum BrowseEmptyState: Equatable {
     }
 
     /// A search that finds nothing outside All offers the same search in all
-    /// videos.
+    /// videos. The home page already searches all of them.
     static func offersSearchInAll(destination: LibraryWorkspaceModel.SidebarDestination) -> Bool {
-        destination != .all
+        destination != .all && destination != .home
     }
 
     /// A sidebar choice other than All offers the way back to all videos.
     /// All itself can come up empty only while records are on their way.
     var offersShowAll: Bool {
         guard case .filter(let destination) = self else { return false }
-        return destination != .all
+        return destination != .all && destination != .home
     }
 }
