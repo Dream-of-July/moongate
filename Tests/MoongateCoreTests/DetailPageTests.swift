@@ -181,6 +181,31 @@ final class DetailPageTests: XCTestCase {
         XCTAssertEqual(DetailMainAction.decide(card: card(), primary: nil, asksSubtitleChoice: false), .none)
     }
 
+    func testAPausedTaskShowsResumeAndAnExportKeepsPlay() {
+        let paused = card(
+            status: LibraryStatusLine(text: "已暂停", symbol: "pause.circle", tone: .normal),
+            activity: ItemCard.Activity(progress: 0.4, isPaused: true, detail: "")
+        )
+        XCTAssertEqual(DetailMainAction.decide(card: paused, primary: .resume, asksSubtitleChoice: false), .paused,
+                       "A paused task's way on is the main button, not hidden in …")
+        XCTAssertEqual(DetailMainAction.paused.shownAction, .resume)
+        let resume = BrowseItemActions(task: [
+            BrowseItemEntry(command: .primary(.resume), targets: [a]), BrowseItemEntry(command: .cancel, targets: [a]),
+        ])
+        XCTAssertEqual(DetailMenu.actions(resume, main: .paused).task.map(\.command), [.cancel])
+
+        let waiting = LibraryStatusLine(text: "已暂停", symbol: "pause.circle", tone: .normal)
+        XCTAssertEqual(DetailMainAction.decide(card: card(status: waiting), primary: .resume, asksSubtitleChoice: false),
+                       .waiting(waiting, text: "已暂停", start: .resume), "A paused task still in the queue resumes too")
+
+        let exporting = card(
+            status: LibraryStatusLine(text: "正在把字幕压进画面", symbol: "captions.bubble", tone: .active),
+            activity: ItemCard.Activity(progress: 0.3, isPaused: false, detail: "")
+        )
+        XCTAssertEqual(DetailMainAction.decide(card: exporting, primary: .play, asksSubtitleChoice: false),
+                       .play(problem: nil), "Making a burned-in copy does not take Play away from a finished video")
+    }
+
     func testTheMoreMenuLeavesOutWhatThePageShowsElsewhere() {
         let entries: (BrowseItemCommand...) -> [BrowseItemEntry] = { commands in
             commands.map { BrowseItemEntry(command: $0, targets: [self.a]) }

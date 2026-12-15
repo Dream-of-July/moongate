@@ -32,7 +32,7 @@ struct DetailPage: View {
                     )
                     VStack(alignment: .leading, spacing: Spacing.xxl) {
                         hero(card, item: item, main: main, windowHeight: window.size.height)
-                        if main == .progress, let processing = workspace.processing(for: itemID) {
+                        if main == .progress || main == .paused, let processing = workspace.processing(for: itemID) {
                             stepList(processing, item: item)
                                 .padding(.horizontal, Layout.contentInset)
                         }
@@ -136,6 +136,8 @@ struct DetailPage: View {
         switch main {
         case .play(let problem):
             VStack(alignment: .leading, spacing: Spacing.md) {
+                // Making a copy with burned-in subtitles: the video plays meanwhile.
+                if card.activity != nil { progress(card) }
                 if let problem { problemLine(problem, symbol: "exclamationmark.triangle.fill") }
                 HStack(alignment: .top, spacing: Spacing.lg) {
                     playButton(card)
@@ -146,6 +148,14 @@ struct DetailPage: View {
             HStack(alignment: .center, spacing: Spacing.lg) {
                 progress(card)
                 roundButtons(card, main: main)
+            }
+        case .paused:
+            VStack(alignment: .leading, spacing: Spacing.md) {
+                progress(card)
+                HStack(spacing: Spacing.lg) {
+                    actionButton(.resume)
+                    roundButtons(card, main: main)
+                }
             }
         case .subtitleQuestion:
             VStack(alignment: .leading, spacing: Spacing.md) {

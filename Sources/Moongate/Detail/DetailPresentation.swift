@@ -9,6 +9,9 @@ enum DetailMainAction: Equatable {
     case play(problem: String?)
     /// A task is working on it: its progress and its steps. Pause and Cancel are in "…".
     case progress
+    /// The task is paused: its progress, and Resume as the main button, so
+    /// the way on is not hidden in "…".
+    case paused
     /// The task asks which subtitle to use.
     case subtitleQuestion
     /// One sentence and the one fix, when there is one.
@@ -27,7 +30,9 @@ enum DetailMainAction: Equatable {
     static func decide(
         card: ItemCard, primary: LibraryWorkspaceModel.ItemAction?, asksSubtitleChoice: Bool
     ) -> DetailMainAction {
-        if card.activity != nil { return .progress }
+        // A finished video whose burned-in copy is being made still plays:
+        // the export's progress shows above Play instead of replacing it.
+        if card.activity != nil, primary != .play { return primary == .resume ? .paused : .progress }
         if asksSubtitleChoice { return .subtitleQuestion }
         if primary == .play { return .play(problem: card.failure?.message) }
         switch InspectorStatusRow.make(card: card, action: primary, asksForSubtitleChoice: false) {
@@ -36,7 +41,7 @@ enum DetailMainAction: Equatable {
         case .progress(let status, let text):
             let start = primary.flatMap { action -> LibraryWorkspaceModel.ItemAction? in
                 switch action {
-                case .start, .fixRecognition: return action
+                case .start, .fixRecognition, .resume: return action
                 default: return nil
                 }
             }
@@ -56,6 +61,7 @@ enum DetailMainAction: Equatable {
     var shownAction: LibraryWorkspaceModel.ItemAction? {
         switch self {
         case .play: return .play
+        case .paused: return .resume
         case .problem(_, let fix): return fix
         case .missingFile: return .locateFile
         case .waiting(_, _, let start): return start
