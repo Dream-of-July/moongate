@@ -110,9 +110,9 @@ private struct LibraryPlaceholder: View {
         switch model.link {
         case .offline:
             ContentUnavailableView {
-                Label("Mac 未连接", systemImage: "laptopcomputer.slash")
+                Label(model.offlineTitle, systemImage: "laptopcomputer.slash")
             } actions: {
-                Button("重试") { model.connect() }
+                if model.canRetry { Button("重试") { model.connect() } }
             }
         case .connecting:
             ProgressView("正在连接 Mac")
