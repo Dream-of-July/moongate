@@ -1149,6 +1149,18 @@ public enum L {
         public static let steps = "L.Detail.Steps"
     }
 
+    /// The menu bar's Controls menu while a video plays (TV3a).
+    public enum Playback {
+        public static let menu = "L.Playback.Menu"
+        public static let play = "L.Playback.Play"
+        public static let pause = "L.Playback.Pause"
+        public static let skipBack = "L.Playback.SkipBack"
+        public static let skipForward = "L.Playback.SkipForward"
+        public static let previousLine = "L.Playback.PreviousLine"
+        public static let nextLine = "L.Playback.NextLine"
+        public static let speed = "L.Playback.Speed"
+    }
+
     public enum Lyrics {
         public static let settingToggle = "L.Lyrics.SettingToggle"
         public static let settingFooter = "L.Lyrics.SettingFooter"

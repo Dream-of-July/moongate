@@ -1043,5 +1043,13 @@ extension LocalizationTables {
         L.Detail.stepTranslate: "Translate subtitles",
         L.Detail.stepBurn: "Burn in subtitles",
         L.Detail.steps: "Steps",
+        L.Playback.menu: "Controls",
+        L.Playback.play: "Play",
+        L.Playback.pause: "Pause",
+        L.Playback.skipBack: "Skip Back 10 Seconds",
+        L.Playback.skipForward: "Skip Forward 10 Seconds",
+        L.Playback.previousLine: "Previous Line",
+        L.Playback.nextLine: "Next Line",
+        L.Playback.speed: "Speed",
     ]
 }

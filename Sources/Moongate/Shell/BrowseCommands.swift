@@ -1,4 +1,5 @@
 import AppKit
+import AVKit
 import MoongateCore
 import SwiftUI
 
@@ -123,13 +124,16 @@ struct BrowseCommands: Commands {
     var body: some Commands {
         CommandGroup(before: .toolbar) {
             BrowseViewMenuItems(target: target, localizer: localizer)
-            SubtitleMenuItems(target: target, focusedSession: session, localizer: localizer)
         }
         CommandMenu(localizer.t(L.Library.menuVideo)) {
             BrowseVideoMenuItems(
                 target: target, focusedSession: session, positions: target?.browse.playbackPositions ?? .shared,
                 localizer: localizer
             )
+        }
+        // After Video: what the open video is doing.
+        CommandMenu(localizer.t(L.Playback.menu)) {
+            PlaybackMenuItems(target: target, focusedSession: session, localizer: localizer)
         }
     }
 }
@@ -286,42 +290,79 @@ private struct BrowseViewMenuItems: View {
     }
 }
 
-// MARK: - Subtitles
+// MARK: - Controls menu
 
-/// The player's subtitle switch in the View menu, with its shortcuts. Disabled
-/// unless a video's page is open, its picture is on screen, and it has that
-/// subtitle.
-private struct SubtitleMenuItems: View {
+/// Play or Pause, the skips, Previous and Next Line, Speed and the subtitle
+/// switch of the open video. Every item keeps its place and is disabled
+/// unless a video's page is open with its picture on screen. Space is not a
+/// shortcut here: a menu sees keys before the text being typed, so the page
+/// handles it (`PlayerKeys`).
+struct PlaybackMenuItems: View {
     let target: BrowseCommandTarget?
     let focusedSession: PlaybackSession?
     @ObservedObject var localizer: Localizer
 
     /// The page stays alive a moment after going back; only an open one counts.
     private var session: PlaybackSession? {
-        target?.browse.page == .player ? focusedSession : nil
+        PlaybackMenuItems.session(page: target?.browse.page, focused: focusedSession)
     }
 
-    static let shortcuts: [(SubtitleDisplayMode, KeyEquivalent)] = [
-        (.original, "1"), (.translation, "2"), (.bilingual, "3"), (.off, "0"),
-    ]
+    static func session(page: BrowsePage?, focused: PlaybackSession?) -> PlaybackSession? {
+        page == .player ? focused : nil
+    }
 
     var body: some View {
-        Menu(localizer.t(L.Subtitles.modePicker)) {
-            ForEach(Self.shortcuts, id: \.0) { mode, key in
-                Toggle(SubtitleModePicker.title(mode, localizer: localizer), isOn: Binding(
-                    get: { session?.mode == mode },
-                    set: { if $0 { session?.select(mode) } }
-                ))
-                .keyboardShortcut(key, modifiers: [.command, .control])
-                .disabled(session?.canSwitchMode != true || session?.availability.allows(mode) != true)
-            }
+        let session = session
+        let canControl = session?.canControlPlayback == true
+        Button(localizer.t(session?.isPlaying == true ? L.Playback.pause : L.Playback.play)) {
+            session?.togglePlayback()
         }
-        .disabled(session == nil)
-
-        // On-screen translations and term glosses: independent of the mode.
-        SubtitleLayerToggles(session: session, localizer: localizer, showsShortcuts: true)
+        .disabled(!canControl)
 
         Divider()
+
+        Button(localizer.t(L.Playback.skipBack)) { session?.skip(by: -NowPlayingCommand.skipSeconds) }
+            .disabled(!canControl)
+        Button(localizer.t(L.Playback.skipForward)) { session?.skip(by: NowPlayingCommand.skipSeconds) }
+            .disabled(!canControl)
+
+        // ⌥← and ⌥→ move by word in a text field; there they stay the field's.
+        Button(localizer.t(L.Playback.previousLine)) {
+            guard !TextEditing.perform(#selector(NSResponder.moveWordLeft(_:))) else { return }
+            session?.stepLine(forward: false)
+        }
+        .keyboardShortcut(.leftArrow, modifiers: .option)
+        .disabled(session?.canStepLines != true)
+        Button(localizer.t(L.Playback.nextLine)) {
+            guard !TextEditing.perform(#selector(NSResponder.moveWordRight(_:))) else { return }
+            session?.stepLine(forward: true)
+        }
+        .keyboardShortcut(.rightArrow, modifiers: .option)
+        .disabled(session?.canStepLines != true)
+
+        Divider()
+
+        // The speeds of the system's playback bar, under its own names.
+        Menu(localizer.t(L.Playback.speed)) {
+            ForEach(AVPlaybackSpeed.systemDefaultSpeeds, id: \.rate) { speed in
+                Toggle(speed.localizedName, isOn: Binding(
+                    get: { session?.speed == speed.rate },
+                    set: { if $0 { session?.setSpeed(speed.rate) } }
+                ))
+            }
+        }
+        .disabled(!canControl)
+
+        Divider()
+
+        // On-screen translations and term glosses below the modes, as in the
+        // toolbar's subtitle menu.
+        Menu(localizer.t(L.Subtitles.modePicker)) {
+            SubtitleModeChoices(session: session, localizer: localizer, showsShortcuts: true)
+            Divider()
+            SubtitleLayerToggles(session: session, localizer: localizer, showsShortcuts: true)
+        }
+        .disabled(session == nil)
     }
 }
 

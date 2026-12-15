@@ -32,6 +32,10 @@ final class PlaybackSession {
     /// The open file could not be played after all (AVPlayerItem failed). The page
     /// says so instead of staying black.
     private(set) var failedToOpen = false
+    /// Playing, or waiting to play: the Controls menu says Pause.
+    private(set) var isPlaying = false
+    /// The rate playback goes at, as the system's speed menu sets it too.
+    private(set) var speed: Float = 1
 
     /// The subtitle switch only acts on a picture that is on screen and a
     /// subtitle that was read. Without a picture (missing, undecodable or
@@ -176,6 +180,7 @@ final class PlaybackSession {
     @ObservationIgnored private var lastPeriodicSave: Date?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
     @ObservationIgnored private var pauseObservation: NSKeyValueObservation?
+    @ObservationIgnored private var speedObservation: NSKeyValueObservation?
     @ObservationIgnored private var endObserver: AnyCancellable?
     @ObservationIgnored private var terminateObserver: AnyCancellable?
     /// While a video plays its position is saved this often, so quitting
@@ -229,6 +234,7 @@ final class PlaybackSession {
         removePositionObservers()
         player?.pause()
         self.url = url
+        isPlaying = false
         videoSize = nil
         failedToOpen = false
         duration = nil
@@ -250,6 +256,8 @@ final class PlaybackSession {
         }
         gapStartedAt = nil
         let player = AVPlayer(url: url)
+        // Another file of the same video keeps the speed it was watched at.
+        player.defaultRate = speed
         self.player = player
         pendingStart = carried ?? storedStart()
         carriedOverGap = nil
@@ -489,11 +497,21 @@ final class PlaybackSession {
             }
         }
         pauseObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
-            guard player.timeControlStatus == .paused else { return }
+            let paused = player.timeControlStatus == .paused
             let playerID = ObjectIdentifier(player)
             Task { @MainActor [weak self] in
                 guard let self, self.player.map(ObjectIdentifier.init) == playerID else { return }
-                self.playbackPaused()
+                if self.isPlaying == paused { self.isPlaying = !paused }
+                if paused { self.playbackPaused() }
+            }
+        }
+        // The speed menu of the system's playback bar sets the default rate.
+        speedObservation = player.observe(\.defaultRate, options: [.new]) { [weak self] player, _ in
+            let rate = player.defaultRate
+            let playerID = ObjectIdentifier(player)
+            Task { @MainActor [weak self] in
+                guard let self, self.player.map(ObjectIdentifier.init) == playerID, self.speed != rate else { return }
+                self.speed = rate
             }
         }
         endObserver = NotificationCenter.default
@@ -518,6 +536,7 @@ final class PlaybackSession {
     private func removePositionObservers() {
         statusObservation = nil
         pauseObservation = nil
+        speedObservation = nil
         endObserver = nil
     }
 
@@ -573,6 +592,58 @@ final class PlaybackSession {
         if currentCueIndex != index, document.cues[index].end > document.cues[index].start {
             currentCueIndex = index
         }
+    }
+
+    // MARK: Controls
+
+    /// The Controls menu, the space bar and the media keys work on a picture
+    /// that is on screen.
+    var canControlPlayback: Bool { player != nil }
+
+    /// Previous and Next Line need lines to go to.
+    var canStepLines: Bool { player != nil && document?.cues.isEmpty == false }
+
+    /// Play or Pause, as the space bar and the media keys do.
+    func togglePlayback() {
+        if isPlaying || playsAfterStart || (player?.rate ?? 0) != 0 {
+            pause()
+        } else if let duration, pendingStart == nil, currentTime >= duration - 0.5 {
+            // Watched to the end: Play starts it again.
+            restartFromBeginning()
+        } else {
+            startPlayback()
+        }
+    }
+
+    func pause() {
+        playsAfterStart = false
+        player?.pause()
+    }
+
+    /// Back or forward by `seconds`, never past either end.
+    func skip(by seconds: Double) {
+        guard player != nil else { return }
+        var target = currentTime + seconds
+        if let duration { target = min(target, duration) }
+        seek(to: target)
+    }
+
+    /// The previous or the next line of the subtitle. Previous goes to the
+    /// start of the line being heard first, as a CD player's Back does, so a
+    /// line can be heard again.
+    func stepLine(forward: Bool) {
+        guard let document,
+              let index = LineStep.target(starts: document.cues.map(\.start), at: currentTime, forward: forward)
+        else { return }
+        seek(toCue: index)
+    }
+
+    /// The speed playback goes at, kept when playback pauses and goes on.
+    func setSpeed(_ rate: Float) {
+        guard let player, rate > 0 else { return }
+        speed = rate
+        player.defaultRate = rate
+        if player.rate != 0 { player.rate = rate }
     }
 
     // MARK: Subtitle
@@ -817,5 +888,28 @@ final class PlaybackSession {
             availability: availability,
             videoHasBurnedSubtitles: videoHasBurnedSubtitles
         )
+    }
+}
+
+/// Where Previous Line and Next Line go from a moment of the video.
+enum LineStep {
+    /// Previous Line goes to the line before once the one being heard is
+    /// younger than this; otherwise to that line's own start.
+    static let restartThreshold: Double = 1
+    /// A line that starts this close after the moment is not "next": the
+    /// player is already there.
+    static let nextTolerance: Double = 0.05
+
+    /// The index of the line to go to; nil when there is none that way.
+    static func target(starts: [Double], at time: Double, forward: Bool) -> Int? {
+        if forward {
+            return starts.indices
+                .filter { starts[$0] > time + nextTolerance }
+                .min { starts[$0] < starts[$1] }
+        }
+        return starts.indices
+            .filter { starts[$0] < time - restartThreshold }
+            .max { starts[$0] < starts[$1] }
+            ?? (starts.indices.min { starts[$0] < starts[$1] }.flatMap { time > starts[$0] ? $0 : nil })
     }
 }

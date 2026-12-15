@@ -1043,5 +1043,13 @@ extension LocalizationTables {
         L.Detail.stepTranslate: "翻译字幕",
         L.Detail.stepBurn: "字幕压进画面",
         L.Detail.steps: "步骤",
+        L.Playback.menu: "控制",
+        L.Playback.play: "播放",
+        L.Playback.pause: "暂停",
+        L.Playback.skipBack: "后退 10 秒",
+        L.Playback.skipForward: "前进 10 秒",
+        L.Playback.previousLine: "上一句",
+        L.Playback.nextLine: "下一句",
+        L.Playback.speed: "速度",
     ]
 }

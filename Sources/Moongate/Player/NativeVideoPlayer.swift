@@ -19,8 +19,7 @@ struct NativeVideoPlayer: NSViewRepresentable {
 
     func makeNSView(context: Context) -> AVPlayerView {
         let playerView = AVPlayerView()
-        playerView.controlsStyle = .floating
-        playerView.videoGravity = .resizeAspect
+        Self.configure(playerView)
         playerView.player = player
 
         let session = session
@@ -37,6 +36,7 @@ struct NativeVideoPlayer: NSViewRepresentable {
         session.attachView()
         context.coordinator.session = session
         context.coordinator.overlay = host
+        context.coordinator.watchSpace(in: playerView)
         context.coordinator.handle(
             playbackRequestID, fromBeginning: playsFromBeginning, in: playerView, onHandled: onPlaybackRequestHandled
         )
@@ -56,7 +56,16 @@ struct NativeVideoPlayer: NSViewRepresentable {
         )
     }
 
+    /// The system's floating bar, with its speed menu. Now Playing is the
+    /// page's own (`NowPlayingController`), with the library's title and cover.
+    static func configure(_ playerView: AVPlayerView) {
+        playerView.controlsStyle = .floating
+        playerView.videoGravity = .resizeAspect
+        playerView.updatesNowPlayingInfoCenter = false
+    }
+
     static func dismantleNSView(_ playerView: AVPlayerView, coordinator: Coordinator) {
+        coordinator.stopWatchingSpace()
         coordinator.session?.detachView()
         coordinator.session?.onVideoSizeChange = nil
         playerView.player = nil
@@ -69,6 +78,37 @@ struct NativeVideoPlayer: NSViewRepresentable {
         weak var session: PlaybackSession?
         weak var overlay: SubtitleOverlayHost?
         private var handledPlaybackRequestID: UUID?
+        private var spaceMonitor: Any?
+
+        /// Space plays and pauses wherever the keyboard is in this window, the
+        /// transcript's list too, and gives way to text and buttons
+        /// (`PlayerKeys`). Sheets and popovers are windows of their own.
+        func watchSpace(in playerView: AVPlayerView) {
+            stopWatchingSpace()
+            spaceMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak playerView] event in
+                let keyCode = event.keyCode, modifiers = event.modifierFlags, isRepeat = event.isARepeat
+                let eventWindow = event.window.map(ObjectIdentifier.init)
+                // Local monitors run on the main thread.
+                let handled = MainActor.assumeIsolated { () -> Bool in
+                    guard let self, let playerView, let window = playerView.window,
+                          eventWindow == ObjectIdentifier(window), !playerView.isHiddenOrHasHiddenAncestor,
+                          let session = self.session, session.canControlPlayback,
+                          PlayerKeys.spacePlaysOrPauses(
+                              keyCode: keyCode, modifiers: modifiers, isRepeat: isRepeat,
+                              responder: PlayerKeys.responder(window.firstResponder)
+                          )
+                    else { return false }
+                    session.togglePlayback()
+                    return true
+                }
+                return handled ? nil : event
+            }
+        }
+
+        func stopWatchingSpace() {
+            if let spaceMonitor { NSEvent.removeMonitor(spaceMonitor) }
+            spaceMonitor = nil
+        }
 
         func handle(
             _ playbackRequestID: UUID?, fromBeginning: Bool = false, in playerView: AVPlayerView,

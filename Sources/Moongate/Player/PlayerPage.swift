@@ -12,9 +12,10 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
     let appearance: SubtitleOverlayAppearance
     /// The video's information, as the library's inspector shows it.
     @ViewBuilder let info: () -> Info
-    /// Share, Export and the transcript's toggle, shared with the library page.
+    /// Share and the transcript's toggle, shared with the library page.
     @ToolbarContentBuilder let itemTools: () -> ItemTools
     @State private var session = PlaybackSession()
+    @State private var nowPlaying = NowPlayingController()
     @EnvironmentObject private var localizer: Localizer
 
     private var item: MoongateCore.LibraryItem? { workspace.item(for: itemID) }
@@ -49,14 +50,16 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { Color.black.ignoresSafeArea() }
+        // The title only: the site is in the video's information, and the
+        // title needs the width.
         .navigationTitle(item?.title ?? "")
-        .navigationSubtitle(item.flatMap(LibraryDisplay.sourceSite) ?? "")
-        // One page back: to the video's page when it was played from there.
-        .onExitCommand { browse.goBack() }
+        .onExitCommand(perform: leaveOnEscape)
         // The whole toolbar in one place, so its order is the one written:
-        // subtitles | share, export | transcript.
+        // subtitles | share | transcript.
         .toolbar {
-            subtitleTools
+            ToolbarItem {
+                SubtitleMenu(session: session, inProgress: subtitlesInProgress?.step)
+            }
             ToolbarSpacer(.fixed)
             itemTools()
         }
@@ -73,11 +76,47 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
                 .inspectorColumnWidth(min: 260, ideal: 320, max: 420)
         }
         .focusedSceneValue(\.playbackSession, session)
-        .onAppear(perform: syncSession)
+        .onAppear {
+            syncSession()
+            followNowPlaying()
+        }
         .onChange(of: files) { syncSession() }
         .onChange(of: subtitleKey) { syncSession() }
         .onChange(of: appearance) { session.setAppearance(appearance) }
-        .onDisappear { session.close() }
+        .onChange(of: session.player) { followNowPlaying() }
+        .onChange(of: item?.title) { followNowPlaying() }
+        .task(id: itemID) { await loadNowPlayingCover() }
+        // A hidden window stops playback, so the media keys do not start it unseen.
+        .onReceive(NotificationCenter.default.publisher(for: MainWindowPresenter.didHide)) { _ in nowPlaying.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: MainWindowPresenter.didShow)) { _ in followNowPlaying() }
+        .onDisappear {
+            session.close()
+            nowPlaying.stop()
+        }
+    }
+
+    /// Esc leaves full screen first, then goes back one page: to the video's
+    /// page when it was played from there.
+    private func leaveOnEscape() {
+        let window = NSApp.keyWindow
+        switch PlayerEscape.decide(isFullScreen: window?.styleMask.contains(.fullScreen) == true) {
+        case .exitFullScreen: window?.toggleFullScreen(nil)
+        case .goBack: browse.goBack()
+        }
+    }
+
+    // MARK: Now Playing
+
+    private func followNowPlaying() {
+        guard session.player != nil else { return nowPlaying.stop() }
+        nowPlaying.follow(session, title: item?.title ?? "")
+    }
+
+    /// The cover the library already has on disk; nothing is fetched for it.
+    private func loadNowPlayingCover() async {
+        guard let item else { return }
+        let data = await BrowseModel.cachedCoverData(for: item, in: workspace)
+        nowPlaying.setArtwork(data.flatMap(NSImage.init(data:)))
     }
 
     // MARK: Session
@@ -134,16 +173,6 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
             detail: isWorking ? LibraryDisplay.liveDetail(details, localizer: localizer) : "",
             isWorking: isWorking
         )
-    }
-
-    // MARK: Subtitle switch
-
-    @ToolbarContentBuilder
-    private var subtitleTools: some ToolbarContent {
-        ToolbarItemGroup {
-            SubtitleModePicker(session: session, inProgress: subtitlesInProgress?.step)
-            SubtitleLayersMenu(session: session)
-        }
     }
 
     private var playbackRequest: LibraryWorkspaceModel.PlaybackRequest? {
@@ -391,37 +420,44 @@ struct ResumeNoticeChip: View {
     }
 }
 
-/// 原文 / 译文 / 双语 / 关闭. Only what the subtitle has can be chosen; on a
-/// video with burned subtitles it starts off and says why.
-struct SubtitleModePicker: View {
+/// The player's one subtitle button: 原文 / 译文 / 双语 / 关闭, and below them
+/// 画面翻译 and 名词注释 when the video has them. Only what the subtitle has
+/// can be chosen; with nothing to choose the button is off and says why.
+struct SubtitleMenu: View {
     let session: PlaybackSession
     /// The step of the task still making the subtitles, said instead of "none".
     var inProgress: String? = nil
     @EnvironmentObject private var localizer: Localizer
 
     var body: some View {
-        Picker(localizer.t(L.Subtitles.modePicker), selection: Binding(
-            get: { session.mode },
-            set: { session.select($0) }
-        )) {
-            ForEach(SubtitleDisplayMode.allCases) { mode in
-                Text(SubtitleModePicker.title(mode, localizer: localizer))
-                    .tag(mode)
-                    .disabled(!session.availability.allows(mode))
+        Menu {
+            SubtitleModeChoices(session: session, localizer: localizer)
+            if session.canToggleScreenText || session.canToggleGlosses {
+                Divider()
+                SubtitleLayerToggles(session: session, localizer: localizer, showsOnlyAvailable: true)
             }
+        } label: {
+            Label(localizer.t(L.Subtitles.modePicker), systemImage: "captions.bubble")
         }
-        .pickerStyle(.segmented)
-        .disabled(!session.canSwitchMode)
-        .help(help ?? "")
+        .disabled(!SubtitleMenu.isEnabled(session))
+        // The toolbar shows only the symbol, so its name is the tooltip; when
+        // it is off, or starts off, the reason is.
+        .help(reason ?? localizer.t(L.Subtitles.modePicker))
         .accessibilityLabel(localizer.t(L.Subtitles.modePicker))
-        .accessibilityHint(help ?? "")
+        .accessibilityValue(session.canSwitchMode ? SubtitleMenu.title(session.mode, localizer: localizer) : "")
+        .accessibilityHint(reason ?? "")
     }
 
-    /// Only says why the switch is off or starts off; the segments name
-    /// themselves.
-    private var help: String? {
-        if session.subtitleState == .none { return inProgress ?? localizer.t(L.Subtitles.noSubtitleHelp) }
-        if session.videoHasBurnedSubtitles { return localizer.t(L.Subtitles.burnedVideoHelp) }
+    /// Something in it can be chosen: a mode of the subtitle, or a layer.
+    static func isEnabled(_ session: PlaybackSession) -> Bool {
+        session.canSwitchMode || session.canToggleScreenText || session.canToggleGlosses
+    }
+
+    private var reason: String? {
+        if session.subtitleState == .none, !session.canToggleScreenText {
+            return inProgress ?? localizer.t(L.Subtitles.noSubtitleHelp)
+        }
+        if session.videoHasBurnedSubtitles, session.canSwitchMode { return localizer.t(L.Subtitles.burnedVideoHelp) }
         return nil
     }
 
@@ -435,58 +471,62 @@ struct SubtitleModePicker: View {
     }
 }
 
-/// 画面翻译 and 名词注释: two switches of their own beside the subtitle
-/// picker. Each is disabled on a video that has nothing of its kind.
-struct SubtitleLayersMenu: View {
-    let session: PlaybackSession
-    @EnvironmentObject private var localizer: Localizer
+/// 原文 / 译文 / 双语 / 关闭 as checkmarked items, in the toolbar's menu and
+/// the menu bar's (with ⌃⌘1/2/3/0 there). What the subtitle lacks is greyed out.
+struct SubtitleModeChoices: View {
+    let session: PlaybackSession?
+    @ObservedObject var localizer: Localizer
+    var showsShortcuts = false
+
+    static let shortcuts: [(SubtitleDisplayMode, KeyEquivalent)] = [
+        (.original, "1"), (.translation, "2"), (.bilingual, "3"), (.off, "0"),
+    ]
 
     var body: some View {
-        Menu {
-            SubtitleLayerToggles(session: session, localizer: localizer)
-        } label: {
-            Label(localizer.t(L.Subtitles.layersMenu), systemImage: "text.viewfinder")
+        ForEach(Self.shortcuts, id: \.0) { mode, key in
+            Toggle(SubtitleMenu.title(mode, localizer: localizer), isOn: Binding(
+                get: { session?.mode == mode },
+                set: { if $0 { session?.select(mode) } }
+            ))
+            .keyboardShortcut(showsShortcuts ? KeyboardShortcut(key, modifiers: [.command, .control]) : nil)
+            .disabled(session?.canSwitchMode != true || session?.availability.allows(mode) != true)
         }
-        // The toolbar shows only the symbol, so its name is the tooltip;
-        // when there is nothing to switch on, the reason is.
-        .help(unavailableReason ?? localizer.t(L.Subtitles.layersMenu))
-        .accessibilityLabel(localizer.t(L.Subtitles.layersMenu))
-        .accessibilityHint(unavailableReason ?? "")
-    }
-
-    private var unavailableReason: String? {
-        session.canToggleScreenText || session.canToggleGlosses
-            ? nil
-            : localizer.t(L.Subtitles.layersUnavailableHelp)
     }
 }
 
-/// The two switches, as the toolbar menu and the View menu both show them.
+/// The two switches, as the toolbar's subtitle menu and the menu bar's both show them.
 struct SubtitleLayerToggles: View {
     let session: PlaybackSession?
     @ObservedObject var localizer: Localizer
-    /// The View menu gives them shortcuts; the toolbar menu does not claim
+    /// The menu bar gives them shortcuts; the toolbar menu does not claim
     /// the same keys a second time.
     var showsShortcuts = false
+    /// The toolbar's menu lists only what the video has; the menu bar keeps
+    /// both in place, greyed out.
+    var showsOnlyAvailable = false
 
     static let screenTextShortcut: KeyEquivalent = "4"
     static let glossShortcut: KeyEquivalent = "5"
 
     var body: some View {
         // A layer the video does not have shows unchecked, whatever is remembered.
-        Toggle(localizer.t(L.Subtitles.screenTextLayer), isOn: Binding(
-            get: { session.map { $0.showsScreenText && $0.canToggleScreenText } ?? false },
-            set: { session?.setShowsScreenText($0) }
-        ))
-        .keyboardShortcut(shortcut(Self.screenTextShortcut))
-        .disabled(session?.canToggleScreenText != true)
+        if !showsOnlyAvailable || session?.canToggleScreenText == true {
+            Toggle(localizer.t(L.Subtitles.screenTextLayer), isOn: Binding(
+                get: { session.map { $0.showsScreenText && $0.canToggleScreenText } ?? false },
+                set: { session?.setShowsScreenText($0) }
+            ))
+            .keyboardShortcut(shortcut(Self.screenTextShortcut))
+            .disabled(session?.canToggleScreenText != true)
+        }
 
-        Toggle(localizer.t(L.Subtitles.glossLayer), isOn: Binding(
-            get: { session.map { $0.showsGlosses && $0.canToggleGlosses } ?? false },
-            set: { session?.setShowsGlosses($0) }
-        ))
-        .keyboardShortcut(shortcut(Self.glossShortcut))
-        .disabled(session?.canToggleGlosses != true)
+        if !showsOnlyAvailable || session?.canToggleGlosses == true {
+            Toggle(localizer.t(L.Subtitles.glossLayer), isOn: Binding(
+                get: { session.map { $0.showsGlosses && $0.canToggleGlosses } ?? false },
+                set: { session?.setShowsGlosses($0) }
+            ))
+            .keyboardShortcut(shortcut(Self.glossShortcut))
+            .disabled(session?.canToggleGlosses != true)
+        }
     }
 
     private func shortcut(_ key: KeyEquivalent) -> KeyboardShortcut? {

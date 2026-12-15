@@ -354,7 +354,9 @@ final class DetailPageTests: XCTestCase {
         XCTAssertTrue(detail.contains(".inspector(isPresented: $workspace.showInspector)"))
 
         let player = try source("Player/PlayerPage.swift")
-        XCTAssertTrue(player.contains(".onExitCommand { browse.goBack() }"), "Esc goes back one page, not to the root")
+        // TV3a: Esc leaves full screen first, then goes back one page (PlayerControlsTests).
+        XCTAssertTrue(player.contains(".onExitCommand(perform: leaveOnEscape)"))
+        XCTAssertTrue(player.contains("case .goBack: browse.goBack()"), "Esc goes back one page, not to the root")
         XCTAssertFalse(player.contains(".onExitCommand { browse.path = [] }"))
 
         let page = try source("Detail/DetailPage.swift")

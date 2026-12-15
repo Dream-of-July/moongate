@@ -32,6 +32,9 @@ struct BrowseShell: View {
     /// Notices that arrived while a link was being read.
     @State private var heldNotices: [String] = []
     @State private var showsActivity = false
+    /// The sidebar folds away while a video plays (`PlayerSidebar`).
+    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+    @State private var playerSidebar = PlayerSidebar()
     @EnvironmentObject private var localizer: Localizer
     @EnvironmentObject private var remote: RemoteHostController
 
@@ -47,7 +50,7 @@ struct BrowseShell: View {
 
     var body: some View {
         @Bindable var browse = browseHolder
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             LibrarySidebar(workspace: workspace, showsHome: homeEnabled)
                 .navigationSplitViewColumnWidth(min: 170, ideal: 200, max: 280)
         } detail: {
@@ -83,6 +86,13 @@ struct BrowseShell: View {
                     dropHint: DropHint.current(isLinkTargeted: isDropTargeted, isFileTargeted: isFileDropTargeted)
                 )
             }
+        }
+        // In full screen the player's toolbar comes only with the pointer at the
+        // top, over the picture; the library keeps its toolbar.
+        .windowToolbarFullScreenVisibility(browse.page == .player ? .onHover : .automatic)
+        .onChange(of: browse.page == .player, initial: true) { _, isPlayer in
+            let next = playerSidebar.update(isPlayer: isPlayer, current: columnVisibility)
+            if next != columnVisibility { withAnimation { columnVisibility = next } }
         }
         // Video files from Finder; links and text go to the drop below.
         .onDrop(of: [.fileURL], isTargeted: $isFileDropTargeted) { providers in

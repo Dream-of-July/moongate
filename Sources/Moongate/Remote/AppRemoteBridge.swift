@@ -109,16 +109,7 @@ final class AppRemoteBridge: RemoteAppBridge {
     /// The cover the main window already has on disk; nothing is fetched.
     func cachedCover(itemID: UUID) async -> Data? {
         guard let item = workspace.envelope.items.first(where: { $0.id == itemID }) else { return nil }
-        if let text = item.thumbnail?.urlString, let url = URL(string: text), !url.isFileURL,
-           let data = await CoverDiskCache.shared.data(for: CoverCacheKey.remote(url)) {
-            return data
-        }
-        guard let fileURL = BrowseModel.coverVideoURL(for: item, in: workspace) else { return nil }
-        let modifiedAt = await Task.detached(priority: .utility) {
-            (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-        }.value
-        guard let modifiedAt else { return nil }
-        return await CoverDiskCache.shared.data(for: CoverCacheKey.videoFrame(fileURL: fileURL, modifiedAt: modifiedAt))
+        return await BrowseModel.cachedCoverData(for: item, in: workspace)
     }
 
     // MARK: Tasks
