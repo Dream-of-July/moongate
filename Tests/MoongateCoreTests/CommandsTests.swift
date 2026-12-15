@@ -322,6 +322,17 @@ final class CommandsTests: XCTestCase {
         XCTAssertFalse(BrowseSceneRestoration.yieldsToNotification(pendingItemID: a, exists: { _ in false }))
     }
 
+    func testTheHomePageTakesNoSelectionFromTheWorkspace() {
+        // An import, a restored selection or an options sheet selects a video;
+        // on the home page no ring would show it, yet the Video menu would act on it.
+        XCTAssertTrue(BrowseModel.showsHome(destination: .home, searchText: "", homeEnabled: true))
+        XCTAssertTrue(BrowseModel.showsHome(destination: .home, searchText: "  ", homeEnabled: true))
+        // A search from the home page shows the grid, which selects.
+        XCTAssertFalse(BrowseModel.showsHome(destination: .home, searchText: "talk", homeEnabled: true))
+        XCTAssertFalse(BrowseModel.showsHome(destination: .all, searchText: "", homeEnabled: true))
+        XCTAssertFalse(BrowseModel.showsHome(destination: .home, searchText: "", homeEnabled: false))
+    }
+
     func testAVideoThatIsGoneFallsBackToTheLibrary() throws {
         let saved = BrowseSceneState(
             destination: .all, layout: .grid, order: .recent, showsInspector: false, openItemID: a

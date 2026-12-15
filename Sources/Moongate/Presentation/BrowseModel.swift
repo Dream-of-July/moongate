@@ -397,8 +397,21 @@ final class BrowseModel: ObservableObject {
             }
             return
         }
+        // The home page selects only the card with its keyboard
+        // (`BrowseShell.selectOnHome`): a video selected elsewhere (an import,
+        // a restored selection, an options sheet) would be a selection no ring
+        // shows, which the Video menu still acts on.
+        guard !Self.showsHome(
+            destination: workspace.sidebarDestination, searchText: workspace.searchText, homeEnabled: HomeSwitch.isOn(in: defaults)
+        ) else { return }
         path = []
         selection = [id]
+    }
+
+    /// The home page is in front of the library: chosen in the sidebar and no
+    /// search typed (a search shows its results as the grid).
+    static func showsHome(destination: LibraryWorkspaceModel.SidebarDestination, searchText: String, homeEnabled: Bool) -> Bool {
+        homeEnabled && destination == .home && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     // MARK: Commands
