@@ -685,6 +685,22 @@ final class SoftwarePlaybackSessionTests: XCTestCase {
         await gate.open()
     }
 
+    /// Play from the Beginning (and Play at the end) waits for the check too:
+    /// nothing is heard before this Mac is known to keep up.
+    func testPlayFromTheBeginningWaitsForTheSpeedCheck() async throws {
+        let session = PlaybackSession(defaults: defaults)
+        let gate = AsyncGate()
+        session.softwarePlaybackCheck = { _, _ in await gate.wait(); return nil }
+        session.setVideo(URL(fileURLWithPath: "/nonexistent-av1.mp4"), hasBurnedSubtitles: false, decodesInSoftware: true)
+        session.itemBecameReady(duration: 60)
+        session.startPlayback(fromBeginning: true)
+        XCTAssertEqual(session.player?.rate, 0, "Nothing is heard while the speed is checked")
+        XCTAssertTrue(session.togglePauses, "Play was asked for: the item says Pause")
+        await gate.open()
+        await waitUntil { !session.isCheckingSoftwarePlayback }
+        XCTAssertEqual(session.player?.rate, 0, "too slow: still nothing is heard")
+    }
+
     func testASystemFileIsUnchanged() throws {
         let session = PlaybackSession(defaults: defaults)
         session.setVideo(URL(fileURLWithPath: "/nonexistent-h264.mp4"), hasBurnedSubtitles: false)
@@ -751,6 +767,15 @@ final class SoftwarePlaybackSessionTests: XCTestCase {
         XCTAssertEqual(session.player?.rate, 0, "held until the picture for 2 s is up")
         XCTAssertTrue(session.togglePauses, "still playing as far as the menus go")
         // Well under the hold's own safety net: the picture released it.
+        await waitUntil(PlaybackSession.heldSeekTimeout - 0.5) { session.heldSeekTarget == nil }
+        XCTAssertGreaterThan(session.player?.rate ?? 0, 0, "plays on")
+
+        // A second seek while the first is held (a key held down) moves the
+        // hold; it is released by the new picture, not by the safety net.
+        session.seek(to: 0.5)
+        session.seek(to: 1.5)
+        XCTAssertEqual(session.heldSeekTarget, 1.5)
+        XCTAssertEqual(session.player?.rate, 0)
         await waitUntil(PlaybackSession.heldSeekTimeout - 0.5) { session.heldSeekTarget == nil }
         XCTAssertGreaterThan(session.player?.rate ?? 0, 0, "plays on")
 

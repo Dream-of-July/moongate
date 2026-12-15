@@ -471,7 +471,13 @@ final class PlaybackSession {
         if let positions, let positionItemID { positions.remove(positionItemID) }
         playsAfterStart = false
         seek(to: 0)
-        player?.play()
+        // A picture the app draws: Play waits for its speed check, and a seek
+        // held for the new picture plays on by itself (TV4).
+        if holdsPlaybackForPicture {
+            playsAfterStart = true
+        } else if heldSeekTarget == nil {
+            player?.play()
+        }
     }
 
     /// Hides the notice; with an id, only if that notice is still shown.
@@ -688,7 +694,10 @@ final class PlaybackSession {
         }
         resumeNotice = nil
         updateTime(target)
-        if softwareRenderer != nil, let player, player.rate != 0 { holdForPicture(at: target, player: player) }
+        // Another seek while one is held moves the hold to the new place.
+        if softwareRenderer != nil, let player, player.rate != 0 || heldSeekTarget != nil {
+            holdForPicture(at: target, player: player)
+        }
         player?.seek(
             to: CMTime(seconds: target, preferredTimescale: 600),
             toleranceBefore: .zero,
