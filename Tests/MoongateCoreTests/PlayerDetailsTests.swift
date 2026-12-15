@@ -112,6 +112,29 @@ final class PlayerDetailsTests: XCTestCase {
         XCTAssertTrue(session.isNearEnd)
     }
 
+    /// PLAYER-4: the player reports its time once more as it stops at the
+    /// end. For a clip shorter than the last-seconds window that report took
+    /// the card away again right after the end showed it.
+    func testAShortClipKeepsTheCardWhenThePlayerReportsItsEndOnceMore() throws {
+        let session = PlaybackSession(defaults: defaults)
+        let clock = Clock()
+        session.playerTime = { _ in clock.time }
+        session.setVideo(URL(fileURLWithPath: "/nonexistent-short.mp4"), hasBurnedSubtitles: false)
+        session.itemBecameReady(duration: 8)
+        _ = try XCTUnwrap(session.player)
+        clock.time = 8
+        session.playbackReachedEnd()
+        XCTAssertTrue(session.isNearEnd)
+        session.updateTime(8)
+        XCTAssertTrue(session.isNearEnd, "The report as playback stops keeps the card")
+        session.updateTime(7.99)
+        XCTAssertTrue(session.isNearEnd, "Still the end")
+        session.updateTime(2)
+        XCTAssertFalse(session.isNearEnd, "Going back takes the card away")
+        session.updateTime(8)
+        XCTAssertFalse(session.isNearEnd, "Only the end itself shows it again for a short clip")
+    }
+
     func testUpNextIsTheNextPlayableVideoOfTheSameRowAndNeverWraps() {
         let ids = (0 ..< 4).map { _ in UUID() }
         let all: (UUID) -> Bool = { _ in true }
@@ -325,9 +348,13 @@ final class PlayerDetailsTests: XCTestCase {
                       "⌘Z off the player must not change a video no longer on screen")
     }
 
-    func testShowAllIsOfferedInTheEmptyListOnlyWhenItWouldShowSomething() throws {
-        XCTAssertTrue(ScreenTextList.make(document: nil, showsAll: true).isEmpty, "Nothing at all: no button")
+    /// PLAYER-9: the empty list used to offer a Show All button right under
+    /// the always-shown Show All checkbox, both doing the same thing.
+    func testShowAllIsTheOneCheckboxNotASecondButtonInTheEmptyList() throws {
+        XCTAssertTrue(ScreenTextList.make(document: nil, showsAll: true).isEmpty, "Nothing at all: nothing to show")
         let view = try source("Player/ScreenTextListView.swift")
-        XCTAssertTrue(view.contains("if !showsAll, !ScreenTextList.make("))
+        XCTAssertTrue(view.contains("Toggle(localizer.t(L.ScreenText.listShowAll), isOn: $showsAll)"))
+        XCTAssertFalse(view.contains("Button(localizer.t(L.ScreenText.listShowAll))"),
+                       "One control for Show All, not two side by side")
     }
 }

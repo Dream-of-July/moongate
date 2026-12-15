@@ -120,10 +120,6 @@ public struct VideoTrackInfo {
         return CMTime(value: 1, timescale: 30)
     }
 
-    public var frameRate: Double {
-        nominalFrameRate > 0 ? Double(nominalFrameRate) : 1 / frameDuration.seconds
-    }
-
     public static func load(_ asset: AVAsset) async throws -> VideoTrackInfo? {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
         let (size, transform, rate, minDuration, formats, range) = try await track.load(

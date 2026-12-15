@@ -105,16 +105,10 @@ struct ScreenTextListView: View {
         }
         .overlay {
             if list.isEmpty {
+                // What was recognised but is not shown is the Show All
+                // checkbox above: no second control here that does the same.
                 ContentUnavailableView {
                     Label(localizer.t(L.ScreenText.listEmpty), systemImage: "text.viewfinder")
-                } actions: {
-                    // What was recognised but is not shown is one click away;
-                    // offered only when it would show something.
-                    if !showsAll, !ScreenTextList.make(
-                        document: session.screenText, planned: session.plannedScreenItems, showsAll: true
-                    ).isEmpty {
-                        Button(localizer.t(L.ScreenText.listShowAll)) { showsAll = true }
-                    }
                 }
             }
         }

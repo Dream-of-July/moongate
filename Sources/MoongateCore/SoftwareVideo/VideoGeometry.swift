@@ -21,15 +21,9 @@ public struct VideoGeometry: Equatable {
         return CGSize(width: abs(rect.width).rounded(), height: abs(rect.height).rounded())
     }
 
-    /// The transform without its translation (rotation and mirroring only),
-    /// in AVFoundation's convention: y points down.
-    public var orientation: CGAffineTransform {
-        CGAffineTransform(a: preferredTransform.a, b: preferredTransform.b,
-                          c: preferredTransform.c, d: preferredTransform.d, tx: 0, ty: 0)
-    }
-
-    /// `orientation` for a layer in an ordinary macOS layer tree, where y
-    /// points up: the same picture needs the mirror-image rotation there
+    /// The transform's rotation and mirroring (no translation) for a layer in
+    /// an ordinary macOS layer tree, where y points up. AVFoundation's y
+    /// points down, so the same picture needs the mirror-image rotation here
     /// (F·T·F with F the vertical flip, which negates b and c).
     public var layerOrientation: CGAffineTransform {
         CGAffineTransform(a: preferredTransform.a, b: -preferredTransform.b,
