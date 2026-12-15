@@ -391,7 +391,12 @@ public class CookieIsolationTests : IDisposable
 
         NetscapeCookieFile.Write([Cookie("example.test", "replacement", "fixture")], path);
 
-        Assert.Equal("previous jar", previous.ReadToEnd());
+        if (!OperatingSystem.IsWindows())
+        {
+            // POSIX：原子替换，已打开的读者仍看到旧内容。
+            Assert.Equal("previous jar", previous.ReadToEnd());
+        }
+        // Windows 不能替换仍被打开的文件，写入改为原地改写；两种平台新内容都必须写进去。
         Assert.Equal("replacement=fixture",
             NetscapeCookieFile.CookieHeaderFor(new Uri("https://example.test/"), path));
         Assert.Equal(["cookies.txt"], Directory.GetFileSystemEntries(_dir).Select(entry => Path.GetFileName(entry)!).ToArray());

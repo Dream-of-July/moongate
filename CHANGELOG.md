@@ -8,6 +8,17 @@ This project follows semantic versioning (major.minor.patch).
 
 The macOS app can now translate text in the picture and explain unfamiliar names. Both are off by default and only apply to downloads with translated subtitles. Windows gets no new features, only the fixes marked below.
 
+### Upgrading from 0.8.2
+
+0.9.0 was not published on its own, so everything listed under 0.9.0 also arrives with this version.
+
+- Needs macOS 26. On macOS 14 or 15, stay on 0.8.2; the in-app updater does not offer this version there.
+- Settings, site sign-ins, API keys and downloaded recognition models are kept. The app is not signed with an Apple developer certificate, so macOS may ask for your login password once for each saved key; choose Always Allow.
+- 0.8.2 had no library. The first time it opens, Moongate offers to add the videos already in its downloads folder, without moving them; File › Find Videos on Disk… does the same later.
+- If 0.8.2 translated with Apple Translation (high fidelity), Apple Intelligence or Private Cloud Compute, Apple Translation is used now. Anthropic- and OpenAI-compatible services stay as they were.
+- Summarize Video is gone.
+- yt-dlp and deno are now downloaded by the app. ffmpeg still comes from Homebrew; burning subtitles in needs `brew install ffmpeg-full`.
+
 ### On-screen text translation
 
 - Turn on On-Screen Translation when adding a download. The app reads the text in the picture on your Mac, the translation service picks the text that matters for following the video (signs, title cards, labels, chat messages) and translates it; decoration, logos, watermarks and text that repeats the speech are skipped.
@@ -30,10 +41,17 @@ The macOS app can now translate text in the picture and explain unfamiliar names
 - Videos open where you left off, with a short Play from Beginning button in the corner for a few seconds; Play from Beginning is also in the Video menu and the item's context menu. Partly watched covers show a thin line. Very short and finished viewings start from the beginning.
 - The toolbar follows macOS conventions: plain Add button, search at the trailing end on the library only, and an Info button at the far right (Show Transcript on a video's page). On a video's page, ⌘F searches the transcript and ⌘I opens the info tab. The View menu item is Show Inspector again.
 
+### Library
+
+- Move to Trash is now the only way to delete a video, and ⌘⌫ asks for it too: the video's files go to the Trash and it leaves the library. A video without files (a failed download, or one whose files are already gone) is only deleted from the library, with its own confirmation. Remove from Library, which kept the files, is gone, and so is its Undo.
+- Folders a delete leaves empty are removed too. The downloads folder itself and anything outside it are never touched.
+- A video whose files you delete in Finder leaves the library on its own. If its subtitles or other files are still there it stays, so a moved video can still be found with Locate File….
+
 ### Subtitles
 
 - When a video already has uploader subtitles in your target language, Moongate asks whether to use them or translate with AI (Settings › Subtitles & Translation can always use them or always translate). The question appears in the item's panel and does not stop the download; only that task waits at the translation step. Bilingual subtitles pair the video's own translation with the original by time, or show only the translation when they don't line up. Answers survive a restart. (macOS only.)
-- Songs whose speech detection dropped almost everything are recognised again without it; music-video titles in Chinese, Japanese and Korean are recognised as music.
+- Songs whose speech detection dropped almost everything are recognised again without it; music-video titles in Chinese, Japanese and Korean are recognised as music. (Windows too.)
+- In recognised Japanese songs, an opening chorus that repeats its hook is no longer deleted as a recognition loop, which could take the start of the song with it. When recognition really does loop, the first line is kept. (Windows too.)
 - On-screen name cards in Japanese videos are no longer lost when the recognition is unsure of them, and a card is no longer split into several back-to-back pieces.
 - The add panel keeps its toggles on one line, and the file list in the info panel says where each subtitle file came from.
 
@@ -62,6 +80,7 @@ The macOS app can now translate text in the picture and explain unfamiliar names
 
 ### Other changes
 
+- Switching tabs in Settings no longer pauses for a moment when a local recognition model is installed.
 - On-screen translations shown at the same time are limited to what can be read in that time. In fast cuts, the less important and the longer ones are left out; translations you edited or turned on yourself are always kept.
 - Cancelling a task stops reading on-screen text at once.
 - While the Mac prepares text recognition for the first time (a minute or two), the progress bar moves instead of looking stuck.
@@ -69,6 +88,7 @@ The macOS app can now translate text in the picture and explain unfamiliar names
 - Downloads to a disk other than the startup disk are no longer refused for lack of space when there is enough.
 - 2K and 4K Automatic downloads prefer H.265. When a video only offers AV1 or VP9 at that size and this Mac can't decode it, the app converts it to H.265 after downloading so it plays in the app. If conversion fails the original is kept, and the item says so, also after a restart. Recognising and translating the subtitles no longer wait for the conversion; on-screen text and burning still do. (macOS only.)
 - Downloads at 1440p or 4K with Prefer HDR no longer fail with an internal error from the download component. (Windows too.)
+- The command line gets `--screen-text`, `--glosses` and `--platform-subtitles use|ai`.
 - The command line checks free disk space again for Automatic downloads.
 - Cookies are only sent to the sites they belong to, and reading a web page for a video link has a size and time limit. (Windows too.)
 - Subtitle files with impossible times are handled safely instead of stopping the app. (Windows too.)
