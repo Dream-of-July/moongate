@@ -62,8 +62,16 @@ public actor MediaProbe {
         return result
     }
 
-    /// Writes what was probed since the last save.
-    public func save() {
+    /// Writes what was probed since the last save. With `keeping`, results
+    /// for other files (deleted, replaced, moved) are dropped first, so the
+    /// file does not grow for ever.
+    public func save(keeping paths: Set<String>? = nil) {
+        if let paths {
+            loadIfNeeded()
+            let before = results.count
+            results = results.filter { paths.contains($0.key) }
+            if results.count != before { unsaved = true }
+        }
         guard unsaved, let directory else { return }
         unsaved = false
         guard let data = try? JSONEncoder().encode(results) else { return }
@@ -72,6 +80,9 @@ public actor MediaProbe {
     }
 
     private static let probeFile = "probes.json"
+
+    /// The files results are kept for (tests).
+    var knownPaths: Set<String> { Set(results.keys) }
 
     private func loadIfNeeded() {
         guard !loaded else { return }

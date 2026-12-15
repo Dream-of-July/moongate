@@ -15,7 +15,7 @@ enum RemotePairingPhase: Equatable {
         problem: RemoteHostController.Problem?,
         justPaired: String?,
         invite: RemoteHostController.Invite?,
-        inviteExpired: Bool
+        isPreparing: Bool
     ) {
         if let problem {
             self = .problem(problem)
@@ -23,10 +23,12 @@ enum RemotePairingPhase: Equatable {
             self = .paired(justPaired)
         } else if let invite {
             self = .invite(invite)
-        } else if inviteExpired {
-            self = .expired
-        } else {
+        } else if isPreparing {
             self = .preparing
+        } else {
+            // Expired, or closed some other way (wrong codes, the other
+            // pairing view): a spinner would wait forever, so offer a new code.
+            self = .expired
         }
     }
 
@@ -34,7 +36,7 @@ enum RemotePairingPhase: Equatable {
     init(_ remote: RemoteHostController) {
         self.init(
             problem: remote.problem, justPaired: remote.justPaired,
-            invite: remote.invite, inviteExpired: remote.inviteExpired
+            invite: remote.invite, isPreparing: remote.isPreparingInvite
         )
     }
 

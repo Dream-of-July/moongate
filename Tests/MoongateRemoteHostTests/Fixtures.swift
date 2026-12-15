@@ -78,6 +78,8 @@ final class FakeServer: RemoteServing, @unchecked Sendable {
     private let lock = NSLock()
     private var counts = (started: 0, stopped: 0, invites: 0)
     var failsToStart = false
+    /// When set, invites open the real pairing window, as `RemoteServer` does.
+    var handler: RemoteRequestHandler?
 
     var started: Int { lock.withLock { counts.started } }
     var stopped: Int { lock.withLock { counts.stopped } }
@@ -95,6 +97,10 @@ final class FakeServer: RemoteServing, @unchecked Sendable {
 
     func invite(hostName: String) throws -> PairingInvite {
         lock.withLock { counts.invites += 1 }
+        if let handler {
+            let window = handler.gate.openWindow()
+            return PairingInvite(ticket: "ticket", code: window.code, hostName: hostName, expiresAt: window.expiresAt)
+        }
         return PairingInvite(ticket: "ticket", code: "123456", hostName: hostName, expiresAt: Date().addingTimeInterval(600))
     }
 }

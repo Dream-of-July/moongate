@@ -72,9 +72,18 @@ final class PaidStepPlannerTests: XCTestCase {
         }
         // A run that keeps no subtitle never recognizes anything.
         XCTAssertEqual(plan(apple, picksSource: false, policy: .cloudASR, cloud: true), .free)
-        // Recognition comes first; the service named is the language one.
-        XCTAssertEqual(plan(Fixture.deepSeek(), policy: .autoBest, cloud: true).steps, [.cloudRecognition, .translation])
-        XCTAssertEqual(plan(Fixture.deepSeek(), policy: .autoBest, cloud: true).service, "DeepSeek")
+        // Recognition comes first, and both services that are paid are named.
+        var both = Fixture.deepSeek()
+        both.cloudASRBaseURL = "https://api.groq.com/openai/v1"
+        XCTAssertEqual(plan(both, policy: .autoBest, cloud: true).steps, [.cloudRecognition, .translation])
+        XCTAssertEqual(plan(both, policy: .autoBest, cloud: true).service, "Groq、DeepSeek")
+        // Changing only the recognition provider changes who the yes is for.
+        both.cloudASRBaseURL = "https://api.openai.com"
+        XCTAssertEqual(plan(both, policy: .autoBest, cloud: true).service, "OpenAI、DeepSeek")
+        // One provider for both is named once.
+        both.translationBaseURL = "https://api.openai.com/v1"
+        XCTAssertEqual(plan(both, policy: .autoBest, cloud: true).service, "OpenAI")
+        XCTAssertEqual(plan(apple, policy: .cloudASR, cloud: false).service, "OpenAI")
     }
 
     func testSmartPromptsWithACloudSummaryMakeAppleTranslationPaid() {

@@ -224,6 +224,17 @@ final class TaskMapperTests: XCTestCase {
         XCTAssertFalse(task.paidActions.contains(.confirmPaid), "confirmPaid is the yes itself")
     }
 
+    func testAConfirmationForAnOlderPlanIsAskedAgain() throws {
+        var waiting = facts(.failed(""), awaitingPaid: true)
+        waiting.confirmPlan = PaidStepPlanner.Plan(steps: [.translation, .glosses], service: "OpenAI")
+        let task = TaskMapper.task(waiting)
+        let older = RemoteTask.PaidPlan(action: .confirmPaid, steps: [.translation], service: "DeepSeek")
+        XCTAssertEqual(code(ControlGate.decide(ControlRequest(taskID: task.id, confirming: older), task: task)), .needsPaidConfirmation)
+        XCTAssertEqual(code(ControlGate.decide(ControlRequest(taskID: task.id, action: .confirmPaid), task: task)), .needsPaidConfirmation)
+        let plan = try XCTUnwrap(task.paidPlan(for: .confirmPaid))
+        XCTAssertEqual(try ControlGate.decide(ControlRequest(taskID: task.id, confirming: plan), task: task).get(), .confirmPaid)
+    }
+
     func testTranslatingWithAIThatPaysNeedsTheExplicitYes() {
         let task = TaskMapper.task(facts(.failed(""), awaitingSource: true, generatedPlan: paid))
         XCTAssertEqual(code(decide(.useGeneratedSubtitles, on: task)), .needsPaidConfirmation)

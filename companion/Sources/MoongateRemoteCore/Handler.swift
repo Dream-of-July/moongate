@@ -135,7 +135,7 @@ public final class RemoteRequestHandler: Sendable {
 
         case .subscribe:
             try require(.events)
-            return .events(source.events())
+            return .events(whilePaired(source.events(), deviceID: deviceID))
 
         case .addOptions:
             try require(.add)
@@ -178,6 +178,11 @@ public final class RemoteRequestHandler: Sendable {
                !control.paidStepsConfirmed || task.paidPlan(for: control.action).map(control.covers) == false {
                 throw RemoteFailure(.needsPaidConfirmation, "这一步要付费，需要在手机上单独确认")
             }
+            // The yes to a waiting paid step is for the plan the phone showed;
+            // if the Mac would now pay for more or someone else, ask again.
+            if control.action == .confirmPaid, let plan = task.paidPlan(for: .confirmPaid), !control.covers(plan) {
+                throw RemoteFailure(.needsPaidConfirmation, "要付费的步骤变了，请在手机上重新确认")
+            }
             try await source.control(control, device: device)
             return try json(task)
 
@@ -185,6 +190,23 @@ public final class RemoteRequestHandler: Sendable {
             gate.forget(deviceID)
             return try json(PairReply(hostName: source.hostName))
         }
+    }
+
+    /// Ends the stream at the first event after the phone was removed, so a
+    /// subscribe that passed the pairing check just before the removal does
+    /// not keep sending.
+    private func whilePaired(_ events: AsyncStream<RemoteEvent>, deviceID: String) -> AsyncStream<RemoteEvent> {
+        let gate = self.gate
+        let (stream, continuation) = AsyncStream<RemoteEvent>.makeStream(bufferingPolicy: .bufferingNewest(8))
+        let relay = Task {
+            for await event in events {
+                guard gate.isPaired(deviceID) else { break }
+                continuation.yield(event)
+            }
+            continuation.finish()
+        }
+        continuation.onTermination = { _ in relay.cancel() }
+        return stream
     }
 
     private func require(_ capability: HostCapability) throws {

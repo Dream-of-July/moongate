@@ -14,8 +14,25 @@ final class RemoteHostControllerTests: XCTestCase {
     }
 
     private final class Credentials {
-        let store = InMemoryCredentialStore()
+        let store = FlakyCredentialStore()
         var opened = 0
+    }
+
+    /// The Keychain, with writes that can be made to fail.
+    final class FlakyCredentialStore: CredentialStore, @unchecked Sendable {
+        private let inner = InMemoryCredentialStore()
+        private let lock = NSLock()
+        private var failing = false
+        var failsWrites: Bool {
+            get { lock.withLock { failing } }
+            set { lock.withLock { failing = newValue } }
+        }
+        func get(_ key: String) -> String? { inner.get(key) }
+        func set(_ key: String, _ value: String) throws {
+            if failsWrites { throw URLError(.cannotWriteToFile) }
+            try inner.set(key, value)
+        }
+        func delete(_ key: String) { if !failsWrites { inner.delete(key) } }
     }
 
     private var defaults: UserDefaults!
@@ -43,8 +60,9 @@ final class RemoteHostControllerTests: XCTestCase {
                 credentials.opened += 1
                 return credentials.store
             },
-            makeServer: { _, _ in
+            makeServer: { _, handler in
                 let server = FakeServer()
+                server.handler = handler
                 server.failsToStart = servers.failsToStart
                 servers.made.append(server)
                 return server
@@ -156,6 +174,89 @@ final class RemoteHostControllerTests: XCTestCase {
         controller.stop()
         XCTAssertFalse(controller.isServing)
         await waitUntil { self.servers.made.first?.stopped == 1 }
+    }
+
+    private var handler: RemoteRequestHandler? { servers.made.last?.handler }
+
+    private func code(of controller: RemoteHostController) -> String? {
+        controller.invite.flatMap { PairingInvite(url: $0.url)?.code }
+    }
+
+    func testClosingOneViewLeavesTheWindowAnotherViewOpened() async {
+        let controller = makeController()
+        controller.attach(FakeBridge())
+        await settle()
+        let sheet = UUID(), popover = UUID()
+        controller.startPairing(owner: sheet)
+        await waitUntil { controller.invite != nil }
+        // The popover, listing phones, goes away without having paired.
+        controller.cancelPairing(owner: popover)
+        XCTAssertNotNil(controller.invite)
+        XCTAssertTrue(handler?.gate.isWindowOpen == true)
+        controller.cancelPairing(owner: sheet)
+        XCTAssertNil(controller.invite)
+        XCTAssertFalse(handler?.gate.isWindowOpen == true)
+    }
+
+    func testAPhonePairedBeforePairingAgainClosesTheCode() async throws {
+        pairOnePhoneBefore()
+        let controller = makeController()
+        controller.attach(FakeBridge())
+        await waitUntil { controller.isServing }
+        controller.startPairing()
+        await waitUntil { controller.invite != nil }
+        let code = try XCTUnwrap(code(of: controller))
+        // Same device id: the app was reinstalled and its key kept.
+        let reply = await handler?.handle(.pair(PairRequest(code: code, deviceName: "新 iPhone", deviceModel: "iPhone")), from: Fixture.device.id)
+        guard case .json = reply else { return XCTFail("pair") }
+        await waitUntil { controller.invite == nil }
+        XCTAssertEqual(controller.justPaired, "新 iPhone")
+    }
+
+    func testWrongCodesThatCloseTheWindowShowItAsExpired() async throws {
+        let controller = makeController()
+        controller.attach(FakeBridge())
+        await settle()
+        controller.startPairing()
+        await waitUntil { controller.invite != nil }
+        for _ in 0..<PairingGate.maxWrongAttempts {
+            _ = await handler?.handle(.pair(PairRequest(code: "WRONGWRONG22", deviceName: "x", deviceModel: "y")), from: "stranger")
+        }
+        await waitUntil { controller.inviteExpired }
+        XCTAssertNil(controller.invite)
+    }
+
+    func testAMissedLastSeenSaveDoesNotHideTheCode() async throws {
+        pairOnePhoneBefore()
+        let controller = makeController()
+        controller.attach(FakeBridge())
+        await waitUntil { controller.isServing }
+        controller.startPairing()
+        await waitUntil { controller.invite != nil }
+        credentials.store.failsWrites = true
+        // A paired phone says hello: its last-seen time is saved, and fails.
+        _ = await handler?.handle(.hello(Hello(appVersion: "1", deviceName: "p", deviceModel: "m", decoders: [])), from: Fixture.device.id)
+        await settle()
+        XCTAssertNil(controller.problem)
+        XCTAssertNotNil(controller.invite)
+    }
+
+    func testARemovalTheKeychainDidNotTakeIsSaidSo() async {
+        pairOnePhoneBefore()
+        let controller = makeController()
+        controller.attach(FakeBridge())
+        await waitUntil { controller.isServing }
+        credentials.store.failsWrites = true
+        controller.forget(Fixture.device.id)
+        await waitUntil { controller.problem != nil }
+        XCTAssertEqual(controller.problem, .removalNotSaved)
+        XCTAssertEqual(KeychainHostStore(credentials: credentials.store).load().map(\.id), [Fixture.device.id],
+                       "the Keychain still has it, which is why the person is told")
+        // Removing it again, with the Keychain back, saves and clears it.
+        credentials.store.failsWrites = false
+        controller.forget(Fixture.device.id)
+        await waitUntil { controller.problem == nil }
+        XCTAssertEqual(KeychainHostStore(credentials: credentials.store).load(), [])
     }
 
     func testTheQRCodeIsMade() {

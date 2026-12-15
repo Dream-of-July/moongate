@@ -363,6 +363,10 @@ public enum ControlGate {
                 return .failure(RemoteFailure(.needsPaidConfirmation, "要付费的步骤变了，请在手机上重新确认"))
             }
         }
+        // `confirmPaid` is the yes itself, but to the plan the phone showed.
+        if request.action == .confirmPaid, let plan = task.paidPlan(for: .confirmPaid), !request.covers(plan) {
+            return .failure(RemoteFailure(.needsPaidConfirmation, "要付费的步骤变了，请在手机上重新确认"))
+        }
         switch request.action {
         case .pause: return .success(.pause)
         case .resume: return .success(.resume)

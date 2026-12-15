@@ -86,6 +86,35 @@ final class PairingTests: XCTestCase {
         XCTAssertEqual(gate.pair(code: code, deviceID: "x", name: "n", model: "m").failureCode, .pairingClosed)
     }
 
+    func testTheHostHearsWhenTheWindowClosesByItself() {
+        final class Heard: @unchecked Sendable {
+            let lock = NSLock()
+            var events: [PairingGate.WindowClosed] = []
+            func add(_ event: PairingGate.WindowClosed) { lock.lock(); events.append(event); lock.unlock() }
+        }
+        let heard = Heard()
+        let store = MemoryDeviceStore([PairedDevice(id: "d1", name: "Old", model: "iPhone", pairedAt: .distantPast)])
+        let gate = PairingGate(store: store)
+        gate.observeWindowClosed { heard.add($0) }
+
+        // A phone paired before pairs again: the window is used all the same.
+        _ = gate.pair(code: gate.openWindow().code, deviceID: "d1", name: "Phone", model: "iPhone")
+        XCTAssertEqual(heard.events.map { if case .paired(let d) = $0 { d.id } else { "?" } }, ["d1"])
+
+        _ = gate.openWindow()
+        for _ in 0..<PairingGate.maxWrongAttempts - 1 {
+            _ = gate.pair(code: "WRONGWRONG22", deviceID: "x", name: "n", model: "m")
+        }
+        XCTAssertEqual(heard.events.count, 1, "the window is still open")
+        _ = gate.pair(code: "WRONGWRONG22", deviceID: "x", name: "n", model: "m")
+        XCTAssertEqual(heard.events.last, .tooManyWrongCodes)
+
+        // Closing it on purpose is not news.
+        _ = gate.openWindow()
+        gate.closeWindow()
+        XCTAssertEqual(heard.events.count, 2)
+    }
+
     func testForgetAndPersistence() {
         let store = MemoryDeviceStore()
         let gate = PairingGate(store: store)

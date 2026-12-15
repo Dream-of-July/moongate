@@ -57,12 +57,12 @@ public final class KeychainHostStore: DeviceStore, @unchecked Sendable {
         return devices
     }
 
+    /// An empty list is written as one too, not deleted: a delete says
+    /// nothing when it fails, and the last removed phone would then be paired
+    /// again at the next launch without a word.
     public func save(_ devices: [PairedDevice]) {
         var saved = false
-        if devices.isEmpty {
-            credentials.delete(Self.devicesName)
-            saved = true
-        } else if let data = try? RemoteJSON.encoder.encode(devices), let text = String(data: data, encoding: .utf8) {
+        if let data = try? RemoteJSON.encoder.encode(devices), let text = String(data: data, encoding: .utf8) {
             saved = (try? credentials.set(Self.devicesName, text)) != nil
         }
         let handler = lock.withLock { onSave }

@@ -47,33 +47,38 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
 
     public func librarySnapshot() async throws -> LibrarySnapshot {
         let (records, tasks) = await MainActor.run { [box] in (box.bridge.libraryRecords(resolvingFiles: true), box.tasksByItem()) }
-        let built = await withTaskGroup(of: (Int, RemoteItem, [String: FileIndex.Entry]).self) { group in
+        let built = await withTaskGroup(of: (Int, RemoteItem, [String: FileIndex.Entry], [String]).self) { group in
             for (index, record) in records.enumerated() {
                 group.addTask { [self] in
-                    let (remoteFiles, entries, duration) = await self.files(of: record, probing: true)
+                    let (remoteFiles, entries, duration, probed) = await self.files(of: record, probing: true)
                     let item = SnapshotMapper.item(record, files: remoteFiles, duration: duration, task: tasks[record.item.id])
-                    return (index, item, entries)
+                    return (index, item, entries, probed)
                 }
             }
             var items = [RemoteItem?](repeating: nil, count: records.count)
             var entries: [String: FileIndex.Entry] = [:]
-            for await (index, item, found) in group {
+            var probed = Set<String>()
+            for await (index, item, found, paths) in group {
                 items[index] = item
                 entries.merge(found) { first, _ in first }
+                probed.formUnion(paths)
             }
-            return (items.compactMap { $0 }, entries)
+            return (items.compactMap { $0 }, entries, probed)
         }
         files.replace(with: built.1)
-        await probe.save()
+        // Only what the library has now; a removed video's result goes.
+        await probe.save(keeping: built.2)
         return LibrarySnapshot(revision: SnapshotMapper.revision(records), items: built.0)
     }
 
     /// The playable files of one record that are on disk and inside their
     /// library folder.
-    func files(of record: HostLibraryRecord, probing: Bool) async -> ([RemoteFile], [String: FileIndex.Entry], Double?) {
+    /// Also the paths it probed, which `MediaProbe.save(keeping:)` keeps.
+    func files(of record: HostLibraryRecord, probing: Bool) async -> ([RemoteFile], [String: FileIndex.Entry], Double?, [String]) {
         var remote: [RemoteFile] = []
         var entries: [String: FileIndex.Entry] = [:]
         var duration: Double?
+        var probed: [String] = []
         for playable in SnapshotMapper.playableFiles(record) {
             let file = playable.file
             guard let stamp = FileIndex.stamp(of: file.url) else { continue }
@@ -82,18 +87,19 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
             let id = files.id(artifactID: file.artifact.id, size: stamp.size, modifiedAt: stamp.modifiedAt)
             entries[id] = entry
             guard probing else { continue }
-            let probed = await probe.probe(served.url, stamp: Self.stamp(size: stamp.size, modifiedAt: stamp.modifiedAt))
-            duration = duration ?? probed.duration
+            let result = await probe.probe(served.url, stamp: Self.stamp(size: stamp.size, modifiedAt: stamp.modifiedAt))
+            probed.append(served.url.path)
+            duration = duration ?? result.duration
             remote.append(RemoteFile(
                 id: id,
                 name: file.url.lastPathComponent,
                 role: playable.role,
                 size: stamp.size,
                 container: file.url.pathExtension.lowercased(),
-                video: probed.video
+                video: result.video
             ))
         }
-        return (remote, entries, duration)
+        return (remote, entries, duration, probed)
     }
 
     static func stamp(size: Int64, modifiedAt: Date) -> String {
@@ -255,6 +261,11 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
             guard box.bridge.submitAdd(links: request.links, choice: choice) else {
                 throw RemoteFailure(.refused, Self.notReady)
             }
+            let paid = plan.paidPlan
+            DiagnosticLog.shared.info(
+                RemoteAudit.added(request.links.count, by: device.id, paid: paid.steps, service: paid.service),
+                category: "remote"
+            )
             return AddReply(started: request.links)
         }
     }
@@ -329,6 +340,12 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
                 guard box.bridge.perform(action, on: ref) else {
                     throw RemoteFailure(.refused, "Mac 没能执行这个操作，请稍后再试")
                 }
+                let paid = request.paidStepsConfirmed ? task.paidPlan(for: request.action) : nil
+                DiagnosticLog.shared.info(
+                    RemoteAudit.control(request.action, task: request.taskID, by: device.id,
+                                        paid: paid?.steps ?? [], service: paid?.service),
+                    category: "remote"
+                )
             }
         }
     }
