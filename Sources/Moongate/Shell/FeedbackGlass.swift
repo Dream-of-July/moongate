@@ -34,8 +34,9 @@ enum DropHint: Equatable {
 /// a video's page, the player) use the system's glass button style instead.
 struct FeedbackGlass: View {
     /// Above the bottom edge of the library; below the toolbar on a video's
-    /// page, where the playback bar is at the bottom.
-    static func alignment(onPlayerPage: Bool) -> Alignment { onPlayerPage ? .top : .bottom }
+    /// page and in the player, whose main buttons and playback bar are at
+    /// the bottom, so a message never sits on them.
+    static func alignment(on page: BrowsePage) -> Alignment { page == .library ? .bottom : .top }
 
     @ObservedObject var workspace: LibraryWorkspaceModel
     /// What a drop over the window would do, or nil when nothing is dragged.

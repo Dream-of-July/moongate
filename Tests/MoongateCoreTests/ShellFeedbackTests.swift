@@ -47,16 +47,18 @@ final class ShellFeedbackTests: XCTestCase {
         XCTAssertEqual(LibraryWorkspaceModel.Toast.Style.warning.duration, .seconds(8))
     }
 
-    /// On a video's page the system playback bar is at the bottom.
+    /// The player has the system playback bar at the bottom, and a video's
+    /// page its Play and round buttons: a message there would cover them.
     func testToastsHangBelowTheToolbarOnAVideosPage() {
-        XCTAssertEqual(FeedbackGlass.alignment(onPlayerPage: false), .bottom)
-        XCTAssertEqual(FeedbackGlass.alignment(onPlayerPage: true), .top)
+        XCTAssertEqual(FeedbackGlass.alignment(on: .library), .bottom)
+        XCTAssertEqual(FeedbackGlass.alignment(on: .detail), .top)
+        XCTAssertEqual(FeedbackGlass.alignment(on: .player), .top)
     }
 
     func testTheShellPlacesFeedbackOverTheContentAndWarnsAboutDropsWithoutLinks() throws {
         let shell = try source("Shell/BrowseShell.swift")
-        // Only the player has the playback bar at the bottom; a video's page (TV2) does not.
-        XCTAssertTrue(shell.contains(".overlay(alignment: FeedbackGlass.alignment(onPlayerPage: browse.page == .player))"))
+        // The library keeps it at the bottom; a video's page and the player hang it at the top.
+        XCTAssertTrue(shell.contains(".overlay(alignment: FeedbackGlass.alignment(on: browse.page))"))
         XCTAssertFalse(shell.contains(".overlay(alignment: .bottom) {\n            FeedbackGlass"),
                        "Not over the sidebar any more")
         let drop = try XCTUnwrap(shell.range(of: ".dropDestination(for: String.self)").map { String(shell[$0.upperBound...].prefix(600)) })
