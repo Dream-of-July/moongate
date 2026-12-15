@@ -276,8 +276,8 @@ private struct HomeHero: View {
                 ItemArtwork(item: item, sourceID: route.sourceID)
             }
             .buttonStyle(PressableCard())
-            .accessibilityLabel(item.title)
-            .accessibilityHint("查看详情")
+            // The title follows right below; saying it here too reads it twice.
+            .accessibilityLabel("查看详情")
 
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
