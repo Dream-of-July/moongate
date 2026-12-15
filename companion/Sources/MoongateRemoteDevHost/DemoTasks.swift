@@ -151,6 +151,7 @@ public final class DemoTaskSource: RemoteHostSource, @unchecked Sendable {
                     tasks[i].stage = .needsAttention
                     tasks[i].attention = .paidConfirmation
                     tasks[i].actions = [.confirmPaid, .cancel]
+                    tasks[i].paidPlans = [RemoteTask.PaidPlan(action: .confirmPaid, steps: [.translation], service: "DeepSeek")]
                     changed = true
                     continue
                 }

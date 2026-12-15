@@ -169,11 +169,16 @@ final class AppRemoteBridge: RemoteAppBridge {
         let settings = model.settings
         let remembered = AddOptions.load(from: defaults, settings: settings)
         let glossesWork = GlossAvailability.of(settings).isAvailable
+        // On-screen text that would send screenshots needs a yes the phone
+        // cannot give; the phone's add would be turned down, so it is not
+        // offered from there (the Mac's own add asks for it).
+        let screenTextWorks = settings.screenTextJudgement != .textWithScreenshots
+            || settings.screenTextScreenshotConsentAccepted
         let choice = HostAddChoice(
             output: Self.output(forStoredMode: settings.lastSubtitleMode),
             targetLanguage: remembered.targetLanguage,
             resolution: remembered.resolution,
-            screenText: remembered.screenText && remembered.offersScreenText,
+            screenText: remembered.screenText && remembered.offersScreenText && screenTextWorks,
             glosses: remembered.glosses && remembered.offersGlosses && glossesWork
         )
         let languages = TranslationTargetLanguages.choices(including: remembered.targetLanguage).map { code in

@@ -13,7 +13,13 @@ enum OrientationLock {
         mask = newMask
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
             for window in scene.windows {
-                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                // The player is a full-screen cover: every presented layer
+                // has to hear about the new mask, not only the root.
+                var controller = window.rootViewController
+                while let current = controller {
+                    current.setNeedsUpdateOfSupportedInterfaceOrientations()
+                    controller = current.presentedViewController
+                }
             }
         }
     }

@@ -66,19 +66,13 @@ struct PairingView: View {
         }
     }
 
+    /// One sentence; the viewfinder under it is the instruction.
     private var header: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "laptopcomputer.and.iphone")
-                .font(.system(size: 52))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(.tint)
-                .accessibilityHidden(true)
-            Text("连接你的 Mac")
+        VStack(spacing: 8) {
+            Text(model.wasForgotten ? "重新连接 Mac" : "连接你的 Mac")
                 .font(.largeTitle.bold())
                 .multilineTextAlignment(.center)
-            Text(model.wasForgotten
-                ? "这台 Mac 已移除这部手机。在 Mac 的月之门里打开 设置 › iPhone，重新扫描二维码"
-                : "在 Mac 的月之门里打开 设置 › iPhone，扫描那里的二维码")
+            Text("在 Mac 上打开 月之门 › 设置 › iPhone")
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -113,7 +107,7 @@ struct PairingView: View {
                     Button("打开设置") {
                         if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                     }
-                    .buttonStyle(.glassProminent)
+                    .primaryButton()
                 }
             }
         case .unavailable:

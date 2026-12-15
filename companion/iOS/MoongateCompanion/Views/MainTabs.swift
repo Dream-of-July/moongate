@@ -13,8 +13,12 @@ struct MainTabs: View {
                 BrowseStack { LibraryView() }
             }
             Tab(role: .search) {
-                BrowseStack { SearchView(query: query) }
-                    .searchable(text: $query, prompt: "搜索视频")
+                BrowseStack {
+                    SearchView(query: query)
+                        // Only on this tab, and always shown: the tab exists
+                        // to type, so the field is there the moment it opens.
+                        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索视频")
+                }
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
@@ -60,7 +64,6 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
     @Environment(AppModel.self) private var model
     @Binding var showingAdd: Bool
     let lead: Lead
-    @State private var showingMac = false
 
     func body(content: Content) -> some View {
         content
@@ -80,10 +83,9 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
                 }
                 // The Mac's state is a different kind of thing: its own capsule.
                 ToolbarSpacer(.fixed, placement: .topBarTrailing)
-                MacToolbar(showingMac: $showingMac)
+                MacToolbar()
             }
             .sheet(isPresented: $showingAdd) { AddLinkSheet() }
-            .sheet(isPresented: $showingMac) { MacSheet() }
     }
 }
 
@@ -123,6 +125,7 @@ private struct LibraryPlaceholder: View {
             } actions: {
                 if let add, model.canAddVideos {
                     Button("添加视频", action: add)
+                        .primaryButton()
                 }
             }
         }
@@ -132,16 +135,23 @@ private struct LibraryPlaceholder: View {
 // MARK: - Home
 
 /// What Home shows, worked out once per refresh from the library and the
-/// watch positions.
+/// watch positions. The hero shows once: no shelf repeats it.
 private struct HomeShelves {
     struct Row: Identifiable {
         let kind: ShelfKind
         let items: [RemoteItem]
+        /// How many videos its full list holds, the hero left out.
+        let total: Int
         var id: ShelfKind { kind }
     }
 
+    /// Up to this many ready videos, Home is one grid instead of shelves.
+    static let gridLimit = 8
+
     let hero: RemoteItem?
     let rows: [Row]
+    /// A small library: every ready video but the hero, under 最近添加.
+    let grid: [RemoteItem]
     private let resumable: [RemoteItem]
     private let processing: [RemoteItem]
     private let ready: [RemoteItem]
@@ -162,23 +172,27 @@ private struct HomeShelves {
         // The hero needs a picture and has to play on this phone.
         let featured = (resumable + ready).first { $0.coverRevision != nil && $0.canPlayOnPhone }
         hero = featured
+        let rest = ready.filter { $0.id != featured?.id }
 
         var rows: [Row] = []
         let continuing = resumable.filter { $0.id != featured?.id }
-        if !continuing.isEmpty { rows.append(Row(kind: .continueWatching, items: continuing)) }
-        if !processing.isEmpty { rows.append(Row(kind: .processing, items: processing)) }
-        // Short shelves are noise, but a small library must stay reachable:
-        // 最近添加 stays as long as it holds anything the hero does not.
-        let recent = Array(ready.prefix(12))
-        if recent.count >= 3 || recent.contains(where: { $0.id != featured?.id }) {
-            rows.append(Row(kind: .recent, items: recent))
+        if !continuing.isEmpty { rows.append(Row(kind: .continueWatching, items: continuing, total: continuing.count)) }
+        if !processing.isEmpty { rows.append(Row(kind: .processing, items: processing, total: processing.count)) }
+
+        guard ready.count > Self.gridLimit else {
+            grid = rest
+            self.rows = rows
+            return
         }
-        let pinned = ready.filter(\.isPinned)
-        if pinned.count >= 3 { rows.append(Row(kind: .pinned, items: pinned)) }
-        let tags = Set(ready.flatMap(\.tags)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        grid = []
+        rows.append(Row(kind: .recent, items: Array(rest.prefix(12)), total: rest.count))
+        // Short shelves are noise; everything is still under 最近添加.
+        let pinned = rest.filter(\.isPinned)
+        if pinned.count >= 3 { rows.append(Row(kind: .pinned, items: pinned, total: pinned.count)) }
+        let tags = Set(rest.flatMap(\.tags)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         for tag in tags {
-            let tagged = ready.filter { $0.tags.contains(tag) }
-            if tagged.count >= 3 { rows.append(Row(kind: .tag(tag), items: tagged)) }
+            let tagged = rest.filter { $0.tags.contains(tag) }
+            if tagged.count >= 3 { rows.append(Row(kind: .tag(tag), items: tagged, total: tagged.count)) }
         }
         self.rows = rows
     }
@@ -217,11 +231,21 @@ struct HomeView: View {
                             HomeHero(item: hero).id(hero.id)
                         }
                         ForEach(shelves.rows) { row in
-                            Shelf(title: row.kind.title, items: row.items, kind: row.kind)
+                            Shelf(title: row.kind.title, items: row.items, total: row.total, kind: row.kind)
+                        }
+                        if !shelves.grid.isEmpty {
+                            // Everything is already here, so the heading opens nothing.
+                            ItemGrid(
+                                groups: [ItemGroup(title: ShelfKind.recent.title, items: shelves.grid)],
+                                sourceKey: ShelfKind.recent.sourceKey, kind: .recent
+                            )
                         }
                     }
                     .padding(.bottom, Theme.sectionSpacing)
                 }
+                // The featured picture starts at the top of the screen, under
+                // the status bar and the two toolbar buttons, as on a TV app.
+                .ignoresSafeArea(edges: shelves.hero == nil ? [] : .top)
                 .refreshable { await model.pullToRefresh() }
             }
         }
@@ -235,7 +259,6 @@ struct HomeView: View {
 /// The featured video: its picture whole, its name, and Play.
 private struct HomeHero: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let item: RemoteItem
 
     @State private var player = PlaybackLauncher()
@@ -269,7 +292,9 @@ private struct HomeHero: View {
                     }
                 }
                 actions
-                if let note = player.message ?? (model.isOnline ? nil : "Mac 未连接") {
+                // Only a failed start explains itself; the toolbar already
+                // says when the Mac is away.
+                if let note = player.message {
                     Text(note)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -277,76 +302,53 @@ private struct HomeHero: View {
             }
             .padding(.horizontal, Theme.margin)
         }
-        .background { if !reduceTransparency { backdrop } }
     }
 
     private var actions: some View {
-        let left = model.remainingWords(for: item)
+        let resumes = model.resumePoint(for: item) != nil
+        let short = resumes ? "继续播放" : "播放"
         return HStack(spacing: 12) {
             Button {
                 player.play(item, model: model)
             } label: {
-                VStack(spacing: 2) {
-                    HStack(spacing: 8) {
-                        if player.isStarting {
-                            ProgressView().tint(.white)
-                        } else {
-                            Image(systemName: "play.fill")
-                        }
-                        Text(left == nil ? "播放" : "继续播放")
+                HStack(spacing: 8) {
+                    if player.isStarting {
+                        ProgressView().tint(Color(.systemBackground))
+                    } else {
+                        Image(systemName: "play.fill")
                     }
-                    .font(.headline)
-                    if let left {
-                        Text(left).font(.caption2).opacity(0.85)
+                    ViewThatFits(in: .horizontal) {
+                        Text(model.playTitle(for: item))
+                        Text(short)
                     }
+                    .lineLimit(1)
                 }
+                .font(.headline)
                 .frame(maxWidth: .infinity, minHeight: glyphSide)
             }
-            .buttonStyle(.glassProminent)
-            .controlSize(.large)
+            .primaryButton()
             .frame(maxWidth: Theme.maxButtonWidth)
             .disabled(!model.isOnline || player.isStarting)
-            .accessibilityLabel(left == nil ? "播放" : "继续播放")
-            .accessibilityValue(left ?? "")
+            .accessibilityLabel(short)
+            .accessibilityValue(model.remainingWords(for: item) ?? "")
 
             NavigationLink(value: route) {
                 Image(systemName: "info")
                     .font(.headline)
                     .frame(width: glyphSide, height: glyphSide)
             }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .controlSize(.large)
+            .glassCircle()
             .accessibilityLabel("详情")
         }
     }
-
-    /// The same picture, blurred and washed toward the page colour, running
-    /// up under the status bar and fading out below the buttons. It ties
-    /// the picture to the page without cropping the picture itself. The wash
-    /// follows the appearance, so the text over it stays readable in both.
-    private var backdrop: some View {
-        CoverImage(item: item, points: 200)
-            .blur(radius: 50, opaque: true)
-            .overlay { Color(.systemBackground).opacity(0.55) }
-            .mask {
-                VStack(spacing: 0) {
-                    Color.black
-                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 96)
-                }
-            }
-            // Far enough up to cover the bars and a pull-down.
-            .padding(.top, -600)
-            .padding(.bottom, -Theme.sectionSpacing)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
 }
 
-/// A full-width 16:9 picture that the detail page can zoom out of.
+/// A full-width 16:9 picture that the detail page can zoom out of. The
+/// system extends it, blurred, into the bars above, so the page starts at
+/// the top of the screen without cropping the picture.
 private struct ItemArtwork: View {
     @Environment(\.itemZoomNamespace) private var zoomNamespace
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let item: RemoteItem
     let sourceID: String
 
@@ -355,6 +357,7 @@ private struct ItemArtwork: View {
             .aspectRatio(Theme.cardAspect, contentMode: .fit)
             .overlay { CoverImage(item: item, points: 430) }
             .clipped()
+            .backgroundExtensionEffect(isEnabled: !reduceTransparency)
         if let zoomNamespace {
             box.matchedTransitionSource(id: sourceID, in: zoomNamespace)
         } else {
@@ -390,7 +393,8 @@ private struct ShelfPage: View {
 
 struct LibraryView: View {
     enum Filter: String, CaseIterable, Identifiable {
-        case all = "全部", ready = "可以播放", processing = "处理中", pinned = "置顶"
+        // What a person asks of a library: what is left to watch.
+        case all = "全部", unwatched = "未看", pinned = "置顶", processing = "处理中"
         var id: String { rawValue }
     }
 
@@ -417,7 +421,8 @@ struct LibraryView: View {
                 }
             } else {
                 ScrollView {
-                    ItemGrid(groups: groups(shown), sourceKey: "library")
+                    // The sort already says what is new; headings would only cut the grid up.
+                    ItemGrid(items: shown, sourceKey: "library")
                         .padding(.bottom, Theme.sectionSpacing)
                 }
                 .refreshable { await model.pullToRefresh() }
@@ -447,40 +452,15 @@ struct LibraryView: View {
         let filtered = model.items.filter { item in
             switch filter {
             case .all: return true
-            case .ready: return item.state == .ready
-            case .processing: return item.state != .ready
+            case .unwatched: return item.state == .ready && !model.positions.isWatched(item.id)
             case .pinned: return item.isPinned
+            case .processing: return item.state != .ready
             }
         }
         switch sort {
         case .added: return filtered.sorted { $0.addedAt > $1.addedAt }
         case .title: return filtered.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         }
-    }
-
-    /// By date the grid reads 今天 / 本周 / 本月 / 更早; a lone group needs
-    /// no heading, and neither does a list sorted by title.
-    private func groups(_ items: [RemoteItem]) -> [ItemGroup] {
-        guard sort == .added else { return [ItemGroup(title: nil, items: items)] }
-        let calendar = Calendar.current
-        let now = Date()
-        let names = ["今天", "本周", "本月", "更早"]
-        var buckets: [[RemoteItem]] = Array(repeating: [], count: names.count)
-        for item in items {
-            let index: Int
-            if calendar.isDate(item.addedAt, inSameDayAs: now) {
-                index = 0
-            } else if calendar.isDate(item.addedAt, equalTo: now, toGranularity: .weekOfYear) {
-                index = 1
-            } else if calendar.isDate(item.addedAt, equalTo: now, toGranularity: .month) {
-                index = 2
-            } else {
-                index = 3
-            }
-            buckets[index].append(item)
-        }
-        let groups = zip(names, buckets).filter { !$0.1.isEmpty }.map { ItemGroup(title: $0.0, items: $0.1) }
-        return groups.count > 1 ? groups : [ItemGroup(title: nil, items: items)]
     }
 }
 
@@ -496,20 +476,24 @@ struct SearchView: View {
             if model.items.isEmpty {
                 LibraryPlaceholder()
             } else if text.isEmpty {
-                // Something to tap before typing: the newest videos.
-                ScrollView {
-                    ItemGrid(groups: [ItemGroup(title: ShelfKind.recent.title, items: recent)], sourceKey: "search.recent")
-                        .padding(.bottom, Theme.sectionSpacing)
+                if ready.isEmpty {
+                    // Nothing ready yet, so nothing to suggest; tags come
+                    // from ready videos too. Keep the field alone.
+                    Color.clear
+                } else {
+                    // Before typing: the newest videos in the same rows the
+                    // results use, and the tags for someone who forgot the name.
+                    suggestions
                 }
             } else {
                 let results = results(for: text)
                 if results.isEmpty {
                     ContentUnavailableView("没有找到“\(text)”", systemImage: "magnifyingglass")
                 } else {
-                    ScrollView {
-                        ItemGrid(items: results, sourceKey: "search.results")
-                            .padding(.bottom, Theme.sectionSpacing)
+                    List(results) { item in
+                        ItemRowLink(item: item, sourceID: "search.results.\(item.id)")
                     }
+                    .listStyle(.plain)
                     .scrollDismissesKeyboard(.immediately)
                 }
             }
@@ -517,8 +501,33 @@ struct SearchView: View {
         .navigationTitle("搜索")
     }
 
-    private var recent: [RemoteItem] {
-        Array(model.items.filter { $0.state == .ready }.sorted { $0.addedAt > $1.addedAt }.prefix(12))
+    private var suggestions: some View {
+        List {
+            Section(ShelfKind.recent.title) {
+                ForEach(ready.prefix(6)) { item in
+                    ItemRowLink(item: item, sourceID: "search.recent.\(item.id)")
+                }
+            }
+            if !tags.isEmpty {
+                Section("标签") {
+                    ForEach(tags, id: \.self) { tag in
+                        NavigationLink(value: ShelfKind.tag(tag)) {
+                            Label(tag, systemImage: "tag")
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+    }
+
+    private var ready: [RemoteItem] {
+        model.items.filter { $0.state == .ready }.sorted { $0.addedAt > $1.addedAt }
+    }
+
+    /// The tags a tag page can show, i.e. on ready videos.
+    private var tags: [String] {
+        Set(ready.flatMap(\.tags)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     /// Title, site and tags, the three things a person remembers a video by.

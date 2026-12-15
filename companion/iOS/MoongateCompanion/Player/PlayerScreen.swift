@@ -1,11 +1,13 @@
 import AVFoundation
 import MoongateRemoteCore
+import os
 import SwiftUI
 import UIKit
 
 /// The player. Upright it is a watch page: the picture on top, then the
 /// title, the clock, the transport, the subtitle switch and the subtitles
-/// rolling like lyrics (or what to watch next). Turned sideways the picture
+/// rolling like lyrics (or what to watch next); close, Picture in Picture
+/// and full screen sit in the picture's corners. Turned sideways the picture
 /// fills the screen and the controls float over it. One tree for both, so
 /// the picture keeps playing through a rotation. Always dark.
 struct PlayerScreen: View {
@@ -37,15 +39,18 @@ private struct PlayerPage: View {
     /// Top of the sideways control row, in screen points: subtitles stay
     /// above it while the controls show.
     @State private var controlsTop: CGFloat?
+    /// The full-screen button locked the screen sideways (true) or upright
+    /// (false). Rotation goes back to the phone once the screen has turned
+    /// and the phone is held the same way, so it never flips straight back.
+    @State private var lockedLandscape: Bool?
+    /// The first tap of a possible double tap and whether the controls
+    /// showed before it, so a double tap leaves them as they were.
+    @State private var lastTap: (date: Date, controlsWereVisible: Bool)?
 
     var body: some View {
         GeometryReader { geo in
             let landscape = geo.size.width > geo.size.height
             VStack(spacing: 0) {
-                if !landscape {
-                    PortraitTopBar(controller: controller, close: close, enterFullScreen: { rotate(to: .landscapeRight) })
-                        .simultaneousGesture(swipeDownToClose)
-                }
                 stage(landscape: landscape, safeArea: geo.safeAreaInsets)
                     .frame(height: landscape ? nil : min(geo.size.width * 9 / 16, geo.size.height * 0.4))
                     .frame(maxHeight: landscape ? .infinity : nil)
@@ -57,11 +62,17 @@ private struct PlayerPage: View {
             .offset(y: dragDown)
             .statusBarHidden(landscape)
             .persistentSystemOverlays(landscape && !controlsVisible ? .hidden : .automatic)
-            .onChange(of: landscape) { showControls() }
+            .onChange(of: landscape) {
+                releaseLockIfSettled(landscape: landscape)
+                showControls()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+                releaseLockIfSettled(landscape: landscape)
+            }
         }
         .onAppear { showControls() }
         .onDisappear { hideTask?.cancel() }
-        .onChange(of: controller.isPlaying) { _, playing in
+        .onChange(of: controller.intendsToPlay) { _, playing in
             if playing { scheduleHide() } else { showControls(autoHide: false) }
         }
         // A pick from a menu keeps the controls up a little longer.
@@ -119,6 +130,22 @@ private struct PlayerPage: View {
                     .padding(.horizontal, stageWidth * 0.12)
                     .allowsHitTesting(false)
             }
+            // Taps, pinches and the swipe land on the picture only: every
+            // button above this layer gets its touch first, with no wait
+            // for a double tap to fail.
+            Color.clear
+                .contentShape(.rect)
+                .ignoresSafeArea(edges: landscape ? .all : [])
+                .onTapGesture { tapped() }
+                .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { skipFromDoubleTap(at: $0.location) })
+                .simultaneousGesture(
+                    MagnifyGesture().onEnded { value in
+                        withAnimation(.easeInOut(duration: 0.2)) { fills = value.magnification > 1 }
+                    },
+                    including: landscape ? .all : .none
+                )
+                .simultaneousGesture(swipeDownToClose, including: landscape ? .none : .all)
+                .accessibilityHidden(true)
             if landscape {
                 LandscapeControls(
                     controller: controller,
@@ -128,24 +155,21 @@ private struct PlayerPage: View {
                     interacted: { showControls() },
                     reportTop: { controlsTop = $0 }
                 )
+            } else {
+                PortraitCorners(
+                    controller: controller,
+                    visible: controlsVisible || controller.failure != nil,
+                    close: close,
+                    enterFullScreen: {
+                        // Held sideways with rotation locked: turn the way the phone already faces.
+                        rotate(to: UIDevice.current.orientation == .landscapeRight ? .landscapeLeft : .landscapeRight)
+                    }
+                )
             }
             if controller.failure != nil {
                 FailureMessage(text: model.isOnline ? "视频没有加载出来" : "连不上 Mac，视频没有加载出来", retry: controller.retry)
             }
         }
-        .contentShape(.rect)
-        .gesture(
-            SpatialTapGesture(count: 2)
-                .onEnded { skipFromDoubleTap(at: $0.location) }
-                .exclusively(before: TapGesture().onEnded { if landscape { toggleControls() } })
-        )
-        .simultaneousGesture(
-            MagnifyGesture().onEnded { value in
-                withAnimation(.easeInOut(duration: 0.2)) { fills = value.magnification > 1 }
-            },
-            including: landscape ? .all : .subviews
-        )
-        .simultaneousGesture(swipeDownToClose, including: landscape ? .subviews : .all)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stageWidth = $0 }
     }
 
@@ -159,6 +183,20 @@ private struct PlayerPage: View {
     }
 
     // MARK: Gestures
+
+    /// One tap shows or hides the controls at once. The second tap of a
+    /// double tap puts them back as they were before the first, so
+    /// skipping never flips them.
+    private func tapped() {
+        let now = Date()
+        if let last = lastTap, now.timeIntervalSince(last.date) < 0.35 {
+            lastTap = nil
+            if last.controlsWereVisible { showControls() } else { hideControls() }
+            return
+        }
+        lastTap = (now, controlsVisible)
+        toggleControls()
+    }
 
     private func skipFromDoubleTap(at location: CGPoint) {
         let forward = location.x > stageWidth / 2
@@ -187,11 +225,17 @@ private struct PlayerPage: View {
     // MARK: Controls visibility
 
     private func toggleControls() {
-        if controlsVisible && controller.isPlaying && !voiceOver {
-            withAnimation(.easeOut(duration: 0.2)) { controlsVisible = false }
+        if controlsVisible && controller.intendsToPlay && !voiceOver {
+            hideControls()
         } else {
             showControls()
         }
+    }
+
+    private func hideControls() {
+        hideTask?.cancel()
+        guard !voiceOver else { return }
+        withAnimation(.easeOut(duration: 0.2)) { controlsVisible = false }
     }
 
     private func showControls(autoHide: Bool = true) {
@@ -205,8 +249,8 @@ private struct PlayerPage: View {
         guard !voiceOver else { return }
         hideTask = Task {
             try? await Task.sleep(for: .seconds(3.5))
-            guard !Task.isCancelled, controller.isPlaying, controller.scrubTime == nil, controller.failure == nil else { return }
-            withAnimation(.easeIn(duration: 0.3)) { controlsVisible = false }
+            guard !Task.isCancelled, controller.intendsToPlay, controller.scrubTime == nil, controller.failure == nil else { return }
+            withAnimation(.easeOut(duration: 0.2)) { controlsVisible = false }
         }
     }
 
@@ -217,43 +261,73 @@ private struct PlayerPage: View {
         PlayerPresenter.shared.close()
     }
 
+    /// Locks the screen to `mask` first, so the request is allowed even
+    /// with the phone held the other way or rotation locked, then asks for
+    /// the turn. When the system refuses, rotation goes back to the phone.
     private func rotate(to mask: UIInterfaceOrientationMask) {
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
-        // Hand rotation back to the device right after, so turning the
-        // phone still works.
-        Task {
-            try? await Task.sleep(for: .milliseconds(600))
-            guard PlayerPresenter.shared.controller != nil else { return }
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: OrientationLock.mask)) { _ in }
+        lockedLandscape = mask.contains(.landscapeLeft) || mask.contains(.landscapeRight)
+        OrientationLock.set(mask)
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
+            Logger.player.error("Turning the player failed: \(error.localizedDescription, privacy: .public)")
+            Task { @MainActor in PlayerPage.releaseLock() }
         }
     }
+
+    /// Hands rotation back once the screen faces the way it was asked to
+    /// and the phone agrees (or lies flat): turning the phone then works
+    /// both ways again.
+    private func releaseLockIfSettled(landscape: Bool) {
+        guard let locked = lockedLandscape, locked == landscape else { return }
+        let device = UIDevice.current.orientation
+        let agrees = device.isLandscape ? landscape : (device.isPortrait ? !landscape : true)
+        guard agrees else { return }
+        lockedLandscape = nil
+        Self.releaseLock()
+    }
+
+    private static func releaseLock() {
+        // Closing the player turns it upright and locks portrait; leave that alone.
+        guard PlayerPresenter.shared.controller != nil else { return }
+        OrientationLock.set(.allButUpsideDown)
+    }
+}
+
+extension Logger {
+    static let player = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Moongate", category: "player")
 }
 
 // MARK: - Upright
 
-/// Every upright control lives in this bar, so the picture under it stays
-/// clean and the subtitles never meet a button.
-private struct PortraitTopBar: View {
+/// Close in the picture's top-left corner, Picture in Picture and full
+/// screen in its top-right, as the TV app shows them upright. They come and
+/// go with a tap like the sideways controls, over a short shade that keeps
+/// them readable on a bright picture.
+private struct PortraitCorners: View {
     let controller: PlayerController
+    let visible: Bool
     let close: () -> Void
     let enterFullScreen: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
-            GlassIconButton(symbol: "chevron.down", label: "关闭", action: close)
-            Spacer()
-            if controller.isPictureInPicturePossible || controller.isPictureInPictureActive {
-                GlassIconButton(
-                    symbol: controller.isPictureInPictureActive ? "pip.exit" : "pip.enter",
-                    label: controller.isPictureInPictureActive ? "退出画中画" : "画中画"
-                ) { controller.togglePictureInPicture() }
+        ZStack(alignment: .top) {
+            LinearGradient(colors: [.black.opacity(0.35), .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: 64)
+                .allowsHitTesting(false)
+            HStack(spacing: 10) {
+                // The picture is only ~220 pt tall: regular-size buttons leave it room.
+                GlassIconButton(symbol: "chevron.down", label: "关闭", size: .regular, action: close)
+                Spacer()
+                PictureInPictureButton(controller: controller, size: .regular)
+                GlassIconButton(symbol: "arrow.up.left.and.arrow.down.right", label: "全屏", size: .regular, action: enterFullScreen)
             }
-            GlassIconButton(symbol: "arrow.up.left.and.arrow.down.right", label: "全屏", action: enterFullScreen)
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
         }
-        .padding(.horizontal, Theme.margin)
-        .padding(.bottom, 10)
-        .contentShape(.rect)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
+        .accessibilityHidden(!visible)
     }
 }
 
@@ -268,6 +342,7 @@ private struct PortraitPanel: View {
                     Text(controller.item.title)
                         .font(.title3.bold())
                         .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                     if let site = controller.item.site {
                         Text(site).font(.subheadline).foregroundStyle(.secondary)
                     }
@@ -292,6 +367,7 @@ private struct PortraitPanel: View {
             }
             .padding(.horizontal, Theme.margin)
             .padding(.top, 16)
+            .padding(.bottom, 12)
 
             below
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -312,7 +388,7 @@ private struct PortraitPanel: View {
 }
 
 /// The choice people reach for most, one tap away under the picture; size
-/// and speed sit one tap further, behind "Aa".
+/// and speed sit one tap further, behind "…".
 private struct SubtitleRow: View {
     @Bindable var controller: PlayerController
 
@@ -326,7 +402,7 @@ private struct SubtitleRow: View {
             } else {
                 Spacer()
             }
-            OptionsMenu(controller: controller, includeModes: false)
+            OptionsMenu(controller: controller)
         }
     }
 }
@@ -339,7 +415,7 @@ private struct RollingSubtitles: View {
     let subtitles: RemoteSubtitles
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var following = true
-    private let anchor = UnitPoint(x: 0.5, y: 0.25)
+    private let anchor = UnitPoint(x: 0.5, y: 0.3)
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -354,12 +430,19 @@ private struct RollingSubtitles: View {
                         .id(index)
                     }
                 }
-                .padding(.vertical, 24)
+                .padding(.top, 32)
+                .padding(.bottom, 48)
             }
             .contentMargins(.horizontal, Theme.margin, for: .scrollContent)
             .scrollIndicators(.hidden)
+            // Fixed fades, not a share of the height: a line leaving the top
+            // dissolves before it meets the subtitle switch.
             .mask {
-                LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.08), .init(color: .black, location: 0.85), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 32)
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 48)
+                }
             }
             .onScrollPhaseChange { _, phase in
                 if phase == .interacting, following { withAnimation(.easeOut(duration: 0.2)) { following = false } }
@@ -511,23 +594,24 @@ private struct LandscapeControls: View {
 
     var body: some View {
         ZStack {
-            // Keeps white controls readable over a bright picture.
+            // A light dim plus deeper shades at the edges, as the system
+            // player does: white controls stay readable on a bright picture.
+            Color.black.opacity(0.3)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
             LinearGradient(stops: [.init(color: .black.opacity(0.55), location: 0), .init(color: .clear, location: 0.25), .init(color: .clear, location: 0.65), .init(color: .black.opacity(0.6), location: 1)], startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
             VStack(spacing: 0) {
+                // Window buttons on top, content buttons at the bottom, as in the system player.
                 HStack(spacing: 12) {
                     GlassIconButton(symbol: "xmark", label: "关闭", action: close)
                     Text(controller.item.title)
                         .font(.headline)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if controller.isPictureInPicturePossible || controller.isPictureInPictureActive {
-                        GlassIconButton(
-                            symbol: controller.isPictureInPictureActive ? "pip.exit" : "pip.enter",
-                            label: controller.isPictureInPictureActive ? "退出画中画" : "画中画"
-                        ) { controller.togglePictureInPicture() }
-                    }
+                    PictureInPictureButton(controller: controller)
+                    GlassIconButton(symbol: "arrow.down.right.and.arrow.up.left", label: "退出全屏", action: exitFullScreen)
                 }
                 Spacer(minLength: 0)
                 HStack(spacing: 48) {
@@ -535,6 +619,7 @@ private struct LandscapeControls: View {
                     TransportButton(symbol: controller.intendsToPlay ? "pause.fill" : "play.fill", size: 52, label: controller.intendsToPlay ? "暂停" : "播放", loading: controller.isLoading) { controller.togglePlay(); interacted() }
                     TransportButton(symbol: "goforward.10", size: 34, label: "前进 10 秒") { controller.skip(by: 10); interacted() }
                 }
+                .shadow(color: .black.opacity(0.35), radius: 8)
                 // The failure message takes the middle of the screen.
                 .opacity(controller.failure == nil ? 1 : 0)
                 .allowsHitTesting(controller.failure == nil)
@@ -542,14 +627,15 @@ private struct LandscapeControls: View {
                 VStack(spacing: 6) {
                     HStack(spacing: 12) {
                         Spacer()
-                        OptionsMenu(controller: controller, includeModes: true)
-                        GlassIconButton(symbol: "arrow.down.right.and.arrow.up.left", label: "退出全屏", action: exitFullScreen)
+                        SubtitleMenu(controller: controller)
+                        OptionsMenu(controller: controller)
                     }
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { reportTop($0) }
                     Scrubber(controller: controller, onChange: interacted)
                 }
             }
-            .padding(8)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
         }
         .opacity(visible ? 1 : 0)
         .allowsHitTesting(visible)
@@ -559,99 +645,105 @@ private struct LandscapeControls: View {
 
 // MARK: - Shared parts
 
-/// A round glass button the size of a system bar button.
+/// A round system glass button holding one symbol.
 private struct GlassIconButton: View {
     let symbol: String
     let label: String
+    var size: ControlSize = .large
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.body.weight(.semibold))
-                .frame(width: 44, height: 44)
-                .contentShape(.circle)
+            Label(label, systemImage: symbol)
+                .labelStyle(.iconOnly)
+                .fontWeight(.semibold)
         }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .circle)
-        .accessibilityLabel(label)
+        .glassCircle(size)
     }
 }
 
-/// Upright: "Aa" for size and speed (the segmented control holds the
-/// subtitle choice). Sideways: the subtitle bubble holds all three, as in
-/// the TV app. Without subtitles it is just the speed.
-private struct OptionsMenu: View {
-    @Bindable var controller: PlayerController
-    let includeModes: Bool
+/// The system player's Picture in Picture switch; absent where the device
+/// cannot do it.
+private struct PictureInPictureButton: View {
+    let controller: PlayerController
+    var size: ControlSize = .large
 
     var body: some View {
-        let hasSubtitles = controller.availableModes.count > 1 || controller.isLoadingSubtitles
-        Menu {
-            PlaybackOptions(controller: controller, includeModes: includeModes, hasSubtitles: hasSubtitles)
-        } label: {
-            Group {
-                if !hasSubtitles {
-                    Image(systemName: "gauge.with.dots.needle.67percent")
-                } else if includeModes {
-                    Image(systemName: "captions.bubble")
-                } else {
-                    // textformat.size draws 大小 in Chinese; Books' "Aa" reads at a glance.
-                    Text(verbatim: "Aa")
-                }
-            }
-            .font(.body.weight(.semibold))
-            .frame(width: 44, height: 44)
-            .contentShape(.circle)
+        if controller.isPictureInPicturePossible || controller.isPictureInPictureActive {
+            GlassIconButton(
+                symbol: controller.isPictureInPictureActive ? "pip.exit" : "pip.enter",
+                label: controller.isPictureInPictureActive ? "退出画中画" : "画中画",
+                size: size
+            ) { controller.togglePictureInPicture() }
         }
-        .menuStyle(.button)
-        .menuOrder(.fixed)
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .circle)
-        .accessibilityLabel(!hasSubtitles ? "播放速度" : (includeModes ? "字幕" : "字号和播放速度"))
     }
 }
 
-/// Subtitle mode, size and speed as menu sections with check marks; each
-/// pick applies at once while the video plays.
-private struct PlaybackOptions: View {
+/// Sideways only: the subtitle choice behind the bubble, as in the TV app.
+/// Absent while there is nothing to choose.
+private struct SubtitleMenu: View {
     @Bindable var controller: PlayerController
-    let includeModes: Bool
-    let hasSubtitles: Bool
-
-    private static let rates: [Float] = [0.75, 1, 1.25, 1.5, 2]
 
     var body: some View {
-        if includeModes, controller.availableModes.count > 1 {
-            Section("字幕") {
+        if controller.availableModes.count > 1 {
+            Menu {
                 Picker("字幕", selection: $controller.subtitleMode) {
                     ForEach(controller.availableModes, id: \.self) { Text(controller.modeName($0)).tag($0) }
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
+            } label: {
+                Label("字幕", systemImage: "captions.bubble")
+                    .labelStyle(.iconOnly)
+                    .fontWeight(.semibold)
             }
+            .menuStyle(.button)
+            // Same order as the upright switch, even when the menu opens upward.
+            .menuOrder(.fixed)
+            .glassCircle()
         }
-        if hasSubtitles {
-            Section("字号") {
-                Picker("字号", selection: $controller.subtitleSize) {
-                    ForEach(SubtitleSize.allCases) { Text($0.label).tag($0) }
+    }
+}
+
+/// "…": subtitle size and playback speed, both orientations. Without
+/// subtitles it holds only the speed.
+private struct OptionsMenu: View {
+    @Bindable var controller: PlayerController
+
+    private static let rates: [Float] = [0.75, 1, 1.25, 1.5, 2]
+
+    var body: some View {
+        let hasSubtitles = controller.availableModes.count > 1 || controller.isLoadingSubtitles
+        Menu {
+            if hasSubtitles {
+                Section("字号") {
+                    Picker("字号", selection: $controller.subtitleSize) {
+                        ForEach(SubtitleSize.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
                 }
-                .pickerStyle(.inline)
-                .labelsHidden()
+                // Changed least often: one level down, its row showing the current speed.
+                speedPicker.pickerStyle(.menu)
+            } else {
+                Section("播放速度") {
+                    speedPicker.pickerStyle(.inline).labelsHidden()
+                }
             }
-            // Changed least often: one level down, showing the current speed.
-            speedPicker.pickerStyle(.menu)
-        } else {
-            Section("播放速度") {
-                speedPicker.pickerStyle(.inline).labelsHidden()
-            }
+        } label: {
+            Label("选项", systemImage: "ellipsis")
+                .labelStyle(.iconOnly)
+                .fontWeight(.semibold)
         }
+        .menuStyle(.button)
+        .menuOrder(.fixed)
+        .glassCircle()
     }
 
     private var speedPicker: some View {
         Picker(selection: $controller.rate) {
             ForEach(Self.rates, id: \.self) { rate in
-                Text(rate == 1 ? "正常" : "\(rate.formatted(.number.precision(.fractionLength(0...2))))×").tag(rate)
+                Text("\(rate.formatted(.number.precision(.fractionLength(0...2))))×").tag(rate)
             }
         } label: {
             Label("播放速度", systemImage: "gauge.with.dots.needle.67percent")
@@ -880,6 +972,8 @@ private struct VideoSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> PlayerLayerView {
         let view = PlayerLayerView()
         view.backgroundColor = .black
+        // Only a picture: touches go to the controls and gestures above it.
+        view.isUserInteractionEnabled = false
         view.playerLayer.player = controller.player
         controller.attach(view.playerLayer)
         return view

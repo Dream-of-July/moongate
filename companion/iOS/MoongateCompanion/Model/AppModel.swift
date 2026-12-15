@@ -472,9 +472,18 @@ final class AppModel {
     /// Sends one control. The task list updates from the Mac's next event.
     /// `paidStepsConfirmed` only after the person said yes to an action in
     /// `task.paidActions`.
-    func control(_ task: RemoteTask, _ action: RemoteTask.Action, paidStepsConfirmed: Bool = false) async throws {
+    /// `confirming` is the paid plan the person just said yes to; it goes
+    /// to the Mac as is, so the Mac can refuse a plan that changed since.
+    /// `confirmPaid` is itself the yes and is always sent as one.
+    func control(_ task: RemoteTask, _ action: RemoteTask.Action, confirming plan: RemoteTask.PaidPlan? = nil) async throws {
         guard let client else { throw NotConnected() }
-        _ = try await client.control(ControlRequest(taskID: task.id, action: action, paidStepsConfirmed: paidStepsConfirmed))
+        let request: ControlRequest
+        if let plan, plan.action == action {
+            request = ControlRequest(taskID: task.id, confirming: plan)
+        } else {
+            request = ControlRequest(taskID: task.id, action: action, paidStepsConfirmed: action == .confirmPaid)
+        }
+        _ = try await client.control(request)
     }
 
     // MARK: Helpers

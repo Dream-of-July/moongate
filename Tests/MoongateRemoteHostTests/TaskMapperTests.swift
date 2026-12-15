@@ -140,8 +140,13 @@ final class TaskMapperTests: XCTestCase {
 
     // MARK: Gate
 
+    /// `confirmed` says yes to exactly the plan the task shows for the action.
     private func decide(_ action: RemoteTask.Action, on task: RemoteTask, confirmed: Bool = false) -> Result<HostQueueAction, RemoteFailure> {
-        ControlGate.decide(ControlRequest(taskID: task.id, action: action, paidStepsConfirmed: confirmed), task: task)
+        let request = confirmed
+            ? task.paidPlan(for: action).map { ControlRequest(taskID: task.id, confirming: $0) }
+                ?? ControlRequest(taskID: task.id, action: action, paidStepsConfirmed: true)
+            : ControlRequest(taskID: task.id, action: action)
+        return ControlGate.decide(request, task: task)
     }
 
     private func code(_ result: Result<HostQueueAction, RemoteFailure>) -> RemoteFailure.Code? {
@@ -176,6 +181,47 @@ final class TaskMapperTests: XCTestCase {
 
         let free = TaskMapper.task(facts(.failed("")))
         XCTAssertEqual(try decide(.retry, on: free).get(), .retry)
+    }
+
+    func testAYesToAnOlderPlanIsAskedAgain() throws {
+        let task = TaskMapper.task(facts(.failed(""), retryPlan: PaidStepPlanner.Plan(steps: [.translation, .glosses], service: "DeepSeek")))
+        let flagOnly = ControlRequest(taskID: task.id, action: .retry, paidStepsConfirmed: true)
+        XCTAssertEqual(code(ControlGate.decide(flagOnly, task: task)), .needsPaidConfirmation)
+        let fewerSteps = ControlRequest(taskID: task.id, action: .retry, paidStepsConfirmed: true,
+                                        confirmedPaidSteps: [.translation], confirmedPaidService: "DeepSeek")
+        XCTAssertEqual(code(ControlGate.decide(fewerSteps, task: task)), .needsPaidConfirmation)
+        let otherService = ControlRequest(taskID: task.id, action: .retry, paidStepsConfirmed: true,
+                                          confirmedPaidSteps: [.translation, .glosses], confirmedPaidService: "OpenAI")
+        XCTAssertEqual(code(ControlGate.decide(otherService, task: task)), .needsPaidConfirmation)
+        let plan = try XCTUnwrap(task.paidPlan(for: .retry))
+        XCTAssertEqual(try ControlGate.decide(ControlRequest(taskID: task.id, confirming: plan), task: task).get(), .retry)
+    }
+
+    func testPaidActionsSayWhatTheyPayAndWhoIsPaid() {
+        let retry = TaskMapper.task(facts(.failed(""), retryPlan: paid))
+        XCTAssertEqual(retry.paidPlans, [RemoteTask.PaidPlan(action: .retry, steps: [.translation], service: "DeepSeek")])
+        XCTAssertEqual(TaskMapper.task(facts(.failed(""))).paidPlans, [])
+
+        let source = TaskMapper.task(facts(.failed(""), awaitingSource: true, generatedPlan: paid))
+        XCTAssertEqual(source.paidPlan(for: .useGeneratedSubtitles)?.service, "DeepSeek")
+        XCTAssertNil(source.paidPlan(for: .usePlatformSubtitles))
+    }
+
+    func testAWaitingPaidStepNamesWhatTheYesPaysFor() {
+        let settings = Fixture.deepSeek()
+        let both = PaidStepPlanner.Plan(steps: [.cloudRecognition, .translation, .glosses], service: "DeepSeek")
+        let translation = TaskFacts.confirmPlan(waitingFor: .translation, retryPlan: both, settings: settings)
+        XCTAssertEqual(translation.steps, [.translation, .glosses], "recognition is behind it")
+        XCTAssertEqual(translation.service, "DeepSeek")
+        let recognition = TaskFacts.confirmPlan(waitingFor: .cloudRecognition, retryPlan: .free, settings: settings)
+        XCTAssertEqual(recognition.steps, [.cloudRecognition])
+        XCTAssertEqual(TaskFacts.confirmPlan(waitingFor: nil, retryPlan: both, settings: settings), .free)
+
+        var waiting = facts(.failed(""), awaitingPaid: true)
+        waiting.confirmPlan = translation
+        let task = TaskMapper.task(waiting)
+        XCTAssertEqual(task.paidPlan(for: .confirmPaid)?.steps, [.translation, .glosses])
+        XCTAssertFalse(task.paidActions.contains(.confirmPaid), "confirmPaid is the yes itself")
     }
 
     func testTranslatingWithAIThatPaysNeedsTheExplicitYes() {

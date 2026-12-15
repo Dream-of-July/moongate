@@ -270,6 +270,9 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
         guard Set(paid.steps).isSubset(of: Set(request.confirmedPaidSteps)) else {
             throw RemoteFailure(.needsPaidConfirmation, "要付费的步骤变了，请在手机上重新确认")
         }
+        guard paid.service == nil || paid.service == request.confirmedPaidService else {
+            throw RemoteFailure(.needsPaidConfirmation, "付费服务换了，请在手机上重新确认")
+        }
     }
 
     static let cannotAdd = "Mac 上的月之门现在不能这样添加"

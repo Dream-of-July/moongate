@@ -55,9 +55,17 @@ final class AppLibrarySourceTests: XCTestCase {
         XCTAssertEqual(flagCode, .needsPaidConfirmation, "The steps the person saw must cover the steps now")
         XCTAssertEqual(bridge.submitted, [])
 
+        let otherService = AddRequest(
+            links: [link], output: .subtitleFile, targetLanguage: "zh-Hans",
+            paidStepsConfirmed: true, confirmedPaidSteps: [.translation], confirmedPaidService: "OpenAI"
+        )
+        let serviceCode = await failureCode { _ = try await self.source.add(otherService, device: Fixture.device) }
+        XCTAssertEqual(serviceCode, .needsPaidConfirmation, "A yes to one service is not a yes to another")
+        XCTAssertEqual(bridge.submitted, [])
+
         let confirmed = AddRequest(
             links: [link], output: .subtitleFile, targetLanguage: "zh-Hans",
-            paidStepsConfirmed: true, confirmedPaidSteps: [.translation]
+            paidStepsConfirmed: true, confirmedPaidSteps: [.translation], confirmedPaidService: "DeepSeek"
         )
         let reply = try await source.add(confirmed, device: Fixture.device)
         XCTAssertEqual(reply.started, [link])
@@ -71,7 +79,7 @@ final class AppLibrarySourceTests: XCTestCase {
         bridge.plan = translatingPlan(settings)
         let saw = AddRequest(
             links: [link], output: .burnIn, targetLanguage: "zh-Hans", screenText: true,
-            paidStepsConfirmed: true, confirmedPaidSteps: [.translation]
+            paidStepsConfirmed: true, confirmedPaidSteps: [.translation], confirmedPaidService: "DeepSeek"
         )
         let code = await failureCode { _ = try await self.source.add(saw, device: Fixture.device) }
         XCTAssertEqual(code, .needsPaidConfirmation)
@@ -85,7 +93,7 @@ final class AppLibrarySourceTests: XCTestCase {
         bridge.plan = translatingPlan(settings)
         let request = AddRequest(
             links: [link], output: .burnIn, targetLanguage: "zh-Hans", screenText: true,
-            paidStepsConfirmed: true, confirmedPaidSteps: [.translation, .screenText]
+            paidStepsConfirmed: true, confirmedPaidSteps: [.translation, .screenText], confirmedPaidService: "DeepSeek"
         )
         let reply = try await source.add(request, device: Fixture.device)
         XCTAssertEqual(reply.started, [])
@@ -104,7 +112,7 @@ final class AppLibrarySourceTests: XCTestCase {
         var plan = translatingPlan(Fixture.deepSeek())
         plan.setupProblem = "翻译服务还没设置好"
         bridge.plan = plan
-        let request = AddRequest(links: [link], output: .subtitleFile, targetLanguage: "zh-Hans", paidStepsConfirmed: true, confirmedPaidSteps: [.translation])
+        let request = AddRequest(links: [link], output: .subtitleFile, targetLanguage: "zh-Hans", paidStepsConfirmed: true, confirmedPaidSteps: [.translation], confirmedPaidService: "DeepSeek")
         let preview = try await source.previewAdd(request, device: Fixture.device)
         XCTAssertEqual(preview.links, [])
         XCTAssertEqual(preview.rejected.map(\.reason), ["翻译服务还没设置好"])
@@ -187,7 +195,11 @@ final class AppLibrarySourceTests: XCTestCase {
         XCTAssertEqual(code, .needsPaidConfirmation)
         XCTAssertTrue(bridge.performed.isEmpty)
 
-        try await source.control(ControlRequest(taskID: id, action: .retry, paidStepsConfirmed: true), device: Fixture.device)
+        let flagOnly = await failureCode { try await self.source.control(ControlRequest(taskID: id, action: .retry, paidStepsConfirmed: true), device: Fixture.device) }
+        XCTAssertEqual(flagOnly, .needsPaidConfirmation, "the yes names the steps and the service")
+        let current = await source.task(id: id)
+        let plan = try XCTUnwrap(current?.paidPlan(for: .retry))
+        try await source.control(ControlRequest(taskID: id, confirming: plan), device: Fixture.device)
         XCTAssertEqual(bridge.performed.map(\.0), [.retry])
     }
 
@@ -213,7 +225,8 @@ final class AppLibrarySourceTests: XCTestCase {
 
         let code = await failureCode { try await self.source.control(ControlRequest(taskID: id, action: .retry), device: Fixture.device) }
         XCTAssertEqual(code, .needsPaidConfirmation)
-        try await source.control(ControlRequest(taskID: id, action: .retry, paidStepsConfirmed: true), device: Fixture.device)
+        let plan = try XCTUnwrap(task?.paidPlan(for: .retry))
+        try await source.control(ControlRequest(taskID: id, confirming: plan), device: Fixture.device)
         XCTAssertEqual(bridge.performed.map(\.1), [.pendingAdd(add.id)])
     }
 
