@@ -997,5 +997,14 @@ extension LocalizationTables {
         L.Lyrics.transcriptMark: "Lyrics",
         L.Lyrics.restorePreCorrection: "Restore the recognized text",
         L.Lyrics.searching: "Looking up lyrics…",
+        L.Home.title: "Home",
+        L.Home.continueWatching: "Continue Watching",
+        L.Home.processing: "Processing",
+        L.Home.recentlyAdded: "Recently Added",
+        L.Home.needsAttentionCount: "Needs attention: %d",
+        L.Home.resumeMinutesLeft: "Resume · %d min left",
+        L.Home.heroPage: "%1$d of %2$d",
+        L.Home.heroNext: "Next",
+        L.Home.seeAll: "See All",
     ]
 }

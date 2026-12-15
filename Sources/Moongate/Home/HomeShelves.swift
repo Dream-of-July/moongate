@@ -1,0 +1,196 @@
+import Foundation
+
+/// The switch behind the home page, so a problem can be undone by turning it
+/// off: the sidebar loses 首页 and a new window starts in All Videos again.
+/// Not in Settings (fewer settings); `defaults write <bundle id> browse.home -bool NO`.
+enum HomeSwitch {
+    static let key = "browse.home"
+
+    /// On unless switched off: this build shows the home page.
+    static func isOn(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: key) as? Bool ?? true
+    }
+
+    static var isOn: Bool { isOn(in: .standard) }
+}
+
+/// One row of the home page.
+struct HomeShelf: Identifiable, Equatable {
+    enum Kind: Hashable {
+        case continueWatching
+        case processing
+        case recentlyAdded
+        case pinned
+        case tag(String)
+    }
+
+    let kind: Kind
+    let cards: [ItemCard]
+
+    var id: Kind { kind }
+
+    /// Where its title leads, for the rows the sidebar has a place for.
+    /// Continue Watching and Recently Added have none, so no arrow.
+    var destination: LibraryWorkspaceModel.SidebarDestination? {
+        switch kind {
+        case .continueWatching, .recentlyAdded: nil
+        case .processing: .active
+        case .pinned: .pinned
+        case .tag(let name): .tag(name)
+        }
+    }
+}
+
+/// What the home page shows, worked out from the library's cards alone, so
+/// the same library always gives the same page.
+struct HomeLayout: Equatable {
+    /// Videos and links that need the person. They are on no shelf; the bar
+    /// at the top leads to Needs Attention.
+    var attentionCount = 0
+    /// The large picture's videos, at most `HomeShelves.heroLimit`.
+    var hero: [ItemCard] = []
+    var shelves: [HomeShelf] = []
+    /// A small library: one grid under the picture instead of shelves, so the
+    /// same video is not on every row.
+    var grid: [ItemCard] = []
+
+    /// Nothing at all to show; the window's empty state takes over.
+    var isEmpty: Bool { attentionCount == 0 && hero.isEmpty && shelves.isEmpty && grid.isEmpty }
+}
+
+/// Builds the home page. Pure: the inputs are the cards the library page
+/// shows, so it is pinned by tests. Equal dates fall back to the id, so the
+/// order never depends on how the input happened to be sorted.
+enum HomeShelves {
+    static let heroLimit = 5
+    static let shelfLimit = 20
+    /// Rows with fewer cards are left out, apart from Continue Watching and
+    /// Processing: a row of one or two reads as a mistake.
+    static let shelfMinimum = 3
+    static let tagShelfLimit = 6
+    /// Up to this many finished videos the page is the picture and one grid.
+    static let smallLibraryLimit = 8
+
+    /// - Parameters:
+    ///   - cards: every video in the library, as the grid would show them.
+    ///   - working: videos a task is working on, or waiting for one.
+    ///   - attention: videos that need the person.
+    ///   - tags: each video's tags.
+    ///   - links: links being added that have not failed, newest first.
+    ///   - failedLinks: links that could not be read.
+    static func build(
+        cards: [ItemCard],
+        working: Set<UUID>,
+        attention: Set<UUID>,
+        tags: [UUID: [String]] = [:],
+        links: [ItemCard] = [],
+        failedLinks: Int = 0
+    ) -> HomeLayout {
+        var layout = HomeLayout()
+        let needsPerson = attention.union(cards.filter { $0.failure != nil }.map(\.id))
+        layout.attentionCount = cards.filter { needsPerson.contains($0.id) }.count + failedLinks
+
+        let processing = links + newestFirst(cards.filter { working.contains($0.id) && !needsPerson.contains($0.id) })
+        let finished = cards.filter { !working.contains($0.id) && !needsPerson.contains($0.id) && $0.activity == nil }
+        let processingShelf = processing.isEmpty
+            ? nil : HomeShelf(kind: .processing, cards: Array(processing.prefix(shelfLimit)))
+
+        let continueWatching = finished
+            .filter { $0.showsWatchedProgress }
+            .sorted { lhs, rhs in
+                let left = lhs.watched?.savedAt ?? .distantPast
+                let right = rhs.watched?.savedAt ?? .distantPast
+                return left != right ? left > right : lhs.id.uuidString < rhs.id.uuidString
+            }
+        let recent = newestFirst(finished)
+
+        if finished.count <= smallLibraryLimit {
+            // One picture, then the rest in a grid: with this few videos,
+            // shelves would repeat the same ones row after row.
+            layout.hero = Array((continueWatching.first.map { [$0] } ?? Array(recent.prefix(1))))
+            let shown = Set(layout.hero.map(\.id))
+            layout.grid = recent.filter { !shown.contains($0.id) }
+            layout.shelves = processingShelf.map { [$0] } ?? []
+            return layout
+        }
+
+        var hero: [ItemCard] = []
+        for card in Array(continueWatching.prefix(1)) + recent + newestFirst(finished.filter(\.isPinned))
+        where hero.count < heroLimit && !hero.contains(where: { $0.id == card.id }) {
+            hero.append(card)
+        }
+        layout.hero = hero
+
+        var shelves: [HomeShelf] = []
+        if !continueWatching.isEmpty { shelves.append(HomeShelf(kind: .continueWatching, cards: continueWatching)) }
+        if let processingShelf {
+            // A link just pasted is what the person looks for: its row comes first.
+            if links.isEmpty { shelves.append(processingShelf) } else { shelves.insert(processingShelf, at: 0) }
+        }
+        shelves.append(HomeShelf(kind: .recentlyAdded, cards: recent))
+        shelves.append(HomeShelf(kind: .pinned, cards: newestFirst(finished.filter(\.isPinned))))
+        for tag in topTags(finished, tags: tags) {
+            shelves.append(HomeShelf(
+                kind: .tag(tag),
+                cards: newestFirst(finished.filter { (tags[$0.id] ?? []).contains(tag) })
+            ))
+        }
+
+        // The picture's videos are not repeated in the row right under it.
+        let heroIDs = Set(hero.map(\.id))
+        layout.shelves = shelves.enumerated().compactMap { index, shelf in
+            var cards = shelf.cards
+            if index == 0 { cards.removeAll { heroIDs.contains($0.id) } }
+            cards = Array(cards.prefix(shelfLimit))
+            switch shelf.kind {
+            case .continueWatching, .processing:
+                guard !cards.isEmpty else { return nil }
+            case .recentlyAdded, .pinned, .tag:
+                guard cards.count >= shelfMinimum else { return nil }
+            }
+            return HomeShelf(kind: shelf.kind, cards: cards)
+        }
+        return layout
+    }
+
+    /// The tags with the most finished videos, then by name.
+    static func topTags(_ cards: [ItemCard], tags: [UUID: [String]]) -> [String] {
+        var counts: [String: Int] = [:]
+        for card in cards {
+            for tag in Set(tags[card.id] ?? []) { counts[tag, default: 0] += 1 }
+        }
+        return counts
+            .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key.localizedStandardCompare($1.key) == .orderedAscending }
+            .prefix(tagShelfLimit)
+            .map(\.key)
+    }
+
+    static func newestFirst(_ cards: [ItemCard]) -> [ItemCard] {
+        cards.sorted { $0.addedAt != $1.addedAt ? $0.addedAt > $1.addedAt : $0.id.uuidString < $1.id.uuidString }
+    }
+
+    /// Whole minutes left of a video left part-way, at least one.
+    static func minutesLeft(_ position: PlaybackPosition) -> Int {
+        max(1, Int(((position.duration - position.seconds) / 60).rounded(.up)))
+    }
+}
+
+/// Sizes of the home page, from the window's size alone.
+enum HomeMetrics {
+    /// The picture takes 45 % of the window's height, between 240 and 520 pt.
+    static func heroHeight(windowHeight: CGFloat) -> CGFloat {
+        min(max(windowHeight * 0.45, 240), 520)
+    }
+
+    /// Below this the picture is a low banner with a smaller title, so the
+    /// first shelf is still on screen in the smallest window (980 × 560).
+    static let compactHeroBelow: CGFloat = 700
+
+    /// Cards wide enough for their titles, and as many as fit with half of
+    /// the next one showing, which says the row scrolls.
+    static func cardWidth(available: CGFloat, spacing: CGFloat, minimum: CGFloat = CoverCell.minimumWidth) -> CGFloat {
+        guard available > minimum else { return minimum }
+        let whole = max(1, Int(((available - minimum / 2) / (minimum + spacing)).rounded(.down)))
+        return max(minimum, ((available - CGFloat(whole) * spacing) / (CGFloat(whole) + 0.5)).rounded(.down))
+    }
+}

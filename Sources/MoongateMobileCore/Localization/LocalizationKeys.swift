@@ -1091,6 +1091,19 @@ public enum L {
         public static let inspectorRecognition = "L.Models.InspectorRecognition"
     }
 
+    /// The Mac's home page: a large picture, then shelves of videos.
+    public enum Home {
+        public static let title = "L.Home.Title"
+        public static let continueWatching = "L.Home.ContinueWatching"
+        public static let processing = "L.Home.Processing"
+        public static let recentlyAdded = "L.Home.RecentlyAdded"
+        public static let needsAttentionCount = "L.Home.NeedsAttentionCount"
+        public static let resumeMinutesLeft = "L.Home.ResumeMinutesLeft"
+        public static let heroPage = "L.Home.HeroPage"
+        public static let heroNext = "L.Home.HeroNext"
+        public static let seeAll = "L.Home.SeeAll"
+    }
+
     public enum Lyrics {
         public static let settingToggle = "L.Lyrics.SettingToggle"
         public static let settingFooter = "L.Lyrics.SettingFooter"

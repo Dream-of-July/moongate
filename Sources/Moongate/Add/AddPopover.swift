@@ -9,6 +9,8 @@ struct AddPopover: View {
     @Bindable var popover: AddPopoverModel
     let adds: AddQueue
     @ObservedObject var model: ViewModel
+    /// Shown as a sheet on a video's page: a sheet needs its own way out.
+    var isSheet = false
     /// Imports the chosen video files with the picked configuration.
     var importFiles: ([URL], QueuedProcessingConfiguration?) -> Void = { _, _ in }
     let close: () -> Void
@@ -26,6 +28,13 @@ struct AddPopover: View {
                 translationNotice
             }
             secondaryOptions
+            if isSheet {
+                HStack {
+                    Spacer()
+                    Button(localizer.t(L.Common.cancel), action: close)
+                        .keyboardShortcut(.cancelAction)
+                }
+            }
         }
         .padding(Spacing.xl)
         .frame(width: 480)

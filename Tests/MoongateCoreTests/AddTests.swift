@@ -242,6 +242,51 @@ final class AddTests: XCTestCase {
         XCTAssertTrue(adds.cards(in: .all, searching: "cat", localizer: localizer).isEmpty)
     }
 
+    /// The task ring and its popover count links still being read, so a link
+    /// pasted while Completed, a tag or a search is shown is not lost from sight.
+    func testLinksBeingReadAreInFlightAndShowOnTheHomePage() async {
+        var release: CheckedContinuation<Void, Never>?
+        let adds = AddQueue(
+            submit: { link, _ in
+                if link.hasSuffix("/slow") { await withCheckedContinuation { release = $0 } }
+                return NewDownloadResult(issues: [
+                    NewDownloadIssue(
+                        url: link, host: "example.com", reason: "Not supported",
+                        kind: .network, recovery: .retry, keepsLink: true
+                    ),
+                ])
+            },
+            isBusy: { false },
+            cancelCurrent: {}
+        )
+        adds.add(["https://example.com/slow", "https://example.com/next"], configuration: QueuedProcessingConfiguration())
+        while release == nil { await Task.yield() }
+        XCTAssertEqual(adds.inFlight.count, 2, "One being read, one waiting")
+        XCTAssertEqual(adds.inFlight.map(\.state), [.waiting, .resolving], "Newest first, as on the cards")
+        let localizer = Localizer(language: .en)
+        XCTAssertEqual(adds.cards(in: .home, searching: "", localizer: localizer).count, 2)
+        XCTAssertTrue(adds.cards(in: .completed, searching: "", localizer: localizer).isEmpty,
+                      "Not in Completed: the task popover shows them there")
+        release?.resume()
+        await adds.waitUntilIdle()
+        XCTAssertTrue(adds.inFlight.isEmpty, "Failed links are not in flight; the popover lists them apart")
+        XCTAssertEqual(adds.entries.count, 2)
+    }
+
+    func testTheAddPopoverIsASheetOnAVideosPageAndPlaybackGoesOn() throws {
+        let shell = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Moongate/Shell/BrowseShell.swift"))
+        XCTAssertFalse(shell.contains("asyncAfter(deadline: .now() + 0.35)"), "No more leaving the video to add")
+        XCTAssertTrue(shell.contains("addIsSheet = !browseHolder.path.isEmpty"))
+        XCTAssertTrue(shell.contains(".sheet(isPresented: addSheetIsPresented) { addContent(isSheet: true) }"))
+        XCTAssertTrue(shell.contains("private var adds: AddQueue { workspace.adds }"), "One queue, kept by the workspace")
+        let popover = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Moongate/Add/AddPopover.swift"))
+        XCTAssertTrue(popover.contains(".keyboardShortcut(.cancelAction)"), "A sheet needs its own way out")
+    }
+
     func testAFailedLinkCanBeRetriedOrRemoved() async throws {
         var attempts = 0
         let adds = AddQueue(

@@ -508,6 +508,10 @@ final class AddQueue {
 
     func entry(_ id: UUID) -> Entry? { entries.first { $0.id == id } }
 
+    /// Links waiting, being read or waiting for components: the task ring
+    /// counts them and its popover lists them, whatever the window shows.
+    var inFlight: [Entry] { entries.filter { $0.failure == nil } }
+
     func contains(_ id: UUID) -> Bool { entries.contains { $0.id == id } }
 
     func retry(_ id: UUID) {
@@ -727,7 +731,7 @@ extension AddQueue {
             let failed: Bool
             if case .failed = entry.state { failed = true } else { failed = false }
             switch destination {
-            case .all: break
+            case .home, .all: break
             case .active: guard !failed else { return nil }
             case .needsAttention: guard failed else { return nil }
             case .completed, .pinned, .tag: return nil

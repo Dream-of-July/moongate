@@ -293,7 +293,7 @@ final class CommandsTests: XCTestCase {
 
     func testEveryDestinationComesBack() throws {
         let destinations: [LibraryWorkspaceModel.SidebarDestination] = [
-            .all, .active, .needsAttention, .completed, .pinned, .tag("Talks"),
+            .home, .all, .active, .needsAttention, .completed, .pinned, .tag("Talks"),
         ]
         for destination in destinations {
             let saved = BrowseSceneState(
@@ -327,6 +327,55 @@ final class CommandsTests: XCTestCase {
         XCTAssertNil(BrowseSceneState.decode(""))
         XCTAssertNil(BrowseSceneState.decode("not json"))
         XCTAssertNil(BrowseSceneState.decode(#"{"layout":"grid"}"#))
+    }
+
+    func testTheHomePageHasNoGridListOrOrderToChange() {
+        var availability = BrowseCommandAvailability.evaluate(
+            selection: [], openItemID: nil, order: [a, b, c], facts: facts()
+        )
+        XCTAssertTrue(availability.canArrange(hasWindow: true))
+        availability.showsHome = true
+        XCTAssertFalse(availability.canArrange(hasWindow: true))
+    }
+
+    func testANewWindowStartsOnTheHomePageOnlyWhileItIsOn() {
+        XCTAssertEqual(BrowseSceneState.destinationWithoutSavedState(homeEnabled: true), .home)
+        XCTAssertEqual(BrowseSceneState.destinationWithoutSavedState(homeEnabled: false), .all,
+                       "Switched off, the window starts in All Videos as before")
+    }
+
+    func testASavedPlaceIsKeptInsteadOfTheHomePage() throws {
+        let saved = BrowseSceneState(
+            destination: .needsAttention, layout: .grid, order: .recent, showsInspector: false, openItemID: nil
+        )
+        let restored = try XCTUnwrap(BrowseSceneState.decode(saved.encoded()))
+        XCTAssertEqual(restored.sidebarDestination(knownTags: [], homeEnabled: true), .needsAttention)
+        XCTAssertEqual(restored.storedDestination(homeEnabled: true), .needsAttention)
+    }
+
+    func testAHomePageSavedAndThenSwitchedOffFallsBackToAllVideos() throws {
+        let saved = BrowseSceneState(
+            destination: .home, layout: .grid, order: .recent, showsInspector: false, openItemID: nil
+        )
+        let restored = try XCTUnwrap(BrowseSceneState.decode(saved.encoded()))
+        XCTAssertEqual(restored.sidebarDestination(knownTags: [], homeEnabled: false), .all)
+        XCTAssertEqual(restored.storedDestination(homeEnabled: false), .all)
+        XCTAssertEqual(restored.storedDestination(homeEnabled: true), .home)
+    }
+
+    /// A version before the home page has no `home` case: it reads a state that
+    /// has one as unreadable, which is the same as nothing saved, and starts in
+    /// All Videos. This version does the same with a destination a later one adds.
+    func testAStateWithADestinationThisVersionDoesNotKnowIsNotRestored() {
+        let saved = BrowseSceneState(
+            destination: .home, layout: .grid, order: .recent, showsInspector: false, openItemID: nil
+        ).encoded()
+        XCTAssertTrue(saved.contains(#""home""#), "Stored under its own name")
+        XCTAssertNil(BrowseSceneState.decode(saved.replacingOccurrences(of: #""home""#, with: #""forYou""#)))
+        let old = BrowseSceneState(
+            destination: .all, layout: .grid, order: .recent, showsInspector: false, openItemID: nil
+        ).encoded()
+        XCTAssertNotNil(BrowseSceneState.decode(old), "What an older version saved still reads")
     }
 
     func testALayoutALaterVersionAddedIsSkipped() throws {

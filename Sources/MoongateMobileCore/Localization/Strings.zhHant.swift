@@ -998,5 +998,14 @@ extension LocalizationTables {
         L.Lyrics.transcriptMark: "歌詞",
         L.Lyrics.restorePreCorrection: "改回辨識結果",
         L.Lyrics.searching: "正在查參考歌詞…",
+        L.Home.title: "首頁",
+        L.Home.continueWatching: "繼續觀看",
+        L.Home.processing: "正在處理",
+        L.Home.recentlyAdded: "最近加入",
+        L.Home.needsAttentionCount: "%d 部影片需要處理",
+        L.Home.resumeMinutesLeft: "繼續播放 · 剩 %d 分鐘",
+        L.Home.heroPage: "第 %1$d 個，共 %2$d 個",
+        L.Home.heroNext: "下一個",
+        L.Home.seeAll: "查看全部",
     ]
 }

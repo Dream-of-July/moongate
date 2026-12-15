@@ -23,7 +23,8 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         XCTAssertEqual(sidebar.components(separatedBy: "badgeFilter: .").count - 1, 2,
                        "只有「进行中」和「需要处理」带数字角标")
         XCTAssertTrue(sidebar.contains("if !workspace.availableTags.isEmpty"))
-        for destination in [".all", ".active", ".completed", ".needsAttention"] {
+        XCTAssertTrue(sidebar.contains("if showsHome {"), "首页 only while the home page is on")
+        for destination in [".home", ".all", ".active", ".completed", ".needsAttention"] {
             XCTAssertTrue(sidebar.contains(".tag(LibraryWorkspaceModel.SidebarDestination\(destination))"),
                           "侧边栏缺少 \(destination)")
         }

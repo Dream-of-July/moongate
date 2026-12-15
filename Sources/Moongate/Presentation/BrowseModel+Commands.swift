@@ -42,7 +42,10 @@ struct BrowseCommandAvailability: Equatable {
     /// Grid, list and Sort By arrange the library page; a video's page has
     /// none of them, so they are disabled there, as the toolbar has them only
     /// on the library page.
-    func canArrange(hasWindow: Bool) -> Bool { hasWindow && page == .library }
+    func canArrange(hasWindow: Bool) -> Bool { hasWindow && page == .library && !showsHome }
+
+    /// The home page is shown in place of the grid.
+    var showsHome = false
 
     /// Quick Look previews the selected files on the library page, as Space does.
     var canQuickLook: Bool { page == .library && canReveal }
@@ -197,6 +200,9 @@ extension BrowseModel {
 /// in scene storage as one JSON string.
 struct BrowseSceneState: Codable, Equatable {
     enum Destination: Codable, Equatable {
+        /// New with the home page. A version before it cannot read a state
+        /// that has it and starts as it does with nothing saved.
+        case home
         case all
         case active
         case needsAttention
@@ -243,7 +249,11 @@ struct BrowseSceneState: Codable, Equatable {
 
     /// A tag that no video uses any more is gone from the sidebar, so the
     /// window falls back to the whole library.
-    func sidebarDestination(knownTags: [String]) -> LibraryWorkspaceModel.SidebarDestination {
+    func sidebarDestination(
+        knownTags: [String], homeEnabled: Bool = true
+    ) -> LibraryWorkspaceModel.SidebarDestination {
+        // The home page switched off: back to the whole library.
+        if destination == .home, !homeEnabled { return .all }
         guard case .tag(let name) = destination else {
             return LibraryWorkspaceModel.SidebarDestination(destination)
         }
@@ -251,6 +261,17 @@ struct BrowseSceneState: Codable, Equatable {
             $0.compare(name, options: String.CompareOptions.caseInsensitive) == .orderedSame
         }
         return match.map { .tag($0) } ?? .all
+    }
+
+    /// As saved, before the library is read and says which tags exist.
+    func storedDestination(homeEnabled: Bool = true) -> LibraryWorkspaceModel.SidebarDestination {
+        destination == .home && !homeEnabled ? .all : LibraryWorkspaceModel.SidebarDestination(destination)
+    }
+
+    /// Where a window with nothing saved starts: the home page while it is on.
+    /// A window that saved a place goes back there instead.
+    static func destinationWithoutSavedState(homeEnabled: Bool) -> LibraryWorkspaceModel.SidebarDestination {
+        homeEnabled ? .home : .all
     }
 
     /// The video to show again, if it is still in the library. Otherwise the
@@ -264,6 +285,7 @@ struct BrowseSceneState: Codable, Equatable {
 extension BrowseSceneState.Destination {
     init(_ destination: LibraryWorkspaceModel.SidebarDestination) {
         switch destination {
+        case .home: self = .home
         case .all: self = .all
         case .active: self = .active
         case .needsAttention: self = .needsAttention
@@ -278,6 +300,7 @@ extension LibraryWorkspaceModel.SidebarDestination {
     /// As saved, before the library says whether a tag still exists.
     init(_ stored: BrowseSceneState.Destination) {
         switch stored {
+        case .home: self = .home
         case .all: self = .all
         case .active: self = .active
         case .needsAttention: self = .needsAttention

@@ -474,6 +474,7 @@ enum LibraryDisplay {
         localizer: Localizer
     ) -> String {
         switch destination {
+        case .home: return localizer.t(L.Home.title)
         case .all: return localizer.t(L.Library.allVideos)
         case .active: return localizer.t(L.Library.active)
         case .needsAttention: return localizer.t(L.Library.needsAttention)

@@ -5,14 +5,22 @@ import SwiftUI
 /// there are any. Cancelled and other items stay reachable under "All".
 struct LibrarySidebar: View {
     @ObservedObject var workspace: LibraryWorkspaceModel
+    /// 首页 heads the list while the home page is on (`HomeSwitch`).
+    var showsHome = false
     @EnvironmentObject private var localizer: Localizer
 
-    init(workspace: LibraryWorkspaceModel) {
+    init(workspace: LibraryWorkspaceModel, showsHome: Bool = false) {
         self.workspace = workspace
+        self.showsHome = showsHome
     }
 
     var body: some View {
         List(selection: $workspace.sidebarDestination) {
+            if showsHome {
+                // For watching; the groups below are for finding and managing.
+                label(.home, systemImage: "house")
+                    .tag(LibraryWorkspaceModel.SidebarDestination.home)
+            }
             Section(localizer.t(L.Library.title)) {
                 label(.all, systemImage: "square.stack")
                     .tag(LibraryWorkspaceModel.SidebarDestination.all)

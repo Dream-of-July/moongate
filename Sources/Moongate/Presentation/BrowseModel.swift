@@ -123,6 +123,10 @@ final class BrowseModel: ObservableObject {
     private(set) var cards: [ItemCard] = []
     /// Running tasks and those that need the person, whatever the filter shows.
     private(set) var activity: [ItemCard] = []
+    /// Of those, the ones a task works on or waits for, and the ones that need
+    /// the person: the home page's Processing row and its attention bar.
+    private(set) var workingIDs: Set<UUID> = []
+    private(set) var attentionIDs: Set<UUID> = []
 
     var selection: Set<UUID> = [] {
         didSet {
@@ -247,6 +251,10 @@ final class BrowseModel: ObservableObject {
             entries = exports.map { card(for: $0) } + entries
         }
         if entries != activity { activity = entries }
+        let attention = Set(waiting.map(\.id))
+        let busy = Set(working.map(\.id)).union(exporting).subtracting(attention)
+        if busy != workingIDs { workingIDs = busy }
+        if attention != attentionIDs { attentionIDs = attention }
 
         // Items that are gone cannot stay selected or open.
         let known = Set(workspace.envelope.items.map(\.id))

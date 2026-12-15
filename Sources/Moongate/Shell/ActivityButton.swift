@@ -6,8 +6,8 @@ import SwiftUI
 struct ActivityButton: View {
     let browse: BrowseModel
     @ObservedObject var workspace: LibraryWorkspaceModel
-    /// Links that could not be read show here too: in the Completed, Pinned or
-    /// tag views and while searching, their cards are not on screen.
+    /// Links being added show here too, read or not: in the Completed, Pinned
+    /// or tag views and while searching, their cards are not on screen.
     let adds: AddQueue
     let model: ViewModel
     /// The window owns it, so the View menu can open it too.
@@ -15,23 +15,24 @@ struct ActivityButton: View {
     @EnvironmentObject private var localizer: Localizer
 
     var body: some View {
-        let running = browse.runningCards
+        // A link being read is running too; how far it got is not known.
+        let running = browse.runningCards.count + adds.inFlight.count
         Button {
             isPresented.toggle()
         } label: {
             Label {
                 Text(localizer.t(L.Library.activity))
             } icon: {
-                icon(isRunning: !running.isEmpty)
+                icon(isRunning: running > 0)
             }
         }
-        .help(running.isEmpty
+        .help(running == 0
             ? localizer.t(L.Library.activity)
-            : localizer.t(L.Library.activityRunning, running.count))
+            : localizer.t(L.Library.activityRunning, running))
         // The ring is drawn, so its count and progress are spoken here.
         .accessibilityLabel(localizer.t(L.Library.activity))
         .accessibilityValue(BrowseAccessibility.activityValue(
-            running: running.count, progress: browse.overallProgress, localizer: localizer
+            running: running, progress: browse.overallProgress, localizer: localizer
         ))
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             ActivityList(browse: browse, workspace: workspace, adds: adds, model: model) { isPresented = false }
@@ -63,8 +64,9 @@ struct ActivityButton: View {
     }
 }
 
-/// Running tasks first, then what needs the person: one sentence and the one
-/// button that helps. Links that could not be read come last.
+/// Links being read first, then running tasks, then what needs the person:
+/// one sentence and the one button that helps. Links that could not be read
+/// come last.
 private struct ActivityList: View {
     let browse: BrowseModel
     @ObservedObject var workspace: LibraryWorkspaceModel
@@ -79,8 +81,9 @@ private struct ActivityList: View {
 
     var body: some View {
         let links = failedLinks
+        let reading = adds.inFlight
         Group {
-            if browse.activity.isEmpty, links.isEmpty {
+            if browse.activity.isEmpty, links.isEmpty, reading.isEmpty {
                 // The title says it all; a check mark would read as "finished".
                 ContentUnavailableView {
                     Text(localizer.t(L.Library.activityIdle))
@@ -91,6 +94,12 @@ private struct ActivityList: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(reading) { entry in
+                            ReadingLinkRow(entry: entry, adds: adds)
+                            if entry.id != reading.last?.id || !browse.activity.isEmpty || !links.isEmpty {
+                                Divider().padding(.horizontal, Spacing.xl)
+                            }
+                        }
                         ForEach(browse.activity) { card in
                             ActivityRow(card: card, browse: browse, workspace: workspace, dismiss: dismiss)
                             if card.id != browse.activity.last?.id || !links.isEmpty {
@@ -226,6 +235,49 @@ private struct ActivityRow: View {
         default: dismiss() // It opens something else.
         }
         browse.perform(action, on: card.id)
+    }
+}
+
+/// A link waiting to be read, being read, or waiting for the download
+/// components: the same words as its card, and the way to cancel it.
+private struct ReadingLinkRow: View {
+    let entry: AddQueue.Entry
+    let adds: AddQueue
+    @EnvironmentObject private var localizer: Localizer
+
+    var body: some View {
+        let card = AddQueue.card(for: entry, localizer: localizer, componentActivity: adds.components?.activity)
+        HStack(alignment: .top, spacing: Spacing.lg) {
+            Color.clear
+                .overlay { VideoThumbnail(url: nil, cornerRadius: 0, placeholderFont: .caption) }
+                .frame(width: Thumbnail.rowWidth, height: Thumbnail.rowHeight)
+                .clipShape(.rect(cornerRadius: Radius.thumbnailRow, style: .continuous))
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                Text(card.title)
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(entry.link)
+                // Waiting has no bar: nothing is moving yet.
+                if let activity = card.activity {
+                    ProgressView(value: activity.shownProgress)
+                        .progressViewStyle(.linear)
+                }
+                Text(card.status.text)
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Button(localizer.t(L.Add.cancelAdd), systemImage: "xmark") { adds.remove(entry.id) }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help(localizer.t(L.Add.cancelAdd))
+        }
+        .padding(.horizontal, Spacing.xl)
+        .padding(.vertical, Spacing.md)
     }
 }
 

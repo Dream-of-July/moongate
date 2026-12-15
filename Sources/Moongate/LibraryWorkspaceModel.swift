@@ -73,6 +73,8 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     enum SidebarDestination: Hashable {
+        /// The home page: shelves over the whole library (behind `HomeSwitch`).
+        case home
         case all
         case active
         case needsAttention
@@ -82,7 +84,7 @@ final class LibraryWorkspaceModel: ObservableObject {
 
         var libraryFilter: LibraryFilter {
             switch self {
-            case .all: .all
+            case .home, .all: .all
             case .active: .active
             case .needsAttention: .needsAttention
             case .completed: .completed
@@ -419,6 +421,10 @@ final class LibraryWorkspaceModel: ObservableObject {
     let store: LibraryStore
     /// `jobs.json`, next to `library.json`: the started, unfinished tasks.
     let jobStore: JobStore
+    /// Links being added. Kept here rather than in the window, so the home page,
+    /// the task popover, the add sheet on a video's page and the phone share one
+    /// queue. Creating it reads nothing; the window calls `restorePending` once.
+    let adds: AddQueue
     private var examinedPlayback: [PlaybackFileIdentity: EmbeddedPlayback] = [:]
     private var playbackExaminations: [PlaybackFileIdentity: Task<Void, Never>] = [:]
     private var queueSubscription: AnyCancellable?
@@ -489,6 +495,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         self.store = store
         let jobStore = jobStore ?? JobStore(directory: store.fileURL.deletingLastPathComponent())
         self.jobStore = jobStore
+        adds = AddQueue(model: model, pending: PendingAddStore(directory: jobStore.directory))
         // Writes start once bootstrap has read (and resumed) the last run's records.
         model.queue.runner.jobRecorder = PipelineJobRecorder(store: jobStore, startsRecording: false)
         subtitleSearch.onChange = { [weak self] in
@@ -571,7 +578,8 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// search that hides it is cleared; a removed video changes nothing.
     func selectItemFromNotification(_ itemID: UUID) {
         guard libraryItem(id: itemID) != nil else { return }
-        if !projectedItems.contains(where: { $0.id == itemID }) {
+        // The home page has no selection: the video is shown selected in All.
+        if sidebarDestination == .home || !projectedItems.contains(where: { $0.id == itemID }) {
             sidebarDestination = .all
             searchText = ""
         }
@@ -1360,6 +1368,8 @@ final class LibraryWorkspaceModel: ObservableObject {
     }
 
     func showInformation(for itemID: UUID? = nil) {
+        // The home page has no inspector: the video's information is in All.
+        if sidebarDestination == .home, page == .library { sidebarDestination = .all }
         if let itemID {
             selectedItemID = itemID
         }

@@ -83,7 +83,7 @@ extension BrowseCommandTarget {
     var availability: BrowseCommandAvailability {
         let workspace = workspace
         let browse = browse
-        return BrowseCommandAvailability.evaluate(
+        var availability = BrowseCommandAvailability.evaluate(
             selection: browse.selection,
             openItemID: browse.openItemID,
             order: browse.commandOrder,
@@ -94,6 +94,11 @@ extension BrowseCommandTarget {
                 hasSourceLink: { workspace.copyableSourceLink(itemID: $0) != nil }
             )
         )
+        // The home page's shelves have no grid, list or order to change; a
+        // search from it shows the grid again.
+        availability.showsHome = workspace.sidebarDestination == .home && HomeSwitch.isOn
+            && workspace.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return availability
     }
 
     /// The task and Trash commands for the same videos as `availability`.
@@ -214,10 +219,10 @@ private struct BrowseViewMenuItems: View {
 
         Button(localizer.t(L.Library.largerCovers)) { _ = browse?.enlargeCovers() }
             .keyboardShortcut("=", modifiers: .command)
-            .disabled(browse?.layout != .grid || browse?.canEnlargeCovers != true || availability.canGoBack)
+            .disabled(browse?.layout != .grid || browse?.canEnlargeCovers != true || availability.canGoBack || availability.showsHome)
         Button(localizer.t(L.Library.smallerCovers)) { _ = browse?.shrinkCovers() }
             .keyboardShortcut("-", modifiers: .command)
-            .disabled(browse?.layout != .grid || browse?.canShrinkCovers != true || availability.canGoBack)
+            .disabled(browse?.layout != .grid || browse?.canShrinkCovers != true || availability.canGoBack || availability.showsHome)
 
         Divider()
 
@@ -515,6 +520,8 @@ enum TextEditing {
 struct BrowseSceneRestoration: ViewModifier {
     let browse: BrowseModel
     @ObservedObject var workspace: LibraryWorkspaceModel
+    /// Whether the home page is on (`HomeSwitch`), read once for the window.
+    var homeEnabled = HomeSwitch.isOn
     @SceneStorage("browse.scene") private var stored = ""
     @State private var pending: BrowseSceneState?
     @State private var isRestored = false
@@ -550,6 +557,8 @@ struct BrowseSceneRestoration: ViewModifier {
     private func begin() {
         guard !isRestored, pending == nil else { return }
         guard let saved = BrowseSceneState.decode(stored) else {
+            // Nothing saved, or saved by a later version: where a new window starts.
+            workspace.sidebarDestination = BrowseSceneState.destinationWithoutSavedState(homeEnabled: homeEnabled)
             isRestored = true
             return
         }
@@ -559,15 +568,17 @@ struct BrowseSceneRestoration: ViewModifier {
         workspace.showInspector = saved.showsInspector
         // Tags are known once the library is read, so a tag is checked then.
         setDestination(workspace.isLoaded
-            ? saved.sidebarDestination(knownTags: workspace.availableTags.map(\.name))
-            : LibraryWorkspaceModel.SidebarDestination(saved.destination))
+            ? saved.sidebarDestination(knownTags: workspace.availableTags.map(\.name), homeEnabled: homeEnabled)
+            : saved.storedDestination(homeEnabled: homeEnabled))
         finishIfLoaded()
     }
 
     private func finishIfLoaded() {
         guard workspace.isLoaded, let pending else { return }
         // A tag that is gone falls back to the whole library.
-        let destination = pending.sidebarDestination(knownTags: workspace.availableTags.map(\.name))
+        let destination = pending.sidebarDestination(
+            knownTags: workspace.availableTags.map(\.name), homeEnabled: homeEnabled
+        )
         if destination != workspace.sidebarDestination { setDestination(destination) }
         openPendingItem()
     }

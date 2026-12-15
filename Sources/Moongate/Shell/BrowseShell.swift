@@ -22,10 +22,13 @@ struct BrowseShell: View {
     @State private var isDropTargeted = false
     /// Files from Finder are over the window; they are imported, not downloaded.
     @State private var isFileDropTargeted = false
-    /// Links being added, shown as cards before the library's own.
-    @State private var adds: AddQueue
     /// The open add popover; a fresh one each time, so nothing is preselected.
     @State private var addPopover: AddPopoverModel?
+    /// The add popover opened on a video's page, where there is no ＋ to hang
+    /// it from: it is a sheet there, and the video keeps playing.
+    @State private var addIsSheet = false
+    /// The home page is on for this window (`HomeSwitch`).
+    private let homeEnabled = HomeSwitch.isOn
     /// Notices that arrived while a link was being read.
     @State private var heldNotices: [String] = []
     @State private var showsActivity = false
@@ -36,15 +39,16 @@ struct BrowseShell: View {
         self.model = model
         self.workspace = workspace
         _browseHolder = StateObject(wrappedValue: BrowseModel(workspace: workspace, localizer: localizer))
-        _adds = State(initialValue: AddQueue(
-            model: model, pending: PendingAddStore(directory: workspace.jobStore.directory)
-        ))
     }
+
+    /// Links being added, shown as cards before the library's own. The
+    /// workspace keeps them, so every page and the phone see the same queue.
+    private var adds: AddQueue { workspace.adds }
 
     var body: some View {
         @Bindable var browse = browseHolder
         NavigationSplitView {
-            LibrarySidebar(workspace: workspace)
+            LibrarySidebar(workspace: workspace, showsHome: homeEnabled)
                 .navigationSplitViewColumnWidth(min: 170, ideal: 200, max: 280)
         } detail: {
             NavigationStack(path: $browse.path) {
@@ -91,7 +95,12 @@ struct BrowseShell: View {
         } isTargeted: { isDropTargeted = $0 }
         .onPasteCommand(of: [.url, .utf8PlainText, .plainText]) { _ in pasteLinks() }
         .modifier(AddRequests(model: model, adds: adds, workspace: workspace, present: presentAdd(with:)))
-        .onChange(of: workspace.sidebarDestination) { browse.path = [] }
+        .onChange(of: workspace.sidebarDestination) { _, destination in
+            browse.path = []
+            // The home page selects nothing, so no command acts on a hidden video.
+            if destination == .home { browse.selection = [] }
+        }
+        .sheet(isPresented: addSheetIsPresented) { addContent(isSheet: true) }
         .onChange(of: workspace.searchText) { browse.path = [] }
         .onAppear {
             adds.didSettle = { addDidSettle($0) }
@@ -114,7 +123,7 @@ struct BrowseShell: View {
             workspace: workspace, trashItemIDs: $trashItemIDs, trashHasFiles: trashHasFiles,
             trashItemTitle: trashItemTitle, trashSkippedCount: trashSkippedCount
         ))
-        .modifier(BrowseSceneRestoration(browse: browse, workspace: workspace))
+        .modifier(BrowseSceneRestoration(browse: browse, workspace: workspace, homeEnabled: homeEnabled))
         .focusedSceneValue(\.browseCommandTarget, BrowseCommandTarget(
             browse: browse, workspace: workspace,
             requestTrash: { requestTrash($0) },
@@ -151,13 +160,8 @@ struct BrowseShell: View {
         let (videos, rejected) = LocalVideoImport.partition(urls)
         workspace.rejectNonVideos(rejected)
         guard !videos.isEmpty else { return }
-        let popover = AddPopoverModel(files: videos, recognition: workspace.importRecognition, settings: model.settings)
-        guard browseHolder.path.isEmpty else {
-            browseHolder.path = []
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { self.addPopover = popover }
-            return
-        }
-        addPopover = popover
+        addIsSheet = !browseHolder.path.isEmpty
+        addPopover = AddPopoverModel(files: videos, recognition: workspace.importRecognition, settings: model.settings)
     }
 
     private func receiveDroppedFiles(_ providers: [NSItemProvider]) -> Bool {
@@ -185,7 +189,24 @@ struct BrowseShell: View {
     }
 
     private var addIsPresented: Binding<Bool> {
-        Binding(get: { addPopover != nil }, set: { if !$0 { addPopover = nil } })
+        Binding(get: { addPopover != nil && !addIsSheet }, set: { if !$0 { addPopover = nil } })
+    }
+
+    private var addSheetIsPresented: Binding<Bool> {
+        Binding(get: { addPopover != nil && addIsSheet }, set: { if !$0 { addPopover = nil } })
+    }
+
+    @ViewBuilder
+    private func addContent(isSheet: Bool) -> some View {
+        if let addPopover {
+            AddPopover(
+                popover: addPopover, adds: adds, model: model, isSheet: isSheet,
+                importFiles: { files, configuration in
+                    workspace.importVideos(files, configuration: configuration)
+                }
+            ) { self.addPopover = nil }
+                .environmentObject(localizer)
+        }
     }
 
     /// Every way to add ends here: ＋, ⌘N, ⌘V, dragging links in, and the
@@ -198,21 +219,9 @@ struct BrowseShell: View {
             return
         }
         let links = ViewModel.extractURLs(from: text ?? model.clipboardLinksForNewDownload() ?? "")
-        let popover = AddPopoverModel(links: links, settings: model.settings)
-        guard browseHolder.path.isEmpty else {
-            // The popover hangs from ＋, which only the library's toolbar has.
-            browseHolder.path = []
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                // Another request may have opened it meanwhile: join it.
-                if let open = self.addPopover {
-                    open.append(popover.linkText)
-                } else {
-                    self.addPopover = popover
-                }
-            }
-            return
-        }
-        addPopover = popover
+        // The popover hangs from ＋; a video's page has none, so it is a sheet there.
+        addIsSheet = !browseHolder.path.isEmpty
+        addPopover = AddPopoverModel(links: links, settings: model.settings)
     }
 
     /// The Video menu's commands for the one link card selected, the same as
@@ -246,11 +255,15 @@ struct BrowseShell: View {
             .overlay { emptyState }
             .safeAreaBar(edge: .bottom) { notices }
             .navigationTitle(LibraryDisplay.filterTitle(workspace.sidebarDestination, localizer: localizer))
-            .navigationSubtitle(subtitle(browse))
+            .navigationSubtitle(isHome ? "" : subtitle(browse))
             .toolbar {
-                libraryTools(browse)
-                ToolbarSpacer(.fixed)
-                itemTools(on: .library)
+                if isHome {
+                    homeTools(browse)
+                } else {
+                    libraryTools(browse)
+                    ToolbarSpacer(.fixed)
+                    itemTools(on: .library)
+                }
             }
             // On the library page only: it filters the library, and a video's
             // page searches its own transcript instead.
@@ -262,8 +275,47 @@ struct BrowseShell: View {
             )
     }
 
+    /// The home page is chosen in the sidebar. Its toolbar stays while a search
+    /// shows results, so nothing jumps under the pointer as one types.
+    private var isHome: Bool { homeEnabled && workspace.sidebarDestination == .home }
+
+    /// Searching from the home page shows the results as the grid.
+    private var showsHome: Bool {
+        isHome && workspace.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func homeLayout(_ browse: BrowseModel) -> HomeLayout {
+        let links = adds.entries.filter { $0.failure == nil }
+        return HomeShelves.build(
+            cards: browse.cards,
+            working: browse.workingIDs,
+            attention: browse.attentionIDs,
+            tags: Dictionary(workspace.envelope.items.map { ($0.id, $0.tags) }, uniquingKeysWith: { first, _ in first }),
+            links: links.map { AddQueue.card(for: $0, localizer: localizer, componentActivity: adds.components?.activity) },
+            failedLinks: adds.entries.count - links.count
+        )
+    }
+
     @ViewBuilder
     private func content(_ browse: BrowseModel) -> some View {
+        @Bindable var browse = browse
+        if showsHome {
+            HomeView(
+                layout: homeLayout(browse),
+                open: { id in
+                    if let entry = adds.entry(id) { openPendingAdd(entry) } else { browse.open(id) }
+                },
+                menu: { AnyView(menu(for: [$0], browse)) },
+                showNeedsAttention: { workspace.sidebarDestination = .needsAttention },
+                showDestination: { workspace.sidebarDestination = $0 }
+            )
+        } else {
+            libraryContent(browse)
+        }
+    }
+
+    @ViewBuilder
+    private func libraryContent(_ browse: BrowseModel) -> some View {
         @Bindable var browse = browse
         switch browse.layout {
         case .grid:
@@ -357,21 +409,26 @@ struct BrowseShell: View {
             .help(localizer.t(L.Library.sortBy))
         }
         ToolbarSpacer(.fixed)
+        taskTools(browse)
+    }
+
+    /// The home page has no selection, so no Share or inspector: its tasks,
+    /// ＋ and the search field (D9).
+    @ToolbarContentBuilder
+    private func homeTools(_ browse: BrowseModel) -> some ToolbarContent {
+        taskTools(browse)
+        ToolbarSpacer(.fixed)
+        DefaultToolbarItem(kind: .search, placement: .automatic)
+    }
+
+    /// The task ring and ＋, the same on the library page and the home page.
+    @ToolbarContentBuilder
+    private func taskTools(_ browse: BrowseModel) -> some ToolbarContent {
         ToolbarItemGroup {
             ActivityButton(browse: browse, workspace: workspace, adds: adds, model: model, isPresented: $showsActivity)
             Button(localizer.t(L.Library.newDownload), systemImage: "plus") { presentAdd(with: nil) }
                 .help(localizer.t(L.Library.newDownload))
-                .popover(isPresented: addIsPresented, arrowEdge: .bottom) {
-                    if let addPopover {
-                        AddPopover(
-                            popover: addPopover, adds: adds, model: model,
-                            importFiles: { files, configuration in
-                                workspace.importVideos(files, configuration: configuration)
-                            }
-                        ) { self.addPopover = nil }
-                            .environmentObject(localizer)
-                    }
-                }
+                .popover(isPresented: addIsPresented, arrowEdge: .bottom) { addContent(isSheet: false) }
         }
     }
 
@@ -603,7 +660,7 @@ extension LibraryDisplay {
         _ destination: LibraryWorkspaceModel.SidebarDestination, localizer: Localizer
     ) -> String {
         switch destination {
-        case .all: return localizer.t(L.Library.noVideos)
+        case .home, .all: return localizer.t(L.Library.noVideos)
         case .active: return localizer.t(L.Library.emptyActive)
         case .needsAttention: return localizer.t(L.Library.emptyNeedsAttention)
         case .completed: return localizer.t(L.Library.emptyCompleted)
@@ -614,7 +671,7 @@ extension LibraryDisplay {
 
     static func emptyFilterSymbol(_ destination: LibraryWorkspaceModel.SidebarDestination) -> String {
         switch destination {
-        case .all: return "tray"
+        case .home, .all: return "tray"
         case .active: return "arrow.down.circle"
         case .needsAttention: return "checkmark.seal"
         case .completed: return "checkmark.circle"
