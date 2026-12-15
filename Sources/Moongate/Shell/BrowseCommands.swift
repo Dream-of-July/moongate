@@ -33,22 +33,24 @@ struct PendingAddCommands {
 enum VideoMenuTaskSlot: Equatable {
     case entry(BrowseItemEntry)
     case retryPending
+    /// A link card that trying again cannot help: still Retry, greyed out.
+    case retryPendingUnavailable
     case unavailable
 
     static func resolve(actions: BrowseItemActions, pending: PendingAddCommands?) -> VideoMenuTaskSlot {
-        if let pending { return pending.retry == nil ? .unavailable : .retryPending }
+        if let pending { return pending.retry == nil ? .retryPendingUnavailable : .retryPending }
         guard let primary = actions.primary, case .primary(let action) = primary.command,
               action != .play, action != .revealInFinder else { return .unavailable }
         return .entry(primary)
     }
 
-    var isEnabled: Bool { self != .unavailable }
+    var isEnabled: Bool { self != .unavailable && self != .retryPendingUnavailable }
 
     @MainActor
     func title(localizer: Localizer, componentsOutdated: (UUID) -> Bool) -> String {
         switch self {
         case .entry(let entry): return entry.title(localizer: localizer, componentsOutdated: componentsOutdated)
-        case .retryPending: return localizer.t(L.Common.retry)
+        case .retryPending, .retryPendingUnavailable: return localizer.t(L.Common.retry)
         // The name the item has most of the time, greyed out.
         case .unavailable: return localizer.t(L.Library.start)
         }
@@ -384,7 +386,7 @@ private struct BrowseVideoMenuItems: View {
             switch slot {
             case .entry(let entry): target?.run(entry)
             case .retryPending: pending?.retry?()
-            case .unavailable: break
+            case .unavailable, .retryPendingUnavailable: break
             }
         }
         .disabled(!slot.isEnabled)

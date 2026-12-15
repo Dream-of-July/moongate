@@ -100,8 +100,11 @@ final class CommandsTests: XCTestCase {
         XCTAssertEqual(VideoMenuTaskSlot.resolve(actions: actions, pending: retrying), .retryPending)
         XCTAssertEqual(title(.retryPending), localizer.t(L.Common.retry))
         let unsupported = PendingAddCommands(retry: nil, remove: {}, copyLink: {})
-        XCTAssertEqual(VideoMenuTaskSlot.resolve(actions: actions, pending: unsupported), .unavailable,
+        // Still named Retry, as for any link card, but greyed out.
+        XCTAssertEqual(VideoMenuTaskSlot.resolve(actions: actions, pending: unsupported), .retryPendingUnavailable,
                        "Trying an unsupported link again would only fail again")
+        XCTAssertEqual(title(.retryPendingUnavailable), localizer.t(L.Common.retry))
+        XCTAssertFalse(VideoMenuTaskSlot.retryPendingUnavailable.isEnabled)
     }
 
     /// The Help menu has no help book, so it holds the three things it can do.

@@ -2156,6 +2156,9 @@ final class ViewModel: ObservableObject {
 
     func closeDependencySetup() {
         showDependencySetup = false
+        // The sheet was the answer to this notice; closing it answers it too.
+        // Any other notice (a failed save) stays.
+        if settingsNotice == CoreL10n.t(L.Settings.installFfmpegFullNotice) { settingsNotice = nil }
     }
 
     func completeDependencySetup() {
