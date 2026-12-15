@@ -757,6 +757,7 @@ extension LocalizationTables {
         L.Subtitles.modeOff: "Off",
         L.Subtitles.burnedVideoHelp: "Subtitles are burned into the picture, so they start off here",
         L.Subtitles.noSubtitleHelp: "This video has no subtitles",
+        L.Subtitles.noSubtitlesTitle: "No Subtitles",
         L.Subtitles.inspectorPicker: "Inspector Content",
         L.Subtitles.transcriptTab: "Transcript",
         L.Subtitles.showTranscript: "Show Transcript",
@@ -835,6 +836,7 @@ extension LocalizationTables {
         L.Revisions.regenerate: "Make Again",
         L.Revisions.unavailable: "The subtitle file can’t be found, so the edit wasn’t saved.",
         L.Revisions.blankField: "A line can’t be left empty. To go back to what was produced, use Revert.",
+        L.Revisions.undoEditName: "Edit Subtitle",
         L.Revisions.restoreAllTitle: "Revert all %@ edits?",
         L.Revisions.restoreAllMessage: "This can’t be undone.",
         L.Revisions.restoreAllConfirm: "Revert All",
@@ -1051,5 +1053,7 @@ extension LocalizationTables {
         L.Playback.previousLine: "Previous Line",
         L.Playback.nextLine: "Next Line",
         L.Playback.speed: "Speed",
+        L.Playback.upNext: "Up Next",
+        L.Playback.upNextLabel: "Up Next: %@",
     ]
 }

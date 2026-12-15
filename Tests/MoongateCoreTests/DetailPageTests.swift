@@ -344,8 +344,11 @@ final class DetailPageTests: XCTestCase {
 
     func testTheViewsRouteThroughTheVideosPage() throws {
         let shell = try source("Shell/BrowseShell.swift")
-        XCTAssertTrue(shell.contains("else { browse.showDetail(id) }"), "A home card opens the video's page")
-        XCTAssertTrue(shell.contains("play: { browse.open($0) }"), "The picture's Play plays at once")
+        // TV3b: both carry the row they came from, for the player's Up Next.
+        XCTAssertTrue(shell.contains("browse.showDetail(id, upNext: layout.upNextOrder(containing: id))"),
+                      "A home card opens the video's page")
+        XCTAssertTrue(shell.contains("play: { browse.open($0, upNext: layout.upNextOrder(containing: $0)) }"),
+                      "The picture's Play plays at once")
         XCTAssertTrue(shell.contains(".navigationDestination(for: BrowseRoute.self)"))
         let detail = try XCTUnwrap(shell.range(of: "private func detailPage(").map { String(shell[$0.upperBound...].prefix(900)) })
         XCTAssertTrue(detail.contains("taskTools(browse)\n            ToolbarSpacer(.fixed)\n            itemTools(on: .detail)"),

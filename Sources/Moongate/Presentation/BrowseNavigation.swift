@@ -64,6 +64,14 @@ struct BrowseNavigation: Equatable {
         }
     }
 
+    /// The player's Up Next: the next video plays in place, and going back
+    /// reaches its own page when the player was opened over one.
+    mutating func showNext(_ id: UUID) {
+        guard path.last == .player else { return showPlayer(id) }
+        playerItemID = id
+        if path.first == .detail { detailItemID = id }
+    }
+
     /// One page back: the player to the video's page it was opened from,
     /// the video's page to where it was opened from.
     mutating func goBack() {

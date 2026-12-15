@@ -24,8 +24,7 @@ struct NativeVideoPlayer: NSViewRepresentable {
 
         let session = session
         let host = SubtitleOverlayHost(
-            playerView: playerView,
-            root: SubtitleOverlayView(session: session, appearance: appearance),
+            playerView: playerView, session: session, appearance: appearance,
             videoSize: { [weak session] in session?.videoSize }
         )
         if let overlay = playerView.contentOverlayView {
@@ -49,7 +48,7 @@ struct NativeVideoPlayer: NSViewRepresentable {
             session.attachView()
         }
         if let overlay = context.coordinator.overlay, overlay.rootView.appearance != appearance {
-            overlay.rootView = SubtitleOverlayView(session: session, appearance: appearance)
+            overlay.rootView = SubtitleOverlayView(session: session, appearance: appearance, chrome: overlay.chrome)
         }
         context.coordinator.handle(
             playbackRequestID, fromBeginning: playsFromBeginning, in: playerView, onHandled: onPlaybackRequestHandled

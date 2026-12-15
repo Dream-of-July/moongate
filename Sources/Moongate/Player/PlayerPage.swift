@@ -41,6 +41,8 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
                     ResumeNoticeChip(session: session)
                         .padding(Spacing.xl)
                 }
+                // In the corner, above the system's playback bar.
+                .overlay(alignment: .bottomTrailing) { upNext }
             } else if !session.failedToOpen, isPlayable || (files.videoExists && files.embeddedPlayback == .checking) {
                 // Black first: most files open at once, and a spinner would only flash.
                 DelayedProgressView(delay: DelayedProgressView.player)
@@ -69,11 +71,15 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
             PlayerInspector(
                 session: session, editing: transcriptEditing, screenTextEditing: screenTextEditing,
                 subtitlesInProgress: subtitlesInProgress,
+                reprocess: workspace.browseItemFacts.canReprocess(itemID)
+                    ? { [workspace, itemID] in workspace.showReprocessOptions(for: itemID) } : nil,
                 request: workspace.inspectorRequest,
                 consumeRequest: { [workspace] id in workspace.consumeInspectorRequest(id: id) },
                 info: info
             )
-                .inspectorColumnWidth(min: 260, ideal: 320, max: 420)
+                .inspectorColumnWidth(
+                    min: Layout.inspectorMinWidth, ideal: Layout.inspectorIdealWidth, max: Layout.inspectorMaxWidth
+                )
         }
         .focusedSceneValue(\.playbackSession, session)
         .onAppear {
@@ -103,6 +109,27 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
         case .exitFullScreen: window?.toggleFullScreen(nil)
         case .goBack: browse.goBack()
         }
+    }
+
+    // MARK: Up Next
+
+    /// The next video of the row this one came from, once this one is
+    /// nearly over. It never plays by itself.
+    @ViewBuilder
+    private var upNext: some View {
+        ZStack {
+            if session.isNearEnd, let nextID = browse.upNextItemID, let next = workspace.item(for: nextID) {
+                UpNextCard(
+                    title: next.title,
+                    coverURL: next.thumbnail.flatMap { URL(string: $0.urlString) },
+                    coverFileURL: BrowseModel.coverVideoURL(for: next, in: workspace)
+                ) { browse.playNext(nextID) }
+                    .padding(.trailing, Spacing.xl)
+                    .padding(.bottom, ControlBarClearance.height + Spacing.md)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.smooth(duration: 0.25), value: session.isNearEnd)
     }
 
     // MARK: Now Playing
@@ -140,7 +167,12 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
     /// once, on the picture and in the transcript.
     private var transcriptEditing: TranscriptEditing {
         let session = session
-        return TranscriptEditing(canEdit: workspace.canEditSubtitles(itemID: itemID)) { [workspace, itemID] change in
+        let canEdit = workspace.canEditSubtitles(itemID: itemID)
+        // Only a running task is worth waiting for; the other cases have their
+        // own notice in the window.
+        let lockHelp = !canEdit && workspace.screenTextEditLock(itemID: itemID) == .busy
+            ? localizer.t(L.Revisions.busy) : nil
+        return TranscriptEditing(canEdit: canEdit, lockHelp: lockHelp) { [workspace, itemID] change in
             workspace.reviseSubtitles(change, itemID: itemID) { document in
                 if let document { session.setDocument(document) }
             }
@@ -417,6 +449,45 @@ struct ResumeNoticeChip: View {
             }
         }
         .animation(.smooth(duration: 0.25), value: session.resumeNotice?.id)
+    }
+}
+
+/// The next video, offered in the corner of the picture as this one ends: its
+/// cover, "Up Next" and its title. A system glass button, as the other
+/// controls over the picture are; it plays on the same page.
+struct UpNextCard: View {
+    let title: String
+    let coverURL: URL?
+    let coverFileURL: URL?
+    let play: () -> Void
+    @EnvironmentObject private var localizer: Localizer
+
+    var body: some View {
+        Button(action: play) {
+            HStack(spacing: Spacing.lg) {
+                Color.clear
+                    .overlay {
+                        VideoThumbnail(
+                            url: coverURL, cornerRadius: 0, placeholderFont: .title3, videoFileURL: coverFileURL
+                        )
+                    }
+                    .frame(width: Thumbnail.cardWidth, height: Thumbnail.cardHeight)
+                    .clipShape(.rect(cornerRadius: Radius.thumbnailCard, style: .continuous))
+                VStack(alignment: .leading, spacing: Spacing.xs) {
+                    Text(localizer.t(L.Playback.upNext))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(title)
+                        .font(.headline)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                .frame(maxWidth: 200, alignment: .leading)
+            }
+            .padding(Spacing.xs)
+        }
+        .buttonStyle(.glass)
+        .accessibilityLabel(localizer.t(L.Playback.upNextLabel, title))
     }
 }
 

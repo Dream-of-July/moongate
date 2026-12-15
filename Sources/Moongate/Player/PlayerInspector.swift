@@ -33,6 +33,9 @@ enum PlayerInspectorTab: String, CaseIterable {
 /// corrected now, and how a correction is saved.
 struct TranscriptEditing {
     var canEdit: Bool
+    /// Why it cannot be corrected now, when waiting would help: said at the
+    /// top of the context menu, whose items are greyed out.
+    var lockHelp: String? = nil
     var save: (SubtitleRevisionChange) -> Void
 
     static let readOnly = TranscriptEditing(canEdit: false) { _ in }
@@ -45,6 +48,8 @@ struct PlayerInspector<Info: View>: View {
     var screenTextEditing: ScreenTextEditing = .readOnly
     /// The task still making the subtitles, if one runs.
     var subtitlesInProgress: TranscriptProgress? = nil
+    /// Opens Reprocess for a video without subtitles; nil when it cannot be reprocessed.
+    var reprocess: (() -> Void)? = nil
     /// From the inspector toggle, Find or Show Info: show a tab, perhaps
     /// search the transcript.
     var request: InspectorRequest?
@@ -72,7 +77,7 @@ struct PlayerInspector<Info: View>: View {
             switch tab.shown(hasScreenText: hasScreenText) {
             case .transcript:
                 TranscriptList(
-                    session: session, editing: editing, inProgress: subtitlesInProgress,
+                    session: session, editing: editing, inProgress: subtitlesInProgress, reprocess: reprocess,
                     searchRequest: request.flatMap { $0.tab == .transcript && $0.focusesSearch ? $0 : nil },
                     consumeSearchRequest: consumeRequest
                 )
@@ -108,6 +113,7 @@ struct TranscriptList: View {
     var editing: TranscriptEditing = .readOnly
     /// The video has no subtitles yet because its task is still making them.
     var inProgress: TranscriptProgress? = nil
+    var reprocess: (() -> Void)? = nil
     /// Find on the player page: the search field takes focus, then gives it back.
     var searchRequest: InspectorRequest?
     var consumeSearchRequest: (UUID) -> Void = { _ in }
@@ -117,7 +123,11 @@ struct TranscriptList: View {
     @State private var follow = TranscriptFollow()
     @State private var selection: Set<Int> = []
     @State private var confirmingRestoreAll = false
-    @FocusState private var searchFocused: Bool
+    /// The rows the list has on screen, to point "Back to Current Line" the
+    /// right way. Not observed: it changes at every scroll.
+    @State private var shownRows = TranscriptShownRows()
+    @State private var currentIsAbove = false
+    @State private var searchFocusRequest: UUID?
     @Environment(\.undoManager) private var undoManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var localizer: Localizer
@@ -133,24 +143,25 @@ struct TranscriptList: View {
         case .none:
             if let inProgress {
                 // Not "no subtitles": they are on their way.
-                VStack(spacing: Spacing.sm) {
-                    if inProgress.isWorking { ProgressView().controlSize(.small) }
-                    Text(inProgress.step)
+                ContentUnavailableView {
+                    VStack(spacing: Spacing.md) {
+                        if inProgress.isWorking { ProgressView().controlSize(.small) }
+                        Text(inProgress.step)
+                    }
+                } description: {
                     if !inProgress.detail.isEmpty {
-                        Text(inProgress.detail)
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                        Text(inProgress.detail).monospacedDigit()
                     }
                 }
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, Spacing.lg)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityElement(children: .combine)
             } else {
-                Text(localizer.t(L.Subtitles.noSubtitleHelp))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ContentUnavailableView {
+                    Label(localizer.t(L.Subtitles.noSubtitlesTitle), systemImage: "captions.bubble")
+                } actions: {
+                    if let reprocess {
+                        Button(localizer.t(L.Library.reprocess), action: reprocess)
+                    }
+                }
             }
         case .loaded:
             list(Transcript.filter(rows, query: query))
@@ -172,17 +183,25 @@ struct TranscriptList: View {
                         .simultaneousGesture(TapGesture().onEnded {
                             if TranscriptInteraction.clickPlays(modifiers: NSEvent.modifierFlags) { play(row.id) }
                         }, including: draft?.row == row.id ? .subviews : .all)
+                        // A neutral mark, so it is not read as the selection.
                         .listRowBackground(
                             row.id == current
-                                ? RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(Color.accentColor.opacity(0.22))
+                                ? RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+                                    .fill(.quaternary)
                                     .padding(.horizontal, Spacing.sm)
                                 : nil
                         )
+                        .onAppear { shownRows.appeared(row.id) }
+                        .onDisappear { shownRows.disappeared(row.id) }
                 }
             }
             .contextMenu(forSelectionType: Int.self) { ids in
                 let single = ids.count == 1 ? visible.first { ids.contains($0.id) } : nil
+                // A menu has no tooltips: why the items are grey goes first.
+                if !editing.canEdit, let lockHelp = editing.lockHelp {
+                    Text(lockHelp)
+                    Divider()
+                }
                 Button(localizer.t(L.Revisions.edit)) { if let single { beginEditing(single.id) } }
                     .disabled(single == nil || !editing.canEdit)
                 Button(localizer.t(L.Revisions.restore)) { if let single { restore(single.id) } }
@@ -212,6 +231,7 @@ struct TranscriptList: View {
             .onChange(of: selection) { _, ids in
                 // Moving to another row keeps what was typed in the open one.
                 if let open = draft, !ids.contains(open.row) { endEditing(.leave) }
+                updateReturnDirection(current: current)
                 // Only the person changes the selection: by clicking or with the
                 // arrow keys. A single row plays from its start.
                 if ids.count == 1, let id = ids.first { play(id) }
@@ -221,6 +241,7 @@ struct TranscriptList: View {
                 if !canEdit { draft = nil }
             }
             .onChange(of: current) { _, index in
+                updateReturnDirection(current: index)
                 guard let target = follow.scrollTarget(current: index, visible: visible, isEditing: draft != nil) else {
                     return
                 }
@@ -228,6 +249,7 @@ struct TranscriptList: View {
             }
             .onScrollPhaseChange { _, phase in
                 if phase == .interacting { follow.userScrolled() }
+                if phase == .idle { updateReturnDirection(current: current) }
             }
             .onAppear {
                 if let index = current { proxy.scrollTo(index, anchor: .center) }
@@ -239,7 +261,10 @@ struct TranscriptList: View {
             }
             .overlay(alignment: .bottom) {
                 if follow.showsReturnButton(current: current, visible: visible), let index = current {
-                    Button(localizer.t(L.Subtitles.backToCurrent), systemImage: "arrow.down.to.line") {
+                    Button(
+                        localizer.t(L.Subtitles.backToCurrent),
+                        systemImage: currentIsAbove ? "arrow.up.to.line" : "arrow.down.to.line"
+                    ) {
                         follow.resume()
                         scroll(proxy, to: index)
                     }
@@ -253,6 +278,8 @@ struct TranscriptList: View {
                 isPresented: $confirmingRestoreAll
             ) {
                 Button(localizer.t(L.Revisions.restoreAllConfirm), role: .destructive) { save(.restoreAll) }
+                // Named, so it is in the app's language rather than the system's.
+                Button(localizer.t(L.Common.cancel), role: .cancel) {}
             } message: {
                 Text(localizer.t(L.Revisions.restoreAllMessage))
             }
@@ -264,30 +291,11 @@ struct TranscriptList: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: Spacing.sm) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            TextField(localizer.t(L.Subtitles.searchTranscript), text: $query)
-                .textFieldStyle(.plain)
-                .focused($searchFocused)
-                .onExitCommand {
-                    switch TranscriptInteraction.escape(query: query) {
-                    case .clearQuery: query = ""
-                    case .leaveField: searchFocused = false
-                    }
-                }
-            if !query.isEmpty {
-                Button(localizer.t(L.Subtitles.clearSearch), systemImage: "xmark.circle.fill") { query = "" }
-                    .buttonStyle(.plain)
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(.secondary)
-                    .help(localizer.t(L.Subtitles.clearSearch))
-            }
-        }
-        .padding(.horizontal, Spacing.md)
-        .padding(.vertical, Spacing.sm)
-        .background(.quaternary.opacity(0.6), in: Capsule())
+        TranscriptSearchField(
+            text: $query,
+            prompt: localizer.t(L.Subtitles.searchTranscript),
+            focusRequest: searchFocusRequest
+        )
         .padding(.horizontal, Spacing.lg)
         .padding(.bottom, Spacing.sm)
         // The field exists once the transcript has loaded; a request made
@@ -297,9 +305,14 @@ struct TranscriptList: View {
             // The inspector may still be sliding in.
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
-            searchFocused = true
+            searchFocusRequest = request.id
             consumeSearchRequest(request.id)
         }
+    }
+
+    private func updateReturnDirection(current: Int?) {
+        let above = TranscriptFollow.currentIsAbove(current: current, shown: shownRows.ids)
+        if above != currentIsAbove { currentIsAbove = above }
     }
 
     private func scroll(_ proxy: ScrollViewProxy, to index: Int) {
@@ -336,8 +349,19 @@ struct TranscriptList: View {
     private func beginEditing(_ index: Int) {
         guard editing.canEdit else { return }
         let opened = TranscriptEditorEnd.opening(row: index, in: session.document, over: draft)
-        if case .save(let change) = opened.ended { save(change) }
+        if case .save(let change) = opened.ended { saveCorrection(change) }
         draft = opened.draft
+    }
+
+    /// A line corrected in its editor; Undo (⌘Z) puts back what it read
+    /// before, as a rename in Finder can be undone.
+    private func saveCorrection(_ change: SubtitleRevisionChange) {
+        let undo = Transcript.undoing(change, in: session.document)
+        save(change)
+        guard let undo else { return }
+        let save = editing.save
+        undoManager?.registerUndo(withTarget: session) { _ in save(undo) }
+        undoManager?.setActionName(localizer.t(L.Revisions.undoEditName))
     }
 
     private func endEditing(_ end: TranscriptEditorEnd, row: Int? = nil) {
@@ -345,7 +369,7 @@ struct TranscriptList: View {
         switch end.outcome(for: current) {
         case .save(let change):
             draft = nil
-            save(change)
+            saveCorrection(change)
         case .keepOpen(let kept):
             draft = kept
         case .discard:
@@ -416,18 +440,14 @@ private struct TranscriptRowView: View {
                 Text(row.time)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
-                if row.isRevised {
-                    Text(edited)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                if row.isFromLyrics {
-                    Text(fromLyrics)
+                // Both marks on one line, as "已修改 · 歌词".
+                if !marks.isEmpty {
+                    Text(marks)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(minWidth: 36, alignment: .leading)
+            .frame(minWidth: Layout.timeColumnWidth, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.primary)
                     .fontWeight(isCurrent ? .semibold : .regular)
@@ -447,10 +467,14 @@ private struct TranscriptRowView: View {
                 .joined(separator: ", ")
         )
     }
+
+    private var marks: String {
+        Transcript.marks(edited: row.isRevised ? edited : nil, fromLyrics: row.isFromLyrics ? fromLyrics : nil)
+    }
 }
 
 /// One cue's text in fields, the translation above the original as listed.
-/// Return saves, Esc cancels.
+/// Return saves, Esc cancels, as a rename in Finder; no tooltip says so.
 private struct TranscriptRowEditor: View {
     @Binding var draft: TranscriptEditDraft
     let time: String
@@ -468,7 +492,7 @@ private struct TranscriptRowEditor: View {
             Text(time)
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
-                .frame(minWidth: 36, alignment: .leading)
+                .frame(minWidth: Layout.timeColumnWidth, alignment: .leading)
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 if draft.translation != nil {
                     field(localizer.t(L.Revisions.translationField), text: Binding(
@@ -489,8 +513,7 @@ private struct TranscriptRowEditor: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 2)
-        .help(localizer.t(L.Revisions.editorHelp))
+        .padding(.vertical, Spacing.xxs)
         .onAppear { focused = draft.translation != nil ? .translation : .original }
         .onChange(of: focused) { old, new in
             // Moving between the two fields passes through no focus for a

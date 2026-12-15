@@ -821,6 +821,7 @@ public enum L {
         public static let modeOff = "L.Subtitles.ModeOff"
         public static let burnedVideoHelp = "L.Subtitles.BurnedVideoHelp"
         public static let noSubtitleHelp = "L.Subtitles.NoSubtitleHelp"
+        public static let noSubtitlesTitle = "L.Subtitles.NoSubtitlesTitle"
         public static let inspectorPicker = "L.Subtitles.InspectorPicker"
         public static let transcriptTab = "L.Subtitles.TranscriptTab"
         /// The player inspector's toggle: the video's transcript.
@@ -910,6 +911,7 @@ public enum L {
         public static let regenerate = "L.Revisions.Regenerate"
         public static let unavailable = "L.Revisions.Unavailable"
         public static let blankField = "L.Revisions.BlankField"
+        public static let undoEditName = "L.Revisions.UndoEditName"
         public static let restoreAllTitle = "L.Revisions.RestoreAllTitle"
         public static let restoreAllMessage = "L.Revisions.RestoreAllMessage"
         public static let restoreAllConfirm = "L.Revisions.RestoreAllConfirm"
@@ -1152,6 +1154,8 @@ public enum L {
     /// The menu bar's Controls menu while a video plays (TV3a).
     public enum Playback {
         public static let menu = "L.Playback.Menu"
+        public static let upNext = "L.Playback.UpNext"
+        public static let upNextLabel = "L.Playback.UpNextLabel"
         public static let play = "L.Playback.Play"
         public static let pause = "L.Playback.Pause"
         public static let skipBack = "L.Playback.SkipBack"

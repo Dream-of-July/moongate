@@ -757,6 +757,7 @@ extension LocalizationTables {
         L.Subtitles.modeOff: "关闭",
         L.Subtitles.burnedVideoHelp: "字幕已压进画面，这里默认关闭",
         L.Subtitles.noSubtitleHelp: "这个视频没有字幕",
+        L.Subtitles.noSubtitlesTitle: "没有字幕",
         L.Subtitles.inspectorPicker: "检查器内容",
         L.Subtitles.transcriptTab: "字幕稿",
         L.Subtitles.showTranscript: "显示字幕稿",
@@ -835,6 +836,7 @@ extension LocalizationTables {
         L.Revisions.regenerate: "重新生成",
         L.Revisions.unavailable: "找不到字幕文件，修改没有保存。",
         L.Revisions.blankField: "不能留空。要回到原句，请用“还原”。",
+        L.Revisions.undoEditName: "修改字幕",
         L.Revisions.restoreAllTitle: "还原全部 %@ 处修改？",
         L.Revisions.restoreAllMessage: "这一步无法撤销。",
         L.Revisions.restoreAllConfirm: "还原全部",
@@ -1051,5 +1053,7 @@ extension LocalizationTables {
         L.Playback.previousLine: "上一句",
         L.Playback.nextLine: "下一句",
         L.Playback.speed: "速度",
+        L.Playback.upNext: "接着看",
+        L.Playback.upNextLabel: "接着看：%@",
     ]
 }

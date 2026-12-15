@@ -146,6 +146,9 @@ final class BrowseModel: ObservableObject {
         get { navigation.path }
         set { navigation.path = newValue }
     }
+    /// The row or list the open video came from, in its order: what the
+    /// player's Up Next card picks from. Empty offers nothing.
+    private(set) var upNextOrder: [UUID] = []
     /// Kept after going back, so a page does not go blank while it leaves.
     var detailItemID: UUID? { navigation.detailItemID }
     var playerItemID: UUID? { navigation.playerItemID }
@@ -409,8 +412,10 @@ final class BrowseModel: ObservableObject {
     }
 
     /// A video's own page: its picture, Play and what it needs. The home
-    /// page's cards open it; the grid plays at once (D2).
-    func showDetail(_ id: UUID) {
+    /// page's cards open it; the grid plays at once (D2). `upNext`: the row
+    /// it was opened from; otherwise the library's order as filtered now.
+    func showDetail(_ id: UUID, upNext: [UUID]? = nil) {
+        upNextOrder = upNext ?? cards.map(\.id)
         navigation.showDetail(id)
         // Going back finds it selected, as after playing.
         selection = [id]
@@ -421,12 +426,38 @@ final class BrowseModel: ObservableObject {
     /// where it was left, or from the beginning. A page brought back after a
     /// relaunch opens without playing, at the place it was left. Over a
     /// video's page it is pushed on top, so going back returns there.
-    func open(_ id: UUID, startsPlayback: Bool = true, fromBeginning: Bool = false) {
+    /// `upNext`: the row it was played from. Played from the library, the
+    /// library's order as filtered now; from a video's page or the player,
+    /// the row that page came from.
+    func open(_ id: UUID, startsPlayback: Bool = true, fromBeginning: Bool = false, upNext: [UUID]? = nil) {
+        if let upNext {
+            upNextOrder = upNext
+        } else if page == .library {
+            upNextOrder = cards.map(\.id)
+        }
         // Forgotten first, so the page does not go back to it even when it
         // cannot play here.
         if fromBeginning { playbackPositions.remove(id) }
-        let files = workspace.fileStatus(for: id)
         navigation.showPlayer(id)
+        play(id, startsPlayback: startsPlayback, fromBeginning: fromBeginning)
+    }
+
+    /// The video the player's Up Next card offers after the open one.
+    var upNextItemID: UUID? {
+        guard page == .player, let current = playerItemID else { return nil }
+        return UpNext.next(after: current, in: upNextOrder) { [workspace] id in
+            workspace.primaryAction(for: id) == .play
+        }
+    }
+
+    /// The player's Up Next card: the next video plays on the same page.
+    func playNext(_ id: UUID) {
+        navigation.showNext(id)
+        play(id, startsPlayback: true, fromBeginning: false)
+    }
+
+    private func play(_ id: UUID, startsPlayback: Bool, fromBeginning: Bool) {
+        let files = workspace.fileStatus(for: id)
         // Going back finds it selected, wherever it was opened from.
         selection = [id]
         shareSelection()

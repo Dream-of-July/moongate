@@ -36,6 +36,15 @@ final class PlaybackSession {
     private(set) var isPlaying = false
     /// The rate playback goes at, as the system's speed menu sets it too.
     private(set) var speed: Float = 1
+    /// Soft subtitles shown for a moment after going back with them off, so
+    /// a line missed can be read (TV3b). nil the rest of the time.
+    private(set) var peekMode: SubtitleDisplayMode?
+    /// The last seconds of the video, or its end: the Up Next card shows.
+    private(set) var isNearEnd = false
+
+    /// The subtitle drawn over the picture: the chosen mode, or the one
+    /// shown for a moment after going back.
+    var shownMode: SubtitleDisplayMode { mode == .off ? peekMode ?? .off : mode }
 
     /// The subtitle switch only acts on a picture that is on screen and a
     /// subtitle that was read. Without a picture (missing, undecodable or
@@ -76,7 +85,7 @@ final class PlaybackSession {
     /// The current cue's translation with a term's explanation in it, when
     /// this cue carries one and glosses are shown in this mode.
     var currentGlossedTranslation: String? {
-        guard showsGlosses, mode.showsGlosses, !glossTexts.isEmpty,
+        guard showsGlosses, shownMode.showsGlosses, !glossTexts.isEmpty,
               let document, let currentCueIndex, let key = document.key(at: currentCueIndex) else { return nil }
         return glossTexts[key]
     }
@@ -130,6 +139,12 @@ final class PlaybackSession {
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     /// Called when the picture's size becomes known, so the overlay can lay out.
     @ObservationIgnored var onVideoSizeChange: (() -> Void)?
+    @ObservationIgnored private var peekGeneration = 0
+
+    /// How long subtitles stay after going back with them off.
+    static let peekSeconds: Double = 10
+    /// How long before the end the Up Next card shows.
+    static let nearEndSeconds: Double = 10
 
     // MARK: Position
 
@@ -239,6 +254,7 @@ final class PlaybackSession {
         videoSize = nil
         failedToOpen = false
         duration = nil
+        isNearEnd = false
         itemIsReady = false
         startGeneration += 1
         resumeNotice = nil
@@ -323,6 +339,7 @@ final class PlaybackSession {
         carriedOverGap = nil
         gapStartedAt = nil
         playsAfterStart = false
+        endPeek()
     }
 
     private func addTimeObserver() {
@@ -473,6 +490,7 @@ final class PlaybackSession {
     /// Watched to the end: next time it starts at the beginning.
     func playbackReachedEnd() {
         resumeNotice = nil
+        if !isNearEnd { isNearEnd = true }
         if let positions, let positionItemID { positions.remove(positionItemID) }
     }
 
@@ -549,6 +567,14 @@ final class PlaybackSession {
         if next != currentCueIndex { currentCueIndex = next }
         updateScreenLabels(at: seconds)
         followPosition(seconds)
+        let nearEnd = Self.isNearEnd(seconds, duration: duration)
+        if nearEnd != isNearEnd { isNearEnd = nearEnd }
+    }
+
+    /// In the last `nearEndSeconds` of a video whose length is known.
+    static func isNearEnd(_ seconds: Double, duration: Double?) -> Bool {
+        guard let duration, duration > nearEndSeconds, seconds.isFinite else { return false }
+        return seconds >= duration - nearEndSeconds
     }
 
     /// Publishes the labels on screen only when one came or went.
@@ -638,6 +664,7 @@ final class PlaybackSession {
         var target = controlTime + seconds
         if let duration { target = min(target, duration) }
         seek(to: target)
+        if seconds < 0 { peekAfterGoingBack() }
     }
 
     /// The previous or the next line of the subtitle. Previous goes to the
@@ -648,6 +675,30 @@ final class PlaybackSession {
               let index = LineStep.target(starts: document.cues.map(\.start), at: controlTime, forward: forward)
         else { return }
         seek(toCue: index)
+        if !forward { peekAfterGoingBack() }
+    }
+
+    /// Going back with subtitles off shows them for `peekSeconds`: the person
+    /// went back because a line was missed. Only our own Back commands do
+    /// this; the system bar's buttons cannot be told apart from a seek.
+    private func peekAfterGoingBack() {
+        guard mode == .off, !videoHasBurnedSubtitles, subtitleState == .loaded else { return }
+        let shown = availability.preferred
+        guard shown != .off else { return }
+        peekMode = shown
+        peekGeneration += 1
+        let generation = peekGeneration
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.peekSeconds))
+            guard let self, generation == self.peekGeneration else { return }
+            self.endPeek()
+        }
+    }
+
+    /// The subtitles shown after going back go away.
+    func endPeek() {
+        peekGeneration += 1
+        if peekMode != nil { peekMode = nil }
     }
 
     /// The speed playback goes at, kept when playback pauses and goes on.
@@ -887,6 +938,7 @@ final class PlaybackSession {
         guard availability.allows(mode) else { return }
         modeWasChosen = true
         self.mode = mode
+        endPeek()
         defaults.set(mode.rawValue, forKey: Self.modeKey)
     }
 

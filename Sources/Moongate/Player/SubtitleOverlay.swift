@@ -135,11 +135,13 @@ struct SubtitleOverlayFrame: Equatable {
 struct SubtitleOverlayView: View {
     let session: PlaybackSession
     let appearance: SubtitleOverlayAppearance
+    /// Where the system's playback bar is; nil keeps the subtitle where it is set.
+    var chrome: PlayerChrome? = nil
 
     var body: some View {
         ZStack {
             ScreenTextLayer(session: session, appearance: appearance)
-            SubtitleCueLayer(session: session, appearance: appearance)
+            SubtitleCueLayer(session: session, appearance: appearance, chrome: chrome)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -151,13 +153,15 @@ struct SubtitleOverlayView: View {
 struct SubtitleCueLayer: View {
     let session: PlaybackSession
     let appearance: SubtitleOverlayAppearance
+    var chrome: PlayerChrome? = nil
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { proxy in
             if let frame = SubtitleOverlayFrame.make(
                 cue: session.currentCue,
-                mode: session.mode,
+                mode: session.shownMode,
                 appearance: appearance,
                 videoSize: session.videoSize,
                 renderedSize: proxy.size,
@@ -165,17 +169,27 @@ struct SubtitleCueLayer: View {
                 glossedTranslation: session.currentGlossedTranslation
             ) {
                 let fill = appearance.fillRGB
+                let lift = ControlBarClearance.lift(
+                    controlsShown: chrome.map { ControlBarClearance.controlsShown(
+                        pointerInside: $0.pointerInside, movedRecently: $0.pointerMovedRecently,
+                        isPlaying: session.isPlaying
+                    ) } ?? false,
+                    alignsTop: frame.alignsTop,
+                    letterbox: chrome?.bottomLetterbox ?? 0,
+                    verticalMargin: frame.verticalMargin
+                )
                 VStack(spacing: 0) {
                     ForEach(Array(frame.lines.enumerated()), id: \.offset) { _, line in
                         OutlinedSubtitleLine(line: line, fill: Color(red: fill.red, green: fill.green, blue: fill.blue))
                     }
                 }
                 .frame(maxWidth: max(0, proxy.size.width - frame.horizontalMargin * 2))
-                .padding(frame.alignsTop ? .top : .bottom, frame.verticalMargin)
+                .padding(frame.alignsTop ? .top : .bottom, frame.verticalMargin + lift)
                 .frame(
                     maxWidth: .infinity, maxHeight: .infinity,
                     alignment: frame.alignsTop ? .top : .bottom
                 )
+                .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: lift)
             }
         }
         .allowsHitTesting(false)
@@ -225,6 +239,40 @@ struct OutlinedSubtitleLine: View {
     }
 }
 
+// MARK: - The playback bar
+
+/// What the subtitle needs to know about the system's floating playback bar.
+/// AVKit does not say when the bar shows, so it is guessed from the pointer:
+/// over the player and moved lately, or over it while paused.
+@MainActor
+@Observable
+final class PlayerChrome {
+    fileprivate(set) var pointerInside = false
+    fileprivate(set) var pointerMovedRecently = false
+    /// Points between the picture's bottom edge and the player's: the letterbox
+    /// the bar may sit in without covering the picture.
+    fileprivate(set) var bottomLetterbox: Double = 0
+}
+
+/// Keeping bottom subtitles clear of the playback bar. Pure, for tests.
+enum ControlBarClearance {
+    /// The floating bar's height plus its gap to the player's bottom edge.
+    static let height: Double = 76
+    /// AVKit hides its bar after the pointer rests this long during playback.
+    static let restSeconds: Double = 3
+
+    static func controlsShown(pointerInside: Bool, movedRecently: Bool, isPlaying: Bool) -> Bool {
+        pointerInside && (movedRecently || !isPlaying)
+    }
+
+    /// How far a bottom subtitle rises while the bar shows: only as far as
+    /// the bar reaches above its own margin and the letterbox under the picture.
+    static func lift(controlsShown: Bool, alignsTop: Bool, letterbox: Double, verticalMargin: Double) -> Double {
+        guard controlsShown, !alignsTop else { return 0 }
+        return max(0, height - max(0, letterbox) - verticalMargin)
+    }
+}
+
 // MARK: - AppKit host
 
 /// Sits in `AVPlayerView.contentOverlayView`, under the playback controls, and
@@ -234,15 +282,46 @@ final class SubtitleOverlayHost: NSView {
     private let hosting: PassthroughHostingView<SubtitleOverlayView>
     private weak var playerView: AVPlayerView?
     private let videoSize: () -> CGSize?
+    /// Followed here, where the pointer is known, and read by the subtitle.
+    let chrome = PlayerChrome()
+    private var restTask: Task<Void, Never>?
 
-    init(playerView: AVPlayerView, root: SubtitleOverlayView, videoSize: @escaping () -> CGSize?) {
+    init(playerView: AVPlayerView, session: PlaybackSession, appearance: SubtitleOverlayAppearance,
+         videoSize: @escaping () -> CGSize?) {
         self.playerView = playerView
         self.videoSize = videoSize
-        hosting = PassthroughHostingView(rootView: root)
+        hosting = PassthroughHostingView(rootView: SubtitleOverlayView(session: session, appearance: appearance))
         hosting.sizingOptions = []
         super.init(frame: .zero)
+        hosting.rootView = SubtitleOverlayView(session: session, appearance: appearance, chrome: chrome)
         autoresizingMask = [.width, .height]
         addSubview(hosting)
+        // Clicks still go to the player (`hitTest` is nil); the tracking area
+        // only reports where the pointer is.
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect],
+            owner: self, userInfo: nil
+        ))
+    }
+
+    override func mouseEntered(with event: NSEvent) { pointerMoved() }
+    override func mouseMoved(with event: NSEvent) { pointerMoved() }
+
+    override func mouseExited(with event: NSEvent) {
+        restTask?.cancel()
+        chrome.pointerInside = false
+        chrome.pointerMovedRecently = false
+    }
+
+    private func pointerMoved() {
+        if !chrome.pointerInside { chrome.pointerInside = true }
+        if !chrome.pointerMovedRecently { chrome.pointerMovedRecently = true }
+        restTask?.cancel()
+        restTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(ControlBarClearance.restSeconds))
+            guard !Task.isCancelled else { return }
+            self?.chrome.pointerMovedRecently = false
+        }
     }
 
     @available(*, unavailable)
@@ -264,6 +343,8 @@ final class SubtitleOverlayHost: NSView {
         super.layout()
         let videoBounds = playerView.map { convert($0.videoBounds, from: $0) }
         hosting.frame = SubtitleOverlayFrame.videoRect(videoBounds: videoBounds, videoSize: videoSize(), in: bounds)
+        let letterbox = Double(hosting.frame.minY - bounds.minY)
+        if chrome.bottomLetterbox != letterbox { chrome.bottomLetterbox = letterbox }
     }
 }
 

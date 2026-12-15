@@ -349,15 +349,20 @@ struct BrowseShell: View {
     private func content(_ browse: BrowseModel) -> some View {
         @Bindable var browse = browse
         if showsHome {
+            let layout = homeLayout(browse)
             HomeView(
-                layout: homeLayout(browse),
+                layout: layout,
                 // A card opens the video's page; its play button and the
-                // picture's Play play at once (D2).
+                // picture's Play play at once (D2). Up Next follows the row.
                 open: { id in
-                    if let entry = adds.entry(id) { openPendingAdd(entry) } else { browse.showDetail(id) }
+                    if let entry = adds.entry(id) {
+                        openPendingAdd(entry)
+                    } else {
+                        browse.showDetail(id, upNext: layout.upNextOrder(containing: id))
+                    }
                 },
-                play: { browse.open($0) },
-                playFromBeginning: { browse.open($0, fromBeginning: true) },
+                play: { browse.open($0, upNext: layout.upNextOrder(containing: $0)) },
+                playFromBeginning: { browse.open($0, fromBeginning: true, upNext: layout.upNextOrder(containing: $0)) },
                 menu: { AnyView(menu(for: [$0], browse)) },
                 showNeedsAttention: { workspace.sidebarDestination = .needsAttention },
                 showDestination: { workspace.sidebarDestination = $0 },
@@ -622,7 +627,9 @@ struct BrowseShell: View {
     // MARK: Inspector, notices and empty states
 
     private var inspectorContent: some View {
-        inspectorPage.inspectorColumnWidth(min: 240, ideal: 280, max: 360)
+        inspectorPage.inspectorColumnWidth(
+            min: Layout.inspectorMinWidth, ideal: Layout.inspectorIdealWidth, max: Layout.inspectorMaxWidth
+        )
     }
 
     @ViewBuilder

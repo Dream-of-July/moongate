@@ -1,0 +1,290 @@
+import AVKit
+@testable import Moongate
+import MoongateCore
+import MoongateMobileCore
+import XCTest
+
+/// TV3b: Up Next, subtitles clear of the playback bar, subtitles shown for a
+/// moment after going back, and the transcript and screen text inspectors.
+@MainActor
+final class PlayerDetailsTests: XCTestCase {
+    private var suite = ""
+    private var defaults: UserDefaults!
+
+    override func setUp() async throws {
+        suite = "PlayerDetailsTests.\(UUID().uuidString)"
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    }
+
+    override func tearDown() async throws {
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    private func source(_ path: String) throws -> String {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        return try String(contentsOf: root.appendingPathComponent("Sources/Moongate/" + path), encoding: .utf8)
+    }
+
+    private final class Clock {
+        var time: Double = 0
+    }
+
+    private func readySession(burned: Bool = false) throws -> (PlaybackSession, Clock) {
+        let session = PlaybackSession(defaults: defaults)
+        let clock = Clock()
+        session.playerTime = { _ in clock.time }
+        session.setVideo(URL(fileURLWithPath: "/nonexistent-details.mp4"), hasBurnedSubtitles: burned)
+        session.itemBecameReady(duration: 60)
+        let cues = [0.0, 5, 10, 15].map {
+            SubtitleDocument.Cue(start: $0, end: $0 + 4, original: "line \($0)", translation: "译 \($0)")
+        }
+        session.setDocument(SubtitleDocument(targetLanguage: "zh-Hans", style: .bilingual, cues: cues))
+        _ = try XCTUnwrap(session.player)
+        return (session, clock)
+    }
+
+    // MARK: Going back shows the subtitles for a moment
+
+    func testGoingBackWithSubtitlesOffShowsThemForAMoment() throws {
+        let (session, clock) = try readySession()
+        session.select(.off)
+        XCTAssertEqual(session.shownMode, .off)
+
+        clock.time = 30
+        session.skip(by: 10)
+        XCTAssertNil(session.peekMode, "Going forward shows nothing")
+
+        clock.time = 30
+        session.skip(by: -10)
+        XCTAssertEqual(session.peekMode, .bilingual, "Both languages when there are both")
+        XCTAssertEqual(session.shownMode, .bilingual)
+        XCTAssertEqual(session.mode, .off, "The choice itself stays off")
+
+        session.endPeek()
+        XCTAssertEqual(session.shownMode, .off)
+
+        clock.time = 12
+        session.stepLine(forward: false)
+        XCTAssertEqual(session.peekMode, .bilingual, "Previous Line goes back too")
+        session.select(.original)
+        XCTAssertNil(session.peekMode, "A choice ends it")
+        XCTAssertEqual(session.shownMode, .original)
+    }
+
+    func testGoingBackWithSubtitlesOnOrBurnedInShowsNothingMore() throws {
+        let (session, clock) = try readySession()
+        session.select(.translation)
+        clock.time = 30
+        session.skip(by: -10)
+        XCTAssertNil(session.peekMode)
+        XCTAssertEqual(session.shownMode, .translation)
+
+        let (burned, burnedClock) = try readySession(burned: true)
+        burned.select(.off)
+        burnedClock.time = 30
+        burned.skip(by: -10)
+        XCTAssertNil(burned.peekMode, "The picture already carries subtitles")
+    }
+
+    func testTheMediaKeysBackShowsTheSubtitlesToo() throws {
+        let (session, clock) = try readySession()
+        session.select(.off)
+        clock.time = 30
+        NowPlayingCommand.skipBack.perform(on: session)
+        XCTAssertEqual(session.peekMode, .bilingual)
+    }
+
+    // MARK: Up Next
+
+    func testTheEndOfAVideoIsItsLastSecondsOrItsEnd() throws {
+        XCTAssertFalse(PlaybackSession.isNearEnd(40, duration: 60))
+        XCTAssertTrue(PlaybackSession.isNearEnd(50, duration: 60))
+        XCTAssertFalse(PlaybackSession.isNearEnd(50, duration: nil), "Length unknown")
+        XCTAssertFalse(PlaybackSession.isNearEnd(5, duration: 8), "A clip shorter than the window never offers it")
+
+        let (session, _) = try readySession()
+        session.updateTime(55)
+        XCTAssertTrue(session.isNearEnd)
+        session.updateTime(20)
+        XCTAssertFalse(session.isNearEnd, "Going back takes the card away")
+        session.playbackReachedEnd()
+        XCTAssertTrue(session.isNearEnd)
+    }
+
+    func testUpNextIsTheNextPlayableVideoOfTheSameRowAndNeverWraps() {
+        let ids = (0 ..< 4).map { _ in UUID() }
+        let all: (UUID) -> Bool = { _ in true }
+        XCTAssertEqual(UpNext.next(after: ids[0], in: ids, canPlay: all), ids[1])
+        XCTAssertNil(UpNext.next(after: ids[3], in: ids, canPlay: all), "The end of the row")
+        XCTAssertEqual(UpNext.next(after: ids[0], in: ids, canPlay: { $0 != ids[1] }), ids[2], "One still downloading is skipped")
+        XCTAssertNil(UpNext.next(after: UUID(), in: ids, canPlay: all), "Not opened from this row")
+        XCTAssertNil(UpNext.next(after: ids[0], in: [], canPlay: all), "No row: no card")
+    }
+
+    func testTheRowAVideoCameFromIsTheFirstShelfWithItElseTheGrid() {
+        func card(_ id: UUID) -> ItemCard {
+            ItemCard(
+                id: id, title: "", coverURL: nil,
+                status: LibraryStatusLine(text: "", symbol: "", tone: .normal),
+                activity: nil, failure: nil, isPinned: false, site: "", addedAt: Date(timeIntervalSince1970: 0)
+            )
+        }
+        let ids = (0 ..< 5).map { _ in UUID() }
+        var layout = HomeLayout()
+        layout.hero = [card(ids[4])]
+        layout.shelves = [
+            HomeShelf(kind: .continueWatching, cards: [card(ids[0]), card(ids[1])]),
+            HomeShelf(kind: .recentlyAdded, cards: [card(ids[1]), card(ids[2])]),
+        ]
+        XCTAssertEqual(layout.upNextOrder(containing: ids[1]), [ids[0], ids[1]], "The first row that has it")
+        XCTAssertEqual(layout.upNextOrder(containing: ids[2]), [ids[1], ids[2]])
+        XCTAssertEqual(layout.upNextOrder(containing: ids[4]), [], "The large picture is no row")
+
+        var small = HomeLayout()
+        small.grid = [card(ids[0]), card(ids[3])]
+        XCTAssertEqual(small.upNextOrder(containing: ids[3]), [ids[0], ids[3]])
+    }
+
+    func testTheNextVideoPlaysInPlaceAndBackReachesItsOwnPage() {
+        let a = UUID(), b = UUID()
+        var navigation = BrowseNavigation()
+        navigation.showDetail(a)
+        navigation.showPlayer(a)
+        navigation.showNext(b)
+        XCTAssertEqual(navigation.path, [.detail, .player], "Still one player over one page")
+        XCTAssertEqual(navigation.openItemID, b)
+        navigation.goBack()
+        XCTAssertEqual(navigation.openItemID, b, "Back goes to the page of the video that played")
+
+        var fromLibrary = BrowseNavigation()
+        fromLibrary.showPlayer(a)
+        fromLibrary.showNext(b)
+        XCTAssertEqual(fromLibrary.path, [.player])
+        XCTAssertEqual(fromLibrary.openItemID, b)
+        fromLibrary.goBack()
+        XCTAssertEqual(fromLibrary.page, .library)
+    }
+
+    func testTheUpNextCardIsWiredAndWordedInEveryLanguage() throws {
+        let page = try source("Player/PlayerPage.swift")
+        XCTAssertTrue(page.contains("session.isNearEnd, let nextID = browse.upNextItemID"))
+        XCTAssertTrue(page.contains("browse.playNext(nextID)"), "It plays only when clicked")
+        XCTAssertTrue(page.contains(".buttonStyle(.glass)"), "A system glass button, no new glass surface")
+        let model = try source("Presentation/BrowseModel.swift")
+        XCTAssertTrue(model.contains("upNextOrder = cards.map(\\.id)"), "From the library: its order as filtered")
+        for key in [L.Playback.upNext, L.Playback.upNextLabel, L.Subtitles.noSubtitlesTitle, L.Revisions.undoEditName] {
+            for language in ResolvedLanguage.allCases {
+                let text = LocalizedStrings.string(key, language: language)
+                XCTAssertNotEqual(text, key, "\(key) in \(language)")
+                XCTAssertFalse(text.isEmpty)
+            }
+        }
+        XCTAssertEqual(LocalizedStrings.string(L.Playback.upNext, language: .zhHans), "接着看")
+        XCTAssertEqual(LocalizedStrings.string(L.Playback.upNext, language: .zhHant), "接著看")
+    }
+
+    // MARK: Clear of the playback bar
+
+    func testBottomSubtitlesRiseOnlyAsFarAsTheBarReaches() {
+        let height = ControlBarClearance.height
+        XCTAssertEqual(ControlBarClearance.lift(controlsShown: false, alignsTop: false, letterbox: 0, verticalMargin: 20), 0)
+        XCTAssertEqual(
+            ControlBarClearance.lift(controlsShown: true, alignsTop: false, letterbox: 0, verticalMargin: 20), height - 20
+        )
+        XCTAssertEqual(
+            ControlBarClearance.lift(controlsShown: true, alignsTop: false, letterbox: 30, verticalMargin: 20), height - 50,
+            "A letterbox under the picture takes part of it"
+        )
+        XCTAssertEqual(
+            ControlBarClearance.lift(controlsShown: true, alignsTop: false, letterbox: 200, verticalMargin: 20), 0,
+            "The bar sits in the letterbox"
+        )
+        XCTAssertEqual(
+            ControlBarClearance.lift(controlsShown: true, alignsTop: true, letterbox: 0, verticalMargin: 20), 0,
+            "Top subtitles are clear of it"
+        )
+    }
+
+    func testTheBarIsGuessedFromThePointer() {
+        XCTAssertTrue(ControlBarClearance.controlsShown(pointerInside: true, movedRecently: true, isPlaying: true))
+        XCTAssertFalse(ControlBarClearance.controlsShown(pointerInside: true, movedRecently: false, isPlaying: true),
+                       "Resting during playback hides it")
+        XCTAssertTrue(ControlBarClearance.controlsShown(pointerInside: true, movedRecently: false, isPlaying: false),
+                      "Paused, it stays")
+        XCTAssertFalse(ControlBarClearance.controlsShown(pointerInside: false, movedRecently: true, isPlaying: false))
+    }
+
+    func testTheOverlayFollowsTheShownModeAndThePointer() throws {
+        let overlay = try source("Player/SubtitleOverlay.swift")
+        XCTAssertTrue(overlay.contains("mode: session.shownMode,"))
+        XCTAssertTrue(overlay.contains("frame.verticalMargin + lift"))
+        XCTAssertTrue(overlay.contains("override func hitTest(_ point: NSPoint) -> NSView? { nil }"),
+                      "The pointer is followed without taking clicks from the player")
+    }
+
+    // MARK: Transcript
+
+    func testACorrectedLineUndoesBackToWhatItRead() throws {
+        let cues = [SubtitleDocument.Cue(start: 0, end: 2, original: "hello", translation: "你好")]
+        var document = SubtitleDocument(targetLanguage: "zh-Hans", style: .bilingual, cues: cues)
+        let key = try XCTUnwrap(document.key(at: 0))
+
+        // First correction: undo restores the line.
+        let first = SubtitleRevisionChange.edit(key, original: "hello", translation: "您好")
+        XCTAssertEqual(Transcript.undoing(first, in: document), .restore(key))
+        document.revise(key, original: "hello", translation: "您好")
+
+        // A second correction: undo goes back to the first, not to the original.
+        let second = SubtitleRevisionChange.edit(key, original: "hallo", translation: "您好")
+        let undo = try XCTUnwrap(Transcript.undoing(second, in: document))
+        document.revise(key, original: "hallo", translation: "您好")
+        guard case .edit(_, let original, let translation) = undo else { return XCTFail("\(undo)") }
+        document.revise(key, original: original, translation: translation)
+        XCTAssertEqual(document.cues[0].shownOriginal, "hello")
+        XCTAssertEqual(document.cues[0].shownTranslation, "您好")
+        XCTAssertNil(document.cues[0].revision?.original, "The original is as produced again")
+
+        XCTAssertNil(Transcript.undoing(.edit(key, original: "hello", translation: " 您好 "), in: document),
+                     "Nothing changed: nothing to undo")
+        XCTAssertNil(Transcript.undoing(.restore(key), in: document), "Revert registers its own undo")
+    }
+
+    func testTheMarksShareOneLine() {
+        XCTAssertEqual(Transcript.marks(edited: "已修改", fromLyrics: "歌词"), "已修改 · 歌词")
+        XCTAssertEqual(Transcript.marks(edited: nil, fromLyrics: "歌词"), "歌词")
+        XCTAssertEqual(Transcript.marks(edited: nil, fromLyrics: nil), "")
+    }
+
+    func testBackToCurrentLinePointsWhereTheLineIs() {
+        XCTAssertTrue(TranscriptFollow.currentIsAbove(current: 2, shown: [10, 11, 12]))
+        XCTAssertFalse(TranscriptFollow.currentIsAbove(current: 40, shown: [10, 11, 12]))
+        XCTAssertFalse(TranscriptFollow.currentIsAbove(current: 2, shown: []), "Not known: down, as before")
+        XCTAssertFalse(TranscriptFollow.currentIsAbove(current: nil, shown: [1]))
+    }
+
+    func testTheInspectorsUseSystemControlsAndSayWhyTheyAreLocked() throws {
+        let inspector = try source("Player/PlayerInspector.swift")
+        XCTAssertFalse(inspector.contains("L.Revisions.editorHelp"), "No tooltip for Return and Esc")
+        XCTAssertFalse(inspector.contains("Color.accentColor.opacity"), "The current line is not a second selection")
+        XCTAssertTrue(inspector.contains(".fill(.quaternary)"))
+        XCTAssertTrue(inspector.contains("TranscriptSearchField("), "The system search field")
+        XCTAssertTrue(inspector.contains("Button(localizer.t(L.Common.cancel), role: .cancel)"))
+        XCTAssertTrue(inspector.contains("if !editing.canEdit, let lockHelp = editing.lockHelp"))
+        XCTAssertTrue(inspector.contains("ContentUnavailableView"))
+        XCTAssertTrue(inspector.contains("undoManager?.setActionName(localizer.t(L.Revisions.undoEditName))"))
+        XCTAssertTrue(try source("Player/TranscriptSearchField.swift").contains("NSSearchField()"))
+
+        let screenText = try source("Player/ScreenTextListView.swift")
+        XCTAssertFalse(screenText.contains("L.Revisions.editorHelp"))
+        XCTAssertFalse(screenText.contains(".toggleStyle(.switch)"), "Checkboxes, as the Show All above them")
+        XCTAssertFalse(screenText.contains("\"safari\""), "The default browser need not be Safari")
+        XCTAssertTrue(screenText.contains("ContentUnavailableView"))
+        XCTAssertTrue(screenText.contains("if !editing.canEdit, let lockHelp"))
+
+        for file in ["Player/PlayerPage.swift", "Shell/BrowseShell.swift"] {
+            XCTAssertTrue(try source(file).contains("min: Layout.inspectorMinWidth, ideal: Layout.inspectorIdealWidth"),
+                          "\(file): one inspector width for every page")
+        }
+    }
+}

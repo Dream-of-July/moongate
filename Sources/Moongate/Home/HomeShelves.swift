@@ -56,6 +56,24 @@ struct HomeLayout: Equatable {
 
     /// Nothing at all to show; the window's empty state takes over.
     var isEmpty: Bool { attentionCount == 0 && hero.isEmpty && shelves.isEmpty && grid.isEmpty }
+
+    /// The row a video was opened from, for the player's Up Next: the first
+    /// shelf that has it, else the grid. The large picture is no row.
+    func upNextOrder(containing id: UUID) -> [UUID] {
+        if let shelf = shelves.first(where: { $0.cards.contains { $0.id == id } }) { return shelf.cards.map(\.id) }
+        if grid.contains(where: { $0.id == id }) { return grid.map(\.id) }
+        return []
+    }
+}
+
+/// The video the player offers once one ends: the next one after it in the
+/// row or the list it was opened from that can play now. None at the end of
+/// the row; it never wraps around, and never plays by itself.
+enum UpNext {
+    static func next(after id: UUID, in order: [UUID], canPlay: (UUID) -> Bool) -> UUID? {
+        guard let index = order.firstIndex(of: id) else { return nil }
+        return order[(index + 1)...].first(where: canPlay)
+    }
 }
 
 /// Builds the home page. Pure: the inputs are the cards the library page

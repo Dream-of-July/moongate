@@ -139,6 +139,30 @@ enum Transcript {
         return rows.map { $0.lines.joined(separator: "\n") }.joined(separator: separator)
     }
 
+    /// The change that puts a line back as it read before `change`, for
+    /// Undo. nil when `change` is no correction of a line that is there, or
+    /// changes nothing it shows.
+    static func undoing(_ change: SubtitleRevisionChange, in document: SubtitleDocument?) -> SubtitleRevisionChange? {
+        guard case .edit(let key, let original, let translation) = change,
+              let document, let index = document.index(of: key) else { return nil }
+        let cue = document.cues[index]
+        func same(_ typed: String?, _ shown: String?) -> Bool {
+            guard let typed else { return true }
+            return typed.trimmingCharacters(in: .whitespacesAndNewlines)
+                == (shown ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if same(original, cue.shownOriginal), cue.translation == nil || same(translation, cue.shownTranslation) {
+            return nil
+        }
+        guard let previous = cue.revision else { return .restore(key) }
+        return .edit(key, original: previous.original ?? cue.original, translation: previous.translation ?? cue.translation)
+    }
+
+    /// A row's marks on one line: "已修改 · 歌词".
+    static func marks(edited: String?, fromLyrics: String?) -> String {
+        [edited, fromLyrics].compactMap { $0 }.joined(separator: " · ")
+    }
+
     /// "1:05", or "1:02:05" past an hour.
     static func timeLabel(_ seconds: Double) -> String {
         let total = seconds.isFinite ? max(0, Int(seconds)) : 0
@@ -170,6 +194,23 @@ struct TranscriptFollow: Equatable {
         guard !isFollowing, let current else { return false }
         return visible.contains { $0.id == current }
     }
+
+    /// The current line was scrolled off the top, so going back to it goes
+    /// up. Below, or not known, it goes down.
+    static func currentIsAbove(current: Int?, shown: Set<Int>) -> Bool {
+        guard let current, let first = shown.min() else { return false }
+        return current < first
+    }
+}
+
+/// The rows a list has on screen, as they appear and go. A reference, so a
+/// scroll does not redraw the list that holds it.
+@MainActor
+final class TranscriptShownRows {
+    private(set) var ids: Set<Int> = []
+
+    func appeared(_ id: Int) { ids.insert(id) }
+    func disappeared(_ id: Int) { ids.remove(id) }
 }
 
 /// How the transcript answers the person, kept pure for tests.

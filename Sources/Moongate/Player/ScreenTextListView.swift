@@ -56,6 +56,11 @@ struct ScreenTextListView: View {
             }
         }
         .contextMenu(forSelectionType: ScreenTextRowID.self) { ids in
+            // A menu has no tooltips: why the items are grey goes first.
+            if !editing.canEdit, let lockHelp {
+                Text(lockHelp)
+                Divider()
+            }
             if ids.count == 1, let id = ids.first {
                 if let row = list.items.first(where: { $0.id == id }) {
                     Button(localizer.t(row.isOn ? L.ScreenText.itemHide : L.ScreenText.itemShow)) { setShown(row, !row.isOn) }
@@ -100,10 +105,14 @@ struct ScreenTextListView: View {
         }
         .overlay {
             if list.isEmpty {
-                Text(localizer.t(L.ScreenText.listEmpty))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(Spacing.xl)
+                ContentUnavailableView {
+                    Label(localizer.t(L.ScreenText.listEmpty), systemImage: "text.viewfinder")
+                } actions: {
+                    // What was recognised but is not shown is one click away.
+                    if !showsAll {
+                        Button(localizer.t(L.ScreenText.listShowAll)) { showsAll = true }
+                    }
+                }
             }
         }
         .safeAreaBar(edge: .top) {
@@ -239,7 +248,7 @@ private struct ScreenTextItemRowView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .frame(minWidth: 36, alignment: .leading)
+                .frame(minWidth: Layout.timeColumnWidth, alignment: .leading)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(row.translation.isEmpty ? localizer.t(L.ScreenText.itemUntranslated) : row.translation)
                         .foregroundStyle(row.isDrawn ? .primary : .secondary)
@@ -259,8 +268,7 @@ private struct ScreenTextItemRowView: View {
             .accessibilityAction(named: Text(localizer.t(L.ScreenText.itemEdit))) { if canEdit { onEdit() } }
 
             Toggle(toggleLabel, isOn: Binding(get: { row.isOn }, set: onSetShown))
-                .toggleStyle(.switch)
-                .controlSize(.mini)
+                .toggleStyle(.checkbox)
                 .labelsHidden()
                 .disabled(!canEdit)
                 .help(canEdit ? toggleLabel : lockHelp ?? "")
@@ -312,7 +320,7 @@ private struct ScreenTextRowEditor: View {
             Text(time)
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
-                .frame(minWidth: 36, alignment: .leading)
+                .frame(minWidth: Layout.timeColumnWidth, alignment: .leading)
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 TextField(localizer.t(L.Revisions.translationField), text: $text)
                     .textFieldStyle(.roundedBorder)
@@ -335,8 +343,7 @@ private struct ScreenTextRowEditor: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 2)
-        .help(localizer.t(L.Revisions.editorHelp))
+        .padding(.vertical, Spacing.xxs)
         .onAppear { focused = true }
         .onChange(of: focused) { old, new in
             guard old, !new else { return }
@@ -368,7 +375,7 @@ private struct ScreenTextGlossRowView: View {
                 Text(row.time)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .frame(minWidth: 36, alignment: .leading)
+                    .frame(minWidth: Layout.timeColumnWidth, alignment: .leading)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(row.term)
                         .foregroundStyle(row.state == .shown ? .primary : .secondary)
@@ -386,7 +393,7 @@ private struct ScreenTextGlossRowView: View {
             .accessibilityElement(children: .combine)
 
             if row.source != nil {
-                Button(localizer.t(L.ScreenText.glossOpenSource), systemImage: "safari", action: onOpenSource)
+                Button(localizer.t(L.ScreenText.glossOpenSource), systemImage: "arrow.up.forward.square", action: onOpenSource)
                     .help(sourceHelp)
                     .accessibilityLabel(localizer.t(L.ScreenText.glossOpenSourceLabel, row.term))
             }

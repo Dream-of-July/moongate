@@ -60,4 +60,10 @@ enum Layout {
     static let settingsMaxHeight: CGFloat = 720
     // 设置里进度条的宽度（下载识别模型、下载组件）。
     static let settingsProgressWidth: CGFloat = 120
+    // 检查器宽度：资料库页、详情页和播放页同一组，切换时不跳。
+    static let inspectorMinWidth: CGFloat = 260
+    static let inspectorIdealWidth: CGFloat = 300
+    static let inspectorMaxWidth: CGFloat = 420
+    // 字幕稿和画面翻译的时间列。
+    static let timeColumnWidth: CGFloat = 36
 }
