@@ -165,6 +165,7 @@ final class PlaybackSession {
     @ObservationIgnored private(set) var heldSeekTarget: Double?
     @ObservationIgnored private var heldSeekGeneration = 0
     @ObservationIgnored private var softwareActivityReported = false
+    @ObservationIgnored private var keepsDisplayAwake = false
     @ObservationIgnored private var displaySleepActivity: NSObjectProtocol?
     /// Called when the renderer appears or goes, so the view shows it.
     @ObservationIgnored var onSoftwareRendererChange: (() -> Void)?
@@ -1106,13 +1107,17 @@ extension PlaybackSession {
     private func checkSoftwarePlayback(of player: AVPlayer) {
         guard let asset = player.currentItem?.asset else { return softwarePlaybackFailed("no item") }
         isCheckingSoftwarePlayback = true
+        updateSoftwareActivity()
         let generation = softwareGeneration
         let check = softwarePlaybackCheck
         let from = pendingStart?.seconds ?? 0
-        Task { [weak self] in
+        // Held until the check ends (a second or so), so a page closed meanwhile
+        // still gives the conversions their speed back.
+        Task { [self] in
             let info = await check(asset, from)
-            guard let self, generation == self.softwareGeneration else { return }
+            guard generation == self.softwareGeneration else { return }
             self.isCheckingSoftwarePlayback = false
+            defer { self.updateSoftwareActivity() }
             guard let info else { return self.softwarePlaybackFailed("too slow for this Mac") }
             self.softwareInfo = info
             self.updateVideoSize(
@@ -1184,6 +1189,7 @@ extension PlaybackSession {
         softwareInfo = nil
         isCheckingSoftwarePlayback = false
         softwarePlaybackGaveUp = false
+        updateSoftwareActivity()
     }
 
     /// The app cannot draw this file here: the renderer stops and the page
@@ -1239,19 +1245,25 @@ extension PlaybackSession {
 
     /// While the app draws a video and it plays, background conversions are
     /// lowered and the display stays awake: the system only keeps it awake for
-    /// a picture it draws itself.
+    /// a picture it draws itself. Conversions are lowered during the speed
+    /// check too: a conversion decoding on every core would make the file
+    /// seem too slow for this Mac.
     private func updateSoftwareActivity() {
-        let active = softwareRenderer != nil && isPlaying
+        let playing = softwareRenderer != nil && isPlaying
+        if playing != keepsDisplayAwake {
+            keepsDisplayAwake = playing
+            if playing {
+                displaySleepActivity = ProcessInfo.processInfo.beginActivity(
+                    options: [.idleDisplaySleepDisabled, .userInitiated], reason: "Playing a video"
+                )
+            } else if let displaySleepActivity {
+                ProcessInfo.processInfo.endActivity(displaySleepActivity)
+                self.displaySleepActivity = nil
+            }
+        }
+        let active = playing || isCheckingSoftwarePlayback
         guard active != softwareActivityReported else { return }
         softwareActivityReported = active
-        if active {
-            displaySleepActivity = ProcessInfo.processInfo.beginActivity(
-                options: [.idleDisplaySleepDisabled, .userInitiated], reason: "Playing a video"
-            )
-        } else if let displaySleepActivity {
-            ProcessInfo.processInfo.endActivity(displaySleepActivity)
-            self.displaySleepActivity = nil
-        }
         onSoftwarePlaybackActivity?(active)
     }
 }

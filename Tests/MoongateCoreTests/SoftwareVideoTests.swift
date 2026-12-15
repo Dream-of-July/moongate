@@ -685,6 +685,23 @@ final class SoftwarePlaybackSessionTests: XCTestCase {
         await gate.open()
     }
 
+    /// The speed check measures this Mac's decoding: a background conversion
+    /// decoding the same file on every core is lowered meanwhile, or the file
+    /// would seem too slow.
+    func testTheSpeedCheckLowersBackgroundConversions() async throws {
+        let session = PlaybackSession(defaults: defaults)
+        var activity: [Bool] = []
+        session.onSoftwarePlaybackActivity = { activity.append($0) }
+        let gate = AsyncGate()
+        session.softwarePlaybackCheck = { _, _ in await gate.wait(); return nil }
+        session.setVideo(URL(fileURLWithPath: "/nonexistent-av1.mp4"), hasBurnedSubtitles: false, decodesInSoftware: true)
+        XCTAssertTrue(session.isCheckingSoftwarePlayback)
+        XCTAssertEqual(activity, [true], "lowered while the check runs")
+        await gate.open()
+        await waitUntil { !session.isCheckingSoftwarePlayback }
+        XCTAssertEqual(activity, [true, false], "too slow: nothing plays, conversions go back to full speed")
+    }
+
     /// Play from the Beginning (and Play at the end) waits for the check too:
     /// nothing is heard before this Mac is known to keep up.
     func testPlayFromTheBeginningWaitsForTheSpeedCheck() async throws {
