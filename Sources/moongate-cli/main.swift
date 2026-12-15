@@ -714,7 +714,7 @@ do {
         if options.lyricsJSON == nil { printErr("联网查询 LRCLIB：只发送从标题里整理出的歌名和频道名。") }
         let report = try await CLILyricsCheck.run(
             options,
-            fetch: CLILyricsCheck.onlineFetcher(version: MoongateBuildInfo.version)
+            search: CLILyricsCheck.onlineSearch(version: MoongateBuildInfo.version)
         )
         print(options.json ? CLILyricsCheck.json(report) : CLILyricsCheck.text(report))
         #else

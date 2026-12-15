@@ -245,6 +245,10 @@ final class ViewModel: ObservableObject {
         self.queue.screenshotUploadAllowed = { [weak self] in
             self?.settings.effectiveScreenTextJudgement == .textWithScreenshots
         }
+        // The same for the lyrics: turning 参考公开歌词 off stops tasks already on their way.
+        self.queue.lyricsReferenceAllowed = { [weak self] in
+            self?.settings.lyricsReferenceEnabled == true
+        }
     }
 
     /// 首次真正需要 API 凭证（打开设置 / 开始下载翻译 / 总结）时，从 Keychain 补齐 Token。

@@ -170,40 +170,105 @@ public struct LyricsReferenceStage: Sendable {
         control: TaskControlToken?,
         willLookUp: (@Sendable () async -> Void)?
     ) async -> LyricsReferenceStageResult {
-        guard Self.isRecognizedSubtitle(input.sourceSubtitle) else { return .skipped(.notRecognized) }
         #if canImport(Darwin)
+        return await lookUp(input, control: control, willLookUp: willLookUp).result
+        #else
+        guard Self.isRecognizedSubtitle(input.sourceSubtitle) else { return .skipped(.notRecognized) }
+        return .skipped(.unsupportedPlatform)
+        #endif
+    }
+
+    /// The language the lyrics are read in: the task's source language when it names
+    /// one, else the one recognition wrote into the file name (`.local-asr.ja.srt`).
+    /// "auto" and the like name none, so a song recognized with the language on
+    /// automatic is still read as the language recognition detected.
+    public static func readingLanguage(sourceLanguage: String?, sourceSubtitle: URL) -> String? {
+        known(sourceLanguage) ?? known(TranslationContext.sourceLanguageIdentifier(fromSubtitleFile: sourceSubtitle))
+    }
+
+    private static func known(_ code: String?) -> String? {
+        guard let code = code?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty,
+              !["auto", "unknown", "und", "none"].contains(code.lowercased()) else { return nil }
+        return code
+    }
+
+    /// Whether a video's title may go to LRCLIB: only for a video from a public web
+    /// link. An imported file's "title" is the person's own file name, never sent.
+    public static func isPublicSource(_ sourceURL: String) -> Bool {
+        guard let url = URL(string: sourceURL), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", let host = url.host, !host.isEmpty else { return false }
+        return true
+    }
+
+    #if canImport(Darwin)
+    /// Everything one lookup saw. A task uses only `result`; `moongate-cli lyrics-check`
+    /// prints the rest, so the calibration sees the same requests, stops and scoring
+    /// as a task.
+    struct Lookup: Sendable {
+        var result: LyricsReferenceStageResult
+        var query: LyricsQuery?
+        var cues: [SubtitleCue] = []
+        var languageCode: String?
+        /// Every record collected, in the order they came.
+        var collected: [LyricsCandidate] = []
+        /// The scoring after the last request that brought new records.
+        var report: LyricsScoringReport?
+    }
+
+    func lookUp(
+        _ input: Input,
+        control: TaskControlToken?,
+        willLookUp: (@Sendable () async -> Void)? = nil
+    ) async -> Lookup {
+        let languageCode = Self.readingLanguage(sourceLanguage: input.languageCode, sourceSubtitle: input.sourceSubtitle)
+        var lookup = Lookup(result: .skipped(.notRecognized), languageCode: languageCode)
+        guard Self.isRecognizedSubtitle(input.sourceSubtitle) else { return lookup }
         guard let raw = try? String(contentsOf: input.sourceSubtitle, encoding: .utf8) else {
-            return .skipped(.unreadableSubtitle)
+            lookup.result = .skipped(.unreadableSubtitle)
+            return lookup
         }
         let cues = parseSubtitleCues(raw, fileName: input.sourceSubtitle.lastPathComponent)
-        guard !cues.isEmpty else { return .skipped(.unreadableSubtitle) }
-        let profile = input.timingProfile ?? SubtitleTimingProfileDetector.detect(
-            fileName: input.sourceSubtitle.lastPathComponent, cues: cues, languageCode: input.languageCode
-        )
-        guard profile == .lyrics || profile == .japaneseLyrics else { return .skipped(.notSong) }
-        guard let query = LyricsQueryBuilder.build(title: input.title, uploader: input.uploader) else {
-            return .skipped(.noSongTitle)
+        lookup.cues = cues
+        guard !cues.isEmpty else {
+            lookup.result = .skipped(.unreadableSubtitle)
+            return lookup
         }
+        let profile = input.timingProfile ?? SubtitleTimingProfileDetector.detect(
+            fileName: input.sourceSubtitle.lastPathComponent, cues: cues, languageCode: languageCode
+        )
+        guard profile == .lyrics || profile == .japaneseLyrics else {
+            lookup.result = .skipped(.notSong)
+            return lookup
+        }
+        guard let query = LyricsQueryBuilder.build(title: input.title, uploader: input.uploader) else {
+            lookup.result = .skipped(.noSongTitle)
+            return lookup
+        }
+        lookup.query = query
 
         await willLookUp?()
         let deadline = now().addingTimeInterval(Self.budget)
         let scorer = LyricsCandidateScorer(normalizer: normalizer, thresholds: thresholds)
         let cueTexts = cues.map(\.text)
-        var collected: [LyricsCandidate] = []
         var seen = Set<Int>()
         var asked: [LyricsQuery.Request] = []
         var lastFailure: LRCLIBFailure?
         var sawWeak = false
         requests: for request in query.requests {
             // The free-text search only when the structured ones found nothing at all.
-            if request.freeText != nil, !collected.isEmpty { break }
-            if control?.isCancelled == true { return .unavailable(.cancelled) }
+            if request.freeText != nil, !lookup.collected.isEmpty { break }
+            if control?.isCancelled == true {
+                lookup.result = .unavailable(.cancelled)
+                return lookup
+            }
             let outcome = await search(request, control, deadline)
             switch outcome {
             case .failed(let failure):
                 lastFailure = failure
                 switch failure {
-                case .cancelled: return .unavailable(.cancelled)
+                case .cancelled:
+                    lookup.result = .unavailable(.cancelled)
+                    return lookup
                 // Out of time, or LRCLIB asked to wait: no more requests for this task.
                 case .outOfTime, .rateLimited: break requests
                 default: continue requests
@@ -212,28 +277,34 @@ public struct LyricsReferenceStage: Sendable {
                 asked.append(request)
                 let fresh = records.filter { seen.insert($0.id).inserted }
                 guard !fresh.isEmpty else { continue requests }
-                collected += fresh
-                let candidates = collected
+                lookup.collected += fresh
+                let candidates = lookup.collected
                 let report = await Task.detached(priority: .utility) {
                     scorer.evaluate(
                         cueTexts: cueTexts,
                         candidates: candidates,
                         query: query,
-                        languageCode: input.languageCode,
+                        languageCode: languageCode,
                         mediaDurationSeconds: input.mediaDurationSeconds
                     )
                 }.value
-                if let best = report.best, best.tier == .strong { return .accepted(best) }
+                lookup.report = report
+                if let best = report.best, best.tier == .strong {
+                    lookup.result = .accepted(best)
+                    return lookup
+                }
                 if report.best != nil { sawWeak = true }
             }
         }
         // Nothing usable: keep those answers only briefly, the record may be fixed.
         for request in asked { await markUnaccepted(request) }
-        if collected.isEmpty, let lastFailure { return .unavailable(lastFailure) }
-        return .skipped(sawWeak ? .weakMatch : .noMatch)
-        #else
-        return .skipped(.unsupportedPlatform)
-        #endif
+        if lookup.collected.isEmpty, let lastFailure {
+            lookup.result = .unavailable(lastFailure)
+        } else {
+            lookup.result = .skipped(sawWeak ? .weakMatch : .noMatch)
+        }
+        return lookup
     }
+    #endif
 
 }

@@ -67,6 +67,52 @@ final class LyricsReferencePipelineTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(JobRecord(item: Self.runningCopy(of: queue.items.first { $0.id == talk }!))).declinesLyricsReference)
     }
 
+    func testTurningTheSettingOffReachesATaskAlreadyOnItsWay() async throws {
+        // The task took the setting (on) when it was added; the person turned it off since.
+        let translator = LyricsAwareFakeTranslator()
+        let search = SearchLog()
+        let queue = makeQueue(translator: translator, search: search) { _ in .records([Self.song], fromCache: false) }
+        var liveSetting = true
+        queue.runner.lyricsReferenceAllowed = { liveSetting }
+        let id = try enqueue(in: queue, name: "Sky Band Song")
+        XCTAssertTrue(try XCTUnwrap(queue.items.first { $0.id == id }).settings.lyricsReferenceEnabled)
+        liveSetting = false
+
+        XCTAssertTrue(queue.start(id: id))
+        let item = try await waitFor(id, in: queue) { $0.stage == .done }
+
+        XCTAssertTrue(search.requests.isEmpty)
+        XCTAssertNil(item.lyricsReferenceSource)
+        XCTAssertEqual(translator.references.count, 1)
+        XCTAssertNil(translator.references.first ?? nil)
+    }
+
+    func testAnImportedFileNameIsNeverSentAsASongTitle() async throws {
+        let translator = LyricsAwareFakeTranslator()
+        let search = SearchLog()
+        let queue = makeQueue(translator: translator, search: search) { _ in .records([Self.song], fromCache: false) }
+        let id = try enqueue(in: queue, name: "Sky Band Song", sourceURL: "moongate-library://\(UUID().uuidString)")
+
+        XCTAssertTrue(queue.start(id: id))
+        let item = try await waitFor(id, in: queue) { $0.stage == .done }
+
+        XCTAssertTrue(search.requests.isEmpty)
+        XCTAssertNil(item.lyricsReferenceSource)
+        XCTAssertNotNil(item.translatedSubtitle)
+    }
+
+    func testAnAutomaticSourceLanguageIsReadAsTheDetectedOne() async throws {
+        let translator = LyricsAwareFakeTranslator()
+        let search = SearchLog()
+        let queue = makeQueue(translator: translator, search: search) { _ in .records([Self.song], fromCache: false) }
+        let id = try enqueue(in: queue, name: "Sky Band Song", trackLanguage: "auto")
+
+        XCTAssertTrue(queue.start(id: id))
+        _ = try await waitFor(id, in: queue) { $0.stage == .done }
+
+        XCTAssertEqual(translator.references.first??.languageCode, "ja")
+    }
+
     func testAFailedLookupStillTranslates() async throws {
         let translator = LyricsAwareFakeTranslator()
         let search = SearchLog()
@@ -184,15 +230,17 @@ final class LyricsReferencePipelineTests: XCTestCase {
         name: String,
         texts: [String] = LyricsReferenceStageTests.recognizedSky,
         settings: AppSettings = AppSettings(localASREnabled: true),
-        declines: Bool = false
+        declines: Bool = false,
+        sourceURL: String? = nil,
+        trackLanguage: String = "ja"
     ) throws -> UUID {
         let video = directory.appendingPathComponent("\(name).mp4")
         try Data().write(to: video)
         let subtitle = directory.appendingPathComponent("\(name).local-asr.ja.srt")
         try serializeSRT(SyntheticLyrics.cues(texts)).write(to: subtitle, atomically: true, encoding: .utf8)
-        let track = SubtitleChoice(languageCode: "ja", label: "Japanese · Local recognition", sourceKind: .localASR)
+        let track = SubtitleChoice(languageCode: trackLanguage, label: "Japanese · Local recognition", sourceKind: .localASR)
         let request = DownloadRequest(
-            url: "https://example.com/\(UUID().uuidString)",
+            url: sourceURL ?? "https://example.com/\(UUID().uuidString)",
             videoID: "lyrics-\(UUID().uuidString)",
             formatID: "best",
             subtitleLangs: [],

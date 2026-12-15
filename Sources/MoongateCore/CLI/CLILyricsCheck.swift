@@ -94,6 +94,8 @@ public enum CLILyricsCheck {
     }
 
     public struct Report: Sendable, Equatable, Codable {
+        /// What a task would do: "accepted", "skipped:<reason>" or "unavailable:<failure>".
+        public let outcome: String
         public let query: LyricsQuery?
         public let candidateCount: Int
         public let evaluations: [LyricsCandidateEvaluation]
@@ -114,12 +116,18 @@ public enum CLILyricsCheck {
     }
 
     #if canImport(Darwin)
-    /// Runs the check. `fetch` asks LRCLIB when there is no `--lyrics-json`; nil keeps it offline.
+    /// One LRCLIB search of the check: a request and the deadline of the whole lookup.
+    public typealias Search = @Sendable (LyricsQuery.Request, Date) async -> LRCLIBSearchOutcome
+
+    /// Runs the check through the task's own lookup (`LyricsReferenceStage`): the same
+    /// song gate, reading language, requests, stops and first-strong acceptance, so the
+    /// calibration measures what the app does. With `--lyrics-json` every request is
+    /// answered with those records; else `search` asks LRCLIB, and nil keeps it offline.
     public static func run(
         _ options: Options,
         normalizer: any LyricsReadingNormalizing = TokenizerLyricsReadingNormalizer(),
         thresholds: LyricsReferenceThresholds = .standard,
-        fetch: (@Sendable (LyricsQuery) async -> [LyricsCandidate])? = nil
+        search: Search? = nil
     ) async throws -> Report {
         let raw: String
         do {
@@ -129,76 +137,75 @@ public enum CLILyricsCheck {
         }
         let cues = parseSubtitleCues(raw, fileName: options.subtitle.lastPathComponent)
         guard !cues.isEmpty else { throw CLIRunOptions.UsageError("字幕文件里没有字幕条：\(options.subtitle.path)") }
-        let language = options.languageCode
-            ?? TranslationContext.sourceLanguageIdentifier(fromSubtitleFile: options.subtitle)
-        let query = LyricsQueryBuilder.build(title: options.title, uploader: options.uploader)
-        let candidates: [LyricsCandidate]
+        let stageSearch: LyricsReferenceStage.Search
         if let lyricsJSON = options.lyricsJSON {
-            candidates = try Self.candidates(fromJSON: Data(contentsOf: lyricsJSON))
-        } else if let query, let fetch {
-            candidates = await fetch(query)
-        } else if query == nil {
-            candidates = []
+            let records = try Self.candidates(fromJSON: Data(contentsOf: lyricsJSON))
+            stageSearch = { _, _, _ in .records(records, fromCache: true) }
+        } else if let search {
+            stageSearch = { request, _, deadline in await search(request, deadline) }
+        } else if LyricsQueryBuilder.build(title: options.title, uploader: options.uploader) == nil {
+            stageSearch = { _, _, _ in .records([], fromCache: true) }
         } else {
             throw CLIRunOptions.UsageError("没有 --lyrics-json 时要联网查询 LRCLIB。")
         }
-        let scorer = LyricsCandidateScorer(normalizer: normalizer, thresholds: thresholds)
-        let report = scorer.evaluate(
-            cueTexts: cues.map(\.text),
-            candidates: candidates,
-            query: query ?? LyricsQuery(trackCandidates: [], artistCandidates: [], requests: []),
-            languageCode: language,
-            mediaDurationSeconds: options.durationSeconds
+        let stage = LyricsReferenceStage(search: stageSearch, normalizer: normalizer, thresholds: thresholds)
+        let lookup = await stage.lookUp(
+            LyricsReferenceStage.Input(
+                sourceSubtitle: options.subtitle,
+                title: options.title,
+                uploader: options.uploader,
+                mediaDurationSeconds: options.durationSeconds,
+                languageCode: options.languageCode
+            ),
+            control: nil
         )
+        let outcome: String
+        switch lookup.result {
+        case .accepted: outcome = "accepted"
+        case .skipped(let reason): outcome = "skipped:\(reason.rawValue)"
+        case .unavailable(let failure): outcome = "unavailable:\(failure.rawValue)"
+        }
         var changes: [CueChange] = []
         var matched = 0
         var unmatchedLines = 0
-        if let best = report.best {
-            let alignment = LyricsCueAligner(normalizer: normalizer, thresholds: thresholds).align(cues: cues, reference: best)
+        let best = lookup.result.accepted
+        if let best {
+            let alignment = LyricsCueAligner(normalizer: normalizer, thresholds: thresholds).align(cues: lookup.cues, reference: best)
             matched = alignment.matchedCueCount
             unmatchedLines = alignment.unmatchedLyricLineCount
             changes = alignment.corrections.keys.sorted().map { index in
                 let correction = alignment.corrections[index]!
                 return CueChange(
-                    cue: index + 1, start: cues[index].start, end: cues[index].end,
+                    cue: index + 1, start: lookup.cues[index].start, end: lookup.cues[index].end,
                     recognized: correction.recognized, corrected: correction.corrected,
                     confidence: correction.confidence
                 )
             }
         }
         return Report(
-            query: query,
-            candidateCount: candidates.count,
-            evaluations: report.evaluations,
-            chosenID: report.best?.candidate.id,
-            chosenTier: report.best?.tier,
+            outcome: outcome,
+            query: lookup.query ?? LyricsQueryBuilder.build(title: options.title, uploader: options.uploader),
+            candidateCount: lookup.collected.count,
+            evaluations: lookup.report?.evaluations ?? [],
+            chosenID: best?.candidate.id,
+            chosenTier: best?.tier,
             matchedCueCount: matched,
             unmatchedLyricLineCount: unmatchedLines,
             changes: changes,
-            algorithmVersion: scorer.algorithmVersion,
+            algorithmVersion: LyricsCandidateScorer(normalizer: normalizer, thresholds: thresholds).algorithmVersion,
             thresholds: thresholds
         )
     }
 
-    /// Asks LRCLIB the way a task does (the requests in order, the free-text one
-    /// only when the others found nothing), without a cache, and returns every record.
-    public static func onlineFetcher(version: String) -> @Sendable (LyricsQuery) async -> [LyricsCandidate] {
+    /// Asks LRCLIB the way a task does, without a cache. `run` decides which requests
+    /// go out and when to stop.
+    public static func onlineSearch(version: String) -> Search {
         let client = LRCLIBClient(
             userAgent: LRCLIBClient.userAgent(version: version),
             configuration: LRCLIBClientConfiguration(cacheDirectory: nil),
             log: { _ in }
         )
-        return { query in
-            var records: [LyricsCandidate] = []
-            var seen = Set<Int>()
-            let deadline = Date().addingTimeInterval(LyricsReferenceStage.budget)
-            for request in query.requests {
-                if request.freeText != nil, !records.isEmpty { break }
-                let outcome = await client.search(request, deadline: deadline)
-                records += outcome.records.filter { seen.insert($0.id).inserted }
-            }
-            return records
-        }
+        return { request, deadline in await client.search(request, deadline: deadline) }
     }
     #endif
 
@@ -219,6 +226,7 @@ public enum CLILyricsCheck {
         } else {
             lines.append("查询：标题里找不到歌名，不会查询。")
         }
+        lines.append("结果：\(report.outcome)")
         lines.append("候选 \(report.candidateCount) 条")
         for evaluation in report.evaluations {
             let verdict = evaluation.tier.map { "接受（\($0.rawValue)）" }
