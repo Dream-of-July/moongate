@@ -17,6 +17,28 @@ enum Theme {
     static let maxButtonWidth: CGFloat = 360
 }
 
+extension View {
+    /// The one primary button of a screen: neutral, highest contrast on the
+    /// ground it sits on, never blue. Black on white in light mode, white on
+    /// black in dark mode, like the white button on the Mac's big picture.
+    /// If the glass greys out on device, change it here only (e.g. to
+    /// `.borderedProminent` with a capsule shape).
+    func primaryButton() -> some View {
+        buttonStyle(.glassProminent)
+            .tint(Color(.label))
+            .foregroundStyle(Color(.systemBackground))
+            .controlSize(.large)
+    }
+
+    /// A secondary round button floating over content (i, …, player
+    /// controls).
+    func glassCircle(_ size: ControlSize = .large) -> some View {
+        buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .controlSize(size)
+    }
+}
+
 /// What a card pushes: the item and the card it came from, so the zoom
 /// starts from the card that was tapped even when one video shows on
 /// several shelves. `sourceID` is unique per card, e.g. "home.recent.<id>".

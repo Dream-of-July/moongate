@@ -40,14 +40,15 @@ public enum RemoteWording {
         }
     }
 
-    /// "还剩 3 分钟", "还剩不到 1 分钟"; nil when unknown.
+    /// "剩 3 分钟", "剩不到 1 分钟"; nil when unknown. One word for time
+    /// left, whether watching or processing.
     public static func remaining(_ seconds: Double?) -> String? {
         guard let seconds, seconds.isFinite, seconds > 0 else { return nil }
-        if seconds < 60 { return "还剩不到 1 分钟" }
+        if seconds < 60 { return "剩不到 1 分钟" }
         let minutes = Int((seconds / 60).rounded(.up))
-        if minutes < 60 { return "还剩 \(minutes) 分钟" }
+        if minutes < 60 { return "剩 \(minutes) 分钟" }
         let hours = minutes / 60, rest = minutes % 60
-        return rest == 0 ? "还剩 \(hours) 小时" : "还剩 \(hours) 小时 \(rest) 分钟"
+        return rest == 0 ? "剩 \(hours) 小时" : "剩 \(hours) 小时 \(rest) 分钟"
     }
 
     /// "3 分钟", "1 小时 8 分钟", "45 秒"; nil when unknown.

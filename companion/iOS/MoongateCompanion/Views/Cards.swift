@@ -97,11 +97,21 @@ extension AppModel {
         ResumePolicy.startTime(stored: positions.position(for: item.id), duration: item.duration ?? 0)
     }
 
-    /// "剩 12 分钟": the shared wording without its leading "还", which a
-    /// card and a button have no room for.
+    /// "剩 12 分钟" from where playback would pick up; nil without a resume
+    /// point.
     func remainingWords(for item: RemoteItem) -> String? {
         guard let from = resumePoint(for: item), let duration = item.duration else { return nil }
-        return RemoteWording.remaining(duration - from).map { $0.hasPrefix("还") ? String($0.dropFirst()) : $0 }
+        return RemoteWording.remaining(duration - from)
+    }
+
+    /// The play button's words: "播放", or "继续播放 · 剩 47 分钟" when
+    /// playback picks up partway. Where the line is too long, show
+    /// `ViewThatFits { Text(playTitle(for:)); Text("继续播放") }`; VoiceOver
+    /// reads "继续播放" as the label and the time left as the value.
+    func playTitle(for item: RemoteItem) -> String {
+        guard resumePoint(for: item) != nil else { return "播放" }
+        guard let left = remainingWords(for: item) else { return "继续播放" }
+        return "继续播放 · \(left)"
     }
 }
 
@@ -231,10 +241,10 @@ struct ItemCard: View {
 private extension View {
     /// Registers the picture as the place the detail page grows out of.
     @ViewBuilder
-    func zoomSource(id: String?, in namespace: Namespace.ID?) -> some View {
+    func zoomSource(id: String?, in namespace: Namespace.ID?, radius: CGFloat = Theme.cardRadius) -> some View {
         if let id, let namespace {
             matchedTransitionSource(id: id, in: namespace) {
-                $0.clipShape(.rect(cornerRadius: Theme.cardRadius))
+                $0.clipShape(.rect(cornerRadius: radius))
             }
         } else {
             self
@@ -257,8 +267,6 @@ struct PressableCard: ButtonStyle {
 /// A card that opens its detail page, with the long-press menu every card
 /// shares.
 struct ItemCardLink: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.openItem) private var openItem
     let item: RemoteItem
     /// Unique per card on screen, e.g. "home.recent.<id>".
     let sourceID: String
@@ -274,20 +282,37 @@ struct ItemCardLink: View {
             ItemCard(item: item, width: width, showsRemaining: kind == .continueWatching, sourceID: sourceID)
         }
         .buttonStyle(PressableCard())
-        .contextMenu { menu }
+        .contextMenu { ItemMenu(item: item, route: route, kind: kind, player: player) }
     }
+}
 
-    @ViewBuilder private var menu: some View {
+/// The long-press menu every video shares, on cards and in list rows.
+struct ItemMenu: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.openItem) private var openItem
+    let item: RemoteItem
+    let route: ItemRoute
+    var kind: ShelfKind? = nil
+    /// Owned by the card or row, so a start outlives the closed menu.
+    let player: PlaybackLauncher
+
+    var body: some View {
         // Playing is offered only when it will work, so the menu never
-        // needs a place to explain a failure.
+        // needs a place to explain a failure. With a resume point the two
+        // ways in are named apart, so nobody guesses where 播放 starts.
         if item.canPlayOnPhone {
-            Button("播放", systemImage: "play") {
-                player.play(item, model: model)
-            }
-            .disabled(!model.isOnline)
             if model.resumePoint(for: item) != nil {
+                Button("继续播放", systemImage: "play") {
+                    player.play(item, model: model)
+                }
+                .disabled(!model.isOnline)
                 Button("从头播放", systemImage: "arrow.counterclockwise") {
                     player.play(item, model: model, from: 0)
+                }
+                .disabled(!model.isOnline)
+            } else {
+                Button("播放", systemImage: "play") {
+                    player.play(item, model: model)
                 }
                 .disabled(!model.isOnline)
             }
@@ -308,13 +333,60 @@ struct ItemCardLink: View {
     }
 }
 
+// MARK: - Row
+
+/// One video as a list row: a small 16:9 picture, the title, one grey line.
+/// For finding a known video, where a column scans faster than a grid.
+struct ItemRowLink: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.itemZoomNamespace) private var zoomNamespace
+    let item: RemoteItem
+    /// Unique per row on screen, e.g. "search.results.<id>".
+    let sourceID: String
+
+    @State private var player = PlaybackLauncher()
+
+    private static let thumbWidth: CGFloat = 120
+    private static let thumbRadius: CGFloat = 8
+
+    private var route: ItemRoute { ItemRoute(itemID: item.id, sourceID: sourceID) }
+
+    var body: some View {
+        NavigationLink(value: route) {
+            HStack(spacing: 12) {
+                Color.clear
+                    .aspectRatio(Theme.cardAspect, contentMode: .fit)
+                    .frame(width: Self.thumbWidth)
+                    .overlay { CoverImage(item: item, points: Self.thumbWidth) }
+                    .clipShape(.rect(cornerRadius: Self.thumbRadius))
+                    .zoomSource(id: sourceID, in: zoomNamespace, radius: Self.thumbRadius)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title)
+                        .lineLimit(2)
+                    let line = item.state == .ready ? RemoteWording.infoLine(item) : item.statusWords
+                    if !line.isEmpty {
+                        Text(line)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+        }
+        .contextMenu { ItemMenu(item: item, route: route, player: player) }
+    }
+}
+
 // MARK: - Shelf
 
 /// A titled row of cards that snaps card by card. With a `kind`, the title
-/// opens the full list.
+/// opens the full list, but only when that list shows something the row
+/// does not: more videos, or enough of them to want a grid.
 struct Shelf: View {
     let title: String
     let items: [RemoteItem]
+    /// How many videos the full list holds; nil when it holds just these.
+    var total: Int? = nil
     /// Overrides the tab's zoom namespace; leave nil to use the tab's.
     var namespace: Namespace.ID? = nil
     var kind: ShelfKind? = nil
@@ -323,6 +395,12 @@ struct Shelf: View {
     var sourceKey: String? = nil
 
     private var key: String { sourceKey ?? kind?.sourceKey ?? "shelf.\(title)" }
+
+    /// The kind to open, when opening it is worth an arrow.
+    private var opens: ShelfKind? {
+        guard let kind, items.count >= 3 || (total ?? items.count) > items.count else { return nil }
+        return kind
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -349,7 +427,7 @@ struct Shelf: View {
     }
 
     @ViewBuilder private var header: some View {
-        if let kind {
+        if let kind = opens {
             NavigationLink(value: kind) {
                 HStack(spacing: 4) {
                     Text(title)

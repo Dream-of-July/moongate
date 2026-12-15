@@ -26,8 +26,9 @@ struct AddLinkSheet: View {
     @State private var choice = SubtitleChoice.translated
     @State private var targetLanguage = "zh-Hans"
     @State private var resolution: String?
+    /// The Mac's remembered choice; the phone can switch subtitles any time,
+    /// so it does not ask.
     @State private var burnIn = false
-    @State private var showsMore = false
 
     @State private var verdict: Verdict?
     @State private var confirmation: PaidConfirmation?
@@ -46,10 +47,17 @@ struct AddLinkSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { dismiss() }
+                        Button(role: .cancel) { dismiss() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        if sending == .send {
+                            ProgressView().accessibilityLabel("正在发送")
+                        } else {
+                            Button("添加", role: .confirm) { start(.send) }
+                                .disabled(!canSend)
+                        }
                     }
                 }
-                .safeAreaBar(edge: .bottom) { bottomBar }
                 .navigationDestination(item: $confirmation) { confirmStep($0) }
         }
         .presentationDetents([.medium, .large], selection: $detent)
@@ -60,8 +68,8 @@ struct AddLinkSheet: View {
             message = nil
         }
         .onChange(of: confirmation) {
-            // The paid step lists everything; give it the room.
-            if confirmation != nil { detent = .large }
+            // A long list of paid steps gets the room; a short one fits.
+            if let confirmation, confirmation.steps.count > 3 { detent = .large }
         }
         .task {
             await detectClipboard()
@@ -71,13 +79,16 @@ struct AddLinkSheet: View {
             // Back from copying a link in another app.
             if phase == .active { Task { await detectClipboard() } }
         }
-        .task(id: model.can(.add)) { await loadOptions() }
+        // Read again whenever the connection changes, so a failed read
+        // mends itself once the Mac is back.
+        .task(id: OptionsKey(link: model.link, canAdd: model.can(.add))) { await loadOptions() }
     }
 
     // MARK: Form
 
     private var form: some View {
         Form {
+            connectionSection
             if clipboardHasLink {
                 Section {
                     PasteButton(payloadType: String.self) { strings in
@@ -97,8 +108,38 @@ struct AddLinkSheet: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .animation(reduceMotion ? nil : .default, value: parsed)
-        .animation(reduceMotion ? nil : .default, value: clipboardHasLink)
+    }
+
+    /// Why 添加 cannot work now, and the way out; nothing when all is well.
+    @ViewBuilder private var connectionSection: some View {
+        switch model.link {
+        case .connecting:
+            Section {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("正在连接 Mac")
+                }
+                .foregroundStyle(.secondary)
+            }
+        case .offline, .unpaired:
+            Section {
+                HStack(spacing: 12) {
+                    Label("Mac 未连接", systemImage: "laptopcomputer.slash")
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    if model.isRetrying {
+                        ProgressView()
+                    } else {
+                        Button("重试") { model.connect() }
+                            .buttonStyle(.borderless)
+                    }
+                }
+            }
+        case .online:
+            if !model.can(.add) {
+                Section { Text(Self.cannotAdd).foregroundStyle(.secondary) }
+            }
+        }
     }
 
     private var linksSection: some View {
@@ -118,28 +159,45 @@ struct AddLinkSheet: View {
                         .buttonStyle(.borderless)
                 }
             }
-            ForEach(linkLines) { LinkRow(line: $0) }
+            let lines = linkLines
+            ForEach(lines) { LinkRow(line: $0, compact: lines.count == 1 && $0.problem == nil) }
         } footer: {
-            if let invalidNote { Text(invalidNote) }
+            let notes = [message, invalidNote, remainderNote].compactMap { $0 }
+            if !notes.isEmpty { Text(notes.joined(separator: "\n")) }
         }
     }
 
     @ViewBuilder private var optionsSections: some View {
         if let options = shownOptions {
-            Section("字幕") {
+            Section {
                 subtitlePicker(options)
+                if options.canTranslate, choice == .translated, options.languages.count > 1 {
+                    Picker("翻译成", selection: $targetLanguage) {
+                        ForEach(options.languages) { Text($0.name).tag($0.code) }
+                    }
+                }
+            } header: {
+                Text("字幕")
+            } footer: {
+                // Only while the defaults stand in for the Mac's settings.
                 if optionsFailed {
-                    HStack {
-                        Text("没能读取 Mac 上的选项，先用默认设置")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        Spacer(minLength: 8)
+                    HStack(spacing: 6) {
+                        Text("没读到 Mac 上的设置，先用默认的")
                         Button("重试") { Task { await loadOptions() } }
                             .buttonStyle(.borderless)
+                            .font(.footnote)
                     }
                 }
             }
-            moreOptions(options)
+            if options.resolutions.count > 1 {
+                Section {
+                    Picker("画质", selection: $resolution) {
+                        ForEach(options.resolutions, id: \.self) {
+                            Text(RemoteWording.resolutionName($0)).tag(Optional($0))
+                        }
+                    }
+                }
+            }
         } else {
             Section {
                 ProgressView()
@@ -161,77 +219,6 @@ struct AddLinkSheet: View {
         }
     }
 
-    @ViewBuilder private func moreOptions(_ options: AddOptions) -> some View {
-        let showsResolution = options.resolutions.count > 1
-        let showsLanguage = options.canTranslate && choice == .translated && options.languages.count > 1
-        let showsBurnIn = choice != .off
-        if showsResolution || showsLanguage || showsBurnIn {
-            Section {
-                DisclosureGroup("更多选项", isExpanded: $showsMore) {
-                    if showsResolution {
-                        Picker("画质", selection: $resolution) {
-                            ForEach(options.resolutions, id: \.self) {
-                                Text(RemoteWording.resolutionName($0)).tag(Optional($0))
-                            }
-                        }
-                    }
-                    if showsLanguage {
-                        Picker("翻译成", selection: $targetLanguage) {
-                            ForEach(options.languages) { Text($0.name).tag($0.code) }
-                        }
-                    }
-                    if showsBurnIn {
-                        Toggle("字幕压进画面", isOn: $burnIn)
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: Bottom bar
-
-    private var bottomBar: some View {
-        VStack(spacing: 12) {
-            statusLine
-            Button { start(.send) } label: {
-                busyLabel(sendTitle, busy: sending == .send, onTint: true)
-            }
-            .buttonStyle(.glassProminent)
-            .controlSize(.large)
-            .frame(maxWidth: Theme.maxButtonWidth)
-            .disabled(!canSend)
-        }
-        .padding(.horizontal, Theme.margin)
-        .padding(.vertical, 8)
-    }
-
-    /// The one line about the Mac or the last attempt; nothing when all is well.
-    @ViewBuilder private var statusLine: some View {
-        switch model.link {
-        case .connecting:
-            HStack(spacing: 8) {
-                ProgressView()
-                Text("正在连接 Mac")
-            }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-        case .offline, .unpaired:
-            HStack(spacing: 12) {
-                Text("Mac 未连接")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                Button("重试") { model.connect() }
-                    .buttonStyle(.glass)
-            }
-        case .online:
-            if !model.can(.add) {
-                footnote(Self.cannotAdd)
-            } else if let message {
-                footnote(message)
-            }
-        }
-    }
-
     private func footnote(_ text: String) -> some View {
         Text(text)
             .font(.footnote)
@@ -245,7 +232,7 @@ struct AddLinkSheet: View {
         ZStack {
             Text(title).opacity(busy ? 0 : 1)
             if busy {
-                ProgressView().tint(onTint ? .white : nil)
+                ProgressView().tint(onTint ? Color(.systemBackground) : nil)
             }
         }
         .font(.headline)
@@ -256,36 +243,22 @@ struct AddLinkSheet: View {
 
     private func confirmStep(_ paid: PaidConfirmation) -> some View {
         List {
-            Section {
-                VStack(spacing: 10) {
-                    Image(systemName: "creditcard")
-                        .font(.system(size: 40, weight: .light))
-                        .foregroundStyle(.orange)
-                        .accessibilityHidden(true)
-                    Text("这次会用到付费服务")
-                        .font(.title2.bold())
-                        .multilineTextAlignment(.center)
-                        .accessibilityAddTraits(.isHeader)
-                    if let service = paid.service {
-                        Text("\(service) 会处理下面这些步骤")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .listRowBackground(Color.clear)
-            }
+            // Who is paid, written over the steps it does.
             Section {
                 ForEach(paid.steps, id: \.self) { step in
                     Label(RemoteWording.paidStep(step), systemImage: Self.symbol(for: step))
                 }
+            } header: {
+                Text(paid.service ?? "付费服务")
             } footer: {
                 if paid.request.links.count > 1 {
                     Text("一共 \(paid.request.links.count) 个视频，每个都会用到。")
                 }
             }
         }
+        // The question is the page's title, so the steps and both answers
+        // fit the half-height sheet without scrolling.
+        .navigationTitle("这次会用到付费服务")
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaBar(edge: .bottom) {
             VStack(spacing: 10) {
@@ -293,8 +266,7 @@ struct AddLinkSheet: View {
                 Button { start(.confirmPaid) } label: {
                     busyLabel("确认付费并发送", busy: sending == .confirmPaid, onTint: true)
                 }
-                .buttonStyle(.glassProminent)
-                .controlSize(.large)
+                .primaryButton()
                 .frame(maxWidth: Theme.maxButtonWidth)
                 Button { start(.videoOnly) } label: {
                     busyLabel(paid.steps.contains(.translation) ? "不翻译，只下载视频" : "只下载视频", busy: sending == .videoOnly, onTint: false)
@@ -438,11 +410,10 @@ struct AddLinkSheet: View {
         return true
     }
 
-    private var sendTitle: String {
-        if let preview = currentVerdict, !preview.rejected.isEmpty, !preview.links.isEmpty {
-            return "发送其余 \(preview.links.count) 个"
-        }
-        return "发送到 Mac"
+    /// When the Mac turned some links down, 添加 sends the rest; say so.
+    private var remainderNote: String? {
+        guard let preview = currentVerdict, !preview.rejected.isEmpty, !preview.links.isEmpty else { return nil }
+        return "发送其余 \(preview.links.count) 个"
     }
 
     /// The Mac's answer, while the links and choices are still the ones it
@@ -506,12 +477,13 @@ struct AddLinkSheet: View {
     private func label(_ choice: SubtitleChoice, _ options: AddOptions) -> String {
         switch choice {
         case .translated:
-            let name = options.languages.first { $0.code == targetLanguage }?.name
-                ?? RemoteWording.languageName(targetLanguage)
+            // The section header already says 字幕; the short name ("中文",
+            // "英语") is the one the player uses.
+            return RemoteWording.languageName(targetLanguage)
+                ?? options.languages.first { $0.code == targetLanguage }?.name
                 ?? "中文"
-            return "\(name)字幕"
-        case .original: return "原语言字幕"
-        case .off: return "不要字幕"
+        case .original: return "原文"
+        case .off: return "不要"
         }
     }
 
@@ -539,7 +511,7 @@ struct AddLinkSheet: View {
 
     private func paste(_ strings: [String]) {
         let pasted = strings.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        clipboardHasLink = false
+        withAnimation(reduceMotion ? nil : .default) { clipboardHasLink = false }
         pastedChange = UIPasteboard.general.changeCount
         guard !pasted.isEmpty else { return }
         let current = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -549,10 +521,12 @@ struct AddLinkSheet: View {
 
     private func detectClipboard() async {
         guard UIPasteboard.general.changeCount != pastedChange else {
-            clipboardHasLink = false
+            withAnimation(reduceMotion ? nil : .default) { clipboardHasLink = false }
             return
         }
-        clipboardHasLink = await Self.clipboardHoldsLink()
+        let found = await Self.clipboardHoldsLink()
+        // Only the paste button moves; typing never animates the form.
+        withAnimation(reduceMotion ? nil : .default) { clipboardHasLink = found }
     }
 
     /// Checks without reading: neither call shows the paste prompt.
@@ -614,6 +588,12 @@ private enum SubtitleChoice: Hashable {
     case off
 }
 
+/// What the options read depends on: retried whenever either changes.
+private struct OptionsKey: Equatable {
+    let link: AppModel.Link
+    let canAdd: Bool
+}
+
 /// The Mac's answer to a preview, kept with the request it answered.
 private struct Verdict {
     let key: AddRequest
@@ -667,8 +647,21 @@ private struct LinkLine: Identifiable {
 
 private struct LinkRow: View {
     let line: LinkLine
+    /// One link and nothing wrong: the address is in the field already, so
+    /// the row only says it was recognised.
+    var compact = false
 
     var body: some View {
+        if compact {
+            Label(line.site, systemImage: "link")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        } else {
+            full
+        }
+    }
+
+    private var full: some View {
         HStack(spacing: 12) {
             Image(systemName: line.problem == nil ? "link" : "exclamationmark.circle")
                 .foregroundStyle(line.problem == nil ? Color.secondary : Color.orange)

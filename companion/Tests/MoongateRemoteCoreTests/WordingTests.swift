@@ -32,9 +32,11 @@ final class WordingTests: XCTestCase {
         XCTAssertEqual(RemoteWording.duration(42), "42 秒")
         XCTAssertNil(RemoteWording.duration(nil))
         XCTAssertNil(RemoteWording.duration(.nan))
-        XCTAssertEqual(RemoteWording.remaining(30), "还剩不到 1 分钟")
-        XCTAssertEqual(RemoteWording.remaining(61), "还剩 2 分钟")
-        XCTAssertEqual(RemoteWording.remaining(3900), "还剩 1 小时 5 分钟")
+        XCTAssertEqual(RemoteWording.remaining(30), "剩不到 1 分钟")
+        XCTAssertEqual(RemoteWording.remaining(61), "剩 2 分钟")
+        XCTAssertEqual(RemoteWording.remaining(3600), "剩 1 小时")
+        XCTAssertEqual(RemoteWording.remaining(3900), "剩 1 小时 5 分钟")
+        XCTAssertNil(RemoteWording.remaining(0))
     }
 
     func testInfoLine() {

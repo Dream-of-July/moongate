@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import UIKit
 
 /// Which video is on the player screen. The root view presents the player
@@ -55,6 +56,8 @@ final class PlayerPresenter {
         OrientationLock.set(.portrait)
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
               scene.effectiveGeometry.interfaceOrientation.isLandscape else { return }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { error in
+            Logger.player.error("Turning upright after the player failed: \(error.localizedDescription, privacy: .public)")
+        }
     }
 }

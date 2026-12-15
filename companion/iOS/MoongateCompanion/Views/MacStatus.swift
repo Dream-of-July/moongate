@@ -2,28 +2,54 @@ import MoongateRemoteCore
 import MoongateRemoteKit
 import SwiftUI
 
-/// Shared toolbar: the Mac's state, which opens the device sheet.
+/// Shared toolbar: the Mac's state; a menu with the host, how it is
+/// connected and the two things one can do about it.
 struct MacToolbar: ToolbarContent {
-    @Environment(AppModel.self) private var model
-    @Binding var showingMac: Bool
-
     var body: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            Button { showingMac = true } label: {
-                // The shape changes with the state, not only the dot's
-                // colour, for people who cannot tell the colours apart.
-                Image(systemName: isAway ? "laptopcomputer.slash" : "laptopcomputer")
-                    .overlay(alignment: .bottomTrailing) {
-                        if let dotColor {
-                            Circle()
-                                .fill(dotColor)
-                                .frame(width: 7, height: 7)
-                                .offset(x: 3, y: 2)
-                        }
-                    }
+        ToolbarItem(placement: .topBarTrailing) { MacMenu() }
+    }
+}
+
+private struct MacMenu: View {
+    @Environment(AppModel.self) private var model
+    @State private var confirmForget = false
+
+    var body: some View {
+        Menu {
+            Section(model.pairing?.hostName ?? "Mac") {
+                // A state, not an action: shown as a greyed row.
+                Button {} label: {
+                    Text(stateText)
+                    if let hint { Text(hint) }
+                }
+                .disabled(true)
+                if isAway {
+                    Button("重新连接") { model.connect() }
+                }
             }
-            .accessibilityLabel("Mac")
-            .accessibilityValue(stateText)
+            Section {
+                Button("解除配对", role: .destructive) { confirmForget = true }
+                    .disabled(model.isForgetting)
+            }
+        } label: {
+            // Nothing extra while all is well; the shape changes when the
+            // Mac is away, so the state never rests on colour alone.
+            Image(systemName: isAway ? "laptopcomputer.slash" : "laptopcomputer")
+                .overlay(alignment: .bottomTrailing) {
+                    if model.link == .connecting {
+                        Circle()
+                            .fill(.orange)
+                            .frame(width: 7, height: 7)
+                            .offset(x: 3, y: 2)
+                    }
+                }
+        }
+        .accessibilityLabel("Mac")
+        .accessibilityValue(stateText)
+        .confirmationDialog("解除和这台 Mac 的配对？", isPresented: $confirmForget, titleVisibility: .visible) {
+            Button("解除配对", role: .destructive) { model.forgetMac() }
+        } message: {
+            Text("之后要再扫一次 Mac 上的二维码。")
         }
     }
 
@@ -34,21 +60,8 @@ struct MacToolbar: ToolbarContent {
         }
     }
 
-    private var dotColor: Color? {
-        switch model.link {
-        case .online: return .green
-        case .connecting: return .orange
-        case .offline, .unpaired: return nil
-        }
-    }
-
-    private var stateText: String {
-        switch model.link {
-        case .online: return "已连接"
-        case .connecting: return "正在连接"
-        case .offline, .unpaired: return "未连接"
-        }
-    }
+    private var stateText: String { model.macStateText }
+    private var hint: String? { model.macHint }
 }
 
 /// One line at the top when the Mac cannot be reached; the cached library
@@ -84,65 +97,11 @@ struct OfflineNotice: View {
     }
 }
 
-/// The paired Mac, in plain words: is it there, why not, and a way out.
-struct MacSheet: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    @State private var confirmForget = false
 
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    HStack(spacing: 12) {
-                        Label(stateText, systemImage: model.isOnline ? "laptopcomputer" : "laptopcomputer.slash")
-                        Spacer(minLength: 0)
-                        if model.link == .connecting || model.isRetrying { ProgressView() }
-                    }
-                    if !model.isOnline {
-                        Button("重新连接") { model.connect() }
-                            .disabled(model.link == .connecting)
-                    }
-                } footer: {
-                    if let hint { Text(hint) }
-                }
-
-                Section {
-                    Button(role: .destructive) { confirmForget = true } label: {
-                        HStack {
-                            Text("解除配对")
-                            Spacer(minLength: 0)
-                            if model.isForgetting { ProgressView() }
-                        }
-                    }
-                    .disabled(model.isForgetting)
-                    .confirmationDialog("解除和这台 Mac 的配对？", isPresented: $confirmForget, titleVisibility: .visible) {
-                        // The sheet stays up with a spinner until the Mac
-                        // has been told, then closes.
-                        Button("解除配对", role: .destructive) { model.forgetMac() }
-                    } message: {
-                        Text("之后要再扫一次 Mac 上的二维码。")
-                    }
-                }
-            }
-            .navigationTitle(model.pairing?.hostName ?? "Mac")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(role: .close) { dismiss() }
-                }
-            }
-        }
-        .presentationDetents([.medium])
-        .interactiveDismissDisabled(model.isForgetting)
-        .onChange(of: model.pairing == nil) { _, gone in
-            if gone { dismiss() }
-        }
-    }
-
-    private var stateText: String {
-        switch model.link {
-        case .online: return model.route?.kind == .relay ? "连接较慢" : "已连接"
+private extension AppModel {
+    var macStateText: String {
+        switch link {
+        case .online: return route?.kind == .relay ? "连接较慢" : "已连接"
         case .connecting: return "正在连接…"
         case let .offline(reason): return reason
         case .unpaired: return "未配对"
@@ -150,10 +109,10 @@ struct MacSheet: View {
     }
 
     /// At most one extra line, and only when there is something to do.
-    private var hint: String? {
-        guard model.isOnline else { return nil }
-        if model.macNeedsUpdate { return "请更新 Mac 上的月之门" }
-        if model.route?.kind == .relay { return "Mac 和手机连同一个 Wi-Fi 会更快" }
+    var macHint: String? {
+        guard isOnline else { return nil }
+        if macNeedsUpdate { return "请更新 Mac 上的月之门" }
+        if route?.kind == .relay { return "Mac 和手机连同一个 Wi-Fi 会更快" }
         return nil
     }
 }

@@ -63,6 +63,9 @@ final class PositionStore {
         switch ResumePolicy.onStop(seconds: seconds, duration: duration) {
         case .save:
             positions[itemID] = ResumePosition(seconds: seconds, duration: duration, savedAt: Date())
+            // Replaying a finished video and stopping partway makes it
+            // unfinished again, so it shows in 继续观看 and 未看 alike.
+            watched.remove(itemID)
         case .forget:
             positions[itemID] = nil
             watched.insert(itemID)

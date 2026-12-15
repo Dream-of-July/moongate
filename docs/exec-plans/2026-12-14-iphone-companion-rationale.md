@@ -1,190 +1,193 @@
 # iPhone 端：每个界面元素为什么在那里
 
-七月问"为什么有这个、为什么放这、为什么长这样"时从这里回答。由各块实现者在 12-14 写下，原文保留（英文）；界面改动时同步更新。
+七月问“为什么有这个、为什么放这、为什么长这样”时从这里回答。每条写它为什么存在、为什么在这个位置、为什么是这个样子；缺席的元素也写理由。界面改动时同步更新，以代码为准。
 
 
-## 播放器
+## 通用规则
 
-**竖屏**
-- 顶栏“向下箭头”（关闭）：随时都能退出，不用先点画面。向下箭头和下滑关闭是一个意思，跟 Apple Music 一样。
-- 顶栏“画中画”：系统播放器的惯例。设备不支持时不显示。
-- 顶栏“全屏”：锁了方向的人也能进全屏。放在顶栏而不放在画面角上，是为了让画面干净，字幕也不会被按钮挡住。
-- 标题（两行）和站点（一行灰字）：说明在看什么、来自哪里，像 Music 的歌名和歌手。不放时长和字幕语言，因为进度条和字幕切换已经表达了这两样。
-- 进度条：拖动时变粗并有轻触感，下面是已播和“−剩余”，照 TV App 的样子。
-- 后退 10 秒 / 播放·暂停 / 前进 10 秒：跟系统播放器同样的步长，中间的播放键最大。
-- 字幕分段切换（双语 / 日语 / 中文 / 关闭）：七月要的“不全屏也能直接改字幕”，一下就能切，按语言命名跟 Apple TV 一样。没有字幕时不显示。
-- “Aa”圆钮：字号和播放速度不常改，收在后面一层。用拉丁字母 Aa（跟“图书”App 一样），因为系统的字号图标在中文下会显示成“大小”。视频没有字幕时，这个按钮换成速度表图标，里面只有速度。
-- 滚动字幕：像 Music 的歌词，正在说的那句最亮、稍大，其它变暗；点一句就跳过去，有轻触感；手动滑开就不再自动跟随。原文在上、译文在下，跟 Music 显示歌词翻译的方式一致。
-- “回到当前”：只在滑开以后出现，点一下回到正在说的那句。
-- “接下来”：没有字幕或字幕关了的时候，下面不留空，最多列 6 个能播的视频：看了一半的在前，然后是最新没看过的；点一下直接换着播。
-- 模糊封面背景：让页面有这个视频的颜色，像 Music 的“正在播放”。
+**主按钮**
+- 一屏只有一个主按钮，用中性色：浅色模式黑底白字，深色模式白底黑字，不用蓝色。和 Mac 大图上的白色主按钮是同一条规则：在所在底色上对比最高。
+- 用在：首页大图的播放、详情页的播放（或卡住时的修复）、空页面的“添加视频”、任务面板的空状态、付费页的“确认付费并发送”、配对页的“打开设置”。其余按钮都不是主按钮。
+- 样式只写在一个共用函数里，真机上发灰时只改那一处。
 
-**横屏**
-- 关闭和标题：在全屏里也能一眼知道在看什么，一下就能退出。
-- 画中画：跟竖屏同一个开关。
-- 后退 / 播放 / 前进：放在屏幕中间，大小 34/52/34，跟系统一样。加载时播放键变成转圈，不和它叠在一起。
-- 字幕气泡：右下角，跟 Apple TV 的位置一样，一个菜单里有字幕、字号、播放速度三项，菜单顺序固定。
-- 退出全屏：在气泡旁边，不用转手机也能回竖屏。
-- 底部整条进度条：横屏最宽的地方留给拖动。
-- 上下渐暗：让白色按钮在亮的画面上也看得清。
-- 控件 3.5 秒后自动隐藏：看视频时画面不被挡；开着旁白时不隐藏。
-- 双指捏合在“适应 / 填满”之间切换：系统手势。
-- 画面上的字幕：最小 16/13 点，留在看得到的画面里，离底部至少 16 点；控件出现时字幕自动往上让。
+**玻璃圆按钮**
+- 浮在内容上的次要按钮（首页的“i”、详情页和播放器的“…”、播放器的关闭 / 画中画 / 全屏）都用系统的玻璃圆按钮：按下反馈和尺寸跟系统一致，不自己拼。
+- 它们是控制层，不是内容，所以用玻璃；封面、卡片、列表行是内容，不用。
 
-**两个方向都有**
-- 双击左半边或右半边快退 / 快进 10 秒，并闪一下提示：跟系统播放器一样。
-- 转圈：等超过 0.4 秒才出现，一开播的短暂等待不会闪。
-- 失败提示：画面变暗，一句话加“重试”。之前已经先悄悄重连过一次，所以只有真的不行才打扰人。
-- 加载时显示封面：第一帧出来之前不是一块黑屏。
-- “正在画中画播放”：说明画面为什么是黑的。
-- 页面一直是深色：跟 Apple TV 和 Infuse 的播放器一样。
+**剩余时间**
+- 只有一种说法：“剩 N 分钟”“剩 1 小时 5 分钟”“剩不到 1 分钟”。看片剩多久和处理剩多久用同一个函数，同一种数值只用一个词，和 Mac 一致。
+- 播放器进度条下面的“−12:30”是时钟读数，不是文字说法，照 TV App 的样子。
+
+**状态用词**
+- 下载中 / 识别中 / 翻译中 / 排队中 / 已暂停 / 需要处理，需要时带百分比（“翻译中 62%”）。需要处理用橙色，是唯一需要人回来的情况。
+- 字幕的叫法在播放器、详情页、添加面板里一致：有语言名就写语言名（双语 / 日语 / 中文 / 关闭），没有才写原文 / 译文。添加面板里是“中文 / 原文 / 不要”。
+- 画面里的字的翻译叫“画面翻译”，和 Mac 同一个词。
+- 卡片灰字是“站点 · 时长 · 字幕语言”；只有详情页的信息行再加短日期。
+- 付费：永远只有“确认付费”这一个入口。继续、重试、从详情页或任务面板点什么，都不算同意付费。
+
+**图标**
+- 全部用系统符号，不画自己的图标。
+- 播放 play.fill；继续和从头播放是 play 和 arrow.counterclockwise；已看是 checkmark.circle，未看是 circle。
+- Mac 正常时不加任何标记；正在连接加橙点；离线换成带斜线的电脑，不靠颜色也能分清。
+- 面板关闭：只用来看的面板右上角是系统的 X；要填写的面板左边“取消”、右边“添加”。
+
+**页面方向与背景**
+- 浏览页只有竖屏；只有播放器能转横屏，退出时自动转回竖屏。
+- 首页大图和详情页封面都铺到屏幕最顶端、压在状态栏下面，16:9 完整不裁切，状态栏那一块由系统把封面模糊延伸填满。开了“降低透明度”时不延伸。封面带字的很多，所以不裁。
 
 
-## 配对与 Mac 状态
+## 首页
 
-- **`iOS/MoongateCompanion/Views/MacStatus.swift`**: rewritten (details in the rationale below).
-- **`Sources/MoongateRemoteKit/RemoteClient.swift`**
-  - `connect` races the ticket and discovery attempts with one 8 s cap. The signature is the same; only the default timeout went from 15 to 8. A connection that arrives late is closed.
-  - Additive: `hello(_:within:)` and `withHardDeadline`.
+- **三个标签（首页 / 资料库 / 搜索）**：三件事——接着看、找已知的、查东西。系统 TabView，往下滑时标签栏缩小，把屏幕让给画面。搜索是系统的搜索标签，单独靠右。
+- **标签栏上方的任务条**：有任务时才出现，不占页面，也不用第四个标签；封面、标题、状态、进度圈，点开看全部。进度圈走完前是强调色，需要处理时变橙色并带感叹号。
+- **右上角“+”**：添加视频是仅次于播放的动作，放在 iOS 放“新建”的位置。Mac 不能接收链接时不显示，不留点不动的按钮。
+- **右上角电脑图标**：Mac 是画面上一切内容的来源，它在不在一眼可见。单独一个胶囊，因为它是状态，不是对视频的操作。细节见“Mac 状态与配对”。
+- **工具栏下的“Mac 未连接 · 重试”长条**：只在离线、而且手机上有缓存的资料库时出现，让人在点播放之前就知道为什么灰；整条是按钮，好点。什么都没缓存时由页面自己的空状态说，不重复。
+- **大图（封面）**：回答“现在看什么”：一个视频、一个按钮。封面完整，铺到屏幕顶端；点封面进详情页。有大图时不写页面标题，大图就是标题；没有大图时才显示大标题“首页”。
+- **标题和灰字（站点 · 时长 · 字幕）**：认得出是哪个视频、有多长，仅此而已。
+- **播放按钮（主按钮）**：写“播放”，有续播位置时写“继续播放 · 剩 47 分钟”，因为这就是此刻要做的决定。放不下时退成“继续播放”。VoiceOver 读“继续播放”，再读剩余时间。
+- **圆形“i”**：到详情页的看得见的入口，玻璃圆按钮。点封面也能进，但封面不像按钮，所以留着它。
+- **没有大图下的“Mac 未连接”**：工具栏的电脑图标已经说了，这里只在起播失败时才写原因，一屏只说一次。
+- **继续观看**：没看完的视频，最近看的在前；卡片灰字写“剩 N 分钟”。
+- **正在处理**：Mac 正在做的视频，卡片上是状态词和进度线，不用去 Mac 上看。
+- **最近添加**：最新的 12 个，默认的浏览方式。
+- **置顶、各标签货架**：去掉大图那个视频以后还有 3 个以上才出；一张卡的货架是噪音。
+- **大图那个视频不再出现在货架里**：同一个视频在一屏出现两次，像出错。
+- **视频不超过 8 个时只有一个两列网格“最近添加”**：视频少时排成几条短货架很碎，一个网格一眼看完；此时标题不带箭头，东西已经全在这里。
+- **货架标题后的箭头**：标题就是进完整列表的按钮，不另放“查看全部”。只有完整列表比货架多、或货架上有 3 张以上时才画箭头，否则只是标题，不给空承诺。
+- **下拉刷新**：离线时下拉就是重新连 Mac。
+- **空状态**：正在连接 Mac（转圈）、Mac 未连接（重试）、还没有视频（添加视频，主按钮）。一句话，最多一个动作，用系统的空状态组件。
 
-## Audit items
-- **Done:** all of Pairing (P0 camera permission, ScrollView, PasteButton, rescanning, start once on screen), all AppModel connection items, the two Stores items, and the pairing strings.
-- **Rescanning the same code:** a code counts each time it comes into view, or when tapped. I did not auto-retry a code that stays in frame, because that would loop the error message.
-- **Skipped, not my files:**
-  - `MainTabs.swift` Home empty state still shows a fixed description instead of the `.offline(reason)` text, so the "update the phone" case reads as a generic offline there.
-  - `App.swift` `onOpenURL` while already paired: failures go to `pairingMessage`, which no main screen shows.
-  - Compact-height two-column pairing layout: browse screens are portrait only now.
-  - Per-chunk stall timeout in `LoopbackBridge` / `RemoteClient.read`: player territory.
-
-## Things the lead should know
-- **`withDeadline` in Transport.swift does not actually time out iroh calls.** The generated iroh binding has no cancellation handler, and a structured task group waits for its body before returning. That is why I added `withHardDeadline` and used it for connect, hello, pair and unpair. Every other call (`library`, `cover`, `subtitles`, `read`, `add`…) still uses the soft one and can hang longer than its stated timeout on a stalled link. Whoever owns Transport.swift could make `withDeadline` call `withHardDeadline`.
-- **`describe` now hides the Mac's specific reasons, as instructed.** In the add flow, `.badRequest` (for example "一次最多添加 50 个链接") becomes "这次没成功，请再试一次". If the add screens need the specific reason, they should handle those codes themselves or the lead should relax the rule for that case.
-- **`macNeedsUpdate` is true whenever the Mac lacks any `HostCapability`.** The dev host, or a Mac host that does not yet advertise all six, will show "请更新 Mac 上的月之门" in the Mac sheet.
-- A newer Mac that sends an unknown capability fails decoding as `badReply`, which reads "请把手机和 Mac 上的月之门都更新到最新". A tolerant decoder in Messages.swift would let the proper "update the phone" path run.
-
-## Build
-- iOS build, last line: `** BUILD SUCCEEDED **`. No errors in files I don't own.
-- `swift test`: `Executed 36 tests, with 0 failures`.
-
-## Needed from other workstreams
-- Nothing is required for my work to function. `LoopbackBridge.restartIfNeeded()` already exists and is called.
-- Optional: the Home and Activity empty states could show `model.isRetrying` or the offline reason.
-
-## RATIONALE
-
-**Pairing screen**
-- **Glyph `laptopcomputer.and.iphone`, tinted, 52 pt:** says without words what is being joined. It is a system symbol, so it matches the rest of iOS; I did not use the app icon because the `.icon` asset cannot be drawn as an image in-app.
-- **Title "连接你的 Mac":** the one thing this screen is for, in large title like Apple onboarding.
-- **One instruction line, "在 Mac 的月之门里打开 设置 › iPhone，扫描那里的二维码":** the only thing a person cannot guess is where the code is. If the Mac removed this phone, the same line says so first.
-- **Square viewfinder, 300 pt, 28 pt corners, directly under the text:** the camera is the primary action, so it is live as soon as permission exists and no "start scanning" button is needed. The system highlights the code.
-- **Spinner over a dimmed viewfinder while pairing:** feedback sits where the eyes already are.
-- **Permission-denied state:** stock `ContentUnavailableView` in the viewfinder's place with "需要相机权限来扫码" and one "打开设置" button, the only prominent button on the screen.
-- **Red message line under the viewfinder:** one sentence, shown only after a failure.
-- **System `PasteButton`, capsule, at the bottom:** the fallback when the camera cannot be used. It is the system control, so there is no paste prompt, it disables itself when the clipboard has no text, and its label is the system's "粘贴". It is last and small because it is secondary.
-- **ScrollView that bounces only when needed:** large text never clips.
-
-**Toolbar Mac button**
-- **Laptop symbol at top trailing:** the Mac is the source of everything on screen, so its state is always one glance away. Tapping opens the Mac sheet.
-- **Symbol changes to `laptopcomputer.slash` when away:** state is readable without colour.
-- **Dot, green when connected and orange while connecting, none when away:** the slash already says "away", so a grey dot would be redundant.
-- **VoiceOver:** label "Mac", value "已连接 / 正在连接 / 未连接".
-
-**Offline notice**
-- **Single glass capsule under the navigation bar:** the library below is a cached copy, and the person should know before tapping play. Glass because it is a control layer, not content.
-- **Whole capsule is the button:** a 44 pt target instead of a small inner button.
-- **Left: slashed laptop + "Mac 未连接":** same symbol as the toolbar, three words.
-- **Right: "重试" in tint, or a small spinner while a background retry runs:** shows that the app is already trying. In the "update the phone" case the text says that and "重试" is hidden, because retrying cannot help.
-
-**Mac sheet**
-- **Medium detent, stock inset `List`:** looks like a system device sheet (Bluetooth / AirPods detail) and has room for large text, unlike the old fixed height.
-- **Navigation title = the Mac's name:** answers "which Mac" without a custom header.
-- **Status row (symbol + one sentence):** "已连接", "连接较慢", "正在连接…", or the real offline reason in plain words. A spinner sits at the trailing edge while connecting or retrying.
-- **"重新连接" row:** shown only when not connected, directly under the reason it addresses.
-- **Section footer, at most one line:** "Mac 和手机连同一个 Wi-Fi 会更快" on a slow path, or "请更新 Mac 上的月之门". It is absent when there is nothing to do.
-- **"解除配对" in its own section, red:** destructive and rare, so it is separated. It asks for confirmation in a system dialog, then shows a spinner in the row and the sheet closes itself; the sheet cannot be swiped away meanwhile.
-- **System close button (X) at top trailing:** standard iOS 26 sheet dismissal with no extra word on screen.
+**卡片**
+- **16:9 封面**：封面原样，不裁。
+- **两行标题 + 一行灰字**：两行放得下大多数标题；高度固定留出，一排卡片保持齐平。
+- **封面底部白线**：看了多少（处理中则是 Mac 做到哪），垫一层暗渐变，亮封面上也看得见。白色而不是强调色，让它像画面的一部分。
+- **一排 1.75 张**：露出下一张的一部分，说明能横滑，不用箭头和圆点。
+- **长按菜单**：有续播位置时是“继续播放”和“从头播放”，没有时只有“播放”；标为已看 / 未看；只在继续观看上有“从继续观看中移除”；查看详情。不能在手机上播的视频不出播放项，菜单里没有会失败的东西。
+- **按下缩小，点开时详情页从这张卡长出来**：知道自己从哪来；开了“减弱动态效果”时卡片变暗而不缩小。
 
 
-## 首页、资料库、搜索
+## 资料库
 
-**Tab bar**
-- 首页 / 资料库 / 搜索 → three jobs: pick up where you left off, find a known video, look something up. Stock `TabView` with the system search tab; it shrinks on scroll so pictures get the screen.
-- Task bar above the tabs → progress is visible from any tab without a fourth tab.
+- **两列网格**：够大，看得清封面上的字；够密，好扫。
+- **没有“今天 / 本周 / 本月 / 更早”分组**：排序已经说明新旧，标题只会把格子拆碎。
+- **右上角“筛选和排序”菜单**：两个系统选择器放在一处——显示（全部 / 未看 / 置顶 / 处理中）和排序（最近添加 / 标题）。人打开资料库是想知道还剩什么没看，所以有“未看”；它指已经做好、还没标为已看的视频。有筛选时图标变实心，列表短了也知道为什么。
+- **“没有未看的视频” + 清除筛选**：一句话，一条出路。
+- **“+”和电脑图标、离线长条**：同首页。
 
-**Toolbar (首页, 资料库)**
-- "+" → the one way to send a new link to the Mac; top right where iOS puts "new". Hidden when the Mac cannot take links, so it is never a dead button.
-- Mac icon → the single place that says whether the Mac is there. It has its own capsule because it is status, not an action on videos.
-- Offline line under the bar → appears only when offline and something is cached, so a person knows why Play is greyed.
 
-**Home**
-- Hero → answers "what do I watch now" with one video and one button. The picture is shown whole because covers carry text. The blurred copy behind ties it to the page instead of sitting as a box.
-- Title and grey line (站点 · 时长 · 字幕) → enough to recognise the video and know how long it is; nothing else.
-- Play button → the only tinted button on the page. It reads 继续播放 with the time left when there is a resume point, because that is the decision being made.
-- "Mac 未连接" under Play → explains a disabled button in three words.
-- Round "i" button → the visible way to the detail page; glass because it is a control over content.
-- 继续观看 → unfinished videos, most recent first; the grey line says how much is left.
-- 正在处理 → what the Mac is working on, with a status word and progress on the picture, so nobody opens the Mac to check.
-- 最近添加 → the newest 12, the default way to browse.
-- 置顶, tag shelves → only with 3 or more videos; a one-card shelf is clutter.
-- Shelf title with chevron → the title is the button to the full list; no separate "查看全部" text.
-- No page title when the hero shows → the hero is the title.
+## 搜索
 
-**Card**
-- 16:9 picture → the cover as made, never cropped.
-- Two-line title, one grey line → two lines fit most titles; space is reserved so rows stay level.
-- White line at the bottom of the picture → how far watched (or how far the Mac is), on a dark fade so it shows on bright covers.
-- 1.75 cards per row → the cut-off card shows the row scrolls, with no arrows or dots.
-- Long-press menu → 播放, 从头播放 (only with a resume point), 标为已看 / 标为未看, 从继续观看中移除 (only on that shelf), 查看详情. Play items are hidden for videos that cannot play, so nothing in the menu can fail.
-- Press shrink and zoom into detail → the page grows out of the card that was touched; with Reduce Motion the card dims instead of shrinking.
-
-**资料库**
-- Two-column grid → large enough to read cover text, dense enough to scan.
-- 今天 / 本周 / 本月 / 更早 headings → shown only when sorted by date and more than one group exists.
-- One filter-and-sort menu → two system pickers in one place. The icon fills while a filter is on, so a short list explains itself.
-- "没有…的视频" plus 清除筛选 → one line, one way out.
-
-**搜索**
-- Prompt 搜索视频 → says what is searched.
-- 最近添加 before typing → something to tap instead of an empty page.
-- "没有找到“…”" → one line, in Chinese rather than the system's possibly English text.
-
-**Empty states (all tabs)**
-- 正在连接 Mac (spinner), Mac 未连接 with 重试, 还没有视频 with 添加视频 → one line and at most one action each, using the system's `ContentUnavailableView`.
+- **搜索框始终显示在标题下面**：这一页只用来打字，一打开标签框就在，不用先下拉才露出来。提示语“搜索视频”，说明搜的是什么。
+- **列表行（120 点宽 16:9 缩略图 + 两行标题 + 一行灰字）**：找一个具体的视频时竖排扫得快，键盘挡住的也少。长按菜单和卡片一样。
+- **输入前：“最近添加”6 行和“标签”**：版式和结果一样，输入前后不跳；记不清名字的人可以按标签找，点标签进那个标签的完整列表。
+- **匹配标题、站点、标签**：这是人记一个视频的三种方式。
+- **“没有找到‘…’”**：一句话，中文，不用系统可能是英文的默认文字。
+- **还没有视频时**：显示和首页同样的空状态。
+- **没有按字幕内容搜索**：要手机和 Mac 的协议先加数据，本轮不做，也不放点不动的入口。
 
 
 ## 详情页
 
-- **Blurred dark backdrop behind the artwork** → lets the cover sit whole at 16:9 without a hard edge under the navigation bar. It is dark only there so the cover reads like a screen; it fades so the page below stays the system background.
-- **Artwork, full width, uncropped** → the one thing that identifies the video. Thumbnails often carry burned-in text, so cropping would cut words.
-- **Title (title2 bold, up to 3 lines, leading)** → confirms what you opened. Video titles are long, and three lines avoid truncating most of them.
-- **Info line (站点 · 时长 · 添加日期)** → the three facts people use to recognise a video and decide whether they have time for it. Secondary colour so it never competes with the title.
-- **Badges (at most 3, outlined capsules)** → what you get when you press Play: which subtitle languages, whether it is sharper than usual, whether on-screen text is translated. Outlined and small so they read as labels, not buttons.
-- **Play button (the only tinted control, full width up to 360)** → the one thing most people come here to do. It says 继续播放 plus the time left when there is a resume point, so nobody has to guess where it will start.
-- **Thin progress line under Play** → shows how far in you are at a glance. Stock ProgressView in a neutral tint, so it is not mistaken for a second control.
-- **"…" menu (glass circle beside Play)** → holds the rare actions (从头播放, 标为已看 / 未看, 查看字幕全文) so they don't take screen space. It is a stock Menu in the place the TV app puts it.
-- **Line under Play (cannot play / Mac 未连接 + 重试)** → appears only when Play is grey, says why in one sentence and offers the one useful action.
-- **正在处理 card** → when the Mac is still working, this replaces guessing: the stage word, percent, time left, and the same controls as the task list. It is a plain filled card (no glass) because it is content.
-- **信息 list** → for looking something up (来源, 时长, 添加时间, 字幕, 画质, 标签). Footnote size with stock LabeledContent rows and dividers; unknown rows are left out so there are no blanks.
-- **更多视频 shelf** → gives the page somewhere to go next, as in the TV app. Same site first because that is the most likely next pick; it is hidden when there is nothing to show.
-- **Transcript sheet (medium / large detents, behind the menu)** → 七月 asked for the text to stay off the page. As a sheet it can be skimmed at half height, and tapping a line plays from there.
-- **Time column in the transcript** → tells you where a line sits. Monospaced digits and a fixed minimum width keep the text column aligned.
-- **"这个视频已不在 Mac 上"** → stock ContentUnavailableView for the case where the video was deleted while the page was open.
+- **封面铺到屏幕顶端**：和首页大图同一种做法，完整不裁切，状态栏下由系统模糊延伸；下拉时不会露出黑块。
+- **滚动后才出现的导航栏标题**：页内标题滚到栏下面以后才淡入一行标题，同时导航栏边缘变成实边。返回按钮不再压住标题，人也随时知道在看哪个视频。
+- **标题（最多 3 行）**：确认打开的是它。视频标题常常很长，3 行放得下大多数。
+- **信息行（站点 · 时长 · 短日期）**：三件认视频的事。今年的日期写“12月14日”，往年带年份。灰色，不和标题抢。
+- **标签胶囊（最多 3 个，描边）**：按下播放会得到什么：字幕语言（“中日双语”）、是不是 4K / 2K、有没有画面翻译。小而描边，读起来是标签，不是按钮。
+- **播放按钮（主按钮）**：整页唯一的主按钮，宽度最多 360。有续播位置时写“继续播放 · 剩 47 分钟”，放不下退成“继续播放”。
+- **按钮下面的细进度线**：看到哪了，一眼可见；用主文字色，不会被当成第二个控件。剩余时间已经写在按钮上，所以这里不再加第二行字。
+- **圆形“…”（紧贴主控件右边）**：不常用的动作都收在这里，按用途分组：从头播放、标为已看 / 未看、字幕全文、处理中的暂停 / 继续 / 取消。付费永远不在菜单里。
+- **按钮下面的一行灰字**：只在播放按钮是灰的时候出现，说明原因：不能播的原因，或“Mac 未连接 · 重试”；正在连接时写“正在连接 Mac…”。
+- **处理中**：没有能播的文件时，播放按钮的位置换成状态：“翻译中 62%”加“剩 3 分钟”，下面一条进度；暂停或排队时进度条变灰、不动，不让停住的任务看起来在动。已经能播时，只在播放按钮下面加一行灰字“翻译中 62% · 剩 3 分钟”。
+- **卡住了**：没有能播的内容时，原因和唯一的那一步（修复并重试、登录后重试等）放在首屏主按钮的位置；已经能播时退到播放按钮下面、用普通按钮，一屏不出现两个主按钮。Mac 没给可做的事时只写橙色的“需要在 Mac 上处理”，不放点不动的按钮。
+- **更多视频**：放在首屏之后、信息之前，看完最常见的下一步是接着看相关的。和当前视频共用一个标签、且该标签下有 3 个以上时，这排直接用标签名当标题，点标题能看全部；否则按共同标签、同一站点、最新排，最多 10 个。不到 3 个整排不出。
+- **信息**：来源、时长、添加时间（完整日期）、字幕（“日语 · 中文”）、标签，用系统的行样式，字号小一点。不知道的行直接不出现，没有空白。没有“画质”一行，普通人用不上。
+- **字幕全文面板（半屏 / 全屏，从“…”进）**：七月要文字不占页面。半高就能扫一眼，点一行从那里开始播。每行左边的时间让人知道它在哪。标题叫“字幕全文”，和菜单项同名；只用来看，用系统 X 关闭。
+- **视频被删后自动返回**：连着 Mac 时视频从资料库消失，页面就回到来的地方，和 Mac 一致。“这个视频已不在 Mac 上”只留给直接打开一个本来就不存在的视频。
 
 
-## 添加视频与进度
+## 播放器
 
-**添加视频（半屏面板）**
-- **右上角"+"**：加视频是仅次于播放的动作，放在每页都在的位置；Mac 不能接收时不显示。
-- **系统粘贴按钮**：剪贴板里有链接时才出现，用系统控件就不会弹"允许粘贴"。
-- **链接输入框 + 每条链接一行**：一眼确认认出了几条、来自哪个站；认不出的只在底部说一句。
-- **字幕三选一（分段控件）**：唯一必须做的决定，默认用 Mac 上次的选择，所以多数时候不用碰。
-- **"更多选项"收起**：画质、翻译语言、压进画面是少数人才改的，不该占首屏。
-- **"发送到 Mac"**：唯一的主按钮，说清楚东西去哪。
-- **付费单独一页**：花钱必须是独立的一次点击；列出步骤和服务商，旁边给不花钱的出路。
+页面一直是深色，跟 Apple TV 和 Infuse 一样。竖屏是一页“看视频”，横屏是全屏画面加浮在上面的控件；同一棵视图，转屏时画面不断。
 
-**进度**
-- **标签栏上方的一条**：有任务时才出现，不占页面；封面、标题、状态、圆环，点开看全部。
-- **列表每行**：封面认视频，一行状态说到哪一步、还剩多久，进度条只在真的在动时出现。
-- **暂停、取消两个圆按钮**：只显示 Mac 允许的动作；取消要再确认，因为会丢已下载的部分。
-- **需要你处理的排最前、用橙色**：这是唯一需要人回来的情况。
-- **"确认付费"独立于"继续"**：继续和重试永远不算同意付费。
+**竖屏**
+- **画面角上的按钮**：左上“向下箭头”（关闭），右上“画中画”和“全屏”。竖屏顶栏只放两三个按钮，白占一条，收进画面角上，和 Apple TV 竖屏一样；画面只有约 220 点高，所以用常规尺寸的玻璃圆钮，字幕在画面底部，不会被它们挡住。
+  - 向下箭头和下滑关闭是一个意思，跟 Apple Music 一样。
+  - 画中画是系统播放器的惯例，设备不支持时不显示。
+  - 全屏：锁了方向的人也能进。先锁定方向再请求转屏，转好以后才放开，所以不会弹回去。
+- **角上按钮下的浅色渐变（64 点）**：让白色按钮在亮画面上也看得清，只垫按钮那一条。
+- **按钮随控件显示和隐藏**：播放 3.5 秒后淡出，点一下画面再出来；开着旁白时不隐藏。
+- **标题（两行）和站点（一行灰字）**：说明在看什么、来自哪里，像 Music 的歌名和歌手。长日文标题压成一行认不出，所以真的显示两行。不放时长和字幕语言，进度条和字幕切换已经说了。
+- **进度条**：拖动时变粗并有轻触感；下面左边已播、右边“−剩余”，照 TV App 的样子。
+- **后退 10 秒 / 播放·暂停 / 前进 10 秒**：和系统播放器同样的步长，中间的播放键最大。
+- **字幕分段切换（双语 / 日语 / 中文 / 关闭）**：不用进全屏、一下就能换字幕，按语言命名，跟 Apple TV 一样。只有一种可选时不显示。
+- **“…”圆钮（在字幕切换右边）**：字号（小 / 标准 / 大）直接一排，播放速度（0.75× 到 2×）收一层、行里显示当前速度。速度不是文字设置，所以和字号分开；没有字幕时里面只有播放速度。图标是三点，不是“Aa”：“Aa”会让人以为只管字号，找不到速度。
+- **滚动字幕**：像 Music 的歌词，正在说的那句最亮、稍大，其余变暗；点一句就跳过去，有轻触感；手动滑开就不再自动跟随。原文在上、译文在下。上下边用固定高度淡出（32 / 48 点），不会有半截字露在切换条下面。
+- **“回到当前”**：只在滑开以后出现，点一下回到正在说的那句。
+- **接下来**：没有字幕或字幕关了的时候，下面不留空，最多列 6 个能播的视频：看了一半的在前，然后是最新没看过的，点一下直接换着播。
+- **模糊封面背景**：让页面有这个视频的颜色，像 Music 的“正在播放”。
+
+**横屏**
+- **左上关闭（×）、标题、右上画中画和退出全屏**：管窗口的按钮都在上面，管内容的在下面，和系统一样好记；全屏里也一眼知道在看什么，一下就能退出。退出全屏不用转手机，手机横着拿时会先留在竖屏，等转手机再放开。
+- **中间后退 / 播放 / 前进**：大小 34 / 52 / 34，跟系统一样。加载时播放键变成转圈，不和它叠在一起。加了浅阴影。
+- **右下字幕气泡 + “…”**：气泡只放字幕选择，位置和 Apple TV 一样，没有可选字幕时不显示；“…”和竖屏同一个，里面是字号和播放速度。
+- **底部整条进度条**：横屏最宽的地方留给拖动。
+- **压暗层（30% 黑）+ 上下渐暗**：控件出现时整个画面压暗一点，白色按钮在亮画面上也看得清，和系统播放器一样；一起在 0.2 秒内淡入淡出。
+- **控件 3.5 秒后自动隐藏**：看视频时画面不被挡；开着旁白时不隐藏。
+- **双指捏合在“适应 / 填满”之间切换**：系统手势，只在横屏。
+- **画面上的字幕**：最小 16 / 13 点，留在看得到的画面里，离底部至少 16 点；控件出现时往上让。
+
+**两个方向都有**
+- **手势层只盖在画面上，在所有按钮下面**：按钮总是先拿到点击，不用等双击判定。单击立刻显示 / 隐藏控件；双击左半边或右半边快退 / 快进 10 秒，闪一下提示，控件保持第一下之前的样子，跟系统播放器一样。
+- **转圈**：等超过 0.4 秒才出现，一开播的短暂等待不会闪。
+- **失败提示**：画面变暗，一句话加“重试”。之前已经悄悄重连过一次，所以只有真的不行才打扰人；连不上 Mac 时一句话说清。
+- **加载时显示封面**：第一帧出来之前不是一块黑屏。
+- **“正在画中画播放”**：说明画面为什么是黑的。
+- **没有 AirPlay 按钮**：视频经手机本机转发，电视拿不到画面；声音想换到耳机或音箱，用控制中心。
+
+
+## 添加视频
+
+- **半屏面板，右上“添加”、左上 X**：新建类面板的 iOS 26 惯例。按钮在导航栏里，不再和表单、键盘抢底部。用“添加”两个字，不用对勾，和“+ / 添加视频”对得上；发送中原地变转圈。没有底部发送条。
+- **顶部的“Mac 未连接 · 重试”（或“正在连接 Mac”）**：“添加”点不了的原因和出路放在表单最上面。连接正常时这一组不出现；连上了但 Mac 太旧不能从手机添加时，这里写“请更新”。
+- **系统粘贴按钮**：剪贴板里有链接时才出现；用系统控件就不会弹“允许粘贴”。
+- **链接输入框（可多行）+ 清空**：一次可以贴很多条；有内容时才有清空。
+- **链接下方的识别行**：只有一条、而且没问题时，只写“YouTube”加链接图标，说“认出来了”，网址已经在框里。多条或有问题时展开成每条一行（站点、短地址、橙色的问题）。
+- **链接下方的灰字**：发送失败原因、有几行不是链接、“发送其余 N 个”，都在说“按添加会发生什么”，紧贴链接，键盘弹起时也看得见。
+- **字幕分段（中文 / 原文 / 不要）**：唯一必须做的决定，默认用 Mac 上次的选择，多数时候不用碰。组标题已经写了“字幕”，每段不重复；叫法和播放器一致。字号最大时改成竖排，三段放得下。
+- **“翻译成”、“画质”直接成行**：每个选项直接写它是什么，不藏进折叠组；可选项超过一个时才出现。没有“字幕压进画面”开关：手机上随时能切字幕，沿用 Mac 记住的设置。
+- **读不到选项时显示转圈，不出提示**：人什么也做不了，界面上就不放；Mac 重新连上后自动再读一次。
+- **付费页（从“添加”推出的一页）**：花钱必须是单独的一次点击，列出步骤和服务商，旁边给不花钱的出路。
+  - 标题就是“这次会用到付费服务”，问题本身，没有图标和大标题；这样步骤和两个按钮能放进半屏，不用滚动。步骤超过 3 个才拉满屏。
+  - 服务商名写成步骤列表的组标题，因为谁收钱就写在他负责的步骤上面；多个视频时脚注写“每个都会用到”。
+  - “确认付费并发送”是主按钮，必须单独点一次才算同意；“只下载视频”（有翻译步骤时写“不翻译，只下载视频”）是玻璃按钮，是不花钱的出路。这页的两个按钮在页面底部，因为它是推出来的一页，没有东西和它们打架。
+
+
+## 正在处理
+
+- **标签栏上方的一条**：见首页。点开是半屏面板，可拉到全屏，用系统分组底色：这份列表要读字、按按钮，干净的底色比透出后面的内容更重要。右上 X 关闭。
+- **一个分组，每行一个视频**：左边 96 点宽封面认视频，中间标题、一行状态（含剩余时间）、进度条（只在真的在动时出现），右边只放一个最常用的圆按钮：暂停，暂停后是继续；只会等待而且只能重试的任务显示重试。一行一件事。
+- **需要你处理的排最前、状态用橙色**：这是唯一需要人回来的情况。它们的操作按钮（确认付费、选字幕来源、登录、修复并重试、失败重试）在行下面，不在右边圆钮里。
+- **取消和移除放进左滑和长按**：用得少，还会丢掉已下载的部分。先弹“取消这个视频？”，说明已下载的部分会丢失，再发。左滑按钮是红色，但不用“删除”角色，免得没确认就把这一行先划走。
+- **“确认付费”独立于“继续”**：继续和重试永远不算同意付费；要花钱的动作先弹“确认付费 / 不付费”。
+- **“Mac 需要修复一下才能继续”**：普通人不知道“组件”指什么，所以不用这个词。
+- **空状态：“都处理完了” + 添加视频（主按钮）**：一句话说清；空页面上唯一能做的事就是主按钮。连不上 Mac 时是“Mac 未连接 + 重试”。
+
+
+## Mac 状态与配对
+
+**工具栏的电脑图标（首页、资料库）**
+- **电脑图标，点开是菜单**：一个状态加两个很少用的操作，菜单就够了，不用弹整张面板。
+- **离线换成带斜线的电脑**：不靠颜色也能看出状态。**正在连接带一个橙点**；连接正常什么标记也不加，因为不需要。
+- **菜单里**：组标题是 Mac 的名字，回答“哪台 Mac”；第一行是灰色的、不能点的状态（已连接 / 连接较慢 / 正在连接… / 离线原因），可带一行提示（“Mac 和手机连同一个 Wi-Fi 会更快”或“请更新 Mac 上的月之门”）；没连上时才有“重新连接”；“解除配对”（红色）单独一组，点了先在系统对话框里确认。菜单行没有图标，文字对齐。
+- **VoiceOver**：标签“Mac”，值是状态。
+- **工具栏下的离线长条**：见首页；手机太旧读不懂 Mac 时写“请更新手机上的月之门”，此时不放“重试”，因为重试没用。
+
+**配对页（第一次打开，或被 Mac 移除后）**
+- **大标题“连接你的 Mac”**：这一页只做一件事。被 Mac 移除过时标题直接写“重新连接 Mac”，不另写一行解释。
+- **一句说明“在 Mac 上打开 月之门 › 设置 › iPhone”**：唯一猜不到的是码在哪。没有顶部图标，取景框往上提，取景框本身就是说明。
+- **正方形取景框（300 点，圆角 28）**：相机是主操作，有权限就直接开着，不要“开始扫描”按钮；系统会高亮二维码。配对时变暗并转圈，反馈在眼睛已经在看的地方。
+- **没有相机权限时**：取景框的位置换成系统空状态“需要相机权限来扫码”，一个“打开设置”主按钮，是这页唯一的主按钮。这部手机不能扫码时只写一句。
+- **取景框下的红字**：一句话，失败以后才出现。
+- **底部系统“粘贴”按钮（胶囊）**：相机用不了时的退路。系统控件所以没有粘贴提示，剪贴板没有文字时自己变灰。放在最后、做得小，因为是次要路径。
+- **整页可滚动，只在需要时回弹**：大字号下不会被裁掉。

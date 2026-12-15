@@ -15,13 +15,15 @@ struct ActivityView: View {
                 .navigationTitle("正在处理")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") { dismiss() }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(role: .close) { dismiss() }
                     }
                 }
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        // A list to read and act on: a plain ground, not what lies behind.
+        .presentationBackground(Color(.systemGroupedBackground))
         .sheet(isPresented: $showingAdd) { AddLinkSheet() }
     }
 
@@ -29,11 +31,10 @@ struct ActivityView: View {
         let tasks = ordered
         if !tasks.isEmpty {
             List {
-                ForEach(tasks) { task in
-                    Section { TaskRow(task: task) }
+                Section {
+                    ForEach(tasks) { TaskRow(task: $0) }
                 }
             }
-            .listSectionSpacing(.compact)
             .animation(reduceMotion ? nil : .default, value: tasks.map(\.id))
         } else {
             switch model.link {
@@ -48,11 +49,11 @@ struct ActivityView: View {
                 }
             case .online:
                 ContentUnavailableView {
-                    Label("Mac 现在没有在处理的视频", systemImage: "checkmark.circle")
+                    Label("都处理完了", systemImage: "checkmark.circle")
                 } actions: {
                     if model.can(.add) {
                         Button("添加视频") { showingAdd = true }
-                            .buttonStyle(.glassProminent)
+                            .primaryButton()
                     }
                 }
             }
@@ -75,32 +76,92 @@ struct ActivityView: View {
     }
 }
 
+/// One video per row: what it is and how far along on the left, the one
+/// control used often on the right. Cancel is in the swipe and the long
+/// press, because it is rare and loses what was downloaded.
 private struct TaskRow: View {
+    @Environment(AppModel.self) private var model
     let task: RemoteTask
+    @State private var request: RemoteTask.Action?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 12) {
-                TaskThumbnail(task: task, width: 112, radius: 8)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(task.title)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(2)
-                    Text(TaskWording.statusLine(task))
-                        .font(.footnote)
-                        .foregroundStyle(TaskWording.needsPerson(task) ? Color.orange : Color.secondary)
-                        .lineLimit(2)
-                    if TaskWording.isMoving(task), let progress = task.progress {
-                        ProgressView(value: min(max(progress, 0), 1))
-                            .padding(.top, 4)
+            HStack(alignment: .center, spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
+                    TaskThumbnail(task: task, width: 96, radius: 8)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(task.title)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(2)
+                        Text(TaskWording.statusLine(task))
+                            .font(.footnote)
+                            .monospacedDigit()
+                            .foregroundStyle(TaskWording.needsPerson(task) ? Color.orange : Color.secondary)
+                            .lineLimit(2)
+                        if TaskWording.isMoving(task), let progress = task.progress {
+                            ProgressView(value: min(max(progress, 0), 1))
+                                .padding(.top, 4)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                rowButton
             }
-            .accessibilityElement(children: .combine)
-            TaskControls(task: task)
+            TaskControls(task: task, showsTransport: false)
         }
         .padding(.vertical, 4)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            // No destructive role: that would take the row away before the
+            // person has answered "取消这个视频？".
+            if let stop {
+                Button(stop.title, systemImage: stop.symbol) { request = stop.action }
+                    .tint(.red)
+            }
+        }
+        .contextMenu {
+            TaskTransportButtons(task: task, request: $request)
+            if let stop, stop.action == .remove {
+                Button(stop.title, systemImage: stop.symbol, role: .destructive) { request = .remove }
+            }
+        }
+        .taskActionConfirmations(task: task, request: $request)
+    }
+
+    private func has(_ action: RemoteTask.Action) -> Bool { task.actions.contains(action) }
+
+    /// Only for a task that is just moving or waiting: anything that needs
+    /// the person has its own buttons under the row.
+    private var quiet: Bool { task.attention == nil && task.state != .failed }
+
+    /// Pause while it runs, continue while it is paused; retry for a task
+    /// that waits and offers nothing else.
+    private var rowAction: (action: RemoteTask.Action, symbol: String, title: String)? {
+        guard model.can(.control), quiet else { return nil }
+        if has(.pause) { return (.pause, "pause.fill", "暂停") }
+        if has(.resume) { return (.resume, "play.fill", "继续处理") }
+        if has(.retry) { return (.retry, "arrow.clockwise", "重试") }
+        return nil
+    }
+
+    @ViewBuilder private var rowButton: some View {
+        if let rowAction {
+            Button(rowAction.title, systemImage: rowAction.symbol) { request = rowAction.action }
+                .labelStyle(.iconOnly)
+                .font(.body.weight(.semibold))
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.circle)
+                .controlSize(.regular)
+        }
+    }
+
+    /// Cancel, or remove for a quiet task that cannot be cancelled (a
+    /// failed or stuck one shows remove under the row already).
+    private var stop: (action: RemoteTask.Action, symbol: String, title: String)? {
+        guard model.can(.control) else { return nil }
+        if has(.cancel) { return (.cancel, "xmark", "取消处理") }
+        if quiet, has(.remove) { return (.remove, "trash", "移除") }
+        return nil
     }
 }
 
@@ -110,15 +171,20 @@ private struct TaskRow: View {
 /// list and the detail page. Only actions in `task.actions` appear. Payment
 /// is never approved by continue or retry: only a button that says 确认付费
 /// sends that yes.
+///
+/// `showsTransport: false` leaves out pause, continue and cancel (a host
+/// puts them in a menu with `TaskTransportButtons`) and keeps only the part
+/// that needs the person. `prominent: true` makes that part's main action
+/// the screen's primary button.
 struct TaskControls: View {
     @Environment(AppModel.self) private var model
     let task: RemoteTask
+    var showsTransport: Bool = true
+    var prominent: Bool = false
 
+    @State private var request: RemoteTask.Action?
     @State private var sending: RemoteTask.Action?
     @State private var failure: String?
-    /// A paid action waiting for its yes in the dialog.
-    @State private var paidQuestion: RemoteTask.Action?
-    @State private var askingCancel = false
 
     var body: some View {
         if hasContent {
@@ -129,7 +195,14 @@ struct TaskControls: View {
                 case .login?: loginBlock
                 case .components?: componentsBlock
                 case nil:
-                    if task.state == .failed { failedBlock } else { transportButtons }
+                    if task.state == .failed {
+                        failedBlock
+                    } else if showsTransport {
+                        transportButtons
+                    } else if task.state == .waiting {
+                        // Why it waits, even where the transport lives in a menu.
+                        messageLine
+                    }
                 }
                 if let failure {
                     Text(failure)
@@ -139,19 +212,7 @@ struct TaskControls: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .confirmationDialog(paidTitle, isPresented: askingPaid, titleVisibility: .visible, presenting: paidQuestion) { action in
-                Button("确认付费") { send(action, confirming: plan(for: action)) }
-                Button("不付费", role: .cancel) {}
-            } message: { action in
-                Text(plan(for: action).map { RemoteWording.paidSummary(steps: $0.steps, service: $0.service) }
-                     ?? "确认后 Mac 才会继续处理这个视频。")
-            }
-            .confirmationDialog("取消这个视频？", isPresented: $askingCancel, titleVisibility: .visible) {
-                Button("取消这个视频", role: .destructive) { send(.cancel) }
-                Button("继续处理", role: .cancel) {}
-            } message: {
-                Text("已经下载的部分会丢失")
-            }
+            .modifier(TaskActionHandling(task: task, request: $request, sending: $sending, failure: $failure, alertsFailure: false))
             .onChange(of: task.state) { failure = nil }
             .onChange(of: task.attention) { failure = nil }
         }
@@ -161,8 +222,12 @@ struct TaskControls: View {
     private func has(_ action: RemoteTask.Action) -> Bool { task.actions.contains(action) }
 
     private var hasContent: Bool {
-        task.attention != nil || failure != nil || (canControl && !task.actions.isEmpty)
-            || (task.state == .failed && task.message != nil)
+        if task.attention != nil || failure != nil { return true }
+        if task.state == .failed {
+            return task.message != nil || (canControl && (has(.retry) || has(.remove)))
+        }
+        if task.state == .waiting && task.message != nil { return true }
+        return showsTransport && canControl && !task.actions.isEmpty
     }
 
     // MARK: Blocks
@@ -170,7 +235,7 @@ struct TaskControls: View {
     private var paidBlock: some View {
         VStack(alignment: .leading, spacing: 10) {
             notice("需要确认付费才能继续", systemImage: "exclamationmark.circle.fill")
-            if let plan = plan(for: .confirmPaid) {
+            if let plan = TaskActionHandling.plan(for: .confirmPaid, of: task, in: model) {
                 Text(RemoteWording.paidSummary(steps: plan.steps, service: plan.service))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -181,7 +246,7 @@ struct TaskControls: View {
                 HStack(spacing: 10) {
                     // Resume and retry are never offered here: the Mac would
                     // take them as a yes to pay.
-                    if has(.confirmPaid) { textButton(.confirmPaid, "确认付费", prominent: true) }
+                    if has(.confirmPaid) { textButton(.confirmPaid, "确认付费", main: true) }
                     stopButton
                 }
             } else {
@@ -218,7 +283,7 @@ struct TaskControls: View {
             notice("需要在 Mac 上登录这个网站后再试", systemImage: "person.crop.circle.badge.exclamationmark")
             if canControl {
                 HStack(spacing: 10) {
-                    if has(.retry) { textButton(.retry, "重试") }
+                    if has(.retry) { textButton(.retry, "重试", main: true) }
                     stopButton
                 }
             }
@@ -227,10 +292,10 @@ struct TaskControls: View {
 
     private var componentsBlock: some View {
         VStack(alignment: .leading, spacing: 10) {
-            notice("Mac 上的组件需要修复", systemImage: "wrench.and.screwdriver")
+            notice("Mac 需要修复一下才能继续", systemImage: "wrench.and.screwdriver")
             if canControl {
                 HStack(spacing: 10) {
-                    if has(.retry) { textButton(.retry, "修复并重试") }
+                    if has(.retry) { textButton(.retry, "修复并重试", main: true) }
                     stopButton
                 }
             } else {
@@ -244,7 +309,7 @@ struct TaskControls: View {
             messageLine
             if canControl {
                 HStack(spacing: 10) {
-                    if has(.retry) { textButton(.retry, "重试") }
+                    if has(.retry) { textButton(.retry, "重试", main: true) }
                     if has(.remove) { textButton(.remove, "移除", role: .destructive) }
                 }
             }
@@ -267,10 +332,11 @@ struct TaskControls: View {
         }
     }
 
-    /// Cancel when the task can be cancelled, else remove.
+    /// Cancel when the task can be cancelled, else remove. Without the
+    /// transport, cancel lives in the host's menu.
     @ViewBuilder private var stopButton: some View {
         if has(.cancel) {
-            textButton(.cancel, "取消")
+            if showsTransport { textButton(.cancel, "取消") }
         } else if has(.remove) {
             textButton(.remove, "移除", role: .destructive)
         }
@@ -301,8 +367,10 @@ struct TaskControls: View {
 
     // MARK: Buttons
 
+    /// `main` marks the block's one way forward; it becomes the primary
+    /// button when the host asks for `prominent`.
     @ViewBuilder
-    private func textButton(_ action: RemoteTask.Action, _ title: String, prominent: Bool = false, role: ButtonRole? = nil) -> some View {
+    private func textButton(_ action: RemoteTask.Action, _ title: String, main: Bool = false, role: ButtonRole? = nil) -> some View {
         let button = Button(role: role) { tap(action) } label: {
             ZStack {
                 Text(title).opacity(sending == action ? 0 : 1)
@@ -310,12 +378,11 @@ struct TaskControls: View {
             }
             .font(.subheadline.weight(.semibold))
         }
-        .controlSize(.large)
         .disabled(sending != nil)
-        if prominent {
-            button.buttonStyle(.borderedProminent)
+        if main && prominent {
+            button.primaryButton()
         } else {
-            button.buttonStyle(.bordered)
+            button.buttonStyle(.bordered).controlSize(.large)
         }
     }
 
@@ -335,28 +402,130 @@ struct TaskControls: View {
         .accessibilityLabel(title)
     }
 
-    // MARK: Sending
-
     private func tap(_ action: RemoteTask.Action) {
-        switch action {
-        case .cancel:
-            askingCancel = true
-        case .confirmPaid:
-            // The button itself says 确认付费 next to what it pays for: that
-            // is the explicit yes.
-            send(.confirmPaid, confirming: plan(for: .confirmPaid))
-        default:
-            if task.paidActions.contains(action) {
-                paidQuestion = action
-            } else {
-                send(action)
+        if action == .confirmPaid {
+            // The button itself says 确认付费 right under what it pays for:
+            // that is the explicit yes, so it sends without a second ask.
+            guard sending == nil else { return }
+            sending = .confirmPaid
+            failure = nil
+            let task = self.task
+            Task {
+                defer { sending = nil }
+                let plan = TaskActionHandling.plan(for: .confirmPaid, of: task, in: model)
+                if case let .failed(message) = await TaskActionHandling.perform(.confirmPaid, task: task, plan: plan, model: model) {
+                    failure = message
+                }
+            }
+        } else {
+            request = action
+        }
+    }
+}
+
+/// Pause, continue and cancel as plain buttons, for a Menu, a contextMenu
+/// or swipe actions. Only what `task.actions` offers appears. Tapping one
+/// sets `request`; the host's `taskActionConfirmations(task:request:)`
+/// asks and sends.
+struct TaskTransportButtons: View {
+    @Environment(AppModel.self) private var model
+    let task: RemoteTask
+    @Binding var request: RemoteTask.Action?
+
+    var body: some View {
+        if model.can(.control) {
+            if task.actions.contains(.pause) {
+                Button("暂停", systemImage: "pause") { request = .pause }
+            }
+            if task.actions.contains(.resume) {
+                Button("继续处理", systemImage: "play") { request = .resume }
+            }
+            if task.actions.contains(.cancel) {
+                Button("取消处理", systemImage: "xmark", role: .destructive) { request = .cancel }
             }
         }
     }
+}
 
-    /// What the action pays for, from the newest copy of the task.
-    private func plan(for action: RemoteTask.Action) -> RemoteTask.PaidPlan? {
-        (model.tasks.first { $0.id == task.id } ?? task).paidPlan(for: action)
+extension View {
+    /// Answers a task action set in `request`: cancel asks "取消这个视频？",
+    /// anything that costs money asks 确认付费 / 不付费, the rest is sent
+    /// straight away. A failure shows in an alert.
+    func taskActionConfirmations(task: RemoteTask, request: Binding<RemoteTask.Action?>) -> some View {
+        modifier(TaskActionConfirmations(task: task, request: request))
+    }
+}
+
+/// Holds the sending state for a host that has no row of buttons to show
+/// it in.
+private struct TaskActionConfirmations: ViewModifier {
+    let task: RemoteTask
+    @Binding var request: RemoteTask.Action?
+    @State private var sending: RemoteTask.Action?
+    @State private var failure: String?
+
+    func body(content: Content) -> some View {
+        content.modifier(TaskActionHandling(task: task, request: $request, sending: $sending, failure: $failure, alertsFailure: true))
+    }
+}
+
+/// The one place that decides how a task action is asked for and sent.
+/// Continue and retry are never taken as a yes to pay: an action that
+/// costs money goes out only from the 确认付费 button, with the plan the
+/// person saw.
+private struct TaskActionHandling: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let task: RemoteTask
+    @Binding var request: RemoteTask.Action?
+    @Binding var sending: RemoteTask.Action?
+    @Binding var failure: String?
+    let alertsFailure: Bool
+
+    /// A paid action waiting for its yes in the dialog, with the plan the
+    /// dialog shows. The yes sends exactly that plan; if the Mac now wants
+    /// more, it refuses and the dialog asks again with the new one.
+    @State private var paidQuestion: PaidQuestion?
+
+    private struct PaidQuestion {
+        let action: RemoteTask.Action
+        let plan: RemoteTask.PaidPlan?
+    }
+    @State private var askingCancel = false
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: request) { _, action in
+                guard let action else { return }
+                request = nil
+                handle(action)
+            }
+            .confirmationDialog(paidTitle, isPresented: askingPaid, titleVisibility: .visible, presenting: paidQuestion) { question in
+                Button("确认付费") { send(question.action, confirming: question.plan) }
+                Button("不付费", role: .cancel) {}
+            } message: { question in
+                Text(question.plan.map { RemoteWording.paidSummary(steps: $0.steps, service: $0.service) }
+                     ?? "确认后 Mac 才会继续处理这个视频。")
+            }
+            .confirmationDialog("取消这个视频？", isPresented: $askingCancel, titleVisibility: .visible) {
+                Button("取消这个视频", role: .destructive) { send(.cancel) }
+                Button("继续处理", role: .cancel) {}
+            } message: {
+                Text("已经下载的部分会丢失")
+            }
+            .alert(failure ?? "", isPresented: alertShown) {
+                Button("好", role: .cancel) {}
+            }
+    }
+
+    private func handle(_ action: RemoteTask.Action) {
+        let current = Self.current(task, in: model)
+        if action == .cancel {
+            askingCancel = true
+        } else if action == .confirmPaid || current.paidActions.contains(action) {
+            ask(action)
+        } else {
+            send(action)
+        }
     }
 
     private func send(_ action: RemoteTask.Action, confirming plan: RemoteTask.PaidPlan? = nil) {
@@ -366,29 +535,56 @@ struct TaskControls: View {
         let task = self.task
         Task {
             defer { sending = nil }
-            do {
-                try await model.control(task, action, confirming: plan)
-            } catch let refusal as RemoteFailure where refusal.code == .needsPaidConfirmation && action != .confirmPaid {
-                // The Mac's settings changed: this now costs money, or costs
-                // more than the person saw. Ask again with what it costs now.
-                // When the task is waiting for payment, its own block takes over.
-                if model.tasks.first(where: { $0.id == task.id })?.attention == .paidConfirmation {
-                    failure = refusal.message
-                } else {
-                    paidQuestion = action
-                }
-            } catch {
-                failure = AppModel.describe(error)
+            switch await Self.perform(action, task: task, plan: plan, model: model) {
+            case .sent: break
+            case .askPaid: ask(action)
+            case let .failed(message): failure = message
             }
         }
+    }
+
+    /// Asks with what the action pays for now.
+    private func ask(_ action: RemoteTask.Action) {
+        paidQuestion = PaidQuestion(action: action, plan: Self.plan(for: action, of: task, in: model))
+    }
+
+    enum Outcome { case sent, askPaid, failed(String) }
+
+    /// Sends one action. When the Mac refuses because it now costs money,
+    /// or more than the person saw, the answer is to ask again with what it
+    /// costs now, unless the task's own 确认付费 block is showing.
+    static func perform(_ action: RemoteTask.Action, task: RemoteTask, plan: RemoteTask.PaidPlan?, model: AppModel) async -> Outcome {
+        do {
+            try await model.control(task, action, confirming: plan)
+            return .sent
+        } catch let refusal as RemoteFailure where refusal.code == .needsPaidConfirmation && action != .confirmPaid {
+            if current(task, in: model).attention == .paidConfirmation { return .failed(refusal.message) }
+            return .askPaid
+        } catch {
+            return .failed(AppModel.describe(error))
+        }
+    }
+
+    /// The newest copy of the task.
+    static func current(_ task: RemoteTask, in model: AppModel) -> RemoteTask {
+        model.tasks.first { $0.id == task.id } ?? task
+    }
+
+    /// What the action pays for, from the newest copy of the task.
+    static func plan(for action: RemoteTask.Action, of task: RemoteTask, in model: AppModel) -> RemoteTask.PaidPlan? {
+        current(task, in: model).paidPlan(for: action)
     }
 
     private var askingPaid: Binding<Bool> {
         Binding(get: { paidQuestion != nil }, set: { if !$0 { paidQuestion = nil } })
     }
 
+    private var alertShown: Binding<Bool> {
+        Binding(get: { alertsFailure && failure != nil }, set: { if !$0 { failure = nil } })
+    }
+
     private var paidTitle: String {
-        guard let action = paidQuestion else { return "这一步会用到付费服务" }
+        guard let action = paidQuestion?.action else { return "这一步会用到付费服务" }
         return "“\(Self.name(action))”会用到付费服务"
     }
 

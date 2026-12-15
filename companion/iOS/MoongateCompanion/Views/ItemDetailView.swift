@@ -3,11 +3,12 @@ import MoongateRemoteKit
 import SwiftUI
 import UIKit
 
-/// One video's page: artwork, what it is, one Play button, then quieter
-/// sections below. Nothing technical, and the subtitle text stays behind
-/// the menu.
+/// One video's page: the cover, what it is, and one main control where
+/// Play sits: Play, how far the Mac has got, or the one step it needs.
+/// Rarer actions live in the "…" menu; related videos and the facts follow.
 struct ItemDetailView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.itemZoomNamespace) private var zoomNamespace
     /// Used only when no tab set a namespace, so the shelf still has one.
     @Namespace private var fallbackNamespace
@@ -18,46 +19,103 @@ struct ItemDetailView: View {
     @State private var showingTranscript = false
     /// The line tapped in the transcript; playback starts once the sheet is gone.
     @State private var transcriptStart: Double?
+    /// Pause, continue or cancel picked in the "…" menu, answered by
+    /// `taskActionConfirmations`.
+    @State private var taskRequest: RemoteTask.Action?
+    /// The page title has scrolled under the bar, so the bar shows it.
+    @State private var titleShown = false
+    /// This page has shown the video, so its disappearing later means the
+    /// Mac removed it, not that the link was never valid.
+    @State private var wasShown = false
+    /// This page is the one on screen; a page under a pushed page waits
+    /// until it is back on top before going away.
+    @State private var isOnTop = false
     /// Shared with the player, so the transcript reads the way the video does.
     @AppStorage("subtitleMode") private var storedMode = SubtitleMode.bilingual.rawValue
 
     var body: some View {
-        if let item = model.item(itemID) {
-            content(item)
-        } else {
-            ContentUnavailableView("这个视频已不在 Mac 上", systemImage: "film")
+        // A container that keeps its identity, so swapping the content for
+        // the "not here" view never counts as this page appearing.
+        ZStack {
+            if let item = model.item(itemID) {
+                content(item)
+            } else {
+                // Only reached by opening a video that was never here.
+                ContentUnavailableView("这个视频已不在 Mac 上", systemImage: "film")
+            }
         }
+        .onChange(of: [model.item(itemID) != nil, model.isOnline], initial: true) { _, now in
+            if now[0] {
+                wasShown = true
+            } else if wasShown && now[1] && isOnTop {
+                // The Mac's own list no longer has it: go back, as the Mac does.
+                dismiss()
+            }
+        }
+        .onAppear {
+            isOnTop = true
+            // Removed while another page was on top of this one.
+            if wasShown && model.item(itemID) == nil && model.isOnline { dismiss() }
+        }
+        .onDisappear { isOnTop = false }
     }
 
     private func content(_ item: RemoteItem) -> some View {
         let facts = ItemFacts(item)
         let task = model.task(forItem: item.id)
-        let more = moreVideos(than: item)
+        let more = MoreVideos(for: item, in: model.items)
         return ScrollView {
             VStack(alignment: .leading, spacing: Theme.sectionSpacing) {
                 VStack(alignment: .leading, spacing: 20) {
                     ArtworkHeader(item: item)
                     VStack(alignment: .leading, spacing: 20) {
                         heading(item, facts: facts)
-                        actions(item)
+                        primary(item, task: task)
                     }
                     .padding(.horizontal, Theme.margin)
                 }
-                if item.state != .ready || task != nil {
-                    WorkSection(item: item, task: task)
-                        .padding(.horizontal, Theme.margin)
+                if let more {
+                    Shelf(
+                        title: more.title,
+                        items: more.items,
+                        namespace: zoomNamespace ?? fallbackNamespace,
+                        kind: more.kind,
+                        sourceKey: "detail.\(item.id).more"
+                    )
                 }
                 if !facts.rows.isEmpty {
                     InfoSection(rows: facts.rows)
                         .padding(.horizontal, Theme.margin)
                 }
-                if !more.isEmpty {
-                    Shelf(title: "更多视频", items: more, namespace: zoomNamespace ?? fallbackNamespace)
-                }
             }
             .padding(.bottom, 40)
         }
+        // The cover starts at the top of the screen, as on the home page.
+        .ignoresSafeArea(edges: .top)
+        .onScrollGeometryChange(for: Bool.self) { geo in
+            // Past the cover and the first line of the title.
+            let scrolled = geo.contentOffset.y + geo.contentInsets.top
+            return scrolled > geo.containerSize.width / Theme.cardAspect + 60
+        } action: { _, shown in
+            withAnimation(.easeInOut(duration: 0.2)) { titleShown = shown }
+        }
+        .scrollEdgeEffectStyle(titleShown ? .hard : nil, for: .top)
+        .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text(item.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .opacity(titleShown ? 1 : 0)
+                    .accessibilityHidden(!titleShown)
+            }
+        }
+        .background {
+            if let task {
+                Color.clear.taskActionConfirmations(task: task, request: $taskRequest)
+            }
+        }
         .task(id: "\(item.id)-\(model.isOnline)") {
             if subtitles == nil { subtitles = await model.subtitles(for: item) }
         }
@@ -100,98 +158,199 @@ struct ItemDetailView: View {
         }
     }
 
-    // MARK: Play
+    // MARK: Main control
 
+    /// Where Play sits: Play when there is something to play, else how far
+    /// the Mac has got, else the one step it needs from the person. Exactly
+    /// one primary button on the page.
     @ViewBuilder
-    private func actions(_ item: RemoteItem) -> some View {
+    private func primary(_ item: RemoteItem, task: RemoteTask?) -> some View {
         let choice = PlaybackChoice.choose(files: item.files, decoders: DeviceInfo.decoders)
         let reason: PlaybackChoice.Unplayable? = if case let .unplayable(reason) = choice { reason } else { nil }
-        // A video still being made has nothing to play yet: the section
-        // below says what the Mac is doing, so no dead button here.
-        if reason == nil || item.state == .ready {
-            let resume = ResumePolicy.startTime(stored: model.positions.position(for: item.id), duration: item.duration ?? 0)
-            let disabled = reason != nil || !model.isOnline || player.isStarting
-            VStack(alignment: .leading, spacing: 10) {
+        let work = Work(item: item, task: task)
+        Group {
+            if reason == nil || item.state == .ready {
+                playArea(item, task: task, reason: reason, work: work)
+            } else if work.isStuck {
                 HStack(alignment: .top, spacing: 12) {
-                    playButton(item, resume: resume)
-                        .disabled(disabled)
-                    moreMenu(item, canRestart: resume != nil && !disabled)
+                    stuck(task, prominent: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    moreMenu(item, canRestart: false, task: task)
                 }
-                .frame(maxWidth: Theme.maxButtonWidth)
-                if let message = player.message ?? reason.map(PlaybackLauncher.explain) {
-                    Text(message)
+            } else {
+                HStack(spacing: 12) {
+                    workSlot(work)
+                    moreMenu(item, canRestart: false, task: task)
+                }
+            }
+        }
+        .frame(maxWidth: Theme.maxButtonWidth, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func playArea(_ item: RemoteItem, task: RemoteTask?, reason: PlaybackChoice.Unplayable?, work: Work) -> some View {
+        let resume = model.resumePoint(for: item)
+        let disabled = reason != nil || !model.isOnline || player.isStarting
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
+                playButton(item, resume: resume)
+                    .disabled(disabled)
+                moreMenu(item, canRestart: resume != nil && !disabled, task: task)
+            }
+            if let message = player.message ?? reason.map(PlaybackLauncher.explain) {
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else if !model.isOnline {
+                offlineLine
+            }
+            if work.isStuck {
+                // Play is already the page's primary button.
+                stuck(task, prominent: false)
+                    .padding(.top, 4)
+            } else if work.isActive {
+                Text([work.status, work.left].compactMap { $0 }.joined(separator: " · "))
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                if let reason = work.waitingReason {
+                    Text(reason)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                } else if !model.isOnline {
-                    offlineLine
+                        .lineLimit(3)
                 }
             }
         }
     }
 
     private func playButton(_ item: RemoteItem, resume: Double?) -> some View {
-        let left = resume.flatMap { RemoteWording.remaining((item.duration ?? 0) - $0) }
-        return VStack(spacing: 8) {
+        VStack(spacing: 10) {
             Button {
                 player.play(item, model: model, subtitles: subtitles)
             } label: {
-                VStack(spacing: 1) {
-                    HStack(spacing: 8) {
-                        if player.isStarting {
-                            ProgressView()
-                        } else {
-                            Image(systemName: "play.fill")
-                        }
-                        Text(resume == nil ? "播放" : "继续播放")
+                HStack(spacing: 8) {
+                    if player.isStarting {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "play.fill")
                     }
-                    .font(.headline)
-                    if let left {
-                        Text(left)
-                            .font(.caption)
-                            .opacity(0.8)
+                    ViewThatFits(in: .horizontal) {
+                        Text(model.playTitle(for: item))
+                        Text("继续播放")
                     }
                 }
+                .font(.headline)
+                .lineLimit(1)
                 .frame(maxWidth: .infinity, minHeight: 36)
             }
-            .buttonStyle(.glassProminent)
-            .controlSize(.large)
+            .primaryButton()
             .accessibilityLabel(resume == nil ? "播放" : "继续播放")
-            .accessibilityValue(left ?? "")
-            // How far in, at a glance; the words are already on the button.
+            .accessibilityValue(model.remainingWords(for: item) ?? "")
+            // How far in, at a glance; the time left is on the button.
             if resume != nil, let fraction = model.positions.fraction(for: item.id) {
                 ProgressView(value: min(max(fraction, 0), 1))
-                    .tint(.secondary)
+                    .tint(.primary)
                     .accessibilityHidden(true)
             }
         }
     }
 
-    private func moreMenu(_ item: RemoteItem, canRestart: Bool) -> some View {
+    /// How far the Mac has got, in Play's place, while there is nothing to
+    /// play yet.
+    private func workSlot(_ work: Work) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(work.status)
+                Spacer(minLength: 8)
+                if let left = work.left {
+                    Text(left).foregroundStyle(.secondary)
+                }
+            }
+            .font(.subheadline)
+            .monospacedDigit()
+            if work.isMoving {
+                if let share = work.share {
+                    ProgressView(value: min(max(share, 0), 1))
+                } else {
+                    ProgressView()
+                }
+            } else if let share = work.share {
+                // Paused or queued partway: where it stopped, not moving.
+                ProgressView(value: min(max(share, 0), 1))
+                    .tint(.secondary)
+            }
+            if let reason = work.waitingReason {
+                Text(reason)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// The reason and the one fix, from the task's own controls; a plain
+    /// line when the Mac offers nothing to do from here.
+    @ViewBuilder
+    private func stuck(_ task: RemoteTask?, prominent: Bool) -> some View {
+        if let task, offersSomething(task) {
+            TaskControls(task: task, showsTransport: false, prominent: prominent)
+        } else {
+            Label {
+                Text("需要在 Mac 上处理").font(.subheadline.weight(.semibold))
+            } icon: {
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
+            }
+        }
+    }
+
+    /// Whether `TaskControls(showsTransport: false)` draws anything for a
+    /// stuck task; mirrors its own rule.
+    private func offersSomething(_ task: RemoteTask) -> Bool {
+        if task.attention != nil { return true }
+        if task.state == .waiting && task.message != nil { return true }
+        guard task.state == .failed else { return false }
+        let canAct = model.can(.control) && (task.actions.contains(.retry) || task.actions.contains(.remove))
+        return task.message != nil || canAct
+    }
+
+    private func moreMenu(_ item: RemoteItem, canRestart: Bool, task: RemoteTask?) -> some View {
         // Never empty: marking watched is always possible.
         Menu {
             if canRestart {
-                Button("从头播放", systemImage: "arrow.counterclockwise") {
-                    player.play(item, model: model, from: 0, subtitles: subtitles)
+                Section {
+                    Button("从头播放", systemImage: "arrow.counterclockwise") {
+                        player.play(item, model: model, from: 0, subtitles: subtitles)
+                    }
                 }
             }
-            if model.positions.isWatched(item.id) {
-                Button("标为未看", systemImage: "circle") { model.positions.clear(item.id) }
-            } else {
-                Button("标为已看", systemImage: "checkmark.circle") { model.positions.markWatched(item.id) }
+            Section {
+                if model.positions.isWatched(item.id) {
+                    Button("标为未看", systemImage: "circle") { model.positions.clear(item.id) }
+                } else {
+                    Button("标为已看", systemImage: "checkmark.circle") { model.positions.markWatched(item.id) }
+                }
             }
             // Only once the text is here, so the row never opens an empty sheet.
             if let subtitles, !subtitles.cues.isEmpty {
-                Button("查看字幕全文", systemImage: "text.alignleft") { showingTranscript = true }
+                Section {
+                    Button("字幕全文", systemImage: "text.alignleft") { showingTranscript = true }
+                }
+            }
+            // Pause, continue and cancel; paying is never in here.
+            if let task {
+                Section {
+                    TaskTransportButtons(task: task, request: $taskRequest)
+                }
             }
         } label: {
-            Image(systemName: "ellipsis")
+            Label("更多", systemImage: "ellipsis")
+                .labelStyle(.iconOnly)
                 .font(.headline)
                 .frame(width: 36, height: 36)
         }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
-        .accessibilityLabel("更多")
+        .glassCircle()
     }
 
     /// Why Play is grey, and the one thing to do about it.
@@ -211,24 +370,79 @@ struct ItemDetailView: View {
 
     // MARK: Data
 
-    /// Still called by the home hero; the words are the shared ones.
-    static func metaLine(_ item: RemoteItem) -> String { RemoteWording.infoLine(item) }
-
     private func transcriptMode(for subtitles: RemoteSubtitles) -> SubtitleMode {
         let mode = (SubtitleMode(rawValue: storedMode) ?? .bilingual).resolved(for: subtitles)
         // "Off" hides subtitles on the video; a transcript still needs text.
         return mode == .off ? SubtitleMode.bilingual.resolved(for: subtitles) : mode
     }
+}
 
-    /// Other finished videos: same site first, then newest.
-    private func moreVideos(than item: RemoteItem) -> [RemoteItem] {
-        let others = model.items.filter { $0.id != item.id && $0.state == .ready }
+// MARK: - Work
+
+/// What the Mac is doing with this video, from its task when there is one.
+private struct Work {
+    let stage: RemoteStage?
+    let share: Double?
+    /// Stopped for a reason, as opposed to moving or waiting its turn.
+    let isStuck: Bool
+    /// Being worked on, so worth a line on the page.
+    let isActive: Bool
+    let left: String?
+    /// Why a waiting task waits, e.g. "等你在 Mac 上开始".
+    let waitingReason: String?
+
+    init(item: RemoteItem, task: RemoteTask?) {
+        waitingReason = task?.state == .waiting ? task?.message : nil
+        stage = task?.stage ?? item.stage
+        share = task?.progress ?? item.progress
+        left = RemoteWording.remaining(task?.remainingSeconds)
+        if let task {
+            isStuck = task.attention != nil || task.state == .failed
+        } else {
+            isStuck = item.state == .needsAttention || item.state == .failed
+        }
+        isActive = !isStuck && (task != nil || item.state != .ready)
+    }
+
+    var status: String { stage.map { RemoteWording.status($0, progress: share) } ?? "正在处理" }
+    var isMoving: Bool { stage.map(RemoteWording.isMoving) ?? true }
+}
+
+// MARK: - More videos
+
+/// The row after the main control, by the home shelves' rule: a tag this
+/// video shares with three or more others names the row; else shared tags,
+/// then the same site, then newest. Fewer than three: no row.
+private struct MoreVideos {
+    let title: String
+    let items: [RemoteItem]
+    let kind: ShelfKind?
+
+    init?(for item: RemoteItem, in all: [RemoteItem]) {
+        let others = all.filter { $0.id != item.id && $0.state == .ready }
+        var best: (tag: String, items: [RemoteItem])?
+        for tag in item.tags {
+            let tagged = others.filter { $0.tags.contains(tag) }
+            if tagged.count >= 3, tagged.count > (best?.items.count ?? 0) { best = (tag, tagged) }
+        }
+        if let best {
+            title = best.tag
+            kind = .tag(best.tag)
+            items = Array(best.items.sorted { $0.addedAt > $1.addedAt }.prefix(10))
+            return
+        }
+        let tags = Set(item.tags)
+        let sharesTag: (RemoteItem) -> Bool = { !tags.isDisjoint(with: $0.tags) }
         let sameSite: (RemoteItem) -> Bool = { item.site != nil && $0.site == item.site }
         let sorted = others.sorted { a, b in
+            if sharesTag(a) != sharesTag(b) { return sharesTag(a) }
             if sameSite(a) != sameSite(b) { return sameSite(a) }
             return a.addedAt > b.addedAt
         }
-        return Array(sorted.prefix(10))
+        guard sorted.count >= 3 else { return nil }
+        title = "更多视频"
+        kind = nil
+        items = Array(sorted.prefix(10))
     }
 }
 
@@ -248,7 +462,6 @@ private struct ItemFacts {
 
     init(_ item: RemoteItem) {
         let duration = RemoteWording.duration(item.duration)
-        let added = Format.date(item.addedAt)
         let track = item.subtitleTracks.first
         let original = track?.originalLanguage.flatMap(RemoteWording.languageName)
         let translation = track?.targetLanguage.flatMap(RemoteWording.languageName)
@@ -256,7 +469,7 @@ private struct ItemFacts {
         let best = item.files.compactMap(\.video).max { min($0.width, $0.height) < min($1.width, $1.height) }
         let quality = Format.resolution(best)
 
-        infoLine = [item.site, duration, added]
+        infoLine = [item.site, duration, Self.shortDate(item.addedAt)]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
@@ -271,32 +484,37 @@ private struct ItemFacts {
         }
         // Only worth a badge when it is better than the usual.
         if let quality, quality == "4K" || quality == "2K" { badges.append(quality) }
-        if item.hasScreenText { badges.append("画面文字") }
+        if item.hasScreenText { badges.append("画面翻译") }
         self.badges = Array(badges.prefix(3))
 
         var rows: [Row] = []
         if let site = item.site, !site.isEmpty { rows.append(Row(label: "来源", value: site)) }
         if let duration { rows.append(Row(label: "时长", value: duration)) }
-        rows.append(Row(label: "添加时间", value: added))
-        if track != nil {
-            let languages: [String]
-            if let original, let translation, original != translation {
-                languages = [original, translation]
-            } else {
-                languages = [translation ?? original].compactMap { $0 }
-            }
-            rows.append(Row(label: "字幕", value: languages.isEmpty ? "有" : languages.joined(separator: "、")))
+        rows.append(Row(label: "添加时间", value: Format.date(item.addedAt)))
+        // Language names, as the player's subtitle menu says them; no row
+        // when they are unknown.
+        let languages = [original, translation].compactMap { $0 }.reduce(into: [String]()) { list, name in
+            if !list.contains(name) { list.append(name) }
         }
-        if let quality { rows.append(Row(label: "画质", value: quality)) }
+        if !languages.isEmpty { rows.append(Row(label: "字幕", value: languages.joined(separator: " · "))) }
         if !item.tags.isEmpty { rows.append(Row(label: "标签", value: item.tags.joined(separator: "、"))) }
         self.rows = rows
+    }
+
+    /// "12月14日" this year, with the year otherwise: the info line is for
+    /// scanning.
+    private static func shortDate(_ date: Date) -> String {
+        if Calendar.current.isDate(date, equalTo: .now, toGranularity: .year) {
+            return date.formatted(.dateTime.month().day())
+        }
+        return Format.date(date)
     }
 }
 
 // MARK: - Header
 
-/// The cover, whole, on a blurred and darkened copy of itself that runs up
-/// under the navigation bar and fades into the page below.
+/// The cover, whole and uncropped. The system extends it, mirrored and
+/// blurred, into the space under the bars above it.
 private struct ArtworkHeader: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let item: RemoteItem
@@ -308,24 +526,8 @@ private struct ArtworkHeader: View {
             .aspectRatio(Theme.cardAspect, contentMode: .fit)
             .overlay { CoverImage(item: item, points: 430) }
             .clipped()
-            .background { backdrop }
+            .backgroundExtensionEffect(isEnabled: !reduceTransparency)
             .accessibilityHidden(true)
-    }
-
-    private var backdrop: some View {
-        Color.black
-            .overlay {
-                if !reduceTransparency {
-                    // A small copy is enough for a blur, and it is cached.
-                    CoverImage(item: item, points: 120)
-                        .blur(radius: 40)
-                        .opacity(0.55)
-                }
-            }
-            .clipped()
-            // Reach above the page: under the navigation bar, and further
-            // when the page is pulled down.
-            .padding(.top, -600)
     }
 }
 
@@ -355,79 +557,6 @@ private struct SectionTitle: View {
     }
 }
 
-/// What the Mac is doing with this video, and what can be done from here.
-private struct WorkSection: View {
-    let item: RemoteItem
-    let task: RemoteTask?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(text: title)
-            VStack(alignment: .leading, spacing: 12) {
-                if isWorking {
-                    progress
-                } else if let plain {
-                    Text(plain)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                if let task {
-                    TaskControls(task: task)
-                }
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: Theme.cardRadius))
-        }
-    }
-
-    private var stage: RemoteStage? { task?.stage ?? item.stage }
-    private var share: Double? { task?.progress ?? item.progress }
-
-    /// Stopped for a reason, as opposed to moving or waiting its turn.
-    private var isStuck: Bool {
-        if let task { return task.attention != nil || task.state == .failed }
-        return item.state == .needsAttention || item.state == .failed
-    }
-
-    private var isWorking: Bool { !isStuck }
-
-    private var title: String {
-        guard isStuck else { return "正在处理" }
-        let failed = task.map { $0.state == .failed } ?? (item.state == .failed)
-        return RemoteWording.status(failed ? .failed : .needsAttention)
-    }
-
-    /// One plain line, only when the task controls have nothing to say.
-    private var plain: String? {
-        if let task, task.attention != nil || task.message != nil { return nil }
-        let failed = task.map { $0.state == .failed } ?? (item.state == .failed)
-        return failed ? "没有完成，可以在 Mac 上重试" : "需要在 Mac 上看一下"
-    }
-
-    private var progress: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(stage.map { RemoteWording.status($0, progress: share) } ?? "正在处理")
-                Spacer()
-                if let left = RemoteWording.remaining(task?.remainingSeconds) {
-                    Text(left).foregroundStyle(.secondary)
-                }
-            }
-            .font(.subheadline)
-            .monospacedDigit()
-            if let stage, RemoteWording.isMoving(stage) {
-                if let share {
-                    ProgressView(value: min(max(share, 0), 1))
-                } else {
-                    ProgressView()
-                }
-            }
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
 /// The facts again, as a list to look something up in.
 private struct InfoSection: View {
     let rows: [ItemFacts.Row]
@@ -442,7 +571,7 @@ private struct InfoSection: View {
                         Text(row.value)
                             .multilineTextAlignment(.trailing)
                     }
-                    .font(.footnote)
+                    .font(.subheadline)
                     .padding(.vertical, 10)
                 }
             }
@@ -488,11 +617,13 @@ struct TranscriptSheet: View {
                 .accessibilityHint("从这里播放")
             }
             .listStyle(.plain)
-            .navigationTitle("字幕")
+            .navigationTitle("字幕全文")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                // Only for reading: the system close button, as every
+                // look-only sheet uses.
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(role: .close) { dismiss() }
                 }
             }
         }
