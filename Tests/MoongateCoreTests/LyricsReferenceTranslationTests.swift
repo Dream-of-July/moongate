@@ -140,6 +140,37 @@ final class LyricsReferenceStageTests: XCTestCase {
         XCTAssertEqual(search.requests.count, 1)
     }
 
+    func testAnAutomaticSourceLanguageReadsTheLanguageRecognitionDetected() async throws {
+        // Recognition on automatic: the track says "auto", the file says what it heard.
+        let file = try subtitle("Sky Band Song.local-asr.ja.srt")
+        XCTAssertEqual(LyricsReferenceStage.readingLanguage(sourceLanguage: "auto", sourceSubtitle: file), "ja")
+        XCTAssertEqual(LyricsReferenceStage.readingLanguage(sourceLanguage: " unknown ", sourceSubtitle: file), "ja")
+        XCTAssertEqual(LyricsReferenceStage.readingLanguage(sourceLanguage: "", sourceSubtitle: file), "ja")
+        XCTAssertEqual(LyricsReferenceStage.readingLanguage(sourceLanguage: "en", sourceSubtitle: file), "en")
+        XCTAssertNil(LyricsReferenceStage.readingLanguage(
+            sourceLanguage: "auto", sourceSubtitle: directory.appendingPathComponent("Song.local-asr.auto.srt")
+        ))
+
+        let search = SearchLog()
+        let stage = stage(search) { _ in
+            .records([SyntheticLyrics.candidate(id: 41, track: "星空の歌", artist: "Sky Band", lines: SyntheticLyrics.skyLines, duration: 180)], fromCache: false)
+        }
+        var automatic = input(file)
+        automatic.languageCode = "auto"
+        let result = await stage.run(automatic, control: nil)
+        let reference = try XCTUnwrap(result.accepted)
+        XCTAssertEqual(reference.languageCode, "ja")
+    }
+
+    func testOnlyAPublicLinkCountsAsAPublicSource() {
+        XCTAssertTrue(LyricsReferenceStage.isPublicSource("https://www.youtube.com/watch?v=abc"))
+        XCTAssertTrue(LyricsReferenceStage.isPublicSource("http://example.com/v/1"))
+        XCTAssertFalse(LyricsReferenceStage.isPublicSource("moongate-library://\(UUID().uuidString)"))
+        XCTAssertFalse(LyricsReferenceStage.isPublicSource("file:///Users/someone/Movies/home.mov"))
+        XCTAssertFalse(LyricsReferenceStage.isPublicSource("/Users/someone/Movies/home.mov"))
+        XCTAssertFalse(LyricsReferenceStage.isPublicSource(""))
+    }
+
     func testCancelledTaskAsksNothing() async throws {
         let search = SearchLog()
         let stage = stage(search) { _ in .records([], fromCache: false) }

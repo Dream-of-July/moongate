@@ -189,7 +189,10 @@ public struct LyricsCandidateScorer: Sendable {
             if let media = mediaDurationSeconds, media > 0, let duration = entry.candidate.duration, duration > 0 {
                 let difference = abs(duration - media)
                 evaluation.durationDifferenceSeconds = difference
-                evaluation.versionMismatch = difference > thresholds.sameVersionDurationSeconds
+                evaluation.versionMismatch = Self.isVersionMismatch(
+                    difference: difference, mediaDurationSeconds: media,
+                    titleNamesVersion: query.versionHint != nil, thresholds: thresholds
+                )
                 durationScore = difference <= thresholds.sameVersionDurationSeconds ? 1 : max(0, 1 - difference / media)
             }
             evaluation.rankScore = 0.6 * evaluation.coverage + 0.2 * evaluation.titleSimilarity
@@ -221,6 +224,15 @@ public struct LyricsCandidateScorer: Sendable {
             )
         }
         return LyricsScoringReport(evaluations: evaluations, best: best)
+    }
+
+    /// Whether the lengths differ enough to tell the person the version may differ.
+    static func isVersionMismatch(
+        difference: Double, mediaDurationSeconds: Double, titleNamesVersion: Bool,
+        thresholds: LyricsReferenceThresholds
+    ) -> Bool {
+        if titleNamesVersion { return difference > thresholds.sameVersionDurationSeconds }
+        return difference > max(thresholds.versionMismatchSeconds, thresholds.versionMismatchShare * mediaDurationSeconds)
     }
 
     /// Strong before weak, then the rank score, then the earlier record.

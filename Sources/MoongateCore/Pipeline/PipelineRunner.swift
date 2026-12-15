@@ -348,6 +348,12 @@ public final class PipelineRunner {
     /// have switched to text only (or never agreed) since. Screenshots are sent only when
     /// the task's settings and this both allow it. nil: only the task's settings count.
     public var screenshotUploadAllowed: (@MainActor () -> Bool)?
+    /// Asked right before LRCLIB would be: may the song title go out *now*? Like
+    /// `screenshotUploadAllowed`, a running or auto-started task froze the setting
+    /// when it was added, and the person may have turned 参考公开歌词 off since. The
+    /// lookup runs only when the task's settings and this both allow it. nil: only
+    /// the task's settings count.
+    public var lyricsReferenceAllowed: (@MainActor () -> Bool)?
 
     /// 视频文件后缀（用于在产物里识别可烧录的视频）
     /// 可播放/可本地重识别判定共用的视频扩展名集合。非 private 以便同 target 的三栏预览
@@ -367,9 +373,10 @@ public final class PipelineRunner {
         return (reference.sourceValue, reference.changedCueCount, reference.versionMismatch)
     }
 
-    /// Runs the lyrics reference step when it can matter: the setting is on, the
-    /// subtitle is this Mac's (or the cloud's) recognition, and the translator takes
-    /// reference lyrics. The stage itself checks that it is a song. Shows "looking up
+    /// Runs the lyrics reference step when it can matter: the setting is on (in the
+    /// task and right now), the video came from a public link (an imported file's name
+    /// is never sent), the subtitle is this Mac's (or the cloud's) recognition, and the
+    /// translator takes reference lyrics. The stage itself checks that it is a song. Shows "looking up
     /// lyrics" meanwhile; never fails the task.
     private func lookUpLyricsReferenceIfNeeded(
         translator: any SubtitleTranslator,
@@ -383,6 +390,8 @@ public final class PipelineRunner {
         control: TaskControlToken
     ) async -> AcceptedLyricsReference? {
         guard settings.lyricsReferenceEnabled,
+              lyricsReferenceAllowed?() ?? true,
+              LyricsReferenceStage.isPublicSource(info.sourceURL),
               translator is any LyricsReferenceAwareTranslator,
               LyricsReferenceStage.isRecognizedSubtitle(sourceSubtitle) else { return nil }
         let input = LyricsReferenceStage.Input(
@@ -390,7 +399,9 @@ public final class PipelineRunner {
             title: info.title,
             uploader: info.uploader,
             mediaDurationSeconds: PlatformSubtitleQualityGate.parseDurationSeconds(info.durationText),
-            languageCode: sourceLanguage ?? TranslationContext.sourceLanguageIdentifier(fromSubtitleFile: sourceSubtitle),
+            // "auto" is no language: the stage then reads the one recognition detected
+            // from the file name, as `lyrics-check` does.
+            languageCode: LyricsReferenceStage.readingLanguage(sourceLanguage: sourceLanguage, sourceSubtitle: sourceSubtitle),
             timingProfile: timingProfile
         )
         let stage = lyricsReferenceStage

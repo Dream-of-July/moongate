@@ -285,6 +285,12 @@ final class QueueManager: ObservableObject {
         set { runner.screenshotUploadAllowed = newValue }
     }
 
+    /// Whether the song title may go to LRCLIB right now (see the runner).
+    var lyricsReferenceAllowed: (@MainActor () -> Bool)? {
+        get { runner.lyricsReferenceAllowed }
+        set { runner.lyricsReferenceAllowed = newValue }
+    }
+
     var makeExportBurner: () -> any SubtitleBurner {
         get { runner.makeExportBurner }
         set { runner.makeExportBurner = newValue }

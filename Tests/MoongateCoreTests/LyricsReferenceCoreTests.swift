@@ -86,6 +86,20 @@ final class LyricsQueryBuilderTests: XCTestCase {
         XCTAssertEqual(query.requests[2].freeText, "Silver Harbor Lantern Song")
     }
 
+    func testDashPairWithAFeaturedArtistStillTriesTheSwappedOrder() throws {
+        let query = try XCTUnwrap(LyricsQueryBuilder.build(
+            title: "Silver Harbor - Lantern Song feat. River Cole (Official Video)",
+            uploader: nil
+        ))
+        XCTAssertEqual(query.trackCandidates, ["Lantern Song", "Silver Harbor"])
+        XCTAssertEqual(query.requests[0], LyricsQuery.Request(trackName: "Lantern Song", artistName: "Silver Harbor"))
+        XCTAssertEqual(query.requests[1], LyricsQuery.Request(trackName: "Silver Harbor", artistName: "Lantern Song"))
+        XCTAssertEqual(query.requests[2].freeText, "Silver Harbor Lantern Song")
+        for request in query.requests {
+            XCTAssertFalse(request.artistName?.contains("feat") ?? false, "\(request)")
+        }
+    }
+
     func testFeaturedArtistsJoinTheArtists() throws {
         let query = try XCTUnwrap(LyricsQueryBuilder.build(
             title: "Night Lights feat. River Cole | Mona Day",
@@ -229,6 +243,33 @@ final class LyricsCandidateScorerTests: XCTestCase {
         XCTAssertNotNil(evaluation.tier, "\(evaluation)")
         XCTAssertTrue(evaluation.versionMismatch)
         XCTAssertEqual(report.best?.versionMismatch, true)
+    }
+
+    func testAnOfficialVideoWithAnOutroIsNotMarkedAsADifferentVersion() {
+        // The video runs 15 s past the record (intro, outro, label card): the same version.
+        let report = scorer.evaluate(
+            cueTexts: recognizedSky,
+            candidates: [SyntheticLyrics.candidate(id: 5, track: "星空の歌", lines: SyntheticLyrics.skyLines, duration: 215)],
+            query: query(),
+            languageCode: "ja",
+            mediaDurationSeconds: 230
+        )
+        XCTAssertEqual(report.evaluations[0].tier, .strong, "\(report.evaluations[0])")
+        XCTAssertEqual(report.evaluations[0].durationDifferenceSeconds, 15)
+        XCTAssertFalse(report.evaluations[0].versionMismatch)
+        XCTAssertEqual(report.best?.versionMismatch, false)
+
+        // A title that names a version keeps the close check.
+        var tvSize = query()
+        tvSize.versionHint = .tvSize
+        let named = scorer.evaluate(
+            cueTexts: recognizedSky,
+            candidates: [SyntheticLyrics.candidate(id: 5, track: "星空の歌", lines: SyntheticLyrics.skyLines, duration: 215)],
+            query: tvSize,
+            languageCode: "ja",
+            mediaDurationSeconds: 230
+        )
+        XCTAssertTrue(named.evaluations[0].versionMismatch)
     }
 
     func testDifferentTitleIsAcceptedWhenTheContentIsStrong() {
@@ -461,6 +502,57 @@ final class CLILyricsCheckTests: XCTestCase {
         XCTAssertTrue(CLILyricsCheck.text(report).contains("風が吹いて心が揺れる"))
         XCTAssertTrue(CLILyricsCheck.json(report).contains("\"chosenID\" : 7"))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted(), before)
+    }
+
+    func testOnlineCheckStopsWhereATaskStops() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moongate-lyrics-check-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let srt = directory.appendingPathComponent("Song.local-asr.ja.srt")
+        try serializeSRT(SyntheticLyrics.cues(LyricsReferenceStageTests.recognizedSky))
+            .write(to: srt, atomically: true, encoding: .utf8)
+        let options = CLILyricsCheck.Options(subtitle: srt, title: "Sky Band「星空の歌」Official MV", uploader: "Sky Band")
+
+        // LRCLIB asks to wait after the first request: a task asks nothing more.
+        let limited = SearchLog()
+        let stopped = try await CLILyricsCheck.run(options) { request, _ in
+            limited.record(request)
+            return limited.requests.count == 1
+                ? .failed(.rateLimited)
+                : .records([SyntheticLyrics.candidate(id: 9, track: "星空の歌", lines: SyntheticLyrics.skyLines)], fromCache: false)
+        }
+        XCTAssertEqual(limited.requests.count, 1)
+        XCTAssertEqual(stopped.outcome, "unavailable:rateLimited")
+        XCTAssertNil(stopped.chosenID)
+
+        // The first strong record ends the lookup; later requests are not asked.
+        let found = SearchLog()
+        let accepted = try await CLILyricsCheck.run(options) { request, _ in
+            found.record(request)
+            return .records([SyntheticLyrics.candidate(id: found.requests.count, track: "星空の歌", lines: SyntheticLyrics.skyLines)], fromCache: false)
+        }
+        XCTAssertEqual(found.requests.count, 1)
+        XCTAssertEqual(accepted.outcome, "accepted")
+        XCTAssertEqual(accepted.chosenID, 1)
+        XCTAssertEqual(accepted.candidateCount, 1)
+    }
+
+    func testCheckSkipsWhatATaskSkips() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moongate-lyrics-check-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let talk = directory.appendingPathComponent("Talk.local-asr.ja.srt")
+        try serializeSRT(SyntheticLyrics.cues(["今日はいい天気ですね", "では始めましょう", "また明日"]))
+            .write(to: talk, atomically: true, encoding: .utf8)
+        let search = SearchLog()
+        let report = try await CLILyricsCheck.run(CLILyricsCheck.Options(subtitle: talk, title: "「星空の歌」MV")) { request, _ in
+            search.record(request)
+            return .records([], fromCache: false)
+        }
+        XCTAssertEqual(report.outcome, "skipped:notSong")
+        XCTAssertTrue(search.requests.isEmpty)
     }
 
     func testParseNeedsSubtitleAndTitle() {

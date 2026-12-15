@@ -143,6 +143,12 @@ public struct LyricsReferenceThresholds: Sendable, Equatable, Codable {
     public var minimumLyricsUnits = 40
     /// Up to this many seconds apart, the durations count as the same version.
     public var sameVersionDurationSeconds = 3.0
+    /// "参考的歌词版本可能不同" is said only when the lengths are this far apart: at
+    /// least this many seconds and this share of the video. An official video's intro,
+    /// outro or label card is often 5 to 30 s, and saying it there would say nothing.
+    /// When the title names a version (TV size, live…), `sameVersionDurationSeconds` counts.
+    public var versionMismatchSeconds = 10.0
+    public var versionMismatchShare = 0.08
     /// A record this much shorter or longer than the video (share of its length) is
     /// rejected unless the content is very strong.
     public var rejectDurationShare = 0.40

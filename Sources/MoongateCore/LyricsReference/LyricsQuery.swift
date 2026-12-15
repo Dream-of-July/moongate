@@ -116,12 +116,13 @@ public enum LyricsQueryBuilder {
         }
         if versionHint == nil { versionHint = versionHintIn(lowered) }
         guard let primaryTrack = tracks.first else { return nil }
-        if isDashPair, featured.count > 0 {
-            // "Artist - Song feat. B": B joins the artist side, after the main one.
-            titleArtists.insert(contentsOf: featured, at: min(1, titleArtists.count))
-        } else {
-            titleArtists += featured
+        if isDashPair, tracks.count == 2 {
+            // "Artist - Song feat. B": the swapped request pairs the two sides as they
+            // were cleaned (no "feat. B"), so the sides keep their own names and B
+            // comes only after both.
+            titleArtists.replaceSubrange(0..<2, with: [tracks[1], tracks[0]])
         }
+        titleArtists += featured
 
         // The channel name is a guess at the artist, last, and never for a cover:
         // a cover's channel is the singer, not the artist.
