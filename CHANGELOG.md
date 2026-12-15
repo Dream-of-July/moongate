@@ -4,6 +4,59 @@
 
 This project follows semantic versioning (major.minor.patch).
 
+## Unreleased
+
+Not released yet. These are the changes finished after 0.9.5.
+
+### Subtitle timing
+
+- With voice detection on, local recognition put subtitles earlier and earlier through a video, up to several minutes early near the end of a long one. Word times are now mapped back to the video's own clock. This affected every version since 0.8.1.
+- Subtitles made before are corrected the first time you play the video. The text and your edits stay as they are. A video with burned-in subtitles offers to make it again.
+- In talks and other speech, a subtitle appears 0.1 s early and stays 0.45 s after the words end.
+- Japanese subtitles cut a word in two far less often, and a sentence-final mark no longer becomes a line of its own.
+- 作詞, 作曲 and ご視聴ありがとうございました count as signs of a song only within the first or last 3 lines.
+- Windows has these changes too, except correcting older subtitles.
+
+### Home, video pages and playback (macOS only)
+
+- A new Home page: one large picture, then rows for Continue Watching, In Progress, Recently Added and each tag. A small library shows one grid instead.
+- Clicking a video opens its own page: the picture, one main button (Play, Resume, Continue Translation and so on) and the rest under "…".
+- The sidebar folds away while a video plays. A new Controls menu and one Subtitles button; Now Playing in Control Center and the media keys work. At the end, Up Next offers the next video.
+- AV1 videos play in the app (needs dav1d from Homebrew and a Mac fast enough to decode them); otherwise they are converted first, as before.
+- Home works from the keyboard alone, and VoiceOver reads every item.
+- Pair Moongate on an iPhone by scanning a code to browse and control this Mac's library from the phone.
+
+### Interface (macOS only)
+
+- Settings has five pages with less text.
+- ⌘Q asks first while a task is running.
+- Status wording is consistent: Not Started and Queued are told apart, and a task waiting for you offers only Continue Translation or Continue Recognition.
+- Context menus come in three groups; notices show above the picture during playback.
+- Unused text and code removed. About lists the open-source components and their licenses.
+
+### Recognition models
+
+- Reprocessing an item so that its speech is recognised again really recognises it again, instead of reusing the earlier subtitles; the earlier version keeps them.
+- The library names the model that made an item's subtitles, also when a reprocess only translated or restyled them.
+- Reprocessing an item whose model has since been deleted uses the current model instead of waiting for the old one.
+- A model download that continues where it left off only needs free space for the rest.
+- The app no longer reads the whole recognition model at every launch to check it.
+- Settings has a new Recognition page listing the recognition models: download one, switch to it, or delete it, and see how much space they take. Two larger models are new: Large v3 (most accurate, slower) and Large v3 Full (most accurate, slowest). A model that needs more memory than this Mac comfortably has says so.
+- Subtitles & Translation shows the model in use, with Manage… to open the Recognition page.
+- A model a task still needs can't be deleted, and deleting all recognition files in Storage & Components says first when tasks still need them.
+- Reprocessing a video recognised on this Mac can use another model: the new version recognises the speech again, and edits to the earlier subtitles stay in the earlier version. The info panel says which model made the subtitles.
+- Add your own whisper.cpp model from a file (Recognition › Custom Models › Add…). The file is checked, copied into the app's models folder and can be used and deleted like the others. A file that isn't a whisper.cpp model is refused with a short note.
+- Add a model from a Hugging Face link (Add… › From Hugging Face Link…). The app first asks Hugging Face for the file's size and checksum and shows how much it will download; the download then resumes like the built-in ones, is checked against that checksum, and only comes from Hugging Face over https. Files that need a sign-in or can't be checked are not downloaded.
+
+### Public lyrics as a reference
+
+- For a song whose subtitles were recognised on this Mac or in the cloud, Moongate looks up its public lyrics on LRCLIB before translating, sending only the title and channel name; no audio is uploaded. When nothing is found, the network is down or the lyrics don't look like this song, it translates as before, with the same result.
+- The lyrics are used only when it is very likely the same song: lines that read almost the same take the lyrics' spelling, with the same timing and the same number of lines, and the translation sees the nearby lyric lines as a reference. Where the lyrics differ from what is sung, the recognised text wins.
+- Corrected lines are marked Lyrics in the transcript, and Restore Text Before Correction puts one back. The info panel says how many lines changed, and when the version may differ, with Translate Again Without Lyrics.
+- Settings › Subtitles & Translation can turn it off; it is on by default. The subtitle cache in Storage & Components includes the lyrics looked up.
+- On the command line, `moongate-cli run --lyrics-reference on|off`.
+- macOS only.
+
 ## 0.9.5
 
 The macOS app can now translate text in the picture and explain unfamiliar names. Both are off by default and only apply to downloads with translated subtitles. Windows gets no new features, only the fixes marked below.
@@ -54,29 +107,6 @@ The macOS app can now translate text in the picture and explain unfamiliar names
 - In recognised Japanese songs, an opening chorus that repeats its hook is no longer deleted as a recognition loop, which could take the start of the song with it. When recognition really does loop, the first line is kept. (Windows too.)
 - On-screen name cards in Japanese videos are no longer lost when the recognition is unsure of them, and a card is no longer split into several back-to-back pieces.
 - The add panel keeps its toggles on one line, and the file list in the info panel says where each subtitle file came from.
-
-### Recognition models
-
-- Reprocessing an item so that its speech is recognised again really recognises it again, instead of reusing the earlier subtitles; the earlier version keeps them.
-- The library names the model that made an item's subtitles, also when a reprocess only translated or restyled them.
-- Reprocessing an item whose model has since been deleted uses the current model instead of waiting for the old one.
-- A model download that continues where it left off only needs free space for the rest.
-- The app no longer reads the whole recognition model at every launch to check it.
-- Settings has a new Recognition page listing the recognition models: download one, switch to it, or delete it, and see how much space they take. Two larger models are new: Large v3 (most accurate, slower) and Large v3 Full (most accurate, slowest). A model that needs more memory than this Mac comfortably has says so.
-- Subtitles & Translation shows the model in use, with Manage… to open the Recognition page.
-- A model a task still needs can't be deleted, and deleting all recognition files in Storage & Components says first when tasks still need them.
-- Reprocessing a video recognised on this Mac can use another model: the new version recognises the speech again, and edits to the earlier subtitles stay in the earlier version. The info panel says which model made the subtitles.
-- Add your own whisper.cpp model from a file (Recognition › Custom Models › Add…). The file is checked, copied into the app's models folder and can be used and deleted like the others. A file that isn't a whisper.cpp model is refused with a short note.
-- Add a model from a Hugging Face link (Add… › From Hugging Face Link…). The app first asks Hugging Face for the file's size and checksum and shows how much it will download; the download then resumes like the built-in ones, is checked against that checksum, and only comes from Hugging Face over https. Files that need a sign-in or can't be checked are not downloaded.
-
-### Public lyrics as a reference
-
-- For a song whose subtitles were recognised on this Mac or in the cloud, Moongate looks up its public lyrics on LRCLIB before translating, sending only the title and channel name; no audio is uploaded. When nothing is found, the network is down or the lyrics don't look like this song, it translates as before, with the same result.
-- The lyrics are used only when it is very likely the same song: lines that read almost the same take the lyrics' spelling, with the same timing and the same number of lines, and the translation sees the nearby lyric lines as a reference. Where the lyrics differ from what is sung, the recognised text wins.
-- Corrected lines are marked Lyrics in the transcript, and Restore Text Before Correction puts one back. The info panel says how many lines changed, and when the version may differ, with Translate Again Without Lyrics.
-- Settings › Subtitles & Translation can turn it off; it is on by default. The subtitle cache in Storage & Components includes the lyrics looked up.
-- On the command line, `moongate-cli run --lyrics-reference on|off`.
-- macOS only.
 
 ### Other changes
 
