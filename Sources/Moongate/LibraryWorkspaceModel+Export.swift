@@ -29,6 +29,18 @@ extension LibraryWorkspaceModel {
     /// Asks where to save, in which format and with which text, then writes
     /// the subtitle file. The panel itself asks before replacing a file.
     func exportSubtitleFile(itemID: UUID) {
+        // A subtitle being put back on the video's clock would be saved with its old times.
+        guard !retimingSubtitleItemIDs.contains(itemID) else {
+            showToast(CoreL10n.t(L.Export.busy), style: .warning)
+            return
+        }
+        Task { [weak self] in
+            await self?.repairSubtitleClockBeforeReuse(itemID: itemID)
+            self?.presentSubtitleExport(itemID: itemID)
+        }
+    }
+
+    private func presentSubtitleExport(itemID: UUID) {
         guard let item = libraryItem(id: itemID),
               let version = item.latestVersion,
               let loaded = SubtitleRevisionFiles.load(for: version, resolve: absoluteURL(for:)),
@@ -62,6 +74,19 @@ extension LibraryWorkspaceModel {
     /// Makes (or makes again) a video with the subtitles burned in from the
     /// clean original of the current version, through a burn slot.
     func exportBurnedVideo(itemID: UUID) {
+        guard libraryItem(id: itemID) != nil, exportJob(for: itemID) == nil else { return }
+        guard !retimingSubtitleItemIDs.contains(itemID) else {
+            showToast(CoreL10n.t(L.Export.busy), style: .warning)
+            return
+        }
+        // Subtitles on whisper's shortened clock are put right before they are burned.
+        Task { [weak self] in
+            await self?.repairSubtitleClockBeforeReuse(itemID: itemID)
+            self?.startBurnedExport(itemID: itemID)
+        }
+    }
+
+    private func startBurnedExport(itemID: UUID) {
         guard let item = libraryItem(id: itemID), exportJob(for: itemID) == nil else { return }
         // A subtitle being put back on the video's clock would be burned with its old times.
         guard processing(for: itemID)?.state.isActive != true, !retimingSubtitleItemIDs.contains(itemID) else {

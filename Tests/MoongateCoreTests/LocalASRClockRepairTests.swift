@@ -32,6 +32,8 @@ final class LocalASRClockRepairTests: XCTestCase {
         XCTAssertFalse(LocalASRTranscriptClock.isDrifted(transcript(lastWordEnd: 9.6)))
         // vadRequested says nothing: VAD only ran when its model was there.
         XCTAssertTrue(LocalASRTranscriptClock.isDrifted(transcript(lastWordEnd: 3.9, diagnostics: [:])))
+        // Recognized without VAD (songs, no VAD model): there was no shortened clock.
+        XCTAssertFalse(LocalASRTranscriptClock.isDrifted(transcript(lastWordEnd: 3.9, diagnostics: ["vadRequested": "false"])))
         // Parsed after the fix: never drifted.
         XCTAssertFalse(LocalASRTranscriptClock.isDrifted(transcript(lastWordEnd: 3.9, diagnostics: ["wordClock": "alreadyOriginal"])))
     }
@@ -123,12 +125,65 @@ final class LocalASRClockRepairTests: XCTestCase {
         let document = try XCTUnwrap(SubtitleDocument.decode(Data(contentsOf: documentURL)))
         XCTAssertEqual(document.cues.map(\.start), [1.047, 4.018, 9.02])
 
+        // Until the library has recorded it (a failed write, a quit in between), it is reported
+        // again, with no work, so the burned video still gets its "lacks the new times" mark.
+        let unmarked = await fixture.generator.repairDriftedSubtitleClock(
+            videoFile: fixture.video, languageCode: "en", sourceSubtitle: source, subtitles: [translated], control: nil
+        )
+        XCTAssertEqual(unmarked, LocalASRClockRepairResult(status: .repaired))
+        XCTAssertEqual(fixture.runner.callCount, 1)
+        XCTAssertTrue(try String(contentsOf: source, encoding: .utf8).contains("00:00:09,020 --> 00:00:09,750"))
+
         // Looked at once: the VAD tool does not run again.
+        fixture.generator.confirmSubtitleClockRepair(sourceSubtitle: source)
         let second = await fixture.generator.repairDriftedSubtitleClock(
             videoFile: fixture.video, languageCode: "en", sourceSubtitle: source, subtitles: [translated], control: nil
         )
         XCTAssertEqual(second, .notNeeded)
         XCTAssertEqual(fixture.runner.callCount, 1)
+    }
+
+    func testADriftedTwinIsRepairedAfterTheFirstCopy() async throws {
+        let fixture = try Fixture(drifted: true)
+        defer { fixture.cleanUp() }
+        let first = try fixture.write(driftedSRT, as: "clip.local-asr.en.srt")
+        // The same video saved again (or a version copied before the repair): the same bytes.
+        try FileManager.default.createDirectory(at: fixture.directory.appendingPathComponent("v2"), withIntermediateDirectories: true)
+        let twin = try fixture.write(driftedSRT, as: "v2/clip.local-asr.en.srt")
+        let a = await fixture.generator.repairDriftedSubtitleClock(
+            videoFile: fixture.video, languageCode: "en", sourceSubtitle: first, subtitles: [], control: nil
+        )
+        XCTAssertEqual(a.status, .repaired)
+        fixture.generator.confirmSubtitleClockRepair(sourceSubtitle: first)
+        let b = await fixture.generator.repairDriftedSubtitleClock(
+            videoFile: fixture.video, languageCode: "en", sourceSubtitle: twin, subtitles: [], control: nil
+        )
+        XCTAssertEqual(b.repairedFiles.map(\.lastPathComponent), [twin.lastPathComponent])
+        XCTAssertEqual(try String(contentsOf: twin, encoding: .utf8), try String(contentsOf: first, encoding: .utf8))
+    }
+
+    func testAudioExtractedOnlyForTheCheckIsRemovedAfterIt() async throws {
+        let fixture = try Fixture(drifted: true, hasAudio: false)
+        defer { fixture.cleanUp() }
+        let source = try fixture.write(driftedSRT, as: "clip.local-asr.en.srt")
+        let audio = fixture.generator.audioURL(for: fixture.video, languageCode: "en")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: audio.path))
+        let result = await fixture.generator.repairDriftedSubtitleClock(
+            videoFile: fixture.video, languageCode: "en", sourceSubtitle: source, subtitles: [], control: nil
+        )
+        XCTAssertEqual(result.status, .repaired)
+        XCTAssertEqual(fixture.extractor.callCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: audio.path))
+
+        // Audio that was there before (recognition left it) stays.
+        let kept = try Fixture(drifted: true)
+        defer { kept.cleanUp() }
+        let keptSource = try kept.write(driftedSRT, as: "clip.local-asr.en.srt")
+        _ = await kept.generator.repairDriftedSubtitleClock(
+            videoFile: kept.video, languageCode: "en", sourceSubtitle: keptSource, subtitles: [], control: nil
+        )
+        XCTAssertEqual(kept.extractor.callCount, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.generator.audioURL(for: kept.video, languageCode: "en").path))
     }
 
     func testGeneratorSkipsVADWhenTheCachedTranscriptIsOnTheVideosClock() async throws {
@@ -235,8 +290,9 @@ final class LocalASRClockRepairTests: XCTestCase {
         let generator: WhisperCppLocalASRSubtitleGenerator
         let runner: FakeVADSegmentsRunner
         let recognizer: CountingRecognizer
+        let extractor: FakeAudioExtractor
 
-        init(drifted: Bool, hasTool: Bool = true) throws {
+        init(drifted: Bool, hasTool: Bool = true, hasAudio: Bool = true) throws {
             let fm = FileManager.default
             directory = fm.temporaryDirectory.appendingPathComponent("moongate-clock-repair-\(UUID().uuidString)", isDirectory: true)
             try fm.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -256,12 +312,14 @@ final class LocalASRClockRepairTests: XCTestCase {
                 .init(startSeconds: 9.00, endSeconds: 9.80)
             ])
             recognizer = CountingRecognizer()
+            extractor = FakeAudioExtractor()
             generator = WhisperCppLocalASRSubtitleGenerator(
                 ffmpegURL: URL(fileURLWithPath: "/usr/bin/false"),
                 workDirectoryURL: directory.appendingPathComponent("work", isDirectory: true),
                 recognizer: recognizer,
                 modelID: "whisper.cpp:test",
                 vadModelURL: vadModel,
+                audioExtractor: extractor,
                 transcriptCacheStore: cacheStore,
                 vadToolURL: tool,
                 vadSegmentsRunner: runner
@@ -270,7 +328,7 @@ final class LocalASRClockRepairTests: XCTestCase {
             let audio = generator.audioURL(for: video, languageCode: "en")
             try fm.createDirectory(at: audio.deletingLastPathComponent(), withIntermediateDirectories: true)
             let audioBytes = Data("synthetic audio".utf8)
-            try audioBytes.write(to: audio)
+            if hasAudio { try audioBytes.write(to: audio) }
             let transcript = ASRTranscript(
                 id: "old", languageCode: "en", languageConfidence: nil, durationSeconds: 9.8,
                 words: [
@@ -320,6 +378,25 @@ private final class FakeVADSegmentsRunner: ASRVADSegmentsRunner, @unchecked Send
         calls += 1
         lock.unlock()
         return segments
+    }
+}
+
+private final class FakeAudioExtractor: ASRAudioExtractor, @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+
+    var callCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return calls
+    }
+
+    func extractAudio(plan: ASRAudioExtractionPlan, control: TaskControlToken?, progress: @escaping @Sendable (ASRProgress) -> Void) async throws -> URL {
+        lock.lock()
+        calls += 1
+        lock.unlock()
+        try Data("extracted audio".utf8).write(to: plan.outputURL)
+        return plan.outputURL
     }
 }
 

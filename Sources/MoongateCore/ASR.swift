@@ -4579,6 +4579,9 @@ public protocol LocalASRSubtitleGenerator: Sendable {
         subtitles: [URL],
         control: TaskControlToken?
     ) async -> LocalASRClockRepairResult
+
+    /// Call once the library has recorded a `.repaired` result; until then it is reported again.
+    func confirmSubtitleClockRepair(sourceSubtitle: URL)
 }
 
 public extension LocalASRSubtitleGenerator {
@@ -4599,6 +4602,8 @@ public extension LocalASRSubtitleGenerator {
     ) async -> LocalASRClockRepairResult {
         .unavailable
     }
+
+    func confirmSubtitleClockRepair(sourceSubtitle: URL) {}
 
     func generateSourceSubtitle(
         videoFile: URL,
