@@ -263,27 +263,31 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertEqual(view.controlsStyle, .floating)
     }
 
-    /// PLAYER-3: AVPlayerView's Picture in Picture is off by default on macOS,
-    /// so the button never appeared, not even for files the system decodes.
-    func testPictureInPictureIsOfferedOnlyForAPictureTheSystemDraws() {
+    /// 12-15: Picture in Picture showed the video without its subtitles (they
+    /// are drawn over the player in the window, which the small window never
+    /// shows), so it is off for every file until it can carry them
+    /// (docs/exec-plans/2026-12-15-pip-subtitles.md). This replaces PLAYER-3,
+    /// which offered it for files the system decodes.
+    func testPictureInPictureIsOffForEveryFile() {
         let view = AVPlayerView()
+        view.allowsPictureInPicturePlayback = true
         NativeVideoPlayer.configure(view)
-        XCTAssertTrue(view.allowsPictureInPicturePlayback)
+        XCTAssertFalse(view.allowsPictureInPicturePlayback, "the small window would show no subtitles")
         let coordinator = NativeVideoPlayer.Coordinator()
 
         let system = PlaybackSession(defaults: defaults)
         system.setVideo(URL(fileURLWithPath: "/nonexistent-h264.mp4"), hasBurnedSubtitles: false)
         NativeVideoPlayer.configureSoftwarePicture(view, coordinator: coordinator, session: system)
-        XCTAssertTrue(view.allowsPictureInPicturePlayback)
+        XCTAssertFalse(view.allowsPictureInPicturePlayback, "a file the system decodes")
 
         let software = PlaybackSession(defaults: defaults)
         software.softwarePlaybackCheck = { _, _ in nil }
         software.setVideo(URL(fileURLWithPath: "/nonexistent-av1.mp4"), hasBurnedSubtitles: false, decodesInSoftware: true)
         NativeVideoPlayer.configureSoftwarePicture(view, coordinator: coordinator, session: software)
-        XCTAssertFalse(view.allowsPictureInPicturePlayback, "the system's Picture in Picture would show nothing")
+        XCTAssertFalse(view.allowsPictureInPicturePlayback, "a picture the app draws")
 
         NativeVideoPlayer.configureSoftwarePicture(view, coordinator: coordinator, session: system)
-        XCTAssertTrue(view.allowsPictureInPicturePlayback, "given back for the next file the system draws")
+        XCTAssertFalse(view.allowsPictureInPicturePlayback, "not given back when the next file is one the system decodes")
     }
 
     func testNowPlayingSaysTheTitleLengthPlaceAndSpeed() {

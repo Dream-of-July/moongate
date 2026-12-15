@@ -65,21 +65,22 @@ struct NativeVideoPlayer: NSViewRepresentable {
         )
     }
 
-    /// The system's floating bar, with its speed menu and its Picture in
-    /// Picture button (off by default on macOS). Now Playing is the page's own
-    /// (`NowPlayingController`), with the library's title and cover.
+    /// The system's floating bar, with its speed menu. Now Playing is the
+    /// page's own (`NowPlayingController`), with the library's title and cover.
+    ///
+    /// No Picture in Picture in 1.0: the subtitles are drawn over the player
+    /// in this window, and the small window shows the bare video without
+    /// them. Why, and the plan for later: docs/exec-plans/2026-12-15-pip-subtitles.md.
     static func configure(_ playerView: AVPlayerView) {
         playerView.controlsStyle = .floating
         playerView.videoGravity = .resizeAspect
         playerView.updatesNowPlayingInfoCenter = false
-        playerView.allowsPictureInPicturePlayback = true
+        playerView.allowsPictureInPicturePlayback = false
     }
 
-    /// A picture the app draws has no Picture in Picture: the system's own
-    /// path would show nothing (TV4). AirPlay video is off in the session.
+    /// The picture the app draws itself (TV4), over the system's. AirPlay
+    /// video is off for it in the session.
     static func configureSoftwarePicture(_ playerView: AVPlayerView, coordinator: Coordinator, session: PlaybackSession) {
-        let allows = !session.decodesInSoftware
-        if playerView.allowsPictureInPicturePlayback != allows { playerView.allowsPictureInPicturePlayback = allows }
         coordinator.picture?.show(session.softwareRenderer, covers: session.decodesInSoftware)
     }
 
