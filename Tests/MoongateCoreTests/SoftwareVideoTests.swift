@@ -802,6 +802,37 @@ final class SoftwarePlaybackSessionTests: XCTestCase {
         XCTAssertEqual(activity.last, false)
         await waitUntil { renderer == nil }
     }
+
+    /// PLAYER-1: the first play after the speed check waited only for the
+    /// check, so the sound ran over a black picture while the renderer was
+    /// still decoding from the keyframe. It now waits for the picture, as a
+    /// seek while playing does.
+    func testTheSoundStartsOnlyOnceThePictureIsUp() async throws {
+        try AV1Clips.requireDecoder()
+        let url = try AV1Clips.url(.plain)
+        let session = PlaybackSession(defaults: defaults)
+        session.setVideo(url, hasBurnedSubtitles: false, decodesInSoftware: true, identity: PlaybackFileIdentity(url))
+        session.attachView()
+        session.startPlayback()
+        await waitUntil(10) { (session.player?.rate ?? 0) > 0 }
+        let picture = try XCTUnwrap(session.shownPicture, "nothing is heard before the picture is up")
+        XCTAssertTrue(PlaybackSession.pictureShows(0, from: picture.start, to: picture.end))
+        XCTAssertNil(session.heldSeekTarget)
+        session.close()
+    }
+
+    /// PLAYER-5: the first picture after a restart is the frame whose time
+    /// holds the target, so in a slideshow it can start a second before it.
+    /// A hold used to be released only by a picture starting within 0.25 s.
+    func testAPictureIsTheOneForATargetAnywhereInItsDuration() {
+        XCTAssertTrue(PlaybackSession.pictureShows(1.5, from: 1, to: 2), "a one-second frame holds 1.5 s")
+        XCTAssertTrue(PlaybackSession.pictureShows(2, from: 2, to: 2 + 1 / 30.0))
+        XCTAssertTrue(PlaybackSession.pictureShows(2, from: 2.2, to: 2.2 + 1 / 30.0), "the next frame, just after")
+        XCTAssertTrue(PlaybackSession.pictureShows(1, from: 1, to: 1), "a jump the queued frames cover")
+        XCTAssertFalse(PlaybackSession.pictureShows(1.5, from: 0.5, to: 0.5 + 1 / 30.0), "an older seek's picture")
+        XCTAssertFalse(PlaybackSession.pictureShows(3, from: 1, to: 2))
+        XCTAssertFalse(PlaybackSession.pictureShows(.nan, from: 1, to: 2))
+    }
 }
 
 private actor AsyncGate {

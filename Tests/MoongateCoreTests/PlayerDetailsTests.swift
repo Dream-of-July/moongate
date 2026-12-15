@@ -112,6 +112,29 @@ final class PlayerDetailsTests: XCTestCase {
         XCTAssertTrue(session.isNearEnd)
     }
 
+    /// PLAYER-4: the player reports its time once more as it stops at the
+    /// end. For a clip shorter than the last-seconds window that report took
+    /// the card away again right after the end showed it.
+    func testAShortClipKeepsTheCardWhenThePlayerReportsItsEndOnceMore() throws {
+        let session = PlaybackSession(defaults: defaults)
+        let clock = Clock()
+        session.playerTime = { _ in clock.time }
+        session.setVideo(URL(fileURLWithPath: "/nonexistent-short.mp4"), hasBurnedSubtitles: false)
+        session.itemBecameReady(duration: 8)
+        _ = try XCTUnwrap(session.player)
+        clock.time = 8
+        session.playbackReachedEnd()
+        XCTAssertTrue(session.isNearEnd)
+        session.updateTime(8)
+        XCTAssertTrue(session.isNearEnd, "The report as playback stops keeps the card")
+        session.updateTime(7.99)
+        XCTAssertTrue(session.isNearEnd, "Still the end")
+        session.updateTime(2)
+        XCTAssertFalse(session.isNearEnd, "Going back takes the card away")
+        session.updateTime(8)
+        XCTAssertFalse(session.isNearEnd, "Only the end itself shows it again for a short clip")
+    }
+
     func testUpNextIsTheNextPlayableVideoOfTheSameRowAndNeverWraps() {
         let ids = (0 ..< 4).map { _ in UUID() }
         let all: (UUID) -> Bool = { _ in true }

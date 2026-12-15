@@ -163,6 +163,9 @@ final class PlaybackSession {
     /// A seek while playing holds the player at rate 0 until the new picture is
     /// up, so the sound does not run ahead of a frozen picture. The target.
     @ObservationIgnored private(set) var heldSeekTarget: Double?
+    /// The picture the renderer last said is up after a restart (the start,
+    /// a seek): where it starts and ends. Not kept current while it plays.
+    @ObservationIgnored private(set) var shownPicture: (start: Double, end: Double)?
     @ObservationIgnored private var heldSeekGeneration = 0
     @ObservationIgnored private var softwareActivityReported = false
     @ObservationIgnored private var keepsDisplayAwake = false
@@ -187,13 +190,16 @@ final class PlaybackSession {
 
     /// How long a held seek waits for the new picture before playing on anyway.
     static let heldSeekTimeout: Double = 2.5
-    /// How close to the seek's target the first new picture lies.
+    /// How close to the seek's target the first new picture lies, beyond
+    /// the time it is shown for.
     static let heldSeekTolerance: Double = 0.25
 
     /// How long subtitles stay after going back with them off.
     static let peekSeconds: Double = 10
     /// How long before the end the Up Next card shows.
     static let nearEndSeconds: Double = 10
+    /// A time this close before where playback ended is still the end.
+    static let endTolerance: Double = 0.05
 
     // MARK: Position
 
@@ -242,6 +248,8 @@ final class PlaybackSession {
     /// The open file's length, once AVFoundation knows it.
     @ObservationIgnored private(set) var duration: Double?
     @ObservationIgnored private var lastTime: Double = 0
+    /// Where playback reached the end, until it moves back from there.
+    @ObservationIgnored private var endedAt: Double?
     @ObservationIgnored private var lastPeriodicSave: Date?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
     @ObservationIgnored private var pauseObservation: NSKeyValueObservation?
@@ -317,6 +325,7 @@ final class PlaybackSession {
         failedToOpen = false
         duration = nil
         isNearEnd = false
+        endedAt = nil
         itemIsReady = false
         startGeneration += 1
         resumeNotice = nil
@@ -462,7 +471,8 @@ final class PlaybackSession {
         guard let player else { return }
         if pendingStart != nil || holdsPlaybackForPicture {
             playsAfterStart = true
-        } else {
+        } else if heldSeekTarget == nil {
+            // A seek held for the picture plays on by itself.
             player.play()
         }
     }
@@ -472,13 +482,10 @@ final class PlaybackSession {
         if let positions, let positionItemID { positions.remove(positionItemID) }
         playsAfterStart = false
         seek(to: 0)
-        // A picture the app draws: Play waits for its speed check, and a seek
-        // held for the new picture plays on by itself (TV4).
-        if holdsPlaybackForPicture {
-            playsAfterStart = true
-        } else if heldSeekTarget == nil {
-            player?.play()
-        }
+        // A picture the app draws: Play waits for its speed check, and for
+        // the picture at the start (a seek held for it plays on by itself).
+        playsAfterStart = true
+        beginPlaybackIfAsked(at: 0)
     }
 
     /// Hides the notice; with an id, only if that notice is still shown.
@@ -521,10 +528,20 @@ final class PlaybackSession {
         }
     }
 
-    private func beginPlaybackIfAsked() {
+    /// `start`: where playback starts, when a seek there may still be under way.
+    private func beginPlaybackIfAsked(at start: Double? = nil) {
         guard playsAfterStart, !holdsPlaybackForPicture else { return }
         playsAfterStart = false
-        player?.play()
+        guard let player, heldSeekTarget == nil else { return }
+        // A picture the app draws is decoded from the keyframe before the
+        // start: the sound waits for it, as for a seek while playing.
+        let start = start ?? currentTime
+        if decodesInSoftware, viewIsAttached,
+           !(shownPicture.map { Self.pictureShows(start, from: $0.start, to: $0.end) } ?? false) {
+            holdForPicture(at: start, player: player)
+        } else {
+            player.play()
+        }
     }
 
     /// Where the same video should go on in another file, taken from the
@@ -574,6 +591,7 @@ final class PlaybackSession {
     /// Watched to the end: next time it starts at the beginning.
     func playbackReachedEnd() {
         resumeNotice = nil
+        endedAt = player.map(playerTime).flatMap { $0.isFinite ? $0 : nil } ?? duration
         if !isNearEnd { isNearEnd = true }
         if let positions, let positionItemID { positions.remove(positionItemID) }
     }
@@ -657,7 +675,12 @@ final class PlaybackSession {
         if next != currentCueIndex { currentCueIndex = next }
         updateScreenLabels(at: seconds)
         followPosition(seconds)
-        let nearEnd = Self.isNearEnd(seconds, duration: duration)
+        // The player reports its time once more as it stops at the end, also
+        // for a clip too short for the last-seconds window: the card stays
+        // until playback moves back from there.
+        let stillAtEnd = endedAt.map { seconds.isFinite && seconds >= $0 - Self.endTolerance } ?? false
+        if !stillAtEnd { endedAt = nil }
+        let nearEnd = stillAtEnd || Self.isNearEnd(seconds, duration: duration)
         if nearEnd != isNearEnd { isNearEnd = nearEnd }
     }
 
@@ -696,7 +719,7 @@ final class PlaybackSession {
         resumeNotice = nil
         updateTime(target)
         // Another seek while one is held moves the hold to the new place.
-        if softwareRenderer != nil, let player, player.rate != 0 || heldSeekTarget != nil {
+        if let player, heldSeekTarget != nil || (softwareRenderer != nil && player.rate != 0) {
             holdForPicture(at: target, player: player)
         }
         player?.seek(
@@ -1148,11 +1171,11 @@ extension PlaybackSession {
                 self.softwarePlaybackFailed(LinkFailureClassifier.sanitizedReason(failure.description))
             }
         }
-        renderer.onPictureCurrent = { [weak self, weak renderer] time in
-            let seconds = time.seconds
+        renderer.onPictureCurrent = { [weak self, weak renderer] start, end in
+            let start = start.seconds, end = end.seconds
             Task { @MainActor [weak self] in
                 guard let self, let renderer, renderer === self.softwareRenderer else { return }
-                self.pictureIsCurrent(at: seconds)
+                self.pictureIsCurrent(from: start, to: end)
             }
         }
         guard renderer.start() else {
@@ -1174,6 +1197,7 @@ extension PlaybackSession {
     /// renderer's decode thread would otherwise keep it, and its frames, alive.
     private func stopSoftwarePicture() {
         releaseHeldSeek(playing: (player?.rate ?? 0) != 0)
+        shownPicture = nil
         if let renderer = softwareRenderer {
             renderer.stop()
             softwareRenderer = nil
@@ -1220,10 +1244,20 @@ extension PlaybackSession {
         }
     }
 
-    /// The renderer shows the picture for `seconds`.
-    func pictureIsCurrent(at seconds: Double) {
-        guard let heldSeekTarget, abs(seconds - heldSeekTarget) <= Self.heldSeekTolerance else { return }
+    /// The renderer shows the picture that starts at `start` and ends at `end`.
+    func pictureIsCurrent(from start: Double, to end: Double) {
+        shownPicture = (start, end)
+        guard let heldSeekTarget, Self.pictureShows(heldSeekTarget, from: start, to: end) else { return }
         releaseHeldSeek(playing: true)
+    }
+
+    /// The picture from `start` to `end` is the one for `target`. A frame
+    /// lasts its whole duration: in a slideshow or a still screen recording
+    /// it can start a second or more before the target and still be it.
+    static func pictureShows(_ target: Double, from start: Double, to end: Double) -> Bool {
+        guard target.isFinite, start.isFinite else { return false }
+        let end = end.isFinite ? max(start, end) : start
+        return target >= start - heldSeekTolerance && target <= end + heldSeekTolerance
     }
 
     /// Ends a held seek: plays on, or (a pause, a hidden window) stays paused

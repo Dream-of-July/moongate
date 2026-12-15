@@ -88,11 +88,11 @@ final class SoftwareVideoRenderer: @unchecked Sendable {
     var onFailure: ((Failure) -> Void)?
     /// The layer holds the picture for the clock's position (again): called
     /// when the first frame after a restart (the start, or a jump that
-    /// needed decoding again) goes up, with its presentation time, and at
-    /// once for a jump the queued frames already cover, with the jump's
-    /// target. On the decode thread. A session that pauses the player for a
-    /// seek resumes it here, so playback never runs ahead of the picture.
-    var onPictureCurrent: ((CMTime) -> Void)?
+    /// needed decoding again) goes up, with the time it starts and ends, and
+    /// at once for a jump the queued frames already cover, with the jump's
+    /// target twice. On the decode thread. A session that pauses the player
+    /// for a seek resumes it here, so playback never runs ahead of the picture.
+    var onPictureCurrent: ((_ start: CMTime, _ end: CMTime) -> Void)?
 
     private let asset: AVAsset
     private let item: AVPlayerItem
@@ -339,7 +339,7 @@ final class SoftwareVideoRenderer: @unchecked Sendable {
                     target: target, playing: CMTimebaseGetEffectiveRate(timebase) != 0, state: state,
                     frameDuration: frameDuration, backstepTolerance: configuration.backstepTolerance)
                 if decision != .restart {
-                    if decision == .retarget { dropBefore = target } else { onPictureCurrent?(target) }
+                    if decision == .retarget { dropBefore = target } else { onPictureCurrent?(target, target) }
                     continue
                 }
                 // Without a sample table to ask, start reading at the target:
@@ -400,7 +400,7 @@ final class SoftwareVideoRenderer: @unchecked Sendable {
                                 lastEnqueue = now()
                                 shownSinceRestart = true
                                 onTimeSinceRestart = true
-                                onPictureCurrent?(last.picture.presentationTime)
+                                onPictureCurrent?(last.picture.presentationTime, last.picture.presentationTime + last.duration)
                                 break
                             }
                         } catch {
@@ -517,7 +517,7 @@ final class SoftwareVideoRenderer: @unchecked Sendable {
             ahead.append((pts, end))
             clock = CMTimebaseGetTime(timebase)
             let lead = (pts - clock).seconds
-            if !shownSinceRestart { onPictureCurrent?(pts) }
+            if !shownSinceRestart { onPictureCurrent?(pts, end) }
             if !onTimeSinceRestart, lead >= 0 || rate == 0 { onTimeSinceRestart = true }
             shownSinceRestart = true
             due(late: lead < 0, rate: rate)
