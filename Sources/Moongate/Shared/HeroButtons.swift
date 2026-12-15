@@ -192,23 +192,27 @@ struct MoreMenuButton<Content: View>: View {
 /// Whether a card's hover buttons show. Opening the "…" menu moves the
 /// pointer's tracking to the menu, which reports the pointer as gone; if the
 /// buttons went away then, the menu would go with them. So they stay while a
-/// menu opened over the card is open.
+/// menu opened over the card is open. A submenu (Export, Share) may report
+/// its own begin and end, so the hold counts them and lasts until the
+/// outermost one ends.
 struct HomeCardHover: Equatable {
     private(set) var isPointerInside = false
-    private(set) var holdsForMenu = false
+    private var openMenus = 0
 
+    var holdsForMenu: Bool { openMenus > 0 }
     var showsButtons: Bool { isPointerInside || holdsForMenu }
 
     mutating func pointer(inside: Bool) {
         isPointerInside = inside
     }
 
-    /// Any menu began tracking: only one opened while over this card holds it.
+    /// Any menu began tracking: only one opened while over this card, or a
+    /// submenu of it, holds the card.
     mutating func menuBegan() {
-        if isPointerInside { holdsForMenu = true }
+        if isPointerInside || holdsForMenu { openMenus += 1 }
     }
 
     mutating func menuEnded() {
-        holdsForMenu = false
+        if openMenus > 0 { openMenus -= 1 }
     }
 }

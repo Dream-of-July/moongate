@@ -102,6 +102,25 @@ final class HeroButtonsTests: XCTestCase {
         XCTAssertFalse(hover.showsButtons)
     }
 
+    func testASubmenuClosingKeepsTheCardsMenuOpen() {
+        var hover = HomeCardHover()
+        hover.pointer(inside: true)
+        hover.menuBegan()
+        hover.pointer(inside: false)
+        // Export or Share opens and closes inside the "…" menu.
+        hover.menuBegan()
+        hover.menuEnded()
+        XCTAssertTrue(hover.showsButtons, "The outer menu is still open")
+        hover.menuEnded()
+        XCTAssertFalse(hover.showsButtons)
+        hover.menuEnded()
+        hover.pointer(inside: true)
+        hover.menuBegan()
+        hover.pointer(inside: false)
+        hover.menuEnded()
+        XCTAssertFalse(hover.showsButtons, "An extra end never leaves the count below zero")
+    }
+
     func testAMenuOpenedElsewhereDoesNotHoldACard() {
         var hover = HomeCardHover()
         hover.menuBegan()
