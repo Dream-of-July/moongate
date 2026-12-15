@@ -1486,12 +1486,18 @@ final class LibraryWorkspaceModel: ObservableObject {
     var currentTranscriptionModelID: String { appModel.settings.localASRModelID }
 
     /// Saves edited options into a task that has not started yet.
+    /// `keepsSourceSubtitle`: "subtitle file" without translation, which the
+    /// options alone record the same as no subtitles; nil leaves it as the task had it.
     @discardableResult
-    func applyQueuedOptions(_ configuration: LibraryProcessingConfiguration, itemID: UUID) -> Bool {
+    func applyQueuedOptions(
+        _ configuration: LibraryProcessingConfiguration, keepsSourceSubtitle: Bool? = nil, itemID: UUID
+    ) -> Bool {
         guard let queueItem = queueItem(for: itemID), queueItem.isDeferredDraft else {
             return false
         }
-        return appModel.updateQueuedTaskConfiguration(id: queueItem.id, configuration: configuration)
+        return appModel.updateQueuedTaskConfiguration(
+            id: queueItem.id, configuration: configuration, keepsSourceSubtitle: keepsSourceSubtitle
+        )
     }
 
     func changedFields(
@@ -1684,11 +1690,13 @@ final class LibraryWorkspaceModel: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
-                _ = try await store.importRecovered(candidates)
+                let added = try await store.importRecovered(candidates)
                 try await reloadLibrary()
                 recoveryCandidates = []
                 showRecoverySheet = false
                 UserDefaults.standard.set(true, forKey: Self.recoveryScanDefaultsKey)
+                // The sheet goes away; without a word nothing would say it worked.
+                if added > 0 { showToast(CoreL10n.t(L.Library.recoveryAdded, added)) }
             } catch {
                 libraryOperationFailed(error)
             }
@@ -2430,8 +2438,9 @@ final class LibraryWorkspaceModel: ObservableObject {
             }
         } catch {
             // A read-only scan is helpful but must never prevent the app shell
-            // from opening.
-            showToast(CoreL10n.t(L.Library.updateFailed), style: .warning)
+            // from opening. Nobody asked for it and trying again would not help,
+            // so it is only logged.
+            DiagnosticLog.shared.error("recovery scan failed: \(error.localizedDescription)", category: "library")
         }
     }
 

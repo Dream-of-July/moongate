@@ -590,10 +590,18 @@ struct BrowseShell: View {
 
     @ViewBuilder
     private var inspectorPage: some View {
-        if let item = workspace.selectedItem {
+        let browse = browseHolder
+        // Several videos chosen in the grid: say so instead of "No Selection".
+        // A video's page is always about its one video.
+        if browse.path.isEmpty, browse.selection.count > 1 {
+            ContentUnavailableView(
+                localizer.t(L.Library.inspectorSelectedVideos, browse.selection.count),
+                systemImage: "square.stack"
+            )
+        } else if let item = workspace.selectedItem {
             LibraryInspector(
                 item: item, processing: workspace.selectedProcessing, workspace: workspace,
-                requestTrash: { requestTrash([$0]) }
+                perform: { browse.perform($0, on: item.id) }
             )
             .id(item.id)
         } else {

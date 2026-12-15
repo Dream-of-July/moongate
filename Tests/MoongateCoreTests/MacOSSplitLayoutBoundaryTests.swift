@@ -174,9 +174,12 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         }
         XCTAssertFalse(menu.contains("moveArtifactsToTrash"), "菜单只请求确认")
         XCTAssertFalse(inspector.contains("moveArtifactsToTrash"), "检查器只请求确认")
-        XCTAssertTrue(inspector.contains("requestTrash(item.id)"))
-        XCTAssertTrue(inspector.contains(".disabled(!workspace.canMoveToTrash(itemID: item.id))"),
-                      "任务还在用的文件不能移到废纸篓")
+        // U5: the inspector has no "Move to Trash…" of its own; the Video menu, the
+        // context menu and Delete are the ways to delete a video.
+        XCTAssertFalse(inspector.contains("requestTrash"), "检查器底部不再放删除按钮")
+        XCTAssertFalse(inspector.contains("L.Library.moveToTrashEllipsis"))
+        XCTAssertTrue(try source("Presentation/BrowseModel+Actions.swift").contains("L.Library.moveToTrashEllipsis"),
+                      "菜单里仍有移到废纸篓")
 
         XCTAssertTrue(trash.contains("guard canMoveToTrash(itemID: item.id) else {"),
                       "模型层也要拒绝进行中任务的废纸篓操作")
@@ -261,7 +264,9 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         XCTAssertTrue(sheet.contains(".keyboardShortcut(.defaultAction)"))
         XCTAssertFalse(sheet.contains(".navigationTitle("), "macOS 的 sheet 没有标题栏，标题要自己画出来")
         XCTAssertTrue(apply.contains("queueItem.isDeferredDraft"), "已经开始的任务不能再改选项")
-        XCTAssertTrue(apply.contains("appModel.updateQueuedTaskConfiguration(id: queueItem.id, configuration: configuration)"))
+        XCTAssertTrue(apply.contains(
+            "appModel.updateQueuedTaskConfiguration(\n            id: queueItem.id, configuration: configuration, keepsSourceSubtitle: keepsSourceSubtitle\n        )"
+        ))
     }
 
     func testOptionsSheetSharesNewDownloadVocabulary() throws {

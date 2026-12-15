@@ -14,8 +14,11 @@ enum BrowseWording {
         }
     }
 
+    /// `namesLyrics`: false where a row of its own already says the lyrics were used.
     @MainActor
-    static func subtitleOutcome(_ configuration: LibraryProcessingConfiguration?, localizer: Localizer) -> String? {
+    static func subtitleOutcome(
+        _ configuration: LibraryProcessingConfiguration?, namesLyrics: Bool = true, localizer: Localizer
+    ) -> String? {
         guard let raw = configuration?.subtitleMode, let mode = ChineseSubtitleMode(rawValue: raw) else { return nil }
         // No subtitle processing, yet a subtitle source: the original-language subtitle file.
         if mode == .off, configuration?.subtitleSource?.isEmpty == false {
@@ -27,7 +30,7 @@ enum BrowseWording {
             return outcome + " · " + localizer.t(L.PlatformSubtitles.sourceLabel)
         }
         // The translation was checked against the song's public lyrics.
-        if configuration?.usedLyricsReference == true, mode.requiresTranslation {
+        if namesLyrics, configuration?.usedLyricsReference == true, mode.requiresTranslation {
             return outcome + " · " + localizer.t(L.Lyrics.sourceLabel)
         }
         return outcome
@@ -83,7 +86,8 @@ enum BrowseAccessibility {
             }
             parts.append(activity.detail)
         }
-        if card.failure == nil, let note = card.note { parts.append(note) }
+        // A finished video's note is in the inspector, as on screen; a waiting one's is read.
+        if card.failure == nil, !card.status.isComplete, let note = card.note { parts.append(note) }
         if card.showsWatchedProgress, let watched = card.watched {
             parts.append(localizer.t(
                 L.Library.watchedProgress,

@@ -2,8 +2,8 @@ import AppKit
 import MoongateCore
 import SwiftUI
 
-/// The trailing inspector: facts about the selected video, its files, tags
-/// and a note, with the two ways of removing it at the bottom.
+/// The trailing inspector: the selected video under its own title, where it
+/// stands, its files, tags and a note. Deleting it is the menus' job.
 ///
 /// The host gives this view the item's id as its identity, so the note and
 /// tag fields start fresh for every item. A note is saved a moment after
@@ -13,7 +13,8 @@ struct LibraryInspector: View {
     let item: MoongateCore.LibraryItem
     let processing: ProcessingSummary?
     @ObservedObject var workspace: LibraryWorkspaceModel
-    let requestTrash: (UUID) -> Void
+    /// Runs the video's fix the way its card would (`BrowseModel.perform`).
+    let perform: (LibraryWorkspaceModel.ItemAction) -> Void
     @State private var note: NoteDraft
     @State private var tagInput = ""
     /// The export or older version waiting for the Trash confirmation.
@@ -32,12 +33,12 @@ struct LibraryInspector: View {
         item: MoongateCore.LibraryItem,
         processing: ProcessingSummary?,
         workspace: LibraryWorkspaceModel,
-        requestTrash: @escaping (UUID) -> Void
+        perform: @escaping (LibraryWorkspaceModel.ItemAction) -> Void
     ) {
         self.item = item
         self.processing = processing
         self.workspace = workspace
-        self.requestTrash = requestTrash
+        self.perform = perform
         self._note = State(initialValue: NoteDraft(saved: item.note))
     }
 
@@ -47,7 +48,6 @@ struct LibraryInspector: View {
             filesSection
             tagsSection
             noteSection
-            removalSection
         }
         .formStyle(.grouped)
         .confirmationDialog(
@@ -79,34 +79,23 @@ struct LibraryInspector: View {
 
     // MARK: Information
 
+    /// Headed by the video's title, so it is clear which video this is about.
     private var informationSection: some View {
-        Section(localizer.t(L.Library.fileInformation)) {
-            LabeledContent(
-                localizer.t(L.Library.fieldStatus),
-                value: LibraryDisplay.status(
-                    processing,
-                    details: workspace.queueDetails(for: item.id),
-                    localizer: localizer
-                ).text
-            )
-            LabeledContent(
-                localizer.t(L.Library.fieldSource),
-                value: LibraryDisplay.sourceSite(item) ?? localizer.t(L.Library.unknown)
-            )
+        Section {
+            statusRows
+            // An imported video has no site; a row saying "unknown" would read as a fault.
+            if let site = LibraryDisplay.sourceSite(item) {
+                LabeledContent(localizer.t(L.Library.fieldSource), value: site)
+            }
             LabeledContent(
                 localizer.t(L.Library.fieldAdded),
                 value: item.createdAt.formatted(date: .abbreviated, time: .shortened)
             )
-            if let format = LibraryDisplay.videoFormat(item) {
-                LabeledContent(localizer.t(L.Library.fieldFormat), value: format)
-            }
-            if let subtitles = BrowseWording.subtitleOutcome(processing?.configuration, localizer: localizer) {
-                LabeledContent(localizer.t(L.Library.fieldSubtitles), value: subtitles)
-            }
+            subtitleRow
             if let recognitionModel = recognitionModelName {
                 LabeledContent(localizer.t(L.Models.inspectorRecognition), value: recognitionModel)
             }
-            platformSubtitleRows
+            platformSubtitleQuestionRow
             lyricsReferenceRows
             if workspace.burnedVideoLacksRevisions(itemID: item.id) {
                 LabeledContent {
@@ -117,7 +106,86 @@ struct LibraryInspector: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            Toggle(localizer.t(L.Library.pinVideo), isOn: pinnedBinding)
+        } header: {
+            Text(item.title)
+                .lineLimit(2)
+        }
+    }
+
+    // MARK: Status
+
+    /// Nothing for a finished video, unless it still has something to say. A
+    /// video that needs the person says why, with the one button that helps.
+    @ViewBuilder
+    private var statusRows: some View {
+        switch InspectorStatusRow.make(
+            card: statusCard,
+            action: workspace.primaryAction(for: item.id),
+            asksForSubtitleChoice: workspace.platformSubtitleQuestion(for: item.id) != nil
+        ) {
+        case .hidden:
+            EmptyView()
+        case .note(let text):
+            Text(text)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        case .progress(let status, let text):
+            LibraryStatusLabel(status: status, text: text, lineLimit: 2)
+        case .problem(let status, let message, let fix):
+            VStack(alignment: .leading, spacing: Spacing.md) {
+                // The reason is read, so it is in the primary colour; only the symbol is orange.
+                Label {
+                    Text(message)
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: status.symbol)
+                        .foregroundStyle(status.tone == .warning ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
+                        .accessibilityHidden(true)
+                }
+                if let fix {
+                    Button(LibraryDisplay.actionTitle(
+                        fix, componentsOutdated: workspace.componentsAreOutdated(for: item.id), localizer: localizer
+                    )) { perform(fix) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+        }
+    }
+
+    /// The video as its card sees it: the same status, failure and note.
+    private var statusCard: ItemCard {
+        BrowseModel.card(
+            for: item,
+            processing: processing,
+            details: workspace.queueDetails(for: item.id),
+            localizer: localizer
+        )
+    }
+
+    // MARK: Subtitles
+
+    /// What the subtitles came out as. When the translation is the video's own
+    /// subtitle, the way to translate with AI instead sits on the same row.
+    @ViewBuilder
+    private var subtitleRow: some View {
+        if let subtitles = BrowseWording.subtitleOutcome(
+            processing?.configuration, namesLyrics: lyricsReferenceKey == nil, localizer: localizer
+        ) {
+            if workspace.platformSubtitleQuestion(for: item.id) == nil, workspace.canRetranslateWithAI(itemID: item.id) {
+                LabeledContent {
+                    Button(localizer.t(L.PlatformSubtitles.retranslateWithAI)) {
+                        workspace.retranslateWithAI(itemID: item.id)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                } label: {
+                    Text(localizer.t(L.Library.fieldSubtitles))
+                    Text(subtitles)
+                }
+            } else {
+                LabeledContent(localizer.t(L.Library.fieldSubtitles), value: subtitles)
+            }
         }
     }
 
@@ -131,13 +199,14 @@ struct LibraryInspector: View {
         )
     }
 
-    /// The video has its own subtitle in the translation language. While the task has not
-    /// been told, it asks here without stopping the download; a finished version that used
-    /// it can be translated with AI instead.
+    /// The video has its own subtitle in the translation language, and its task
+    /// waits to be told whether to use it. It asks here without stopping the download.
     @ViewBuilder
-    private var platformSubtitleRows: some View {
+    private var platformSubtitleQuestionRow: some View {
         if let language = workspace.platformSubtitleQuestion(for: item.id) {
-            LabeledContent {
+            VStack(alignment: .leading, spacing: Spacing.md) {
+                Text(PlatformSubtitleWording.question(language, localizer: localizer))
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: Spacing.sm) {
                     Button(localizer.t(L.PlatformSubtitles.useOwn)) {
                         workspace.choosePlatformSubtitle(.platform, itemID: item.id)
@@ -148,19 +217,6 @@ struct LibraryInspector: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-            } label: {
-                Text(PlatformSubtitleWording.question(language, localizer: localizer))
-            }
-        } else if workspace.canRetranslateWithAI(itemID: item.id) {
-            LabeledContent {
-                Button(localizer.t(L.PlatformSubtitles.retranslateWithAI)) {
-                    workspace.retranslateWithAI(itemID: item.id)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            } label: {
-                Text(localizer.t(L.PlatformSubtitles.sourceLabel))
-                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -200,43 +256,38 @@ struct LibraryInspector: View {
 
     // MARK: Files
 
-    /// Every version and export with its size; the current version first and
-    /// marked. An export, or an older version's files, can go to the Trash
-    /// after a confirmation; the current version's video never can.
+    /// Every version with its size; the current version first. Only what a
+    /// person can use is listed: the video, the video with burned subtitles and
+    /// subtitle files. The app's own files still count in the total. An export,
+    /// or an older version's files, can go to the Trash after a confirmation;
+    /// the current version's video never can. Without files there is no group.
     @ViewBuilder
     private var filesSection: some View {
         let list = workspace.fileList(for: item.id)
         let versions = list?.versions.filter { !$0.files.isEmpty } ?? []
-        if versions.isEmpty {
-            Section(localizer.t(L.Library.artifacts)) {
-                Text(localizer.t(L.Library.artifactPending))
-                    .foregroundStyle(.secondary)
-            }
-        } else {
-            ForEach(versions) { version in
-                Section {
-                    ForEach(version.files) { file in
-                        fileRow(file)
-                    }
-                    if version.isCurrent {
-                        Button(localizer.t(L.Library.revealInFinder)) {
-                            workspace.revealInFinder(itemID: item.id)
-                        }
-                        .disabled(workspace.selectedFiles.revealURL == nil)
-                    } else if let removal = version.removal {
-                        Button(localizer.t(L.Files.moveVersionToTrash), role: .destructive) {
-                            pendingRemoval = PendingRemoval(removal: removal, isWholeVersion: true)
-                        }
-                    }
-                } header: {
-                    versionHeader(version, isOnly: versions.count == 1)
+        ForEach(versions) { version in
+            Section {
+                ForEach(version.files.filter(\.isListedInInspector)) { file in
+                    fileRow(file)
                 }
+                if version.isCurrent {
+                    Button(localizer.t(L.Library.revealInFinder)) {
+                        workspace.revealInFinder(itemID: item.id)
+                    }
+                    .disabled(workspace.selectedFiles.revealURL == nil)
+                } else if let removal = version.removal {
+                    Button(localizer.t(L.Files.moveVersionToTrash), role: .destructive) {
+                        pendingRemoval = PendingRemoval(removal: removal, isWholeVersion: true)
+                    }
+                }
+            } header: {
+                versionHeader(version, isOnly: versions.count == 1)
             }
         }
     }
 
     private func versionHeader(_ version: LibraryFileList.Version, isOnly: Bool) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: Spacing.sm) {
             // Versions are told apart by when they were made; the current one
             // says so, and a video with one version keeps the plain title.
             if isOnly {
@@ -249,7 +300,7 @@ struct LibraryInspector: View {
                     version.createdAt.formatted(date: .abbreviated, time: .shortened)
                 ))
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: Spacing.md)
             if let total = LibraryDisplay.fileSize(version.totalSize), version.totalSize > 0 {
                 Text(localizer.t(L.Files.total, total))
                     .monospacedDigit()
@@ -260,7 +311,7 @@ struct LibraryInspector: View {
 
     private func fileRow(_ file: LibraryFileList.File) -> some View {
         LabeledContent {
-            HStack(spacing: 6) {
+            HStack(spacing: Spacing.sm) {
                 Text(LibraryDisplay.fileSize(file.size) ?? "")
                     .monospacedDigit()
                 if let removal = file.removal {
@@ -293,12 +344,15 @@ struct LibraryInspector: View {
 
     // MARK: Tags
 
+    /// Pinning first: like tags, it is how a person files the video. Return adds
+    /// a tag; there is no separate button for it.
     private var tagsSection: some View {
         Section(localizer.t(L.Library.tags)) {
+            Toggle(localizer.t(L.Library.pinVideo), isOn: pinnedBinding)
             ForEach(item.tags, id: \.self) { tag in
                 HStack {
                     Label(tag, systemImage: "tag")
-                    Spacer(minLength: 8)
+                    Spacer(minLength: Spacing.md)
                     Button {
                         workspace.removeTag(tag, itemID: item.id)
                     } label: {
@@ -310,14 +364,10 @@ struct LibraryInspector: View {
                     .accessibilityLabel(localizer.t(L.Library.removeTag, tag))
                 }
             }
-            HStack {
-                TextField("", text: $tagInput, prompt: Text(localizer.t(L.Library.addTag)))
-                    .labelsHidden()
-                    .onSubmit { addTag() }
-                    .accessibilityLabel(localizer.t(L.Library.addTag))
-                Button(localizer.t(L.Library.add)) { addTag() }
-                    .disabled(tagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
+            TextField("", text: $tagInput, prompt: Text(localizer.t(L.Library.addTag)))
+                .labelsHidden()
+                .onSubmit { addTag() }
+                .accessibilityLabel(localizer.t(L.Library.addTag))
         }
     }
 
@@ -346,22 +396,6 @@ struct LibraryInspector: View {
         try? await Task.sleep(nanoseconds: 800_000_000)
         guard !Task.isCancelled else { return }
         workspace.updateNote(draft, itemID: item.id)
-    }
-
-    // MARK: Removal
-
-    /// The one way to delete the video: its files go to the Trash and its
-    /// record leaves the library; without files only the record goes.
-    private var removalSection: some View {
-        Section {
-            // Files a running task still writes to cannot go to the Trash.
-            Button(localizer.t(L.Library.moveToTrashEllipsis), role: .destructive) {
-                requestTrash(item.id)
-            }
-            .disabled(!workspace.canMoveToTrash(itemID: item.id))
-            .help(localizer.t(L.Library.trashHint))
-            .accessibilityHint(localizer.t(L.Library.trashHint))
-        }
     }
 }
 

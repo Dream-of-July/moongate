@@ -123,12 +123,11 @@ extension ItemCard {
     }
 
     /// The one status line of a video. Only a finished video says where and when
-    /// it came from (in the grid; the list has columns for that), or what it still
-    /// has to say; every other video says where it stands. A running task gives
-    /// its step and the time left.
+    /// it came from (in the grid; the list has columns for that); every other video
+    /// says where it stands. A running task gives its step and the time left. What
+    /// a finished video still has to say (`note`) is in the inspector, not here.
     func statusText(in place: StatusPlace) -> String {
         if status.isComplete {
-            if let note { return note }
             guard place == .cover else { return "" }
             let date = addedAt.formatted(date: .abbreviated, time: .omitted)
             return site.isEmpty ? date : "\(site) · \(date)"

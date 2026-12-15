@@ -144,6 +144,16 @@ struct LibraryFileList: Equatable {
         /// Set only when another file of the version would show the same
         /// title, so the two rows can be told apart. Empty otherwise.
         var qualifier: [QualifierPart] = []
+
+        /// A file a person can use on its own: a video or a subtitle file. The
+        /// app's own files (the subtitle document, on-screen text, the cover)
+        /// are not listed, but their size still counts in the version's total.
+        var isListedInInspector: Bool {
+            switch role {
+            case .video, .renderedVideo, .export, .sourceSubtitle, .translatedSubtitle: true
+            case .subtitleDocument, .screenText, .thumbnail, .other: false
+            }
+        }
     }
 
     /// A short word after a file's title, from its name alone.

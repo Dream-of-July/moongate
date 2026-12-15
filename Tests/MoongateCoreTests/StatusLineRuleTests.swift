@@ -112,17 +112,21 @@ final class StatusLineRuleTests: XCTestCase {
         XCTAssertEqual(card.statusText(in: .cover), "正在翻译字幕 · 剩余 3 分钟")
     }
 
-    /// A finished video's line is its site and date; its note, while the inspector does
-    /// not show it yet, still takes that place.
-    func testAFinishedVideoWithSomethingToSaySaysThatInstead() {
+    /// A finished video's line is its site and date even when it still has something
+    /// to say: since U5 that note is in the inspector, not on the cover or in the list.
+    func testAFinishedVideosNoteIsInTheInspectorNotOnTheCover() {
         var item = makeItem()
         item.stage = .done
         item.playbackConversionNote = "kept"
         let card = card(for: item)
         let note = card.note
         XCTAssertNotNil(note)
-        XCTAssertEqual(card.statusText(in: .cover), note)
-        XCTAssertEqual(card.statusText(in: .listColumn), note)
+        let site = LinkFailureClassifier.displayHost(for: link)
+        let date = added.formatted(date: .abbreviated, time: .omitted)
+        XCTAssertEqual(card.statusText(in: .cover), "\(site) · \(date)")
+        XCTAssertEqual(card.statusText(in: .listColumn), "")
+        XCTAssertEqual(BrowseAccessibility.coverValue(card, localizer: localizer), "\(site), \(date)")
+        XCTAssertEqual(InspectorStatusRow.make(card: card, action: nil, asksForSubtitleChoice: false), .note(note ?? ""))
     }
 
     func testVoiceOverReadsWhatTheCoverShows() {

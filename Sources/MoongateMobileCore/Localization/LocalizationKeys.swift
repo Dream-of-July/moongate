@@ -498,6 +498,14 @@ public enum L {
         public static let recoveryAdditional = "L.Library.RecoveryAdditional"
         public static let notNow = "L.Library.NotNow"
         public static let recoverToLibrary = "L.Library.RecoverToLibrary"
+        /// The toast after videos found on disk were added.
+        public static let recoveryAdded = "L.Library.RecoveryAdded"
+        /// The backup sheet's confirming button.
+        public static let backupRestoreConfirm = "L.Library.BackupRestoreConfirm"
+        /// The inspector while several videos are selected.
+        public static let inspectorSelectedVideos = "L.Library.InspectorSelectedVideos"
+        /// The reprocess sheet's first subtitle choice: no subtitles in the new pass.
+        public static let reprocessVideoOnly = "L.Library.ReprocessVideoOnly"
         public static let dismissNotice = "L.Library.DismissNotice"
         public static let play = "L.Library.Play"
         public static let revealInFinder = "L.Library.RevealInFinder"

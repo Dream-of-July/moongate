@@ -3,7 +3,8 @@ import SwiftUI
 
 /// Offered once when videos from an earlier version are found in the
 /// download folder, and again whenever the File menu asks for it. It only adds
-/// records; files stay where they are.
+/// records; files stay where they are. Cancel stops it from coming up by
+/// itself again; the File menu still opens it.
 struct LibraryRecoverySheet: View {
     @ObservedObject var workspace: LibraryWorkspaceModel
     @EnvironmentObject private var localizer: Localizer
@@ -13,7 +14,7 @@ struct LibraryRecoverySheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: Spacing.xl) {
             Label(
                 localizer.t(L.Library.recoveryFound, workspace.recoveryCandidates.count),
                 systemImage: "clock.arrow.circlepath"
@@ -29,18 +30,18 @@ struct LibraryRecoverySheet: View {
                 Spacer()
                 Button(localizer.t(L.Library.notNow)) { workspace.dismissRecovery() }
                     .keyboardShortcut(.cancelAction)
+                // The default button, like the backup sheet's: no extra style.
                 Button(localizer.t(L.Library.recoverToLibrary)) { workspace.importRecoveredVideos() }
-                    .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(24)
+        .padding(Spacing.xxl)
         .frame(width: 520)
     }
 
     private var candidateList: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: Spacing.sm) {
                 ForEach(workspace.recoveryCandidates.prefix(12)) { candidate in
                     Label(
                         URL(fileURLWithPath: candidate.relativePath).lastPathComponent,

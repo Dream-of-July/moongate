@@ -822,10 +822,13 @@ final class ViewModel: ObservableObject {
         }
     }
 
+    /// `keepsSourceSubtitle`: the options sheet's "subtitle file, no translation";
+    /// nil keeps what the task had.
     @discardableResult
     func updateQueuedTaskConfiguration(
         id: UUID,
-        configuration: LibraryProcessingConfiguration
+        configuration: LibraryProcessingConfiguration,
+        keepsSourceSubtitle: Bool? = nil
     ) -> Bool {
         guard let item = queue.items.first(where: { $0.id == id }),
               item.stage == .queued else {
@@ -847,7 +850,7 @@ final class ViewModel: ObservableObject {
                 ?? (item.settings.translationFollowsDefault ? item.settings.aiModel : item.settings.translationModel),
             subtitleStyle: SubtitleStyle(rawValue: configuration.subtitleStyle ?? "") ?? item.settings.subtitleStyle,
             // An untouched "subtitle file, no translation" task keeps its subtitle.
-            keepsSourceSubtitle: subtitleMode == .off && Self.keepsSourceSubtitle(item),
+            keepsSourceSubtitle: subtitleMode == .off && (keepsSourceSubtitle ?? Self.keepsSourceSubtitle(item)),
             screenText: item.settings.screenTextEnabled,
             glosses: item.settings.glossesEnabled
         )

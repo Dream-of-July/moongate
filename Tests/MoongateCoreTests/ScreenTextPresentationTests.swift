@@ -22,7 +22,10 @@ final class ScreenTextPresentationTests: XCTestCase {
         XCTAssertNil(card.failure, "The video and its subtitles are fine")
         XCTAssertNil(card.activity)
         XCTAssertEqual(card.note, note)
-        XCTAssertTrue(BrowseAccessibility.coverValue(card, localizer: localizer).contains(note))
+        // U5: a finished video's note is in the inspector, not on its cover, and
+        // VoiceOver reads the cover as it is shown.
+        XCTAssertFalse(BrowseAccessibility.coverValue(card, localizer: localizer).contains(note))
+        XCTAssertEqual(InspectorStatusRow.make(card: card, action: nil, asksForSubtitleChoice: false), .note(note))
     }
 
     func testEveryNoteTheStepLeavesIsShown() {

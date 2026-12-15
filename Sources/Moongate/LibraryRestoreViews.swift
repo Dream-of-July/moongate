@@ -218,7 +218,7 @@ struct LibraryBackupSheet: View {
                 Button(localizer.t(backups.isEmpty ? L.Common.close : L.Common.cancel), action: cancel)
                     .keyboardShortcut(.cancelAction)
                 if !backups.isEmpty {
-                    Button(localizer.t(L.Library.recoverToLibrary)) {
+                    Button(localizer.t(L.Library.backupRestoreConfirm)) {
                         if let selectedBackup { restore(selectedBackup) }
                     }
                     .keyboardShortcut(.defaultAction)
@@ -226,7 +226,7 @@ struct LibraryBackupSheet: View {
                 }
             }
         }
-        .padding(24)
+        .padding(Spacing.xxl)
         .frame(width: 440)
     }
 
@@ -239,7 +239,6 @@ struct LibraryBackupSheet: View {
         }
         .opacity(Self.canRestore(backup) ? 1 : 0.5)
         .accessibilityElement(children: .combine)
-        .help(backup.url.lastPathComponent)
     }
 
     private func detail(_ backup: LibraryBackup) -> String {

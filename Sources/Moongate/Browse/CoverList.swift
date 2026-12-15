@@ -111,12 +111,9 @@ struct CoverList: View {
                             .foregroundStyle(.secondary)
                     }
                 } else if card.status.isComplete {
-                    // Finished is the usual case: the column stays empty unless the
-                    // video still has something to say.
-                    Text(card.statusText(in: .listColumn))
-                        .lineLimit(1)
-                        .foregroundStyle(.secondary)
-                        .help(card.note ?? "")
+                    // Finished is the usual case: the column stays empty. What the
+                    // video still has to say is in the inspector.
+                    EmptyView()
                 } else {
                     LibraryStatusLabel(status: card.status, text: card.statusText(in: .listColumn))
                         .help(card.failure?.message ?? card.note ?? "")

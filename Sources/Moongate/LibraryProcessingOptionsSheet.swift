@@ -4,9 +4,10 @@ import SwiftUI
 /// Options for one item: either a task that has not started yet, or a new
 /// pass over a finished video.
 ///
-/// The sheet uses the same words as New Download: one "Subtitles" choice,
-/// everything else under More Options. It edits its own copy of the options,
-/// taken once for the item it was opened for, so a change of selection
+/// The sheet uses the same words as New Download: the same three subtitle
+/// choices and "translate into" menu, everything else under More Options. It
+/// edits its own copy of the options, taken once for the item it was opened
+/// for, so a change of selection
 /// behind the sheet cannot swap or reset what is being edited. Cancel throws
 /// the copy away; the confirming button applies it.
 struct ProcessingOptionsSheet: View {
@@ -16,6 +17,8 @@ struct ProcessingOptionsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var localizer: Localizer
     @State private var draft: LibraryProcessingConfiguration
+    /// The subtitle choice and language as the two controls show them.
+    @State private var subtitleChoice: ProcessingSubtitleChoice
     @State private var format: DownloadFormatChoice
     /// nil stands for the exact format the task already has.
     @State private var resolution: DownloadResolution?
@@ -37,6 +40,9 @@ struct ProcessingOptionsSheet: View {
         self.workspace = workspace
         self.original = configuration
         self._draft = State(initialValue: configuration)
+        self._subtitleChoice = State(initialValue: ProcessingSubtitleChoice(
+            reading: configuration, defaultLanguage: workspace.defaultTargetLanguage
+        ))
         self._format = State(initialValue: configuration.formatChoice)
         self._resolution = State(initialValue: configuration.resolutionChoice)
         if case .queued = mode {
@@ -58,6 +64,11 @@ struct ProcessingOptionsSheet: View {
 
     private var subtitleMode: ChineseSubtitleMode {
         ChineseSubtitleMode(rawValue: draft.subtitleMode ?? "") ?? .off
+    }
+
+    /// "No translation" with a subtitle file, where that can run.
+    private var offersUntranslatedFile: Bool {
+        ProcessingSubtitleChoice.offersUntranslatedFile(isQueued: isQueued, original: original)
     }
 
     // A macOS sheet has no title bar, so the sheet draws its own title and
@@ -90,8 +101,7 @@ struct ProcessingOptionsSheet: View {
             }
             if let errorText {
                 Section {
-                    Label(errorText, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
+                    warning(errorText)
                 }
             }
         }
@@ -114,11 +124,26 @@ struct ProcessingOptionsSheet: View {
 
     private var subtitleSection: some View {
         Section {
-            Picker(localizer.t(L.Download.subtitleResult), selection: subtitleModeBinding) {
-                Text(localizer.t(LibraryDisplay.subtitleOutcomeKey(.off))).tag(ChineseSubtitleMode.off)
-                Text(localizer.t(LibraryDisplay.subtitleOutcomeKey(.burnOriginal))).tag(ChineseSubtitleMode.burnOriginal)
-                Text(localizer.t(LibraryDisplay.subtitleOutcomeKey(.srtOnly))).tag(ChineseSubtitleMode.srtOnly)
-                Text(localizer.t(LibraryDisplay.subtitleOutcomeKey(.burnIn))).tag(ChineseSubtitleMode.burnIn)
+            Picker(localizer.t(L.Download.subtitleResult), selection: choiceBinding) {
+                ForEach(AddChoice.allCases) { choice in
+                    Text(localizer.t(choiceTitleKey(choice))).tag(choice)
+                }
+            }
+            .pickerStyle(.segmented)
+            if subtitleChoice.choice != .videoOnly {
+                Picker(localizer.t(L.Add.translateInto), selection: languageBinding) {
+                    ForEach(
+                        TranslationTargetLanguages.choices(including: subtitleChoice.language), id: \.self
+                    ) { code in
+                        Text(TranslationTargetLanguages.name(for: code, localizer: localizer)).tag(Optional(code))
+                    }
+                    // Burning the original subtitles always works; a subtitle file
+                    // without translation only where this sheet can keep one.
+                    if subtitleChoice.choice == .burnIn || offersUntranslatedFile {
+                        Divider()
+                        Text(localizer.t(L.Add.noTranslation)).tag(String?.none)
+                    }
+                }
             }
         } header: {
             Text(item.title)
@@ -130,11 +155,38 @@ struct ProcessingOptionsSheet: View {
         }
     }
 
-    private var subtitleModeBinding: Binding<ChineseSubtitleMode> {
+    /// The popover's words for a task that has not started; a new pass over a
+    /// finished video downloads nothing, so its first choice is "video only".
+    private func choiceTitleKey(_ choice: AddChoice) -> String {
+        choice == .videoOnly && !isQueued ? L.Library.reprocessVideoOnly : choice.titleKey
+    }
+
+    private var choiceBinding: Binding<AddChoice> {
         Binding(
-            get: { subtitleMode },
-            set: { draft.subtitleMode = $0.rawValue }
+            get: { subtitleChoice.choice },
+            set: { choice in
+                var next = subtitleChoice
+                next.choice = choice
+                applySubtitleChoice(next)
+            }
         )
+    }
+
+    private var languageBinding: Binding<String?> {
+        Binding(
+            get: { subtitleChoice.language },
+            set: { language in
+                var next = subtitleChoice
+                next.language = language
+                applySubtitleChoice(next)
+            }
+        )
+    }
+
+    private func applySubtitleChoice(_ next: ProcessingSubtitleChoice) {
+        let defaultLanguage = workspace.defaultTargetLanguage
+        subtitleChoice = next.allowed(offersUntranslatedFile: offersUntranslatedFile, defaultLanguage: defaultLanguage)
+        draft = subtitleChoice.applied(to: draft, original: original, defaultLanguage: defaultLanguage)
     }
 
     // MARK: More options
@@ -144,11 +196,8 @@ struct ProcessingOptionsSheet: View {
             DisclosureGroup(localizer.t(L.Download.moreOptions), isExpanded: $moreOptionsExpanded) {
                 qualityPicker
                 outputFormatPicker
-                if subtitleMode.requiresTranslation {
-                    targetLanguagePicker
-                    if subtitleMode.requiresBurner {
-                        subtitleStylePicker
-                    }
+                if subtitleMode.requiresTranslation, subtitleMode.requiresBurner {
+                    subtitleStylePicker
                 }
                 if subtitleMode != .off {
                     recognitionPicker
@@ -199,22 +248,6 @@ struct ProcessingOptionsSheet: View {
                 Text(localizer.t(format.localizationKey)).tag(format)
             }
         }
-    }
-
-    private var targetLanguagePicker: some View {
-        let current = draft.targetLanguage ?? workspace.defaultTargetLanguage
-        return Picker(localizer.t(L.Download.targetLanguage), selection: targetLanguageBinding) {
-            ForEach(TranslationTargetLanguages.choices(including: current), id: \.self) { code in
-                Text(TranslationTargetLanguages.name(for: code, localizer: localizer)).tag(code)
-            }
-        }
-    }
-
-    private var targetLanguageBinding: Binding<String> {
-        Binding(
-            get: { draft.targetLanguage ?? workspace.defaultTargetLanguage },
-            set: { draft.targetLanguage = $0 }
-        )
     }
 
     private var subtitleStylePicker: some View {
@@ -323,27 +356,30 @@ struct ProcessingOptionsSheet: View {
 
     // MARK: What a new pass will do
 
+    /// The steps a new pass will run, in words only. With nothing to run the
+    /// group is not there and "Start" cannot be clicked.
+    @ViewBuilder
     private var planSection: some View {
-        Section {
-            if let plan = workspace.reprocessPlan(itemID: itemID, draft: draft) {
+        if let plan = workspace.reprocessPlan(itemID: itemID, draft: draft), !plan.steps.isEmpty {
+            Section(localizer.t(L.Library.reprocessImpact)) {
                 ForEach(plan.steps, id: \.self) { step in
-                    Label(
-                        LibraryDisplay.reprocessStepLabel(step, localizer: localizer),
-                        systemImage: "arrow.triangle.2.circlepath"
-                    )
+                    Text(LibraryDisplay.reprocessStepLabel(step, localizer: localizer))
                 }
                 if let reason = workspace.reprocessBlockerReason(for: plan, itemID: itemID) {
-                    Label(reason, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
+                    warning(reason)
                 }
-            } else {
-                Text(localizer.t(L.Library.reprocessNoPlan))
-                    .foregroundStyle(.secondary)
             }
-        } header: {
-            Text(localizer.t(L.Library.reprocessImpact))
-        } footer: {
-            Text(localizer.t(L.Library.reprocessNoOverwrite))
+        }
+    }
+
+    /// Why it cannot go on: only the symbol is orange, so the reason stays readable.
+    private func warning(_ text: String) -> some View {
+        Label {
+            Text(text)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
         }
     }
 
@@ -367,11 +403,16 @@ struct ProcessingOptionsSheet: View {
     }
 
     private func applyQueuedOptions() {
-        guard draft != original else {
+        // A subtitle file with or without its own-language subtitle is the same
+        // "no subtitle processing" in the options; the choice tells them apart.
+        let keepsChanged = subtitleChoice.keepsSourceSubtitle != ProcessingSubtitleChoice.keepsSourceSubtitle(original)
+        guard draft != original || keepsChanged else {
             close()
             return
         }
-        if workspace.applyQueuedOptions(draft, itemID: itemID) {
+        if workspace.applyQueuedOptions(
+            draft, keepsSourceSubtitle: subtitleChoice.keepsSourceSubtitle, itemID: itemID
+        ) {
             close()
         } else {
             errorText = localizer.t(L.Library.optionsNoLongerEditable)

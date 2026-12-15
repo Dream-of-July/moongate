@@ -257,9 +257,10 @@ extension LibraryWorkspaceModel {
 // MARK: - Save panel
 
 /// The system save panel with Format and Content choices. Only the contents
-/// the document has are offered; changing the format changes the extension.
-/// "With glosses" (off until ticked) can be chosen when the video has term
-/// glosses and the content has translations.
+/// the document has are offered, and with only one there is no Content row;
+/// changing the format changes the extension. "With term glosses" (off until
+/// ticked) is there only when the video has glosses, and can be chosen when the
+/// content has translations.
 @MainActor
 enum SubtitleExportPanel {
     static func present(
@@ -289,6 +290,14 @@ enum SubtitleExportPanel {
         }
     }
 
+    enum Row: Equatable { case format, content, glosses }
+
+    /// The rows the panel shows. A menu with one item, or a checkbox for
+    /// glosses the video does not have, would only be grey.
+    nonisolated static func rows(contentCount: Int, offersGlosses: Bool) -> [Row] {
+        [.format] + (contentCount > 1 ? [.content] : []) + (offersGlosses ? [.glosses] : [])
+    }
+
     @MainActor
     private final class AccessoryController: NSObject {
         let view: NSView
@@ -315,23 +324,26 @@ enum SubtitleExportPanel {
             glossCheckbox.state = .off
             formatPopUp.addItems(withTitles: formats.map { $0.rawValue.uppercased() })
             contentPopUp.addItems(withTitles: contents.map(Self.label(for:)))
-            contentPopUp.isEnabled = contents.count > 1
-            let grid = NSGridView(views: [
-                [NSTextField(labelWithString: CoreL10n.t(L.Export.format)), formatPopUp],
-                [NSTextField(labelWithString: CoreL10n.t(L.Export.content)), contentPopUp],
-                [NSGridCell.emptyContentView, glossCheckbox],
-            ])
+            let (format, content, glosses) = (formatPopUp, contentPopUp, glossCheckbox)
+            let rows = SubtitleExportPanel.rows(contentCount: contents.count, offersGlosses: offersGlosses)
+            let grid = NSGridView(views: rows.map { row -> [NSView] in
+                switch row {
+                case .format: [NSTextField(labelWithString: CoreL10n.t(L.Export.format)), format]
+                case .content: [NSTextField(labelWithString: CoreL10n.t(L.Export.content)), content]
+                case .glosses: [NSGridCell.emptyContentView, glosses]
+                }
+            })
             grid.column(at: 0).xPlacement = .trailing
-            grid.rowSpacing = 8
-            grid.columnSpacing = 8
+            grid.rowSpacing = Spacing.md
+            grid.columnSpacing = Spacing.md
             let container = NSView()
             grid.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(grid)
             NSLayoutConstraint.activate([
-                grid.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
-                grid.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12),
+                grid.topAnchor.constraint(equalTo: container.topAnchor, constant: Spacing.lg),
+                grid.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -Spacing.lg),
                 grid.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-                grid.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 20),
+                grid.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: Spacing.xxl),
             ])
             view = container
             super.init()
