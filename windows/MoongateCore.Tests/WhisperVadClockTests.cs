@@ -73,6 +73,44 @@ public class WhisperVadClockTests
     }
 
     [Fact]
+    public void SpanEndPastItsStartChunkSnapsToThatChunksSpeechEnd()
+    {
+        var timeline = new WhisperVadTimeline(ThreeSegments);
+        Assert.Equal(5.20, timeline.OriginalEndSeconds(3.15, 2.80), 9);
+        Assert.Equal(9.05, timeline.OriginalSeconds(3.15, WhisperVadTimeline.Edge.End), 9);
+        Assert.Equal(timeline.OriginalSeconds(2.90, WhisperVadTimeline.Edge.End), timeline.OriginalEndSeconds(2.90, 2.80), 9);
+        Assert.Equal(9.40, timeline.OriginalEndSeconds(3.50, 3.20), 9);
+        Assert.Equal(1, timeline.ChunkIndex(1.65));
+        Assert.Equal(timeline.OriginalSeconds(2.00, WhisperVadTimeline.Edge.End), timeline.OriginalEndSeconds(2.00, 1.65), 9);
+        Assert.Null(new WhisperVadTimeline([]).ChunkIndex(1));
+    }
+
+    [Fact]
+    public void ParserKeepsTheLastWordBeforeAPauseOutOfThePause()
+    {
+        const string json = """
+        {
+          "result": { "language": "en" },
+          "transcription": [
+            { "text": " alpha", "offsets": { "from": 1000, "to": 2500 },
+              "tokens": [ { "text": " alpha", "offsets": { "from": 0, "to": 1500 } } ] },
+            { "text": " gamma delta epsilon", "offsets": { "from": 4000, "to": 9800 },
+              "tokens": [
+                { "text": " gamma", "offsets": { "from": 1700, "to": 2300 } },
+                { "text": " delta", "offsets": { "from": 2300, "to": 3150 } },
+                { "text": " epsilon", "offsets": { "from": 3150, "to": 3800 } }
+              ] }
+          ]
+        }
+        """;
+        var transcript = new WhisperCppJsonTranscriptParser().Parse(
+            Encoding.UTF8.GetBytes(json), VadRequest(), "vad", vadTimeline: new WhisperVadTimeline(ThreeSegments));
+        Assert.Equal(["alpha", "gamma", "delta", "epsilon"], transcript.Words.Select(word => word.Text).ToArray());
+        Assert.Equal(5.20, transcript.Words[2].EndSeconds, 6);
+        Assert.True(transcript.Words[3].StartSeconds - transcript.Words[2].EndSeconds > 3.5);
+    }
+
+    [Fact]
     public void TimelineRoundsToCentiseconds()
     {
         var timeline = new WhisperVadTimeline([new(1.004, 2.496), new(4.0, 5.0)]);

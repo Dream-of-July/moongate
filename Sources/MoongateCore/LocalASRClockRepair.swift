@@ -30,6 +30,9 @@ public enum LocalASRSubtitleClockRepair {
     public static let shortenedClockSlackSeconds = 1.5
     /// A cue start counts as on speech within this of a speech segment.
     public static let speechAgreementSeconds = 0.5
+    /// The cue hold of the subtitles this repairs (0.9.x `holdToNextSeconds`). A cue end at most
+    /// this far into the chunk after its start's chunk is that hold, not speech heard there.
+    public static let heldEndSpillSeconds = 0.7
 
     /// Whether cues starting at `starts` and ending last at `lastEnd` sit on the shortened clock of
     /// `timeline`. Both clocks are tried, like `WhisperVADClockCheck`: the file must end near the
@@ -49,12 +52,24 @@ public enum LocalASRSubtitleClockRepair {
     /// One cue's times on the video's clock, in whole milliseconds both ways, so an SRT line and
     /// its subtitle document cue (matched by start millisecond) map to the same new time. A cue
     /// whose start and end fall in the same inserted silence keeps its length after the start.
+    /// On the shortened clock the next chunk starts 0.2 s after the speech ends, so a cue's hold
+    /// often reaches into it; that end stays a hold after its own speech (`heldEndSpillSeconds`)
+    /// instead of being scaled past the whole removed pause.
     public static func retimed(start: Double, end: Double, timeline: WhisperVADTimeline) -> (start: Double, end: Double) {
         func milliseconds(_ value: Double) -> Double { (value * 1000).rounded() / 1000 }
         let start = milliseconds(start)
         let end = milliseconds(end)
         let newStart = milliseconds(max(0, timeline.originalSeconds(processed: start, edge: .start)))
-        var newEnd = milliseconds(timeline.originalSeconds(processed: end, edge: .end))
+        var mappedEnd = timeline.originalSeconds(processed: end, edge: .end)
+        if let index = timeline.chunkIndex(processedStart: start), index + 1 < timeline.chunks.count {
+            let own = timeline.chunks[index]
+            let next = timeline.chunks[index + 1]
+            if end > own.processedEnd, end < next.processedEnd, end - next.processedStart <= heldEndSpillSeconds {
+                let held = own.originalEnd + min(end - own.processedEnd, heldEndSpillSeconds)
+                mappedEnd = min(mappedEnd, held, next.originalStart)
+            }
+        }
+        var newEnd = milliseconds(mappedEnd)
         if newEnd <= newStart { newEnd = milliseconds(newStart + max(0, end - start)) }
         return (newStart, newEnd)
     }

@@ -6144,7 +6144,9 @@ public struct WhisperCppJSONTranscriptParser: Sendable {
                 for entry in tokenEntries {
                     if let wordClock {
                         let start = wordClock.originalSeconds(processed: entry.word.startSeconds, edge: .start)
-                        let end = max(start, wordClock.originalSeconds(processed: entry.word.endSeconds, edge: .end))
+                        let end = max(start, wordClock.originalSeconds(
+                            processedEnd: entry.word.endSeconds, spanStart: entry.word.startSeconds
+                        ))
                         words.append(ASRWord(text: entry.word.text, startSeconds: start, endSeconds: end, probability: entry.word.probability))
                         dtwStarts.append(entry.dtwStart.map { wordClock.originalSeconds(processed: $0, edge: .start) })
                     } else {

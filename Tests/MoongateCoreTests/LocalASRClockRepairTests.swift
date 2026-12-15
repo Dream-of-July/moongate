@@ -51,6 +51,20 @@ final class LocalASRClockRepairTests: XCTestCase {
         XCTAssertNil(LocalASRSubtitleClockRepair.retimedSRT(repaired, timeline: timeline))
     }
 
+    func testAHoldReachingIntoTheNextChunkStaysBeforeTheRemovedPause() {
+        // Speech 4.00–5.20 (shortened 1.70–3.00), next speech 9.00 (shortened 3.10). The old 0.7 s
+        // hold put this cue's end 0.15 s into the next chunk: it ends 0.25 s after its speech,
+        // not at 9.15 s across the whole pause.
+        let held = LocalASRSubtitleClockRepair.retimed(start: 1.72, end: 3.25, timeline: timeline)
+        XCTAssertEqual(held.start, 4.018, accuracy: 1e-9)
+        XCTAssertEqual(held.end, 5.45, accuracy: 1e-9)
+        // A cue that really runs on into the next speech still ends there.
+        let spanning = LocalASRSubtitleClockRepair.retimed(start: 2.50, end: 3.85, timeline: timeline)
+        XCTAssertEqual(spanning.end, 9.75, accuracy: 1e-9)
+        // A hold that only reaches the inserted silence: the speech end, as before.
+        XCTAssertEqual(LocalASRSubtitleClockRepair.retimed(start: 1.72, end: 3.05, timeline: timeline).end, 5.2, accuracy: 1e-9)
+    }
+
     func testRetimedSRTLeavesSubtitlesThatAreNotOnTheShortenedClock() {
         let onVideoClock = "1\n00:00:01,050 --> 00:00:02,400\nalpha\n\n2\n00:00:04,020 --> 00:00:05,100\ngamma\n\n3\n00:00:09,020 --> 00:00:09,750\nepsilon\n"
         XCTAssertNil(LocalASRSubtitleClockRepair.retimedSRT(onVideoClock, timeline: timeline))
