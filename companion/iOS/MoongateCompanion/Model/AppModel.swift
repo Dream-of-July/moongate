@@ -35,6 +35,9 @@ final class AppModel {
     private(set) var wasForgotten = false
     /// "解除配对" is telling the Mac; the sheet shows a spinner meanwhile.
     private(set) var isForgetting = false
+    /// A pairing link opened while already paired, waiting for the person
+    /// to say yes: pairing again replaces this Mac.
+    private(set) var pendingInvite: PairingInvite?
 
     let positions = PositionStore()
     let covers = CoverStore()
@@ -47,6 +50,11 @@ final class AppModel {
     @ObservationIgnored private var eventsTask: Task<Void, Never>?
     @ObservationIgnored private var routeTask: Task<Void, Never>?
     @ObservationIgnored private var libraryTask: Task<Void, Never>?
+    /// A refetch after the Mac said the library changed. It runs beside the
+    /// events loop so task progress keeps arriving meanwhile.
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshAgain = false
+    @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private var checkTask: Task<Void, Never>?
     @ObservationIgnored private var retryDelay = AppModel.firstRetry
     /// The attempt now talking to the network, if any (not one waiting to retry).
@@ -100,6 +108,11 @@ final class AppModel {
 
     /// The Mac's app is newer than this one: retrying will not help.
     var phoneNeedsUpdate: Bool { link == .offline(Words.updatePhone) }
+
+    /// The one line for a Mac that cannot be used now. Every offline place
+    /// shows it, and offers 重试 only when `canRetry`.
+    var offlineTitle: String { phoneNeedsUpdate ? Words.updatePhone : "Mac 未连接" }
+    var canRetry: Bool { !phoneNeedsUpdate }
 
     // MARK: Lifecycle
 
@@ -244,6 +257,7 @@ final class AppModel {
         eventsTask?.cancel()
         routeTask?.cancel()
         libraryTask?.cancel()
+        cancelRefresh()
         checkTask?.cancel()
         noteRoute(nil)
         tasks = []
@@ -274,7 +288,7 @@ final class AppModel {
                 for try await event in client.events() {
                     switch event {
                     case let .library(revision):
-                        if revision != library?.revision { try? await refreshLibrary() }
+                        if revision != library?.revision { refreshSoon() }
                     case let .tasks(list):
                         tasks = list
                     case .closing:
@@ -325,6 +339,31 @@ final class AppModel {
         }
     }
 
+    /// One refetch at a time; a change announced while one runs gets one
+    /// more after it.
+    private func refreshSoon() {
+        guard refreshTask == nil else {
+            refreshAgain = true
+            return
+        }
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        refreshTask = Task {
+            repeat {
+                refreshAgain = false
+                try? await refreshLibrary()
+            } while refreshAgain && !Task.isCancelled
+            if refreshGeneration == generation { refreshTask = nil }
+        }
+    }
+
+    private func cancelRefresh() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        refreshAgain = false
+        refreshGeneration += 1
+    }
+
     func refreshLibrary() async throws {
         guard let client else { return }
         let snapshot = try await client.library()
@@ -333,10 +372,40 @@ final class AppModel {
         bridge.update(files: snapshot.items.flatMap(\.files))
         guard snapshot != library else { return }
         library = snapshot
-        Task.detached(priority: .utility) { LibraryCache.save(snapshot) }
+        LibraryCache.save(snapshot)
     }
 
     // MARK: Pairing
+
+    /// The system opened a moongate:// link. While paired, pairing again
+    /// replaces this Mac, so it waits for the person's yes
+    /// (`pendingInvite`); a link that cannot work says so (`linkMessage`).
+    func open(link text: String) {
+        guard pairing != nil else { return pair(with: text) }
+        guard !isPairing else { return }
+        guard let invite = PairingInvite(url: text) else {
+            pairingMessage = "这不是月之门的配对二维码"
+            return
+        }
+        guard invite.expiresAt > Date() else {
+            pairingMessage = Words.codeExpired
+            return
+        }
+        pendingInvite = invite
+    }
+
+    /// The person's answer to `pendingInvite`.
+    func answerPendingInvite(pair yes: Bool) {
+        guard let invite = pendingInvite else { return }
+        pendingInvite = nil
+        if yes { pair(with: invite.url) }
+    }
+
+    /// A pairing failure to show while the main screens are up, where the
+    /// pairing screen's own line is not on screen.
+    var linkMessage: String? { pairing == nil ? nil : pairingMessage }
+
+    func dismissLinkMessage() { pairingMessage = nil }
 
     /// From the camera, a pasted link or the system opening a moongate:// URL.
     func pair(with text: String) {
@@ -368,10 +437,13 @@ final class AppModel {
                 }
                 let stored = StoredPairing(hostID: client.hostID, hostName: reply.hostName, ticket: invite.ticket, pairedAt: Date())
                 stored.save()
-                if pairing?.hostID != stored.hostID {
+                // After the Mac dropped this phone `pairing` is gone, but the
+                // history kept for that Mac is still here.
+                if (pairing?.hostID ?? StoredPairing.previousHostID) != stored.hostID {
                     // Another Mac: nothing kept from the old one applies.
                     clearMacData()
                 }
+                StoredPairing.previousHostID = nil
                 pairing = stored
                 wasForgotten = false
                 connectTask?.cancel()
@@ -408,12 +480,25 @@ final class AppModel {
         eventsTask?.cancel()
         routeTask?.cancel()
         libraryTask?.cancel()
+        cancelRefresh()
         checkTask?.cancel()
         client?.close()
         client = nil
         bridge.update(client: nil)
+        if becauseMacForgot, let pairing {
+            // The Mac dropped this phone (removed in its settings, or a new
+            // phone restored from a backup without the old key). Pairing
+            // that Mac again should find the watch history still here;
+            // `pair` clears it if a different Mac is paired instead.
+            StoredPairing.previousHostID = pairing.hostID
+            library = nil
+            bridge.update(files: [])
+        } else {
+            // The person's own 解除配对: nothing about that Mac stays.
+            StoredPairing.previousHostID = nil
+            clearMacData()
+        }
         StoredPairing.clear()
-        clearMacData()
         pairing = nil
         host = nil
         tasks = []
