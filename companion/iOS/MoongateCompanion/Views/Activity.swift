@@ -248,10 +248,12 @@ struct TaskControls: View {
             if canControl {
                 HStack(spacing: 10) {
                     // Resume and retry are never offered here: the Mac would
-                    // take them as a yes to pay.
-                    if has(.confirmPaid) { textButton(.confirmPaid, "确认付费", main: true, paying: shown) }
+                    // take them as a yes to pay. Without a plan to show there
+                    // is no yes either: it has to name what it pays for.
+                    if has(.confirmPaid), shown != nil { textButton(.confirmPaid, "确认付费", main: true, paying: shown) }
                     stopButton
                 }
+                if has(.confirmPaid), shown == nil { onMacLine }
             } else {
                 onMacLine
             }
@@ -371,10 +373,9 @@ struct TaskControls: View {
     // MARK: Buttons
 
     /// `main` marks the block's one way forward; it becomes the primary
-    /// button when the host asks for `prominent`.
+    /// button when the host asks for `prominent`. `paying` is the plan shown
+    /// beside a 确认付费 button; it is what the button sends.
     @ViewBuilder
-    /// `paying` is the plan shown beside a 确认付费 button; it is what the
-    /// button sends.
     private func textButton(_ action: RemoteTask.Action, _ title: String, main: Bool = false,
                             role: ButtonRole? = nil, paying: RemoteTask.PaidPlan? = nil) -> some View {
         let button = Button(role: role) {
