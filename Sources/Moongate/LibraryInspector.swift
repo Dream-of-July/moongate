@@ -159,6 +159,7 @@ struct LibraryInspector: View {
             for: item,
             processing: processing,
             details: workspace.queueDetails(for: item.id),
+            exporting: BrowseModel.exportingActivity(for: item.id, in: workspace, localizer: localizer),
             localizer: localizer
         )
     }

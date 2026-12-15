@@ -272,20 +272,27 @@ final class BrowseModel: ObservableObject {
 
     private func card(for projected: LibraryProjectedItem) -> ItemCard {
         let item = projected.item
-        let exporting = workspace.exportJob(for: item.id).map { job in
-            let detail = localizer.t(job.isWaitingForSlot ? L.Export.waitingForSlot : L.Export.burning)
-            return ItemCard.Activity(progress: job.progress, isPaused: false, detail: detail, compactDetail: detail)
-        }
         return Self.card(
             for: item,
             processing: projected.processing,
             details: workspace.queueDetails(for: item.id),
-            exporting: exporting,
+            exporting: Self.exportingActivity(for: item.id, in: workspace, localizer: localizer),
             action: workspace.primaryAction(for: item.id),
             videoFileURL: Self.coverVideoURL(for: item, in: workspace),
             watched: playbackPositions.position(for: item.id),
             localizer: localizer
         )
+    }
+
+    /// A video with burned subtitles being made afterwards, as its card and the
+    /// inspector show it.
+    static func exportingActivity(
+        for itemID: UUID, in workspace: LibraryWorkspaceModel, localizer: Localizer
+    ) -> ItemCard.Activity? {
+        workspace.exportJob(for: itemID).map { job in
+            let detail = localizer.t(job.isWaitingForSlot ? L.Export.waitingForSlot : L.Export.burning)
+            return ItemCard.Activity(progress: job.progress, isPaused: false, detail: detail, compactDetail: detail)
+        }
     }
 
     /// One video as the grid shows it, from what the library and the queue know.

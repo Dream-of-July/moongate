@@ -226,6 +226,21 @@ final class InspectorAndOptionsSheetTests: XCTestCase {
         XCTAssertTrue(ViewModel.keepsSourceSubtitle(try item()), "字幕文件 + 不翻译")
         XCTAssertEqual(try item().request.primarySubtitleTrack?.languageCode, "en")
         XCTAssertEqual(try item().chineseMode, .off)
+
+        // "Video only" really drops the subtitle: reopened, the sheet reads it as
+        // video only, and a later edit cannot turn it back into a subtitle file.
+        let srt = LibraryProcessingConfiguration(subtitleMode: ChineseSubtitleMode.srtOnly.rawValue)
+        XCTAssertTrue(model.updateQueuedTaskConfiguration(id: id, configuration: srt))
+        XCTAssertTrue(model.updateQueuedTaskConfiguration(id: id, configuration: off, keepsSourceSubtitle: false))
+        XCTAssertFalse(ViewModel.keepsSourceSubtitle(try item()), "只下载视频")
+        XCTAssertNil(try item().request.primarySubtitleTrack)
+        XCTAssertTrue(try item().request.subtitleLangs.isEmpty)
+        XCTAssertTrue(model.updateQueuedTaskConfiguration(id: id, configuration: off))
+        XCTAssertFalse(ViewModel.keepsSourceSubtitle(try item()), "另一次修改不会把字幕加回来")
+        // Back to a subtitle file: the same subtitle is picked again.
+        XCTAssertTrue(model.updateQueuedTaskConfiguration(id: id, configuration: srt))
+        XCTAssertEqual(try item().request.primarySubtitleTrack?.languageCode, "en")
+        XCTAssertEqual(try item().chineseMode, .srtOnly)
     }
 
     // MARK: Backup and recovery
@@ -262,6 +277,10 @@ final class InspectorAndOptionsSheetTests: XCTestCase {
         XCTAssertEqual(SubtitleExportPanel.rows(contentCount: 3, offersGlosses: true), [.format, .content, .glosses])
         XCTAssertEqual(SubtitleExportPanel.rows(contentCount: 1, offersGlosses: true), [.format, .glosses])
         XCTAssertEqual(localizer.t(L.Export.withGlosses), "带名词注释")
+        // A video with glosses whose only content is the original: the checkbox could never be ticked.
+        XCTAssertFalse(SubtitleExportPanel.showsGlosses(true, contents: [.original]))
+        XCTAssertTrue(SubtitleExportPanel.showsGlosses(true, contents: [.original, .translation]))
+        XCTAssertFalse(SubtitleExportPanel.showsGlosses(false, contents: [.translation]))
     }
 
     func testTheExportPanelUsesSpacingTokens() throws {

@@ -866,11 +866,15 @@ final class ViewModel: ObservableObject {
               item.stage == .queued else {
             return false
         }
+        let picksSource = configuration.picksSubtitleSource
+        // A task edited to "video only" asks for no subtitle at all; it still
+        // remembers which one it had, so switching back picks the same one.
         let subtitleTrack = queuedSubtitleTrack(for: configuration, from: item.request)
-        var subtitleTracks = configuration.picksSubtitleSource
-            ? subtitleTrack.map { [$0] } ?? [] : []
-        var subtitleLangs = subtitleTrack?.sourceKind == .manual ? [subtitleTrack!.languageCode] : []
-        let autoSubtitleLangs = subtitleTrack?.sourceKind == .platformAuto ? [subtitleTrack!.languageCode] : []
+            ?? (picksSource ? Self.rememberedSubtitleTrack(item.request, choices: item.info.subtitles) : nil)
+        let pickedTrack = picksSource ? subtitleTrack : nil
+        var subtitleTracks = pickedTrack.map { [$0] } ?? []
+        var subtitleLangs = pickedTrack?.sourceKind == .manual ? [pickedTrack!.languageCode] : []
+        let autoSubtitleLangs = pickedTrack?.sourceKind == .platformAuto ? [pickedTrack!.languageCode] : []
         let taskSettings = configuration.applying(to: item.settings)
         // The video's own target-language subtitle follows the edit, as a new task plans it.
         if configuration.picksSubtitleSource, let subtitleTrack,
@@ -894,8 +898,8 @@ final class ViewModel: ObservableObject {
             subtitleLangs: subtitleLangs,
             autoSubtitleLangs: autoSubtitleLangs,
             subtitleTracks: subtitleTracks,
-            primarySubtitleTrackID: subtitleTrack?.id,
-            preferredSubtitleLanguageCode: subtitleTrack?.languageCode,
+            primarySubtitleTrackID: subtitleTrack?.id ?? item.request.primarySubtitleTrackID,
+            preferredSubtitleLanguageCode: subtitleTrack?.languageCode ?? item.request.preferredSubtitleLanguageCode,
             sourceLanguageIntent: item.request.sourceLanguageIntent,
             subtitleSourcePolicy: configuration.subtitleSourcePolicy,
             importedSubtitleFileURL: item.request.importedSubtitleFileURL,
@@ -1061,6 +1065,15 @@ final class ViewModel: ObservableObject {
 
     /// A task without subtitle processing that still has a subtitle source:
     /// "subtitle file, no translation".
+    /// The video's own subtitle a task asked for before it was edited to
+    /// "video only", found again among the video's subtitles by its id.
+    nonisolated static func rememberedSubtitleTrack(
+        _ request: DownloadRequest, choices: [SubtitleChoice]
+    ) -> SubtitleChoice? {
+        guard request.requestedSubtitleTracks.isEmpty, let id = request.primarySubtitleTrackID else { return nil }
+        return choices.first { $0.id == id }
+    }
+
     static func keepsSourceSubtitle(_ item: QueueManager.QueueItem) -> Bool {
         item.chineseMode == .off && item.request.primarySubtitleTrack != nil
     }

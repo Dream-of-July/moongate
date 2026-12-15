@@ -298,6 +298,12 @@ enum SubtitleExportPanel {
         [.format] + (contentCount > 1 ? [.content] : []) + (offersGlosses ? [.glosses] : [])
     }
 
+    /// Glosses go with translations only: when no content carries them the
+    /// checkbox would stay grey, so it is not there.
+    nonisolated static func showsGlosses(_ videoHasGlosses: Bool, contents: [SubtitleExport.Content]) -> Bool {
+        videoHasGlosses && contents.contains(where: SubtitleFileExport.carriesGlosses)
+    }
+
     @MainActor
     private final class AccessoryController: NSObject {
         let view: NSView
@@ -320,12 +326,12 @@ enum SubtitleExportPanel {
             self.panel = panel
             self.title = title
             self.contents = contents
-            self.offersGlosses = offersGlosses
+            self.offersGlosses = SubtitleExportPanel.showsGlosses(offersGlosses, contents: contents)
             glossCheckbox.state = .off
             formatPopUp.addItems(withTitles: formats.map { $0.rawValue.uppercased() })
             contentPopUp.addItems(withTitles: contents.map(Self.label(for:)))
             let (format, content, glosses) = (formatPopUp, contentPopUp, glossCheckbox)
-            let rows = SubtitleExportPanel.rows(contentCount: contents.count, offersGlosses: offersGlosses)
+            let rows = SubtitleExportPanel.rows(contentCount: contents.count, offersGlosses: self.offersGlosses)
             let grid = NSGridView(views: rows.map { row -> [NSView] in
                 switch row {
                 case .format: [NSTextField(labelWithString: CoreL10n.t(L.Export.format)), format]
