@@ -8,51 +8,150 @@ struct HomeView: View {
     let layout: HomeLayout
     /// Opens a video's page, or a link card's fix.
     let open: (UUID) -> Void
+    let playFromBeginning: (UUID) -> Void
     /// The same context menu as the grid's, for one card.
     let menu: (UUID) -> AnyView
     let showNeedsAttention: () -> Void
     let showDestination: (LibraryWorkspaceModel.SidebarDestination) -> Void
+    /// The video selected when the page comes back from its page: focus
+    /// goes back to it.
+    let selectedID: UUID?
+    /// The card with the keyboard is the page's selection, so the Video menu
+    /// and ⌘↓ act on it; nil when the page does not have the keyboard.
+    let focusChanged: (UUID?) -> Void
+    /// The video the picture shows; ← → turn it while it has the keyboard.
+    @State private var heroID: UUID?
+    @State private var focus: HomeFocusTarget?
+    /// The page is one stop for Tab, like a collection; arrows move inside it.
+    @FocusState private var hasKeyboard: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var localizer: Localizer
 
     var body: some View {
         GeometryReader { window in
             let available = window.size.width - Layout.contentInset * 2
             let cardWidth = HomeMetrics.cardWidth(available: available, spacing: Spacing.xxl)
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: Spacing.xxl) {
-                    if !layout.hero.isEmpty {
-                        HomeHero(
-                            cards: layout.hero,
-                            height: HomeMetrics.heroHeight(windowHeight: window.size.height),
-                            isCompact: window.size.height < HomeMetrics.compactHeroBelow,
-                            open: open,
-                            menu: menu
-                        )
-                    }
-                    if layout.attentionCount > 0 {
-                        attentionBar.padding(.horizontal, Layout.contentInset)
-                    }
-                    ForEach(layout.shelves) { shelf in
-                        HomeShelfRow(
-                            shelf: shelf, cardWidth: cardWidth, open: open, menu: menu,
-                            showDestination: showDestination
-                        )
-                    }
-                    if !layout.grid.isEmpty {
-                        LazyVGrid(
-                            columns: [GridItem(.adaptive(minimum: CoverCell.minimumWidth), spacing: Spacing.xxl)],
-                            alignment: .leading,
-                            spacing: Spacing.xxl
-                        ) {
-                            ForEach(layout.grid) { card in
-                                HomeCard(card: card, open: open, menu: menu)
-                            }
+            let columns = HomeMetrics.gridColumns(available: available, spacing: Spacing.xxl)
+            let map = HomeFocusMap(layout: layout, heroID: heroID, gridColumns: columns)
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: Spacing.xxl) {
+                        if !layout.hero.isEmpty {
+                            HomeHero(
+                                cards: layout.hero,
+                                shownID: $heroID,
+                                height: HomeMetrics.heroHeight(windowHeight: window.size.height),
+                                isCompact: window.size.height < HomeMetrics.compactHeroBelow,
+                                isFocused: focusedID(in: .hero) != nil,
+                                open: open,
+                                menu: menu
+                            )
+                            .id(HomeFocusSection.hero)
                         }
-                        .padding(.horizontal, Layout.contentInset)
+                        if layout.attentionCount > 0 {
+                            attentionBar.padding(.horizontal, Layout.contentInset)
+                        }
+                        ForEach(layout.shelves) { shelf in
+                            HomeShelfRow(
+                                shelf: shelf, cardWidth: cardWidth, focusedID: focusedID(in: .shelf(shelf.kind)),
+                                open: open, playFromBeginning: playFromBeginning, menu: menu,
+                                showDestination: showDestination
+                            )
+                            .id(HomeFocusSection.shelf(shelf.kind))
+                        }
+                        if !layout.grid.isEmpty {
+                            LazyVGrid(
+                                columns: Array(
+                                    repeating: GridItem(.flexible(), spacing: Spacing.xxl, alignment: .top),
+                                    count: columns
+                                ),
+                                alignment: .leading,
+                                spacing: Spacing.xxl
+                            ) {
+                                ForEach(layout.grid) { card in
+                                    HomeCard(
+                                        card: card, isFocused: focusedID(in: .grid) == card.id,
+                                        open: open, playFromBeginning: playFromBeginning, menu: menu
+                                    )
+                                    .id(HomeFocusTarget(section: .grid, id: card.id))
+                                }
+                            }
+                            .padding(.horizontal, Layout.contentInset)
+                        }
                     }
+                    .padding(.top, layout.hero.isEmpty ? Spacing.xxl : 0)
+                    .padding(.bottom, Layout.contentInset)
                 }
-                .padding(.top, layout.hero.isEmpty ? Spacing.xxl : 0)
-                .padding(.bottom, Layout.contentInset)
+                .onChange(of: focus) { _, target in
+                    reveal(target, proxy)
+                    report()
+                }
+            }
+            .focusable()
+            .focused($hasKeyboard)
+            // Each card draws its own ring; the page around them does not.
+            .focusEffectDisabled()
+            .onMoveCommand { move($0, in: map) }
+            .onKeyPress(.return) {
+                guard hasKeyboard, let focus else { return .ignored }
+                open(focus.id)
+                return .handled
+            }
+            .onChange(of: map) { old, new in focus = new.resolve(focus, previous: old) }
+            .onChange(of: hasKeyboard) {
+                if hasKeyboard, focus == nil { focus = map.first }
+                report()
+            }
+            .onAppear {
+                // Back from a video's page: on the card it was opened from.
+                guard let selectedID, let target = map.target(for: selectedID) else { return }
+                focus = target
+                hasKeyboard = true
+            }
+            .task { report() }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(localizer.t(L.Home.title))
+        }
+    }
+
+    /// The focused video or link on `section`, while the page has the keyboard.
+    private func focusedID(in section: HomeFocusSection) -> UUID? {
+        guard hasKeyboard, let focus, focus.section == section else { return nil }
+        return focus.id
+    }
+
+    private func report() {
+        focusChanged(hasKeyboard ? focus?.id : nil)
+    }
+
+    private func move(_ command: MoveCommandDirection, in map: HomeFocusMap) {
+        let direction: HomeFocusMap.Direction
+        switch command {
+        case .left: direction = .left
+        case .right: direction = .right
+        case .up: direction = .up
+        case .down: direction = .down
+        @unknown default: return
+        }
+        // On the picture, ← → turn it, as Next and the dots do.
+        if let focus, focus.section == .hero, direction == .left || direction == .right {
+            if let id = HomeHeroPaging.turn(layout.hero.map(\.id), from: focus.id, forward: direction == .right) {
+                heroID = id
+                self.focus = HomeFocusTarget(section: .hero, id: id)
+            }
+            return
+        }
+        focus = map.move(from: focus, direction)
+    }
+
+    /// Scrolls the page down or up to the focused row, as little as it takes;
+    /// a shelf scrolls itself along to the card.
+    private func reveal(_ target: HomeFocusTarget?, _ proxy: ScrollViewProxy) {
+        guard hasKeyboard, let target else { return }
+        withAnimation(reduceMotion ? nil : .smooth) {
+            switch target.section {
+            case .hero, .shelf: proxy.scrollTo(target.section)
+            case .grid: proxy.scrollTo(target)
             }
         }
     }
@@ -84,12 +183,14 @@ struct HomeView: View {
 /// Next turn it.
 private struct HomeHero: View {
     let cards: [ItemCard]
+    @Binding var shownID: UUID?
     let height: CGFloat
     /// A low window: a lower title, so the first shelf still fits.
     let isCompact: Bool
+    /// The page's keyboard is on the picture: Return plays it.
+    let isFocused: Bool
     let open: (UUID) -> Void
     let menu: (UUID) -> AnyView
-    @State private var shownID: UUID?
     @State private var isHovered = false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
@@ -168,8 +269,18 @@ private struct HomeHero: View {
                 }
                 // White, not blue: the one main button of the page (12-14).
                 .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
                 .tint(.white)
                 .controlSize(.extraLarge)
+                // Return plays it while the picture has the page's keyboard.
+                .overlay {
+                    if isFocused {
+                        Capsule()
+                            .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3)
+                            .padding(-Spacing.xs)
+                            .allowsHitTesting(false)
+                    }
+                }
                 Menu { menu(card.id) } label: {
                     Label(localizer.t(L.Models.moreActions), systemImage: "ellipsis")
                         .labelStyle(.iconOnly)
@@ -202,7 +313,7 @@ private struct HomeHero: View {
                     ForEach(Array(cards.enumerated()), id: \.element.id) { position, card in
                         Button { shownID = card.id } label: {
                             Circle()
-                                .fill(.white.opacity(position == index ? 1 : 0.4))
+                                .fill(.white.opacity(position == index ? 1 : contrast == .increased ? 0.6 : 0.4))
                                 .frame(width: 7, height: 7)
                                 .padding(Spacing.xxs)
                                 .contentShape(.rect)
@@ -232,26 +343,41 @@ private struct HomeHero: View {
 private struct HomeShelfRow: View {
     let shelf: HomeShelf
     let cardWidth: CGFloat
+    /// The card with the page's keyboard, when it is on this row.
+    let focusedID: UUID?
     let open: (UUID) -> Void
+    let playFromBeginning: (UUID) -> Void
     let menu: (UUID) -> AnyView
     let showDestination: (LibraryWorkspaceModel.SidebarDestination) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var localizer: Localizer
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.lg) {
             header.padding(.horizontal, Layout.contentInset)
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: Spacing.xxl) {
-                    ForEach(shelf.cards) { card in
-                        HomeCard(card: card, open: open, menu: menu)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: Spacing.xxl) {
+                        ForEach(shelf.cards) { card in
+                            HomeCard(
+                                card: card, isFocused: card.id == focusedID,
+                                open: open, playFromBeginning: playFromBeginning, menu: menu
+                            )
                             .frame(width: cardWidth, height: CoverCell.height(forWidth: cardWidth))
+                            .id(card.id)
+                        }
                     }
+                    .scrollTargetLayout()
                 }
-                .scrollTargetLayout()
+                .contentMargins(.horizontal, Layout.contentInset, for: .scrollContent)
+                .scrollTargetBehavior(.viewAligned)
+                .scrollIndicators(.never)
+                // Along to the focused card, even one the lazy row has not made yet.
+                .onChange(of: focusedID) { _, id in
+                    guard let id else { return }
+                    withAnimation(reduceMotion ? nil : .smooth) { proxy.scrollTo(id) }
+                }
             }
-            .contentMargins(.horizontal, Layout.contentInset, for: .scrollContent)
-            .scrollTargetBehavior(.viewAligned)
-            .scrollIndicators(.never)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
@@ -292,49 +418,61 @@ private struct HomeShelfRow: View {
 }
 
 /// A card on a shelf: the grid's cover cell, a click away from playing.
+/// Not a button, so Tab does not stop on every card: the page is one stop
+/// and the arrows move between cards. The card with the keyboard has the
+/// grid's selection ring, because it is what the Video menu acts on.
 private struct HomeCard: View {
     let card: ItemCard
+    let isFocused: Bool
     let open: (UUID) -> Void
+    let playFromBeginning: (UUID) -> Void
     let menu: (UUID) -> AnyView
     @State private var isHovered = false
+    @Environment(\.colorSchemeContrast) private var contrast
     @EnvironmentObject private var localizer: Localizer
 
     var body: some View {
-        Button { open(card.id) } label: {
-            CoverCell(card: card, isSelected: false, isEmphasized: true)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        // A light highlight on hover, no zoom or shadow: that is tvOS's.
-        .background {
-            RoundedRectangle(cornerRadius: Radius.coverRing, style: .continuous)
-                .fill(Color.primary.opacity(isHovered ? 0.06 : 0))
-                .padding(-Spacing.xs)
-        }
-        .overlay {
-            if isHovered, card.link == nil {
-                // In the cover's bottom corner, clear of the pin at its top.
-                GeometryReader { cell in
-                    Menu { menu(card.id) } label: {
-                        Label(localizer.t(L.Models.moreActions), systemImage: "ellipsis")
-                            .labelStyle(.iconOnly)
-                    }
-                    .menuIndicator(.hidden)
-                    .menuStyle(.button)
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.circle)
-                    .fixedSize()
-                    .help(localizer.t(L.Models.moreActions))
-                    .padding(Spacing.md)
-                    .environment(\.colorScheme, .dark)
-                    .frame(
-                        width: cell.size.width, height: (cell.size.width * 9 / 16).rounded(),
-                        alignment: .bottomTrailing
-                    )
+        CoverCell(card: card, isSelected: isFocused, isEmphasized: true)
+            .contentShape(.rect)
+            // VoiceOver: pressing plays, as a click does; the buttons that
+            // show on hover are actions, so they are never out of reach.
+            .accessibilityAction { open(card.id) }
+            .accessibilityActions {
+                if card.link == nil, card.showsWatchedProgress {
+                    Button(localizer.t(L.Library.playFromBeginning)) { playFromBeginning(card.id) }
                 }
             }
-        }
-        .onHover { isHovered = $0 }
-        .contextMenu { menu(card.id) }
+            .onTapGesture { open(card.id) }
+            // A light highlight on hover, no zoom or shadow: that is tvOS's.
+            .background {
+                RoundedRectangle(cornerRadius: Radius.coverRing, style: .continuous)
+                    .fill(Color.primary.opacity(isHovered ? (contrast == .increased ? 0.12 : 0.06) : 0))
+                    .padding(-Spacing.xs)
+            }
+            .overlay {
+                if isHovered, card.link == nil {
+                    // In the cover's bottom corner, clear of the pin at its top.
+                    GeometryReader { cell in
+                        Menu { menu(card.id) } label: {
+                            Label(localizer.t(L.Models.moreActions), systemImage: "ellipsis")
+                                .labelStyle(.iconOnly)
+                        }
+                        .menuIndicator(.hidden)
+                        .menuStyle(.button)
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.circle)
+                        .fixedSize()
+                        .help(localizer.t(L.Models.moreActions))
+                        .padding(Spacing.md)
+                        .environment(\.colorScheme, .dark)
+                        .frame(
+                            width: cell.size.width, height: (cell.size.width * 9 / 16).rounded(),
+                            alignment: .bottomTrailing
+                        )
+                    }
+                }
+            }
+            .onHover { isHovered = $0 }
+            .contextMenu { menu(card.id) }
     }
 }

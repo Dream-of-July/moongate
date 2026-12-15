@@ -299,6 +299,20 @@ struct BrowseShell: View {
         adds.selected = []
     }
 
+    /// The card with the home page's keyboard is its selection, so the Video
+    /// menu and ⌘↓ act on what the ring shows; nothing once the page loses the
+    /// keyboard. A video's page opening over it keeps the video it opened.
+    private func selectOnHome(_ id: UUID?, _ browse: BrowseModel) {
+        guard showsHome, browse.path.isEmpty else { return }
+        if let id, adds.contains(id) {
+            browse.selection = []
+            adds.selected = [id]
+        } else {
+            adds.selected = []
+            browse.selection = id.map { [$0] } ?? []
+        }
+    }
+
     /// Searching from the home page shows the results as the grid.
     private var showsHome: Bool {
         isHome && workspace.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -325,9 +339,12 @@ struct BrowseShell: View {
                 open: { id in
                     if let entry = adds.entry(id) { openPendingAdd(entry) } else { browse.open(id) }
                 },
+                playFromBeginning: { browse.open($0, fromBeginning: true) },
                 menu: { AnyView(menu(for: [$0], browse)) },
                 showNeedsAttention: { workspace.sidebarDestination = .needsAttention },
-                showDestination: { workspace.sidebarDestination = $0 }
+                showDestination: { workspace.sidebarDestination = $0 },
+                selectedID: browse.selection.count == 1 ? browse.selection.first : nil,
+                focusChanged: { selectOnHome($0, browse) }
             )
         } else {
             libraryContent(browse)
