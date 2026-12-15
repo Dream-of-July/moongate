@@ -135,11 +135,15 @@ public enum RemoteWording {
     }
 
     /// Mode names with real languages where known, as the TV app lists
-    /// them: 双语 / 日语 / 中文 / 关闭. Falls back to `modeName(_:)`.
+    /// them: 双语 / 日语 / 中文 / 关闭. Falls back to `modeName(_:)`, also
+    /// when both sides read the same (简体 to 繁体 is "中文" twice).
     public static func modeName(_ mode: SubtitleMode, original: String?, translation: String?) -> String {
+        let originalName = original.flatMap(languageName)
+        let translationName = translation.flatMap(languageName)
+        guard originalName != translationName else { return modeName(mode) }
         switch mode {
-        case .original: return original.flatMap(languageName) ?? modeName(mode)
-        case .translation: return translation.flatMap(languageName) ?? modeName(mode)
+        case .original: return originalName ?? modeName(mode)
+        case .translation: return translationName ?? modeName(mode)
         case .bilingual, .off: return modeName(mode)
         }
     }

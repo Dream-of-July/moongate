@@ -57,7 +57,9 @@ public final class RemoteClient: @unchecked Sendable {
 
     /// A request answered with one JSON value.
     public func call<T: Decodable>(_ request: RemoteRequest, as type: T.Type = T.self, timeout: Double = 20) async throws -> T {
-        try await withDeadline(timeout, "等待 Mac 回复") {
+        // Hard: an iroh call stuck on a half-dead link ignores cancellation,
+        // and the caller's spinner must still end at the deadline.
+        try await withHardDeadline(timeout, "等待 Mac 回复") {
             let reader = try await self.open(request)
             _ = try await reader.header()
             guard let frame = try await reader.nextFrame() else { throw RemoteTransportError.closedEarly }
@@ -92,7 +94,7 @@ public final class RemoteClient: @unchecked Sendable {
     }
 
     public func cover(itemID: String, maxPixelWidth: Int) async throws -> Data {
-        try await withDeadline(30, "下载封面") {
+        try await withHardDeadline(30, "下载封面") {
             let reader = try await self.open(.cover(itemID: itemID, maxPixelWidth: maxPixelWidth))
             let header = try await reader.header()
             var data = Data()
@@ -113,7 +115,10 @@ public final class RemoteClient: @unchecked Sendable {
     /// file's total size.
     @discardableResult
     public func read(fileID: String, offset: Int64, length: Int64, sink: (Data) async -> Bool) async throws -> Int64 {
-        let (reader, header) = try await withDeadline(20, "开始读取视频") {
+        let (reader, header) = try await withHardDeadline(20, "开始读取视频", discard: { late in
+            // The header came after the deadline: stop the stream nobody reads.
+            Task { await late.0.stop() }
+        }) {
             let reader = try await self.open(.read(fileID: fileID, offset: offset, length: length))
             return (reader, try await reader.header())
         }
@@ -135,7 +140,7 @@ public final class RemoteClient: @unchecked Sendable {
 
     /// A file's size, without reading any of it.
     public func fileSize(fileID: String) async throws -> Int64 {
-        try await withDeadline(20, "读取视频信息") {
+        try await withHardDeadline(20, "读取视频信息") {
             let reader = try await self.open(.read(fileID: fileID, offset: 0, length: 0))
             return try await reader.header().totalSize ?? 0
         }
@@ -186,8 +191,14 @@ public final class RemoteClient: @unchecked Sendable {
 /// Like `withDeadline`, but returns at the deadline even when `body` does
 /// not stop on cancellation. iroh's calls do not, and `withDeadline` waits
 /// for its body to end before it can return.
-public func withHardDeadline<T: Sendable>(_ seconds: Double, _ what: String, _ body: @escaping @Sendable () async throws -> T) async throws -> T {
-    try await FirstResult<T>.of([body], within: seconds, what: what)
+/// A result that arrives after the deadline goes to `discard`.
+public func withHardDeadline<T: Sendable>(
+    _ seconds: Double,
+    _ what: String,
+    discard: @escaping @Sendable (T) -> Void = { _ in },
+    _ body: @escaping @Sendable () async throws -> T
+) async throws -> T {
+    try await FirstResult<T>.of([body], within: seconds, what: what, discard: discard)
 }
 
 /// Runs several attempts at once and returns the first success. Fails when

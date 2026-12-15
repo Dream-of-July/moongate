@@ -485,12 +485,14 @@ final class AppModel {
         client?.close()
         client = nil
         bridge.update(client: nil)
-        if becauseMacForgot, let pairing {
+        if becauseMacForgot {
             // The Mac dropped this phone (removed in its settings, or a new
             // phone restored from a backup without the old key). Pairing
             // that Mac again should find the watch history still here;
-            // `pair` clears it if a different Mac is paired instead.
-            StoredPairing.previousHostID = pairing.hostID
+            // `pair` clears it if a different Mac is paired instead. A
+            // second "not paired" from a call still in flight finds
+            // `pairing` already gone and keeps what the first one kept.
+            if let pairing { StoredPairing.previousHostID = pairing.hostID }
             library = nil
             bridge.update(files: [])
         } else {
