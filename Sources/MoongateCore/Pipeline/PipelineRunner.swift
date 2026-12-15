@@ -3153,7 +3153,7 @@ public final class PipelineRunner {
             return CoreL10n.text(
                 en: "The last cloud recognition didn’t finish. Continuing uploads the audio again, which may cost money.",
                 zhHans: "上次云端识别没做完。继续会重新上传音频，可能收费。",
-                zhHant: "上次雲端識別沒做完。繼續會重新上傳音訊，可能收費。"
+                zhHant: "上次雲端辨識沒做完。繼續會重新上傳音訊，可能收費。"
             )
         }
     }
