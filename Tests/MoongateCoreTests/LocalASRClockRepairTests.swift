@@ -168,6 +168,40 @@ final class LocalASRClockRepairTests: XCTestCase {
         XCTAssertEqual(repaired.versions[0].artifacts, version.artifacts)
     }
 
+    func testRestoringEveryCorrectionKeepsTheReburnMarkOfRepairedTimes() throws {
+        let version = LibraryVersion(number: 1, processing: ProcessingSummary(state: .completed, stage: .complete, progress: 1, configuration: LibraryProcessingConfiguration(targetLanguage: "zh-Hans")), artifacts: [
+            try LibraryArtifact(role: .video, relativePath: "Talk/Talk.mp4"),
+            try LibraryArtifact(role: .renderedVideo, relativePath: "Talk/Talk（字幕版）.mp4", modifiedAt: Date(timeIntervalSince1970: 1_000))
+        ])
+        let item = MoongateCore.LibraryItem(title: "Talk", versions: [version])
+        let retimedAt = Date(timeIntervalSince1970: 2_000)
+        let repaired = try XCTUnwrap(SubtitleRevisionMark.recordingRetiming(in: item, versionID: version.id, at: retimedAt)).versions[0]
+        XCTAssertEqual(repaired.subtitlesRetimedAt, retimedAt)
+        // A correction made after the repair, then undone: no cue is revised any more.
+        let clean = SubtitleDocument(targetLanguage: "zh-Hans", style: .bilingual, cues: [
+            .init(start: 0, end: 2, original: "Hello", translation: "你好"),
+        ])
+        var afterCorrection = repaired
+        afterCorrection.subtitlesRevisedAt = Date(timeIntervalSince1970: 3_000)
+        let mark = SubtitleRevisionMark.revisedAt(
+            after: clean, earliestBefore: Date(timeIntervalSince1970: 3_000), version: afterCorrection,
+            now: Date(timeIntervalSince1970: 4_000)
+        )
+        XCTAssertEqual(mark, retimedAt, "the burned video still has the old times")
+        afterCorrection.subtitlesRevisedAt = mark
+        XCTAssertTrue(SubtitleRevisionMark.burnIsStale(afterCorrection))
+        // A burned video made after the repair carries the new times.
+        var reburned = repaired
+        reburned.artifacts.append(try LibraryArtifact(role: .export, relativePath: "Talk/Talk（导出）.mp4", modifiedAt: Date(timeIntervalSince1970: 2_500)))
+        XCTAssertNil(SubtitleRevisionMark.revisedAt(
+            after: clean, earliestBefore: Date(timeIntervalSince1970: 3_000), version: reburned,
+            now: Date(timeIntervalSince1970: 4_000)
+        ))
+        // The date is kept in the library file.
+        let decoded = try JSONDecoder().decode(LibraryVersion.self, from: JSONEncoder().encode(repaired))
+        XCTAssertEqual(decoded.subtitlesRetimedAt, retimedAt)
+    }
+
     @MainActor
     func testOnlyLocalRecognitionSourceSubtitlesAreLookedAt() {
         func language(_ name: String) -> String? {

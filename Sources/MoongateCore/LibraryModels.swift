@@ -978,6 +978,11 @@ public struct LibraryVersion: Codable, Sendable, Equatable, Identifiable {
     /// this lacks the corrections. Optional and omitted when nil, so the
     /// record reads the same in builds before M3c (which ignore it).
     public var subtitlesRevisedAt: Date?
+    /// The last time this version's subtitle times were put back on the
+    /// video's clock (`LocalASRSubtitleClockRepair`). Unlike a correction it
+    /// cannot be undone, so a burned video older than this keeps lacking it
+    /// when every correction is restored. Optional and omitted when nil.
+    public var subtitlesRetimedAt: Date?
     /// The folder this version's artifact paths are relative to, when it is
     /// not the default downloads folder (M5: a chosen download folder). Nil:
     /// the default folder, as for every record written before M5. Optional
@@ -998,7 +1003,8 @@ public struct LibraryVersion: Codable, Sendable, Equatable, Identifiable {
         createdAt: Date = Date(),
         subtitlesRevisedAt: Date? = nil,
         rootPath: String? = nil,
-        playbackConversionKeptOriginal: Bool? = nil
+        playbackConversionKeptOriginal: Bool? = nil,
+        subtitlesRetimedAt: Date? = nil
     ) {
         self.id = id
         self.number = number
@@ -1008,6 +1014,7 @@ public struct LibraryVersion: Codable, Sendable, Equatable, Identifiable {
         self.subtitlesRevisedAt = subtitlesRevisedAt
         self.rootPath = Self.normalizedRootPath(rootPath)
         self.playbackConversionKeptOriginal = playbackConversionKeptOriginal == true ? true : nil
+        self.subtitlesRetimedAt = subtitlesRetimedAt
     }
 
     /// The folder to resolve this version's artifacts in.
@@ -1037,6 +1044,7 @@ public struct LibraryVersion: Codable, Sendable, Equatable, Identifiable {
         artifacts = try container.decodeReadableElements(LibraryArtifact.self, forKey: .artifacts)
         createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? processing.updatedAt
         subtitlesRevisedAt = try? container.decodeIfPresent(Date.self, forKey: .subtitlesRevisedAt)
+        subtitlesRetimedAt = try? container.decodeIfPresent(Date.self, forKey: .subtitlesRetimedAt)
         rootPath = Self.normalizedRootPath((try? container.decodeIfPresent(String.self, forKey: .rootPath)) ?? nil)
         let keptOriginal = (try? container.decodeIfPresent(Bool.self, forKey: .playbackConversionKeptOriginal)) ?? nil
         playbackConversionKeptOriginal = keptOriginal == true ? true : nil

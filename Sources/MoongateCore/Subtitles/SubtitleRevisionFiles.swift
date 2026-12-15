@@ -299,12 +299,16 @@ public enum SubtitleRevisionMark {
     /// `item` after the subtitle times of version `versionID` were put back on the
     /// video's clock at `now` (`LocalASRSubtitleClockRepair`): a burned video made
     /// before still shows the old times, so it is marked like a corrected subtitle.
+    /// The date is kept apart too, so restoring every correction keeps the mark.
     public static func recordingRetiming(
         in item: LibraryItem,
         versionID: UUID,
         at now: Date = Date()
     ) -> LibraryItem? {
-        recordingScreenTextEdit(in: item, versionID: versionID, at: now)
+        guard var updated = recordingScreenTextEdit(in: item, versionID: versionID, at: now),
+              let index = updated.versions.firstIndex(where: { $0.id == versionID }) else { return nil }
+        updated.versions[index].subtitlesRetimedAt = max(updated.versions[index].subtitlesRetimedAt ?? now, now)
+        return updated
     }
 
     /// The version's `subtitlesRevisedAt` after a save at `now`. With every
@@ -312,7 +316,9 @@ public enum SubtitleRevisionMark {
     /// correction matches again, so the mark goes, unless the on-screen text
     /// or the glosses were edited after that video was made
     /// (`screenTextEditedAt`, see `ScreenTextEditSave.outstandingEditDate`):
-    /// the picture still lacks that edit, and the mark stays at its date.
+    /// the picture still lacks that edit, and the mark stays at its date. The
+    /// same holds for times put back on the video's clock after it was made
+    /// (`LibraryVersion.subtitlesRetimedAt`).
     public static func revisedAt(
         after document: SubtitleDocument,
         earliestBefore: Date?,
@@ -324,8 +330,7 @@ public enum SubtitleRevisionMark {
         if document.hasRevisions { return now }
         guard let burn = newestBurn(in: version, fileDate: fileDate) else { return nil }
         if let earliestBefore, burn < earliestBefore {
-            if let screenTextEditedAt, burn < screenTextEditedAt { return screenTextEditedAt }
-            return nil
+            return [screenTextEditedAt, version.subtitlesRetimedAt].compactMap { $0 }.filter { burn < $0 }.max()
         }
         return now
     }
