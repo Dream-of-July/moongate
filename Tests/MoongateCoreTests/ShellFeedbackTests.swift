@@ -81,6 +81,31 @@ final class ShellFeedbackTests: XCTestCase {
         XCTAssertFalse(sidebar.contains("Text(title).foregroundStyle"), "Orange text does not reach 4.5:1")
     }
 
+    /// Like Pinned: the row is there while something needs attention, or
+    /// while it is open, so it does not vanish from under the pointer.
+    func testNeedsAttentionShowsOnlyWhenItHasSomethingOrIsOpen() throws {
+        let sidebar = try source("LibrarySidebar.swift")
+        XCTAssertTrue(sidebar.contains(
+            "if workspace.sidebarCount(for: .needsAttention) > 0 || workspace.sidebarDestination == .needsAttention {"
+        ))
+        let home = try source("Home/HomeView.swift")
+        XCTAssertTrue(home.contains("L.Home.needsAttentionCount"), "Home keeps its way in")
+    }
+
+    /// Importing has a place on screen, not only in File and by dropping.
+    func testImportingIsOfferedInTheAddPopoverAndTheEmptyLibrary() throws {
+        let popover = try source("Add/AddPopover.swift")
+        XCTAssertTrue(popover.contains(".accessibilityLabel(localizer.t(L.Import.fromMac))"), "An icon, named in words")
+        let shell = try source("Shell/BrowseShell.swift")
+        XCTAssertTrue(shell.contains("DispatchQueue.main.async { chooseVideosToImport() }"), "＋ goes to the same panel")
+        XCTAssertTrue(shell.contains("Button(localizer.t(L.Import.menuItem)) { chooseVideosToImport() }"),
+                      "The empty library offers importing beside a new download")
+        for language in ResolvedLanguage.allCases {
+            XCTAssertNotEqual(LocalizedStrings.string(L.Import.fromMac, language: language), L.Import.fromMac)
+        }
+        XCTAssertEqual(LocalizedStrings.string(L.Import.fromMac, language: .zhHans), "从 Mac 导入视频")
+    }
+
     func testTheToolbarHasNoExportAndTheActivityPopoverKeepsItsWidth() throws {
         let shell = try source("Shell/BrowseShell.swift")
         XCTAssertFalse(shell.contains("square.and.arrow.up.on.square"), "Export is in File and the context menu")

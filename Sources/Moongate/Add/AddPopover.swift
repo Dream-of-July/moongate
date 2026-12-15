@@ -13,6 +13,9 @@ struct AddPopover: View {
     var isSheet = false
     /// Imports the chosen video files with the picked configuration.
     var importFiles: ([URL], QueuedProcessingConfiguration?) -> Void = { _, _ in }
+    /// Closes the popover and asks for videos on this Mac instead of a link
+    /// (File > Import Videos…). Nil leaves the button out.
+    var chooseFiles: (() -> Void)?
     let close: () -> Void
     @EnvironmentObject private var localizer: Localizer
     @FocusState private var linkFieldFocused: Bool
@@ -62,15 +65,26 @@ struct AddPopover: View {
                 Spacer(minLength: 0)
             }
         } else if popover.isEditingLinks {
-            TextField(localizer.t(L.Download.linkPlaceholder), text: $popover.linkText, axis: .vertical)
-                .textFieldStyle(.roundedBorder)
-                .lineLimit(1...4)
-                .focused($linkFieldFocused)
-                .onSubmit {
-                    // Return leaves the field, so the number keys choose again.
-                    if !popover.links.isEmpty { popover.isEditingLinks = false }
+            HStack(alignment: .top, spacing: Spacing.sm) {
+                TextField(localizer.t(L.Download.linkPlaceholder), text: $popover.linkText, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .lineLimit(1...4)
+                    .focused($linkFieldFocused)
+                    .onSubmit {
+                        // Return leaves the field, so the number keys choose again.
+                        if !popover.links.isEmpty { popover.isEditingLinks = false }
+                    }
+                    .accessibilityLabel(localizer.t(L.Main.urlInputAccessibility))
+                if let chooseFiles {
+                    // A video already on this Mac instead of a link: the same
+                    // choices follow once it is picked.
+                    Button(action: chooseFiles) {
+                        Image(systemName: "folder")
+                    }
+                    .help(localizer.t(L.Import.fromMac))
+                    .accessibilityLabel(localizer.t(L.Import.fromMac))
                 }
-                .accessibilityLabel(localizer.t(L.Main.urlInputAccessibility))
+            }
         } else {
             HStack(spacing: Spacing.md) {
                 Image(systemName: "link")

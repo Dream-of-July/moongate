@@ -411,6 +411,33 @@ final class CommandsTests: XCTestCase {
         XCTAssertEqual(restored.storedDestination(homeEnabled: true), .needsAttention)
     }
 
+    /// The sidebar hides Needs Attention while it is empty, so a window that
+    /// saved it does not come back to a page with no row.
+    func testAnEmptyNeedsAttentionIsNotRestored() throws {
+        let saved = BrowseSceneState(
+            destination: .needsAttention, layout: .grid, order: .recent, showsInspector: false, openItemID: nil
+        )
+        let restored = try XCTUnwrap(BrowseSceneState.decode(saved.encoded()))
+        XCTAssertEqual(restored.sidebarDestination(knownTags: [], homeEnabled: true, needsAttentionIsEmpty: true), .home)
+        XCTAssertEqual(restored.sidebarDestination(knownTags: [], homeEnabled: false, needsAttentionIsEmpty: true), .all)
+        XCTAssertEqual(restored.sidebarDestination(knownTags: [], homeEnabled: true, needsAttentionIsEmpty: false),
+                       .needsAttention, "Something still waits: back where it was")
+
+        // Only Needs Attention falls back for being empty.
+        let pinned = try XCTUnwrap(BrowseSceneState.decode(BrowseSceneState(
+            destination: .pinned, layout: .grid, order: .recent, showsInspector: false, openItemID: nil
+        ).encoded()))
+        XCTAssertEqual(pinned.sidebarDestination(knownTags: [], homeEnabled: true, needsAttentionIsEmpty: true), .pinned)
+
+        let restoration = try String(
+            contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/Shell/BrowseCommands.swift"), encoding: .utf8
+        )
+        XCTAssertEqual(
+            restoration.components(separatedBy: "needsAttentionIsEmpty: workspace.sidebarCount(for: .needsAttention) == 0").count - 1, 2,
+            "Checked both when the library is already read and once it is"
+        )
+    }
+
     func testAHomePageSavedAndThenSwitchedOffFallsBackToAllVideos() throws {
         let saved = BrowseSceneState(
             destination: .home, layout: .grid, order: .recent, showsInspector: false, openItemID: nil

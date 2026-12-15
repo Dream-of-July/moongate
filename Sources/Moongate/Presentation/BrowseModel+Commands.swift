@@ -266,12 +266,17 @@ struct BrowseSceneState: Codable, Equatable {
     }
 
     /// A tag that no video uses any more is gone from the sidebar, so the
-    /// window falls back to the whole library.
+    /// window falls back to the whole library. Needs Attention is hidden while
+    /// nothing needs attention, so an empty one falls back to where a new
+    /// window starts.
     func sidebarDestination(
-        knownTags: [String], homeEnabled: Bool = true
+        knownTags: [String], homeEnabled: Bool = true, needsAttentionIsEmpty: Bool = false
     ) -> LibraryWorkspaceModel.SidebarDestination {
         // The home page switched off: back to the whole library.
         if destination == .home, !homeEnabled { return .all }
+        if destination == .needsAttention, needsAttentionIsEmpty {
+            return Self.destinationWithoutSavedState(homeEnabled: homeEnabled)
+        }
         guard case .tag(let name) = destination else {
             return LibraryWorkspaceModel.SidebarDestination(destination)
         }

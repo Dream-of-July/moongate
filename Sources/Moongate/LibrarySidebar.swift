@@ -36,13 +36,18 @@ struct LibrarySidebar: View {
                     .tag(LibraryWorkspaceModel.SidebarDestination.active)
                 label(.completed, systemImage: "checkmark.circle")
                     .tag(LibraryWorkspaceModel.SidebarDestination.completed)
-                label(
-                    .needsAttention,
-                    systemImage: "exclamationmark.triangle",
-                    badgeFilter: .needsAttention,
-                    attentionTint: workspace.sidebarCount(for: .needsAttention) > 0
-                )
-                    .tag(LibraryWorkspaceModel.SidebarDestination.needsAttention)
+                // Shown while something waits on you, or while it is open, so
+                // the row is not pulled away when the last one is dealt with.
+                // Home still links to it ("N need attention").
+                if workspace.sidebarCount(for: .needsAttention) > 0 || workspace.sidebarDestination == .needsAttention {
+                    label(
+                        .needsAttention,
+                        systemImage: "exclamationmark.triangle",
+                        badgeFilter: .needsAttention,
+                        attentionTint: workspace.sidebarCount(for: .needsAttention) > 0
+                    )
+                        .tag(LibraryWorkspaceModel.SidebarDestination.needsAttention)
+                }
                 if workspace.sidebarCount(for: .pinned) > 0 || workspace.sidebarDestination == .pinned {
                     label(.pinned, systemImage: "pin")
                         .tag(LibraryWorkspaceModel.SidebarDestination.pinned)
