@@ -794,6 +794,7 @@ extension LocalizationTables {
         L.Revisions.originalField: "原文",
         L.Revisions.editorHelp: "按 Return 保存，按 Esc 取消",
         L.Revisions.busy: "任务进行中，结束后再修改字幕。",
+        L.Revisions.retiming: "正在对齐字幕时间，完成后再修改。",
         L.Revisions.cueMoved: "这句字幕已经变了，没有保存。",
         L.Revisions.saveFailed: "修改没能保存，请再试一次。",
         L.Revisions.staleBurn: "压好字幕的视频未包含最新修改",

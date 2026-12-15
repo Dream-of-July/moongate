@@ -8,13 +8,22 @@ struct ScreenTextEditing {
     enum Lock: Equatable {
         /// A task or an export uses the files; it will end.
         case busy
+        /// The subtitle times are being put back on the video's clock, which
+        /// moves the glosses to their cues' new starts; it will end.
+        case retiming
         /// The video is not in a library that can be written to.
         case unavailable
 
         /// What a disabled control says about itself, as a string table
-        /// key. Only waiting helps with `busy`; the other case has its own
-        /// notice in the window and nothing to wait for.
-        var helpKey: String? { self == .busy ? L.ScreenText.editBusy : nil }
+        /// key. Only waiting helps with `busy` and `retiming`; `unavailable`
+        /// has its own notice in the window and nothing to wait for.
+        var helpKey: String? {
+            switch self {
+            case .busy: L.ScreenText.editBusy
+            case .retiming: L.Revisions.retiming
+            case .unavailable: nil
+            }
+        }
     }
 
     /// Nil when edits are possible.
@@ -25,9 +34,10 @@ struct ScreenTextEditing {
 
     static let readOnly = ScreenTextEditing(lock: .unavailable) { _ in }
 
-    static func lock(isTaskActive: Bool, isExporting: Bool, isUnsaved: Bool) -> Lock? {
+    static func lock(isTaskActive: Bool, isExporting: Bool, isUnsaved: Bool, isRetiming: Bool = false) -> Lock? {
         if isUnsaved { return .unavailable }
-        return isTaskActive || isExporting ? .busy : nil
+        if isTaskActive || isExporting { return .busy }
+        return isRetiming ? .retiming : nil
     }
 }
 
@@ -62,13 +72,16 @@ struct ScreenTextOrigin: Sendable, Equatable {
 /// `ScreenTextEdit` (what an edit does) and `ScreenTextEditSave` (what is
 /// written); this connects them to the library.
 extension LibraryWorkspaceModel {
-    /// Edits are refused while a task or an export uses the files. A subtitle
-    /// correction being saved does not stand in the way: it writes other files.
+    /// Edits are refused while a task or an export uses the files, or the clock
+    /// repair rewrites them (a save from the document read before would put the
+    /// glosses back on the old cue starts). A subtitle correction being saved
+    /// does not stand in the way: it writes other files.
     func screenTextEditLock(itemID: UUID) -> ScreenTextEditing.Lock? {
         ScreenTextEditing.lock(
             isTaskActive: processing(for: itemID)?.state.isActive == true,
             isExporting: exportJob(for: itemID) != nil,
-            isUnsaved: isUnsaved(itemID) || accessProblem != nil
+            isUnsaved: isUnsaved(itemID) || accessProblem != nil,
+            isRetiming: retimingSubtitleItemIDs.contains(itemID)
         )
     }
 
@@ -78,7 +91,7 @@ extension LibraryWorkspaceModel {
     /// the file `document` was read from: it is written nowhere else.
     func saveScreenText(_ document: ScreenTextDocument, itemID: UUID, origin: ScreenTextOrigin?) async -> Bool {
         if let lock = screenTextEditLock(itemID: itemID) {
-            showToast(CoreL10n.t(lock == .busy ? L.ScreenText.editBusy : L.Library.cannotOpen), style: .warning)
+            showToast(CoreL10n.t(lock.helpKey ?? L.Library.cannotOpen), style: .warning)
             return false
         }
         let source = subtitleSource(for: itemID)

@@ -869,6 +869,7 @@ public enum L {
         public static let originalField = "L.Revisions.OriginalField"
         public static let editorHelp = "L.Revisions.EditorHelp"
         public static let busy = "L.Revisions.Busy"
+        public static let retiming = "L.Revisions.Retiming"
         public static let cueMoved = "L.Revisions.CueMoved"
         public static let saveFailed = "L.Revisions.SaveFailed"
         public static let staleBurn = "L.Revisions.StaleBurn"

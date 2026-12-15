@@ -550,6 +550,16 @@ final class ScreenTextEditTests: XCTestCase {
         XCTAssertEqual(ScreenTextEditing.readOnly.lock, .unavailable)
     }
 
+    func testScreenTextIsNotEditedWhileTheSubtitleClockIsRepaired() {
+        // The repair moves the glosses to the new cue starts; a save from the
+        // document read before would put them back on the old ones.
+        XCTAssertEqual(ScreenTextEditing.lock(isTaskActive: false, isExporting: false, isUnsaved: false, isRetiming: true), .retiming)
+        XCTAssertEqual(ScreenTextEditing.lock(isTaskActive: true, isExporting: false, isUnsaved: false, isRetiming: true), .busy)
+        XCTAssertEqual(ScreenTextEditing.lock(isTaskActive: false, isExporting: false, isUnsaved: true, isRetiming: true), .unavailable)
+        XCTAssertEqual(ScreenTextEditing.Lock.retiming.helpKey, L.Revisions.retiming, "waiting helps")
+        XCTAssertFalse(ScreenTextEditing(lock: .retiming) { _ in }.canEdit)
+    }
+
     // MARK: A layer switched off
 
     func testTheListSaysWhenALayerIsSwitchedOff() {

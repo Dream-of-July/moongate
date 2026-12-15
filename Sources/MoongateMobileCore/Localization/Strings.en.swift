@@ -794,6 +794,7 @@ extension LocalizationTables {
         L.Revisions.originalField: "Original",
         L.Revisions.editorHelp: "Press Return to save or Esc to cancel",
         L.Revisions.busy: "A task is running. Edit the subtitles after it finishes.",
+        L.Revisions.retiming: "Matching the subtitle times to the video. Edit after that.",
         L.Revisions.cueMoved: "This line has changed, so the edit wasn’t saved.",
         L.Revisions.saveFailed: "The edit couldn’t be saved. Try again.",
         L.Revisions.staleBurn: "The video with burned-in subtitles doesn’t include the latest edits",
