@@ -179,6 +179,14 @@ final class DetailPageTests: XCTestCase {
         XCTAssertEqual(DetailMainAction.decide(card: card(), primary: .downloadAgain, asksSubtitleChoice: false),
                        .action(.downloadAgain))
         XCTAssertEqual(DetailMainAction.decide(card: card(), primary: nil, asksSubtitleChoice: false), .none)
+
+        // A cancelled download, or one left queued when the app quit, has no
+        // failure and is not complete: its way on is still the main button.
+        let cancelled = LibraryStatusLine(text: "已取消", symbol: "xmark.circle", tone: .normal)
+        XCTAssertEqual(DetailMainAction.decide(card: card(status: cancelled), primary: .downloadAgain, asksSubtitleChoice: false),
+                       .waiting(cancelled, text: "已取消", start: .downloadAgain))
+        XCTAssertEqual(DetailMainAction.decide(card: card(status: cancelled), primary: .retry, asksSubtitleChoice: false),
+                       .waiting(cancelled, text: "已取消", start: .retry))
     }
 
     func testAPausedTaskShowsResumeAndAnExportKeepsPlay() {
@@ -225,6 +233,9 @@ final class DetailPageTests: XCTestCase {
         let fixing = BrowseItemActions(task: entries(.primary(.login), .retry, .cancel))
         XCTAssertEqual(DetailMenu.actions(fixing, main: .problem(message: "", fix: .login)).task.map(\.command),
                        [.retry, .cancel], "The fix is the main button, not in … again")
+        let retrying = BrowseItemActions(task: entries(.retry, .cancel))
+        XCTAssertEqual(DetailMenu.actions(retrying, main: .problem(message: "", fix: .retry)).task.map(\.command),
+                       [.cancel], "Retry as the main button is not in … again")
         let running = BrowseItemActions(task: entries(.primary(.pause), .cancel))
         XCTAssertEqual(DetailMenu.actions(running, main: .progress).task.map(\.command), [.primary(.pause), .cancel],
                        "Pause and Cancel while a task runs")
@@ -314,6 +325,9 @@ final class DetailPageTests: XCTestCase {
         XCTAssertEqual(HeroFrameLoader.pixelWidth(points: 3000, scale: 2), 3840, "Never more than a screen needs")
         XCTAssertEqual(HeroFrameLoader.pixelWidth(points: 500, scale: 1), 1280)
         XCTAssertEqual(HeroFrameLoader.frameTime(forDuration: 600), 300)
+        XCTAssertFalse(HeroFrameLoader.remembersFailure(HeroFrameLoader.FrameError.noFFmpeg),
+                       "Without ffmpeg the picture is tried again once the components are installed")
+        XCTAssertTrue(HeroFrameLoader.remembersFailure(CocoaError(.fileReadCorruptFile)), "A file that cannot be decoded is not")
         XCTAssertEqual(HeroFrameLoader.frameTime(forDuration: .nan), 0)
 
         let video = URL(fileURLWithPath: "/Videos/a video.mp4")

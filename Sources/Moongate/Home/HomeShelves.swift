@@ -113,7 +113,9 @@ enum HomeShelves {
         let processingShelf = processing.isEmpty
             ? nil : HomeShelf(kind: .processing, cards: Array(processing.prefix(shelfLimit)))
 
-        let continueWatching = finished
+        // Only these offer Play: a cancelled download is in the rows, not the picture.
+        let playable = finished.filter(\.status.isComplete)
+        let continueWatching = playable
             .filter { $0.showsWatchedProgress }
             .sorted { lhs, rhs in
                 let left = lhs.watched?.savedAt ?? .distantPast
@@ -125,7 +127,7 @@ enum HomeShelves {
         if finished.count <= smallLibraryLimit {
             // One picture, then the rest in a grid: with this few videos,
             // shelves would repeat the same ones row after row.
-            layout.hero = Array((continueWatching.first.map { [$0] } ?? Array(recent.prefix(1))))
+            layout.hero = Array((continueWatching.first.map { [$0] } ?? Array(newestFirst(playable).prefix(1))))
             let shown = Set(layout.hero.map(\.id))
             layout.grid = recent.filter { !shown.contains($0.id) }
             layout.shelves = processingShelf.map { [$0] } ?? []
@@ -133,7 +135,7 @@ enum HomeShelves {
         }
 
         var hero: [ItemCard] = []
-        for card in Array(continueWatching.prefix(1)) + recent + newestFirst(finished.filter(\.isPinned))
+        for card in Array(continueWatching.prefix(1)) + newestFirst(playable) + newestFirst(playable.filter(\.isPinned))
         where hero.count < heroLimit && !hero.contains(where: { $0.id == card.id }) {
             hero.append(card)
         }
@@ -154,11 +156,15 @@ enum HomeShelves {
             ))
         }
 
-        // The picture's videos are not repeated in the row right under it.
+        // The picture's videos are not repeated in the first row of videos
+        // that shows, whichever that is once empty rows are left out.
+        // Processing holds no finished video, so it does not count.
         let heroIDs = Set(hero.map(\.id))
-        layout.shelves = shelves.enumerated().compactMap { index, shelf in
+        var heroIsLeftOut = false
+        layout.shelves = shelves.compactMap { shelf in
             var cards = shelf.cards
-            if index == 0 { cards.removeAll { heroIDs.contains($0.id) } }
+            let leavesOutHero = !heroIsLeftOut && shelf.kind != .processing
+            if leavesOutHero { cards.removeAll { heroIDs.contains($0.id) } }
             cards = Array(cards.prefix(shelfLimit))
             switch shelf.kind {
             case .continueWatching, .processing:
@@ -166,6 +172,7 @@ enum HomeShelves {
             case .recentlyAdded, .pinned, .tag:
                 guard cards.count >= shelfMinimum else { return nil }
             }
+            if leavesOutHero { heroIsLeftOut = true }
             return HomeShelf(kind: shelf.kind, cards: cards)
         }
         return layout

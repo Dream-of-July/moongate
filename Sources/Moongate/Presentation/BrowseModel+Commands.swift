@@ -46,14 +46,18 @@ struct BrowseCommandAvailability: Equatable {
 
     /// The home page is shown in place of the grid.
     var showsHome = false
+    /// The home page is chosen in the sidebar, also while a search from it
+    /// shows results (its toolbar stays).
+    var isHome = false
 
-    /// The View menu's inspector item. The home page has none: it selects
-    /// nothing and its toolbar has no inspector button. A video's page or
-    /// the player opened over it has one.
-    func canToggleInspector(hasWindow: Bool) -> Bool { hasWindow && (!showsHome || page != .library) }
+    /// The View menu's inspector item. The home page has none, nor do search
+    /// results from it: it selects nothing and its toolbar has no inspector
+    /// button. A video's page or the player opened over it has one.
+    func canToggleInspector(hasWindow: Bool) -> Bool { hasWindow && (!(showsHome || isHome) || page != .library) }
 
-    /// Quick Look previews the selected files on the library page, as Space does.
-    var canQuickLook: Bool { page == .library && canReveal }
+    /// Quick Look previews the selected files on the library page, as Space
+    /// does. The home page has no grid or list to preview from.
+    var canQuickLook: Bool { page == .library && !showsHome && canReveal }
 
     /// `page`: the page in front; without it, the player when a video is open.
     static func evaluate(

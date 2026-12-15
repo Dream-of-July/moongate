@@ -213,11 +213,12 @@ struct BrowseShell: View {
     }
 
     /// The home page selects nothing and its toolbar has no inspector button,
-    /// so the inspector stays out of it; it comes back in the library as it was.
+    /// so the inspector stays out of it, search results from it included (the
+    /// toolbar stays Home's while one types); it comes back in the library as it was.
     private var inspectorIsPresented: Binding<Bool> {
         Binding(
-            get: { workspace.showInspector && !showsHome },
-            set: { if !showsHome { workspace.showInspector = $0 } }
+            get: { workspace.showInspector && !isHome },
+            set: { if !isHome { workspace.showInspector = $0 } }
         )
     }
 
@@ -290,7 +291,7 @@ struct BrowseShell: View {
             .overlay { emptyState }
             .safeAreaBar(edge: .bottom) { notices }
             .navigationTitle(LibraryDisplay.filterTitle(workspace.sidebarDestination, localizer: localizer))
-            .navigationSubtitle(isHome ? "" : subtitle(browse))
+            .navigationSubtitle(showsHome ? "" : subtitle(browse))
             .toolbar {
                 if isHome {
                     homeTools(browse)

@@ -72,6 +72,10 @@ final class CommandsTests: XCTestCase {
         let player = evaluate([], open: a)
         XCTAssertFalse(player.canArrange(hasWindow: true))
         XCTAssertFalse(player.canQuickLook)
+
+        var home = evaluate([a])
+        home.showsHome = true
+        XCTAssertFalse(home.canQuickLook, "The home page has no grid to preview from")
     }
 
     /// The Video menu's task item stays in place: named for the video's action,
@@ -342,6 +346,14 @@ final class CommandsTests: XCTestCase {
         XCTAssertEqual(BrowseModel.adoption(showsHome: false, pageIsOpen: false), .select)
     }
 
+    func testImportingOneVideoDoesNotCloseThePageInFront() {
+        // Selecting it would close the player or the video's page; the toast says it was imported.
+        XCTAssertTrue(LibraryWorkspaceModel.selectsImportedVideo(importedCount: 1, page: .library))
+        XCTAssertFalse(LibraryWorkspaceModel.selectsImportedVideo(importedCount: 1, page: .player))
+        XCTAssertFalse(LibraryWorkspaceModel.selectsImportedVideo(importedCount: 1, page: .detail))
+        XCTAssertFalse(LibraryWorkspaceModel.selectsImportedVideo(importedCount: 2, page: .library))
+    }
+
     func testAVideoThatIsGoneFallsBackToTheLibrary() throws {
         let saved = BrowseSceneState(
             destination: .all, layout: .grid, order: .recent, showsInspector: false, openItemID: a
@@ -384,11 +396,15 @@ final class CommandsTests: XCTestCase {
         XCTAssertFalse(availability.canToggleInspector(hasWindow: false))
         availability.showsHome = true
         XCTAssertFalse(availability.canToggleInspector(hasWindow: true), "Nothing to show it for on the home page")
+        availability.showsHome = false
+        availability.isHome = true
+        XCTAssertFalse(availability.canToggleInspector(hasWindow: true),
+                       "Search results from Home keep Home's toolbar, so no inspector either")
         let shell = try String(
             contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/Shell/BrowseShell.swift"), encoding: .utf8
         )
-        XCTAssertTrue(shell.contains("get: { workspace.showInspector && !showsHome }"),
-                      "The inspector is hidden on the home page and comes back in the library")
+        XCTAssertTrue(shell.contains("get: { workspace.showInspector && !isHome }"),
+                      "The inspector is hidden on the home page, its search results too, and comes back in the library")
         // Entering the home page, or clearing a search made from it, drops the
         // selection, videos and links alike, so no menu command acts on a card
         // that is not on screen.
@@ -433,7 +449,8 @@ final class CommandsTests: XCTestCase {
             contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/Shell/BrowseCommands.swift"), encoding: .utf8
         )
         XCTAssertEqual(
-            restoration.components(separatedBy: "needsAttentionIsEmpty: workspace.sidebarCount(for: .needsAttention) == 0").count - 1, 2,
+            // Links that could not be read count too, as the sidebar row and Home do.
+            restoration.components(separatedBy: "needsAttentionIsEmpty: workspace.needsAttentionCount == 0").count - 1, 2,
             "Checked both when the library is already read and once it is"
         )
     }

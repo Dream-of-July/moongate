@@ -14,11 +14,11 @@ final class HomeShelvesTests: XCTestCase {
     private func card(
         _ n: Int, added: TimeInterval = 0, pinned: Bool = false,
         watched: (seconds: Double, savedAt: TimeInterval)? = nil,
-        activity: ItemCard.Activity? = nil, failed: Bool = false, link: String? = nil
+        activity: ItemCard.Activity? = nil, failed: Bool = false, link: String? = nil, cancelled: Bool = false
     ) -> ItemCard {
         ItemCard(
             id: id(n), title: "Video \(n)", coverURL: nil,
-            status: LibraryStatusLine(text: "", symbol: "", tone: .normal, isComplete: activity == nil && !failed),
+            status: LibraryStatusLine(text: "", symbol: "", tone: .normal, isComplete: activity == nil && !failed && !cancelled),
             activity: activity,
             failure: failed ? Failure(kind: .network, message: "No network", action: nil) : nil,
             isPinned: pinned, site: "YouTube",
@@ -64,6 +64,39 @@ final class HomeShelvesTests: XCTestCase {
         XCTAssertEqual(kinds(layout), [.continueWatching, .recentlyAdded])
         XCTAssertEqual(layout.shelves[0].cards.map(\.id), [id(3)], "Video 5 is in the picture above")
         XCTAssertEqual(HomeShelves.minutesLeft(try XCTUnwrap(cards[4].watched)), 5)
+    }
+
+    func testTheRowUnderThePictureDoesNotRepeatItWhenContinueWatchingEmpties() {
+        var cards = library()
+        // The only video left part-way is the picture's first, so Continue
+        // Watching has nothing else and Recently Added is the row under it.
+        cards[0] = card(1, added: 1, watched: (120, 100))
+        let layout = HomeShelves.build(cards: cards, working: [], attention: [])
+        XCTAssertEqual(layout.hero.map(\.id), [id(1), id(12), id(11), id(10), id(9)])
+        XCTAssertEqual(kinds(layout), [.recentlyAdded])
+        let heroIDs = Set(layout.hero.map(\.id))
+        XCTAssertFalse(layout.shelves[0].cards.contains { heroIDs.contains($0.id) },
+                       "The picture's videos are not repeated in the row under it")
+        XCTAssertEqual(layout.shelves[0].cards.first?.id, id(8))
+    }
+
+    func testOnlyVideosThatPlayAreInThePicture() {
+        // A small library whose newest is a cancelled download.
+        var small = (1...4).map { card($0, added: TimeInterval($0)) }
+        small.append(card(5, added: 5, cancelled: true))
+        let smallLayout = HomeShelves.build(cards: small, working: [], attention: [])
+        XCTAssertEqual(smallLayout.hero.map(\.id), [id(4)], "The picture offers Play, so it is a video that plays")
+        XCTAssertEqual(smallLayout.grid.map(\.id), [id(5), id(3), id(2), id(1)], "The cancelled one is still in the grid")
+
+        var cards = library()
+        cards[11] = card(12, added: 12, cancelled: true)
+        let layout = HomeShelves.build(cards: cards, working: [], attention: [])
+        XCTAssertFalse(layout.hero.contains { $0.id == id(12) })
+        XCTAssertEqual(layout.hero.count, HomeShelves.heroLimit)
+
+        let nothingPlays = HomeShelves.build(cards: [card(1, cancelled: true)], working: [], attention: [])
+        XCTAssertTrue(nothingPlays.hero.isEmpty)
+        XCTAssertEqual(nothingPlays.grid.map(\.id), [id(1)])
     }
 
     func testAPastedLinkPutsTheProcessingRowFirst() {

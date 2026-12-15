@@ -19,7 +19,10 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         let sidebar = try source("LibrarySidebar.swift")
 
         XCTAssertTrue(sidebar.contains(".listStyle(.sidebar)"))
-        XCTAssertTrue(sidebar.contains(".badge(workspace.sidebarCount(for: filter))"))
+        // Needs Attention also counts links that could not be read, as Home does.
+        XCTAssertTrue(sidebar.contains(
+            ".badge(filter == .needsAttention ? workspace.needsAttentionCount : workspace.sidebarCount(for: filter))"
+        ))
         XCTAssertEqual(sidebar.components(separatedBy: "badgeFilter: .").count - 1, 2,
                        "只有「进行中」和「需要处理」带数字角标")
         XCTAssertTrue(sidebar.contains("if !workspace.availableTags.isEmpty"))

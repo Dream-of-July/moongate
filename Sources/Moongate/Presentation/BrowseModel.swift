@@ -259,7 +259,10 @@ final class BrowseModel: ObservableObject {
         }
         if entries != activity { activity = entries }
         let attention = Set(waiting.map(\.id))
-        let busy = Set(working.map(\.id)).union(exporting).subtracting(attention)
+        // A task left queued when the app quit waits for nothing: its way on
+        // is Download Again, so Home does not keep it in Processing.
+        let busy = Set(working.map(\.id).filter { !workspace.isOrphanedQueuedRecord($0) })
+            .union(exporting).subtracting(attention)
         if busy != workingIDs { workingIDs = busy }
         if attention != attentionIDs { attentionIDs = attention }
 
@@ -412,7 +415,9 @@ final class BrowseModel: ObservableObject {
             path = []
             selection = []
         case .ignore:
-            break
+            // Left in place, File > Share would act on this video while the
+            // ring and the Video menu stay on the focused one.
+            workspace.selectedItemID = focusedItemID
         }
     }
 

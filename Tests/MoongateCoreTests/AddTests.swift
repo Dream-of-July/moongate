@@ -231,6 +231,7 @@ final class AddTests: XCTestCase {
 
         XCTAssertEqual(submitted, links, "Read in the order they were added")
         XCTAssertEqual(adds.entries.map(\.link), ["https://example.com/b"])
+        XCTAssertEqual(adds.failedCount, 1, "The sidebar's Needs Attention counts the link, as Home does")
 
         let localizer = Localizer(language: .en)
         let attention = adds.cards(in: .needsAttention, searching: "", localizer: localizer)

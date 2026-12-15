@@ -565,6 +565,12 @@ final class LibraryWorkspaceModel: ObservableObject {
         sidebarCounts[filter] ?? 0
     }
 
+    /// What Needs Attention lists: videos, and links that could not be read,
+    /// as Home's count says.
+    var needsAttentionCount: Int {
+        sidebarCount(for: .needsAttention) + adds.failedCount
+    }
+
     var selectedItem: MoongateCore.LibraryItem? {
         guard let selectedItemID else { return nil }
         return envelope.items.first { $0.id == selectedItemID }
