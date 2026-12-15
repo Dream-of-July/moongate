@@ -30,11 +30,13 @@ extension SettingsView {
                 Text(localizer.t(L.Settings.langHant)).tag("zh-Hant")
                 Text(localizer.t(L.Settings.langEn)).tag("en")
             } label: {
-                Text(localizer.t(L.Settings.appLanguage))
+                Label(localizer.t(L.Settings.appLanguage), systemImage: "globe")
                 Text(localizer.t(L.Settings.appLanguageFooter))
             }
             // 一个开关管通知和提示音（两项设置一起写，Windows 读到的也一致）。
-            Toggle(localizer.t(L.Settings.completionReminder), isOn: $draft.completionReminderEnabled)
+            Toggle(isOn: $draft.completionReminderEnabled) {
+                Label(localizer.t(L.Settings.completionReminder), systemImage: "bell.badge")
+            }
             if draft.completionReminderEnabled, notificationsDeniedBySystem {
                 LabeledContent {
                     Button(localizer.t(L.Settings.openNotificationSettings)) {
@@ -79,7 +81,7 @@ extension SettingsView {
     /// 版本说明在「帮助」菜单。
     private var updateSection: some View {
         Section {
-            LabeledContent(localizer.t(L.Update.currentVersion)) {
+            LabeledContent {
                 HStack(spacing: Spacing.lg) {
                     Text(updater.currentVersion)
                         .monospacedDigit()
@@ -89,6 +91,8 @@ extension SettingsView {
                     }
                     .disabled(!updater.canCheckForUpdates)
                 }
+            } label: {
+                Label(localizer.t(L.Update.currentVersion), systemImage: "info.circle")
             }
             if let count = updater.taskBlock.visibleCount {
                 SettingsStatusLabel(text: localizer.t(L.Update.openTasksBeforeInstall, count), tone: .warning)

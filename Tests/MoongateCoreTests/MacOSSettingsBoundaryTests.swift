@@ -200,7 +200,8 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
     func testTranslationOffersOneServiceChoiceAndOnlyWhatWorksOnThisMac() throws {
         let source = try settingsFile("SettingsTranslationPane.swift")
 
-        XCTAssertTrue(source.contains("Picker(localizer.t(L.Settings.translationService)"))
+        XCTAssertTrue(source.contains("Picker(selection: translationProviderBinding)"))
+        XCTAssertTrue(source.contains("Label(localizer.t(L.Settings.translationService)"))
         XCTAssertTrue(source.contains("ForEach(offeredTranslationProviders)"))
 
         // 可选项只有三种；Apple PCC / Cloud Pro 这类在这台 Mac 上永远就绪不了的引擎不在其中。

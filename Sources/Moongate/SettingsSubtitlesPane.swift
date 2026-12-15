@@ -61,23 +61,39 @@ extension SettingsView {
     /// 播放和压进画面用同一套样式。最后一项「压进画面的字幕」只管压字幕。
     private var styleSection: some View {
         Section {
-            Picker(localizer.t(L.Settings.subtitleFontScale), selection: $draft.subtitleFontScale) {
+            Picker(selection: $draft.subtitleFontScale) {
                 Text(localizer.t(L.Settings.subtitleFontScaleSmall)).tag(SubtitleFontScale.small)
                 Text(localizer.t(L.Settings.subtitleFontScaleStandard)).tag(SubtitleFontScale.standard)
                 Text(localizer.t(L.Settings.subtitleFontScaleLarge)).tag(SubtitleFontScale.large)
                 Text(localizer.t(L.Settings.subtitleFontScaleExtraLarge)).tag(SubtitleFontScale.extraLarge)
+            } label: {
+                Label(localizer.t(L.Settings.subtitleFontScale), systemImage: "textformat.size")
             }
-            Picker(localizer.t(L.Settings.subtitlePosition), selection: $draft.subtitlePosition) {
-                Text(localizer.t(L.Settings.subtitlePositionBottom)).tag(SubtitlePosition.bottom)
-                Text(localizer.t(L.Settings.subtitlePositionTop)).tag(SubtitlePosition.top)
+            // 两个位置用画面示意图表示，文字留给悬停和读屏。
+            Picker(selection: $draft.subtitlePosition) {
+                Image(systemName: "rectangle.bottomthird.inset.filled")
+                    .help(localizer.t(L.Settings.subtitlePositionBottom))
+                    .accessibilityLabel(localizer.t(L.Settings.subtitlePositionBottom))
+                    .tag(SubtitlePosition.bottom)
+                Image(systemName: "rectangle.topthird.inset.filled")
+                    .help(localizer.t(L.Settings.subtitlePositionTop))
+                    .accessibilityLabel(localizer.t(L.Settings.subtitlePositionTop))
+                    .tag(SubtitlePosition.top)
+            } label: {
+                Label(localizer.t(L.Settings.subtitlePosition), systemImage: "arrow.up.and.down")
             }
-            Picker(localizer.t(L.Settings.subtitleColor), selection: $draft.subtitleColor) {
+            .pickerStyle(.segmented)
+            Picker(selection: $draft.subtitleColor) {
                 Text(localizer.t(L.Settings.subtitleColorWhite)).tag(SubtitleColor.white)
                 Text(localizer.t(L.Settings.subtitleColorYellow)).tag(SubtitleColor.yellow)
+            } label: {
+                Label(localizer.t(L.Settings.subtitleColor), systemImage: "paintpalette")
             }
-            Picker(localizer.t(L.Settings.subtitleStyle), selection: $draft.subtitleStyle) {
+            Picker(selection: $draft.subtitleStyle) {
                 Text(localizer.t(L.Settings.subtitleStyleBilingual)).tag(SubtitleStyle.bilingual)
                 Text(localizer.t(L.Settings.subtitleStyleChineseOnly)).tag(SubtitleStyle.chineseOnly)
+            } label: {
+                Label(localizer.t(L.Settings.subtitleStyle), systemImage: "film")
             }
             // 实时预览：随上面四项即时重绘。纯视觉示意，不调用嵌入字幕的处理流程。
             HStack {
@@ -103,64 +119,77 @@ extension SettingsView {
 
     // MARK: 字幕来源
 
-    /// 这里只说结果：字幕从哪里来、本机识别现在能不能用、用的是哪个模型、歌曲要不要参考公开歌词。
-    /// 背后用到的文件和组件不在这里展示；模型的下载和管理在「语音识别」页。
+    /// 这里只说结果：字幕从哪里来、本机识别现在用哪个模型、歌曲要不要参考公开歌词。
+    /// 模型的选择、下载和删除只在「语音识别」页；这里那一行的箭头带过去，不再另列一行「识别模型」。
+    /// 段标题不要：第一行的选择器就叫「字幕来源」。
     private var recognitionSection: some View {
         Section {
-            Picker(localizer.t(L.Settings.subtitleRecognitionMode), selection: localRecognitionModeBinding) {
+            Picker(selection: localRecognitionModeBinding) {
                 Text(localizer.t(L.Settings.subtitleRecognitionAutomatic)).tag(SubtitleRecognitionMode.automatic)
                 Text(localizer.t(L.Settings.subtitleRecognitionAlwaysLocal)).tag(SubtitleRecognitionMode.alwaysLocal)
                 Text(localizer.t(L.Settings.subtitleRecognitionPlatformOnly)).tag(SubtitleRecognitionMode.platformOnly)
+            } label: {
+                Label(localizer.t(L.Settings.subtitleRecognitionMode), systemImage: "captions.bubble")
             }
-            LabeledContent(localizer.t(L.Settings.localRecognitionRow)) {
-                HStack(spacing: Spacing.md) {
-                    if case .downloading(let fraction) = localRecognitionDownload.phase {
-                        ProgressView(value: fraction)
-                            .frame(width: Layout.settingsProgressWidth)
-                            .accessibilityLabel(localizer.t(L.Settings.localRecognitionDownloadingTitle))
-                        Button(localizer.t(L.Settings.localRecognitionCancelDownload)) {
-                            cancelLocalRecognitionInstall()
-                        }
-                    } else if localRecognitionDownload.phase == .cancelling {
-                        ProgressView()
-                            .controlSize(.small)
-                            .accessibilityLabel(localizer.t(L.Settings.localRecognitionCancellingTitle))
-                    } else {
-                        Text(localizer.t(localRecognitionIsAvailable
-                            ? L.Settings.localRecognitionStatusOn
-                            : L.Settings.localRecognitionStatusOff))
-                            .foregroundStyle(.secondary)
-                        if !localRecognitionIsAvailable {
-                            Button(localizer.t(L.Settings.localRecognitionEnable)) {
-                                // 「自动」下启用只是让本机识别可用，不把方式改成「始终在本机」。
-                                let keepsAutomatic: Bool = draft.subtitleRecognitionMode == .automatic
-                                presentLocalRecognitionCapability(targetMode: keepsAutomatic ? .automatic : .alwaysLocal)
-                            }
-                        }
-                    }
-                }
-            }
-            // 选哪个模型、下载和删除都在「语音识别」页；这里只说现在用的是哪个。
-            LabeledContent(localizer.t(L.Models.rowTitle)) {
-                HStack(spacing: Spacing.md) {
-                    Text(currentRecognitionModelName)
-                        .foregroundStyle(.secondary)
-                    Button(localizer.t(L.Models.manage)) {
-                        selectedPane = .recognition
-                    }
-                }
-            }
+            localRecognitionRow
             // 识别出来的歌曲在翻译前查一下公开歌词。不花钱、不上传声音，打开时不弹确认框；
             // 发出去的只有歌名和频道名，写在开关下面。
             Toggle(isOn: $draft.lyricsReferenceEnabled) {
-                Text(localizer.t(L.Lyrics.settingToggle))
+                Label(localizer.t(L.Lyrics.settingToggle), systemImage: "music.note")
                 Text(localizer.t(L.Lyrics.settingFooter))
             }
-        } header: {
-            Text(localizer.t(L.Settings.localASRSection))
-        } footer: {
-            Text(localizer.t(L.Settings.recognitionFooter))
         }
+    }
+
+    /// 一行说完本机识别：能用时是正在用的模型名和去「语音识别」的箭头，不能用时是「启用…」。
+    /// 「已启用 / 未启用」不写出来（模型名或按钮已经说明），只给读屏。锁表示不上传。
+    private var localRecognitionRow: some View {
+        LabeledContent {
+            HStack(spacing: Spacing.md) {
+                if case .downloading(let fraction) = localRecognitionDownload.phase {
+                    ProgressView(value: fraction)
+                        .frame(width: Layout.settingsProgressWidth)
+                        .accessibilityLabel(localizer.t(L.Settings.localRecognitionDownloadingTitle))
+                    Button(localizer.t(L.Settings.localRecognitionCancelDownload)) {
+                        cancelLocalRecognitionInstall()
+                    }
+                } else if localRecognitionDownload.phase == .cancelling {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel(localizer.t(L.Settings.localRecognitionCancellingTitle))
+                } else if localRecognitionIsAvailable {
+                    Text(currentRecognitionModelName)
+                        .foregroundStyle(.secondary)
+                    Button {
+                        selectedPane = .recognition
+                    } label: {
+                        Image(systemName: "arrow.forward.circle")
+                            .imageScale(.large)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(localizer.t(L.Models.manageInRecognition))
+                    .accessibilityLabel(localizer.t(L.Models.manageInRecognition))
+                } else {
+                    Button(localizer.t(L.Settings.localRecognitionEnable)) {
+                        // 「自动」下启用只是让本机识别可用，不把方式改成「始终在本机」。
+                        let keepsAutomatic: Bool = draft.subtitleRecognitionMode == .automatic
+                        presentLocalRecognitionCapability(targetMode: keepsAutomatic ? .automatic : .alwaysLocal)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: Spacing.xs) {
+                Label(localizer.t(L.Settings.localRecognitionRow), systemImage: "waveform")
+                Image(systemName: "lock.shield")
+                    .foregroundStyle(.secondary)
+                    .imageScale(.small)
+                    .help(localizer.t(L.Settings.localRecognitionPrivacy))
+                    .accessibilityLabel(localizer.t(L.Settings.localRecognitionPrivacy))
+            }
+        }
+        .accessibilityValue(localizer.t(localRecognitionIsAvailable
+            ? L.Settings.localRecognitionStatusOn
+            : L.Settings.localRecognitionStatusOff))
     }
 
     private var localRecognitionModeBinding: Binding<SubtitleRecognitionMode> {

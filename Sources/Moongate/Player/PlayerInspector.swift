@@ -27,6 +27,17 @@ enum PlayerInspectorTab: String, CaseIterable {
         case .info: return L.Subtitles.infoTab
         }
     }
+
+    /// The tab as a symbol, as Finder's and Xcode's inspectors show theirs; its title
+    /// is the tooltip and what screen readers say. The transcript is the same symbol
+    /// as the toolbar button that opens it.
+    var systemImage: String {
+        switch self {
+        case .transcript: return "text.quote"
+        case .screenText: return "text.viewfinder"
+        case .info: return "info.circle"
+        }
+    }
 }
 
 /// What the transcript may do to the subtitle (M3c): whether it can be
@@ -77,7 +88,10 @@ struct PlayerInspector<Info: View>: View {
                 set: { tab = $0 }
             )) {
                 ForEach(PlayerInspectorTab.available(hasScreenText: hasScreenText), id: \.self) { tab in
-                    Text(localizer.t(tab.titleKey)).tag(tab)
+                    Image(systemName: tab.systemImage)
+                        .help(localizer.t(tab.titleKey))
+                        .accessibilityLabel(localizer.t(tab.titleKey))
+                        .tag(tab)
                 }
             }
             .pickerStyle(.segmented)

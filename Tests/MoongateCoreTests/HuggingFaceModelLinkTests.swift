@@ -329,7 +329,7 @@ final class HuggingFaceModelLinkTests: XCTestCase {
 
     func testTheSettingsPageAddsFromALinkThroughTheSharedDownload() throws {
         let page = try String(contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/SettingsRecognitionPane.swift"))
-        XCTAssertTrue(page.contains("Button(localizer.t(L.Models.addLink))"))
+        XCTAssertTrue(page.contains("Label(localizer.t(L.Models.addLink), systemImage: \"link\")"), "the add menu offers a link")
         XCTAssertTrue(page.contains("L.Models.linkConfirm"), "nothing downloads before the size is confirmed")
         XCTAssertTrue(page.contains("addedFromLink: metadata"))
         let subtitles = try String(contentsOf: packageRoot().appendingPathComponent("Sources/Moongate/SettingsSubtitlesPane.swift"))
