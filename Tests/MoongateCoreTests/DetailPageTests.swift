@@ -371,7 +371,8 @@ final class DetailPageTests: XCTestCase {
         let home = try source("Home/HomeView.swift")
         XCTAssertTrue(home.contains("if focus.section == .hero { play(focus.id) } else { open(focus.id) }"),
                       "Return plays the picture and opens a card's page")
-        XCTAssertTrue(home.contains("Button { play(card.id) } label: {\n                    Label(playTitle(card)"))
+        XCTAssertTrue(home.contains("ResumeButton(card: card, localizer: localizer) { play(card.id) }"),
+                      "The picture's Play plays at once")
         XCTAssertTrue(home.contains("HeroPicture(coverURL: card.coverURL, videoFileURL: card.videoFileURL)"),
                       "Home's picture is a frame of the video too")
 

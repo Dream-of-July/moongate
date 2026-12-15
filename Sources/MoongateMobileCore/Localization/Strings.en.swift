@@ -997,6 +997,7 @@ extension LocalizationTables {
         L.Home.recentlyAdded: "Recently Added",
         L.Home.needsAttentionCount: "Needs attention: %d",
         L.Home.resumeMinutesLeft: "Resume · %d min left",
+        L.Home.resumeAccessibility: "Resume, %1$d min left, %2$d%% watched",
         L.Home.heroPage: "%1$d of %2$d",
         L.Home.heroNext: "Next",
         L.Home.seeAll: "See All",
