@@ -25,7 +25,7 @@ extension LocalizationTables {
         L.Main.noAvailableFormat: "没有可用格式",
         L.Main.batchAdded: "已开始下载 %d 个视频",
         L.Main.batchDuplicateCount: "%d 个已在下载中",
-        L.Main.batchFailedCount: "%d 个链接没能开始。",
+        L.Main.batchFailedCount: "%d 个链接没能开始",
 
         L.Ready.sourceLanguageAuto: "自动（推荐）",
         L.Ready.localASRAutoDetectLabel: "自动检测音频语言",

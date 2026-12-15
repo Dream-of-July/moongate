@@ -25,6 +25,16 @@ final class LocalizerTests: XCTestCase {
         }
     }
 
+    /// The batch summary joins these with " · ", so none of them may end like a sentence.
+    func testBatchSummaryFragmentsCarryNoSentencePunctuation() {
+        for language in ResolvedLanguage.allCases {
+            for key in [L.Main.batchAdded, L.Main.batchDuplicateCount, L.Main.batchFailedCount] {
+                let value = LocalizedStrings.string(key, language: language)
+                XCTAssertFalse(value.hasSuffix("。") || value.hasSuffix("."), "\(language) \(key): \(value)")
+            }
+        }
+    }
+
     func testMissingKeyFallsBackToKeyItself() {
         XCTAssertEqual(LocalizedStrings.string("L.Nonexistent.Key", language: .en), "L.Nonexistent.Key")
     }
