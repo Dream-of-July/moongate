@@ -59,8 +59,8 @@ final class ItemActionsTests: XCTestCase {
     func testAFinishedVideoOffersPlayReprocessAndEverythingAboutItsFiles() {
         let result = actions([done])
         XCTAssertEqual(commands(result.task), [.primary(.play), .reprocess])
-        XCTAssertEqual(commands(result.file), [.showInfo, .unpin, .share, .copySourceLink, .revealInFinder],
-                       "Finder's order; Export follows at the end of the same group")
+        XCTAssertEqual(commands(result.file), [.showDetail, .showInfo, .unpin, .share, .copySourceLink, .revealInFinder],
+                       "Its own page, then Finder's order; Export follows at the end of the same group")
         XCTAssertEqual(commands(result.removal), [.moveToTrash], "One way to delete a video")
         XCTAssertTrue(result.all.allSatisfy(\.isEnabled))
         XCTAssertTrue(result.all.allSatisfy { $0.targets == [done] })
@@ -121,6 +121,43 @@ final class ItemActionsTests: XCTestCase {
         XCTAssertEqual(actions([paid, failed]).entry(.retry)?.targets, [failed], "Several: not retried either")
     }
 
+    /// 12-16 D1: a click on a card plays, so one video's menus open its page
+    /// (查看详情), except on that page or the player, where it is in front.
+    func testOneVideoOffersItsOwnPageUnlessThatPageIsOpen() {
+        let done = done
+        for id in [done, running, failed, queued, fixable, asking, paid] {
+            XCTAssertEqual(actions([id]).file.first?.command, .showDetail, "Every video has its page")
+        }
+        XCTAssertEqual(actions([done]).entry(.showDetail)?.calls, [.showDetail(done)])
+
+        var onItsPage = facts()
+        onItsPage.pageIsOpen = { $0 == done }
+        XCTAssertNil(BrowseItemActions.evaluate([done], facts: onItsPage).entry(.showDetail))
+        XCTAssertEqual(BrowseItemActions.evaluate([failed], facts: onItsPage).entry(.showDetail)?.targets, [failed],
+                       "Another video's page can still open")
+
+        let shown = BrowseItemMenu.groups(actions([done]))
+        XCTAssertEqual(shown[1].first?.command, .showDetail, "First in the context menu's information group")
+        XCTAssertEqual(BrowseItemCommand.showDetail.title(localizer: Localizer(language: .zhHans)), "查看详情")
+        XCTAssertEqual(BrowseItemCommand.showDetail.title(localizer: Localizer(language: .zhHant)), "查看詳情")
+        XCTAssertEqual(BrowseItemCommand.showDetail.title(localizer: Localizer(language: .en)), "View Details")
+    }
+
+    /// The home page's large picture no longer has From Beginning or Pin
+    /// buttons (12-16): its "…" and context menu offer both.
+    func testTheMenuOffersFromBeginningAndPinWhereAVideoWasLeft() {
+        let done = done
+        var resumable = facts()
+        resumable.hasSavedPosition = { $0 == done }
+        resumable.isPinned = { _ in false }
+        let shown = BrowseItemMenu.groups(BrowseItemActions.evaluate([done], facts: resumable)).flatMap { $0 }.map(\.command)
+        XCTAssertEqual(Array(shown.prefix(2)), [.primary(.play), .playFromBeginning])
+        XCTAssertTrue(shown.contains(.pin))
+        XCTAssertTrue(BrowseItemMenu.groups(actions([done])).flatMap { $0 }.contains { $0.command == .unpin })
+        XCTAssertFalse(BrowseItemMenu.groups(actions([done])).flatMap { $0 }.contains { $0.command == .playFromBeginning },
+                       "Nothing to start again from")
+    }
+
     func testEveryActionOfTheOldWindowIsStillOffered() {
         // The old list's context menu, detail and inspector together offered
         // these; each one must be reachable from some video's menu.
@@ -143,7 +180,7 @@ final class ItemActionsTests: XCTestCase {
         XCTAssertEqual(result.entry(.retry)?.targets, [failed, fixable])
         XCTAssertEqual(result.entry(.cancel)?.targets, [running, queued])
         XCTAssertNil(result.primary, "One video's main action is not repeated for others")
-        for single: BrowseItemCommand in [.changeOptions, .reprocess, .copySourceLink, .showInfo] {
+        for single: BrowseItemCommand in [.changeOptions, .reprocess, .copySourceLink, .showDetail, .showInfo] {
             XCTAssertNil(result.entry(single), "\(single) acts on one video")
         }
     }
@@ -186,6 +223,7 @@ final class ItemActionsTests: XCTestCase {
         XCTAssertEqual(calls(.cancel, [a, b]), [.cancelTask(a), .cancelTask(b)])
         XCTAssertEqual(calls(.changeOptions, [a]), [.showQueuedOptions(a)])
         XCTAssertEqual(calls(.reprocess, [a]), [.showReprocessOptions(a)])
+        XCTAssertEqual(calls(.showDetail, [a]), [.showDetail(a)])
         XCTAssertEqual(calls(.showInfo, [a]), [.showInformation(a)])
         XCTAssertEqual(calls(.revealInFinder, [a]), [.revealInFinder(a)], "One video explains a missing file")
         XCTAssertEqual(calls(.revealInFinder, [a, b]), [.revealFiles([a, b])])
@@ -258,6 +296,7 @@ final class ItemActionsTests: XCTestCase {
             case "cancel": expected = "taskItem(.cancel"
             case "changeOptions": expected = "taskItem(.changeOptions"
             case "reprocess": expected = "taskItem(.reprocess"
+            case "showDetail": expected = "L.Library.viewDetails"
             case "showInfo": expected = "L.Library.viewInfo"
             case "share": expected = "L.Library.shareEllipsis"
             case "revealInFinder": expected = "L.Library.revealInFinder"
@@ -404,7 +443,7 @@ final class WordingTests: XCTestCase {
         let keys = [
             L.Library.showInfo, L.Library.hideInfo, L.Subtitles.showTranscript, L.Subtitles.hideTranscript,
             L.Library.showInspector, L.Library.hideInspector,
-            L.Library.showActivity, L.Library.viewInfo,
+            L.Library.showActivity, L.Library.viewInfo, L.Library.viewDetails,
             L.Library.menuVideo, L.Library.viewAsGrid, L.Library.viewAsList, L.Library.goBack,
             L.Library.openItem, L.Library.largerCovers, L.Library.smallerCovers, L.Library.showAllVideos,
         ]

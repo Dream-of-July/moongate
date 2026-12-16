@@ -1,10 +1,12 @@
 import MoongateCore
 import SwiftUI
 
-/// The context menu of one or several videos in the grid and the list. Three
-/// groups: the task, the files (Export at its end), removal. It shows only
-/// what can be done now, as HIG asks of context menus; the Video menu shows
-/// the same commands in fixed places and disables the rest.
+/// The context menu and "…" of one or several videos: in the grid, the list
+/// and on the home page. Three groups: the task; the video's own page (查看详情,
+/// for one video, since a click plays it), its information and files, Export
+/// at the end; removal. It shows only what can be done now, as HIG asks of
+/// context menus; the Video menu shows the same commands in fixed places and
+/// disables the rest.
 struct BrowseItemMenu: View {
     let actions: BrowseItemActions
     /// Whether a video's task failed on an outdated download component.

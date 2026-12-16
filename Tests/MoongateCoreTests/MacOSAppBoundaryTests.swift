@@ -74,6 +74,22 @@ final class MacOSAppBoundaryTests: XCTestCase {
         XCTAssertFalse(shell.contains(".glassProminent"), "主窗口工具栏不用强调色按钮")
     }
 
+    /// D2 (12-16): only the main window is dark. A preferred color scheme
+    /// could reach the Settings window, and the app's own appearance would
+    /// darken every window, so neither is used.
+    func testOnlyTheMainWindowIsDark() throws {
+        let source = try appSource()
+        let content = try contentViewSource()
+        XCTAssertTrue(source.contains("static let name: NSAppearance.Name = .darkAqua"))
+        XCTAssertTrue(source.contains("MainWindowAppearance.apply(to: window)"), "Set on the main window it adopts")
+        XCTAssertTrue(source.contains("let view = MainWindowAppearanceView()"), "Before the window first draws")
+        for text in [source, content] {
+            XCTAssertFalse(text.contains(".preferredColorScheme("))
+            XCTAssertFalse(text.contains("NSApp.appearance ="))
+            XCTAssertFalse(text.contains("NSApplication.shared.appearance ="))
+        }
+    }
+
     func testRootPresentsOneSheetAtATimeAndLosesNone() throws {
         let content = try contentViewSource()
 

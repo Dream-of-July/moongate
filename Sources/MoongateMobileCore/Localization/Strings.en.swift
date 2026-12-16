@@ -461,6 +461,7 @@ extension LocalizationTables {
         L.Library.playerCannotOpen: "This video can’t be opened",
         L.Library.playerFileMissing: "The video file can’t be found",
         L.Library.viewInfo: "Get Info",
+        L.Library.viewDetails: "View Details",
         L.Library.continueTask: "Resume",
         L.Library.awaitingConfirmation: "Waiting for you to confirm",
         L.Library.continueTranslation: "Continue Translating",

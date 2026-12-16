@@ -456,9 +456,9 @@ final class BrowseModel: ObservableObject {
         }
     }
 
-    /// A video's own page: its picture, Play and what it needs. The home
-    /// page's cards open it; the grid plays at once (D2). `upNext`: the row
-    /// it was opened from; otherwise the library's order as filtered now.
+    /// A video's own page: its picture, Play and what it needs. A click on a
+    /// card plays (12-16 D1), so the item menus' 查看详情 opens it. `upNext`:
+    /// the row it was opened from; otherwise the library's order as filtered now.
     func showDetail(_ id: UUID, upNext: [UUID]? = nil) {
         upNextOrder = upNext ?? cards.map(\.id)
         navigation.showDetail(id)
