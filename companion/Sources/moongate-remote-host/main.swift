@@ -89,11 +89,24 @@ func serve(folder: URL) async throws {
     while true { try await Task.sleep(nanoseconds: 3_600_000_000_000) }
 }
 
+/// Signals the host that wrote host.pid, and only a host: a pid file left by
+/// one that has quit can name some other program by now, which the signal
+/// would end.
 func signalRunningHost(_ sig: Int32) -> Bool {
-    guard let text = try? String(contentsOf: state.pid, encoding: .utf8), let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+    guard let text = try? String(contentsOf: state.pid, encoding: .utf8),
+          let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+          isRemoteHost(pid) else {
         return false
     }
     return kill(pid, sig) == 0
+}
+
+/// Whether `pid` is a running moongate-remote-host.
+func isRemoteHost(_ pid: Int32) -> Bool {
+    var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+    guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return false }
+    let executable = path.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+    return URL(fileURLWithPath: executable).lastPathComponent == "moongate-remote-host"
 }
 
 // MARK: - Probe: the Mac plays the phone
