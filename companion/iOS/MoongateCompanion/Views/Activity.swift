@@ -299,7 +299,7 @@ struct TaskControls: View {
 
     private var componentsBlock: some View {
         VStack(alignment: .leading, spacing: 10) {
-            notice("Mac 上的下载组件需要修复", systemImage: "wrench.and.screwdriver")
+            notice("Mac 上的组件需要修复", systemImage: "wrench.and.screwdriver")
             if canControl {
                 HStack(spacing: 10) {
                     if has(.retry) { textButton(.retry, "修复并重试", main: true) }

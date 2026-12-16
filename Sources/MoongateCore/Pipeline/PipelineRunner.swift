@@ -3079,9 +3079,9 @@ public final class PipelineRunner {
         let orphans = ([plan.orphanedWriter].compactMap { $0 } + plan.otherOrphanedWriters).filter(writerIsRunning)
         if !orphans.isEmpty {
             let waiting = CoreL10n.text(
-                en: "Waiting for this task's earlier process to stop…",
-                zhHans: "正在等这个任务上次留下的进程结束…",
-                zhHant: "正在等這個任務上次留下的程序結束…"
+                en: "Waiting for this task’s unfinished earlier run to stop…",
+                zhHans: "正在等这个任务上次没做完的处理停下…",
+                zhHant: "正在等這個任務上次沒做完的處理停下…"
             )
             update(context.id, generation: context.generation) { $0.statusText = waiting }
             await stopOrphanedWriters(orphans, context: context)
