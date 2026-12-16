@@ -3,22 +3,21 @@ import MoongateRemoteKit
 import SwiftUI
 import UIKit
 
-/// One video's page: the cover, what it is, and one main control where
+/// One video's details: the cover, what it is, and one main control where
 /// Play sits: Play, how far the Mac has got, or the one step it needs.
-/// Rarer actions live in the "…" menu; related videos and the facts follow.
+/// Rarer actions live in the "…" menu. Nothing here leads to another video:
+/// the page is shown in `ItemInfoSheet`, so it stays one level deep.
 struct ItemDetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.itemZoomNamespace) private var zoomNamespace
-    /// Used only when no tab set a namespace, so the shelf still has one.
-    @Namespace private var fallbackNamespace
+    /// Set when the page sits in `ItemInfoSheet`: the sheet follows its height.
+    @Environment(\.infoSheetSizing) private var sheetSizing
+    @Environment(\.dynamicTypeSize) private var typeSize
     let itemID: String
 
     @State private var player = PlaybackLauncher()
     @State private var subtitles: RemoteSubtitles?
     @State private var showingTranscript = false
-    /// The line tapped in the transcript; playback starts once the sheet is gone.
-    @State private var transcriptStart: Double?
     /// Pause, continue or cancel picked in the "…" menu, answered by
     /// `taskActionConfirmations`.
     @State private var taskRequest: RemoteTask.Action?
@@ -30,6 +29,9 @@ struct ItemDetailView: View {
     /// This page is the one on screen; a page under a pushed page waits
     /// until it is back on top before going away.
     @State private var isOnTop = false
+    /// The details' height and the room under them, for the sheet's height.
+    @State private var contentHeight: CGFloat = 0
+    @State private var bottomInset: CGFloat = 0
     /// Shared with the player, so the transcript reads the way the video does.
     @AppStorage("subtitleMode") private var storedMode = SubtitleMode.bilingual.rawValue
 
@@ -63,47 +65,48 @@ struct ItemDetailView: View {
     private func content(_ item: RemoteItem) -> some View {
         let facts = ItemFacts(item)
         let task = model.task(forItem: item.id)
-        let more = MoreVideos(for: item, in: model.items)
         return ScrollView {
-            VStack(alignment: .leading, spacing: Theme.sectionSpacing) {
-                VStack(alignment: .leading, spacing: 20) {
-                    ArtworkHeader(item: item)
-                    VStack(alignment: .leading, spacing: 20) {
-                        heading(item, facts: facts)
-                        primary(item, task: task)
+            VStack(alignment: .leading, spacing: 0) {
+                ArtworkHeader(item: item)
+                VStack(alignment: .leading, spacing: 18) {
+                    heading(item, facts: facts)
+                    primary(item, task: task)
+                    if !item.tags.isEmpty {
+                        TagsLine(tags: item.tags)
                     }
-                    .padding(.horizontal, Theme.margin)
                 }
-                if let more {
-                    Shelf(
-                        title: more.title,
-                        items: more.items,
-                        namespace: zoomNamespace ?? fallbackNamespace,
-                        kind: more.kind,
-                        sourceKey: "detail.\(item.id).more"
-                    )
-                }
-                if !facts.rows.isEmpty {
-                    InfoSection(rows: facts.rows)
-                        .padding(.horizontal, Theme.margin)
-                }
+                .padding(.horizontal, Theme.margin)
+                .padding(.top, 14)
+                // In the sheet the home indicator's strip is room enough
+                // under the last line; a phone without one gets 20 pt.
+                .padding(.bottom, sheetSizing == nil ? 24 : (bottomInset > 0 ? 0 : 20))
             }
-            .padding(.bottom, 40)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                contentHeight = height
+                reportHeight()
+            }
         }
-        // The cover starts at the top of the screen, as on the home page.
+        // A page that fits does not wobble; in the sheet the drag goes to
+        // the sheet instead.
+        .scrollBounceBehavior(.basedOnSize)
+        // The cover starts at the top edge, under the bar's buttons.
         .ignoresSafeArea(edges: .top)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { inset in
+            bottomInset = inset
+            reportHeight()
+        }
         .onScrollGeometryChange(for: Bool.self) { geo in
             // Past the cover and the first line of the title.
             let scrolled = geo.contentOffset.y + geo.contentInsets.top
-            return scrolled > geo.containerSize.width / Theme.cardAspect + 60
+            return scrolled > geo.containerSize.width / Theme.cardAspect + 40
         } action: { _, shown in
             withAnimation(.easeInOut(duration: 0.2)) { titleShown = shown }
         }
-        // While the cover is under the bar, only the soft fade the home
-        // page uses: the automatic style drew a frosted strip with a hard
-        // lower edge across the picture. Once the title has moved into the
-        // bar, the bar is solid.
-        .scrollEdgeEffectStyle(titleShown ? .hard : .soft, for: .top)
+        // The cover stays sharp under the buttons: no frost over it. Once
+        // the title has gone under the bar, the bar gets its solid edge.
+        .scrollEdgeEffectHidden(!titleShown, for: .top)
+        .scrollEdgeEffectStyle(.hard, for: .top)
+        .background { InfoBackdrop(item: item) }
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -123,46 +126,55 @@ struct ItemDetailView: View {
         .task(id: "\(item.id)-\(model.isOnline)") {
             if subtitles == nil { subtitles = await model.subtitles(for: item) }
         }
-        .sheet(isPresented: $showingTranscript, onDismiss: {
-            // Starting the player while the sheet is still leaving would
-            // present over a dismissing sheet, and nothing would open.
-            guard let start = transcriptStart else { return }
-            transcriptStart = nil
-            // The Mac may have gone while the sheet was up.
-            guard model.isOnline else { return }
-            player.play(item, model: model, from: start, subtitles: subtitles)
-        }) {
+        .navigationDestination(isPresented: $showingTranscript) {
             if let subtitles {
                 // Without the Mac the lines are only for reading, as Play is grey.
-                TranscriptSheet(subtitles: subtitles, mode: transcriptMode(for: subtitles), play: model.isOnline ? { start in
-                    transcriptStart = start
-                    showingTranscript = false
+                TranscriptPage(item: item, subtitles: subtitles, mode: transcriptMode(for: subtitles), play: model.isOnline ? { start in
+                    player.play(item, model: model, from: start, subtitles: subtitles)
                 } : nil)
             }
         }
+        // Full height for the transcript; back to the details' height after.
+        .onChange(of: showingTranscript) { _, shown in sheetSizing?.full(shown) }
+    }
+
+    /// The sheet opens to exactly the details: picture, words and Play. A
+    /// custom detent leaves out the home indicator's strip; the system adds
+    /// it under the last line.
+    private func reportHeight() {
+        guard contentHeight > 0 else { return }
+        sheetSizing?.measured(contentHeight)
     }
 
     // MARK: Title
 
     private func heading(_ item: RemoteItem, facts: ItemFacts) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(item.title)
                 .font(.title2.bold())
-                .lineLimit(3)
+                .lineLimit(4)
                 .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             if !facts.infoLine.isEmpty {
                 Text(facts.infoLine)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    // At the largest sizes the date would be cut off.
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
             }
             if !facts.badges.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(facts.badges, id: \.self) { Badge(text: $0) }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { chips(facts.badges) }
+                    VStack(alignment: .leading, spacing: 6) { chips(facts.badges) }
                 }
-                .padding(.top, 2)
+                .padding(.top, 4)
             }
         }
+    }
+
+    private func chips(_ texts: [String]) -> some View {
+        ForEach(texts, id: \.self) { FactChip(text: $0) }
     }
 
     // MARK: Main control
@@ -175,34 +187,34 @@ struct ItemDetailView: View {
         let choice = PlaybackChoice.choose(files: item.files, decoders: DeviceInfo.decoders)
         let reason: PlaybackChoice.Unplayable? = if case let .unplayable(reason) = choice { reason } else { nil }
         let work = Work(item: item, task: task)
-        Group {
-            if reason == nil || item.state == .ready {
-                playArea(item, task: task, reason: reason, work: work)
-            } else if work.isStuck {
-                HStack(alignment: .top, spacing: 12) {
-                    stuck(task, prominent: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    moreMenu(item, canRestart: false, task: task)
-                }
-            } else {
-                HStack(spacing: 12) {
-                    workSlot(work)
-                    moreMenu(item, canRestart: false, task: task)
-                }
+        if reason == nil || item.state == .ready {
+            playArea(item, task: task, reason: reason, work: work)
+        } else if work.isStuck {
+            HStack(alignment: .top, spacing: 12) {
+                stuck(task, prominent: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                moreMenu(item, canRestart: false, task: task)
+            }
+        } else {
+            HStack(alignment: .center, spacing: 16) {
+                WorkProgress(work: work)
+                moreMenu(item, canRestart: false, task: task)
             }
         }
-        .frame(maxWidth: Theme.maxButtonWidth, alignment: .leading)
     }
 
     @ViewBuilder
     private func playArea(_ item: RemoteItem, task: RemoteTask?, reason: PlaybackChoice.Unplayable?, work: Work) -> some View {
-        let resume = model.resumePoint(for: item)
         let disabled = reason != nil || !model.isOnline || player.isStarting
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 12) {
-                playButton(item, resume: resume)
-                    .disabled(disabled)
-                moreMenu(item, canRestart: resume != nil && !disabled, task: task)
+        VStack(alignment: .leading, spacing: 12) {
+            // No GlassEffectContainer: it draws the capsule's glass over its
+            // white watched share and washes the words out.
+            HStack(spacing: 12) {
+                PlayCapsule(item: item, model: model, isStarting: player.isStarting) {
+                    player.play(item, model: model, subtitles: subtitles)
+                }
+                .disabled(disabled)
+                moreMenu(item, canRestart: model.resumePoint(for: item) != nil && !disabled, task: task)
             }
             if let message = player.message ?? reason.map(PlaybackLauncher.explain) {
                 Text(message)
@@ -214,87 +226,11 @@ struct ItemDetailView: View {
             if work.isStuck {
                 // Play is already the page's primary button.
                 stuck(task, prominent: false)
-                    .padding(.top, 4)
             } else if work.isActive {
-                Text([work.status, work.left].compactMap { $0 }.joined(separator: " · "))
-                    .font(.footnote)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                if let reason = work.waitingReason {
-                    Text(reason)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
-                }
+                // Already playable, still being worked on (a new translation, say).
+                WorkProgress(work: work)
             }
         }
-    }
-
-    private func playButton(_ item: RemoteItem, resume: Double?) -> some View {
-        VStack(spacing: 10) {
-            Button {
-                player.play(item, model: model, subtitles: subtitles)
-            } label: {
-                HStack(spacing: 8) {
-                    if player.isStarting {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "play.fill")
-                    }
-                    ViewThatFits(in: .horizontal) {
-                        Text(model.playTitle(for: item))
-                        Text("继续播放")
-                    }
-                }
-                .font(.headline)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, minHeight: 36)
-            }
-            .primaryButton()
-            .accessibilityLabel(resume == nil ? "播放" : "继续播放")
-            .accessibilityValue(model.remainingWords(for: item) ?? "")
-            // How far in, at a glance; the time left is on the button.
-            if resume != nil, let fraction = model.positions.fraction(for: item.id) {
-                ProgressView(value: min(max(fraction, 0), 1))
-                    .tint(.primary)
-                    .accessibilityHidden(true)
-            }
-        }
-    }
-
-    /// How far the Mac has got, in Play's place, while there is nothing to
-    /// play yet.
-    private func workSlot(_ work: Work) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(work.status)
-                Spacer(minLength: 8)
-                if let left = work.left {
-                    Text(left).foregroundStyle(.secondary)
-                }
-            }
-            .font(.subheadline)
-            .monospacedDigit()
-            if work.isMoving {
-                if let share = work.share {
-                    ProgressView(value: min(max(share, 0), 1))
-                } else {
-                    ProgressView()
-                }
-            } else if let share = work.share {
-                // Paused or queued partway: where it stopped, not moving.
-                ProgressView(value: min(max(share, 0), 1))
-                    .tint(.secondary)
-            }
-            if let reason = work.waitingReason {
-                Text(reason)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-        .accessibilityElement(children: .combine)
     }
 
     /// The reason and the one fix, from the task's own controls; a plain
@@ -339,7 +275,7 @@ struct ItemDetailView: View {
                     Button("标为已看", systemImage: "checkmark.circle") { model.positions.markWatched(item.id) }
                 }
             }
-            // Only once the text is here, so the row never opens an empty sheet.
+            // Only once the text is here, so the row never opens an empty page.
             if let subtitles, !subtitles.cues.isEmpty {
                 Section {
                     Button("字幕全文", systemImage: "text.alignleft") { showingTranscript = true }
@@ -353,11 +289,9 @@ struct ItemDetailView: View {
             }
         } label: {
             Label("更多", systemImage: "ellipsis")
-                .labelStyle(.iconOnly)
-                .font(.headline)
-                .frame(width: 36, height: 36)
         }
-        .glassCircle()
+        .buttonStyle(GlassCircleStyle())
+        .tint(.primary)
     }
 
     // MARK: Data
@@ -400,41 +334,79 @@ private struct Work {
     var isMoving: Bool { stage.map(RemoteWording.isMoving) ?? true }
 }
 
-// MARK: - More videos
+/// How far the Mac has got: the stage and share, the time left, and a bar.
+/// White on a faint track, like the watched line on a card.
+private struct WorkProgress: View {
+    let work: Work
 
-/// The row after the main control, by the home shelves' rule: a tag this
-/// video shares with three or more others names the row; else shared tags,
-/// then the same site, then newest. Fewer than three: no row.
-private struct MoreVideos {
-    let title: String
-    let items: [RemoteItem]
-    let kind: ShelfKind?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // Side by side while both fit on one line; stacked at the
+            // largest text sizes.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    statusLine
+                    Spacer(minLength: 8)
+                    timeLeft
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    statusLine
+                    timeLeft
+                }
+            }
+            .monospacedDigit()
+            if let share = work.share {
+                // Paused or queued partway: where it stopped, dimmed.
+                WorkBar(share: share, moving: work.isMoving)
+            }
+            if let reason = work.waitingReason {
+                Text(reason)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: ControlMetrics.height, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
 
-    init?(for item: RemoteItem, in all: [RemoteItem]) {
-        let others = all.filter { $0.id != item.id && $0.state == .ready }
-        var best: (tag: String, items: [RemoteItem])?
-        for tag in item.tags {
-            let tagged = others.filter { $0.tags.contains(tag) }
-            if tagged.count >= 3, tagged.count > (best?.items.count ?? 0) { best = (tag, tagged) }
+    private var statusLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if work.isMoving, work.share == nil {
+                ProgressView()
+                    .controlSize(.small)
+            }
+            Text(work.status)
+                .font(.subheadline.weight(.semibold))
         }
-        if let best {
-            title = best.tag
-            kind = .tag(best.tag)
-            items = Array(best.items.sorted { $0.addedAt > $1.addedAt }.prefix(10))
-            return
+    }
+
+    @ViewBuilder private var timeLeft: some View {
+        if work.isMoving, let left = work.left {
+            Text(left)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
-        let tags = Set(item.tags)
-        let sharesTag: (RemoteItem) -> Bool = { !tags.isDisjoint(with: $0.tags) }
-        let sameSite: (RemoteItem) -> Bool = { item.site != nil && $0.site == item.site }
-        let sorted = others.sorted { a, b in
-            if sharesTag(a) != sharesTag(b) { return sharesTag(a) }
-            if sameSite(a) != sameSite(b) { return sameSite(a) }
-            return a.addedAt > b.addedAt
+    }
+}
+
+private struct WorkBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let share: Double
+    let moving: Bool
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.primary.opacity(0.18))
+                Capsule()
+                    .fill(.primary.opacity(moving ? 1 : 0.5))
+                    .frame(width: max(4, geo.size.width * min(max(share, 0), 1)))
+            }
         }
-        guard sorted.count >= 3 else { return nil }
-        title = "更多视频"
-        kind = nil
-        items = Array(sorted.prefix(10))
+        .frame(height: 4)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.4), value: share)
+        .accessibilityHidden(true)
     }
 }
 
@@ -443,20 +415,11 @@ private struct MoreVideos {
 /// What the page says about a video, in everyday words. Unknown facts are
 /// left out rather than shown as blanks.
 private struct ItemFacts {
-    struct Row: Hashable {
-        let label: String
-        let value: String
-    }
-
     let infoLine: String
     let badges: [String]
-    let rows: [Row]
 
     init(_ item: RemoteItem) {
         let duration = RemoteWording.duration(item.duration)
-        let track = item.subtitleTracks.first
-        let original = track?.originalLanguage.flatMap(RemoteWording.languageName)
-        let translation = track?.targetLanguage.flatMap(RemoteWording.languageName)
         // The sharpest copy the Mac keeps.
         let best = item.files.compactMap(\.video).max { min($0.width, $0.height) < min($1.width, $1.height) }
         let quality = Format.resolution(best)
@@ -467,23 +430,12 @@ private struct ItemFacts {
             .joined(separator: " · ")
 
         var badges: [String] = []
-        if let original, let translation, original != translation,
-           let a = translation.first, let b = original.first {
-            // "中日双语": one character per language, as people say it.
-            badges.append("\(a)\(b)双语")
-        } else if let words = RemoteWording.subtitleLanguage(item.subtitleTracks) {
-            badges.append(words)
-        }
+        // The same words the cards and the Mac use for a video's subtitles.
+        if let words = RemoteWording.subtitleLanguage(item.subtitleTracks) { badges.append(words) }
         // Only worth a badge when it is better than the usual.
         if let quality, quality == "4K" || quality == "1440p" { badges.append(quality) }
         if item.hasScreenText { badges.append("画面翻译") }
         self.badges = Array(badges.prefix(3))
-
-        // Only what the info line and the badges leave out: source, length,
-        // date and subtitle languages are already said above.
-        var rows: [Row] = []
-        if !item.tags.isEmpty { rows.append(Row(label: "标签", value: item.tags.joined(separator: "、"))) }
-        self.rows = rows
     }
 
     /// "12月14日" this year, with the year otherwise: the info line is for
@@ -496,12 +448,44 @@ private struct ItemFacts {
     }
 }
 
-// MARK: - Header
+/// A small filled label: one fact worth seeing before pressing Play. A
+/// rounded box, not a capsule, so it never reads as a button.
+private struct FactChip: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+    let text: String
 
-/// The cover, whole and uncropped. The system extends it, mirrored and
-/// blurred, into the space under the bars above it.
+    var body: some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.primary.opacity(contrast == .increased ? 1 : 0.85))
+            .lineLimit(1)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(.primary.opacity(contrast == .increased ? 0.3 : 0.16), in: .rect(cornerRadius: 5))
+    }
+}
+
+/// The tags, as one quiet line: they name the video, they lead nowhere.
+private struct TagsLine: View {
+    let tags: [String]
+
+    var body: some View {
+        Label {
+            Text(tags.joined(separator: "、"))
+        } icon: {
+            Image(systemName: "tag")
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .accessibilityLabel("标签：\(tags.joined(separator: "、"))")
+    }
+}
+
+// MARK: - Picture
+
+/// The cover, whole and uncropped and sharp to the top edge; its lower edge
+/// melts into the blurred copy behind the page.
 private struct ArtworkHeader: View {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let item: RemoteItem
 
     var body: some View {
@@ -511,75 +495,61 @@ private struct ArtworkHeader: View {
             .aspectRatio(Theme.cardAspect, contentMode: .fit)
             .overlay { CoverImage(item: item, points: 430) }
             .clipped()
-            .backgroundExtensionEffect(isEnabled: !reduceTransparency)
+            .mask {
+                LinearGradient(stops: [
+                    .init(color: .black, location: 0),
+                    .init(color: .black, location: 0.72),
+                    .init(color: .clear, location: 1),
+                ], startPoint: .top, endPoint: .bottom)
+            }
             .accessibilityHidden(true)
     }
 }
 
-/// A small outlined capsule: one fact worth seeing before pressing Play.
-private struct Badge: View {
-    let text: String
+/// The page's ground: a blurred, darkened copy of the cover, as behind the
+/// upright player, so the page takes the video's colours. Plain near-black
+/// with Reduce Transparency, and darker with Increase Contrast.
+private struct InfoBackdrop: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    let item: RemoteItem
 
     var body: some View {
-        Text(text)
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .overlay { Capsule().strokeBorder(.tertiary, lineWidth: 1) }
-    }
-}
-
-// MARK: - Sections
-
-private struct SectionTitle: View {
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .font(.title3.bold())
-            .accessibilityAddTraits(.isHeader)
-    }
-}
-
-/// Facts the title area leaves out, as a list to look something up in.
-private struct InfoSection: View {
-    let rows: [ItemFacts.Row]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(text: "信息")
-            VStack(spacing: 0) {
-                ForEach(rows, id: \.self) { row in
-                    if row != rows.first { Divider() }
-                    LabeledContent(row.label) {
-                        Text(row.value)
-                            .multilineTextAlignment(.trailing)
-                    }
-                    .font(.subheadline)
-                    .padding(.vertical, 10)
+        Color(white: 0.07)
+            .overlay {
+                // An overlay, so the filled image never sizes the page.
+                if !reduceTransparency, let image = model.covers.cached(item, width: 640) ?? model.covers.cached(item, width: 1280) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .blur(radius: 60, opaque: true)
+                        .saturation(1.3)
+                        .opacity(contrast == .increased ? 0.3 : 0.55)
+                    LinearGradient(colors: [.black.opacity(0.25), .black.opacity(contrast == .increased ? 0.85 : 0.7)], startPoint: .top, endPoint: .bottom)
                 }
             }
-        }
+            .clipped()
+            .ignoresSafeArea()
+            .accessibilityHidden(true)
     }
 }
 
 // MARK: - Transcript
 
-/// The subtitles as a list, opened from the More menu. Tapping a line asks
-/// the page to play from there; the page waits for this sheet to close.
-/// Without `play` (no Mac to play from) the lines are only text.
-struct TranscriptSheet: View {
-    @Environment(\.dismiss) private var dismiss
+/// The subtitles as a list, opened from the More menu. Tapping a line plays
+/// from there. Without `play` (no Mac to play from) the lines are only text.
+struct TranscriptPage: View {
     /// Wide enough for "1:08:23", and grows with the text size.
     @ScaledMetric(relativeTo: .caption) private var timeWidth: CGFloat = 52
+    let item: RemoteItem
     let subtitles: RemoteSubtitles
     let mode: SubtitleMode
     let play: ((Double) -> Void)?
 
     var body: some View {
-        NavigationStack {
-            List(Array(subtitles.cues.enumerated()), id: \.offset) { _, cue in
+        List(Array(subtitles.cues.enumerated()), id: \.offset) { _, cue in
+            Group {
                 if let play {
                     Button { play(cue.start) } label: { line(cue) }
                         .buttonStyle(.plain)
@@ -588,21 +558,13 @@ struct TranscriptSheet: View {
                     line(cue)
                 }
             }
-            .listStyle(.plain)
-            .navigationTitle("字幕全文")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                // Only for reading: the system close button, top right like
-                // the task list's, the other look-only sheet.
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(role: .close) { dismiss() }
-                }
-            }
+            .listRowBackground(Color.clear)
         }
-        .presentationDetents([.medium, .large])
-        // Opaque even at half height: through the glass, the covers on the
-        // page behind showed between the lines.
-        .presentationBackground(Color(.systemBackground))
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background { InfoBackdrop(item: item) }
+        .navigationTitle("字幕全文")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func line(_ cue: RemoteCue) -> some View {
