@@ -222,7 +222,7 @@ extension LocalizationTables {
         L.Settings.cloudASRConfirmMessage: "沒有字幕的影片，聲音會上傳到你填寫的服務去辨識，可能產生費用。",
         L.Settings.cloudASRConfirmAction: "開啟",
         L.Settings.separateTranslationInUse: "字幕翻譯另用了一個服務",
-        L.Settings.separateSummaryInUse: "通讀全文另用了一個服務",
+        L.Settings.separateSummaryInUse: "通讀全文用的是另一個服務",
         L.Settings.useMainService: "改用主服務",
         L.Settings.downloadsFolderChange: "更改…",
         L.Settings.downloadsFolderRestoreDefault: "恢復預設",

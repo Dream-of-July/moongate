@@ -221,7 +221,7 @@ extension LocalizationTables {
         L.Settings.cloudASRConfirmMessage: "没有字幕的视频，声音会上传到你填写的服务去识别，可能产生费用。",
         L.Settings.cloudASRConfirmAction: "打开",
         L.Settings.separateTranslationInUse: "字幕翻译另用了一个服务",
-        L.Settings.separateSummaryInUse: "通读全文另用了一个服务",
+        L.Settings.separateSummaryInUse: "通读全文用的是另一个服务",
         L.Settings.useMainService: "改用主服务",
         L.Settings.downloadsFolderChange: "更改…",
         L.Settings.downloadsFolderRestoreDefault: "恢复默认",

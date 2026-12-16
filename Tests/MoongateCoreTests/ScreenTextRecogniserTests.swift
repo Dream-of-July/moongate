@@ -627,7 +627,15 @@ final class ScreenTextRecogniserTests: XCTestCase {
                 glyphBounds = CTLineGetImageBounds(typeset, context)
             }
             CVPixelBufferUnlockBaseAddress(buffer, [])
-            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
+            // A wedged system encoder never becomes ready; skip instead of hanging the whole suite.
+            let readyBy = ContinuousClock.now + .seconds(20)
+            while !input.isReadyForMoreMediaData {
+                guard ContinuousClock.now < readyBy else {
+                    writer.cancelWriting()
+                    throw XCTSkip("The system video encoder stopped responding")
+                }
+                try await Task.sleep(for: .milliseconds(5))
+            }
             guard adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 10)) else {
                 throw XCTSkip("Cannot append a frame")
             }
