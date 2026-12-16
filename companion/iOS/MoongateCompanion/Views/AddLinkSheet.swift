@@ -1,6 +1,7 @@
 import MoongateRemoteCore
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Sends links to the Mac to download and process. The Mac decides what it
 /// takes: the sheet asks it first (`previewAdd`), shows why a link was turned
@@ -10,16 +11,20 @@ struct AddLinkSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var text = ""
     @State private var parsed = ParsedText()
     @FocusState private var editing: Bool
+    /// The person tapped a link card to change what was pasted: the field
+    /// shows until they are done.
+    @State private var revising = false
     @State private var clipboardHasLink = false
     /// The pasteboard's change count at our last paste, so the paste button
     /// stays away until something new is copied.
     @State private var pastedChange: Int?
+    /// The paste control's height: the shared 44 pt, growing with the text.
+    @ScaledMetric(relativeTo: .body) private var pasteHeight: CGFloat = ControlMetrics.height
 
     @State private var options: AddOptions?
     @State private var optionsFailed = false
@@ -47,7 +52,7 @@ struct AddLinkSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(role: .cancel) { dismiss() }
+                        Button(role: .close) { dismiss() }
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         if sending == .send {
@@ -60,12 +65,21 @@ struct AddLinkSheet: View {
                 }
                 .navigationDestination(item: $confirmation) { confirmStep($0) }
         }
+        // The cursor, the confirm button and the menus in white, never the
+        // system blue.
+        .tint(.primary)
         .presentationDetents([.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)
+        // Opaque at half height too: through the glass, the covers on the
+        // page behind showed between the rows.
+        .presentationBackground(Color(.systemGroupedBackground))
         .interactiveDismissDisabled(sending != nil)
         .onChange(of: text, initial: true) {
             parsed = Self.parse(text)
             message = nil
+        }
+        .onChange(of: editing) { _, now in
+            if !now { revising = false }
         }
         .onChange(of: confirmation) {
             // A long list of paid steps gets the room; a short one fits.
@@ -91,22 +105,20 @@ struct AddLinkSheet: View {
             connectionSection
             if clipboardHasLink {
                 Section {
-                    PasteButton(payloadType: String.self) { strings in
-                        Task { @MainActor in paste(strings) }
-                    }
-                    .labelStyle(.titleAndIcon)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity)
+                    // The one prominent thing while the clipboard holds a link.
+                    PasteControl { strings in paste(strings) }
+                        .frame(height: pasteHeight)
+                        .accessibilityLabel("粘贴链接")
                 }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
             }
             linksSection
-            if model.can(.add) {
-                optionsSections
+            if model.can(.add), !parsed.links.isEmpty {
+                optionsSection
             }
         }
+        .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
     }
 
@@ -131,7 +143,7 @@ struct AddLinkSheet: View {
                         ProgressView()
                     } else if model.canRetry {
                         Button("重试") { model.connect() }
-                            .buttonStyle(.borderless)
+                            .buttonStyle(ActionCapsuleStyle(kind: .plain, compact: true))
                     }
                 }
             }
@@ -142,42 +154,59 @@ struct AddLinkSheet: View {
         }
     }
 
+    /// The field while typing, or nothing typed yet; once there are links
+    /// and the person is not typing, one card per link in its place.
     private var linksSection: some View {
-        Section {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                TextField("输入视频链接", text: $text, axis: .vertical)
-                    .lineLimit(1...5)
-                    .keyboardType(.URL)
-                    .textContentType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .focused($editing)
-                if !text.isEmpty {
-                    Button("清空", systemImage: "xmark.circle.fill") { text = "" }
-                        .labelStyle(.iconOnly)
-                        .foregroundStyle(.tertiary)
-                        .buttonStyle(.borderless)
+        let lines = linkLines
+        let showsField = text.isEmpty || editing || revising || lines.isEmpty
+        return Section {
+            if showsField {
+                field
+                // What was recognised, while typing.
+                ForEach(lines) { LinkRow(line: $0, compact: lines.count == 1 && $0.problem == nil) }
+            } else {
+                ForEach(lines) { line in
+                    LinkCard(line: line, remove: line.inText ? { remove(line) } : nil, edit: revise)
                 }
             }
-            let lines = linkLines
-            ForEach(lines) { LinkRow(line: $0, compact: lines.count == 1 && $0.problem == nil) }
         } footer: {
             let notes = [message, invalidNote, remainderNote].compactMap { $0 }
             if !notes.isEmpty { Text(notes.joined(separator: "\n")) }
         }
     }
 
-    @ViewBuilder private var optionsSections: some View {
+    private var field: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            TextField("输入视频链接", text: $text, axis: .vertical)
+                // With nothing to paste the field is the sheet's one thing,
+                // so it gets room; beside the paste button it stays a line.
+                .lineLimit(clipboardHasLink ? 1...5 : 3...6)
+                .keyboardType(.URL)
+                .textContentType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($editing)
+            if !text.isEmpty {
+                Button("清空", systemImage: "xmark.circle.fill") { text = "" }
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.tertiary)
+                    .buttonStyle(.borderless)
+            }
+        }
+    }
+
+    @ViewBuilder private var optionsSection: some View {
         if let options = shownOptions {
             Section {
-                subtitlePicker(options)
-                if options.canTranslate, choice == .translated, options.languages.count > 1 {
-                    Picker("翻译成", selection: picked($targetLanguage, .language)) {
-                        ForEach(options.languages) { Text($0.name).tag($0.code) }
+                subtitleMenu(options)
+                if options.resolutions.count > 1 {
+                    Picker("画质", selection: picked($resolution, .quality)) {
+                        ForEach(options.resolutions, id: \.self) {
+                            Text(RemoteWording.resolutionName($0)).tag(Optional($0))
+                        }
                     }
+                    .pickerStyle(.menu)
                 }
-            } header: {
-                Text("字幕")
             } footer: {
                 // Only while the defaults stand in for the Mac's settings.
                 if optionsFailed {
@@ -185,16 +214,8 @@ struct AddLinkSheet: View {
                         Text("没读到 Mac 上的设置，先用默认选项")
                         Button("重试") { Task { await loadOptions() } }
                             .buttonStyle(.borderless)
-                            .font(.footnote)
-                    }
-                }
-            }
-            if options.resolutions.count > 1 {
-                Section {
-                    Picker("画质", selection: picked($resolution, .quality)) {
-                        ForEach(options.resolutions, id: \.self) {
-                            Text(RemoteWording.resolutionName($0)).tag(Optional($0))
-                        }
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.primary)
                     }
                 }
             }
@@ -207,16 +228,25 @@ struct AddLinkSheet: View {
         }
     }
 
-    @ViewBuilder private func subtitlePicker(_ options: AddOptions) -> some View {
-        let picker = Picker("字幕", selection: picked($choice, .subtitles)) {
-            ForEach(choices(options), id: \.self) { Text(label($0, options)).tag($0) }
+    /// One menu for what the subtitles become: each language the Mac can
+    /// translate into, the speech's own language, or none.
+    private func subtitleMenu(_ options: AddOptions) -> some View {
+        Picker("字幕", selection: subtitlePick(options)) {
+            if options.canTranslate {
+                Section("翻译成") {
+                    ForEach(translationTargets(options), id: \.code) { target in
+                        Text(target.name).tag(SubtitlePick.translated(target.code))
+                    }
+                }
+            }
+            Section {
+                Text(RemoteWording.modeName(.original)).tag(SubtitlePick.original)
+                // The sheet's word for "make none", as before: not the
+                // player's 关闭, which reads as hiding subtitles that exist.
+                Text("无").tag(SubtitlePick.off)
+            }
         }
-        // Three segments stop fitting at the largest text sizes.
-        if typeSize.isAccessibilitySize {
-            picker.pickerStyle(.inline).labelsHidden()
-        } else {
-            picker.pickerStyle(.segmented).labelsHidden()
-        }
+        .pickerStyle(.menu)
     }
 
     private func footnote(_ text: String) -> some View {
@@ -228,15 +258,12 @@ struct AddLinkSheet: View {
     }
 
     /// The title stays in place under the spinner, so the button keeps its size.
-    private func busyLabel(_ title: String, busy: Bool, onTint: Bool) -> some View {
+    private func busyLabel(_ title: String, busy: Bool) -> some View {
         ZStack {
             Text(title).opacity(busy ? 0 : 1)
-            if busy {
-                ProgressView().tint(onTint ? Color(.systemBackground) : nil)
-            }
+            if busy { ProgressView() }
         }
-        .font(.headline)
-        .frame(maxWidth: .infinity, minHeight: 30)
+        .frame(maxWidth: .infinity)
     }
 
     // MARK: Paid step
@@ -246,7 +273,12 @@ struct AddLinkSheet: View {
             // Who is paid, written over the steps it does.
             Section {
                 ForEach(paid.steps, id: \.self) { step in
-                    Label(RemoteWording.paidStep(step), systemImage: Self.symbol(for: step))
+                    Label {
+                        Text(RemoteWording.paidStep(step))
+                    } icon: {
+                        Image(systemName: Self.symbol(for: step))
+                            .foregroundStyle(.secondary)
+                    }
                 }
             } header: {
                 Text(paid.service ?? "付费服务")
@@ -256,25 +288,25 @@ struct AddLinkSheet: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
         // The question is the page's title, so the steps and both answers
         // fit the half-height sheet without scrolling.
         .navigationTitle("这次会用到付费服务")
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaBar(edge: .bottom) {
+            // Same size, told apart by style: the white one is the yes.
             VStack(spacing: 10) {
                 if let message { footnote(message) }
                 Button { start(.confirmPaid) } label: {
-                    busyLabel("确认付费并添加", busy: sending == .confirmPaid, onTint: true)
+                    busyLabel("确认付费并添加", busy: sending == .confirmPaid)
                 }
-                .primaryButton()
-                .frame(maxWidth: Theme.maxButtonWidth)
+                .buttonStyle(ActionCapsuleStyle(kind: .prominent))
                 Button { start(.videoOnly) } label: {
-                    busyLabel(paid.steps.contains(.translation) ? "不翻译，只下载视频" : "只下载视频", busy: sending == .videoOnly, onTint: false)
+                    busyLabel(paid.steps.contains(.translation) ? "不翻译，只下载视频" : "只下载视频", busy: sending == .videoOnly)
                 }
-                .buttonStyle(.glass)
-                .controlSize(.large)
-                .frame(maxWidth: Theme.maxButtonWidth)
+                .buttonStyle(ActionCapsuleStyle(kind: .plain))
             }
+            .frame(maxWidth: Theme.maxButtonWidth)
             .disabled(sending != nil || !model.can(.add))
             .padding(.horizontal, Theme.margin)
             .padding(.vertical, 8)
@@ -467,6 +499,44 @@ struct AddLinkSheet: View {
         Binding(get: { value.wrappedValue }, set: { value.wrappedValue = $0; touched.insert(field) })
     }
 
+    /// The subtitle menu's one selection, over `choice` and `targetLanguage`.
+    private func subtitlePick(_ options: AddOptions) -> Binding<SubtitlePick> {
+        Binding(
+            get: {
+                switch choice {
+                case .translated: return .translated(targetLanguage)
+                case .original: return .original
+                case .off: return .off
+                }
+            },
+            set: { pick in
+                touched.insert(.subtitles)
+                switch pick {
+                case let .translated(code):
+                    choice = .translated
+                    targetLanguage = code
+                    touched.insert(.language)
+                case .original: choice = .original
+                case .off: choice = .off
+                }
+            }
+        )
+    }
+
+    /// The languages to translate into, by the short name the player uses
+    /// ("中文"), or by the Mac's own names where two short names would read
+    /// the same (简体 and 繁體 are both "中文").
+    private func translationTargets(_ options: AddOptions) -> [(code: String, name: String)] {
+        let languages = options.languages.isEmpty
+            ? [AddOptions.Language(code: targetLanguage, name: targetLanguage)]
+            : options.languages
+        let short = languages.map { RemoteWording.languageName($0.code) ?? $0.name }
+        let distinct = Set(short).count == short.count
+        return zip(languages, short).map { language, name in
+            (language.code, distinct ? name : language.name)
+        }
+    }
+
     /// Starts from what the Mac remembers from its own add popover.
     private func apply(_ options: AddOptions) {
         let defaults = options.defaults
@@ -489,29 +559,17 @@ struct AddLinkSheet: View {
         options.canTranslate ? [.translated, .original, .off] : [.original, .off]
     }
 
-    private func label(_ choice: SubtitleChoice, _ options: AddOptions) -> String {
-        switch choice {
-        case .translated:
-            // The section header already says 字幕; the short name ("中文",
-            // "英语") is the one the player uses.
-            return RemoteWording.languageName(targetLanguage)
-                ?? options.languages.first { $0.code == targetLanguage }?.name
-                ?? "中文"
-        case .original: return "原文"
-        case .off: return "无"
-        }
-    }
-
     // MARK: Links
 
     private var linkLines: [LinkLine] {
         let rejected = currentVerdict?.rejected ?? []
         var lines = parsed.links.map { link in
-            LinkLine(link: link, problem: rejected.first { LinkLine.same($0.link, link) }?.reason)
+            LinkLine(link: link, problem: rejected.first { LinkLine.same($0.link, link) }?.reason,
+                     title: parsed.titles[link], inText: true)
         }
         // Turned-down links the Mac wrote differently still get a row.
         for rejection in rejected where !lines.contains(where: { LinkLine.same($0.link, rejection.link) }) {
-            lines.append(LinkLine(link: rejection.link, problem: rejection.reason))
+            lines.append(LinkLine(link: rejection.link, problem: rejection.reason, title: nil, inText: false))
         }
         return lines
     }
@@ -530,8 +588,27 @@ struct AddLinkSheet: View {
         pastedChange = UIPasteboard.general.changeCount
         guard !pasted.isEmpty else { return }
         let current = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        text = current.isEmpty ? pasted : current + "\n" + pasted
+        withAnimation(reduceMotion ? nil : .default) {
+            text = current.isEmpty ? pasted : current + "\n" + pasted
+        }
         editing = false
+    }
+
+    /// Takes one link out: every line that carries it.
+    private func remove(_ line: LinkLine) {
+        let kept = text.split(whereSeparator: \.isNewline).filter { row in
+            !Self.links(in: String(row)).contains { LinkLine.same($0, line.link) }
+        }
+        withAnimation(reduceMotion ? nil : .default) {
+            text = kept.joined(separator: "\n")
+        }
+    }
+
+    /// Back to the text behind the cards, to change it.
+    private func revise() {
+        revising = true
+        // The field is in place on the next pass; focus it then.
+        Task { @MainActor in editing = true }
     }
 
     private func detectClipboard() async {
@@ -571,6 +648,9 @@ struct AddLinkSheet: View {
             for link in found where seen.insert(link).inserted {
                 out.links.append(link)
             }
+            if let first = found.first, out.titles[first] == nil, let title = shareTitle(in: line, before: first) {
+                out.titles[first] = title
+            }
         }
         return out
     }
@@ -583,6 +663,20 @@ struct AddLinkSheet: View {
             return url.absoluteString
         }
     }
+
+    /// The title a share text carries in 【】 before its link, as Bilibili
+    /// writes it ("【标题-哔哩哔哩】 https://b23.tv/…"). Read from the pasted
+    /// words only: nothing is fetched.
+    private static func shareTitle(in line: String, before link: String) -> String? {
+        let head = line.range(of: link).map { String(line[..<$0.lowerBound]) } ?? line
+        guard let open = head.firstIndex(of: "【"), let close = head.lastIndex(of: "】"), open < close else { return nil }
+        var title = String(head[head.index(after: open)..<close])
+        for suffix in ["_哔哩哔哩_bilibili", "_哔哩哔哩", "-哔哩哔哩"] where title.hasSuffix(suffix) {
+            title.removeLast(suffix.count)
+        }
+        title = title.trimmingCharacters(in: .whitespaces)
+        return title.isEmpty || title.count > 200 ? nil : title
+    }
 }
 
 // MARK: - Pieces
@@ -592,6 +686,8 @@ private struct ParsedText: Equatable {
     /// Lines with no link in them.
     var invalidLines = 0
     var lastLineInvalid = false
+    /// A title the pasted words gave a link, by link.
+    var titles: [String: String] = [:]
 }
 
 private enum SubtitleChoice: Hashable {
@@ -600,6 +696,13 @@ private enum SubtitleChoice: Hashable {
     /// The speech's own language, no translation.
     case original
     /// Only the video.
+    case off
+}
+
+/// One row of the subtitle menu: a language to translate into, or not.
+private enum SubtitlePick: Hashable {
+    case translated(String)
+    case original
     case off
 }
 
@@ -631,13 +734,28 @@ private struct PaidConfirmation: Identifiable, Hashable {
 private struct LinkLine: Identifiable {
     let link: String
     let problem: String?
+    /// From the pasted words, when they named the video.
+    let title: String?
+    /// The link is in the field, so taking it out edits the field.
+    let inText: Bool
     var id: String { link }
 
+    private var host: String? { URL(string: link)?.host?.lowercased() }
+
     var site: String {
-        guard let host = URL(string: link)?.host?.lowercased() else { return "链接" }
+        guard let host else { return "链接" }
         if host == "youtu.be" || host.hasSuffix("youtube.com") { return "YouTube" }
         if host == "b23.tv" || host.hasSuffix("bilibili.com") { return "Bilibili" }
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
+    /// A mark per site the Mac knows best; a plain link for the rest.
+    var symbol: String {
+        switch site {
+        case "YouTube": return "play.rectangle.fill"
+        case "Bilibili": return "tv.fill"
+        default: return "link"
+        }
     }
 
     /// The link without the parts nobody reads.
@@ -660,6 +778,7 @@ private struct LinkLine: Identifiable {
     }
 }
 
+/// A recognised link under the field while typing.
 private struct LinkRow: View {
     let line: LinkLine
     /// One link and nothing wrong: the address is in the field already, so
@@ -668,23 +787,49 @@ private struct LinkRow: View {
 
     var body: some View {
         if compact {
-            Label(line.site, systemImage: "link")
+            Label(line.site, systemImage: line.symbol)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         } else {
-            full
+            HStack(spacing: 12) {
+                Image(systemName: line.problem == nil ? line.symbol : "exclamationmark.circle")
+                    .foregroundStyle(line.problem == nil ? Color.secondary : Color.orange)
+                    .frame(width: 22)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(line.site)
+                        .font(.subheadline.weight(.medium))
+                    Text(line.short)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if let problem = line.problem {
+                        Text(problem)
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+            .accessibilityElement(children: .combine)
         }
     }
+}
 
-    private var full: some View {
+/// A pasted link as a card: the site's mark, the title when the pasted
+/// words had one, and the address. Tap to change the text; × takes it out.
+private struct LinkCard: View {
+    let line: LinkLine
+    let remove: (() -> Void)?
+    let edit: () -> Void
+
+    var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: line.problem == nil ? "link" : "exclamationmark.circle")
-                .foregroundStyle(line.problem == nil ? Color.secondary : Color.orange)
-                .frame(width: 22)
+            SiteMark(symbol: line.problem == nil ? line.symbol : "exclamationmark", warning: line.problem != nil)
             VStack(alignment: .leading, spacing: 2) {
-                Text(line.site)
-                    .font(.subheadline.weight(.medium))
-                Text(line.short)
+                Text(line.title ?? line.site)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+                Text(line.title == nil ? line.short : "\(line.site) · \(line.short)")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -695,7 +840,121 @@ private struct LinkRow: View {
                         .foregroundStyle(.orange)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect)
+            .onTapGesture(perform: edit)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint("修改链接")
+            .accessibilityAction(.default, edit)
+            if let remove {
+                Button("移除", systemImage: "xmark.circle.fill", action: remove)
+                    .labelStyle(.iconOnly)
+                    .font(.title3)
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.borderless)
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+                    .padding(.trailing, -10)
+            }
         }
-        .accessibilityElement(children: .combine)
+        .padding(.vertical, 2)
+    }
+}
+
+/// A rounded tile with the site's mark, like an app icon's quiet cousin.
+private struct SiteMark: View {
+    let symbol: String
+    var warning = false
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(warning ? AnyShapeStyle(Color.orange.opacity(0.18)) : AnyShapeStyle(.primary.opacity(0.1)))
+            .frame(width: 40, height: 40)
+            .overlay {
+                Image(systemName: symbol)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(warning ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.primary))
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Paste control
+
+/// The system paste button, full width: the system draws it, so a tap pastes
+/// without the "allow paste" prompt. Only the shape and the colours are
+/// ours: a white capsule with black words, the app's one prominent style.
+private struct PasteControl: UIViewRepresentable {
+    let paste: ([String]) -> Void
+
+    func makeUIView(context: Context) -> PasteTarget {
+        let target = PasteTarget()
+        target.onPaste = paste
+        return target
+    }
+
+    func updateUIView(_ target: PasteTarget, context: Context) {
+        target.onPaste = paste
+    }
+}
+
+/// Holds the control and takes what it pastes: links or text.
+private final class PasteTarget: UIView {
+    var onPaste: (([String]) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [
+            UTType.url.identifier, UTType.plainText.identifier, UTType.text.identifier,
+        ])
+        var configuration = UIPasteControl.Configuration()
+        configuration.displayMode = .iconAndLabel
+        configuration.cornerStyle = .capsule
+        configuration.baseForegroundColor = .black
+        configuration.baseBackgroundColor = .white
+        let control = UIPasteControl(configuration: configuration)
+        control.target = self
+        control.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(control)
+        NSLayoutConstraint.activate([
+            control.leadingAnchor.constraint(equalTo: leadingAnchor),
+            control.trailingAnchor.constraint(equalTo: trailingAnchor),
+            control.topAnchor.constraint(equalTo: topAnchor),
+            control.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func paste(itemProviders: [NSItemProvider]) {
+        Task { @MainActor in
+            var strings: [String] = []
+            for provider in itemProviders {
+                if let text = await Self.text(from: provider) { strings.append(text) }
+            }
+            onPaste?(strings)
+        }
+    }
+
+    /// The copied words first: a share text carries the title beside its
+    /// link ("【标题】 https://b23.tv/…"). A bare link otherwise.
+    private static func text(from provider: NSItemProvider) async -> String? {
+        if provider.canLoadObject(ofClass: NSString.self), let text = await load(NSString.self, from: provider) {
+            return text as String
+        }
+        if provider.canLoadObject(ofClass: NSURL.self), let url = await load(NSURL.self, from: provider) {
+            return url.absoluteString
+        }
+        return nil
+    }
+
+    private static func load<T: NSItemProviderReading>(_ type: T.Type, from provider: NSItemProvider) async -> T? {
+        await withCheckedContinuation { continuation in
+            _ = provider.loadObject(ofClass: type) { object, _ in
+                continuation.resume(returning: object as? T)
+            }
+        }
     }
 }

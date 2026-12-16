@@ -46,7 +46,9 @@ struct ActivityView: View {
                 } actions: {
                     if model.canRetry {
                         Button("重试") { model.connect() }
-                            .buttonStyle(.glass)
+                            .buttonStyle(ActionCapsuleStyle(kind: .plain))
+                            // Clear of the title, which it sat right under.
+                            .padding(.top, 8)
                     }
                 }
             case .online:
@@ -54,8 +56,9 @@ struct ActivityView: View {
                     Label("都处理完了", systemImage: "checkmark.circle")
                 } actions: {
                     if model.can(.add) {
-                        Button("添加视频") { showingAdd = true }
-                            .primaryButton()
+                        Button("添加视频", systemImage: "plus") { showingAdd = true }
+                            .buttonStyle(ActionCapsuleStyle(kind: .plain))
+                            .padding(.top, 8)
                     }
                 }
             }
@@ -78,37 +81,40 @@ struct ActivityView: View {
     }
 }
 
-/// One video per row: what it is and how far along on the left, the one
-/// control used often on the right. Cancel is in the swipe and the long
-/// press, because it is rare and loses what was downloaded.
+/// One video per row: what it is and how far along on the left; on the
+/// right a ring that shows how far it has got and is the one control used
+/// often (pause, continue), as the App Store's download button. Cancel is in
+/// the swipe and the long press, because it is rare and loses what was
+/// downloaded.
 private struct TaskRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
     let task: RemoteTask
     @State private var request: RemoteTask.Action?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 12) {
-                HStack(alignment: .top, spacing: 12) {
-                    TaskThumbnail(task: task, width: 96, radius: 8)
-                    VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .center, spacing: 12) {
+                    // At the largest sizes the words need the width more
+                    // than the picture does.
+                    if !typeSize.isAccessibilitySize {
+                        TaskThumbnail(task: task, width: 96, radius: 8)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(task.title)
                             .font(.subheadline.weight(.semibold))
-                            .lineLimit(2)
+                            .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
                         Text(TaskWording.statusLine(task))
                             .font(.footnote)
                             .monospacedDigit()
-                            .foregroundStyle(TaskWording.needsPerson(task) ? Color.orange : Color.secondary)
+                            .foregroundStyle(TaskWording.tone(task))
                             .lineLimit(2)
-                        if TaskWording.isMoving(task), let progress = task.progress {
-                            ProgressView(value: min(max(progress, 0), 1))
-                                .padding(.top, 4)
-                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .accessibilityElement(children: .combine)
-                rowButton
+                ringButton
             }
             TaskControls(task: task, showsTransport: false)
         }
@@ -146,14 +152,20 @@ private struct TaskRow: View {
         return nil
     }
 
-    @ViewBuilder private var rowButton: some View {
+    /// The ring, holding the row's one action when there is one; 44 pt to
+    /// tap either way, so rows line up.
+    @ViewBuilder private var ringButton: some View {
         if let rowAction {
-            Button(rowAction.title, systemImage: rowAction.symbol) { request = rowAction.action }
-                .labelStyle(.iconOnly)
-                .font(.body.weight(.semibold))
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.circle)
-                .controlSize(.regular)
+            Button { request = rowAction.action } label: {
+                ProgressRing(task: task, size: 30, action: rowAction.symbol)
+                    .frame(width: ControlMetrics.height, height: ControlMetrics.height)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(RingButtonStyle())
+            .accessibilityLabel(rowAction.title)
+        } else {
+            ProgressRing(task: task, size: 30)
+                .frame(width: ControlMetrics.height, height: ControlMetrics.height)
         }
     }
 
@@ -164,6 +176,14 @@ private struct TaskRow: View {
         if has(.cancel) { return (.cancel, "xmark", "取消处理") }
         if quiet, has(.remove) { return (.remove, "trash", "移除") }
         return nil
+    }
+}
+
+/// The ring button sinks a little under the finger, like a card.
+private struct RingButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.6 : 1)
     }
 }
 
@@ -381,27 +401,23 @@ struct TaskControls: View {
 
     // MARK: Buttons
 
-    /// `main` marks the block's one way forward; it becomes the primary
-    /// button when the host asks for `prominent`. `paying` is the plan shown
-    /// beside a 确认付费 button; it is what the button sends.
-    @ViewBuilder
+    /// `main` marks the block's one way forward; it becomes the white button
+    /// when the host asks for `prominent`. `paying` is the plan shown beside
+    /// a 确认付费 button; it is what the button sends.
     private func textButton(_ action: RemoteTask.Action, _ title: String, main: Bool = false,
                             role: ButtonRole? = nil, paying: RemoteTask.PaidPlan? = nil) -> some View {
-        let button = Button(role: role) {
+        Button(role: role) {
             if action == .confirmPaid { confirmPaid(paying) } else { tap(action) }
         } label: {
             ZStack {
                 Text(title).opacity(sending == action ? 0 : 1)
                 if sending == action { ProgressView() }
             }
-            .font(.subheadline.weight(.semibold))
         }
+        // Full size where the block is the page's main control (the
+        // details), smaller inside a list row.
+        .buttonStyle(ActionCapsuleStyle(kind: main && prominent ? .prominent : (role == .destructive ? .destructive : .plain), compact: !prominent))
         .disabled(sending != nil)
-        if main && prominent {
-            button.primaryButton()
-        } else {
-            button.buttonStyle(.bordered).controlSize(.large)
-        }
     }
 
     private func iconButton(_ action: RemoteTask.Action, _ symbol: String, _ title: String) -> some View {
@@ -410,12 +426,9 @@ struct TaskControls: View {
                 Image(systemName: symbol).opacity(sending == action ? 0 : 1)
                 if sending == action { ProgressView() }
             }
-            .font(.body.weight(.semibold))
-            .frame(width: 24, height: 24)
         }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
+        .buttonStyle(GlassCircleStyle())
+        .tint(.primary)
         .disabled(sending != nil)
         .accessibilityLabel(title)
     }
@@ -623,8 +636,8 @@ private struct TaskActionHandling: ViewModifier {
 
 extension View {
     /// The live task bar above the tab bar: the task that matters most; tap
-    /// for the full list. iOS 26.0 cannot hide an idle accessory, so the bar
-    /// shows from 26.1.
+    /// for the full list. Only while something is open. iOS 26.0 cannot
+    /// hide an idle accessory, so the bar shows from 26.1.
     func activityAccessory() -> some View {
         modifier(ActivityAccessory())
     }
@@ -679,15 +692,16 @@ private struct ActivityBar: View {
             TaskThumbnail(task: task, width: 50, radius: 6)
             VStack(alignment: .leading, spacing: 1) {
                 Text(task.title)
-                    .font(.subheadline.weight(.medium))
+                    .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                 Text(status(task))
-                    .font(.caption)
-                    .foregroundStyle(TaskWording.needsPerson(task) ? Color.orange : Color.secondary)
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(TaskWording.tone(task))
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            ProgressRing(task: task)
+            ProgressRing(task: task, size: 24)
         }
         .padding(.leading, 10)
         .padding(.trailing, 14)
@@ -699,8 +713,9 @@ private struct ActivityBar: View {
         HStack(spacing: 8) {
             ProgressRing(task: task, size: 18)
             Text(TaskWording.status(task))
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(TaskWording.needsPerson(task) ? Color.orange : Color.primary)
+                .font(.footnote.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(TaskWording.needsPerson(task) ? TaskWording.tone(task) : AnyShapeStyle(.primary))
                 .lineLimit(1)
         }
         .padding(.horizontal, 12)
@@ -716,28 +731,34 @@ private struct ActivityBar: View {
     }
 }
 
-/// A small determinate ring; a glyph inside when the task is paused or
-/// needs the person.
+/// A small determinate ring in white on a faint track; orange with "!" when
+/// the task waits for the person, red with "!" when it failed, so the state
+/// never rests on colour alone. `action` puts the row button's symbol in the
+/// middle (pause, continue, retry).
 private struct ProgressRing: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let task: RemoteTask
     var size: CGFloat = 22
+    var action: String? = nil
 
     var body: some View {
-        let tint = TaskWording.needsPerson(task) ? Color.orange : Color.accentColor
+        let tint = TaskWording.ringColor(task)
+        let line = max(2, size / 10)
         ZStack {
-            if task.progress == nil, TaskWording.isMoving(task) {
-                ProgressView().controlSize(.small)
+            if task.progress == nil, TaskWording.isMoving(task), action == nil {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.primary)
             } else {
-                Circle().stroke(.quaternary, lineWidth: 2.5)
+                Circle().stroke(Color.primary.opacity(0.2), lineWidth: line)
                 Circle()
                     .trim(from: 0, to: fraction)
-                    .stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .stroke(tint, style: StrokeStyle(lineWidth: line, lineCap: .round))
                     .rotationEffect(.degrees(-90))
-                if let glyph {
+                if let glyph = action ?? stateGlyph {
                     Image(systemName: glyph)
-                        .font(.system(size: size * 0.42, weight: .bold))
-                        .foregroundStyle(tint)
+                        .font(.system(size: size * 0.36, weight: .bold))
+                        .foregroundStyle(action == nil ? tint : Color.primary)
                 }
             }
         }
@@ -748,7 +769,9 @@ private struct ProgressRing: View {
 
     private var fraction: Double { min(max(task.progress ?? 0, 0), 1) }
 
-    private var glyph: String? {
+    /// Inside the ring when there is no button symbol: it needs the person,
+    /// or it is paused.
+    private var stateGlyph: String? {
         if TaskWording.needsPerson(task) { return "exclamationmark" }
         if task.state == .paused { return "pause.fill" }
         return nil
@@ -794,6 +817,19 @@ private enum TaskWording {
         task.attention != nil || task.state == .failed
     }
 
+    /// Red only for a failure; orange while it waits for the person; white
+    /// for the rest.
+    static func ringColor(_ task: RemoteTask) -> Color {
+        if task.state == .failed { return .red }
+        if task.attention != nil { return .orange }
+        return .primary
+    }
+
+    /// The status line's colour: grey unless the person is needed.
+    static func tone(_ task: RemoteTask) -> AnyShapeStyle {
+        needsPerson(task) ? AnyShapeStyle(ringColor(task)) : AnyShapeStyle(.secondary)
+    }
+
     static func isMoving(_ task: RemoteTask) -> Bool {
         task.state == .running && RemoteWording.isMoving(task.stage)
     }
@@ -814,5 +850,61 @@ private enum TaskWording {
         [status(task), isMoving(task) ? RemoteWording.remaining(task.remainingSeconds) : nil]
             .compactMap { $0 }
             .joined(separator: " · ")
+    }
+}
+
+// MARK: - Buttons
+
+/// A capsule button for the actions in sheets and task rows, never the
+/// system blue: `.prominent` is a block's one white button, `.plain` a
+/// quiet filled one, `.destructive` the same with red words. Full size is
+/// the shared 44 pt; `compact` draws 34 pt inside rows and keeps 44 pt to
+/// tap. Neighbours share one size and differ only by style.
+struct ActionCapsuleStyle: ButtonStyle {
+    enum Kind { case prominent, plain, destructive }
+    var kind: Kind = .plain
+    var compact = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        ActionCapsuleBody(configuration: configuration, kind: kind, compact: compact)
+    }
+}
+
+private struct ActionCapsuleBody: View {
+    let configuration: ButtonStyleConfiguration
+    let kind: ActionCapsuleStyle.Kind
+    let compact: Bool
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        configuration.label
+            .font(compact ? .subheadline.weight(.semibold) : .headline)
+            .lineLimit(2)
+            .multilineTextAlignment(.center)
+            .foregroundStyle(foreground)
+            .tint(foreground)
+            .padding(.horizontal, compact ? 16 : ControlMetrics.capsulePadding)
+            .frame(minHeight: compact ? 34 : ControlMetrics.height)
+            .background(background, in: .capsule)
+            // 44 pt to tap, also for the smaller capsule.
+            .padding(.vertical, compact ? 5 : 0)
+            .contentShape(.rect)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
+    }
+
+    private var foreground: Color {
+        switch kind {
+        case .prominent: return .black
+        case .plain: return .primary
+        case .destructive: return .red
+        }
+    }
+
+    private var background: Color {
+        switch kind {
+        case .prominent: return .white
+        case .plain, .destructive: return .primary.opacity(contrast == .increased ? 0.26 : 0.14)
+        }
     }
 }

@@ -3,7 +3,8 @@ import MoongateRemoteKit
 import SwiftUI
 
 /// Shared toolbar: the Mac's state; a menu with the host, how it is
-/// connected and the two things one can do about it.
+/// connected and the two things one can do about it: reconnect while it is
+/// away, and unpair, which sits alone at the bottom and asks first.
 struct MacToolbar: ToolbarContent {
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) { MacMenu() }
@@ -16,19 +17,33 @@ private struct MacMenu: View {
 
     var body: some View {
         Menu {
-            Section(model.pairing?.hostName ?? "Mac") {
-                // A state, not an action: shown as a greyed row.
-                Button {} label: {
-                    Text(stateText)
-                    if let hint { Text(hint) }
-                }
-                .disabled(true)
-                if isAway {
-                    Button("重新连接") { model.connect() }
-                }
-            }
             Section {
-                Button("解除配对", role: .destructive) { confirmForget = true }
+                // A menu row takes its first text as the title, the second
+                // as the line under it, and the image as its icon.
+                if isAway {
+                    // The way back, with why it is needed under it.
+                    Button { model.connect() } label: {
+                        Text("重新连接")
+                        Text(stateText)
+                        Image(systemName: "arrow.clockwise")
+                    }
+                } else {
+                    // A state, not an action. A greyed row read as
+                    // "unavailable", so it is drawn like its neighbours and
+                    // a tap leaves the menu open with nothing changed.
+                    Button {} label: {
+                        Text(stateText)
+                        if let hint { Text(hint) }
+                        Image(systemName: model.link == .connecting ? "ellipsis.circle" : "checkmark.circle")
+                    }
+                    .menuActionDismissBehavior(.disabled)
+                }
+            } header: {
+                Text(model.pairing?.hostName ?? "Mac")
+            }
+            // Alone at the bottom, and it asks first.
+            Section {
+                Button("解除配对", systemImage: "minus.circle", role: .destructive) { confirmForget = true }
                     .disabled(model.isForgetting)
             }
         } label: {
@@ -83,7 +98,7 @@ struct OfflineNotice: View {
                     if model.isRetrying {
                         ProgressView()
                     } else if model.canRetry {
-                        Text("重试").foregroundStyle(.tint)
+                        Text("重试").fontWeight(.semibold)
                     }
                 }
                 .font(.subheadline)
@@ -120,6 +135,15 @@ struct OfflineLine: View {
                     ProgressView().controlSize(.small)
                 } else if model.canRetry {
                     Button("重试") { model.connect() }
+                        .buttonStyle(.borderless)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.primary)
+                        // 44 pt to tap without making the line taller.
+                        .padding(.vertical, 13)
+                        .padding(.horizontal, 8)
+                        .contentShape(.rect)
+                        .padding(.vertical, -13)
+                        .padding(.horizontal, -8)
                 }
             }
         }
