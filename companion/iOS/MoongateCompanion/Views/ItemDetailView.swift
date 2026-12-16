@@ -99,7 +99,11 @@ struct ItemDetailView: View {
         } action: { _, shown in
             withAnimation(.easeInOut(duration: 0.2)) { titleShown = shown }
         }
-        .scrollEdgeEffectStyle(titleShown ? .hard : nil, for: .top)
+        // While the cover is under the bar, only the soft fade the home
+        // page uses: the automatic style drew a frosted strip with a hard
+        // lower edge across the picture. Once the title has moved into the
+        // bar, the bar is solid.
+        .scrollEdgeEffectStyle(titleShown ? .hard : .soft, for: .top)
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -205,7 +209,7 @@ struct ItemDetailView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             } else if !model.isOnline {
-                offlineLine
+                OfflineLine()
             }
             if work.isStuck {
                 // Play is already the page's primary button.
@@ -354,21 +358,6 @@ struct ItemDetailView: View {
                 .frame(width: 36, height: 36)
         }
         .glassCircle()
-    }
-
-    /// Why Play is grey, and the one thing to do about it.
-    private var offlineLine: some View {
-        HStack(spacing: 6) {
-            if model.link == .connecting {
-                Text("正在连接 Mac…")
-                    .foregroundStyle(.secondary)
-            } else {
-                Text(model.offlineTitle)
-                    .foregroundStyle(.secondary)
-                if model.canRetry { Button("重试") { model.connect() } }
-            }
-        }
-        .font(.footnote)
     }
 
     // MARK: Data
@@ -603,14 +592,17 @@ struct TranscriptSheet: View {
             .navigationTitle("字幕全文")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                // Only for reading: the system close button, as every
-                // look-only sheet uses.
-                ToolbarItem(placement: .cancellationAction) {
+                // Only for reading: the system close button, top right like
+                // the task list's, the other look-only sheet.
+                ToolbarItem(placement: .topBarTrailing) {
                     Button(role: .close) { dismiss() }
                 }
             }
         }
         .presentationDetents([.medium, .large])
+        // Opaque even at half height: through the glass, the covers on the
+        // page behind showed between the lines.
+        .presentationBackground(Color(.systemBackground))
     }
 
     private func line(_ cue: RemoteCue) -> some View {

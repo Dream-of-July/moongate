@@ -55,21 +55,24 @@ private struct BrowseStack<Root: View>: View {
 private extension View {
     /// The toolbar and sheets 首页 and 资料库 share: add a video, the Mac's
     /// state, and the offline line. `lead` is an extra button before them.
-    func browseChrome(showingAdd: Binding<Bool>, @ViewBuilder lead: () -> some View = { EmptyView() }) -> some View {
-        modifier(BrowseChrome(showingAdd: showingAdd, lead: lead()))
+    /// `offlineNotice` false where a picture runs under the bars: the page
+    /// says it under its Play button instead of covering the picture.
+    func browseChrome(showingAdd: Binding<Bool>, offlineNotice: Bool = true, @ViewBuilder lead: () -> some View = { EmptyView() }) -> some View {
+        modifier(BrowseChrome(showingAdd: showingAdd, offlineNotice: offlineNotice, lead: lead()))
     }
 }
 
 private struct BrowseChrome<Lead: View>: ViewModifier {
     @Environment(AppModel.self) private var model
     @Binding var showingAdd: Bool
+    let offlineNotice: Bool
     let lead: Lead
 
     func body(content: Content) -> some View {
         content
             .safeAreaInset(edge: .top, spacing: 0) {
                 // With nothing cached the page itself says the Mac is away.
-                if !model.items.isEmpty { OfflineNotice() }
+                if offlineNotice, !model.items.isEmpty { OfflineNotice() }
             }
             .toolbar {
                 // The extra button acts on the videos, so it waits for some.
@@ -252,7 +255,7 @@ struct HomeView: View {
         // The hero is the page's title; without one the page needs a name.
         .navigationTitle(shelves.hero == nil ? "首页" : "")
         .navigationBarTitleDisplayMode(shelves.hero == nil ? .large : .inline)
-        .browseChrome(showingAdd: $showingAdd)
+        .browseChrome(showingAdd: $showingAdd, offlineNotice: shelves.hero == nil)
     }
 }
 
@@ -294,12 +297,14 @@ private struct HomeHero: View {
                     }
                 }
                 actions
-                // Only a failed start explains itself; the toolbar already
-                // says when the Mac is away.
+                // Why Play is grey, in Play's own place: the page has no
+                // top notice while the picture runs under the bars.
                 if let note = player.message {
                     Text(note)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                } else if !model.isOnline {
+                    OfflineLine()
                 }
             }
             .padding(.horizontal, Theme.margin)

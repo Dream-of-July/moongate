@@ -236,15 +236,15 @@ struct TaskControls: View {
 
     private var paidBlock: some View {
         VStack(alignment: .leading, spacing: 10) {
-            notice("需要确认付费才能继续", systemImage: "exclamationmark.circle.fill")
             // Read once: the line and the button carry the same plan, so the
             // yes covers exactly what was on screen.
             let shown = TaskActionHandling.plan(for: .confirmPaid, of: task, in: model)
             if let plan = shown {
-                Text(RemoteWording.paidSummary(steps: plan.steps, service: plan.service))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                // Under the heading's words, not under its icon.
+                notice("需要确认付费才能继续", systemImage: "exclamationmark.circle.fill",
+                       detail: RemoteWording.paidSummary(steps: plan.steps, service: plan.service))
             } else {
+                notice("需要确认付费才能继续", systemImage: "exclamationmark.circle.fill")
                 messageLine
             }
             if canControl {
@@ -364,9 +364,16 @@ struct TaskControls: View {
             .foregroundStyle(.secondary)
     }
 
-    private func notice(_ text: String, systemImage: String) -> some View {
+    private func notice(_ text: String, systemImage: String, detail: String? = nil) -> some View {
         Label {
-            Text(text).font(.subheadline.weight(.semibold))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(text).font(.subheadline.weight(.semibold))
+                if let detail {
+                    Text(detail)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
         } icon: {
             Image(systemName: systemImage).foregroundStyle(.orange)
         }
@@ -656,6 +663,10 @@ private struct ActivityBar: View {
                 }
             }
             .buttonStyle(.plain)
+            // The bar's height is the system's and does not grow: past this
+            // size the two lines were cut off top and bottom. The full text
+            // is one tap away, in the sheet, at any size.
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
             .accessibilityLabel(task.title)
             .accessibilityValue(status(task))
             .accessibilityHint("查看正在处理的视频")
@@ -765,7 +776,7 @@ private struct TaskThumbnail: View {
                     Rectangle()
                         .fill(.fill.tertiary)
                         .overlay {
-                            Image(systemName: task.site == nil ? "link" : "play.rectangle")
+                            Image(systemName: task.site == nil ? "link" : "film")
                                 .font(.system(size: width * 0.22))
                                 .foregroundStyle(.tertiary)
                         }
