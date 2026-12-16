@@ -202,7 +202,7 @@ final class LoginDetectionTests: XCTestCase {
 
         let riskMessage = YtDlpEngine._testRiskControlMessage(stderr: stderr, host: "www.bilibili.com")
         XCTAssertNotNil(riskMessage)
-        XCTAssertTrue(riskMessage?.contains("风控") == true)
+        XCTAssertTrue(riskMessage?.contains("暂时拒绝了请求") == true)
     }
 
     func testPlainNetworkErrorIsNeitherLoginNorRisk() {

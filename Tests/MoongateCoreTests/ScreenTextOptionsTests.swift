@@ -333,7 +333,7 @@ final class ScreenTextOptionsTests: XCTestCase {
         XCTAssertEqual(CoreL10n.t(L.ScreenText.consentCancel), "取消")
         XCTAssertEqual(CoreL10n.t(L.ScreenText.noteNotFinished, "原因"), "画面翻译没完成：原因")
         XCTAssertEqual(CoreL10n.t(L.ScreenText.noteResumeSkipped), "画面翻译没做完，重试可补做")
-        XCTAssertEqual(CoreL10n.t(L.ScreenText.noteImagesUnsupported), "模型不支持看图，已改为只发文字")
-        XCTAssertEqual(CoreL10n.t(L.ScreenText.statusPreparing), "准备画面识别…")
+        XCTAssertEqual(CoreL10n.t(L.ScreenText.noteImagesUnsupported), "这个模型看不了图片，已改为只发文字")
+        XCTAssertEqual(CoreL10n.t(L.ScreenText.statusPreparing), "准备画面翻译…")
     }
 }

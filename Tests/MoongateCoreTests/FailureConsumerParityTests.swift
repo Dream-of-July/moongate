@@ -327,9 +327,9 @@ final class FailureConsumerParityTests: XCTestCase {
     /// card now says it is the network, as the English one always did.
     func testAReadTimeoutIsClassifiedAsTheNetworkWithTodaysSentence() {
         let sentences: [ResolvedLanguage: String] = [
-            .en: "Parsing timed out. Check the network and retry.",
-            .zhHans: "解析超时，请检查网络后重试",
-            .zhHant: "解析逾時，請檢查網路後重試",
+            .en: "Reading the video timed out. Check the network and try again.",
+            .zhHans: "读取视频超时，请检查网络后重试",
+            .zhHant: "讀取影片逾時，請檢查網路後重試",
         ]
         inEveryLanguage {
             let error = YtDlpEngine.readTimedOutError()

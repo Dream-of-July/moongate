@@ -1056,9 +1056,9 @@ public final class PipelineRunner {
         ), asr.local == nil {
             update(id) {
                 $0.statusText = CoreL10n.text(
-                    en: "Local subtitle recognition isn't enabled. Choose automatic captions or enable it in Subtitles & Languages.",
-                    zhHans: "本机字幕识别未启用。请改用自动字幕，或在“字幕与语言”中启用。",
-                    zhHant: "本機字幕識別未啟用。請改用自動字幕，或在「字幕與語言」中啟用。"
+                    en: "Recognition on this Mac isn’t on. Turn it on in Settings › Subtitles & Translation, or use the video’s own subtitles.",
+                    zhHans: "本机识别还没启用。可以在设置 › 字幕与翻译里启用，或改用视频自带的字幕。",
+                    zhHant: "本機辨識尚未開啟。可以在「設定 › 字幕與翻譯」開啟，或改用影片自帶的字幕。"
                 )
             }
             return false
@@ -3183,8 +3183,8 @@ public final class PipelineRunner {
         case .cloudRecognition:
             return CoreL10n.text(
                 en: "The last cloud recognition didn’t finish. Continuing uploads the audio again, which may cost money.",
-                zhHans: "上次云端识别没做完。继续会重新上传音频，可能收费。",
-                zhHant: "上次雲端辨識沒做完。繼續會重新上傳音訊，可能收費。"
+                zhHans: "上次云端识别没做完。继续会重新上传声音，可能收费。",
+                zhHant: "上次雲端辨識沒做完。繼續會重新上傳聲音，可能收費。"
             )
         }
     }
@@ -3920,9 +3920,9 @@ public final class PipelineRunner {
                     candidates: [candidate(kind: .cloudASR, fileURL: finalSourceSRT, provider: "OpenAI-compatible")],
                     fallbackReasons: platformAssessment.gateReasons),
                 note: CoreL10n.text(
-                    en: "Local recognition quality was low, so Moongate used cloud recognition you enabled.",
-                    zhHans: "本地识别质量较低，已改用你启用的云端精准识别。",
-                    zhHant: "本機識別品質較低，已改用你啟用的雲端精準識別。"))
+                    en: "Recognition on this Mac didn’t do well, so the cloud recognition you turned on was used instead.",
+                    zhHans: "本机识别效果不好，已改用你开启的云端识别。",
+                    zhHant: "本機辨識效果不好，已改用你開啟的雲端辨識。"))
         }
         let resolved = resolverResult(candidates: [
             platformCandidate,
@@ -3966,9 +3966,9 @@ public final class PipelineRunner {
         if confidence?.hasSevereQualityBlocker == true {
             // 重复循环 / 语言误判：识别可能彻底不可靠（不再硬失败，诚实告警 + 让用户决定）。
             qualityCaveat = CoreL10n.text(
-                en: "Local recognition may have looped or mis-detected the language, so these subtitles can be unreliable. Set the source language and retry, or use a platform subtitle if available.",
-                zhHans: "本地识别可能发生重复循环或语言误判，这份字幕可能不可靠。可指定源语言后重试，或改用平台字幕。",
-                zhHant: "本機識別可能發生重複循環或語言誤判，這份字幕可能不可靠。可指定來源語言後重試，或改用平台字幕。")
+                en: "Recognition on this Mac may have repeated itself or picked the wrong language, so these subtitles may be unreliable. Set the video language and try again, or use the video’s own subtitles.",
+                zhHans: "本机识别可能卡在重复内容上或认错了语言，这份字幕不一定可靠。可以指定视频语言后重试，或改用视频自带的字幕。",
+                zhHant: "本機辨識可能卡在重複內容上或認錯了語言，這份字幕不一定可靠。可以指定影片語言後重試，或改用影片自帶的字幕。")
         } else if confidence?.isLowQuality == true {
             qualityCaveat = CoreL10n.t(L.Queue.subtitleSourceLowConfidenceLocalASR)
         } else {
@@ -4085,9 +4085,9 @@ public final class PipelineRunner {
         let sourceSRT = generated.url
         if generated.confidence?.qualityIssues.contains("nearEmptyTranscript") == true {
             throw MoongateError.downloadFailed(CoreL10n.text(
-                en: "Local recognition found almost no usable speech. Check the source language or model, then retry; use platform or cloud recognition if available.",
-                zhHans: "本地识别几乎没有得到可用文字。请检查源语言或模型后重试；如果有平台字幕或云端识别，建议改用它们。",
-                zhHant: "本機識別幾乎沒有得到可用文字。請檢查來源語言或模型後重試；如果有平台字幕或雲端識別，建議改用它們。"))
+                en: "Recognition on this Mac found almost no words. Check the video language or recognition model, then try again, or use the video’s own subtitles or cloud recognition.",
+                zhHans: "本机识别几乎没认出文字。请检查视频语言或识别模型后重试，也可以改用视频自带的字幕或云端识别。",
+                zhHant: "本機辨識幾乎沒認出文字。請檢查影片語言或辨識模型後重試，也可以改用影片自帶的字幕或雲端辨識。"))
         }
         // 严重质量问题(重复循环/语言误判)**不再让整个任务失败**——whisper 是用户显式选择的源,没有更好的可换,
         // 硬失败只会让用户一无所得。与 autoBest 路径一致:照常产出字幕,由下方 localASRSourceNote 附诚实告警。

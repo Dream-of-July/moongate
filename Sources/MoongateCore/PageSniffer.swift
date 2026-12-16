@@ -116,9 +116,9 @@ public struct PageSniffer {
     }
 
     static let cloudflareChallengeMessage = CoreL10n.text(
-        en: "This site returned a Cloudflare browser challenge, so Moongate could not access the real video page. Open the page in a browser and try again later, or paste a direct media URL if the site provides one.",
-        zhHans: "这个站点返回了 Cloudflare 浏览器验证，月之门拿不到真实视频页面。请先在浏览器打开页面完成验证后稍后重试，或粘贴站点提供的直链媒体地址。",
-        zhHant: "這個站點返回了 Cloudflare 瀏覽器驗證，月之門拿不到真實影片頁面。請先在瀏覽器打開頁面完成驗證後稍後重試，或貼上站點提供的直連媒體地址。"
+        en: "This site asks for a Cloudflare check in a browser first, so Moongate can’t open the video page. Open the page in a browser, pass the check, then try again later, or paste a direct link to the video file.",
+        zhHans: "这个网站要先在浏览器里通过 Cloudflare 验证，月之门打不开视频页面。请在浏览器里打开页面完成验证，稍后再试；也可以直接粘贴视频文件的链接。",
+        zhHant: "這個網站要先在瀏覽器裡通過 Cloudflare 驗證，月之門打不開影片頁面。請在瀏覽器裡打開頁面完成驗證，稍後再試；也可以直接貼上影片檔的連結。"
     )
 
     static func isCloudflareChallenge(statusCode: Int, headerValue: String?) -> Bool {

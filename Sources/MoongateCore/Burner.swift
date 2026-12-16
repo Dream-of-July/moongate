@@ -297,7 +297,7 @@ public struct FFmpegBurner: SubtitleBurner {
             throw error
         } catch {
             try? fm.removeItem(at: tempDir)
-            throw MoongateError.burnFailed("\(CoreL10n.text(en: "Could not prepare the temporary subtitle file", zhHans: "无法准备字幕临时文件", zhHant: "無法準備字幕暫存檔"))：\(error.localizedDescription)")
+            throw MoongateError.burnFailed("\(CoreL10n.text(en: "Couldn’t prepare the temporary subtitle file", zhHans: "没能准备字幕的临时文件", zhHant: "沒能準備字幕的暫存檔"))：\(error.localizedDescription)")
         }
         defer { try? fm.removeItem(at: tempDir) }
 
@@ -363,9 +363,9 @@ public struct FFmpegBurner: SubtitleBurner {
                 }
             } catch is ProcessStalledError {
                 throw MoongateError.burnFailed(CoreL10n.text(
-                    en: "The burn-in process produced no output for more than 2 minutes and was stopped. You can retry.",
-                    zhHans: "烧录进程超过 2 分钟没有任何输出，疑似挂死，已自动中止（可重试）。",
-                    zhHant: "燒錄程序超過 2 分鐘沒有任何輸出，疑似卡住，已自動中止（可重試）。"
+                    en: "Burning in the subtitles made no progress for 2 minutes, so it was stopped. You can try again.",
+                    zhHans: "压字幕 2 分钟没有进展，已停止，可以重试。",
+                    zhHant: "壓字幕 2 分鐘沒有進展，已停止，可以重試。"
                 ))
             }
         }
@@ -415,9 +415,9 @@ public struct FFmpegBurner: SubtitleBurner {
         let produced = tempDir.appendingPathComponent("out.mp4")
         guard fm.fileExists(atPath: produced.path) else {
             throw MoongateError.burnFailed(CoreL10n.text(
-                en: "ffmpeg exited but did not produce an output file.",
-                zhHans: "ffmpeg 已退出，但没有生成输出文件。",
-                zhHant: "ffmpeg 已退出，但沒有產生輸出檔。"
+                en: "ffmpeg finished but didn’t make a video file.",
+                zhHans: "ffmpeg 结束了，但没有生成视频文件。",
+                zhHant: "ffmpeg 結束了，但沒有產生影片檔。"
             ))
         }
         progress(1)
@@ -433,7 +433,7 @@ public struct FFmpegBurner: SubtitleBurner {
         do {
             try fm.moveItem(at: produced, to: destination)
         } catch {
-            throw MoongateError.burnFailed("\(CoreL10n.text(en: "Could not move the output file", zhHans: "无法移动输出文件", zhHant: "無法移動輸出檔"))：\(error.localizedDescription)")
+            throw MoongateError.burnFailed("\(CoreL10n.text(en: "Couldn’t move the finished video", zhHans: "没能移动生成的视频", zhHant: "沒能移動產生的影片"))：\(error.localizedDescription)")
         }
         return destination
     }
@@ -934,9 +934,9 @@ public struct FFmpegBurner: SubtitleBurner {
 
     private static var libassMissingMessage: String {
         CoreL10n.text(
-            en: "The current ffmpeg build does not include subtitle rendering (libass). Install the full build and retry: brew install ffmpeg-full",
-            zhHans: "当前 ffmpeg 不带字幕渲染组件（libass）。请安装完整版后重试：brew install ffmpeg-full",
-            zhHant: "目前 ffmpeg 不含字幕渲染元件（libass）。請安裝完整版後重試：brew install ffmpeg-full"
+            en: "The installed ffmpeg can’t burn in subtitles. Install the full version, then try again: brew install ffmpeg-full",
+            zhHans: "现在的 ffmpeg 不能把字幕压进画面，请安装完整版后重试：brew install ffmpeg-full",
+            zhHant: "目前的 ffmpeg 不能把字幕壓進畫面，請安裝完整版後重試：brew install ffmpeg-full"
         )
     }
 

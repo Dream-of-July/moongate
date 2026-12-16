@@ -131,7 +131,7 @@ final class MissingRuntimeFailureTests: XCTestCase {
         switch expected {
         case .missing:
             XCTAssertEqual(kind, .componentMissing, context)
-            XCTAssertFalse(message.contains("风控") || message.contains("風控") || message.contains("risk control"), context)
+            XCTAssertFalse(message.contains("暂时") || message.contains("暫時") || message.contains("for now"), context)
             // The download mapper appends the raw ERROR line on a second line by design; the headline must not echo it.
             let headline = message.components(separatedBy: .newlines).first ?? message
             XCTAssertFalse(headline.contains("Requested format"), context)
@@ -171,7 +171,7 @@ final class MissingRuntimeFailureTests: XCTestCase {
     func testGenuineFormatErrorKeepsTheTemporaryRestrictionMessage() {
         CoreL10n.setLanguage(.zhHans)
         let message = YtDlpEngine._testFriendlyAnalyzeMessage(Self.formatError, denoInstalled: false)
-        XCTAssertTrue(message.contains("风控"), message)
+        XCTAssertTrue(message.contains("暂时"), message)
     }
 
     // MARK: - DRM, outdated gate, deno present, leftovers

@@ -498,9 +498,9 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             return siteCookieRequired(
                 site: site,
                 reason: CoreL10n.text(
-                    en: "The site did not return the real webpage to the downloader. Open the page here, complete any browser verification, then retry.",
-                    zhHans: "站点没有把真实网页返回给下载器。请在这里打开页面，完成可能存在的浏览器验证后重试。",
-                    zhHant: "站點沒有把真實網頁返回給下載器。請在這裡打開頁面，完成可能存在的瀏覽器驗證後重試。"
+                    en: "The site didn’t return the real video page. Open the page here, finish any verification, then try again.",
+                    zhHans: "网站没有返回真正的视频页面。请在这里打开页面，完成浏览器验证后再试。",
+                    zhHant: "網站沒有回傳真正的影片頁面。請在這裡打開頁面，完成瀏覽器驗證後再試。"
                 )
             )
         }
@@ -525,8 +525,8 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                 site: "bilibili.com",
                 reason: CoreL10n.text(
                     en: "This Bilibili video is exclusive to the creator's chargers or premium members. Sign in with an account that has access, then retry.",
-                    zhHans: "该视频是 UP 主的充电专属或大会员内容。请登录有观看权限的账号后重试。",
-                    zhHant: "該影片是 UP 主的充電專屬或大會員內容。請登入有觀看權限的帳號後重試。"
+                    zhHans: "这是 UP 主的充电专属或大会员视频，请登录有权限的账号后重试。",
+                    zhHant: "這是 UP 主的充電專屬或大會員影片，請登入有權限的帳號後重試。"
                 ),
                 variant: .membersOnly
             )
@@ -540,8 +540,8 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                 site: "bilibili.com",
                 reason: CoreL10n.text(
                     en: "Bilibili denied the request (403). Signing in usually resolves this.",
-                    zhHans: "哔哩哔哩拒绝了请求（403）。通常登录后即可解决。",
-                    zhHant: "嗶哩嗶哩拒絕了請求（403）。通常登入後即可解決。"
+                    zhHans: "哔哩哔哩拒绝了请求（403），登录后通常就能下载。",
+                    zhHant: "嗶哩嗶哩拒絕了請求（403），登入後通常就能下載。"
                 )
             )
         }
@@ -566,14 +566,14 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         if stderr.range(of: loginRequiredPattern, options: [.regularExpression, .caseInsensitive]) != nil {
             var site = loginSite(forHost: host)
             if site.isEmpty {
-                site = CoreL10n.text(en: "This site", zhHans: "该站点", zhHant: "此站點")
+                site = CoreL10n.text(en: "This site", zhHans: "这个网站", zhHant: "這個網站")
             }
             return siteCookieRequired(
                 site: site,
                 reason: CoreL10n.text(
                     en: "This page needs you to sign in or pass a verification first.",
-                    zhHans: "该页面需要先登录或完成验证。",
-                    zhHant: "此頁面需要先登入或完成驗證。"
+                    zhHans: "这个页面要先登录或完成验证。",
+                    zhHant: "這個頁面要先登入或完成驗證。"
                 )
             )
         }
@@ -800,9 +800,9 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         ClassifiedError(
             failure: Failure(kind: .network),
             legacy: .analyzeFailed(CoreL10n.text(
-                en: "Parsing timed out. Check the network and retry.",
-                zhHans: "解析超时，请检查网络后重试",
-                zhHant: "解析逾時，請檢查網路後重試"
+                en: "Reading the video timed out. Check the network and try again.",
+                zhHans: "读取视频超时，请检查网络后重试",
+                zhHant: "讀取影片逾時，請檢查網路後重試"
             ))
         )
     }
@@ -1555,9 +1555,9 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
                 // 保留 .part 文件：yt-dlp 重试时可断点续传。
                 throw MoongateError.downloadFailed(
                     CoreL10n.text(
-                        en: "Download stalled: no progress output for more than 10 minutes, so it was stopped. The site may be rate-limiting or the network may have dropped; click Retry to resume.",
-                        zhHans: "下载停滞：超过 10 分钟没有任何进度输出，已自动中止。可能是站点限速或网络中断，可点「重试」续传。",
-                        zhHant: "下載停滯：超過 10 分鐘沒有任何進度輸出，已自動中止。可能是站點限速或網路中斷，可點「重試」續傳。"
+                        en: "The download made no progress for 10 minutes, so it was stopped. The site may be limiting speed or the network dropped. Click Retry to continue.",
+                        zhHans: "下载 10 分钟没有进展，已停止。可能是网站限速或网络断了，点“重试”会接着下载。",
+                        zhHant: "下載 10 分鐘沒有進展，已停止。可能是網站限速或網路斷了，按「重試」會接著下載。"
                     )
                 )
             } catch {
@@ -1634,8 +1634,8 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         }
         guard !files.isEmpty else {
             throw MoongateError.downloadFailed(CoreL10n.text(
-                en: "The download process finished, but no output file was found in the destination folder.",
-                zhHans: "下载进程已结束，但在目标目录里没有找到产出文件。",
+                en: "The download finished, but no video file was found in the download folder.",
+                zhHans: "下载结束了，但下载文件夹里没有找到视频文件。",
                 zhHant: "下載程序已結束，但在目標資料夾裡沒有找到輸出檔。"
             ))
         }
@@ -1854,7 +1854,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             return CoreL10n.text(en: "Merging video and audio", zhHans: "正在合并音视频", zhHant: "正在合併影音")
         }
         if line.hasPrefix("[VideoConvertor]") {
-            return CoreL10n.text(en: "Transcoding video", zhHans: "正在转码视频", zhHant: "正在轉碼影片")
+            return CoreL10n.text(en: "Converting format", zhHans: "正在转换格式", zhHant: "正在轉換格式")
         }
         if line.hasPrefix("[ExtractAudio]") {
             return CoreL10n.text(en: "Extracting audio", zhHans: "正在提取音频", zhHant: "正在提取音訊")
@@ -1863,7 +1863,7 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
             return CoreL10n.text(en: "Converting subtitles", zhHans: "正在转换字幕", zhHant: "正在轉換字幕")
         }
         if line.hasPrefix("[Fixup") {
-            return CoreL10n.text(en: "Fixing container", zhHans: "正在修复封装", zhHant: "正在修復封裝")
+            return CoreL10n.text(en: "Tidying up the video file", zhHans: "正在整理视频文件", zhHant: "正在整理影片檔")
         }
         return nil
     }
@@ -1892,37 +1892,37 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         }
         if stderrTail.contains("HTTP Error 403") || stderrTail.contains("403 Forbidden") {
             return CoreL10n.text(
-                en: "Access was denied (403). The source may block hotlinking or restrict your region. Confirm the video plays in a browser, or choose another candidate source.",
-                zhHans: "资源拒绝访问（403），可能存在防盗链或地区限制。可先在浏览器确认视频能正常播放，或换一个候选来源。",
-                zhHant: "資源拒絕存取（403），可能存在防盜連或地區限制。可先在瀏覽器確認影片能正常播放，或換一個候選來源。"
+                en: "The site denied access (403). It may block outside downloads or limit your region. Check that the video plays in a browser, or try another source.",
+                zhHans: "网站拒绝访问（403），可能有防盗链或地区限制。先在浏览器里确认视频能播放，或换一个来源再试。",
+                zhHant: "網站拒絕存取（403），可能有防盜連或地區限制。先在瀏覽器確認影片能播放，或換一個來源再試。"
             ) + "\n" + rawLine
         }
         if isLikelyNetworkError(stderrTail) {
             return CoreL10n.text(
-                en: "The network connection was unstable or interrupted. If the site is blocked on your network, confirm your proxy/VPN is working, then click Retry.",
-                zhHans: "网络连接不稳定或被中断。若在中国大陆访问 YouTube 等站点，请确认代理/VPN 已开启且工作正常，再点「重试」。",
-                zhHant: "網路連線不穩或被中斷。若該站點在你的網路中受限，請確認代理/VPN 已開啟且正常，再點「重試」。"
+                en: "The network connection was unstable or dropped. If you need a proxy or VPN for this site, check that it’s working, then click Retry.",
+                zhHans: "网络连接不稳定或断了。如果访问这个网站要用代理或 VPN，确认它正常后再点“重试”。",
+                zhHant: "網路連線不穩或斷了。如果連這個網站要用代理或 VPN，確認它正常後再按「重試」。"
             ) + "\n" + rawLine
         }
         if isLikelyDiskFullError(stderrTail) {
             // No folder named: the save location can be any folder on any disk.
             return CoreL10n.text(
                 en: "Your disk ran out of space while saving the video. Free up space and click Retry.",
-                zhHans: "保存视频时磁盘空间不足。请清理磁盘后再点「重试」。",
-                zhHant: "儲存影片時磁碟空間不足。請清理磁碟後再點「重試」。"
+                zhHans: "保存视频时磁盘空间不足，腾出空间后再点“重试”。",
+                zhHant: "儲存影片時磁碟空間不足，騰出空間後再按「重試」。"
             ) + "\n" + rawLine
         }
         if isLikelyWritePermissionError(stderrTail) {
             return CoreL10n.text(
-                en: "Moongate could not write to the download folder — it may be read-only or lack permission (for example a locked volume or an iCloud-optimized location). Pick another output folder in Settings, then click Retry.",
-                zhHans: "无法写入下载文件夹——可能是只读或没有权限（例如被锁定的卷、iCloud「优化存储」位置）。请在设置里换一个输出文件夹，再点「重试」。",
-                zhHant: "無法寫入下載資料夾——可能是唯讀或沒有權限（例如被鎖定的卷、iCloud「最佳化儲存」位置）。請在設定裡換一個輸出資料夾，再點「重試」。"
+                en: "Moongate could not write to the download folder — it may be read-only or lack permission (for example a locked volume or an iCloud-optimized location). Pick another save location in Settings, then click Retry.",
+                zhHans: "月之门没法写入下载文件夹，它可能只读或没有权限（比如锁定的磁盘、iCloud“优化存储”的位置）。请在设置里换一个保存位置，再点“重试”。",
+                zhHant: "月之門無法寫入下載檔案夾，它可能唯讀或沒有權限（例如鎖定的磁碟、iCloud「最佳化儲存空間」的位置）。請在設定裡換一個儲存位置，再按「重試」。"
             ) + "\n" + rawLine
         }
         return CoreL10n.text(
             en: "An error occurred during download.",
-            zhHans: "下载过程中出现错误。",
-            zhHant: "下載過程中發生錯誤。"
+            zhHans: "下载出错了。",
+            zhHant: "下載出錯了。"
         ) + "\n" + rawLine
     }
 
@@ -2104,15 +2104,15 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         guard is412 || isRisk else { return nil }
         if isBilibiliHost(host) {
             return CoreL10n.text(
-                en: "Bilibili triggered risk control (HTTP 412) and temporarily rejected parsing. This is usually caused by too many requests or frequent login attempts, and is tied to your network egress IP. Wait 10-30 minutes, try another network, or open Bilibili in a browser to confirm the account is not restricted. Repeated login attempts can extend the lockout.",
-                zhHans: "哔哩哔哩触发了安全风控（HTTP 412），暂时拒绝了解析请求。这通常是短时间请求过多或登录尝试频繁导致，和你的网络出口 IP 相关。建议：等待 10–30 分钟再试、换一个网络环境、或在浏览器里正常访问 B 站确认账号未受限。不要反复点登录，会延长风控时间。",
-                zhHant: "Bilibili 觸發了安全風控（HTTP 412），暫時拒絕解析請求。這通常是短時間請求過多或登入嘗試頻繁導致，與你的網路出口 IP 相關。建議等待 10–30 分鐘再試、換一個網路環境，或在瀏覽器裡正常開啟 Bilibili 確認帳號未受限。不要反覆登入，會延長風控時間。"
+                en: "Bilibili is refusing requests for now (412), usually after too many requests or sign-in attempts in a short time. Wait 10–30 minutes or switch networks, and open Bilibili in a browser to check the account isn’t restricted. Signing in again and again makes the block last longer.",
+                zhHans: "哔哩哔哩暂时拒绝了请求（412），通常是短时间内请求或登录太频繁。等 10–30 分钟再试，或换个网络；在浏览器里打开 B 站可以确认账号是否受限。反复登录会让限制更久。",
+                zhHant: "嗶哩嗶哩暫時拒絕了請求（412），通常是短時間內請求或登入太頻繁。等 10–30 分鐘再試，或換個網路；在瀏覽器打開 B 站可以確認帳號是否受限。反覆登入會讓限制更久。"
             )
         }
         return CoreL10n.text(
-            en: "The site triggered access risk control (HTTP 412) and temporarily rejected the request. Try again later or switch networks.",
-            zhHans: "站点触发了访问风控（HTTP 412），暂时拒绝了请求。请稍后重试或更换网络环境。",
-            zhHant: "站點觸發了存取風控（HTTP 412），暫時拒絕請求。請稍後重試或更換網路環境。"
+            en: "The site is refusing requests for now (412), probably because there were too many. Try again later or switch networks.",
+            zhHans: "网站暂时拒绝了请求（412），可能是请求太频繁。稍后再试，或换个网络。",
+            zhHant: "網站暫時拒絕了請求（412），可能是請求太頻繁。稍後再試，或換個網路。"
         )
     }
 
@@ -2139,9 +2139,9 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     /// 文案里的「安装下载组件」同时是 LinkFailureClassifier 认出「缺组件」的标记，改动时两边一起改。
     private static func missingScriptRuntimeMessage() -> String {
         CoreL10n.text(
-            en: "The script runtime (deno) is missing, so the site's player check cannot be solved. Install the download components, then try again.",
-            zhHans: "缺少脚本运行时（deno），解不开网站的播放器校验。请安装下载组件后重试。",
-            zhHant: "缺少腳本執行環境（deno），解不開網站的播放器驗證。請安裝下載元件後再試。"
+            en: "The deno component is missing, so this site’s player can’t be read. Install the download components, then try again.",
+            zhHans: "缺少 deno 组件，读不了这个网站的播放器。请安装下载组件后重试。",
+            zhHant: "缺少 deno 元件，讀不了這個網站的播放器。請安裝下載元件後再試。"
         )
     }
 
@@ -2219,8 +2219,8 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
     private static func outdatedDownloaderMessage() -> String {
         CoreL10n.text(
             en: "The downloader is out of date and can no longer read this site's player. Update the download components, then try again.",
-            zhHans: "下载组件版本过旧，解不开网站现在的播放器校验。请更新下载组件后重试。",
-            zhHant: "下載元件版本過舊，解不開網站目前的播放器驗證。請更新下載元件後再試。"
+            zhHans: "下载组件太旧，读不了这个网站现在的播放器。请更新下载组件后重试。",
+            zhHant: "下載元件太舊，讀不了這個網站現在的播放器。請更新下載元件後再試。"
         )
     }
 
@@ -2239,16 +2239,16 @@ public final class YtDlpEngine: DownloadEngine, @unchecked Sendable {
         }
         if stderr.contains("Requested format is not available") {
             return CoreL10n.text(
-                en: "The site did not return any available quality options, often due to temporary risk control. Try again later; if it keeps happening, log in again in Settings.",
-                zhHans: "站点暂时没有返回可用的清晰度（多为临时风控），请稍后重试；若反复出现，可在设置里重新登录。",
-                zhHant: "站點暫時沒有返回可用清晰度（多半是臨時風控），請稍後重試；若反覆出現，可在設定裡重新登入。"
+                en: "The site isn’t offering any quality to download for now. Try again later; if it keeps happening, sign in again in Settings.",
+                zhHans: "网站暂时没给出可下载的画质，稍后再试；一直这样的话，在设置里重新登录。",
+                zhHant: "網站暫時沒給出可下載的畫質，稍後再試；一直這樣的話，請在設定裡重新登入。"
             )
         }
         if isLikelyNetworkError(stderr) {
             return CoreL10n.text(
-                en: "Parsing failed because the network connection was unstable or interrupted. If the site is blocked on your network, confirm your proxy/VPN is working, then retry.",
-                zhHans: "解析失败：网络连接不稳定或被中断。若在中国大陆访问 YouTube 等站点，请确认代理/VPN 已开启且工作正常，再重试。",
-                zhHant: "解析失敗：網路連線不穩或被中斷。若該站點在你的網路中受限，請確認代理/VPN 已開啟且正常，再重試。"
+                en: "Couldn’t read the video: the network connection was unstable or dropped. If you need a proxy or VPN for this site, check that it’s working, then try again.",
+                zhHans: "没能读取视频：网络连接不稳定或断了。如果访问这个网站要用代理或 VPN，确认它正常后再试。",
+                zhHant: "沒能讀取影片：網路連線不穩或斷了。如果連這個網站要用代理或 VPN，確認它正常後再試。"
             )
         }
         return summarizeStderr(stderr)

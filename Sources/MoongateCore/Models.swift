@@ -40,8 +40,8 @@ public enum MoongateError: LocalizedError, Sendable {
         case .siteCookieRequired(let site, _, let reason):
             return CoreL10n.text(
                 en: "\(site) needs browser verification or sign-in before Moongate can access the video. Sign in or verify on the page here and Moongate will retry.\n\(reason)",
-                zhHans: "\(site) 需要先完成网页登录或验证，月之门才能访问真实视频页面。在打开的页面里登录或完成验证后会自动重试。\n\(reason)",
-                zhHant: "\(site) 需要先完成網頁登入或驗證，月之門才能存取真實影片頁面。在打開的頁面裡登入或完成驗證後會自動重試。\n\(reason)"
+                zhHans: "\(site) 要先在网页上登录或验证，月之门才能打开视频页面。在打开的页面里完成后会自动重试。\n\(reason)",
+                zhHant: "\(site) 要先在網頁上登入或驗證，月之門才能打開影片頁面。在打開的頁面裡完成後會自動重試。\n\(reason)"
             )
         case .translateFailed(let reason):
             return CoreL10n.t(L.Core.errorTranslateFailed, reason)
