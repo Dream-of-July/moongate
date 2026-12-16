@@ -24,7 +24,7 @@ public struct RemoteRoute: Sendable, Equatable, CustomStringConvertible {
 
     public var kind: Kind
     public var rttMs: UInt64
-    /// "192.168.31.116:53167" for a direct path, the relay's URL otherwise.
+    /// "192.168.1.20:53167" for a direct path, the relay's URL otherwise.
     public var remote: String
 
     public init(kind: Kind, rttMs: UInt64, remote: String) {
