@@ -119,7 +119,7 @@ enum Format {
         let short = min(v.width, v.height)
         switch short {
         case 2000...: return "4K"
-        case 1400...: return "2K"
+        case 1400...: return "1440p"
         case 1000...: return "1080p"
         case 700...: return "720p"
         default: return "\(short)p"

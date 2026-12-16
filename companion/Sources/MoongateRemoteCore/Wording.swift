@@ -14,8 +14,8 @@ public enum RemoteWording {
         case .downloading: return "下载中"
         case .recognizing: return "识别中"
         case .translating: return "翻译中"
-        case .screenText: return "识别画面文字"
-        case .burning: return "制作字幕版"
+        case .screenText: return "画面翻译中"
+        case .burning: return "压字幕中"
         case .converting: return "转换中"
         case .paused: return "已暂停"
         case .needsAttention: return "需要处理"
@@ -69,13 +69,13 @@ public enum RemoteWording {
     public static func paidStep(_ step: AddPreview.PaidStep) -> String {
         switch step {
         case .translation: return "翻译字幕"
-        case .cloudRecognition: return "云端识别语音"
-        case .screenText: return "识别并翻译画面文字"
-        case .glosses: return "生词注释"
+        case .cloudRecognition: return "云端识别"
+        case .screenText: return "画面翻译"
+        case .glosses: return "名词注释"
         }
     }
 
-    /// "DeepSeek：翻译字幕、生词注释": who is paid and for what, in one line.
+    /// "DeepSeek：翻译字幕、名词注释": who is paid and for what, in one line.
     public static func paidSummary(steps: [AddPreview.PaidStep], service: String?) -> String {
         let what = steps.map(paidStep).joined(separator: "、")
         guard let service, !service.isEmpty else { return what }
@@ -87,7 +87,7 @@ public enum RemoteWording {
         switch raw.lowercased() {
         case "best": return "最高画质"
         case "2160p", "2160": return "4K"
-        case "1440p", "1440": return "2K"
+        case "1440p", "1440": return "1440p"
         case "1080p", "1080": return "1080p"
         case "720p", "720": return "720p"
         default: return raw

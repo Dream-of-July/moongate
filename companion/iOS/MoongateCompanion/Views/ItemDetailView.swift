@@ -486,7 +486,7 @@ private struct ItemFacts {
             badges.append(words)
         }
         // Only worth a badge when it is better than the usual.
-        if let quality, quality == "4K" || quality == "2K" { badges.append(quality) }
+        if let quality, quality == "4K" || quality == "1440p" { badges.append(quality) }
         if item.hasScreenText { badges.append("画面翻译") }
         self.badges = Array(badges.prefix(3))
 

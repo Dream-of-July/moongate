@@ -5,7 +5,7 @@ import UIKit
 /// Sends links to the Mac to download and process. The Mac decides what it
 /// takes: the sheet asks it first (`previewAdd`), shows why a link was turned
 /// down, and stops at a separate step when anything would cost money. Only
-/// the "确认付费并发送" button sends `paidStepsConfirmed: true`.
+/// the "确认付费并添加" button sends `paidStepsConfirmed: true`.
 struct AddLinkSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -51,7 +51,7 @@ struct AddLinkSheet: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         if sending == .send {
-                            ProgressView().accessibilityLabel("正在发送")
+                            ProgressView().accessibilityLabel("正在添加")
                         } else {
                             Button("添加", role: .confirm) { start(.send) }
                                 .disabled(!canSend)
@@ -182,7 +182,7 @@ struct AddLinkSheet: View {
                 // Only while the defaults stand in for the Mac's settings.
                 if optionsFailed {
                     HStack(spacing: 6) {
-                        Text("没读到 Mac 上的设置，先用默认的")
+                        Text("没读到 Mac 上的设置，先用默认选项")
                         Button("重试") { Task { await loadOptions() } }
                             .buttonStyle(.borderless)
                             .font(.footnote)
@@ -264,7 +264,7 @@ struct AddLinkSheet: View {
             VStack(spacing: 10) {
                 if let message { footnote(message) }
                 Button { start(.confirmPaid) } label: {
-                    busyLabel("确认付费并发送", busy: sending == .confirmPaid, onTint: true)
+                    busyLabel("确认付费并添加", busy: sending == .confirmPaid, onTint: true)
                 }
                 .primaryButton()
                 .frame(maxWidth: Theme.maxButtonWidth)
@@ -365,7 +365,7 @@ struct AddLinkSheet: View {
         do {
             let reply = try await model.add(request)
             guard reply.started.isEmpty else { return .sent }
-            if reply.rejected.isEmpty { message = "Mac 没有接收这些链接" }
+            if reply.rejected.isEmpty { message = "Mac 没有接受这些链接" }
             verdict = Verdict(key: key, preview: AddPreview(links: [], rejected: reply.rejected))
             return .stopped
         } catch let failure as RemoteFailure where failure.code == .needsPaidConfirmation {
@@ -378,7 +378,7 @@ struct AddLinkSheet: View {
         }
     }
 
-    private static let cannotAdd = "Mac 上的月之门还不能从手机添加视频，请更新"
+    private static let cannotAdd = "请更新 Mac 上的月之门，才能从手机添加视频"
 
     private static func explain(_ error: Error) -> String {
         if let failure = error as? RemoteFailure, failure.code == .unsupported { return cannotAdd }
@@ -413,7 +413,7 @@ struct AddLinkSheet: View {
     /// When the Mac turned some links down, 添加 sends the rest; say so.
     private var remainderNote: String? {
         guard let preview = currentVerdict, !preview.rejected.isEmpty, !preview.links.isEmpty else { return nil }
-        return "发送其余 \(preview.links.count) 个"
+        return "添加其余 \(preview.links.count) 个"
     }
 
     /// The Mac's answer, while the links and choices are still the ones it
@@ -498,7 +498,7 @@ struct AddLinkSheet: View {
                 ?? options.languages.first { $0.code == targetLanguage }?.name
                 ?? "中文"
         case .original: return "原文"
-        case .off: return "不要"
+        case .off: return "无"
         }
     }
 
@@ -521,7 +521,7 @@ struct AddLinkSheet: View {
         // The last line may be a link still being typed.
         if editing, parsed.lastLineInvalid { count -= 1 }
         guard count > 0 else { return nil }
-        return parsed.links.isEmpty ? "没有找到视频链接" : "有 \(count) 行不是链接，不会发送"
+        return parsed.links.isEmpty ? "没有找到视频链接" : "有 \(count) 行不是链接，不会添加"
     }
 
     private func paste(_ strings: [String]) {

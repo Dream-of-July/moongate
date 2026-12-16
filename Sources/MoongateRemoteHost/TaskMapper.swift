@@ -310,8 +310,8 @@ public enum TaskMapper {
 
     static func message(_ facts: TaskFacts, attention: RemoteTask.Attention?) -> String? {
         switch attention {
-        case .paidConfirmation?: return "接着做要用到付费服务，确认后才会继续"
-        case .subtitleSource?: return "这个视频自带字幕，请选择用哪种"
+        case .paidConfirmation?: return "下一步要用付费服务，确认后才会继续"
+        case .subtitleSource?: return "视频自带了字幕，用它还是用 AI 翻译？"
         case .login?: return "要先在 Mac 上登录这个网站"
         case .components?, nil: break
         }

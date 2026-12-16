@@ -456,7 +456,7 @@ private struct RollingSubtitles: View {
             }
             .overlay(alignment: .bottom) {
                 if !following {
-                    Button("回到当前") {
+                    Button("回到当前句") {
                         withAnimation(.easeOut(duration: 0.2)) { following = true }
                         scroll(proxy, to: controller.transcriptIndex ?? 0)
                     }
@@ -519,7 +519,7 @@ private struct UpNext: View {
         if !items.isEmpty {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("接下来")
+                    Text("接着看")
                         .font(.headline)
                         .accessibilityAddTraits(.isHeader)
                     ForEach(items) { item in
@@ -716,8 +716,8 @@ private struct OptionsMenu: View {
         let hasSubtitles = controller.availableModes.count > 1 || controller.isLoadingSubtitles
         Menu {
             if hasSubtitles {
-                Section("字号") {
-                    Picker("字号", selection: $controller.subtitleSize) {
+                Section("字幕大小") {
+                    Picker("字幕大小", selection: $controller.subtitleSize) {
                         ForEach(SubtitleSize.allCases) { Text($0.label).tag($0) }
                     }
                     .pickerStyle(.inline)

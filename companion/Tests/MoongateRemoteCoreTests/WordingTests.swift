@@ -3,8 +3,8 @@ import XCTest
 
 final class WordingTests: XCTestCase {
     func testPaidSummaryNamesTheServiceAndTheSteps() {
-        XCTAssertEqual(RemoteWording.paidSummary(steps: [.translation, .glosses], service: "DeepSeek"), "DeepSeek：翻译字幕、生词注释")
-        XCTAssertEqual(RemoteWording.paidSummary(steps: [.cloudRecognition], service: nil), "云端识别语音")
+        XCTAssertEqual(RemoteWording.paidSummary(steps: [.translation, .glosses], service: "DeepSeek"), "DeepSeek：翻译字幕、名词注释")
+        XCTAssertEqual(RemoteWording.paidSummary(steps: [.cloudRecognition], service: nil), "云端识别")
         XCTAssertEqual(RemoteWording.paidSummary(steps: [], service: "DeepSeek"), "DeepSeek")
     }
 
