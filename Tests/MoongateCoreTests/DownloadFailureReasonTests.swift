@@ -34,7 +34,7 @@ final class DownloadFailureReasonTests: XCTestCase {
             let text = reason(marker)
             XCTAssertTrue(text.contains("磁盘空间不足"),
                           "磁盘满应给清理磁盘的可行动提示，实际：\(text)")
-            XCTAssertFalse(text.hasPrefix("下载过程中出现错误"),
+            XCTAssertFalse(text.hasPrefix("下载出错了"),
                            "磁盘满不应落到通用兜底文案")
         }
     }
@@ -48,9 +48,9 @@ final class DownloadFailureReasonTests: XCTestCase {
             "unable to create directory",
         ] {
             let text = reason(marker)
-            XCTAssertTrue(text.contains("换一个输出文件夹") || text.contains("只读或没有权限"),
+            XCTAssertTrue(text.contains("换一个保存位置") || text.contains("只读或没有权限"),
                           "写入失败应引导用户改输出文件夹，实际：\(text)")
-            XCTAssertFalse(text.hasPrefix("下载过程中出现错误"),
+            XCTAssertFalse(text.hasPrefix("下载出错了"),
                            "写入失败不应落到通用兜底文案")
         }
     }
@@ -73,7 +73,7 @@ final class DownloadFailureReasonTests: XCTestCase {
 
     func testGenericErrorStillFallsBack() {
         let text = reason("ERROR: Postprocessing: some unexpected internal failure")
-        XCTAssertTrue(text.hasPrefix("下载过程中出现错误"),
+        XCTAssertTrue(text.hasPrefix("下载出错了"),
                       "无法归类的错误应落到通用兜底，实际：\(text)")
     }
 

@@ -89,6 +89,6 @@ final class LibraryFileQualifierTests: XCTestCase {
         subtitle.qualifier = [.localRecognition]
         XCTAssertEqual(LibraryDisplay.artifactLabel(subtitle, localizer: localizer), "原文字幕文件 · 本机识别")
         subtitle.qualifier = [.platform, .fileType("VTT")]
-        XCTAssertEqual(LibraryDisplay.artifactLabel(subtitle, localizer: localizer), "原文字幕文件 · 平台 · VTT")
+        XCTAssertEqual(LibraryDisplay.artifactLabel(subtitle, localizer: localizer), "原文字幕文件 · 视频自带 · VTT")
     }
 }

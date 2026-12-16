@@ -236,9 +236,9 @@ public struct Transcoder: Sendable {
     ) async throws -> URL {
         guard let ffmpeg = FFmpegBurner.locateAnyFFmpeg() else {
             throw MoongateError.burnFailed(CoreL10n.text(
-                en: "Cannot find ffmpeg, so transcoding cannot continue. Install it with: brew install ffmpeg-full",
-                zhHans: "找不到 ffmpeg，无法转码。请安装：brew install ffmpeg-full",
-                zhHant: "找不到 ffmpeg，無法轉碼。請安裝：brew install ffmpeg-full"
+                en: "Cannot find ffmpeg, so the format can’t be converted. Install it with: brew install ffmpeg-full",
+                zhHans: "找不到 ffmpeg，没法转换格式。请安装：brew install ffmpeg-full",
+                zhHant: "找不到 ffmpeg，無法轉換格式。請安裝：brew install ffmpeg-full"
             ))
         }
         let x265 = FFmpegBurner.encoderAvailable("libx265", ffmpeg: ffmpeg)
@@ -258,9 +258,9 @@ public struct Transcoder: Sendable {
            !hevcVT,
            !x265 {
             throw MoongateError.burnFailed(CoreL10n.text(
-                en: "The current ffmpeg does not include an HEVC encoder (hevc_videotoolbox or libx265), so it cannot convert to H.265. Install the full ffmpeg build, or choose H.264/source format.",
-                zhHans: "当前 ffmpeg 缺少 HEVC 编码器（hevc_videotoolbox 或 libx265），无法转为 H.265。请安装完整 ffmpeg，或改选 H.264/原格式。",
-                zhHant: "目前 ffmpeg 缺少 HEVC 編碼器（hevc_videotoolbox 或 libx265），無法轉為 H.265。請安裝完整版 ffmpeg，或改選 H.264/來源格式。"
+                en: "The installed ffmpeg can’t convert to H.265. Install the full ffmpeg, or choose H.264 or the original format.",
+                zhHans: "现在的 ffmpeg 不能转成 H.265。请安装完整版 ffmpeg，或改选 H.264 或原格式。",
+                zhHant: "目前的 ffmpeg 不能轉成 H.265。請安裝完整版 ffmpeg，或改選 H.264 或原格式。"
             ))
         }
         let resolvedIsHDR = await FFmpegBurner.probeVideoHDRStatus(file: inputFile) ?? sourceIsHDR
@@ -346,14 +346,14 @@ public struct Transcoder: Sendable {
                     zhHans: "未知错误",
                     zhHant: "未知錯誤"
                 )
-                throw MoongateError.burnFailed("\(CoreL10n.text(en: "Transcoding failed", zhHans: "转码失败", zhHant: "轉碼失敗"))：\(reason)")
+                throw MoongateError.burnFailed("\(CoreL10n.text(en: "The format couldn’t be converted", zhHans: "格式没转换成功", zhHant: "格式沒轉換成功"))：\(reason)")
             }
         } catch is ProcessStalledError {
             try? FileManager.default.removeItem(at: tmpOutput)
             throw MoongateError.burnFailed(CoreL10n.text(
-                en: "The transcoding process produced no output for too long and was stopped. You can retry.",
-                zhHans: "转码进程长时间无输出，已中止（可重试）。",
-                zhHant: "轉碼程序長時間沒有輸出，已中止（可重試）。"
+                en: "Converting the format made no progress for too long, so it was stopped. You can try again.",
+                zhHans: "转换格式很久没有进展，已停止，可以重试。",
+                zhHant: "轉換格式很久沒有進展，已停止，可以重試。"
             ))
         }
         // 落地：已有目标文件（就地替换原文件）时原子替换，替换失败原文件仍在；否则移到最终名。
@@ -365,7 +365,7 @@ public struct Transcoder: Sendable {
             }
         } catch {
             try? FileManager.default.removeItem(at: tmpOutput)
-            throw MoongateError.burnFailed("\(CoreL10n.text(en: "Transcoding finished but the output file could not be saved", zhHans: "转码完成但无法保存输出文件", zhHant: "轉碼完成但無法儲存輸出檔"))：\(error.localizedDescription)")
+            throw MoongateError.burnFailed("\(CoreL10n.text(en: "The format was converted, but the file couldn’t be saved", zhHans: "格式转换完了，但文件没能保存", zhHant: "格式轉換完了，但檔案沒能儲存"))：\(error.localizedDescription)")
         }
         progress(1)
         return output

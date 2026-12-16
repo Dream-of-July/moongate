@@ -72,7 +72,7 @@ struct PairingView: View {
             Text(model.wasForgotten ? "重新连接 Mac" : "连接你的 Mac")
                 .font(.largeTitle.bold())
                 .multilineTextAlignment(.center)
-            Text("在 Mac 上打开 月之门 › 设置 › iPhone")
+            Text("在 Mac 上打开月之门，进入设置 › iPhone")
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -102,7 +102,7 @@ struct PairingView: View {
         case .denied:
             placeholder {
                 ContentUnavailableView {
-                    Label("需要相机权限来扫码", systemImage: "camera")
+                    Label("允许使用相机后才能扫码", systemImage: "camera")
                 } actions: {
                     Button("打开设置") {
                         if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }

@@ -45,7 +45,7 @@ final class OutdatedDownloaderFailureTests: XCTestCase {
                 LinkFailureClassifier.classify(diagnostic: message), .componentOutdated,
                 "\(language): \(message)"
             )
-            XCTAssertFalse(message.contains("风控") || message.contains("風控") || message.contains("risk control"), message)
+            XCTAssertFalse(message.contains("暂时") || message.contains("暫時") || message.contains("for now"), message)
             XCTAssertFalse(message.contains("Requested format"), "原始报错不该直接露给用户：\(message)")
         }
     }
@@ -63,7 +63,7 @@ final class OutdatedDownloaderFailureTests: XCTestCase {
     func testBareFormatFailureKeepsTheTemporaryRestrictionMessage() {
         CoreL10n.setLanguage(.zhHans)
         let message = YtDlpEngine._testFriendlyAnalyzeMessage(Self.bareFormatStderr)
-        XCTAssertTrue(message.contains("风控"), message)
+        XCTAssertTrue(message.contains("暂时"), message)
         XCTAssertNotEqual(LinkFailureClassifier.classify(diagnostic: message), .componentOutdated, message)
     }
 

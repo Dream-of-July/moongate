@@ -294,7 +294,7 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
         if let raw = request.resolution?.trimmingCharacters(in: .whitespaces).lowercased(), !raw.isEmpty {
             // "2160" is how an early phone build named "2160p".
             guard let parsed = DownloadResolution(rawValue: raw) ?? DownloadResolution(rawValue: raw + "p") else {
-                throw RemoteFailure(.badRequest, "清晰度不对")
+                throw RemoteFailure(.badRequest, "画质不对")
             }
             resolution = parsed
         }

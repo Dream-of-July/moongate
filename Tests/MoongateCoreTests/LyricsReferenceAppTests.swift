@@ -81,7 +81,7 @@ final class LyricsReferenceAppTests: XCTestCase {
         let used = LibraryProcessingConfiguration(subtitleMode: "srtOnly", targetLanguage: "zh-Hans", lyricsReference: "lrclib:41")
         XCTAssertEqual(
             BrowseWording.subtitleOutcome(used, localizer: localizer),
-            localizer.t(L.Library.subtitleOutcomeTranslatedFile) + " · 参考了公开歌词"
+            localizer.t(L.Library.subtitleOutcomeTranslatedFile) + " · 已匹配公开歌词"
         )
         for configuration in [
             LibraryProcessingConfiguration(subtitleMode: "srtOnly", targetLanguage: "zh-Hans"),
@@ -102,16 +102,16 @@ final class LyricsReferenceAppTests: XCTestCase {
             lyricsDurationSeconds: 200, mediaDurationSeconds: 202, versionMismatch: false,
             coveredCueRatio: 0.8, matchedCueCount: 12, changedCueCount: 3, algorithmVersion: 1
         )
-        XCTAssertEqual(LyricsReferenceWording.inspectorLine(reference, localizer: localizer), "参考了公开歌词 · 改了 3 句")
+        XCTAssertEqual(LyricsReferenceWording.inspectorLine(reference, localizer: localizer), "已匹配公开歌词 · 改了 3 句")
         reference.versionMismatch = true
         XCTAssertEqual(
             LyricsReferenceWording.inspectorLine(reference, localizer: localizer),
-            "参考了公开歌词 · 改了 3 句\n参考的歌词版本可能不同"
+            "已匹配公开歌词 · 改了 3 句\n匹配到的歌词可能是另一个版本"
         )
-        XCTAssertEqual(LyricsReferenceWording.inspectorLine(nil, localizer: localizer), "参考了公开歌词")
+        XCTAssertEqual(LyricsReferenceWording.inspectorLine(nil, localizer: localizer), "已匹配公开歌词")
         XCTAssertEqual(
             LyricsReferenceWording.inspectorLine(reference, localizer: Localizer(language: .en)),
-            "Checked against public lyrics · lines changed: 3\nThe lyrics may be from a different version"
+            "Matched with public lyrics · lines changed: 3\nThe matched lyrics may be from a different version"
         )
     }
 
@@ -192,7 +192,7 @@ final class LyricsReferenceAppTests: XCTestCase {
                 XCTAssertFalse(table.t(key).isEmpty)
             }
         }
-        XCTAssertEqual(Localizer(language: .zhHant).t(L.Lyrics.inspectorChanged, 2), "參考了公開歌詞 · 改了 2 句")
+        XCTAssertEqual(Localizer(language: .zhHant).t(L.Lyrics.inspectorChanged, 2), "已比對公開歌詞 · 改了 2 句")
         // Says only what is sent and what is not.
         let footer = localizer.t(L.Lyrics.settingFooter)
         XCTAssertTrue(footer.contains("歌名和频道名"))

@@ -247,7 +247,7 @@ final class HDRSupportTests: XCTestCase {
         XCTAssertTrue(source.contains("format == .mp4H265"))
         XCTAssertTrue(source.contains("!hevcVT"))
         XCTAssertTrue(source.contains("!x265"))
-        XCTAssertTrue(source.contains("缺少 HEVC 编码器"))
+        XCTAssertTrue(source.contains("不能转成 H.265"))
     }
 
     func testTranscodeExecutionProbesActualHDRBeforePlanning() throws {

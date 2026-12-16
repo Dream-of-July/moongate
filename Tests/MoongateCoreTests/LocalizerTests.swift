@@ -165,14 +165,14 @@ final class LocalizerTests: XCTestCase {
 
         XCTAssertEqual(LocalizedStrings.string(L.Library.allVideos, language: .en), "All Videos")
         XCTAssertEqual(LocalizedStrings.string(L.Library.allVideos, language: .zhHant), "全部影片")
-        XCTAssertEqual(LocalizedStrings.string(L.Library.localRecognitionUnavailable, language: .zhHant), "本機辨識尚未準備好")
+        XCTAssertEqual(LocalizedStrings.string(L.Library.localRecognitionUnavailable, language: .zhHant), "本機辨識還沒準備好")
         XCTAssertEqual(LocalizedStrings.format(L.Library.recoveryFound, language: .zhHant, [2]), "找到 2 支以前下載的影片")
     }
 
     func testReadyPageFormatAndSubtitleStringsAreLocalized() {
-        XCTAssertEqual(LocalizedStrings.string(L.Ready.subtitleModeOff, language: .en), "Save source subtitle only")
-        XCTAssertEqual(LocalizedStrings.string(L.Ready.subtitleModeOff, language: .zhHans), "仅保存源字幕")
-        XCTAssertEqual(LocalizedStrings.string(L.Ready.subtitleModeOff, language: .zhHant), "僅儲存源字幕")
+        XCTAssertEqual(LocalizedStrings.string(L.Ready.subtitleModeOff, language: .en), "Save original subtitles only")
+        XCTAssertEqual(LocalizedStrings.string(L.Ready.subtitleModeOff, language: .zhHans), "只保存原文字幕")
+        XCTAssertEqual(LocalizedStrings.string(L.Ready.subtitleModeOff, language: .zhHant), "只儲存原文字幕")
         XCTAssertEqual(
             LocalizedStrings.string(L.Ready.importedSubtitleUnsupported, language: .en),
             "Only SRT or VTT subtitle files are supported"
@@ -199,7 +199,7 @@ final class LocalizerTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.string(L.Settings.followSystem, language: .en), "Follow system")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.langHans, language: .zhHant), "简体中文")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.langHant, language: .en), "繁體中文")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.smartTranslationPrompts, language: .zhHant), "翻譯規劃")
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.smartTranslationPrompts, language: .zhHant), "先通讀全文再翻譯")
         XCTAssertEqual(LocalizedStrings.format(L.Settings.connectionFailed, language: .zhHant, ["逾時"]), "連線失敗：逾時")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.appleActionOpenLanguageSettingsHelp, language: .zhHans), "在系统设置里下载语言")
     }
@@ -317,22 +317,22 @@ final class LocalizerTests: XCTestCase {
     func testSettingsSecondarySectionsAreLocalized() {
         XCTAssertEqual(LocalizedStrings.string(L.Settings.paneGeneral, language: .en), "General")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.notificationsSection, language: .zhHans), "完成提醒")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.completionSound, language: .zhHant), "佇列完成時播放提示音")
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.completionSound, language: .zhHant), "全部完成時播放提示音")
         // Named like the picker inside it.
         XCTAssertEqual(LocalizedStrings.string(L.Settings.localASRSection, language: .en), "Subtitle Source")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleRecognitionAutomatic, language: .zhHans), "自动（推荐）")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRSection, language: .en), "Cloud Recognition")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASREnabled, language: .zhHans), "使用云端识别")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRConsentAccepted, language: .zhHant), "我理解會上傳音訊並可能產生 API 費用")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRModel, language: .en), "Transcription model")
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRConsentAccepted, language: .zhHant), "我知道聲音會上傳，可能產生費用")
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRModel, language: .en), "Recognition model")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.cloudASRReady, language: .zhHans), "云端识别已就绪")
         XCTAssertEqual(
             LocalizedStrings.string(L.Settings.cloudASRModelNeedsAlignment, language: .en),
-            "This model needs a timed guide before it can produce subtitles. Configure local recognition, or use whisper-1."
+            "This model doesn’t give timings for each line, so it needs recognition on this Mac. Turn that on first, or use whisper-1."
         )
         XCTAssertEqual(
             LocalizedStrings.string(L.Settings.cloudASRUsesLocalTimingGuide, language: .zhHans),
-            "这个模型会先用本机识别生成时间轴参考，再把云端文本对齐到这条时间轴。"
+            "会先用本机识别定好每句的时间，再填入云端识别的文字。"
         )
         XCTAssertEqual(LocalizedStrings.string(L.Settings.storageSection, language: .zhHans), "存储")
         // The section is used for playback too; only the style row is about burning in.
@@ -340,7 +340,7 @@ final class LocalizerTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyle, language: .en), "Burned-in subtitles")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyleBilingual, language: .zhHant), "雙語")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyleChineseOnly, language: .zhHans), "只有译文")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.loginSection, language: .zhHant), "站點登入")
+        XCTAssertEqual(LocalizedStrings.string(L.Settings.loginSection, language: .zhHant), "網站登入")
         // The confirmation button repeats the row it confirms, without the ellipsis.
         XCTAssertEqual(LocalizedStrings.string(L.Settings.clearLoginAction, language: .en), "Clear All Sign-Ins")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.clearLoginAction, language: .zhHans), "清除所有登录")

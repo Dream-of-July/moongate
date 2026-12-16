@@ -68,10 +68,10 @@ final class AppModel {
 
     /// The few sentences about the link that may reach the screen.
     private enum Words {
-        static let unreachable = "连不上 Mac：确认 Mac 开着、月之门在运行"
+        static let unreachable = "连不上 Mac，请确认 Mac 开着、月之门在运行"
         static let lost = "和 Mac 的连接断了"
         static let pairAgain = "配对没完成，请再扫一次 Mac 上的二维码"
-        static let codeExpired = "二维码过期了，请在 Mac 上重新显示"
+        static let codeExpired = "二维码过期了，请在 Mac 上重新生成"
         static let updatePhone = "请更新手机上的月之门"
         static let updateMac = "请更新 Mac 上的月之门"
     }
@@ -589,7 +589,7 @@ final class AppModel {
             case .notPaired: return "这部手机还没和 Mac 配对"
             case .pairingClosed: return Words.codeExpired
             case .pairingCodeWrong: return Words.pairAgain
-            case .notFound: return "Mac 上找不到它了，可能已被移动或删除"
+            case .notFound: return "Mac 上找不到了，可能已被移走或删除"
             case .unsupported, .versionTooNew: return Words.updateMac
             case .needsPaidConfirmation: return "这一步要付费，需要单独确认"
             case .refused: return "现在不能这样操作"

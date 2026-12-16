@@ -267,7 +267,7 @@ struct TaskControls: View {
 
     private var subtitleBlock: some View {
         VStack(alignment: .leading, spacing: 10) {
-            notice(task.message ?? "这个视频自带字幕，要用哪一种？", systemImage: "captions.bubble")
+            notice(task.message ?? "视频自带了字幕，用它还是用 AI 翻译？", systemImage: "captions.bubble")
             if canControl {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) { subtitleChoices }
@@ -281,7 +281,7 @@ struct TaskControls: View {
 
     @ViewBuilder private var subtitleChoices: some View {
         if has(.usePlatformSubtitles) { textButton(.usePlatformSubtitles, "用视频自带的字幕") }
-        if has(.useGeneratedSubtitles) { textButton(.useGeneratedSubtitles, "让 Mac 识别生成") }
+        if has(.useGeneratedSubtitles) { textButton(.useGeneratedSubtitles, "用 AI 翻译") }
         stopButton
     }
 
@@ -299,7 +299,7 @@ struct TaskControls: View {
 
     private var componentsBlock: some View {
         VStack(alignment: .leading, spacing: 10) {
-            notice("Mac 需要修复一下才能继续", systemImage: "wrench.and.screwdriver")
+            notice("Mac 上的组件需要修复", systemImage: "wrench.and.screwdriver")
             if canControl {
                 HStack(spacing: 10) {
                     if has(.retry) { textButton(.retry, "修复并重试", main: true) }
@@ -523,8 +523,8 @@ private struct TaskActionHandling: ViewModifier {
                 Text(question.plan.map { RemoteWording.paidSummary(steps: $0.steps, service: $0.service) }
                      ?? "确认后 Mac 才会继续处理这个视频。")
             }
-            .confirmationDialog("取消这个视频？", isPresented: $askingCancel, titleVisibility: .visible) {
-                Button("取消这个视频", role: .destructive) { send(.cancel) }
+            .confirmationDialog("取消处理这个视频？", isPresented: $askingCancel, titleVisibility: .visible) {
+                Button("取消处理", role: .destructive) { send(.cancel) }
                 Button("继续处理", role: .cancel) {}
             } message: {
                 Text("已经下载的部分会丢失")
@@ -613,7 +613,7 @@ private struct TaskActionHandling: ViewModifier {
         case .retry: return "重试"
         case .confirmPaid: return "确认付费"
         case .usePlatformSubtitles: return "用视频自带的字幕"
-        case .useGeneratedSubtitles: return "让 Mac 识别生成"
+        case .useGeneratedSubtitles: return "用 AI 翻译"
         case .remove: return "移除"
         }
     }
