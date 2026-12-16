@@ -13,6 +13,7 @@ struct HeroCarousel: View {
     let items: [RemoteItem]
 
     @Environment(\.screenTopInset) private var topInset
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var current: String?
 
     /// Room under the buttons for the page dots, then the fade into the page.
@@ -59,7 +60,7 @@ struct HeroCarousel: View {
 
     private func step(_ by: Int) {
         let next = min(max(index + by, 0), items.count - 1)
-        withAnimation { current = items[next].id }
+        withAnimation(reduceMotion ? nil : .default) { current = items[next].id }
     }
 }
 
@@ -170,6 +171,7 @@ private struct HeroPage: View {
         }
         .font(.title.bold())
         .frame(maxWidth: .infinity)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var buttons: some View {

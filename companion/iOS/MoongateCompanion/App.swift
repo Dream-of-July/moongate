@@ -74,11 +74,9 @@ struct RootView: View {
                 .ignoresSafeArea()
                 .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topInset = $0 }
         }
-        // A video app: always dark, like the player and the TV app, with
-        // one white tint so nothing turns system blue. Info.plist sets the
-        // same style, so the launch is dark too.
+        // A video app: always dark, like the player and the TV app. Info.plist
+        // sets the same style, so the launch is dark too.
         .preferredColorScheme(.dark)
-        .tint(Theme.accent)
         .alert(switchTitle, isPresented: Binding(
             get: { model.pendingInvite != nil },
             set: { if !$0 { model.answerPendingInvite(pair: false) } }
@@ -102,6 +100,9 @@ struct RootView: View {
                 PlayerScreen(controller: controller)
             }
         }
+        // One white tint so nothing turns system blue. Last, so the alerts
+        // and the player above get it too.
+        .tint(Theme.accent)
     }
 }
 

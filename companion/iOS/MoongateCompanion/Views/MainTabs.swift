@@ -376,8 +376,9 @@ struct LibraryView: View {
             }
         }
         .navigationTitle("资料库")
-        // What the list is narrowed to, under the title, while it is.
-        .navigationSubtitle(narrowedTo ?? "")
+        // What the grid is narrowed to, under the title, while it shows
+        // something; an empty page says it itself.
+        .navigationSubtitle(shown.isEmpty ? "" : narrowedTo ?? "")
         .browseChrome(showingAdd: $showingAdd) { filterMenu }
         .onChange(of: tags) { _, now in
             // A tag no video has any more filters nothing.
@@ -387,31 +388,39 @@ struct LibraryView: View {
 
     private var filterMenu: some View {
         Menu {
+            // Ticked rows rather than inline pickers: a menu shows the
+            // headings of plain sections only.
             Section("显示") {
-                Picker("显示", selection: $filter) {
-                    ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.inline)
+                ForEach(Filter.allCases) { choice($0.rawValue, $0, in: $filter) }
             }
             if !tags.isEmpty {
-                Section("标签") {
-                    Picker("标签", selection: $tag) {
+                Section {
+                    // One row that opens the tags, its current one under it.
+                    Picker(selection: $tag) {
                         Text("全部标签").tag(String?.none)
                         ForEach(tags, id: \.self) { Text($0).tag(Optional($0)) }
+                    } label: {
+                        Text("标签")
+                        Text(tag ?? "全部")
                     }
                     .pickerStyle(.menu)
                 }
             }
             Section("排序") {
-                Picker("排序", selection: $sort) {
-                    ForEach(Sort.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.inline)
+                ForEach(Sort.allCases) { choice($0.rawValue, $0, in: $sort) }
             }
         } label: {
             // Filled while a filter is on, so a short list explains itself.
             Label("筛选和排序", systemImage: narrowedTo == nil ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
         }
+    }
+
+    /// One choice of several, ticked while it is the current one.
+    private func choice<Value: Hashable>(_ title: String, _ value: Value, in selection: Binding<Value>) -> some View {
+        Toggle(title, isOn: Binding(
+            get: { selection.wrappedValue == value },
+            set: { if $0 { selection.wrappedValue = value } }
+        ))
     }
 
     /// "未看 · 音乐": what the grid is narrowed to; nil when it shows all.
@@ -478,6 +487,8 @@ struct SearchView: View {
                 } else {
                     List(results) { item in
                         ItemRow(item: item, sourceID: "search.results.\(item.id)")
+                            // No line between the search field and the first result.
+                            .listRowSeparator(item.id == results.first?.id ? .hidden : .automatic, edges: .top)
                     }
                     .listStyle(.plain)
                     .scrollDismissesKeyboard(.immediately)

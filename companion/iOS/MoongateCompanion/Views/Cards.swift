@@ -396,22 +396,29 @@ struct ItemRow: View {
     @Environment(AppModel.self) private var model
     @Environment(ItemOpener.self) private var opener: ItemOpener?
     @Environment(\.itemZoomNamespace) private var zoomNamespace
+    @Environment(\.dynamicTypeSize) private var typeSize
     let item: RemoteItem
     /// Unique per row on screen, e.g. "search.results.<id>".
     let sourceID: String
 
     private static let thumbWidth: CGFloat = 120
-    private static let thumbRadius: CGFloat = 8
+    /// A card's corners once the picture is card-sized.
+    private var radius: CGFloat { typeSize.isAccessibilitySize ? Theme.cardRadius : 8 }
 
     var body: some View {
         Button {
             opener?.open(item, from: sourceID, model: model)
         } label: {
-            HStack(spacing: 12) {
+            // At the largest text sizes the words go under the picture, so
+            // they get the whole width.
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 12))
+            layout {
                 Color.clear
                     .aspectRatio(Theme.cardAspect, contentMode: .fit)
-                    .frame(width: Self.thumbWidth)
-                    .overlay { CoverImage(item: item, points: Self.thumbWidth) }
+                    .frame(width: typeSize.isAccessibilitySize ? nil : Self.thumbWidth)
+                    .overlay { CoverImage(item: item, points: typeSize.isAccessibilitySize ? 400 : Self.thumbWidth) }
                     .overlay(alignment: .bottom) {
                         // The same watched line the cards carry.
                         if item.state == .ready, let f = model.positions.fraction(for: item.id), f > 0 {
@@ -423,12 +430,12 @@ struct ItemRow: View {
                                 }
                         }
                     }
-                    .clipShape(.rect(cornerRadius: Self.thumbRadius))
-                    .zoomSource(id: sourceID, in: zoomNamespace, radius: Self.thumbRadius)
+                    .clipShape(.rect(cornerRadius: radius))
+                    .zoomSource(id: sourceID, in: zoomNamespace, radius: radius)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.title)
                         .foregroundStyle(.primary)
-                        .lineLimit(2)
+                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
                     let line = item.state == .ready ? RemoteWording.infoLine(item) : item.statusWords
                     if !line.isEmpty {
                         Text(line)
