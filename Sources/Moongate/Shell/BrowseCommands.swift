@@ -16,6 +16,9 @@ struct BrowseCommandTarget {
     var importVideos: () -> Void = {}
     /// The one link card selected, while it is still being added.
     var pendingAdd: PendingAddCommands? = nil
+    /// The row a video is chosen in, for the player's Up Next: a home card's
+    /// shelf, as its own buttons use. Nil takes the library's order.
+    var upNext: (UUID) -> [UUID]? = { _ in nil }
 }
 
 /// What the Video menu can do to the one selected link card: the same as its
@@ -111,7 +114,12 @@ extension BrowseCommandTarget {
 
     func run(_ entry: BrowseItemEntry?) {
         guard let entry else { return }
-        browse.run(entry, confirmTrash: requestTrash)
+        browse.run(entry, confirmTrash: requestTrash, upNext: upNext)
+    }
+
+    /// Open and Play from Beginning, with the same Up Next as a click.
+    func open(_ id: UUID, fromBeginning: Bool = false) {
+        browse.open(id, fromBeginning: fromBeginning, upNext: upNext(id))
     }
 }
 
@@ -386,10 +394,11 @@ private struct BrowseVideoMenuItems: View {
 
     /// Open, Quick Look, Play from Beginning | the subtitle question while it
     /// is asked, the task's one action, Retry, Cancel Task, Change Options |
-    /// Show Info, Show in Finder, Copy Link | Pin, Move to Trash…. Every item
-    /// keeps its place and is disabled when it cannot be used, so the menu
-    /// does not change shape with the selection. A link still being added
-    /// takes the task's place with Retry and the Trash's with Remove.
+    /// View Details, Show Info, Show in Finder, Copy Link | Pin, Move to
+    /// Trash…. Every item keeps its place and is disabled when it cannot be
+    /// used, so the menu does not change shape with the selection. A link
+    /// still being added takes the task's place with Retry and the Trash's
+    /// with Remove.
     @ViewBuilder
     private func items(_ target: BrowseCommandTarget?) -> some View {
         let availability = target?.availability ?? BrowseCommandAvailability()
@@ -400,7 +409,7 @@ private struct BrowseVideoMenuItems: View {
         Button(localizer.t(L.Library.openItem)) {
             // In a text field the same keys move to the end of the text.
             guard !TextEditing.perform(#selector(NSResponder.moveToEndOfDocument(_:))) else { return }
-            if let single { target?.browse.open(single) }
+            if let single { target?.open(single) }
         }
         .keyboardShortcut(.downArrow, modifiers: .command)
         .disabled(!availability.canOpen)
@@ -416,7 +425,7 @@ private struct BrowseVideoMenuItems: View {
         Button(localizer.t(L.Library.playFromBeginning)) {
             switch restart {
             case .openPlayer?: focusedSession?.restartFromBeginning()
-            case .item(let id)?: target?.browse.open(id, fromBeginning: true)
+            case .item(let id)?: target?.open(id, fromBeginning: true)
             case nil: break
             }
         }
@@ -454,6 +463,11 @@ private struct BrowseVideoMenuItems: View {
         }
 
         Divider()
+
+        // A click on a card plays it (D1), so its own page is opened here, as
+        // from its "…" and context menus; off on that page and on the player.
+        Button(localizer.t(L.Library.viewDetails)) { target?.run(actions.entry(.showDetail)) }
+            .disabled(actions.entry(.showDetail) == nil)
 
         Button(localizer.t(L.Library.viewInfo)) { target?.run(actions.entry(.showInfo)) }
             .keyboardShortcut("i", modifiers: .command)

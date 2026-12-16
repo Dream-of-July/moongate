@@ -461,6 +461,7 @@ extension LocalizationTables {
         L.Library.playerCannotOpen: "这个视频打不开",
         L.Library.playerFileMissing: "找不到这个视频文件",
         L.Library.viewInfo: "显示简介",
+        L.Library.viewDetails: "查看详情",
         L.Library.continueTask: "继续",
         L.Library.awaitingConfirmation: "等你确认",
         L.Library.continueTranslation: "继续翻译",

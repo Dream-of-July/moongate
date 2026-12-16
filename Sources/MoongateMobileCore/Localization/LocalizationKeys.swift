@@ -509,6 +509,8 @@ public enum L {
         public static let playerCannotOpen = "L.Library.PlayerCannotOpen"
         public static let playerFileMissing = "L.Library.PlayerFileMissing"
         public static let viewInfo = "L.Library.ViewInfo"
+        /// The item menus' way to a video's own page, now that a click plays it (D1).
+        public static let viewDetails = "L.Library.ViewDetails"
         public static let continueTask = "L.Library.ContinueTask"
         public static let awaitingConfirmation = "L.Library.AwaitingConfirmation"
         public static let continueTranslation = "L.Library.ContinueTranslation"

@@ -24,6 +24,9 @@ enum BrowseItemCommand: Equatable {
     case changeOptions
     /// A finished video, processed again as a new version.
     case reprocess
+    /// The video's own page (查看详情): its picture, Play and what it needs.
+    /// A click on a home card plays (D1), so the page is opened from here.
+    case showDetail
     case showInfo
     /// The system share menu for the video's file. The view draws it as a
     /// `ShareLink`; it makes no workspace call.
@@ -80,6 +83,8 @@ struct BrowseItemActions: Equatable {
         var hasSavedPosition: (UUID) -> Bool = { _ in false }
         /// The task asks whether to use the video's own subtitle or translate with AI.
         var asksSubtitleSource: (UUID) -> Bool = { _ in false }
+        /// Its own page or the player is in front, so 查看详情 has nowhere to go.
+        var pageIsOpen: (UUID) -> Bool = { _ in false }
     }
 
     var task: [BrowseItemEntry] = []
@@ -162,9 +167,12 @@ struct BrowseItemActions: Equatable {
             result.task.append(BrowseItemEntry(command: .reprocess, targets: [id]))
         }
 
-        // As in Finder: Show Info, Pin, Share…, Copy Link, Show in Finder, then
-        // the Export submenu at the end of the same group.
+        // Its own page first, then as in Finder: Show Info, Pin, Share…, Copy
+        // Link, Show in Finder, and the Export submenu at the end of the group.
         let hasFile = facts.hasFile(id)
+        if !facts.pageIsOpen(id) {
+            result.file.append(BrowseItemEntry(command: .showDetail, targets: [id]))
+        }
         result.file.append(BrowseItemEntry(command: .showInfo, targets: [id]))
         result.file.append(BrowseItemEntry(command: facts.isPinned(id) ? .unpin : .pin, targets: [id]))
         if hasFile {
@@ -228,6 +236,8 @@ enum BrowseItemCall: Equatable {
     case cancelTask(UUID)
     case showQueuedOptions(UUID)
     case showReprocessOptions(UUID)
+    /// The video's own page.
+    case showDetail(UUID)
     case showInformation(UUID)
     /// One video: explains itself when its file has gone.
     case revealInFinder(UUID)
@@ -262,6 +272,8 @@ extension BrowseItemEntry {
             return targets.prefix(1).map { .showQueuedOptions($0) }
         case .reprocess:
             return targets.prefix(1).map { .showReprocessOptions($0) }
+        case .showDetail:
+            return targets.prefix(1).map { .showDetail($0) }
         case .showInfo:
             return targets.prefix(1).map { .showInformation($0) }
         case .share:
@@ -299,6 +311,7 @@ extension BrowseItemCommand {
         case .cancel: return localizer.t(L.Library.cancelDownload)
         case .changeOptions: return localizer.t(L.Library.changeOptions)
         case .reprocess: return localizer.t(L.Library.reprocess)
+        case .showDetail: return localizer.t(L.Library.viewDetails)
         case .showInfo: return localizer.t(L.Library.viewInfo)
         case .share: return localizer.t(L.Library.shareEllipsis)
         case .revealInFinder: return localizer.t(L.Library.revealInFinder)
@@ -355,27 +368,33 @@ extension BrowseModel {
         return BrowseItemActions.evaluate(targets, facts: itemFacts)
     }
 
-    /// The workspace's facts, and what the player remembers.
+    /// The workspace's facts, what the player remembers, and the page in front.
     var itemFacts: BrowseItemActions.Facts {
         var facts = workspace.browseItemFacts
         let positions = playbackPositions
         // Only when opening it would really go back there (继续播放).
         facts.hasSavedPosition = { positions.resumes($0) }
+        let open = navigation.openItemID
+        facts.pageIsOpen = { $0 == open }
         return facts
     }
 
     /// Carries out a command. Moving to the Trash is handed back to the
-    /// window, which asks first.
-    func run(_ entry: BrowseItemEntry, confirmTrash: ([UUID]) -> Void) {
+    /// window, which asks first. `upNext`: the row a video was chosen in, for
+    /// the player's Up Next (a home card's shelf); nil takes the library's order.
+    func run(
+        _ entry: BrowseItemEntry, confirmTrash: ([UUID]) -> Void, upNext: (UUID) -> [UUID]? = { _ in nil }
+    ) {
         for call in entry.calls {
             switch call {
             case .perform(let action, let id): perform(action, on: id)
             case .chooseSubtitle(let use, let id): workspace.choosePlatformSubtitle(use, itemID: id)
-            case .open(let id): open(id)
-            case .openFromBeginning(let id): open(id, fromBeginning: true)
+            case .open(let id): open(id, upNext: upNext(id))
+            case .openFromBeginning(let id): open(id, fromBeginning: true, upNext: upNext(id))
             case .cancelTask(let id): workspace.cancelTask(for: id)
             case .showQueuedOptions(let id): workspace.showQueuedOptions(for: id)
             case .showReprocessOptions(let id): workspace.showReprocessOptions(for: id)
+            case .showDetail(let id): showDetail(id, upNext: upNext(id))
             case .showInformation(let id): workspace.showInformation(for: id)
             case .revealInFinder(let id): workspace.revealInFinder(itemID: id)
             case .revealFiles(let ids):

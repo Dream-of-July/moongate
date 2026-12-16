@@ -147,7 +147,8 @@ struct BrowseShell: View {
             requestTrash: { requestTrash($0) },
             showActivity: { showsActivity = true },
             importVideos: { chooseVideosToImport() },
-            pendingAdd: pendingAddCommands
+            pendingAdd: pendingAddCommands,
+            upNext: { upNextRow(for: $0, browse) }
         ))
     }
 
@@ -340,6 +341,14 @@ struct BrowseShell: View {
     /// Searching from the home page shows the results as the grid.
     private var showsHome: Bool {
         isHome && workspace.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// The row a video is chosen in on the home page, for the player's Up
+    /// Next, as the card's own buttons use. Nil elsewhere, and on a page over
+    /// the home page: the library's order, or the row that page came from.
+    private func upNextRow(for id: UUID, _ browse: BrowseModel) -> [UUID]? {
+        guard showsHome, browse.path.isEmpty else { return nil }
+        return homeLayout(browse).upNextOrder(containing: id)
     }
 
     private func homeLayout(_ browse: BrowseModel) -> HomeLayout {
@@ -559,7 +568,8 @@ struct BrowseShell: View {
     // MARK: Menus and commands
 
     /// A link still being added has its own menu; the background offers
-    /// adding; videos get what applies to them, for one or several at once.
+    /// adding; videos get what applies to them, for one or several at once:
+    /// one video also its own page (查看详情), since a click plays it (D1).
     @ViewBuilder
     private func menu(for ids: Set<UUID>, _ browse: BrowseModel) -> some View {
         if ids.count == 1, let id = ids.first, let entry = adds.entry(id) {
@@ -576,7 +586,7 @@ struct BrowseShell: View {
                 componentsOutdated: { workspace.componentsAreOutdated(for: $0) },
                 shareURL: { browse.fileURL(for: $0) }
             ) { entry in
-                browse.run(entry, confirmTrash: { requestTrash($0) })
+                browse.run(entry, confirmTrash: { requestTrash($0) }, upNext: { upNextRow(for: $0, browse) })
             }
         }
     }
