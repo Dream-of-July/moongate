@@ -278,10 +278,10 @@ extension SettingsView {
     }
 
     func enableLocalRecognitionIfReady() {
+        // A model already on this Mac is used without asking; the picker is only for a first download.
         if !localASRModelReady,
-           let recommended = recommendedModelForDevice(),
-           recommended.isInstalled {
-            useLocalASRModel(recommended)
+           let installed = LocalRecognitionReadiness.installedModelToAdopt(storeURL: localASRModelStoreURL) {
+            draft = LocalRecognitionReadiness.settings(draft, usingModelID: installed.id, path: installed.path)
         }
         guard availableLocalASRRuntimePath != nil, localASRModelReady else { return }
         draft.localASREnabled = true
@@ -291,7 +291,8 @@ extension SettingsView {
         }
     }
 
-    /// First-time setup installs the model recommended for this Mac.
+    /// Retry with nothing left to retry: the model recommended for this Mac. First-time
+    /// setup itself downloads the model picked in the capability sheet.
     func installRecommendedLocalRecognitionModel() {
         guard let entry = recommendedModelForDevice() else { return }
         installLocalRecognitionModel(id: entry.id, origin: .capabilitySetup)
@@ -380,9 +381,8 @@ extension SettingsView {
             localRecognitionTargetMode = request.targetMode
         }
         localRecognitionDownload.acknowledge()
-        draft.localASRModelID = outcome.modelID
-        draft.localASRModelPath = outcome.installedPath
-        draft.localASREnabled = true
+        // The picked model is the one in use; enableLocalRecognitionIfReady sets the mode.
+        draft = RecognitionFirstModel.settings(draft, afterDownload: outcome, targetMode: nil)
         localASRModelCatalogVersion += 1
         storageSizes["asrModels"] = nil
         enableLocalRecognitionIfReady()
@@ -407,16 +407,13 @@ extension SettingsView {
             _ = model.saveSettings()
             return
         }
-        var settings = model.settings
-        settings.localASRModelID = outcome.modelID
-        settings.localASRModelPath = outcome.installedPath
-        settings.localASREnabled = true
-        let recognitionTool = settings.localASRRuntimePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let recognitionTool = model.settings.localASRRuntimePath.trimmingCharacters(in: .whitespacesAndNewlines)
         let toolReady = !recognitionTool.isEmpty && FileManager.default.isExecutableFile(atPath: recognitionTool)
-        if toolReady {
-            settings.subtitleRecognitionMode = request.targetMode
-        }
-        model.settings = settings
+        model.settings = RecognitionFirstModel.settings(
+            model.settings,
+            afterDownload: outcome,
+            targetMode: toolReady ? request.targetMode : nil
+        )
         guard model.saveSettings(), toolReady,
               let queueID = request.capabilityRequest?.queuedTaskID else { return }
         _ = model.refreshQueuedLocalRecognitionCapability(id: queueID)

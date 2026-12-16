@@ -92,11 +92,30 @@ enum LocalRecognitionReadiness {
     }
 
     static func settings(_ settings: AppSettings, using entry: ASRModelCatalogEntry) -> AppSettings {
+        self.settings(settings, usingModelID: entry.id, path: entry.installedURL.path)
+    }
+
+    static func settings(_ settings: AppSettings, usingModelID id: String, path: String) -> AppSettings {
         var updated = settings
         updated.localASREnabled = settings.subtitleRecognitionMode != .platformOnly
-        updated.localASRModelID = entry.id
-        updated.localASRModelPath = entry.installedURL.path
+        updated.localASRModelID = id
+        updated.localASRModelPath = path
         return updated
+    }
+
+    /// A model already on this Mac to use instead of asking which one to download (see
+    /// `RecognitionFirstModel.adoptionOrder`). Only the file picked is read to check it.
+    static func installedModelToAdopt(storeURL: URL) -> (id: String, path: String)? {
+        let library = ASRModelLibrary.withAddedModels(directoryURL: storeURL)
+        let order = RecognitionFirstModel.adoptionOrder(
+            onDisk: library.modelsOnDisk(),
+            customIDs: Set(library.custom.map(\.id)),
+            recommendedID: RecognitionModelPresentation.recommendedModelID()
+        )
+        for model in order {
+            if let path = library.installedPath(id: model.id) { return (model.id, path) }
+        }
+        return nil
     }
 
     /// What the capability sheet shows for these settings and this download.
@@ -118,7 +137,7 @@ enum LocalRecognitionReadiness {
         }
         guard runtimePath(in: settings) != nil else { return .runtimeMissing }
         if modelReady(in: settings, storeURL: storeURL) { return .enabled }
-        return .modelRequired(sizeBytes: recommendedModel(storeURL: storeURL)?.sizeBytes ?? 0)
+        return .modelRequired
     }
 }
 
@@ -148,7 +167,7 @@ struct LocalRecognitionTaskSetupSheet: View {
             canDismiss: download.phase != .cancelling,
             isForTask: true,
             onRecheck: recheck,
-            onInstall: install,
+            onInstall: { start(modelID: $0) },
             onCancel: { download.cancel() },
             onRetry: retry,
             onUseAutomatic: { _ = model.applyQueuedRecognitionFallback(id: queueID, fallback: .platformSubtitles) },
@@ -184,17 +203,16 @@ struct LocalRecognitionTaskSetupSheet: View {
         enableIfReady()
     }
 
-    /// Picks the recommended model when it is already on this Mac, then turns recognition on
-    /// and lets the task use it, once both the recognition program and a model are there.
+    /// Uses a model already on this Mac (no picker then), then turns recognition on and lets
+    /// the task use it, once both the recognition program and a model are there.
     private func enableIfReady() {
         // Saving copies the whole settings: read the keys first, or empty ones would be
         // written back as removals.
         model.hydrateCredentials()
         var settings = model.settings
         if !LocalRecognitionReadiness.modelReady(in: settings, storeURL: storeURL),
-           let recommended = LocalRecognitionReadiness.recommendedModel(storeURL: storeURL),
-           recommended.isInstalled {
-            settings = LocalRecognitionReadiness.settings(settings, using: recommended)
+           let installed = LocalRecognitionReadiness.installedModelToAdopt(storeURL: storeURL) {
+            settings = LocalRecognitionReadiness.settings(settings, usingModelID: installed.id, path: installed.path)
         }
         let ready = LocalRecognitionReadiness.runtimePath(in: settings) != nil
             && LocalRecognitionReadiness.modelReady(in: settings, storeURL: storeURL)
@@ -215,11 +233,6 @@ struct LocalRecognitionTaskSetupSheet: View {
         }
     }
 
-    private func install() {
-        guard let entry = LocalRecognitionReadiness.recommendedModel(storeURL: storeURL) else { return }
-        start(modelID: entry.id)
-    }
-
     /// A model added from a Hugging Face link is downloaded again from its link: the
     /// built-in installer does not know its id.
     private func retry() {
@@ -230,8 +243,8 @@ struct LocalRecognitionTaskSetupSheet: View {
             start(modelID: link.modelID, addedFromLink: link)
         } else if let modelID {
             start(modelID: modelID)
-        } else {
-            install()
+        } else if let entry = LocalRecognitionReadiness.recommendedModel(storeURL: storeURL) {
+            start(modelID: entry.id)
         }
     }
 
