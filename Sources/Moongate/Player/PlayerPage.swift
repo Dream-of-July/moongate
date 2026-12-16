@@ -497,32 +497,52 @@ struct UpNextCard: View {
     let play: () -> Void
     @EnvironmentObject private var localizer: Localizer
 
+    /// How far the thumbnail sits inside the glass on three sides: the glass
+    /// button pads a regular-size label 12 pt across and 4 pt down, and the
+    /// label adds `Spacing.md` above and below.
+    static let thumbnailInset: CGFloat = 12
+    /// The glass's corners, concentric with the thumbnail's.
+    static let cornerRadius = Radius.thumbnailCard + thumbnailInset
+
     var body: some View {
         Button(action: play) {
             HStack(spacing: Spacing.lg) {
-                Color.clear
-                    .overlay {
-                        VideoThumbnail(
-                            url: coverURL, cornerRadius: 0, placeholderFont: .title3, videoFileURL: coverFileURL
-                        )
-                    }
-                    .frame(width: Thumbnail.cardWidth, height: Thumbnail.cardHeight)
-                    .clipShape(.rect(cornerRadius: Radius.thumbnailCard, style: .continuous))
+                thumbnail
                 VStack(alignment: .leading, spacing: Spacing.xs) {
                     Text(localizer.t(L.Playback.upNext))
-                        .font(.caption)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                     Text(title)
-                        .font(.headline)
+                        .font(.title3.weight(.semibold))
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                 }
-                .frame(maxWidth: 200, alignment: .leading)
+                .frame(maxWidth: 220, alignment: .leading)
             }
-            .padding(Spacing.xs)
+            .padding(.vertical, Spacing.md)
         }
         .buttonStyle(.glass)
+        .buttonBorderShape(.roundedRectangle(radius: Self.cornerRadius))
         .accessibilityLabel(localizer.t(L.Playback.upNextLabel, title))
+    }
+
+    /// Clipped to rounded corners with its hairline drawn on them, so the line
+    /// is whole whatever the cover's shape: a cover that is not 16:9 overflows
+    /// the frame. The thumbnail's own square line lies just outside the clip.
+    private var thumbnail: some View {
+        Color.clear
+            .overlay {
+                VideoThumbnail(
+                    url: coverURL, cornerRadius: 0, placeholderFont: .title3, videoFileURL: coverFileURL
+                )
+                .padding(-Stroke.hairline)
+            }
+            .frame(width: Thumbnail.cardWidth, height: Thumbnail.cardHeight)
+            .clipShape(.rect(cornerRadius: Radius.thumbnailCard, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: Radius.thumbnailCard, style: .continuous)
+                    .strokeBorder(.quaternary, lineWidth: Stroke.hairline)
+            }
     }
 }
 

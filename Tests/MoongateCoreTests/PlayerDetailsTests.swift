@@ -2,6 +2,7 @@ import AVKit
 @testable import Moongate
 import MoongateCore
 import MoongateMobileCore
+import SwiftUI
 import XCTest
 
 /// TV3b: Up Next, subtitles clear of the playback bar, subtitles shown for a
@@ -187,6 +188,53 @@ final class PlayerDetailsTests: XCTestCase {
         XCTAssertEqual(fromLibrary.openItemID, b)
         fromLibrary.goBack()
         XCTAssertEqual(fromLibrary.page, .library)
+    }
+
+    /// 12-16 D1: a home card plays at once, with no page under the player, so
+    /// Back returns to the home page as it was left. A page opened from
+    /// 查看详情 stays under its player: Back returns there, then home.
+    func testAHomeCardPlaysWithNoPageUnderneathAndBackReturnsHome() {
+        let a = UUID(), b = UUID()
+        var home = BrowseNavigation()
+        home.showPlayer(a)
+        XCTAssertEqual(home.path, [.player], "No video page under the player")
+        XCTAssertEqual(home.openPlayerItemID, a)
+        XCTAssertNil(home.openDetailItemID)
+        home.goBack()
+        XCTAssertEqual(home.path, [])
+        XCTAssertEqual(home.page, .library, "The home page: the library with nothing pushed")
+        XCTAssertNil(home.openItemID)
+
+        var details = BrowseNavigation()
+        details.showDetail(a)
+        details.showPlayer(a)
+        XCTAssertEqual(details.path, [.detail, .player])
+        details.goBack()
+        XCTAssertEqual(details.page, .detail, "Back to the page it was played from")
+        XCTAssertEqual(details.openItemID, a)
+        details.goBack()
+        XCTAssertEqual(details.page, .library)
+
+        details.showPlayer(b)
+        XCTAssertEqual(details.path, [.player], "A page seen before is not put back under the next player")
+        XCTAssertNil(details.openDetailItemID)
+    }
+
+    /// The thumbnail's hairline follows its rounded corners, whatever the
+    /// cover's shape, and the glass around it is concentric with them.
+    func testTheUpNextCardsThumbnailKeepsItsWholeHairline() throws {
+        let page = try source("Player/PlayerPage.swift")
+        let card = try XCTUnwrap(page.range(of: "struct UpNextCard").map { String(page[$0.lowerBound...]) })
+        XCTAssertTrue(card.contains(".padding(-Stroke.hairline)"), "The thumbnail's own square line lies outside the clip")
+        XCTAssertTrue(card.contains("RoundedRectangle(cornerRadius: Radius.thumbnailCard, style: .continuous)\n                    .strokeBorder(.quaternary, lineWidth: Stroke.hairline)"))
+        XCTAssertTrue(card.contains(".buttonBorderShape(.roundedRectangle(radius: Self.cornerRadius))"))
+        let shown = NSHostingView(rootView: UpNextCard(title: "下一个视频", coverURL: nil, coverFileURL: nil) {}
+            .environmentObject(Localizer(language: .zhHans)))
+        XCTAssertEqual(shown.fittingSize.height, Thumbnail.cardHeight + 2 * UpNextCard.thumbnailInset,
+                       "The glass is as far from the thumbnail above and below as at its side")
+        XCTAssertTrue(card.contains(".font(.title3.weight(.semibold))"), "A step up from 13 pt")
+        XCTAssertTrue(page.contains(".padding(.bottom, ControlBarClearance.height + Spacing.md)"),
+                      "Still clear of the playback bar")
     }
 
     func testTheUpNextCardIsWiredAndWordedInEveryLanguage() throws {
