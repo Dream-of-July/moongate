@@ -220,6 +220,8 @@ private struct HomeShelves {
 struct HomeView: View {
     @Environment(AppModel.self) private var model
     @State private var showingAdd = false
+    /// The featured picture has scrolled out from under the toolbar buttons.
+    @State private var pastHero = false
 
     var body: some View {
         let shelves = HomeShelves(model: model)
@@ -249,6 +251,15 @@ struct HomeView: View {
                 // The featured picture starts at the top of the screen, under
                 // the status bar and the two toolbar buttons, as on a TV app.
                 .ignoresSafeArea(edges: shelves.hero == nil ? [] : .top)
+                .onScrollGeometryChange(for: Bool.self) { geo in
+                    let scrolled = geo.contentOffset.y + geo.contentInsets.top
+                    return scrolled > geo.containerSize.width / Theme.cardAspect
+                } action: { _, past in
+                    withAnimation(.easeInOut(duration: 0.2)) { pastHero = past }
+                }
+                // As on the details page: a soft fade while the picture is under
+                // the buttons, a solid bar once titles would scroll under them.
+                .scrollEdgeEffectStyle(shelves.hero != nil && !pastHero ? .soft : .hard, for: .top)
                 .refreshable { await model.pullToRefresh() }
             }
         }
