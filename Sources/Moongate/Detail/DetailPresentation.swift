@@ -74,9 +74,9 @@ enum DetailMainAction: Equatable {
 }
 
 /// What the "…" button of a video's page holds: the video's own menu less
-/// what the page shows elsewhere. Play and Play from Beginning are the main
-/// and round buttons, Pin is a round button, Share and Show Info are in the
-/// toolbar.
+/// what the page shows elsewhere. Play (or the fix) is the main button and
+/// Share and Show Info are in the toolbar. Play from Beginning and Pin are
+/// here, not round buttons beside Play (12-16).
 enum DetailMenu {
     static func actions(_ actions: BrowseItemActions, main: DetailMainAction) -> BrowseItemActions {
         var result = actions
@@ -86,13 +86,12 @@ enum DetailMenu {
             case .primary(let action): return action == .play || action == shown
             // Retry is its own command even when it is the card's action.
             case .retry: return shown == .retry
-            case .playFromBeginning: return true
             // The page asks the question with its own two buttons.
             case .useOwnSubtitles, .translateWithAI: return main == .subtitleQuestion
             default: return false
             }
         }
-        result.file.removeAll { [.showInfo, .share, .pin, .unpin].contains($0.command) }
+        result.file.removeAll { [.showInfo, .share].contains($0.command) }
         return result
     }
 }
@@ -169,16 +168,36 @@ enum DetailSteps {
     }
 }
 
-/// The line under the title and the few words beside it.
+/// The line under the large picture's title and the few words beside it.
 enum DetailWording {
-    /// Site · length · date added; what is not known is left out.
+    /// Site · length · subtitles, as the iPhone's line; what is not known is
+    /// left out. The date added is on the cards, not here.
     @MainActor
-    static func infoLine(site: String, duration: Double?, addedAt: Date, localizer: Localizer) -> String {
+    static func infoLine(site: String, duration: Double?, subtitles: String?, localizer: Localizer) -> String {
         var parts: [String] = []
         if !site.isEmpty { parts.append(site) }
         if let duration, let length = self.duration(duration, localizer: localizer) { parts.append(length) }
-        parts.append(addedAt.formatted(date: .abbreviated, time: .omitted))
+        if let subtitles, !subtitles.isEmpty { parts.append(subtitles) }
         return parts.joined(separator: " · ")
+    }
+
+    /// "简体中文字幕" for subtitles translated into a language, "有字幕" for
+    /// the video's own language alone; nil without subtitles. Read from the
+    /// library's record only, as the iPhone's line is: no file is opened.
+    @MainActor
+    static func subtitles(_ item: LibraryItem, localizer: Localizer) -> String? {
+        guard let version = item.latestVersion else { return nil }
+        let roles = Set(version.artifacts.map(\.role))
+        guard !roles.isDisjoint(with: [.subtitleDocument, .translatedSubtitle, .sourceSubtitle]) else { return nil }
+        let configuration = version.processing.configuration
+        let translates = configuration.subtitleMode.flatMap(ChineseSubtitleMode.init(rawValue:))?.requiresTranslation
+            ?? roles.contains(.translatedSubtitle)
+        if translates, let target = configuration.targetLanguage, !target.isEmpty {
+            return localizer.t(
+                L.Detail.subtitlesInLanguage, PlatformSubtitleWording.languageName(target, localizer: localizer)
+            )
+        }
+        return localizer.t(L.Detail.hasSubtitles)
     }
 
     /// "24 分钟", "1 小时 12 分钟"; nil for an unknown length.

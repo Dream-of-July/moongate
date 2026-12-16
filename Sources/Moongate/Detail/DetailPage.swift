@@ -1,10 +1,9 @@
-import AVFoundation
 import MoongateCore
 import SwiftUI
 
-/// One video's own page, opened from the home page: its picture, what it is,
-/// and the one thing to do with it. Technical facts stay in the inspector,
-/// which Show Info opens beside it.
+/// One video's own page, opened from its 查看详情 and from a card that cannot
+/// play yet: its picture, what it is, and the one thing to do with it.
+/// Technical facts stay in the inspector, which Show Info opens beside it.
 struct DetailPage: View {
     let itemID: UUID
     let browse: BrowseModel
@@ -13,9 +12,6 @@ struct DetailPage: View {
     @ObservedObject var positions: PlaybackPositionStore
     /// Runs a menu entry; moving to the Trash asks first in the window.
     let run: (BrowseItemEntry) -> Void
-    @State private var facts = DetailFileFacts()
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
     @EnvironmentObject private var localizer: Localizer
 
     private var item: MoongateCore.LibraryItem? { workspace.item(for: itemID) }
@@ -32,10 +28,17 @@ struct DetailPage: View {
                     )
                     let processing = main == .progress || main == .paused ? workspace.processing(for: itemID) : nil
                     VStack(alignment: .leading, spacing: Spacing.xxl) {
-                        hero(
-                            card, item: item, main: main, windowHeight: window.size.height,
-                            hasContentBelow: processing != nil
-                        )
+                        // The home page's picture, the same component (12-16).
+                        HeroBanner(
+                            card: card, subtitles: DetailWording.subtitles(item, localizer: localizer),
+                            height: DetailMetrics.heroHeight(
+                                windowHeight: window.size.height, hasContentBelow: processing != nil
+                            )
+                        ) {
+                            mainArea(card, main: main)
+                        } accessory: {
+                            EmptyView()
+                        }
                         if let processing {
                             stepList(processing, item: item)
                                 .padding(.horizontal, Layout.contentInset)
@@ -50,7 +53,6 @@ struct DetailPage: View {
         .toolbar(removing: .title)
         // Esc and ⌘[ go back one page, to where the page was opened from.
         .onExitCommand { browse.goBack() }
-        .task(id: videoURL) { facts = await DetailFileFacts.read(videoURL) }
     }
 
     private var videoURL: URL? { item.flatMap { BrowseModel.coverVideoURL(for: $0, in: workspace) } }
@@ -71,69 +73,6 @@ struct DetailPage: View {
 
     private var actions: BrowseItemActions { browse.itemActions(for: [itemID]) }
 
-    // MARK: Picture
-
-    private func hero(
-        _ card: ItemCard, item: MoongateCore.LibraryItem, main: DetailMainAction, windowHeight: CGFloat,
-        hasContentBelow: Bool
-    ) -> some View {
-        let isCompact = windowHeight < HomeMetrics.compactHeroBelow
-        return ZStack(alignment: .bottomLeading) {
-            HeroPicture(coverURL: card.coverURL, videoFileURL: card.videoFileURL)
-                // The picture carries on under the sidebar and the toolbar.
-                .backgroundExtensionEffect()
-                .overlay {
-                    // Only the picture is dark; the rest of the page follows
-                    // the system's appearance. The text on it is always white.
-                    LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
-                        .allowsHitTesting(false)
-                }
-                .accessibilityHidden(true)
-
-            details(card, main: main, isCompact: isCompact)
-                .padding(Layout.contentInset)
-                .background {
-                    if reduceTransparency || contrast == .increased {
-                        RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
-                            .fill(.black.opacity(0.85))
-                            .padding(Spacing.md)
-                    }
-                }
-                .environment(\.colorScheme, .dark)
-        }
-        .frame(height: DetailMetrics.heroHeight(windowHeight: windowHeight, hasContentBelow: hasContentBelow))
-        .frame(maxWidth: .infinity)
-    }
-
-    private func details(_ card: ItemCard, main: DetailMainAction, isCompact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: isCompact ? Spacing.sm : Spacing.md) {
-            Text(card.title)
-                .font(isCompact ? .title.bold() : .largeTitle.bold())
-                .lineLimit(2)
-                .foregroundStyle(.white)
-                .accessibilityAddTraits(.isHeader)
-            HStack(spacing: Spacing.md) {
-                Text(DetailWording.infoLine(
-                    site: card.site, duration: facts.duration, addedAt: card.addedAt, localizer: localizer
-                ))
-                .lineLimit(1)
-                if let badge = facts.badge {
-                    Text(badge)
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, Spacing.sm)
-                        .padding(.vertical, Spacing.xxs)
-                        .overlay { RoundedRectangle(cornerRadius: Radius.control).strokeBorder(.white.opacity(0.6)) }
-                }
-            }
-            .font(.callout)
-            .foregroundStyle(.white.opacity(0.85))
-
-            mainArea(card, main: main)
-                .padding(.top, Spacing.xs)
-        }
-        .frame(maxWidth: 600, alignment: .leading)
-    }
-
     // MARK: Main button
 
     @ViewBuilder
@@ -144,22 +83,22 @@ struct DetailPage: View {
                 // Making a copy with burned-in subtitles: the video plays meanwhile.
                 if card.activity != nil { progress(card) }
                 if let problem { problemLine(problem, symbol: "exclamationmark.triangle.fill") }
-                HStack(alignment: .top, spacing: Spacing.lg) {
+                HStack(spacing: Spacing.lg) {
                     playButton(card)
-                    roundButtons(card, main: main)
+                    moreButton(main: main)
                 }
             }
         case .progress:
             HStack(alignment: .center, spacing: Spacing.lg) {
                 progress(card)
-                roundButtons(card, main: main)
+                moreButton(main: main)
             }
         case .paused:
             VStack(alignment: .leading, spacing: Spacing.md) {
                 progress(card)
                 HStack(spacing: Spacing.lg) {
                     actionButton(.resume)
-                    roundButtons(card, main: main)
+                    moreButton(main: main)
                 }
             }
         case .subtitleQuestion:
@@ -169,24 +108,25 @@ struct DetailPage: View {
                         .foregroundStyle(.white)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                HStack(spacing: Spacing.md) {
+                // Two answers of the same weight, as tall as "…" beside them.
+                HStack(spacing: Spacing.lg) {
                     Button(localizer.t(L.PlatformSubtitles.useOwn)) {
                         workspace.choosePlatformSubtitle(.platform, itemID: itemID)
                     }
+                    .buttonStyle(HeroGlassCapsuleButtonStyle())
                     Button(localizer.t(L.PlatformSubtitles.useAI)) {
                         workspace.choosePlatformSubtitle(.ai, itemID: itemID)
                     }
-                    roundButtons(card, main: main)
+                    .buttonStyle(HeroGlassCapsuleButtonStyle())
+                    moreButton(main: main)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
             }
         case .problem(let message, let fix):
             VStack(alignment: .leading, spacing: Spacing.md) {
                 problemLine(message, symbol: card.status.symbol)
                 HStack(spacing: Spacing.lg) {
                     if let fix { actionButton(fix) }
-                    roundButtons(card, main: main)
+                    moreButton(main: main)
                 }
             }
         case .missingFile:
@@ -194,7 +134,7 @@ struct DetailPage: View {
                 problemLine(localizer.t(L.Library.videoMovedDetail), symbol: "questionmark.folder")
                 HStack(spacing: Spacing.lg) {
                     actionButton(.locateFile)
-                    roundButtons(card, main: main)
+                    moreButton(main: main)
                 }
             }
         case .waiting(let status, let text, let start):
@@ -202,16 +142,16 @@ struct DetailPage: View {
                 LibraryStatusLabel(status: status, text: text, lineLimit: 2)
                 HStack(spacing: Spacing.lg) {
                     if let start { actionButton(start) }
-                    roundButtons(card, main: main)
+                    moreButton(main: main)
                 }
             }
         case .action(let action):
             HStack(spacing: Spacing.lg) {
                 actionButton(action)
-                roundButtons(card, main: main)
+                moreButton(main: main)
             }
         case .none:
-            roundButtons(card, main: main)
+            moreButton(main: main)
         }
     }
 
@@ -221,7 +161,8 @@ struct DetailPage: View {
         ResumeButton(card: card, localizer: localizer) { browse.open(itemID) }
     }
 
-    /// A fix or another card action in the main button's place.
+    /// A fix or another card action in the main button's place: the same
+    /// white capsule as Play, all white.
     private func actionButton(_ action: LibraryWorkspaceModel.ItemAction) -> some View {
         Button {
             browse.perform(action, on: itemID)
@@ -232,9 +173,8 @@ struct DetailPage: View {
                 ),
                 systemImage: LibraryDisplay.actionSymbol(action)
             )
-            .foregroundStyle(.black)
         }
-        .modifier(DetailMainButtonStyle())
+        .buttonStyle(HeroCapsuleButtonStyle(fraction: nil))
     }
 
     /// The reason is read, so it is white; only the symbol is orange.
@@ -272,41 +212,23 @@ struct DetailPage: View {
         .accessibilityElement(children: .combine)
     }
 
-    // MARK: Round buttons
+    // MARK: "…"
 
-    /// From Beginning (only when Play goes on where it was left), Pin, and
-    /// "…" with what the page shows nowhere else.
-    private func roundButtons(_ card: ItemCard, main: DetailMainAction) -> some View {
-        let actions = actions
+    /// Everything else, Play from Beginning and Pin included (12-16): the
+    /// video's own menu less what the page already shows.
+    @ViewBuilder
+    private func moreButton(main: DetailMainAction) -> some View {
         let menu = DetailMenu.actions(actions, main: main)
-        let isPinned = card.isPinned
-        return HStack(spacing: Spacing.md) {
-            if case .play = main, actions.entry(.playFromBeginning) != nil {
-                roundButton(L.Library.playFromBeginning, systemImage: "gobackward") {
-                    browse.open(itemID, fromBeginning: true)
-                }
-            }
-            roundButton(isPinned ? L.Library.unpin : L.Library.pin, systemImage: isPinned ? "pin.slash" : "pin") {
-                workspace.setPinned(!isPinned, itemID: itemID)
-            }
-            if !BrowseItemMenu.groups(menu).isEmpty {
-                MoreMenuButton(title: localizer.t(L.Models.moreActions), diameter: HeroButtonMetrics.capsuleHeight) {
-                    BrowseItemMenu(
-                        actions: menu,
-                        componentsOutdated: { workspace.componentsAreOutdated(for: $0) },
-                        shareURL: { browse.fileURL(for: $0) },
-                        run: run
-                    )
-                }
+        if !BrowseItemMenu.groups(menu).isEmpty {
+            MoreMenuButton(title: localizer.t(L.Models.moreActions), diameter: HeroButtonMetrics.capsuleHeight) {
+                BrowseItemMenu(
+                    actions: menu,
+                    componentsOutdated: { workspace.componentsAreOutdated(for: $0) },
+                    shareURL: { browse.fileURL(for: $0) },
+                    run: run
+                )
             }
         }
-    }
-
-    /// As tall as the capsule beside it.
-    private func roundButton(_ key: String, systemImage: String, action: @escaping () -> Void) -> some View {
-        RoundGlassButton(
-            title: localizer.t(key), systemImage: systemImage, diameter: HeroButtonMetrics.capsuleHeight, action: action
-        )
     }
 
     // MARK: Steps
@@ -355,18 +277,6 @@ struct DetailPage: View {
     }
 }
 
-/// The white main button for a fix or another action on a video's page;
-/// Play is `ResumeButton`, the same size.
-struct DetailMainButtonStyle: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-            .tint(.white)
-            .controlSize(.extraLarge)
-    }
-}
-
 /// The video's height on the page. With nothing under it, as for most
 /// videos, the picture fills the window rather than leave an empty band;
 /// with the steps of a task under it, it leaves them room.
@@ -378,24 +288,4 @@ enum DetailMetrics {
 
     /// Room for "正在翻译字幕 · 剩余 3 分钟" and its percentage on one line.
     static let progressWidth: CGFloat = 360
-}
-
-/// What the page reads from the video file itself: its length and its size.
-struct DetailFileFacts: Equatable {
-    var duration: Double?
-    var badge: String?
-
-    static func read(_ url: URL?) async -> DetailFileFacts {
-        guard let url else { return DetailFileFacts() }
-        let asset = AVURLAsset(url: url)
-        var facts = DetailFileFacts()
-        if let duration = try? await asset.load(.duration).seconds, duration.isFinite, duration > 0 {
-            facts.duration = duration
-        }
-        if let track = try? await asset.loadTracks(withMediaType: .video).first,
-           let size = try? await track.load(.naturalSize) {
-            facts.badge = DetailWording.resolutionBadge(width: abs(size.width), height: abs(size.height))
-        }
-        return facts
-    }
 }

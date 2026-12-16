@@ -361,19 +361,26 @@ struct BrowseShell: View {
             let layout = homeLayout(browse)
             HomeView(
                 layout: layout,
-                // A card opens the video's page; its play button and the
-                // picture's Play play at once (D2). Up Next follows the row.
+                // A click on a card plays a video that plays here, as the grid
+                // does (D1); anything else opens the video's page, as 查看详情
+                // does. Up Next follows the row.
                 open: { id in
                     if let entry = adds.entry(id) {
                         openPendingAdd(entry)
+                    } else if HomeCardClick.playsAtOnce(
+                        primary: workspace.primaryAction(for: id),
+                        playback: workspace.fileStatus(for: id).embeddedPlayback
+                    ) {
+                        browse.open(id, upNext: layout.upNextOrder(containing: id))
                     } else {
                         browse.showDetail(id, upNext: layout.upNextOrder(containing: id))
                     }
                 },
                 play: { browse.open($0, upNext: layout.upNextOrder(containing: $0)) },
                 playFromBeginning: { browse.open($0, fromBeginning: true, upNext: layout.upNextOrder(containing: $0)) },
+                showDetail: { browse.showDetail($0, upNext: layout.upNextOrder(containing: $0)) },
                 menu: { AnyView(menu(for: [$0], browse)) },
-                showNeedsAttention: { workspace.sidebarDestination = .needsAttention },
+                subtitles: { workspace.item(for: $0).flatMap { DetailWording.subtitles($0, localizer: localizer) } },
                 showDestination: { workspace.sidebarDestination = $0 },
                 selectedID: browse.selection.count == 1 ? browse.selection.first : nil,
                 focusChanged: { selectOnHome($0, browse) }

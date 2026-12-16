@@ -225,8 +225,11 @@ final class DetailPageTests: XCTestCase {
             export: entries(.exportSubtitleFile, .exportBurnedVideo)
         )
         let menu = DetailMenu.actions(actions, main: .play(problem: nil))
-        XCTAssertEqual(menu.task.map(\.command), [.reprocess])
-        XCTAssertEqual(menu.file.map(\.command), [.copySourceLink, .revealInFinder])
+        // From Beginning and Pin are no longer round buttons beside Play (12-16).
+        XCTAssertEqual(menu.task.map(\.command), [.playFromBeginning, .reprocess])
+        XCTAssertEqual(menu.file.map(\.command), [.pin, .copySourceLink, .revealInFinder])
+        let pinned = BrowseItemActions(file: entries(.showInfo, .unpin, .share))
+        XCTAssertEqual(DetailMenu.actions(pinned, main: .play(problem: nil)).file.map(\.command), [.unpin])
         XCTAssertEqual(menu.removal.map(\.command), [.moveToTrash])
         XCTAssertEqual(menu.export.map(\.command), [.exportSubtitleFile, .exportBurnedVideo], "Export is in …")
 
@@ -274,7 +277,7 @@ final class DetailPageTests: XCTestCase {
 
     // MARK: Wording
 
-    func testTheInfoLineSaysSiteLengthAndDate() {
+    func testTheInfoLineSaysSiteLengthAndSubtitles() {
         let localizer = Localizer(language: .zhHans)
         XCTAssertEqual(DetailWording.duration(24 * 60 + 10, localizer: localizer), "24 分钟")
         XCTAssertEqual(DetailWording.duration(72 * 60, localizer: localizer), "1 小时 12 分钟")
@@ -283,16 +286,40 @@ final class DetailPageTests: XCTestCase {
         XCTAssertNil(DetailWording.duration(0, localizer: localizer))
         XCTAssertNil(DetailWording.duration(.nan, localizer: localizer))
 
-        let date = Date(timeIntervalSince1970: 1_800_000_000)
-        let day = date.formatted(date: .abbreviated, time: .omitted)
+        // As the iPhone's line (12-16); the date added is on the cards, not here.
         XCTAssertEqual(
-            DetailWording.infoLine(site: "YouTube", duration: 1440, addedAt: date, localizer: localizer),
-            "YouTube · 24 分钟 · \(day)"
+            DetailWording.infoLine(site: "YouTube", duration: 49 * 60, subtitles: "简体中文字幕", localizer: localizer),
+            "YouTube · 49 分钟 · 简体中文字幕"
         )
-        XCTAssertEqual(DetailWording.infoLine(site: "", duration: nil, addedAt: date, localizer: localizer), day,
-                       "An imported video has no site; an unknown length is left out")
+        XCTAssertEqual(DetailWording.infoLine(site: "", duration: 3600, subtitles: "有字幕", localizer: localizer),
+                       "1 小时 · 有字幕", "An imported video has no site")
+        XCTAssertEqual(DetailWording.infoLine(site: "", duration: nil, subtitles: nil, localizer: localizer), "",
+                       "What is not known is left out")
         XCTAssertEqual(DetailWording.duration(72 * 60, localizer: Localizer(language: .en)), "1 hr 12 min")
         XCTAssertEqual(DetailWording.duration(72 * 60, localizer: Localizer(language: .zhHant)), "1 小時 12 分鐘")
+    }
+
+    func testTheSubtitlesAreNamedFromTheRecordAlone() throws {
+        func item(_ roles: [LibraryArtifactRole], mode: String?, target: String?) throws -> MoongateCore.LibraryItem {
+            let configuration = LibraryProcessingConfiguration(subtitleMode: mode, targetLanguage: target)
+            let artifacts = try roles.map { try LibraryArtifact(role: $0, relativePath: "Talk/\($0.rawValue)") }
+            let processing = ProcessingSummary(state: .completed, stage: .complete, progress: 1, configuration: configuration)
+            return MoongateCore.LibraryItem(
+                title: "Talk", versions: [LibraryVersion(number: 1, processing: processing, artifacts: artifacts)]
+            )
+        }
+        let translated = try item([.video, .translatedSubtitle, .subtitleDocument], mode: "srtOnly", target: "zh-Hans")
+        XCTAssertEqual(DetailWording.subtitles(translated, localizer: Localizer(language: .zhHans)), "简体中文字幕")
+        XCTAssertEqual(DetailWording.subtitles(translated, localizer: Localizer(language: .en)),
+                       "Simplified Chinese subtitles")
+        XCTAssertEqual(DetailWording.subtitles(translated, localizer: Localizer(language: .zhHant)), "簡體中文字幕")
+        let own = try item([.video, .sourceSubtitle, .subtitleDocument], mode: "burnOriginal", target: "zh-Hans")
+        XCTAssertEqual(DetailWording.subtitles(own, localizer: Localizer(language: .zhHans)), "有字幕",
+                       "The video's own language is not a choice worth naming")
+        XCTAssertNil(DetailWording.subtitles(try item([.video], mode: "off", target: "zh-Hans"),
+                                             localizer: Localizer(language: .zhHans)))
+        XCTAssertNil(DetailWording.subtitles(MoongateCore.LibraryItem(title: "Talk", versions: []),
+                                             localizer: Localizer(language: .zhHans)))
     }
 
     func testOnlyA4KPictureGetsAWord() {
@@ -308,6 +335,7 @@ final class DetailPageTests: XCTestCase {
         let keys = [
             L.Detail.minutes, L.Detail.hours, L.Detail.hoursMinutes, L.Detail.steps,
             L.Detail.stepDownload, L.Detail.stepConvert, L.Detail.stepRecognize, L.Detail.stepTranslate, L.Detail.stepBurn,
+            L.Detail.subtitlesInLanguage, L.Detail.hasSubtitles, L.Home.resume,
         ]
         for language in ResolvedLanguage.allCases {
             for key in keys {
@@ -360,7 +388,7 @@ final class DetailPageTests: XCTestCase {
         let shell = try source("Shell/BrowseShell.swift")
         // TV3b: both carry the row they came from, for the player's Up Next.
         XCTAssertTrue(shell.contains("browse.showDetail(id, upNext: layout.upNextOrder(containing: id))"),
-                      "A home card opens the video's page")
+                      "A home card that cannot play yet opens the video's page (D1)")
         XCTAssertTrue(shell.contains("play: { browse.open($0, upNext: layout.upNextOrder(containing: $0)) }"),
                       "The picture's Play plays at once")
         XCTAssertTrue(shell.contains(".navigationDestination(for: BrowseRoute.self)"))
@@ -378,17 +406,31 @@ final class DetailPageTests: XCTestCase {
 
         let page = try source("Detail/DetailPage.swift")
         XCTAssertTrue(page.contains(".onExitCommand { browse.goBack() }"))
-        XCTAssertTrue(page.contains(".backgroundExtensionEffect()"))
         XCTAssertTrue(page.contains("DetailMenu.actions(actions, main: main)"), "… holds the video's own menu")
         XCTAssertFalse(page.contains(".glassProminent"), "The main button is white, not the accent colour")
 
         let home = try source("Home/HomeView.swift")
         XCTAssertTrue(home.contains("if focus.section == .hero { play(focus.id) } else { open(focus.id) }"),
-                      "Return plays the picture and opens a card's page")
+                      "Return plays the picture and does what a click does on a card")
         XCTAssertTrue(home.contains("ResumeButton(card: card, localizer: localizer) { play(card.id) }"),
                       "The picture's Play plays at once")
-        XCTAssertTrue(home.contains("HeroPicture(coverURL: card.coverURL, videoFileURL: card.videoFileURL)"),
-                      "Home's picture is a frame of the video too")
+
+        // One picture for both pages (12-16): a frame of the video, extended
+        // under the sidebar and the toolbar with its darkening, so the part
+        // under the sidebar is as dark as the part beside it.
+        let banner = try source("Detail/HeroBanner.swift")
+        XCTAssertTrue(home.contains("HeroBanner(card: card, subtitles: subtitles(card.id), height: height)"))
+        XCTAssertTrue(page.contains("HeroBanner("))
+        XCTAssertFalse(page.contains("HeroPicture("), "Only the shared picture draws it")
+        XCTAssertFalse(home.contains("HeroPicture("))
+        XCTAssertTrue(banner.contains("coverURL: card.coverURL, videoFileURL: card.videoFileURL"))
+        let scrim = try XCTUnwrap(banner.range(of: ".overlay { HeroScrim() }"))
+        let extension_ = try XCTUnwrap(banner.range(of: ".backgroundExtensionEffect()"))
+        XCTAssertLessThan(scrim.lowerBound, extension_.lowerBound, "The darkening is extended with the picture")
+        // The main window is dark (12-16 D2): no page darkens itself.
+        for text in [banner, page, home] {
+            XCTAssertFalse(text.contains(".environment(\\.colorScheme, .dark)"))
+        }
 
         let workspace = try source("LibraryWorkspaceModel.swift")
         XCTAssertTrue(workspace.contains("guard page != .detail else { return NSSound.beep() }"), "⌘F has nothing to find there")

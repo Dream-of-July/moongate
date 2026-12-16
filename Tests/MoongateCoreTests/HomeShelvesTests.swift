@@ -174,15 +174,37 @@ final class HomeShelvesTests: XCTestCase {
                        "A link that could not be read still needs the person")
     }
 
+    /// The bar that led to Needs Attention is gone (12-16), so a page whose
+    /// every video needs the person says so rather than stay blank.
+    func testWhenEverythingNeedsThePersonThePageSaysSo() {
+        let failed = HomeShelves.build(cards: [card(1, added: 1, failed: true)], working: [], attention: [])
+        XCTAssertTrue(failed.onlyNeedsAttention)
+        XCTAssertTrue(HomeShelves.build(cards: [], working: [], attention: [], failedLinks: 1).onlyNeedsAttention)
+        XCTAssertFalse(HomeShelves.build(cards: [], working: [], attention: []).onlyNeedsAttention,
+                       "An empty library is the window's empty state")
+        XCTAssertFalse(HomeShelves.build(cards: library(), working: [], attention: [id(11)]).onlyNeedsAttention,
+                       "With anything to watch, only the sidebar counts them")
+        let working = HomeShelves.build(cards: [card(1, activity: running), card(2, failed: true)], working: [id(1)], attention: [])
+        XCTAssertFalse(working.onlyNeedsAttention, "The processing row is something to show")
+    }
+
     // MARK: Sizes
 
-    func testThePictureFitsTheSmallestWindowAndStopsGrowing() {
-        XCTAssertEqual(HomeMetrics.heroHeight(windowHeight: 560), 252)
-        XCTAssertEqual(HomeMetrics.heroHeight(windowHeight: 400), 240)
-        XCTAssertEqual(HomeMetrics.heroHeight(windowHeight: 2000), 520)
-        // 560 tall: picture, row title and one row of cards still fit under the toolbar.
+    /// D3 (12-16): the picture fills the first screen less the first row's
+    /// peek, never under 360. It replaces 12-14's 45 % between 240 and 520.
+    func testThePictureFillsTheFirstScreenAndTheFirstRowPeeksUnderIt() {
+        XCTAssertEqual(HomeMetrics.heroHeight(windowHeight: 848), 678)
+        XCTAssertEqual(HomeMetrics.heroHeight(windowHeight: 508), 360, "The smallest window, 560 less its toolbar")
+        XCTAssertEqual(HomeMetrics.heroHeight(windowHeight: 300), 360)
+        XCTAssertEqual(HomeMetrics.heroHeight(windowHeight: 2000), 1830, "No longer stops at 520")
+        // Under it, the row's title and the top of its cards: some, never the whole row.
         let card = HomeMetrics.cardWidth(available: 980 - 200 - 48, spacing: Spacing.xxl)
-        XCTAssertLessThan(HomeMetrics.heroHeight(windowHeight: 560) + 30 + CoverCell.height(forWidth: card), 560)
+        let title = Spacing.xxl + 30 + Spacing.lg
+        for page in [508, 848, 1400] as [CGFloat] {
+            let below = page - HomeMetrics.heroHeight(windowHeight: page)
+            XCTAssertGreaterThan(below, title + 40, "The cards' tops show at \(page)")
+            XCTAssertLessThan(below, title + CoverCell.height(forWidth: card), "Not the whole row at \(page)")
+        }
     }
 
     func testCardsLeaveHalfOfTheNextOneShowing() {

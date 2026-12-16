@@ -509,6 +509,8 @@ public enum L {
         public static let playerCannotOpen = "L.Library.PlayerCannotOpen"
         public static let playerFileMissing = "L.Library.PlayerFileMissing"
         public static let viewInfo = "L.Library.ViewInfo"
+        /// The item menus' way to a video's own page, now that a click plays it (D1).
+        public static let viewDetails = "L.Library.ViewDetails"
         public static let continueTask = "L.Library.ContinueTask"
         public static let awaitingConfirmation = "L.Library.AwaitingConfirmation"
         public static let continueTranslation = "L.Library.ContinueTranslation"
@@ -1123,6 +1125,8 @@ public enum L {
         public static let heroPage = "L.Home.HeroPage"
         public static let heroNext = "L.Home.HeroNext"
         public static let seeAll = "L.Home.SeeAll"
+        /// The picture's Play while part way; the capsule's solid part shows how much.
+        public static let resume = "L.Home.Resume"
     }
 
     /// A video's own page (TV2).
@@ -1136,6 +1140,10 @@ public enum L {
         public static let stepTranslate = "L.Detail.StepTranslate"
         public static let stepBurn = "L.Detail.StepBurn"
         public static let steps = "L.Detail.Steps"
+        /// The large picture's line: the language the subtitles were translated into.
+        public static let subtitlesInLanguage = "L.Detail.SubtitlesInLanguage"
+        /// The large picture's line: subtitles in the video's own language.
+        public static let hasSubtitles = "L.Detail.HasSubtitles"
     }
 
     /// The menu bar's Controls menu while a video plays (TV3a).
