@@ -186,6 +186,28 @@ final class MainWindowPresenterTests: XCTestCase {
         XCTAssertEqual(player.rate, 0)
     }
 
+    /// D2 (12-16): the main window is dark whatever the system's appearance,
+    /// from the moment its content joins it, before it first draws. The app,
+    /// and with it the Settings window and the About panel, follows the system.
+    func testTheMainWindowIsDarkAndTheOtherWindowsFollowTheSystem() {
+        let appAppearance = NSApplication.shared.appearance
+        XCTAssertNil(window.appearance)
+        window.contentView?.addSubview(MainWindowAppearanceView())
+        XCTAssertEqual(window.appearance?.name, .darkAqua, "Set as the content joins the window")
+
+        window.appearance = nil
+        let coordinator = WindowAccessor.Coordinator()
+        coordinator.adopt(window)
+        XCTAssertEqual(window.appearance?.name, .darkAqua, "And again whenever the window is adopted")
+
+        let settings = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: true
+        )
+        settings.isReleasedWhenClosed = false
+        XCTAssertNil(settings.appearance, "Another window follows the app")
+        XCTAssertEqual(NSApplication.shared.appearance, appAppearance, "The app keeps the system's appearance")
+    }
+
     func testCloseButtonHidesAndNeverCloses() {
         let coordinator = WindowAccessor.Coordinator()
         coordinator.adopt(window)

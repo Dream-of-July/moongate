@@ -353,11 +353,12 @@ private func abortAllTasks(_ model: ViewModel) {
 }
 
 /// 把 window.delegate 接到 Coordinator：关闭按钮只隐藏主窗口，任务继续进行。
+/// 主窗口也在这里固定成深色（`MainWindowAppearance`）。
 struct WindowAccessor: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSView {
-        let view = NSView()
+        let view = MainWindowAppearanceView()
         DispatchQueue.main.async {
             if let window = view.window { context.coordinator.adopt(window) }
         }
@@ -378,6 +379,7 @@ struct WindowAccessor: NSViewRepresentable {
 
         func adopt(_ window: NSWindow) {
             window.delegate = self
+            MainWindowAppearance.apply(to: window)
             presenter.attach(window)
         }
 
@@ -410,6 +412,30 @@ struct WindowAccessor: NSViewRepresentable {
         func windowDidFailToExitFullScreen(_ window: NSWindow) {
             presenter.windowDidFailToExitFullScreen()
         }
+    }
+}
+
+/// D2 (12-16): the main window is always dark, whatever the system's
+/// appearance, as HIG allows an app made for watching video. Only this
+/// window: the app keeps the system's appearance, so the Settings window and
+/// the About panel follow it. Sheets, popovers and menus opened from the main
+/// window inherit its appearance from AppKit.
+@MainActor
+enum MainWindowAppearance {
+    static let name: NSAppearance.Name = .darkAqua
+
+    static func apply(to window: NSWindow) {
+        guard window.appearance?.name != name else { return }
+        window.appearance = NSAppearance(named: name)
+    }
+}
+
+/// Darkens the window as the view joins it, before the window first draws,
+/// so a light system never shows a light frame at launch.
+final class MainWindowAppearanceView: NSView {
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if let newWindow { MainWindowAppearance.apply(to: newWindow) }
     }
 }
 
