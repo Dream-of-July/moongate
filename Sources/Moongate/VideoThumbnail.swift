@@ -66,9 +66,16 @@ struct VideoThumbnail: View {
     @ViewBuilder
     private var thumbnailContent: some View {
         if let thumbnailImage, ThumbnailCoverRequest.shows(loadedFor: loadedRequest, current: coverRequest) {
-            Image(nsImage: thumbnailImage)
-                .resizable()
-                .scaledToFill()
+            // The caller sets the frame; the picture only fills it. A cover
+            // that isn't 16:9 would otherwise size the view past its frame,
+            // and the hairline would follow the overflowing edges.
+            Color.clear
+                .overlay {
+                    Image(nsImage: thumbnailImage)
+                        .resizable()
+                        .scaledToFill()
+                }
+                .clipped()
         } else if isLoading, url != nil || videoFileURL != nil {
             // 有封面来源且加载中：轻量进度指示或安静底色，避免立刻闪现 film 占位。
             if showsProgressWhileLoading {

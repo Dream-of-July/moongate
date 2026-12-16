@@ -1197,11 +1197,18 @@ final class LibraryWorkspaceModel: ObservableObject {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.begin { [weak self] response in
+        let handler: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard response == .OK, let selectedURL = panel.url else { return }
             Task { @MainActor [weak self] in
                 self?.relinkMissingArtifact(for: itemID, selectedURL: selectedURL)
             }
+        }
+        // A sheet on the main window, as the import panel is, so it takes the
+        // window's dark look instead of the system's (12-16 D2).
+        if let window = NSApp.mainWindow ?? NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: handler)
+        } else {
+            panel.begin(completionHandler: handler)
         }
     }
 

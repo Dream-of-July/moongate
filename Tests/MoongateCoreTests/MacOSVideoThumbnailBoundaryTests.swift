@@ -18,6 +18,17 @@ final class MacOSVideoThumbnailBoundaryTests: XCTestCase {
         XCTAssertTrue(source.contains("Image(systemName: \"film\")"))
     }
 
+    func testThePictureFillsTheCallersFrameWithoutSizingIt() throws {
+        let source = try videoThumbnailSource()
+        // A cover that isn't 16:9 must not push the view past its frame: the
+        // image sits in an overlay of a flexible clear view, clipped to it.
+        let picture = try XCTUnwrap(source.range(of: "Image(nsImage: thumbnailImage)"))
+        let before = source[..<picture.lowerBound].suffix(120)
+        XCTAssertTrue(before.contains("Color.clear"), "the frame comes from the caller, not the picture")
+        XCTAssertTrue(before.contains(".overlay {"))
+        XCTAssertTrue(source[picture.upperBound...].prefix(200).contains(".clipped()"))
+    }
+
     func testUsesHairlineStrokeFromDesignTokens() throws {
         let source = try videoThumbnailSource()
         // 统一的 0.5pt 极细描边来自 design token（三处调用点视觉一致）。
