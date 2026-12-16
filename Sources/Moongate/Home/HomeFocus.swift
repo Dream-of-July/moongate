@@ -128,3 +128,18 @@ extension HomeMetrics {
         max(1, Int(((available + spacing) / (minimum + spacing)).rounded(.down)))
     }
 }
+
+/// What a click on a home card does (D1, 12-16): a video that plays here
+/// plays at once, as a double-click in the grid does; one with a task on it,
+/// a problem or a file that does not play here opens its page, where the one
+/// thing to do is. Return on a focused card does the same.
+enum HomeCardClick {
+    static func playsAtOnce(primary: LibraryWorkspaceModel.ItemAction?, playback: EmbeddedPlayback) -> Bool {
+        guard primary == .play else { return false }
+        switch playback {
+        // Not looked at yet: the player finds out, as it does from the grid.
+        case .supported, .softwareDecodable, .checking: return true
+        case .undecodable, .unavailable: return false
+        }
+    }
+}

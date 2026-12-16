@@ -44,8 +44,8 @@ struct HomeShelf: Identifiable, Equatable {
 /// What the home page shows, worked out from the library's cards alone, so
 /// the same library always gives the same page.
 struct HomeLayout: Equatable {
-    /// Videos and links that need the person. They are on no shelf; the bar
-    /// at the top leads to Needs Attention.
+    /// Videos and links that need the person. They are on no shelf; the
+    /// sidebar's Needs Attention leads to them.
     var attentionCount = 0
     /// The large picture's videos, at most `HomeShelves.heroLimit`.
     var hero: [ItemCard] = []
@@ -56,6 +56,10 @@ struct HomeLayout: Equatable {
 
     /// Nothing at all to show; the window's empty state takes over.
     var isEmpty: Bool { attentionCount == 0 && hero.isEmpty && shelves.isEmpty && grid.isEmpty }
+
+    /// Everything there is needs the person: the page says how many and
+    /// leads to them, rather than stay blank.
+    var onlyNeedsAttention: Bool { attentionCount > 0 && hero.isEmpty && shelves.isEmpty && grid.isEmpty }
 
     /// The row a video was opened from, for the player's Up Next: the first
     /// shelf that has it, else the grid. The large picture is no row.
@@ -202,14 +206,18 @@ enum HomeShelves {
 
 /// Sizes of the home page, from the window's size alone.
 enum HomeMetrics {
-    /// The picture takes 45 % of the window's height, between 240 and 520 pt.
-    static func heroHeight(windowHeight: CGFloat) -> CGFloat {
-        min(max(windowHeight * 0.45, 240), 520)
-    }
+    /// What shows of the first shelf under the picture: its title and the
+    /// top of its cards, which says the page goes on.
+    static let shelfPeek: CGFloat = 170
+    /// The picture is never lower, even in the smallest window (980 × 560).
+    static let minimumHeroHeight: CGFloat = 360
 
-    /// Below this the picture is a low banner with a smaller title, so the
-    /// first shelf is still on screen in the smallest window (980 × 560).
-    static let compactHeroBelow: CGFloat = 700
+    /// The picture fills the first screen less the shelf's peek (D3, 12-16;
+    /// it replaces 12-14's 45 % up to 520 pt). `windowHeight`: the page's
+    /// height under the toolbar.
+    static func heroHeight(windowHeight: CGFloat) -> CGFloat {
+        max(windowHeight - shelfPeek, minimumHeroHeight)
+    }
 
     /// Cards wide enough for their titles, and as many as fit with half of
     /// the next one showing, which says the row scrolls.

@@ -19,8 +19,10 @@ struct CoverCell<Controls: View>: View {
             cover
             VStack(alignment: .leading, spacing: Spacing.xxs) {
                 Text(card.title)
-                    .font(.callout.weight(.medium))
-                    .lineLimit(2)
+                    // 13 pt medium; two lines kept for every title, so the
+                    // status lines of a row stay level (12-16).
+                    .font(.body.weight(.medium))
+                    .lineLimit(2, reservesSpace: true)
                     // A link differs at its end, not its start.
                     .truncationMode(card.link == nil ? .tail : .middle)
                     .multilineTextAlignment(.leading)
@@ -70,7 +72,7 @@ struct CoverCell<Controls: View>: View {
     @ViewBuilder
     private var statusLine: some View {
         let label = LibraryStatusLabel(status: card.status, text: card.statusText(in: .cover))
-            .font(.caption)
+            .font(.subheadline)
             .monospacedDigit()
         // Most videos are finished; a symbol before each of them is noise.
         if card.status.isComplete {
@@ -87,8 +89,8 @@ struct CoverCell<Controls: View>: View {
 
 extension CoverCell where Controls == EmptyView {
     static var minimumWidth: CGFloat { 208 }
-    /// The cover is 16:9; below it is room for two lines of title and one of
-    /// status.
+    /// The cover is 16:9; below it is room for two lines of title (13 pt)
+    /// and one of status (11 pt), with a little to spare.
     static func height(forWidth width: CGFloat) -> CGFloat { (width * 9 / 16).rounded() + 66 }
 
     init(card: ItemCard, isSelected: Bool, isEmphasized: Bool) {

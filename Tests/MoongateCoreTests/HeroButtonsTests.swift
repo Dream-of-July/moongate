@@ -44,13 +44,14 @@ final class HeroButtonsTests: XCTestCase {
         )
     }
 
-    func testResumeSaysMinutesLeftAndPercentWatched() {
+    func testResumeIsShortAndVoiceOverSaysMinutesLeftAndPercent() {
         let localizer = Localizer(language: .zhHans)
-        // 54 minutes, 30 % watched: 37.8 minutes left, shown as 38.
+        // 54 minutes, 30 % watched: 37.8 minutes left, read as 38. The
+        // capsule's solid part shows how much; its words stay short (12-16).
         let button = ResumeButton(
             card: card(watched: PlaybackPosition(seconds: 972, duration: 3240, savedAt: Date())), localizer: localizer
         ) {}
-        XCTAssertEqual(button.title, "继续播放 · 剩 38 分钟")
+        XCTAssertEqual(button.title, "继续播放")
         XCTAssertEqual(button.accessibilityLabel, "继续播放，剩 38 分钟，已看 30%")
         XCTAssertEqual(button.fraction ?? 0, 0.3, accuracy: 0.0001)
 
@@ -58,7 +59,13 @@ final class HeroButtonsTests: XCTestCase {
             card: card(watched: PlaybackPosition(seconds: 972, duration: 3240, savedAt: Date())),
             localizer: Localizer(language: .en)
         ) {}
+        XCTAssertEqual(english.title, "Resume")
         XCTAssertEqual(english.accessibilityLabel, "Resume, 38 min left, 30% watched")
+        let traditional = ResumeButton(
+            card: card(watched: PlaybackPosition(seconds: 972, duration: 3240, savedAt: Date())),
+            localizer: Localizer(language: .zhHant)
+        ) {}
+        XCTAssertEqual(traditional.title, "繼續播放")
     }
 
     func testAVideoWithNoProgressShownIsPlainPlay() {
@@ -135,19 +142,29 @@ final class HeroButtonsTests: XCTestCase {
 
     private func size<V: View>(_ view: V) -> CGSize { NSHostingView(rootView: view).fittingSize }
 
-    private var systemCapsule: CGSize {
-        size(
-            Button {} label: { Label("继续播放 · 剩 38 分钟", systemImage: "play.fill") }
-                .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(.white).controlSize(.extraLarge)
-        )
+    func testPlayIsFortyPointsTallAndAtLeast160Wide() {
+        XCTAssertEqual(HeroButtonMetrics.capsuleHeight, 40)
+        XCTAssertEqual(HeroButtonMetrics.capsuleMinimumWidth, 160)
+        for fraction in [nil, 0.3] as [Double?] {
+            let play = size(ResumeButton(title: "播放", fraction: fraction, accessibilityLabel: "") {})
+            XCTAssertEqual(play, CGSize(width: 160, height: 40), "A short title keeps the capsule's width")
+            let resume = size(ResumeButton(title: "继续播放", fraction: fraction, accessibilityLabel: "") {})
+            XCTAssertEqual(resume.height, 40)
+            XCTAssertGreaterThanOrEqual(resume.width, 160)
+        }
+        let long = size(ResumeButton(title: "Resume Playback From Here", fraction: nil, accessibilityLabel: "") {})
+        XCTAssertEqual(long.height, 40)
+        XCTAssertGreaterThan(long.width, 160, "A longer title widens it rather than being cut")
     }
 
-    func testPlayKeepsTheExtraLargeCapsuleSize() {
-        XCTAssertEqual(systemCapsule.height, HeroButtonMetrics.capsuleHeight, "The constant follows the system's capsule")
-        for fraction in [nil, 0.3] as [Double?] {
-            let resume = size(ResumeButton(title: "继续播放 · 剩 38 分钟", fraction: fraction, accessibilityLabel: "") {})
-            XCTAssertEqual(resume, systemCapsule)
-        }
+    func testAFixAndTheSubtitleAnswersAreAsLargeAsPlay() {
+        let fix = size(
+            Button {} label: { Label("重新下载", systemImage: "arrow.clockwise") }
+                .buttonStyle(HeroCapsuleButtonStyle(fraction: nil))
+        )
+        XCTAssertEqual(fix, CGSize(width: 160, height: 40))
+        let answer = size(Button("用 AI 翻译") {}.buttonStyle(HeroGlassCapsuleButtonStyle()))
+        XCTAssertEqual(answer, CGSize(width: 160, height: 40))
     }
 
     func testTheMoreMenuIsAsBigAsTheButtonBesideIt() {
@@ -170,6 +187,10 @@ final class HeroButtonsTests: XCTestCase {
     func testThePictureTheVideosPageAndCardsShareTheButtons() throws {
         let home = try source("Home/HomeView.swift")
         let page = try source("Detail/DetailPage.swift")
+        // From Beginning and Pin are in "…" now (12-16): no round buttons on the picture.
+        XCTAssertFalse(page.contains("RoundGlassButton("), "Only Play and \"…\" on the picture")
+        XCTAssertTrue(page.contains("buttonStyle(HeroCapsuleButtonStyle(fraction: nil))"), "A fix is Play's capsule")
+        XCTAssertFalse(page.contains("DetailMainButtonStyle"))
         XCTAssertTrue(home.contains("ResumeButton(card: card, localizer: localizer) { play(card.id) }"))
         XCTAssertTrue(page.contains("ResumeButton(card: card, localizer: localizer) { browse.open(itemID) }"))
         XCTAssertFalse(page.contains(".frame(height: 3)"), "No separate line under the button")

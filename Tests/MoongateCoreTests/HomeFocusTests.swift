@@ -145,6 +145,41 @@ final class HomeFocusTests: XCTestCase {
         XCTAssertFalse(HomeFocusMap.returnsKeyboard(focus: card, selectedID: nil))
     }
 
+    // MARK: Click (D1, 12-16)
+
+    func testAClickPlaysAVideoThatPlaysHereAndOpensThePageOfAnyOther() {
+        let plays: [EmbeddedPlayback] = [.supported, .softwareDecodable(codec: "av01"), .checking]
+        for playback in plays {
+            XCTAssertTrue(HomeCardClick.playsAtOnce(primary: .play, playback: playback), "\(playback)")
+        }
+        // The player would only say it cannot; the page says why and what to do.
+        for playback in [EmbeddedPlayback.undecodable(codec: "vp09"), .undecodable(codec: nil), .unavailable] {
+            XCTAssertFalse(HomeCardClick.playsAtOnce(primary: .play, playback: playback), "\(playback)")
+        }
+        // A task on it, a problem or a missing file: its page has the one thing to do.
+        let others: [LibraryWorkspaceModel.ItemAction?] = [nil, .start, .pause, .resume, .retry, .locateFile, .login]
+        for primary in others {
+            XCTAssertFalse(HomeCardClick.playsAtOnce(primary: primary, playback: .supported), "\(String(describing: primary))")
+        }
+    }
+
+    func testAClickIsRoutedByTheShellAndTheCardsPageStaysWithinReach() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let view = try String(contentsOf: root.appendingPathComponent("Sources/Moongate/Home/HomeView.swift"), encoding: .utf8)
+        let shell = try String(contentsOf: root.appendingPathComponent("Sources/Moongate/Shell/BrowseShell.swift"), encoding: .utf8)
+        XCTAssertTrue(shell.contains("} else if HomeCardClick.playsAtOnce("), "Ready videos play at once")
+        XCTAssertTrue(shell.contains("browse.open(id, upNext: layout.upNextOrder(containing: id))"), "Up Next is the row")
+        XCTAssertTrue(shell.contains("browse.showDetail(id, upNext: layout.upNextOrder(containing: id))"))
+        XCTAssertTrue(shell.contains("openPendingAdd(entry)"), "A link being added still opens its fix")
+        XCTAssertFalse(shell.contains("showNeedsAttention:"), "No Needs Attention button on the page")
+        XCTAssertTrue(view.contains("Button(localizer.t(L.Library.viewDetails)) { showDetail(card.id) }"),
+                      "VoiceOver reaches the page a click no longer opens")
+        XCTAssertTrue(view.contains(".onTapGesture { open(card.id) }"))
+        XCTAssertTrue(view.contains("if focus.section == .hero { play(focus.id) } else { open(focus.id) }"),
+                      "Return does what a click does")
+    }
+
     /// What is wired in the views, which unit tests cannot press.
     func testTheHomePageTakesTheKeyboardAsOneStopAndItsFocusIsTheSelection() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -153,7 +188,7 @@ final class HomeFocusTests: XCTestCase {
         let shell = try String(contentsOf: root.appendingPathComponent("Sources/Moongate/Shell/BrowseShell.swift"), encoding: .utf8)
         XCTAssertTrue(view.contains(".focusable()\n            .focused($hasKeyboard)"), "The page is one Tab stop")
         XCTAssertTrue(view.contains(".onMoveCommand { move($0, in: map) }"))
-        XCTAssertTrue(view.contains(".onKeyPress(.return)"), "Return opens the focused card")
+        XCTAssertTrue(view.contains(".onKeyPress(.return)"), "Return acts on the focused card as a click does")
         XCTAssertFalse(view.contains("Button { open(card.id) } label: {\n            CoverCell"),
                        "Cards are not buttons, or Tab would stop on every one")
         XCTAssertTrue(view.contains("CoverCell(card: card, isSelected: isFocused"), "The grid's ring shows the focused card")

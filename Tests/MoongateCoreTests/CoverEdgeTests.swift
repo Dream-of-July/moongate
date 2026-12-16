@@ -85,8 +85,11 @@ final class CoverEdgeTests: XCTestCase {
     /// shelf leaves room for the ring its row would otherwise cut off.
     func testHomesPictureAndShelvesKeepTheirPartsApart() throws {
         let home = try source("Home/HomeView.swift")
+        let banner = try source("Detail/HeroBanner.swift")
         XCTAssertFalse(home.contains(".overlay(alignment: .bottomTrailing) { paging"))
-        XCTAssertTrue(home.contains("Spacer(minLength: 0)\n                paging"))
+        // The dots and Next are the shared picture's accessory, in the words' row.
+        XCTAssertNotNil(banner.range(of: #"Spacer\(minLength: 0\)\s*accessory\(\)"#, options: .regularExpression))
+        XCTAssertNotNil(home.range(of: #"accessory: \{\s*paging"#, options: .regularExpression))
         XCTAssertTrue(home.contains(".opacity(isHovered ? 1 : 0)"), "Next keeps its room")
         XCTAssertFalse(home.contains("if isHovered {"))
         XCTAssertTrue(home.contains(".contentMargins(.vertical, CoverFrame.ringGap, for: .scrollContent)"))

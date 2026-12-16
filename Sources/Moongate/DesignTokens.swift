@@ -4,8 +4,9 @@ import SwiftUI
 // 用 enum 命名空间 + 静态常量（SwiftUI 惯用写法，零运行时开销）。
 //
 // 取值贴合 macOS HIG：4pt 基准的间距刻度、16–20pt 内容边距、6–14pt 圆角。
-// 字号不进 token：一律用系统文本样式（.headline / .body / .caption 等），以吃到
-// Dynamic Type 与平台一致性。颜色用系统语义色，动画时长也不在此层。
+// 字号尽量用系统文本样式（.headline / .body / .caption 等）；只有系统样式给不了的
+// 几档（macOS 最大的 .largeTitle 才 26pt）放在 `FontSize` 里。颜色用系统语义色，
+// 动画时长也不在此层。
 
 /// 间距刻度（水平 / 垂直留白、行内间距、内容边距）。
 enum Spacing {
@@ -37,6 +38,12 @@ enum Thumbnail {
     static let cardHeight: CGFloat = 90
     static let rowWidth: CGFloat = 64     // 队列行缩略图（16:9）
     static let rowHeight: CGFloat = 36
+}
+
+/// 系统文本样式之外的字号（2026-12-16 界面大改）。
+enum FontSize {
+    static let heroTitle: CGFloat = 40    // 首页和详情页主视觉的标题，粗体，最多两行
+    static let shelfTitle: CGFloat = 20   // 首页货架标题，粗体
 }
 
 /// 极细描边线宽（缩略图 / 卡片从背景「浮起」用）。
