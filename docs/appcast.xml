@@ -8,14 +8,14 @@
         <description>Moongate macOS updates</description>
         <language>zh-cn</language>
         <item>
-            <title>Moongate 0.9.5</title>
-            <link>https://github.com/Dream-of-July/moongate/releases/tag/v0.9.5</link>
-            <sparkle:version>9500</sparkle:version>
-            <sparkle:shortVersionString>0.9.5</sparkle:shortVersionString>
+            <title>Moongate 1.0.0-beta.1</title>
+            <link>https://github.com/Dream-of-July/moongate/releases/tag/v1.0.0-beta.1</link>
+            <sparkle:version>9900</sparkle:version>
+            <sparkle:shortVersionString>1.0.0-beta.1</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>26.0.0</sparkle:minimumSystemVersion>
-            <pubDate>Mon, 14 Dec 2026 18:25:26 +0000</pubDate>
-            <enclosure url="https://github.com/Dream-of-July/moongate/releases/download/v0.9.5/Moongate-macOS-v0.9.5.zip"
-                sparkle:edSignature="bMniDJsigBVrWUs8FS/AM23tHTpX8Mi8r2glqN1jgaIKKW68IMJpPKZ3wLSazpfZi96wUqrIah20tjtodq3+CQ==" length="7812602"
+            <pubDate>Wed, 16 Dec 2026 06:37:37 +0000</pubDate>
+            <enclosure url="https://github.com/Dream-of-July/moongate/releases/download/v1.0.0-beta.1/Moongate-macOS-v1.0.0-beta.1.zip"
+                sparkle:edSignature="OOD+pukrZCKdnsmORPG87pNvYaPcS0/U8RU7VUg0OF8l1Klo/hbmKzqdAQJLuAWR1kGu4FyB8vc2dFRQtHboAw==" length="15093026"
                 type="application/zip" />
         </item>
     </channel>
