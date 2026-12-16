@@ -19,8 +19,9 @@ The last beta before 1.0. These are the changes finished after 0.9.5.
 
 ### Home, video pages and playback (macOS only)
 
-- A new Home page: one large picture, then rows for Continue Watching, In Progress, Recently Added and each tag. A small library shows one grid instead.
-- Clicking a video opens its own page: the picture, one main button (Play, Resume, Continue Translation and so on) and the rest under "…".
+- A new Home page: one large picture that almost fills the window, then rows for Continue Watching, In Progress, Recently Added and each tag. A small library shows one grid instead.
+- Clicking a video plays it. A video that isn't finished, has a problem or can't play on this Mac opens its own page instead: the picture, one main button (Resume, Continue Translation and so on) and the rest under "…". View Details, in the Video menu and in a video's "…" and right-click menus, opens that page for any video.
+- The main window is always dark. Settings and About follow the system appearance.
 - The sidebar folds away while a video plays. A new Controls menu and one Subtitles button; Now Playing in Control Center and the media keys work. At the end, Up Next offers the next video.
 - AV1 videos play in the app (needs dav1d from Homebrew and a Mac fast enough to decode them); otherwise they are converted first, as before.
 - Home works from the keyboard alone, and VoiceOver reads every item.
@@ -35,10 +36,23 @@ The last beta before 1.0. These are the changes finished after 0.9.5.
 - Needs Attention leaves the sidebar while it is empty.
 - ＋ can import videos from the Mac, and an empty library offers it too.
 - Recognition models show speed as bolts and accuracy as dots; Settings uses more icons and fewer explanation lines.
+- Covers that aren't 16:9 stay inside their thumbnails, and the buttons that appear on a card under the pointer sit above its watched line.
+
+### iPhone app
+
+You build and install it yourself with Xcode (see the README's iPhone section), then pair it with the iPhone button on the Mac's Home toolbar.
+
+- Always dark. Home opens on a tall row of featured videos that you swipe through.
+- Tap a video to play it; touch and hold it for more, such as Play from Beginning, Info and Mark as Watched.
+- Held upright, the player is laid out like Music: the picture on top, the controls and the transcript below. Turned sideways, the picture fills the screen and the controls fade after a moment.
+- One Subtitles menu with the same choices as the Mac. If subtitles can't be loaded, the player says so and offers Retry.
+- Adding a video uses the system Paste button, with menus for subtitles and quality.
+- An iPhone app older than the Mac asks you to install the new one, instead of asking again and again to confirm a paid step.
+- Watch history stays when the Mac removes the phone, and pairing with another Mac asks first.
 
 ### Interface (macOS only)
 
-- Settings has five pages with less text.
+- Settings has five pages, listed in a sidebar with icons, and less text.
 - ⌘Q asks first while a task is running.
 - Status wording is consistent: Not Started and Queued are told apart, and a task waiting for you offers only Continue Translation or Continue Recognition.
 - Context menus come in three groups; notices show above the picture during playback.
@@ -53,6 +67,7 @@ The last beta before 1.0. These are the changes finished after 0.9.5.
 - The app no longer reads the whole recognition model at every launch to check it.
 - Settings has a new Recognition page listing the recognition models: download one, switch to it, or delete it, and see how much space they take. Two larger models are new: Large v3 (most accurate, slower) and Large v3 Full (most accurate, slowest). A model that needs more memory than this Mac comfortably has says so.
 - Subtitles & Translation shows the model in use, with Manage… to open the Recognition page.
+- The first time you turn on local recognition, you pick a model before anything downloads.
 - A model a task still needs can't be deleted, and deleting all recognition files in Storage & Components says first when tasks still need them.
 - Reprocessing a video recognised on this Mac can use another model: the new version recognises the speech again, and edits to the earlier subtitles stay in the earlier version. The info panel says which model made the subtitles.
 - Add your own whisper.cpp model from a file (Recognition › Custom Models › Add…). The file is checked, copied into the app's models folder and can be used and deleted like the others. A file that isn't a whisper.cpp model is refused with a short note.
