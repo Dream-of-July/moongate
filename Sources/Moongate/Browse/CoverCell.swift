@@ -3,18 +3,16 @@ import MoongateCore
 import SwiftUI
 
 /// A cover with its title and one line of status. Content, so no glass.
-struct CoverCell: View {
+/// `controls` are the buttons a card shows under the pointer (Home); the
+/// grid has none. They sit on the cover's bottom edge, above its line.
+struct CoverCell<Controls: View>: View {
     let card: ItemCard
     let isSelected: Bool
     /// False while another pane has the keyboard, as in Finder.
     let isEmphasized: Bool
+    @ViewBuilder let controls: Controls
 
-    static let minimumWidth: CGFloat = 208
-    /// The cover is 16:9; below it is room for two lines of title and one of
-    /// status.
-    static func height(forWidth width: CGFloat) -> CGFloat { (width * 9 / 16).rounded() + 66 }
     @EnvironmentObject private var localizer: Localizer
-    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.md) {
@@ -49,40 +47,13 @@ struct CoverCell: View {
                     videoFileURL: card.videoFileURL, showsProgressWhileLoading: false
                 )
             }
-            .overlay(alignment: .bottom) { progress }
-            .overlay(alignment: .bottom) { watched }
+            .overlay(alignment: .bottom) { CoverBottomEdge(card: card) { controls } }
             .overlay(alignment: .topTrailing) { pin }
             .aspectRatio(16 / 9, contentMode: .fit)
             .modifier(CoverFrame(
                 ring: isEmphasized ? Color.accentColor : Color(nsColor: .unemphasizedSelectedContentBackgroundColor),
                 showsRing: isSelected
             ))
-    }
-
-    @ViewBuilder
-    private var progress: some View {
-        if let activity = card.activity {
-            ProgressView(value: activity.shownProgress)
-                .progressViewStyle(.linear)
-                .tint(activity.isPaused ? Color.secondary : Color.accentColor)
-                .padding(.horizontal, Spacing.lg)
-                .padding(.vertical, Spacing.sm)
-                // Increase Contrast: a darker strip so the bar stands out on any cover.
-                .background(.black.opacity(contrast == .increased ? 0.75 : 0.45))
-                .environment(\.colorScheme, .dark)
-        }
-    }
-
-    /// How far the video was watched: a thin white line, apart from a task's
-    /// bar, which takes its place while a task runs.
-    @ViewBuilder
-    private var watched: some View {
-        if card.showsWatchedProgress, let fraction = card.watched?.fraction {
-            WatchedProgressLine(fraction: fraction)
-                .padding(.horizontal, Spacing.md)
-                .padding(.bottom, Spacing.md)
-                .accessibilityHidden(true)
-        }
     }
 
     @ViewBuilder
@@ -111,6 +82,92 @@ struct CoverCell: View {
 
     private var accessibilityValue: String {
         BrowseAccessibility.coverValue(card, localizer: localizer)
+    }
+}
+
+extension CoverCell where Controls == EmptyView {
+    static var minimumWidth: CGFloat { 208 }
+    /// The cover is 16:9; below it is room for two lines of title and one of
+    /// status.
+    static func height(forWidth width: CGFloat) -> CGFloat { (width * 9 / 16).rounded() + 66 }
+
+    init(card: ItemCard, isSelected: Bool, isEmphasized: Bool) {
+        self.init(card: card, isSelected: isSelected, isEmphasized: isEmphasized) { EmptyView() }
+    }
+}
+
+/// What runs along the bottom of a cover at rest: a task's bar, else how far
+/// the video was watched, else nothing.
+enum CoverStrip: Equatable {
+    case none
+    case watched(Double)
+    case task(ItemCard.Activity)
+
+    init(_ card: ItemCard) {
+        if let activity = card.activity {
+            self = .task(activity)
+        } else if card.showsWatchedProgress, let fraction = card.watched?.fraction {
+            self = .watched(fraction)
+        } else {
+            self = .none
+        }
+    }
+
+    /// From the strip's bottom to the cover's: a task's bar runs to the edge,
+    /// a watched line and the buttons alone keep the corner inset.
+    var bottomInset: CGFloat {
+        if case .task = self { return 0 }
+        return Spacing.md
+    }
+}
+
+/// The bottom edge of a cover: the hover buttons stacked above its strip, so
+/// they never sit on the line or the bar, in one layout for every card.
+struct CoverBottomEdge<Controls: View>: View {
+    let strip: CoverStrip
+    @ViewBuilder let controls: Controls
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    init(strip: CoverStrip, @ViewBuilder controls: () -> Controls) {
+        self.strip = strip
+        self.controls = controls()
+    }
+
+    init(card: ItemCard, @ViewBuilder controls: () -> Controls) {
+        self.init(strip: CoverStrip(card), controls: controls)
+    }
+
+    var body: some View {
+        VStack(spacing: Spacing.sm) {
+            controls
+                .padding(.horizontal, Spacing.md)
+                .environment(\.colorScheme, .dark)
+            stripView
+        }
+        .padding(.bottom, strip.bottomInset)
+    }
+
+    @ViewBuilder
+    private var stripView: some View {
+        switch strip {
+        case .none:
+            EmptyView()
+        case .watched(let fraction):
+            // How far the video was watched: a thin white line; a task's bar
+            // takes its place while a task runs.
+            WatchedProgressLine(fraction: fraction)
+                .padding(.horizontal, Spacing.md)
+                .accessibilityHidden(true)
+        case .task(let activity):
+            ProgressView(value: activity.shownProgress)
+                .progressViewStyle(.linear)
+                .tint(activity.isPaused ? Color.secondary : Color.accentColor)
+                .padding(.horizontal, Spacing.lg)
+                .padding(.vertical, Spacing.sm)
+                // Increase Contrast: a darker strip so the bar stands out on any cover.
+                .background(.black.opacity(contrast == .increased ? 0.75 : 0.45))
+                .environment(\.colorScheme, .dark)
+        }
     }
 }
 

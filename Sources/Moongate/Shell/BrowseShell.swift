@@ -78,9 +78,9 @@ struct BrowseShell: View {
                     }
             }
             // Over the content, not the sidebar, so it is centred on what it is
-            // about. A video's page has the system's playback bar at the
-            // bottom, so there it hangs below the toolbar instead.
-            .overlay(alignment: FeedbackGlass.alignment(onPlayerPage: browse.page == .player)) {
+            // about. A video's page has its buttons at the bottom and the
+            // player its playback bar, so there it hangs below the toolbar.
+            .overlay(alignment: FeedbackGlass.alignment(on: browse.page)) {
                 FeedbackGlass(
                     workspace: workspace,
                     dropHint: DropHint.current(isLinkTargeted: isDropTargeted, isFileTargeted: isFileDropTargeted)

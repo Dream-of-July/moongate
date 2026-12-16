@@ -235,18 +235,23 @@ private struct HomeHero: View {
                 }
                 .accessibilityHidden(true)
 
-            details(card)
-                .padding(Layout.contentInset)
-                .background {
-                    if needsSolidBacking {
-                        RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
-                            .fill(.black.opacity(0.85))
-                            .padding(Spacing.md)
+            // One row, so a narrow window wraps the title before the dots
+            // could ever sit on it.
+            HStack(alignment: .bottom, spacing: Spacing.xxl) {
+                details(card)
+                    .background {
+                        if needsSolidBacking {
+                            RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                                .fill(.black.opacity(0.85))
+                                .padding(Spacing.md - Layout.contentInset)
+                        }
                     }
-                }
-                .environment(\.colorScheme, .dark)
+                Spacer(minLength: 0)
+                paging
+            }
+            .padding(Layout.contentInset)
+            .environment(\.colorScheme, .dark)
         }
-        .overlay(alignment: .bottomTrailing) { paging.padding(Layout.contentInset) }
         .frame(height: height)
         .frame(maxWidth: .infinity)
         .onHover { isHovered = $0 }
@@ -290,7 +295,8 @@ private struct HomeHero: View {
     }
 
     /// The dots are always there with more than one video; Next only while
-    /// the pointer is over the picture.
+    /// the pointer is over the picture. Its room is kept, so the title does
+    /// not wrap anew as the pointer comes and goes.
     @ViewBuilder
     private var paging: some View {
         if cards.count > 1 {
@@ -309,16 +315,18 @@ private struct HomeHero: View {
                         .accessibilityAddTraits(position == index ? .isSelected : [])
                     }
                 }
-                if isHovered {
-                    Button(localizer.t(L.Home.heroNext), systemImage: "chevron.forward") {
-                        shownID = cards[(index + 1) % cards.count].id
-                    }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.circle)
-                    .help(localizer.t(L.Home.heroNext))
-                    .environment(\.colorScheme, .dark)
+                Button(localizer.t(L.Home.heroNext), systemImage: "chevron.forward") {
+                    shownID = cards[(index + 1) % cards.count].id
                 }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .help(localizer.t(L.Home.heroNext))
+                .opacity(isHovered ? 1 : 0)
+                // Hidden, it keeps its room but is out of reach: no click,
+                // no Tab stop, nothing for VoiceOver.
+                .disabled(!isHovered)
+                .accessibilityHidden(!isHovered)
             }
         }
     }
@@ -357,6 +365,9 @@ private struct HomeShelfRow: View {
                     .scrollTargetLayout()
                 }
                 .contentMargins(.horizontal, Layout.contentInset, for: .scrollContent)
+                // The row clips: room for the ring and the hover highlight,
+                // which reach this far past the cover.
+                .contentMargins(.vertical, CoverFrame.ringGap, for: .scrollContent)
                 .scrollTargetBehavior(.viewAligned)
                 .scrollIndicators(.never)
                 // Along to the focused card, even one the lazy row has not made yet.
@@ -421,7 +432,7 @@ private struct HomeCard: View {
     @EnvironmentObject private var localizer: Localizer
 
     var body: some View {
-        CoverCell(card: card, isSelected: isFocused, isEmphasized: true)
+        CoverCell(card: card, isSelected: isFocused, isEmphasized: true) { buttons }
             .contentShape(.rect)
             // VoiceOver: pressing opens the page, as a click does; the buttons
             // that show on hover are actions, so they are never out of reach.
@@ -441,37 +452,6 @@ private struct HomeCard: View {
                     .fill(Color.primary.opacity(hover.isPointerInside ? (contrast == .increased ? 0.12 : 0.06) : 0))
                     .padding(-Spacing.xs)
             }
-            .overlay {
-                // While the "…" menu is open the pointer counts as gone; the
-                // buttons stay, or the menu would close the moment it opened.
-                if hover.showsButtons, card.link == nil {
-                    // In the cover's bottom corners, clear of the pin at its top:
-                    // play on the left, "…" on the right.
-                    GeometryReader { cell in
-                        if canPlay {
-                            RoundGlassButton(
-                                title: localizer.t(L.Library.play), systemImage: "play.fill",
-                                diameter: HeroButtonMetrics.cardButtonDiameter
-                            ) { play(card.id) }
-                            .padding(Spacing.md)
-                            .environment(\.colorScheme, .dark)
-                            .frame(
-                                width: cell.size.width, height: (cell.size.width * 9 / 16).rounded(),
-                                alignment: .bottomLeading
-                            )
-                        }
-                        MoreMenuButton(
-                            title: localizer.t(L.Models.moreActions), diameter: HeroButtonMetrics.cardButtonDiameter
-                        ) { menu(card.id) }
-                        .padding(Spacing.md)
-                        .environment(\.colorScheme, .dark)
-                        .frame(
-                            width: cell.size.width, height: (cell.size.width * 9 / 16).rounded(),
-                            alignment: .bottomTrailing
-                        )
-                    }
-                }
-            }
             .onHover { hover.pointer(inside: $0) }
             .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
                 hover.menuBegan()
@@ -480,6 +460,28 @@ private struct HomeCard: View {
                 hover.menuEnded()
             }
             .contextMenu { menu(card.id) }
+    }
+
+    /// Play on the left, "…" on the right, on the cover's bottom edge and above
+    /// its watched line or task bar, clear of the pin at its top. While the
+    /// "…" menu is open the pointer counts as gone; the buttons stay, or the
+    /// menu would close the moment it opened.
+    @ViewBuilder
+    private var buttons: some View {
+        if hover.showsButtons, card.link == nil {
+            HStack(spacing: 0) {
+                if canPlay {
+                    RoundGlassButton(
+                        title: localizer.t(L.Library.play), systemImage: "play.fill",
+                        diameter: HeroButtonMetrics.cardButtonDiameter
+                    ) { play(card.id) }
+                }
+                Spacer(minLength: 0)
+                MoreMenuButton(
+                    title: localizer.t(L.Models.moreActions), diameter: HeroButtonMetrics.cardButtonDiameter
+                ) { menu(card.id) }
+            }
+        }
     }
 
     /// A finished video with no task on it; anything else plays from its page.
