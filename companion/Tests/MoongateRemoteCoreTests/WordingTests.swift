@@ -57,19 +57,49 @@ final class WordingTests: XCTestCase {
 }
 
 final class WordingLanguageTests: XCTestCase {
-    func testModeNamesUseLanguages() {
-        XCTAssertEqual(RemoteWording.modeName(.original, original: "ja", translation: "zh-Hans"), "日语")
+    /// The Mac's words, with the translation named by its language: one set
+    /// for the player's menu, whatever the original is.
+    func testModeNamesUseTheMacWordsAndTheTargetLanguage() {
+        XCTAssertEqual(RemoteWording.modeName(.original, original: "ja", translation: "zh-Hans"), "原文")
         XCTAssertEqual(RemoteWording.modeName(.translation, original: "ja", translation: "zh-Hans"), "中文")
         XCTAssertEqual(RemoteWording.modeName(.original, original: nil, translation: nil), "原文")
         XCTAssertEqual(RemoteWording.modeName(.bilingual, original: "ja", translation: "zh"), "双语")
-        // Only one side known: that side still gets its language.
-        XCTAssertEqual(RemoteWording.modeName(.original, original: "ja", translation: nil), "日语")
+        XCTAssertEqual(RemoteWording.modeName(.off, original: "ja", translation: "zh"), "关闭")
+        // The original never takes its language's name.
+        XCTAssertEqual(RemoteWording.modeName(.original, original: "ja", translation: nil), "原文")
+        XCTAssertEqual(RemoteWording.modeName(.translation, original: "zh-Hans", translation: "en"), "英语")
+        // Translation language unknown: the Mac's 译文.
+        XCTAssertEqual(RemoteWording.modeName(.translation, original: "ja", translation: nil), "译文")
+    }
+
+    /// The menu as the player lists it, in the order it offers the modes.
+    func testTheSubtitleMenuReadsBilingualOriginalChineseOff() {
+        let modes: [SubtitleMode] = [.bilingual, .original, .translation, .off]
+        XCTAssertEqual(modes.map { RemoteWording.modeName($0, original: "en", translation: "zh-Hans") }, ["双语", "原文", "中文", "关闭"])
     }
 
     func testChineseToChineseKeepsTheTwoModesApart() {
         XCTAssertEqual(RemoteWording.modeName(.original, original: "zh-Hans", translation: "zh-Hant"), "原文")
-        XCTAssertEqual(RemoteWording.modeName(.translation, original: "zh-Hans", translation: "zh-Hant"), "译文")
+        // Both are 中文: the script names, as the Mac says them, tell them apart.
+        XCTAssertEqual(RemoteWording.modeName(.translation, original: "zh-Hans", translation: "zh-Hant"), "繁体中文")
+        XCTAssertEqual(RemoteWording.modeName(.translation, original: "zh-TW", translation: "zh-Hans"), "简体中文")
         XCTAssertEqual(RemoteWording.modeName(.original, original: "zh", translation: "zh-Hant"), "原文")
+        // A bare "zh" target says no script: back to 译文 rather than "中文" twice.
+        XCTAssertEqual(RemoteWording.modeName(.translation, original: "zh-Hant", translation: "zh"), "译文")
+    }
+
+    func testScriptNames() {
+        XCTAssertEqual(RemoteWording.scriptName("zh-Hans"), "简体中文")
+        XCTAssertEqual(RemoteWording.scriptName("zh-Hant-HK"), "繁体中文")
+        XCTAssertEqual(RemoteWording.scriptName("zh-CN"), "简体中文")
+        XCTAssertNil(RemoteWording.scriptName("zh"))
+        XCTAssertNil(RemoteWording.scriptName("ja"))
+    }
+
+    func testSubtitleWordsMatchTheMac() {
+        XCTAssertEqual(RemoteWording.subtitlesTitle, "字幕")
+        XCTAssertEqual(RemoteWording.subtitleSizeTitle, "字幕大小")
+        XCTAssertEqual(RemoteWording.transcriptTitle, "字幕稿")
     }
 
     func testResolutionNames() {

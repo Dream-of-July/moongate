@@ -124,7 +124,7 @@ public enum RemoteWording {
         infoLine(site: item.site, duration: item.duration, subtitles: item.subtitleTracks)
     }
 
-    /// Mode names, the same on both sides.
+    /// Mode names, the same on both sides (the Mac's 原文 / 译文 / 双语 / 关闭).
     public static func modeName(_ mode: SubtitleMode) -> String {
         switch mode {
         case .original: return "原文"
@@ -134,20 +134,42 @@ public enum RemoteWording {
         }
     }
 
-    /// Mode names with real languages where known, as the TV app lists
-    /// them: 双语 / 日语 / 中文 / 关闭. Falls back to `modeName(_:)`, also
-    /// when both sides read the same (简体 to 繁体 is "中文" twice).
+    /// The names the player's 字幕 menu lists: 双语 / 原文 / 中文 / 关闭.
+    /// The original is always 原文, as on the Mac; the translation is named
+    /// by the language it was translated into (`translationName`), and
+    /// falls back to 译文 when that is unknown.
     public static func modeName(_ mode: SubtitleMode, original: String?, translation: String?) -> String {
-        let originalName = original.flatMap(languageName)
-        let translationName = translation.flatMap(languageName)
-        guard originalName != translationName else { return modeName(mode) }
         switch mode {
-        case .original: return originalName ?? modeName(mode)
-        case .translation: return translationName ?? modeName(mode)
-        case .bilingual, .off: return modeName(mode)
+        case .translation: return translationName(translation, original: original) ?? modeName(mode)
+        case .original, .bilingual, .off: return modeName(mode)
         }
     }
 
-    /// The order modes are offered in.
+    /// The translation by its language: "中文", "英语". When the original is
+    /// that language too (简体 to 繁体), the Mac's script names keep the two
+    /// apart: "简体中文", "繁体中文". Nil when it cannot be told.
+    public static func translationName(_ translation: String?, original: String?) -> String? {
+        guard let translation, let name = languageName(translation) else { return nil }
+        guard let original, languageName(original) == name else { return name }
+        return scriptName(translation)
+    }
+
+    /// "简体中文" / "繁体中文", as the Mac names subtitle languages; nil for
+    /// a code that does not say which script.
+    public static func scriptName(_ code: String) -> String? {
+        let lower = code.lowercased()
+        guard lower.hasPrefix("zh") else { return nil }
+        if lower.contains("hant") || lower.hasSuffix("-tw") || lower.hasSuffix("-hk") || lower.hasSuffix("-mo") { return "繁体中文" }
+        if lower.contains("hans") || lower.hasSuffix("-cn") || lower.hasSuffix("-sg") { return "简体中文" }
+        return nil
+    }
+
+    /// The words around subtitles, the Mac's: the button and menu, the size
+    /// section in it, and the list of every line ("字幕稿").
+    public static let subtitlesTitle = "字幕"
+    public static let subtitleSizeTitle = "字幕大小"
+    public static let transcriptTitle = "字幕稿"
+
+    /// The order modes are offered in on the Mac.
     public static let modeOrder: [SubtitleMode] = [.original, .translation, .bilingual, .off]
 }
