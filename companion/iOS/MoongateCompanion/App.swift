@@ -56,6 +56,8 @@ struct MoongateCompanionApp: App {
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @State private var presenter = PlayerPresenter.shared
+    /// Where the status bar ends, for pages whose picture runs under it.
+    @State private var topInset: CGFloat = 0
 
     var body: some View {
         Group {
@@ -65,6 +67,16 @@ struct RootView: View {
                 MainTabs()
             }
         }
+        .environment(\.screenTopInset, topInset)
+        .background {
+            // Reaches under the status bar, so it reads the window's inset.
+            Color.clear
+                .ignoresSafeArea()
+                .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topInset = $0 }
+        }
+        // A video app: always dark, like the player and the TV app. Info.plist
+        // sets the same style, so the launch is dark too.
+        .preferredColorScheme(.dark)
         .alert(switchTitle, isPresented: Binding(
             get: { model.pendingInvite != nil },
             set: { if !$0 { model.answerPendingInvite(pair: false) } }
@@ -88,6 +100,9 @@ struct RootView: View {
                 PlayerScreen(controller: controller)
             }
         }
+        // One white tint so nothing turns system blue. Last, so the alerts
+        // and the player above get it too.
+        .tint(Theme.accent)
     }
 }
 

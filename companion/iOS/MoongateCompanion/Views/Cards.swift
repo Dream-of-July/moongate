@@ -98,16 +98,15 @@ extension AppModel {
     }
 
     /// "剩 12 分钟" from where playback would pick up; nil without a resume
-    /// point.
+    /// point. Read aloud only: on screen, progress is a fill or a line.
     func remainingWords(for item: RemoteItem) -> String? {
         guard let from = resumePoint(for: item), let duration = item.duration else { return nil }
         return RemoteWording.remaining(duration - from)
     }
 
-    /// The play button's words: "播放", or "继续播放 · 剩 47 分钟" when
-    /// playback picks up partway. Where the line is too long, show
-    /// `ViewThatFits { Text(playTitle(for:)); Text("继续播放") }`; VoiceOver
-    /// reads "继续播放" as the label and the time left as the value.
+    /// The old details page's play words, "继续播放 · 剩 47 分钟". The browse
+    /// pages no longer show minutes left (`PlayCapsule` fills instead); kept
+    /// only while `ItemDetailView` still calls it.
     func playTitle(for item: RemoteItem) -> String {
         guard resumePoint(for: item) != nil else { return "播放" }
         guard let left = remainingWords(for: item) else { return "继续播放" }
@@ -116,7 +115,7 @@ extension AppModel {
 }
 
 /// Which shelf a card sits on. Decides its grey line and its menu, and names
-/// the full list the shelf header opens.
+/// the full list the shelf's 全部 opens.
 enum ShelfKind: Hashable {
     case continueWatching, processing, recent, pinned
     case tag(String)
@@ -143,29 +142,66 @@ enum ShelfKind: Hashable {
     }
 }
 
-/// Pushes a detail page from code (a menu item cannot be a navigation link).
-/// Set by each tab's navigation stack.
-struct OpenItemAction {
-    let open: @MainActor (ItemRoute) -> Void
-    @MainActor func callAsFunction(_ route: ItemRoute) { open(route) }
+// MARK: - Tapping a video
+
+/// The video whose info sheet is up, and the card it was opened from, so the
+/// sheet grows out of that card.
+struct InfoTarget: Identifiable, Hashable {
+    let itemID: String
+    /// The zoom source on screen; nil to open without the zoom.
+    let sourceID: String?
+    var id: String { itemID }
 }
 
-extension EnvironmentValues {
-    @Entry var openItem: OpenItemAction? = nil
+/// What tapping a video does on the browse pages: it plays at once when it
+/// plays on this phone, and otherwise opens its info. One per tab; the tab's
+/// stack shows the info sheet and says why a start could not happen, so a
+/// tap is never silent.
+@MainActor
+@Observable
+final class ItemOpener {
+    /// Shared by every card on the tab, so a start outlives a closed menu.
+    let player = PlaybackLauncher()
+    /// The info sheet on screen.
+    var info: InfoTarget?
+    /// Why the video just tapped did not start.
+    var problem: String?
+
+    func open(_ item: RemoteItem, from sourceID: String?, model: AppModel) {
+        if item.canPlayOnPhone {
+            play(item, model: model)
+        } else {
+            showInfo(item, from: sourceID)
+        }
+    }
+
+    func play(_ item: RemoteItem, model: AppModel, from start: Double? = nil) {
+        // The video streams from the Mac: without it the player would only
+        // open onto an error.
+        guard model.isOnline else {
+            problem = model.link == .connecting ? "正在连接 Mac…" : model.offlineTitle
+            return
+        }
+        player.play(item, model: model, from: start)
+        if let message = player.message { problem = message }
+    }
+
+    func showInfo(_ item: RemoteItem, from sourceID: String?) {
+        info = InfoTarget(itemID: item.id, sourceID: sourceID)
+    }
 }
 
 // MARK: - Card
 
-/// A 16:9 picture, the title, and one grey line.
+/// A 16:9 picture with the watched line inside it, the title on up to two
+/// lines (always reserved, so a row lines up) and one grey line.
 struct ItemCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.itemZoomNamespace) private var zoomNamespace
     let item: RemoteItem
     /// Roughly how wide the card is drawn; picks the cover size to fetch.
     var width: CGFloat = 200
-    /// 继续观看 says how much is left instead of where the video is from.
-    var showsRemaining = false
-    /// The id the detail page zooms out of; nil for a card that pushes nothing.
+    /// The id the info sheet zooms out of; nil for a card that opens nothing.
     var sourceID: String? = nil
 
     var body: some View {
@@ -178,7 +214,6 @@ struct ItemCard: View {
                 .clipShape(.rect(cornerRadius: Theme.cardRadius))
                 .zoomSource(id: sourceID, in: zoomNamespace)
             VStack(alignment: .leading, spacing: 2) {
-                // Two lines are always reserved so a row of cards keeps one height.
                 Text(item.title)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
@@ -218,10 +253,10 @@ struct ItemCard: View {
         return f
     }
 
+    /// Where it is from and how long, or how far the Mac has got. Minutes
+    /// left are never written: the line in the picture shows them.
     private var caption: String {
-        if item.state != .ready { return item.statusWords }
-        if showsRemaining, let left = model.remainingWords(for: item) { return left }
-        return RemoteWording.infoLine(item)
+        item.state == .ready ? RemoteWording.infoLine(item) : item.statusWords
     }
 
     private var spokenValue: String {
@@ -231,6 +266,7 @@ struct ItemCard: View {
                 parts.append("已看完")
             } else if let f = model.positions.fraction(for: item.id), f > 0 {
                 parts.append("已看 \(max(1, Int((f * 100).rounded())))%")
+                if let left = model.remainingWords(for: item) { parts.append(left) }
             }
         }
         if !caption.isEmpty { parts.append(caption) }
@@ -238,8 +274,8 @@ struct ItemCard: View {
     }
 }
 
-private extension View {
-    /// Registers the picture as the place the detail page grows out of.
+extension View {
+    /// Registers the picture as the place the info sheet grows out of.
     @ViewBuilder
     func zoomSource(id: String?, in namespace: Namespace.ID?, radius: CGFloat = Theme.cardRadius) -> some View {
         if let id, let namespace {
@@ -264,71 +300,89 @@ struct PressableCard: ButtonStyle {
     }
 }
 
-/// A card that opens its detail page, with the long-press menu every card
-/// shares.
-struct ItemCardLink: View {
+/// A card that plays its video when tapped (or opens its info when it cannot
+/// play here), with the long-press menu every card shares.
+struct ItemCardButton: View {
+    @Environment(AppModel.self) private var model
+    @Environment(ItemOpener.self) private var opener: ItemOpener?
     let item: RemoteItem
     /// Unique per card on screen, e.g. "home.recent.<id>".
     let sourceID: String
     var kind: ShelfKind? = nil
     var width: CGFloat = 200
 
-    @State private var player = PlaybackLauncher()
-
-    private var route: ItemRoute { ItemRoute(itemID: item.id, sourceID: sourceID) }
-
     var body: some View {
-        NavigationLink(value: route) {
-            ItemCard(item: item, width: width, showsRemaining: kind == .continueWatching, sourceID: sourceID)
+        Button {
+            opener?.open(item, from: sourceID, model: model)
+        } label: {
+            ItemCard(item: item, width: width, sourceID: sourceID)
         }
         .buttonStyle(PressableCard())
-        .contextMenu { ItemMenu(item: item, route: route, kind: kind, player: player) }
+        .contextMenu { ItemMenu(item: item, sourceID: sourceID, kind: kind) }
+        .accessibilityHint(item.canPlayOnPhone ? "播放" : "查看信息")
     }
 }
 
-/// The long-press menu every video shares, on cards and in list rows.
+/// The long-press menu every video shares, on cards and in list rows: how
+/// to start it, its info, and marking it watched.
 struct ItemMenu: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.openItem) private var openItem
+    @Environment(ItemOpener.self) private var opener: ItemOpener?
     let item: RemoteItem
-    let route: ItemRoute
+    /// The card the info sheet grows out of.
+    var sourceID: String? = nil
     var kind: ShelfKind? = nil
-    /// Owned by the card or row, so a start outlives the closed menu.
-    let player: PlaybackLauncher
 
     var body: some View {
-        // Playing is offered only when it will work, so the menu never
-        // needs a place to explain a failure. With a resume point the two
-        // ways in are named apart, so nobody guesses where 播放 starts.
-        if item.canPlayOnPhone {
-            if model.resumePoint(for: item) != nil {
-                Button("继续播放", systemImage: "play") {
-                    player.play(item, model: model)
-                }
-                .disabled(!model.isOnline)
-                Button("从头播放", systemImage: "arrow.counterclockwise") {
-                    player.play(item, model: model, from: 0)
-                }
-                .disabled(!model.isOnline)
-            } else {
-                Button("播放", systemImage: "play") {
-                    player.play(item, model: model)
+        if let opener {
+            // Playing is offered only when it will work, so the menu never
+            // needs a place to explain a failure. With a resume point the two
+            // ways in are named apart, so nobody guesses where 播放 starts.
+            if item.canPlayOnPhone {
+                Section {
+                    if model.resumePoint(for: item) != nil {
+                        Button("继续播放", systemImage: "play.fill") {
+                            opener.play(item, model: model)
+                        }
+                        Button("从头播放", systemImage: "arrow.counterclockwise") {
+                            opener.play(item, model: model, from: 0)
+                        }
+                    } else {
+                        Button("播放", systemImage: "play.fill") {
+                            opener.play(item, model: model)
+                        }
+                    }
                 }
                 .disabled(!model.isOnline)
             }
+            Section {
+                Button("信息", systemImage: "info.circle") {
+                    opener.showInfo(item, from: sourceID)
+                }
+            }
         }
+        WatchedButtons(item: item, kind: kind)
+    }
+}
+
+/// Marking a video watched or not, and taking it off 继续观看 from there.
+struct WatchedButtons: View {
+    @Environment(AppModel.self) private var model
+    let item: RemoteItem
+    var kind: ShelfKind? = nil
+
+    var body: some View {
         if item.state == .ready {
-            if model.positions.isWatched(item.id) {
-                Button("标为未看", systemImage: "circle") { model.positions.clear(item.id) }
-            } else {
-                Button("标为已看", systemImage: "checkmark.circle") { model.positions.markWatched(item.id) }
+            Section {
+                if model.positions.isWatched(item.id) {
+                    Button("标为未看", systemImage: "circle") { model.positions.clear(item.id) }
+                } else {
+                    Button("标为已看", systemImage: "checkmark.circle") { model.positions.markWatched(item.id) }
+                }
+                if kind == .continueWatching {
+                    Button("从继续观看中移除", systemImage: "minus.circle") { model.positions.clear(item.id) }
+                }
             }
-            if kind == .continueWatching {
-                Button("从继续观看中移除", systemImage: "minus.circle") { model.positions.clear(item.id) }
-            }
-        }
-        if let openItem {
-            Button("查看详情", systemImage: "info.circle") { openItem(route) }
         }
     }
 }
@@ -337,27 +391,34 @@ struct ItemMenu: View {
 
 /// One video as a list row: a small 16:9 picture, the title, one grey line.
 /// For finding a known video, where a column scans faster than a grid.
-struct ItemRowLink: View {
+/// Tapping it does what tapping a card does.
+struct ItemRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(ItemOpener.self) private var opener: ItemOpener?
     @Environment(\.itemZoomNamespace) private var zoomNamespace
+    @Environment(\.dynamicTypeSize) private var typeSize
     let item: RemoteItem
     /// Unique per row on screen, e.g. "search.results.<id>".
     let sourceID: String
 
-    @State private var player = PlaybackLauncher()
-
     private static let thumbWidth: CGFloat = 120
-    private static let thumbRadius: CGFloat = 8
-
-    private var route: ItemRoute { ItemRoute(itemID: item.id, sourceID: sourceID) }
+    /// A card's corners once the picture is card-sized.
+    private var radius: CGFloat { typeSize.isAccessibilitySize ? Theme.cardRadius : 8 }
 
     var body: some View {
-        NavigationLink(value: route) {
-            HStack(spacing: 12) {
+        Button {
+            opener?.open(item, from: sourceID, model: model)
+        } label: {
+            // At the largest text sizes the words go under the picture, so
+            // they get the whole width.
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 12))
+            layout {
                 Color.clear
                     .aspectRatio(Theme.cardAspect, contentMode: .fit)
-                    .frame(width: Self.thumbWidth)
-                    .overlay { CoverImage(item: item, points: Self.thumbWidth) }
+                    .frame(width: typeSize.isAccessibilitySize ? nil : Self.thumbWidth)
+                    .overlay { CoverImage(item: item, points: typeSize.isAccessibilitySize ? 400 : Self.thumbWidth) }
                     .overlay(alignment: .bottom) {
                         // The same watched line the cards carry.
                         if item.state == .ready, let f = model.positions.fraction(for: item.id), f > 0 {
@@ -369,11 +430,12 @@ struct ItemRowLink: View {
                                 }
                         }
                     }
-                    .clipShape(.rect(cornerRadius: Self.thumbRadius))
-                    .zoomSource(id: sourceID, in: zoomNamespace, radius: Self.thumbRadius)
+                    .clipShape(.rect(cornerRadius: radius))
+                    .zoomSource(id: sourceID, in: zoomNamespace, radius: radius)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.title)
-                        .lineLimit(2)
+                        .foregroundStyle(.primary)
+                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
                     let line = item.state == .ready ? RemoteWording.infoLine(item) : item.statusWords
                     if !line.isEmpty {
                         Text(line)
@@ -382,17 +444,20 @@ struct ItemRowLink: View {
                             .lineLimit(1)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .contentShape(.rect)
         }
-        .contextMenu { ItemMenu(item: item, route: route, player: player) }
+        .contextMenu { ItemMenu(item: item, sourceID: sourceID) }
+        .accessibilityHint(item.canPlayOnPhone ? "播放" : "查看信息")
     }
 }
 
 // MARK: - Shelf
 
-/// A titled row of cards that snaps card by card. With a `kind`, the title
-/// opens the full list, but only when that list shows something the row
-/// does not: more videos, or enough of them to want a grid.
+/// A titled row of cards that snaps card by card. With a `kind`, a trailing
+/// 全部 opens the full list, but only when that list shows something the
+/// row does not: more videos, or enough of them to want a grid.
 struct Shelf: View {
     let title: String
     let items: [RemoteItem]
@@ -409,7 +474,7 @@ struct Shelf: View {
 
     private var key: String { sourceKey ?? kind?.sourceKey ?? "shelf.\(title)" }
 
-    /// The kind to open, when opening it is worth an arrow.
+    /// The kind to open, when opening it is worth a 全部.
     private var opens: ShelfKind? {
         guard let kind, items.count >= 3 || (total ?? items.count) > items.count else { return nil }
         return kind
@@ -422,7 +487,7 @@ struct Shelf: View {
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: Theme.cardSpacing) {
                     ForEach(items) { item in
-                        ItemCardLink(item: item, sourceID: "\(key).\(item.id)", kind: kind, width: 230)
+                        ItemCardButton(item: item, sourceID: "\(key).\(item.id)", kind: kind, width: 230)
                             // Four sevenths of the row: one card and most of
                             // the next, so the row plainly scrolls. Wider at
                             // the accessibility sizes, so titles keep a line's worth.
@@ -440,59 +505,41 @@ struct Shelf: View {
         }
     }
 
-    @ViewBuilder private var header: some View {
-        if let kind = opens {
-            NavigationLink(value: kind) {
-                HStack(spacing: 4) {
-                    Text(title)
-                        .font(.title3.bold())
-                        .foregroundStyle(.primary)
-                    Image(systemName: "chevron.right")
-                        .font(.subheadline.bold())
-                        .foregroundStyle(.secondary)
-                }
-                // A 44 pt target without pushing the rows apart.
-                .padding(.vertical, 10)
-                .contentShape(.rect)
-                .padding(.vertical, -10)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(title)
-            .accessibilityHint("查看全部")
-            .accessibilityAddTraits(.isHeader)
-        } else {
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            // Well under the featured title, so the page has one main thing.
             Text(title)
                 .font(.title3.bold())
+                .lineLimit(2)
                 .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            if let kind = opens {
+                NavigationLink(value: kind) {
+                    Text("全部")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        // A 44 pt target without pushing the rows apart.
+                        .padding(.vertical, 12)
+                        .padding(.horizontal, 10)
+                        .contentShape(.rect)
+                        .padding(.vertical, -12)
+                        .padding(.horizontal, -10)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("全部\(title)")
+            }
         }
     }
 }
 
 // MARK: - Grid
 
-/// A run of cards under an optional heading.
-struct ItemGroup: Identifiable {
-    var title: String?
-    var items: [RemoteItem]
-    var id: String { title ?? "" }
-}
-
-/// Two cards across on a phone; headings only where a group has a title.
+/// Two cards across on a phone, one at the accessibility sizes.
 struct ItemGrid: View {
-    let groups: [ItemGroup]
+    let items: [RemoteItem]
     /// Prefix of the cards' zoom source ids.
     let sourceKey: String
     var kind: ShelfKind? = nil
-
-    init(items: [RemoteItem], sourceKey: String, kind: ShelfKind? = nil) {
-        self.init(groups: [ItemGroup(title: nil, items: items)], sourceKey: sourceKey, kind: kind)
-    }
-
-    init(groups: [ItemGroup], sourceKey: String, kind: ShelfKind? = nil) {
-        self.groups = groups
-        self.sourceKey = sourceKey
-        self.kind = kind
-    }
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -506,19 +553,8 @@ struct ItemGrid: View {
             alignment: .leading,
             spacing: Theme.margin
         ) {
-            ForEach(groups) { group in
-                Section {
-                    ForEach(group.items) { item in
-                        ItemCardLink(item: item, sourceID: "\(sourceKey).\(item.id)", kind: kind, width: 190)
-                    }
-                } header: {
-                    if let title = group.title {
-                        Text(title)
-                            .font(.title3.bold())
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                }
+            ForEach(items) { item in
+                ItemCardButton(item: item, sourceID: "\(sourceKey).\(item.id)", kind: kind, width: 190)
             }
         }
         .padding(.horizontal, Theme.margin)

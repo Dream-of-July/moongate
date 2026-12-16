@@ -26,37 +26,77 @@ struct MainTabs: View {
     }
 }
 
-/// One tab's navigation: the pages every tab can push, the namespace its
-/// cards zoom in, and a way to push a detail page from a menu.
+/// One tab's navigation. Tapping a video plays it or opens its info as a
+/// sheet, so the only page a tab pushes is a shelf's full list: browse,
+/// then play, two levels at most.
 private struct BrowseStack<Root: View>: View {
+    @Environment(AppModel.self) private var model
     @Namespace private var namespace
     @State private var path = NavigationPath()
+    @State private var opener = ItemOpener()
     @ViewBuilder var root: Root
 
     var body: some View {
         NavigationStack(path: $path) {
             root
-                .navigationDestination(for: ItemRoute.self) { route in
-                    ItemDetailView(itemID: route.itemID)
-                        .navigationTransition(.zoom(sourceID: route.sourceID, in: namespace))
-                }
                 .navigationDestination(for: ShelfKind.self) { kind in
                     ShelfPage(kind: kind)
                 }
         }
-        // On the stack, not the root, so pushed pages get them too.
+        // On the stack, not the root, so the full lists get them too.
         .environment(\.itemZoomNamespace, namespace)
-        .environment(\.openItem, OpenItemAction { path.append($0) })
+        .environment(opener)
+        .sheet(item: $opener.info) { target in
+            infoSheet(target)
+        }
+        // While the sheet is up, the sheet says it instead.
+        .modifier(ProblemAlert(opener: opener, active: opener.info == nil))
+    }
+
+    /// The info sheet grows out of the card it was opened from.
+    @ViewBuilder
+    private func infoSheet(_ target: InfoTarget) -> some View {
+        let sheet = ItemInfoSheet(itemID: target.itemID)
+            .environment(opener)
+            .environment(\.itemZoomNamespace, namespace)
+            .modifier(ProblemAlert(opener: opener, active: true))
+        if let source = target.sourceID {
+            sheet.navigationTransition(.zoom(sourceID: source, in: namespace))
+        } else {
+            sheet
+        }
+    }
+}
+
+/// Why the video just tapped did not start. An alert can only come from the
+/// screen on top, so the tab and its info sheet each carry one and only one
+/// of them is active.
+private struct ProblemAlert: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let opener: ItemOpener
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        content.alert(opener.problem ?? "", isPresented: Binding(
+            get: { active && opener.problem != nil },
+            set: { if !$0 { opener.problem = nil } }
+        )) {
+            if case .offline = model.link, model.canRetry {
+                Button("重试") { model.connect() }
+            }
+            Button("好", role: .cancel) {}
+        }
     }
 }
 
 // MARK: - Shared chrome
 
 private extension View {
-    /// The toolbar and sheets 首页 and 资料库 share: add a video, the Mac's
-    /// state, and the offline line. `lead` is an extra button before them.
-    /// `offlineNotice` false where a picture runs under the bars: the page
-    /// says it under its Play button instead of covering the picture.
+    /// The toolbar and sheets 首页 and 资料库 share: add a video and the
+    /// Mac's state as one group, and the offline line. `lead` is an extra
+    /// button in its own group before them. `offlineNotice` false where a
+    /// picture runs under the bars: the page says it under its Play button
+    /// instead of covering the picture.
     func browseChrome(showingAdd: Binding<Bool>, offlineNotice: Bool = true, @ViewBuilder lead: () -> some View = { EmptyView() }) -> some View {
         modifier(BrowseChrome(showingAdd: showingAdd, offlineNotice: offlineNotice, lead: lead()))
     }
@@ -78,14 +118,14 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
                 // The extra button acts on the videos, so it waits for some.
                 if Lead.self != EmptyView.self, !model.items.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) { lead }
+                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
                 }
+                // Add and the Mac: the same size, one glass group.
                 if model.canAddVideos {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("添加视频", systemImage: "plus") { showingAdd = true }
                     }
                 }
-                // The Mac's state is a different kind of thing: its own capsule.
-                ToolbarSpacer(.fixed, placement: .topBarTrailing)
                 MacToolbar()
             }
             .sheet(isPresented: $showingAdd) { AddLinkSheet() }
@@ -138,23 +178,26 @@ private struct LibraryPlaceholder: View {
 // MARK: - Home
 
 /// What Home shows, worked out once per refresh from the library and the
-/// watch positions. The hero shows once: no shelf repeats it.
+/// watch positions: a few featured videos, then 继续观看, 正在处理 while the
+/// Mac works, 最近添加, and 置顶 once something is pinned. Tags are a filter
+/// in 资料库, not rows here.
 private struct HomeShelves {
     struct Row: Identifiable {
         let kind: ShelfKind
         let items: [RemoteItem]
-        /// How many videos its full list holds, the hero left out.
+        /// How many videos its full list holds.
         let total: Int
         var id: ShelfKind { kind }
     }
 
-    /// Up to this many ready videos, Home is one grid instead of shelves.
-    static let gridLimit = 8
+    static let featuredLimit = 5
+    /// The most cards a row holds; its 全部 has the rest.
+    static let rowLimit = 20
 
-    let hero: RemoteItem?
+    /// The featured pages: the video last left part way, then the newest,
+    /// each with a picture and playable on this phone.
+    let featured: [RemoteItem]
     let rows: [Row]
-    /// A small library: every ready video but the hero, under 最近添加.
-    let grid: [RemoteItem]
     private let resumable: [RemoteItem]
     private let processing: [RemoteItem]
     private let ready: [RemoteItem]
@@ -172,31 +215,25 @@ private struct HomeShelves {
         self.processing = processing
         self.resumable = resumable
 
-        // The hero needs a picture and has to play on this phone.
-        let featured = (resumable + ready).first { $0.coverRevision != nil && $0.canPlayOnPhone }
-        hero = featured
-        let rest = ready.filter { $0.id != featured?.id }
+        var featured: [RemoteItem] = []
+        for item in Array(resumable.prefix(1)) + ready
+        where featured.count < Self.featuredLimit && item.coverRevision != nil && item.canPlayOnPhone
+            && !featured.contains(where: { $0.id == item.id }) {
+            featured.append(item)
+        }
+        self.featured = featured
 
+        // The rows are lists to find things in: each holds all of its kind,
+        // featured or not.
         var rows: [Row] = []
-        let continuing = resumable.filter { $0.id != featured?.id }
-        if !continuing.isEmpty { rows.append(Row(kind: .continueWatching, items: continuing, total: continuing.count)) }
-        if !processing.isEmpty { rows.append(Row(kind: .processing, items: processing, total: processing.count)) }
-
-        guard ready.count > Self.gridLimit else {
-            grid = rest
-            self.rows = rows
-            return
+        func add(_ kind: ShelfKind, _ items: [RemoteItem]) {
+            guard !items.isEmpty else { return }
+            rows.append(Row(kind: kind, items: Array(items.prefix(Self.rowLimit)), total: items.count))
         }
-        grid = []
-        rows.append(Row(kind: .recent, items: Array(rest.prefix(12)), total: rest.count))
-        // Short shelves are noise; everything is still under 最近添加.
-        let pinned = rest.filter(\.isPinned)
-        if pinned.count >= 3 { rows.append(Row(kind: .pinned, items: pinned, total: pinned.count)) }
-        let tags = Set(rest.flatMap(\.tags)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        for tag in tags {
-            let tagged = rest.filter { $0.tags.contains(tag) }
-            if tagged.count >= 3 { rows.append(Row(kind: .tag(tag), items: tagged, total: tagged.count)) }
-        }
+        add(.continueWatching, resumable)
+        add(.processing, processing)
+        add(.recent, ready)
+        add(.pinned, ready.filter(\.isPinned))
         self.rows = rows
     }
 
@@ -220,161 +257,58 @@ private struct HomeShelves {
 struct HomeView: View {
     @Environment(AppModel.self) private var model
     @State private var showingAdd = false
-    /// The featured picture has scrolled out from under the toolbar buttons.
+    /// The featured page's words have scrolled up to the toolbar buttons.
     @State private var pastHero = false
 
     var body: some View {
         let shelves = HomeShelves(model: model)
+        let hasHero = !shelves.featured.isEmpty
         Group {
             if model.items.isEmpty {
                 LibraryPlaceholder { showingAdd = true }
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: Theme.sectionSpacing) {
-                        if let hero = shelves.hero {
-                            // A new featured video starts with a clean play state.
-                            HomeHero(item: hero).id(hero.id)
+                    VStack(alignment: .leading, spacing: 0) {
+                        if hasHero {
+                            HeroCarousel(items: shelves.featured)
                         }
-                        ForEach(shelves.rows) { row in
-                            Shelf(title: row.kind.title, items: row.items, total: row.total, kind: row.kind)
+                        VStack(alignment: .leading, spacing: Theme.sectionSpacing) {
+                            ForEach(shelves.rows) { row in
+                                Shelf(title: row.kind.title, items: row.items, total: row.total, kind: row.kind)
+                            }
                         }
-                        if !shelves.grid.isEmpty {
-                            // Everything is already here, so the heading opens nothing.
-                            ItemGrid(
-                                groups: [ItemGroup(title: ShelfKind.recent.title, items: shelves.grid)],
-                                sourceKey: ShelfKind.recent.sourceKey, kind: .recent
-                            )
-                        }
+                        // The first row starts where the blur is nearly gone.
+                        .padding(.top, hasHero ? -HeroCarousel.fade / 2 : 0)
                     }
                     .padding(.bottom, Theme.sectionSpacing)
                 }
                 // The featured picture starts at the top of the screen, under
-                // the status bar and the two toolbar buttons, as on a TV app.
-                .ignoresSafeArea(edges: shelves.hero == nil ? [] : .top)
+                // the status bar and the toolbar buttons, as on a TV app.
+                .ignoresSafeArea(edges: hasHero ? .top : [])
                 .onScrollGeometryChange(for: Bool.self) { geo in
+                    // About when the title under the picture reaches the
+                    // buttons: the picture's height, less the bar's.
                     let scrolled = geo.contentOffset.y + geo.contentInsets.top
-                    return scrolled > geo.containerSize.width / Theme.cardAspect
+                    return scrolled > geo.containerSize.width / Theme.cardAspect - 40
                 } action: { _, past in
                     withAnimation(.easeInOut(duration: 0.2)) { pastHero = past }
                 }
-                // As on the details page: a soft fade while the picture is under
-                // the buttons, a solid bar once titles would scroll under them.
-                .scrollEdgeEffectStyle(shelves.hero != nil && !pastHero ? .soft : .hard, for: .top)
+                // Nothing over the picture while it is under the bars: the
+                // dark blur already carries the status bar. Once the words
+                // would run under the buttons, a solid bar.
+                .scrollEdgeEffectHidden(hasHero && !pastHero, for: .top)
+                .scrollEdgeEffectStyle(hasHero ? .hard : .automatic, for: .top)
                 .refreshable { await model.pullToRefresh() }
             }
         }
-        // The hero is the page's title; without one the page needs a name.
-        .navigationTitle(shelves.hero == nil ? "首页" : "")
-        .navigationBarTitleDisplayMode(shelves.hero == nil ? .large : .inline)
-        .browseChrome(showingAdd: $showingAdd, offlineNotice: shelves.hero == nil)
+        // The picture is the page's title; once it has gone the bar names the page.
+        .navigationTitle(hasHero && !pastHero ? "" : "首页")
+        .navigationBarTitleDisplayMode(hasHero ? .inline : .large)
+        .browseChrome(showingAdd: $showingAdd, offlineNotice: !hasHero)
     }
 }
 
-/// The featured video: its picture whole, its name, and Play.
-private struct HomeHero: View {
-    @Environment(AppModel.self) private var model
-    let item: RemoteItem
-
-    @State private var player = PlaybackLauncher()
-    /// Smallest height of the Play label; grows with text size.
-    @ScaledMetric(relativeTo: .headline) private var glyphSide: CGFloat = 34
-
-    private var route: ItemRoute { ItemRoute(itemID: item.id, sourceID: "home.hero.\(item.id)") }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            // The width offered sets the size; the picture only fills it, so
-            // nothing here depends on the image or on the scroll view's width.
-            // The cover is the way into the details: no second button for it.
-            NavigationLink(value: route) {
-                ItemArtwork(item: item, sourceID: route.sourceID)
-            }
-            .buttonStyle(PressableCard())
-            // The title follows right below; saying it here too reads it twice.
-            .accessibilityLabel("查看详情")
-
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.title)
-                        .font(.title2.bold())
-                        .lineLimit(2)
-                        .accessibilityAddTraits(.isHeader)
-                    let info = RemoteWording.infoLine(item)
-                    if !info.isEmpty {
-                        Text(info)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                actions
-                // Why Play is grey, in Play's own place: the page has no
-                // top notice while the picture runs under the bars.
-                if let note = player.message {
-                    Text(note)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                } else if !model.isOnline {
-                    OfflineLine()
-                }
-            }
-            .padding(.horizontal, Theme.margin)
-        }
-    }
-
-    private var actions: some View {
-        let resumes = model.resumePoint(for: item) != nil
-        let short = resumes ? "继续播放" : "播放"
-        return Button {
-            player.play(item, model: model)
-        } label: {
-            HStack(spacing: 8) {
-                if player.isStarting {
-                    ProgressView().tint(Color(.systemBackground))
-                } else {
-                    Image(systemName: "play.fill")
-                }
-                ViewThatFits(in: .horizontal) {
-                    Text(model.playTitle(for: item))
-                    Text(short)
-                }
-                .lineLimit(1)
-            }
-            .font(.headline)
-            .frame(maxWidth: .infinity, minHeight: glyphSide)
-        }
-        .primaryButton()
-        .frame(maxWidth: Theme.maxButtonWidth)
-        .disabled(!model.isOnline || player.isStarting)
-        .accessibilityLabel(short)
-        .accessibilityValue(model.remainingWords(for: item) ?? "")
-    }
-}
-
-/// A full-width 16:9 picture that the detail page can zoom out of. The
-/// system extends it, blurred, into the bars above, so the page starts at
-/// the top of the screen without cropping the picture.
-private struct ItemArtwork: View {
-    @Environment(\.itemZoomNamespace) private var zoomNamespace
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    let item: RemoteItem
-    let sourceID: String
-
-    var body: some View {
-        let box = Color.clear
-            .aspectRatio(Theme.cardAspect, contentMode: .fit)
-            .overlay { CoverImage(item: item, points: 430) }
-            .clipped()
-            .backgroundExtensionEffect(isEnabled: !reduceTransparency)
-        if let zoomNamespace {
-            box.matchedTransitionSource(id: sourceID, in: zoomNamespace)
-        } else {
-            box
-        }
-    }
-}
-
-/// The full list behind a shelf's title.
+/// The full list behind a shelf's 全部, or a tag from the search page.
 private struct ShelfPage: View {
     @Environment(AppModel.self) private var model
     let kind: ShelfKind
@@ -414,6 +348,8 @@ struct LibraryView: View {
     @Environment(AppModel.self) private var model
     @State private var filter = Filter.all
     @State private var sort = Sort.added
+    /// One tag to show, or every video.
+    @State private var tag: String?
     @State private var showingAdd = false
 
     var body: some View {
@@ -423,9 +359,12 @@ struct LibraryView: View {
                 LibraryPlaceholder { showingAdd = true }
             } else if shown.isEmpty {
                 ContentUnavailableView {
-                    Label("没有\(filter.rawValue)的视频", systemImage: "line.3.horizontal.decrease")
+                    Label(emptyTitle, systemImage: "line.3.horizontal.decrease")
                 } actions: {
-                    Button("清除筛选") { filter = .all }
+                    Button("清除筛选") {
+                        filter = .all
+                        tag = nil
+                    }
                 }
             } else {
                 ScrollView {
@@ -437,27 +376,75 @@ struct LibraryView: View {
             }
         }
         .navigationTitle("资料库")
+        // What the grid is narrowed to, under the title, while it shows
+        // something; an empty page says it itself.
+        .navigationSubtitle(shown.isEmpty ? "" : narrowedTo ?? "")
         .browseChrome(showingAdd: $showingAdd) { filterMenu }
+        .onChange(of: tags) { _, now in
+            // A tag no video has any more filters nothing.
+            if let tag, !now.contains(tag) { self.tag = nil }
+        }
     }
 
     private var filterMenu: some View {
         Menu {
-            Picker("显示", selection: $filter) {
-                ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
+            // Ticked rows rather than inline pickers: a menu shows the
+            // headings of plain sections only.
+            Section("显示") {
+                ForEach(Filter.allCases) { choice($0.rawValue, $0, in: $filter) }
             }
-            .pickerStyle(.inline)
-            Picker("排序", selection: $sort) {
-                ForEach(Sort.allCases) { Text($0.rawValue).tag($0) }
+            if !tags.isEmpty {
+                Section {
+                    // One row that opens the tags, its current one under it.
+                    Picker(selection: $tag) {
+                        Text("全部标签").tag(String?.none)
+                        ForEach(tags, id: \.self) { Text($0).tag(Optional($0)) }
+                    } label: {
+                        Text("标签")
+                        Text(tag ?? "全部")
+                    }
+                    .pickerStyle(.menu)
+                }
             }
-            .pickerStyle(.inline)
+            Section("排序") {
+                ForEach(Sort.allCases) { choice($0.rawValue, $0, in: $sort) }
+            }
         } label: {
             // Filled while a filter is on, so a short list explains itself.
-            Label("筛选和排序", systemImage: filter == .all ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+            Label("筛选和排序", systemImage: narrowedTo == nil ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
         }
+    }
+
+    /// One choice of several, ticked while it is the current one.
+    private func choice<Value: Hashable>(_ title: String, _ value: Value, in selection: Binding<Value>) -> some View {
+        Toggle(title, isOn: Binding(
+            get: { selection.wrappedValue == value },
+            set: { if $0 { selection.wrappedValue = value } }
+        ))
+    }
+
+    /// "未看 · 音乐": what the grid is narrowed to; nil when it shows all.
+    private var narrowedTo: String? {
+        let parts = [filter == .all ? nil : filter.rawValue, tag].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var emptyTitle: String {
+        switch (filter, tag) {
+        case (.all, let tag?): return "没有标签为“\(tag)”的视频"
+        case (_, nil): return "没有\(filter.rawValue)的视频"
+        default: return "没有符合筛选的视频"
+        }
+    }
+
+    /// Every tag in the library, by name.
+    private var tags: [String] {
+        Set(model.items.flatMap(\.tags)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     private var shown: [RemoteItem] {
         let filtered = model.items.filter { item in
+            if let tag, !item.tags.contains(tag) { return false }
             switch filter {
             case .all: return true
             case .unwatched: return item.state == .ready && !model.positions.isWatched(item.id)
@@ -499,7 +486,9 @@ struct SearchView: View {
                     ContentUnavailableView("没有找到“\(text)”", systemImage: "magnifyingglass")
                 } else {
                     List(results) { item in
-                        ItemRowLink(item: item, sourceID: "search.results.\(item.id)")
+                        ItemRow(item: item, sourceID: "search.results.\(item.id)")
+                            // No line between the search field and the first result.
+                            .listRowSeparator(item.id == results.first?.id ? .hidden : .automatic, edges: .top)
                     }
                     .listStyle(.plain)
                     .scrollDismissesKeyboard(.immediately)
@@ -513,7 +502,7 @@ struct SearchView: View {
         List {
             Section(ShelfKind.recent.title) {
                 ForEach(ready.prefix(6)) { item in
-                    ItemRowLink(item: item, sourceID: "search.recent.\(item.id)")
+                    ItemRow(item: item, sourceID: "search.recent.\(item.id)")
                 }
             }
             if !tags.isEmpty {
