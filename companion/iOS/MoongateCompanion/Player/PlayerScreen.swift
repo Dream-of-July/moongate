@@ -4,15 +4,16 @@ import os
 import SwiftUI
 import UIKit
 
-/// The player. Upright it is a watch page: the picture on top, then the
-/// title, the clock, the transport, the subtitle switch and the subtitles
-/// rolling like lyrics (or what to watch next); close, Picture in Picture
-/// and full screen sit in the picture's corners. Turned sideways the picture
-/// fills the screen and the controls float over it. One tree for both, so
-/// the picture keeps playing through a rotation. Always dark.
+/// The player. Upright it reads like Now Playing in Music: the picture on
+/// top with 收起 and "…" in its corners, then the title, the transcript in
+/// the middle like lyrics (or what to watch next), and at the bottom the
+/// timeline, the transport and one row with 字幕 and the transcript switch.
+/// Turned sideways the picture fills the screen and a tap brings the
+/// controls over it. One tree for both, so the picture keeps playing through
+/// a rotation. Always dark.
 struct PlayerScreen: View {
     let controller: PlayerController
-    /// Starts the videos offered under 接下来; it lives here so it outlasts
+    /// Starts the videos offered under 接着看; it lives here so it outlasts
     /// the video it replaces.
     @State private var launcher = PlaybackLauncher()
 
@@ -25,27 +26,40 @@ struct PlayerScreen: View {
     }
 }
 
+/// What a control tells the page: it was used, so the controls stay a while
+/// longer, or a menu opened or closed, so they stay while it is open.
+struct ControlsActivity {
+    var interacted: () -> Void = {}
+    var menu: (_ isOpen: Bool) -> Void = { _ in }
+}
+
 private struct PlayerPage: View {
     @Bindable var controller: PlayerController
     let launcher: PlaybackLauncher
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var controlsVisible = true
     @State private var hideTask: Task<Void, Never>?
+    /// A menu is open: the controls under it stay.
+    @State private var isMenuOpen = false
     @State private var fills = false
     @State private var skipFlash: SkipFlash?
     @State private var dragDown: CGFloat = 0
     @State private var stageWidth: CGFloat = 0
-    /// Top of the sideways control row, in screen points: subtitles stay
-    /// above it while the controls show.
+    /// Top of the sideways timeline, in screen points: subtitles stay above
+    /// it while the controls show.
     @State private var controlsTop: CGFloat?
-    /// The full-screen button locked the screen sideways (true) or upright
+    /// The full-screen item locked the screen sideways (true) or upright
     /// (false). Rotation goes back to the phone once the screen has turned
     /// and the phone is held the same way, so it never flips straight back.
     @State private var lockedLandscape: Bool?
     /// The first tap of a possible double tap and whether the controls
     /// showed before it, so a double tap leaves them as they were.
     @State private var lastTap: (date: Date, controlsWereVisible: Bool)?
+
+    /// Without a touch for this long while playing, the controls go.
+    private static let hideDelay: Duration = .seconds(3)
 
     var body: some View {
         GeometryReader { geo in
@@ -55,7 +69,7 @@ private struct PlayerPage: View {
                     .frame(height: landscape ? nil : min(geo.size.width * 9 / 16, geo.size.height * 0.4))
                     .frame(maxHeight: landscape ? .infinity : nil)
                 if !landscape {
-                    PortraitPanel(controller: controller, launcher: launcher)
+                    PortraitPanel(controller: controller, launcher: launcher, activity: activity)
                 }
             }
             .background { Backdrop(item: controller.item, landscape: landscape) }
@@ -64,6 +78,8 @@ private struct PlayerPage: View {
             .persistentSystemOverlays(landscape && !controlsVisible ? .hidden : .automatic)
             .onChange(of: landscape) {
                 releaseLockIfSettled(landscape: landscape)
+                // Turning the screen closes any open menu.
+                isMenuOpen = false
                 showControls()
             }
             .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
@@ -76,10 +92,15 @@ private struct PlayerPage: View {
             if playing { scheduleHide() } else { showControls(autoHide: false) }
         }
         // A pick from a menu keeps the controls up a little longer.
-        .onChange(of: controller.subtitleMode) { showControls() }
-        .onChange(of: controller.subtitleSize) { showControls() }
-        .onChange(of: controller.rate) { showControls() }
+        .onChange(of: controller.subtitleMode) { extendControls() }
+        .onChange(of: controller.subtitleSize) { extendControls() }
+        .onChange(of: controller.rate) { extendControls() }
+        .onChange(of: controller.showsTranscript) { extendControls() }
         .onChange(of: voiceOver) { showControls() }
+    }
+
+    private var activity: ControlsActivity {
+        ControlsActivity(interacted: { extendControls() }, menu: { menuChanged(isOpen: $0) })
     }
 
     // MARK: Picture
@@ -89,23 +110,27 @@ private struct PlayerPage: View {
         // Sideways the picture runs under the rounded corners and the island;
         // the controls and the subtitles stay clear of them.
         let insets = landscape ? safeArea : EdgeInsets()
+        let visible = controlsVisible || controller.failure != nil
+        // Upright with the transcript on, the line is read there: the
+        // picture does not show it a second time.
+        let drawsLines = landscape || !controller.isTranscriptShown
         return ZStack {
             GeometryReader { geo in
                 let bounds = CGRect(origin: .zero, size: geo.size)
                 let picture = PictureGeometry.rect(picture: controller.presentationSize, fallback: controller.file.video, in: geo.size, fills: fill)
-                let visible = picture.intersection(bounds)
+                let shown = picture.intersection(bounds)
                 ZStack {
                     Color.black
                     VideoSurface(controller: controller, fills: fill)
                     if controller.isPreparing {
-                        PosterFrame(item: controller.item, rect: visible)
+                        PosterFrame(item: controller.item, rect: shown)
                     }
                     SubtitleLayer(
                         // Out of sync while loading, hidden by the dimmed failure, absent in the small window.
-                        lines: controller.isPreparing || controller.failure != nil || controller.isPictureInPictureActive ? [] : controller.currentLines,
-                        area: visible,
-                        bottom: subtitleBottom(visible: visible, bounds: bounds, insets: insets, originY: geo.frame(in: .global).minY, landscape: landscape),
-                        maxWidth: min(visible.width * 0.92, bounds.width - insets.leading - insets.trailing - 16),
+                        lines: !drawsLines || controller.isPreparing || controller.failure != nil || controller.isPictureInPictureActive ? [] : controller.currentLines,
+                        area: shown,
+                        bottom: subtitleBottom(visible: shown, bounds: bounds, insets: insets, originY: geo.frame(in: .global).minY, landscape: landscape),
+                        maxWidth: min(shown.width * 0.92, bounds.width - insets.leading - insets.trailing - 16),
                         scale: controller.subtitleSize.scale
                     )
                 }
@@ -120,7 +145,7 @@ private struct PlayerPage: View {
                 Label("正在画中画播放", systemImage: "pip")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-            } else if controller.isLoading, !(landscape && controlsVisible) {
+            } else if controller.isLoading, !(landscape && visible) {
                 // Sideways with the controls up, the play button turns into the spinner instead.
                 Spinner()
             }
@@ -149,18 +174,19 @@ private struct PlayerPage: View {
             if landscape {
                 LandscapeControls(
                     controller: controller,
-                    visible: controlsVisible || controller.failure != nil,
+                    visible: visible,
+                    activity: activity,
                     close: close,
-                    exitFullScreen: { rotate(to: .portrait) },
-                    interacted: { showControls() },
+                    fullScreen: FullScreenItem(isOn: true) { rotate(to: .portrait) },
                     reportTop: { controlsTop = $0 }
                 )
             } else {
                 PortraitCorners(
                     controller: controller,
-                    visible: controlsVisible || controller.failure != nil,
+                    visible: visible,
+                    activity: activity,
                     close: close,
-                    enterFullScreen: {
+                    fullScreen: FullScreenItem(isOn: false) {
                         // Held sideways with rotation locked: turn the way the phone already faces.
                         rotate(to: UIDevice.current.orientation == .landscapeRight ? .landscapeLeft : .landscapeRight)
                     }
@@ -175,10 +201,11 @@ private struct PlayerPage: View {
 
     /// The lowest the last subtitle line may sit: the Mac's 5 % margin, at
     /// least 16 pt above the home indicator, and sideways above the
-    /// controls while they show (upright no control sits on the picture).
+    /// timeline while the controls show (upright no control sits on the
+    /// bottom of the picture).
     private func subtitleBottom(visible: CGRect, bounds: CGRect, insets: EdgeInsets, originY: CGFloat, landscape: Bool) -> CGFloat {
         var bottom = min(visible.maxY - visible.height * 0.05, bounds.maxY - insets.bottom - 16)
-        if landscape, controlsVisible, let top = controlsTop { bottom = min(bottom, top - originY - 8) }
+        if landscape, controlsVisible, let top = controlsTop { bottom = min(bottom, top - originY - 12) }
         return max(bottom, visible.minY)
     }
 
@@ -188,6 +215,9 @@ private struct PlayerPage: View {
     /// double tap puts them back as they were before the first, so
     /// skipping never flips them.
     private func tapped() {
+        // A tap reaching the picture means no menu is open (closing one
+        // takes the tap), whatever the last word from the menus was.
+        isMenuOpen = false
         let now = Date()
         if let last = lastTap, now.timeIntervalSince(last.date) < 0.35 {
             lastTap = nil
@@ -235,24 +265,41 @@ private struct PlayerPage: View {
     private func hideControls() {
         hideTask?.cancel()
         guard !voiceOver else { return }
-        withAnimation(.easeOut(duration: 0.2)) { controlsVisible = false }
+        withAnimation(fade) { controlsVisible = false }
     }
 
     private func showControls(autoHide: Bool = true) {
-        withAnimation(.easeOut(duration: 0.2)) { controlsVisible = true }
+        if !controlsVisible { withAnimation(fade) { controlsVisible = true } }
         if autoHide { scheduleHide() } else { hideTask?.cancel() }
     }
 
+    /// A control was used: the controls stay a while longer if they show.
+    /// Upright the row under the picture is always there, and using it does
+    /// not bring back the buttons on the picture.
+    private func extendControls() {
+        if controlsVisible { scheduleHide() }
+    }
+
+    /// Hides the controls once nothing has touched them for a while: not
+    /// while paused, scrubbing, a menu is open, something failed, or
+    /// VoiceOver is on (it needs them where it found them).
     private func scheduleHide() {
         hideTask?.cancel()
-        // VoiceOver needs the controls to stay where it found them.
-        guard !voiceOver else { return }
+        guard !voiceOver, !isMenuOpen else { return }
         hideTask = Task {
-            try? await Task.sleep(for: .seconds(3.5))
-            guard !Task.isCancelled, controller.intendsToPlay, controller.scrubTime == nil, controller.failure == nil else { return }
-            withAnimation(.easeOut(duration: 0.2)) { controlsVisible = false }
+            try? await Task.sleep(for: Self.hideDelay)
+            guard !Task.isCancelled, controller.intendsToPlay, controller.scrubTime == nil,
+                  controller.failure == nil, !isMenuOpen else { return }
+            withAnimation(fade) { controlsVisible = false }
         }
     }
+
+    private func menuChanged(isOpen: Bool) {
+        isMenuOpen = isOpen
+        if isOpen { hideTask?.cancel() } else { extendControls() }
+    }
+
+    private var fade: Animation { .easeOut(duration: reduceMotion ? 0.15 : 0.2) }
 
     // MARK: Actions
 
@@ -297,559 +344,7 @@ extension Logger {
     static let player = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Moongate", category: "player")
 }
 
-// MARK: - Upright
-
-/// Close in the picture's top-left corner, Picture in Picture and full
-/// screen in its top-right, as the TV app shows them upright. They come and
-/// go with a tap like the sideways controls, over a short shade that keeps
-/// them readable on a bright picture.
-private struct PortraitCorners: View {
-    let controller: PlayerController
-    let visible: Bool
-    let close: () -> Void
-    let enterFullScreen: () -> Void
-
-    var body: some View {
-        ZStack(alignment: .top) {
-            LinearGradient(colors: [.black.opacity(0.35), .clear], startPoint: .top, endPoint: .bottom)
-                .frame(height: 64)
-                .allowsHitTesting(false)
-            HStack(spacing: 10) {
-                // The picture is only ~220 pt tall: regular-size buttons leave it room.
-                GlassIconButton(symbol: "chevron.down", label: "关闭", size: .regular, action: close)
-                Spacer()
-                PictureInPictureButton(controller: controller, size: .regular)
-                GlassIconButton(symbol: "arrow.up.left.and.arrow.down.right", label: "全屏", size: .regular, action: enterFullScreen)
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-        }
-        .frame(maxHeight: .infinity, alignment: .top)
-        .opacity(visible ? 1 : 0)
-        .allowsHitTesting(visible)
-        .accessibilityHidden(!visible)
-    }
-}
-
-private struct PortraitPanel: View {
-    @Bindable var controller: PlayerController
-    let launcher: PlaybackLauncher
-
-    var body: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(controller.item.title)
-                        .font(.title3.bold())
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let site = controller.item.site {
-                        Text(site).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isHeader)
-
-                Scrubber(controller: controller)
-
-                HStack(spacing: 0) {
-                    Spacer()
-                    TransportButton(symbol: "gobackward.10", size: 26, label: "后退 10 秒") { controller.skip(by: -10) }
-                    Spacer()
-                    TransportButton(symbol: controller.intendsToPlay ? "pause.fill" : "play.fill", size: 40, label: controller.intendsToPlay ? "暂停" : "播放") { controller.togglePlay() }
-                    Spacer()
-                    TransportButton(symbol: "goforward.10", size: 26, label: "前进 10 秒") { controller.skip(by: 10) }
-                    Spacer()
-                }
-
-                SubtitleRow(controller: controller)
-            }
-            .padding(.horizontal, Theme.margin)
-            .padding(.top, 16)
-            .padding(.bottom, 12)
-
-            below
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    /// The space under the controls is never empty: the subtitles to read
-    /// along, or what to watch next when there are none to show.
-    @ViewBuilder private var below: some View {
-        if controller.isLoadingSubtitles, SubtitlePreferences.mode != .off {
-            ProgressView()
-        } else if controller.subtitleMode != .off, let subtitles = controller.subtitles, !subtitles.cues.isEmpty {
-            RollingSubtitles(controller: controller, subtitles: subtitles)
-        } else {
-            UpNext(current: controller.item, launcher: launcher)
-        }
-    }
-}
-
-/// The choice people reach for most, one tap away under the picture; size
-/// and speed sit one tap further, behind "…".
-private struct SubtitleRow: View {
-    @Bindable var controller: PlayerController
-
-    var body: some View {
-        HStack(spacing: 12) {
-            if controller.availableModes.count > 1 {
-                Picker("字幕", selection: $controller.subtitleMode) {
-                    ForEach(controller.availableModes, id: \.self) { Text(controller.modeName($0)).tag($0) }
-                }
-                .pickerStyle(.segmented)
-            } else {
-                Spacer()
-            }
-            OptionsMenu(controller: controller)
-        }
-    }
-}
-
-/// The subtitles as Apple Music shows lyrics: the line being spoken is
-/// bright and a little larger, the rest dim. It follows the video until the
-/// person scrolls away; tapping a line jumps there.
-private struct RollingSubtitles: View {
-    let controller: PlayerController
-    let subtitles: RemoteSubtitles
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var following = true
-    private let anchor = UnitPoint(x: 0.5, y: 0.3)
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 22) {
-                    ForEach(subtitles.cues.indices, id: \.self) { index in
-                        TranscriptLine(lines: controller.transcriptLines(at: index), current: index == controller.transcriptIndex) {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            following = true
-                            controller.seek(to: subtitles.cues[index].start + 0.01)
-                        }
-                        .id(index)
-                    }
-                }
-                .padding(.top, 32)
-                .padding(.bottom, 48)
-            }
-            .contentMargins(.horizontal, Theme.margin, for: .scrollContent)
-            .scrollIndicators(.hidden)
-            // Fixed fades, not a share of the height: a line leaving the top
-            // dissolves before it meets the subtitle switch.
-            .mask {
-                VStack(spacing: 0) {
-                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 32)
-                    Color.black
-                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 48)
-                }
-            }
-            .onScrollPhaseChange { _, phase in
-                if phase == .interacting, following { withAnimation(.easeOut(duration: 0.2)) { following = false } }
-            }
-            .onChange(of: controller.transcriptIndex) { _, index in
-                guard following, let index else { return }
-                scroll(proxy, to: index)
-            }
-            .onAppear {
-                if let index = controller.transcriptIndex { proxy.scrollTo(index, anchor: anchor) }
-            }
-            .overlay(alignment: .bottom) {
-                if !following {
-                    Button("回到当前句") {
-                        withAnimation(.easeOut(duration: 0.2)) { following = true }
-                        scroll(proxy, to: controller.transcriptIndex ?? 0)
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .buttonStyle(.glass)
-                    .padding(.bottom, 12)
-                    .transition(.opacity)
-                }
-            }
-        }
-    }
-
-    private func scroll(_ proxy: ScrollViewProxy, to index: Int) {
-        if reduceMotion {
-            proxy.scrollTo(index, anchor: anchor)
-        } else {
-            withAnimation(.smooth(duration: 0.45)) { proxy.scrollTo(index, anchor: anchor) }
-        }
-    }
-}
-
-private struct TranscriptLine: View {
-    let lines: [ShownLine]
-    let current: Bool
-    let action: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                    Text(line.text)
-                        .typesettingLanguage(line.language ?? Locale.Language(identifier: "und"), isEnabled: line.language != nil)
-                        .font(line.role == .main ? .title3.weight(.bold) : .body.weight(.medium))
-                        .foregroundStyle(line.role == .main ? HierarchicalShapeStyle.primary : .secondary)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .opacity(current ? 1 : 0.35)
-            .scaleEffect(current ? 1 : 0.94, anchor: .leading)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: current)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("从这句开始播放")
-        .accessibilityAddTraits(current ? .isSelected : [])
-    }
-}
-
-/// Other ready videos, the ones in progress first, then the newest unseen.
-/// Tapping one plays it in place of this one.
-private struct UpNext: View {
-    @Environment(AppModel.self) private var model
-    let current: RemoteItem
-    let launcher: PlaybackLauncher
-
-    var body: some View {
-        let items = Self.pick(from: model.items, excluding: current.id, positions: model.positions)
-        if !items.isEmpty {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("接着看")
-                        .font(.headline)
-                        .accessibilityAddTraits(.isHeader)
-                    ForEach(items) { item in
-                        Button { launcher.play(item, model: model) } label: {
-                            UpNextRow(item: item, progress: model.positions.position(for: item.id)?.fraction)
-                        }
-                        .buttonStyle(PressableCard())
-                    }
-                }
-                .padding(.vertical, 20)
-            }
-            .contentMargins(.horizontal, Theme.margin, for: .scrollContent)
-            .scrollIndicators(.hidden)
-        }
-    }
-
-    static func pick(from items: [RemoteItem], excluding id: String, positions: PositionStore) -> [RemoteItem] {
-        func rank(_ item: RemoteItem) -> Int {
-            if positions.position(for: item.id) != nil { return 0 }
-            return positions.isWatched(item.id) ? 2 : 1
-        }
-        let ready = items.filter { item in
-            guard item.id != id, item.state == .ready else { return false }
-            if case .play = PlaybackChoice.choose(files: item.files, decoders: DeviceInfo.decoders) { return true }
-            return false
-        }
-        return Array(ready.sorted { (rank($0), $1.addedAt) < (rank($1), $0.addedAt) }.prefix(6))
-    }
-}
-
-private struct UpNextRow: View {
-    let item: RemoteItem
-    let progress: Double?
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Color.clear
-                .aspectRatio(Theme.cardAspect, contentMode: .fit)
-                .overlay { CoverImage(item: item, points: 128) }
-                .overlay(alignment: .bottom) {
-                    if let progress, progress > 0 { WatchedLine(fraction: progress).padding(6) }
-                }
-                .clipShape(.rect(cornerRadius: Theme.cardRadius))
-                .frame(width: 128)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(item.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                Text(RemoteWording.infoLine(item))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .contentShape(.rect)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-// MARK: - Sideways
-
-private struct LandscapeControls: View {
-    @Bindable var controller: PlayerController
-    let visible: Bool
-    let close: () -> Void
-    let exitFullScreen: () -> Void
-    let interacted: () -> Void
-    let reportTop: (CGFloat) -> Void
-
-    var body: some View {
-        ZStack {
-            // A light dim plus deeper shades at the edges, as the system
-            // player does: white controls stay readable on a bright picture.
-            Color.black.opacity(0.3)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-            LinearGradient(stops: [.init(color: .black.opacity(0.55), location: 0), .init(color: .clear, location: 0.25), .init(color: .clear, location: 0.65), .init(color: .black.opacity(0.6), location: 1)], startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-            VStack(spacing: 0) {
-                // Window buttons on top, content buttons at the bottom, as in the system player.
-                HStack(spacing: 12) {
-                    GlassIconButton(symbol: "xmark", label: "关闭", action: close)
-                    Text(controller.item.title)
-                        .font(.headline)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    PictureInPictureButton(controller: controller)
-                    GlassIconButton(symbol: "arrow.down.right.and.arrow.up.left", label: "退出全屏", action: exitFullScreen)
-                }
-                Spacer(minLength: 0)
-                HStack(spacing: 48) {
-                    TransportButton(symbol: "gobackward.10", size: 34, label: "后退 10 秒") { controller.skip(by: -10); interacted() }
-                    TransportButton(symbol: controller.intendsToPlay ? "pause.fill" : "play.fill", size: 52, label: controller.intendsToPlay ? "暂停" : "播放", loading: controller.isLoading) { controller.togglePlay(); interacted() }
-                    TransportButton(symbol: "goforward.10", size: 34, label: "前进 10 秒") { controller.skip(by: 10); interacted() }
-                }
-                .shadow(color: .black.opacity(0.35), radius: 8)
-                // The failure message takes the middle of the screen.
-                .opacity(controller.failure == nil ? 1 : 0)
-                .allowsHitTesting(controller.failure == nil)
-                Spacer(minLength: 0)
-                VStack(spacing: 6) {
-                    HStack(spacing: 12) {
-                        Spacer()
-                        SubtitleMenu(controller: controller)
-                        OptionsMenu(controller: controller)
-                    }
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { reportTop($0) }
-                    Scrubber(controller: controller, onChange: interacted)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-        }
-        .opacity(visible ? 1 : 0)
-        .allowsHitTesting(visible)
-        .accessibilityHidden(!visible)
-    }
-}
-
-// MARK: - Shared parts
-
-/// A round system glass button holding one symbol.
-private struct GlassIconButton: View {
-    let symbol: String
-    let label: String
-    var size: ControlSize = .large
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Label(label, systemImage: symbol)
-                .labelStyle(.iconOnly)
-                .fontWeight(.semibold)
-        }
-        .glassCircle(size)
-    }
-}
-
-/// The system player's Picture in Picture switch; absent where the device
-/// cannot do it.
-private struct PictureInPictureButton: View {
-    let controller: PlayerController
-    var size: ControlSize = .large
-
-    var body: some View {
-        if controller.isPictureInPicturePossible || controller.isPictureInPictureActive {
-            GlassIconButton(
-                symbol: controller.isPictureInPictureActive ? "pip.exit" : "pip.enter",
-                label: controller.isPictureInPictureActive ? "退出画中画" : "画中画",
-                size: size
-            ) { controller.togglePictureInPicture() }
-        }
-    }
-}
-
-/// Sideways only: the subtitle choice behind the bubble, as in the TV app.
-/// Absent while there is nothing to choose.
-private struct SubtitleMenu: View {
-    @Bindable var controller: PlayerController
-
-    var body: some View {
-        if controller.availableModes.count > 1 {
-            Menu {
-                Picker("字幕", selection: $controller.subtitleMode) {
-                    ForEach(controller.availableModes, id: \.self) { Text(controller.modeName($0)).tag($0) }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            } label: {
-                Label("字幕", systemImage: "captions.bubble")
-                    .labelStyle(.iconOnly)
-                    .fontWeight(.semibold)
-            }
-            .menuStyle(.button)
-            // Same order as the upright switch, even when the menu opens upward.
-            .menuOrder(.fixed)
-            .glassCircle()
-        }
-    }
-}
-
-/// "…": subtitle size and playback speed, both orientations. Without
-/// subtitles it holds only the speed.
-private struct OptionsMenu: View {
-    @Bindable var controller: PlayerController
-
-    private static let rates: [Float] = [0.75, 1, 1.25, 1.5, 2]
-
-    var body: some View {
-        let hasSubtitles = controller.availableModes.count > 1 || controller.isLoadingSubtitles
-        Menu {
-            if hasSubtitles {
-                Section("字幕大小") {
-                    Picker("字幕大小", selection: $controller.subtitleSize) {
-                        ForEach(SubtitleSize.allCases) { Text($0.label).tag($0) }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                }
-                // Changed least often: one level down, its row showing the current speed.
-                speedPicker.pickerStyle(.menu)
-            } else {
-                Section("播放速度") {
-                    speedPicker.pickerStyle(.inline).labelsHidden()
-                }
-            }
-        } label: {
-            Label("选项", systemImage: "ellipsis")
-                .labelStyle(.iconOnly)
-                .fontWeight(.semibold)
-        }
-        .menuStyle(.button)
-        .menuOrder(.fixed)
-        .glassCircle()
-    }
-
-    private var speedPicker: some View {
-        Picker(selection: $controller.rate) {
-            ForEach(Self.rates, id: \.self) { rate in
-                Text("\(rate.formatted(.number.precision(.fractionLength(0...2))))×").tag(rate)
-            }
-        } label: {
-            Label("播放速度", systemImage: "gauge.with.dots.needle.67percent")
-        }
-    }
-}
-
-private struct TransportButton: View {
-    let symbol: String
-    let size: CGFloat
-    let label: String
-    /// Shows the spinner in the button's place, as the system player does.
-    var loading = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            ZStack {
-                if loading {
-                    ProgressView().controlSize(.large).tint(.white)
-                } else {
-                    Image(systemName: symbol)
-                        .font(.system(size: size, weight: .semibold))
-                        .contentTransition(.symbolEffect(.replace))
-                }
-            }
-            .frame(width: size * 1.7, height: size * 1.7)
-            .contentShape(.circle)
-        }
-        .buttonStyle(TransportPressStyle())
-        .foregroundStyle(.white)
-        .accessibilityLabel(label)
-    }
-}
-
-private struct TransportPressStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background {
-                Circle().fill(.white.opacity(configuration.isPressed ? 0.14 : 0))
-            }
-            .scaleEffect(configuration.isPressed ? 0.9 : 1)
-            .animation(.spring(duration: 0.2), value: configuration.isPressed)
-    }
-}
-
-/// A thin line that thickens under the finger, with elapsed and remaining
-/// time under it, like the TV app's.
-private struct Scrubber: View {
-    let controller: PlayerController
-    var onChange: () -> Void = {}
-    @State private var dragging = false
-
-    var body: some View {
-        let duration = max(controller.duration, 0.1)
-        let shown = controller.scrubTime ?? controller.currentTime
-        VStack(spacing: 4) {
-            GeometryReader { geo in
-                let fraction = min(max(shown / duration, 0), 1)
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.22))
-                    Capsule().fill(.white).frame(width: max(dragging ? 10 : 6, geo.size.width * fraction))
-                }
-                .frame(height: dragging ? 10 : 5)
-                .frame(maxHeight: .infinity)
-                .contentShape(.rect)
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            if !dragging {
-                                dragging = true
-                                UISelectionFeedbackGenerator().selectionChanged()
-                            }
-                            controller.scrubTime = min(max(value.location.x / geo.size.width, 0), 1) * duration
-                            onChange()
-                        }
-                        .onEnded { _ in
-                            if let time = controller.scrubTime { controller.seek(to: time) }
-                            controller.scrubTime = nil
-                            dragging = false
-                            onChange()
-                        }
-                )
-            }
-            .frame(height: 22)
-            HStack {
-                Text(Format.clock(shown))
-                Spacer()
-                Text("−" + Format.clock(max(duration - shown, 0)))
-            }
-            .font(.caption.monospacedDigit().weight(.medium))
-            .foregroundStyle(.white.opacity(dragging ? 0.95 : 0.6))
-        }
-        .animation(.spring(duration: 0.25), value: dragging)
-        .accessibilityElement()
-        .accessibilityLabel("播放进度")
-        .accessibilityValue("已播放 \(RemoteWording.duration(shown) ?? "0 秒")，共 \(RemoteWording.duration(duration) ?? "0 秒")")
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: controller.skip(by: 10)
-            case .decrement: controller.skip(by: -10)
-            @unknown default: break
-            }
-        }
-    }
-}
+// MARK: - Around the picture
 
 /// A blurred, darkened copy of the cover behind the upright player, as
 /// Music does behind Now Playing; plain black sideways.
@@ -868,8 +363,8 @@ private struct Backdrop: View {
                         .scaledToFill()
                         .blur(radius: 60, opaque: true)
                         .saturation(1.3)
-                        .opacity(0.55)
-                    LinearGradient(colors: [.black.opacity(0.2), .black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
+                        .opacity(0.5)
+                    LinearGradient(colors: [.black.opacity(0.25), .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
                 }
             }
             .clipped()
@@ -940,7 +435,7 @@ private struct SkipFlashView: View {
             .font(.system(size: 30, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: 72, height: 72)
-            .glassEffect(.regular, in: .circle)
+            .glassEffect(.clear, in: .circle)
             .transition(.scale(scale: 0.8).combined(with: .opacity))
             .accessibilityHidden(true)
     }
@@ -992,17 +487,21 @@ private struct VideoSurface: UIViewRepresentable {
 
 /// The current lines over the visible picture, sized from its height like
 /// the Mac draws them but never below what a phone can read, their last
-/// line resting on `bottom`.
+/// line resting on `bottom`. The translation sits above the original, as
+/// on the Mac.
 private struct SubtitleLayer: View {
     let lines: [ShownLine]
     let area: CGRect
     let bottom: CGFloat
     let maxWidth: CGFloat
     let scale: Double
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let height = Double(area.height)
         let span = max(0, bottom - area.minY)
+        // Increase Contrast thickens the outline and drops the fade, as on the Mac.
+        let increased = contrast == .increased
         VStack(spacing: 4 * scale) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 let size = Self.fontSize(line.role, pictureHeight: height) * scale
@@ -1011,8 +510,8 @@ private struct SubtitleLayer: View {
                     language: line.language,
                     size: size,
                     // The Mac's outline is 1/13 of the main size.
-                    outline: max(1, size / 13),
-                    opacity: line.role == .main ? 0.96 : 0.8
+                    outline: max(1, size / 13) * (increased ? 1.6 : 1),
+                    opacity: increased ? 1 : (line.role == .main ? 0.96 : 0.8)
                 )
             }
         }

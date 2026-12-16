@@ -36,6 +36,12 @@ enum SubtitlePreferences {
         get { SubtitleSize(rawValue: UserDefaults.standard.string(forKey: "subtitleSize") ?? "") ?? .standard }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "subtitleSize") }
     }
+
+    /// The transcript under the upright picture: on until turned off.
+    static var showsTranscript: Bool {
+        get { UserDefaults.standard.object(forKey: "showsTranscript") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "showsTranscript") }
+    }
 }
 
 /// A subtitle line ready to draw, with the language its glyphs follow, so
@@ -118,8 +124,21 @@ final class PlayerController: NSObject {
         didSet { SubtitlePreferences.size = subtitleSize }
     }
 
+    /// The person's choice, remembered for the next video. Upright, the
+    /// transcript then shows under the picture and the picture itself
+    /// carries no line, so the same words never show twice.
+    var showsTranscript: Bool {
+        didSet { SubtitlePreferences.showsTranscript = showsTranscript }
+    }
+
     /// 双语, the original, the translation, 关闭; just 关闭 when there are none.
     var availableModes: [SubtitleMode] { SubtitleMode.available(for: subtitles) }
+
+    /// Subtitles with lines in them: something to choose and to read along.
+    var hasSubtitles: Bool { availableModes.count > 1 }
+
+    /// The transcript is on screen when upright: chosen, and there is one.
+    var isTranscriptShown: Bool { showsTranscript && hasSubtitles }
 
     /// The play button shows pause while a start or a rebuild is on its way.
     var intendsToPlay: Bool { isPlaying || (isPreparing && wantsPlay) }
@@ -127,28 +146,27 @@ final class PlayerController: NSObject {
     /// Worth a spinner: loading, and not failed or playing in the small window.
     var isLoading: Bool { (isPreparing || isBuffering) && failure == nil && !isPictureInPictureActive }
 
-    /// "双语", "日语", "中文", "关闭".
+    /// "双语", "原文", "中文", "关闭", in the Mac's words.
     func modeName(_ mode: SubtitleMode) -> String {
         RemoteWording.modeName(mode, original: originalLanguage, translation: translationLanguage)
     }
 
-    /// The lines over the picture now, laid out as the Mac does.
+    /// The lines over the picture now, laid out as the Mac does: the
+    /// translation above, the original under it.
     var currentLines: [ShownLine] {
         guard let subtitles, let cueIndex, subtitles.cues.indices.contains(cueIndex) else { return [] }
         let cue = subtitles.cues[cueIndex]
         return shownMode.lines(for: cue).map { tag($0, in: cue) }
     }
 
-    /// One cue in the rolling list. Bilingual puts the original first and
-    /// its translation under it, as Music shows translated lyrics.
+    /// One cue in the transcript, in the picture's order (translation above
+    /// the original), as the Mac's transcript lists it. With subtitles off
+    /// it still lists everything there is, as the Mac's does.
     func transcriptLines(at index: Int) -> [ShownLine] {
         guard let subtitles, subtitles.cues.indices.contains(index) else { return [] }
         let cue = subtitles.cues[index]
-        var lines = shownMode.lines(for: cue)
-        if shownMode == .bilingual, lines.count == 2 {
-            lines = [SubtitleLine(role: .main, text: lines[1].text), SubtitleLine(role: .secondary, text: lines[0].text)]
-        }
-        return lines.map { tag($0, in: cue) }
+        let mode = shownMode == .off ? SubtitleMode.bilingual.resolved(for: subtitles) : shownMode
+        return mode.lines(for: cue).map { tag($0, in: cue) }
     }
 
     private var originalLanguage: String? { subtitles?.originalLanguage ?? item.subtitleTracks.first?.originalLanguage }
@@ -199,7 +217,10 @@ final class PlayerController: NSObject {
         duration = item.duration ?? 0
         shownMode = SubtitlePreferences.mode.resolved(for: subtitles)
         subtitleSize = SubtitlePreferences.size
+        showsTranscript = SubtitlePreferences.showsTranscript
         player = AVPlayer()
+        // No AirPlay: the subtitles are drawn over the picture by the app and
+        // would not reach a TV.
         player.allowsExternalPlayback = false
         player.preventsDisplaySleepDuringVideoPlayback = true
         super.init()
