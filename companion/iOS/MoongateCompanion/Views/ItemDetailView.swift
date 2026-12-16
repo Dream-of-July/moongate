@@ -278,7 +278,7 @@ struct ItemDetailView: View {
             // Only once the text is here, so the row never opens an empty page.
             if let subtitles, !subtitles.cues.isEmpty {
                 Section {
-                    Button("字幕全文", systemImage: "text.alignleft") { showingTranscript = true }
+                    Button(RemoteWording.transcriptTitle, systemImage: "text.alignleft") { showingTranscript = true }
                 }
             }
             // Pause, continue and cancel; paying is never in here.
@@ -563,7 +563,7 @@ struct TranscriptPage: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background { InfoBackdrop(item: item) }
-        .navigationTitle("字幕全文")
+        .navigationTitle(RemoteWording.transcriptTitle)
         .navigationBarTitleDisplayMode(.inline)
     }
 

@@ -92,8 +92,10 @@ struct OfflineNotice: View {
             Button { if model.canRetry { model.connect() } } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "laptopcomputer.slash")
+                    // Two lines at the largest text sizes rather than "Mac 未…".
                     Text(model.offlineTitle)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
                     if model.isRetrying {
                         ProgressView()

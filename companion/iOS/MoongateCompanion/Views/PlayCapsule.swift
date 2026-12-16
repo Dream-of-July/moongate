@@ -10,6 +10,9 @@ enum ControlMetrics {
     static let height: CGFloat = 44
     /// A capsule's side padding.
     static let capsulePadding: CGFloat = 22
+    /// Above and below the words: 17 pt text plus this stays within 44 pt,
+    /// so only large text makes a capsule taller.
+    static let capsuleVerticalPadding: CGFloat = 10
     /// The narrowest a play capsule gets, so its fill still reads.
     static let capsuleMinimumWidth: CGFloat = 148
     /// Watched this little or less still shows a sliver of fill.
@@ -147,6 +150,9 @@ private struct PlayCapsuleBody: View {
             .foregroundStyle(color)
             .tint(color)
             .padding(.horizontal, ControlMetrics.capsulePadding)
+            // Room above and below the words once large text makes the
+            // capsule grow past 44 pt; at the usual sizes it stays 44.
+            .padding(.vertical, ControlMetrics.capsuleVerticalPadding)
             .frame(minWidth: ControlMetrics.capsuleMinimumWidth, minHeight: ControlMetrics.height)
     }
 

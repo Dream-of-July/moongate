@@ -6,7 +6,8 @@ import UIKit
 
 /// 收起 in the picture's top-left corner and "…" in its top-right, the same
 /// clear glass circle, over a short shade that keeps them readable on a
-/// bright picture. They come and go with a tap, with the sideways controls.
+/// bright picture. Always there upright, like the controls under the
+/// picture; only the sideways controls come and go with a tap.
 struct PortraitCorners: View {
     let controller: PlayerController
     let visible: Bool
@@ -96,6 +97,16 @@ struct PortraitPanel: View {
             ProgressView()
                 .tint(.white)
                 .accessibilityLabel("正在读取字幕")
+        } else if controller.showsTranscript, controller.subtitlesFailed {
+            VStack(spacing: 14) {
+                Text("字幕没读出来")
+                    .font(.headline)
+                    .foregroundStyle(.white.opacity(0.85))
+                Button("重试") { controller.retrySubtitles() }
+                    .buttonStyle(.glass)
+                    .controlSize(.large)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             UpNext(current: controller.item, launcher: launcher)
         }

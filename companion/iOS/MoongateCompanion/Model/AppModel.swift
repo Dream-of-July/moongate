@@ -575,9 +575,20 @@ final class AppModel {
 
     // MARK: Helpers
 
+    /// The video's subtitles from the Mac. Right after the app comes back the
+    /// link may still be coming up, so a failed fetch is tried twice more
+    /// (after 1 s, then 3 s) before the player says they did not load.
     func subtitles(for item: RemoteItem) async -> RemoteSubtitles? {
-        guard !item.subtitleTracks.isEmpty, let client else { return nil }
-        return try? await client.subtitles(itemID: item.id)
+        guard !item.subtitleTracks.isEmpty else { return nil }
+        for wait in [0, 1, 3] {
+            if wait > 0 {
+                try? await Task.sleep(for: .seconds(wait))
+                if Task.isCancelled { return nil }
+            }
+            // Read each time: the client is replaced when the link comes back.
+            if let client, let loaded = try? await client.subtitles(itemID: item.id) { return loaded }
+        }
+        return nil
     }
 
     /// One plain sentence for any failure. Only the sentences written here

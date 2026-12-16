@@ -73,6 +73,11 @@ final class PlayerController: NSObject {
     /// Nil until they arrive when they were not cached (see `loadSubtitles`).
     private(set) var subtitles: RemoteSubtitles?
     private(set) var isLoadingSubtitles = false
+    /// The video has subtitles but they did not arrive: said where the
+    /// transcript goes, with 重试, rather than left out without a word.
+    private(set) var subtitlesFailed = false
+    /// How the subtitles were fetched, for 重试.
+    @ObservationIgnored private var subtitleLoad: (@MainActor () async -> RemoteSubtitles?)?
     @ObservationIgnored let player: AVPlayer
 
     private(set) var isPlaying = false
@@ -240,12 +245,17 @@ final class PlayerController: NSObject {
     /// on as they arrive.
     func loadSubtitles(_ load: @escaping @MainActor () async -> RemoteSubtitles?) {
         subtitleTask?.cancel()
+        subtitleLoad = load
         isLoadingSubtitles = true
+        subtitlesFailed = false
         subtitleTask = Task { [weak self] in
             let loaded = await load()
             guard let self, !Task.isCancelled, !self.ended else { return }
             self.isLoadingSubtitles = false
-            guard let loaded else { return }
+            guard let loaded else {
+                self.subtitlesFailed = true
+                return
+            }
             self.subtitles = loaded
             self.shownMode = SubtitlePreferences.mode.resolved(for: loaded)
             self.updateCue(self.currentTime)
@@ -312,6 +322,12 @@ final class PlayerController: NSObject {
         }
     }
 
+    /// The transcript's 重试 after the subtitles did not arrive.
+    func retrySubtitles() {
+        guard subtitles == nil, let subtitleLoad else { return }
+        loadSubtitles(subtitleLoad)
+    }
+
     /// The 重试 button: one more go from where it stopped. If that fails
     /// too, the card comes back at once.
     func retry() {
@@ -356,10 +372,17 @@ final class PlayerController: NSObject {
 
     // MARK: Picture in Picture
 
+    /// Off for 1.0, as on the Mac: the subtitles are drawn over the picture
+    /// by the app, and the system's small window shows only the video, so it
+    /// would play without them (七月: 能做就做完，做不了先关掉;
+    /// docs/exec-plans/2026-12-15-pip-subtitles.md). Without a controller
+    /// there is no menu item and no automatic small window on leaving.
+    static let offersPictureInPicture = false
+
     /// One Picture in Picture controller for the whole video; a screen shown
     /// again after a rotation or a restore hands it its new layer.
     func attach(_ layer: AVPlayerLayer) {
-        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        guard Self.offersPictureInPicture, AVPictureInPictureController.isPictureInPictureSupported() else { return }
         if let pip {
             guard pip.contentSource?.playerLayer !== layer else { return }
             // Swapping the source while the small window is up would cut it off.

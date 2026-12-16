@@ -181,9 +181,12 @@ private struct PlayerPage: View {
                     reportTop: { controlsTop = $0 }
                 )
             } else {
+                // Upright the controls under the picture never hide, so 收起
+                // and "…" stay too, as in Music: a hidden 收起 took the first
+                // tap only to show itself.
                 PortraitCorners(
                     controller: controller,
-                    visible: visible,
+                    visible: true,
                     activity: activity,
                     close: close,
                     fullScreen: FullScreenItem(isOn: false) {

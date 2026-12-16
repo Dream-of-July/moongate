@@ -103,15 +103,6 @@ extension AppModel {
         guard let from = resumePoint(for: item), let duration = item.duration else { return nil }
         return RemoteWording.remaining(duration - from)
     }
-
-    /// The old details page's play words, "继续播放 · 剩 47 分钟". The browse
-    /// pages no longer show minutes left (`PlayCapsule` fills instead); kept
-    /// only while `ItemDetailView` still calls it.
-    func playTitle(for item: RemoteItem) -> String {
-        guard resumePoint(for: item) != nil else { return "播放" }
-        guard let left = remainingWords(for: item) else { return "继续播放" }
-        return "继续播放 · \(left)"
-    }
 }
 
 /// Which shelf a card sits on. Decides its grey line and its menu, and names

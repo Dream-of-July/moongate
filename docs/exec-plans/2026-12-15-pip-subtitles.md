@@ -61,3 +61,9 @@
 ## 手机
 
 手机的画中画（`companion/iOS/MoongateCompanion/Player/PlayerController.swift`）也一样：软字幕是 SwiftUI 画的，进不了画中画，只有烧录版会带字幕。这一轮没改手机，要不要跟 Mac 一样，交给负责手机的那一组或七月决定。见 C5。
+
+## 手机端（12-16）
+
+手机播放器的字幕也是 App 自己画在画面上的一层，系统画中画小窗同样只显示视频（12-16 播放页大改时核实）。照七月的原话，1.0 的手机端也关掉画中画：`PlayerController.offersPictureInPicture = false`，不创建画中画控制器，"…"里没有画中画，离开 App 时也不会自动弹小窗。
+
+重新打开的条件和上面一样：路线 B 的 WebVTT 字幕轨两端共用，在 iPhone 上实测小窗里显示字幕后，把这个开关改回 true。
