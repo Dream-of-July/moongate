@@ -323,7 +323,9 @@ private struct HomeHero: View {
                 .buttonBorderShape(.circle)
                 .help(localizer.t(L.Home.heroNext))
                 .opacity(isHovered ? 1 : 0)
-                .allowsHitTesting(isHovered)
+                // Hidden, it keeps its room but is out of reach: no click,
+                // no Tab stop, nothing for VoiceOver.
+                .disabled(!isHovered)
                 .accessibilityHidden(!isHovered)
             }
         }
