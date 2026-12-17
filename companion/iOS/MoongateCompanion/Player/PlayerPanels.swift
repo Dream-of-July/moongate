@@ -64,8 +64,15 @@ struct PortraitPanel: View {
             }
             if !resting {
                 controls
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(.opacity)
             }
+        }
+        // Keep the volume slot at the same bottom inset when the transcript
+        // expands. Its native control is hosted once by the player page.
+        .overlay(alignment: .bottom) {
+            VolumeSlot(visible: !resting, activity: panelActivity)
+                .padding(.horizontal, Theme.margin)
+                .padding(.bottom, Self.bottomInset + ControlMetrics.height + Self.bottomRowGap)
         }
         .onAppear { scheduleRest() }
         .onDisappear { restTask?.cancel() }
@@ -85,7 +92,7 @@ struct PortraitPanel: View {
             PlayerScrubber(controller: controller, interacted: panelActivity.interacted)
             TransportRow(controller: controller, interacted: panelActivity.interacted)
                 .padding(.top, Self.transportGap)
-            VolumeBar(activity: panelActivity)
+            Color.clear.frame(height: ControlMetrics.height).allowsHitTesting(false)
                 .padding(.top, Self.volumeGap)
             UnderTransportRow {
                 TranscriptToggle(controller: controller)
@@ -197,7 +204,7 @@ struct WidePlayerControls: View {
                     }
                 }
                 Spacer(minLength: 0)
-                VolumeBar(activity: activity).frame(width: 140)
+                VolumeSlot(activity: activity).frame(width: 140)
                 AudioRouteButton(interacted: activity.interacted)
                 MoreMenu(controller: controller, fullScreen: FullScreenItem(isOn: false, isOffered: false) {}, activity: activity)
             }
@@ -557,12 +564,7 @@ struct LandscapeControls: View {
                     CollapseButton(action: close)
                         .shownWithControls(visible)
                     Spacer()
-                    // Leave hardware-key feedback to iOS when the controls
-                    // are down. Only mount the system slider in its toolbar slot.
-                    if visible {
-                        VolumeBar(compact: true, activity: activity)
-                            .transition(.opacity)
-                    }
+                    VolumeSlot(visible: visible, activity: activity).frame(width: 154)
                     SubtitleMenu(controller: controller, look: .glass, activity: activity, isShown: visible)
                     MoreMenu(controller: controller, fullScreen: fullScreen, activity: activity, isShown: visible)
                 }

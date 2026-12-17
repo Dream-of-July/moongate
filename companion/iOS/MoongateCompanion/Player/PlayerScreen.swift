@@ -185,6 +185,7 @@ private struct PlayerPage: View {
             .animation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.45), value: lowered)
             .background { Backdrop(controller: controller, landscape: landscape) }
             // 重新处理… and 存到手机 from the player's "…".
+            .playerVolume(compact: landscape)
             .environment(reading)
             .itemActionSheet($controller.itemAction)
             .sheet(item: $reading.page) { page in
