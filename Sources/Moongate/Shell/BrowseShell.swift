@@ -5,7 +5,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// The main window: the system's glass sidebar and toolbar over a grid of
-/// covers, and a full page for one video.
+/// covers, and a full page for one video. Videos play in the player window
+/// (`PlayerWindowModel`); this window stays on its page meanwhile.
 struct BrowseShell: View {
     @ObservedObject var model: ViewModel
     @ObservedObject var workspace: LibraryWorkspaceModel
@@ -24,18 +25,13 @@ struct BrowseShell: View {
     @State private var isFileDropTargeted = false
     /// The open add popover; a fresh one each time, so nothing is preselected.
     @State private var addPopover: AddPopoverModel?
-    /// The add popover opened on a video's page, where there is no ＋ to hang
-    /// it from: it is a sheet there, and the video keeps playing.
-    @State private var addIsSheet = false
     /// The home page is on for this window (`HomeSwitch`).
     private let homeEnabled = HomeSwitch.isOn
     /// Notices that arrived while a link was being read.
     @State private var heldNotices: [String] = []
     @State private var showsActivity = false
-    /// The sidebar folds away while a video plays (`PlayerSidebar`).
-    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
-    @State private var playerSidebar = PlayerSidebar()
     @EnvironmentObject private var localizer: Localizer
+    @Environment(\.openWindow) private var openWindow
     @EnvironmentObject private var remote: RemoteHostController
 
     init(model: ViewModel, workspace: LibraryWorkspaceModel, localizer: Localizer) {
@@ -50,7 +46,7 @@ struct BrowseShell: View {
 
     var body: some View {
         @Bindable var browse = browseHolder
-        NavigationSplitView(columnVisibility: $columnVisibility) {
+        NavigationSplitView {
             LibrarySidebar(workspace: workspace, showsHome: homeEnabled)
                 .navigationSplitViewColumnWidth(min: 170, ideal: 200, max: 280)
         } detail: {
@@ -61,38 +57,18 @@ struct BrowseShell: View {
                         switch route {
                         case .detail:
                             if let id = browse.detailItemID { detailPage(id, browse) }
-                        case .player:
-                            if let id = browse.playerItemID {
-                                // An inspector outside the stack stays hidden on a
-                                // pushed page, so the player page has its own, with
-                                // the transcript beside the video's information.
-                                PlayerPage(
-                                    itemID: id, browse: browse, workspace: workspace,
-                                    appearance: SubtitleOverlayAppearance(settings: model.settings),
-                                    info: { inspectorPage },
-                                    itemTools: { itemTools(on: .player) }
-                                )
-                                    .id(id)
-                            }
                         }
                     }
             }
             // Over the content, not the sidebar, so it is centred on what it is
-            // about. A video's page has its buttons at the bottom and the
-            // player its playback bar, so there it hangs below the toolbar.
+            // about. A video's page has its buttons at the bottom, so there it
+            // hangs below the toolbar.
             .overlay(alignment: FeedbackGlass.alignment(on: browse.page)) {
                 FeedbackGlass(
                     workspace: workspace,
                     dropHint: DropHint.current(isLinkTargeted: isDropTargeted, isFileTargeted: isFileDropTargeted)
                 )
             }
-        }
-        // In full screen the player's toolbar comes only with the pointer at the
-        // top, over the picture; the library keeps its toolbar.
-        .windowToolbarFullScreenVisibility(browse.page == .player ? .onHover : .automatic)
-        .onChange(of: browse.page == .player, initial: true) { _, isPlayer in
-            let next = playerSidebar.update(isPlayer: isPlayer, current: columnVisibility)
-            if next != columnVisibility { withAnimation { columnVisibility = next } }
         }
         // Video files from Finder; links and text go to the drop below.
         .onDrop(of: [.fileURL], isTargeted: $isFileDropTargeted) { providers in
@@ -114,7 +90,6 @@ struct BrowseShell: View {
             browse.path = []
             clearSelectionOnHome(browse)
         }
-        .sheet(isPresented: addSheetIsPresented) { addContent(isSheet: true) }
         .onChange(of: workspace.searchText) {
             browse.path = []
             // Clearing a search made from the home page brings the page back.
@@ -124,6 +99,7 @@ struct BrowseShell: View {
             adds.didSettle = { addDidSettle($0) }
             forwardNotice(model.enqueueNotice)
             remote.attach(AppRemoteBridge(model: model, workspace: workspace, adds: adds))
+            connectPlayerWindow(browse)
         }
         .onChange(of: model.enqueueNotice) { _, notice in forwardNotice(notice) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -150,6 +126,18 @@ struct BrowseShell: View {
             pendingAdd: pendingAddCommands,
             upNext: { upNextRow(for: $0, browse) }
         ))
+    }
+
+    // MARK: Player window
+
+    /// The player window opens from here, and reaches back for what this
+    /// window owns: the Trash confirmation and the import panel.
+    private func connectPlayerWindow(_ browse: BrowseModel) {
+        let player = browse.playerWindow
+        player.registerSceneOpener { openWindow(id: PlayerWindowScene.id) }
+        player.requestTrash = { requestTrash($0) }
+        // Once this window is in front, so the panel hangs from it.
+        player.importVideos = { DispatchQueue.main.async { chooseVideosToImport() } }
     }
 
     // MARK: Local videos
@@ -181,7 +169,6 @@ struct BrowseShell: View {
         let (videos, rejected) = LocalVideoImport.partition(urls)
         workspace.rejectNonVideos(rejected)
         guard !videos.isEmpty else { return }
-        addIsSheet = browseHolder.page == .player
         addPopover = AddPopoverModel(files: videos, recognition: workspace.importRecognition, settings: model.settings)
     }
 
@@ -210,7 +197,7 @@ struct BrowseShell: View {
     }
 
     private var addIsPresented: Binding<Bool> {
-        Binding(get: { addPopover != nil && !addIsSheet }, set: { if !$0 { addPopover = nil } })
+        Binding(get: { addPopover != nil }, set: { if !$0 { addPopover = nil } })
     }
 
     /// The home page selects nothing and its toolbar has no inspector button,
@@ -223,24 +210,21 @@ struct BrowseShell: View {
         )
     }
 
-    private var addSheetIsPresented: Binding<Bool> {
-        Binding(get: { addPopover != nil && addIsSheet }, set: { if !$0 { addPopover = nil } })
-    }
-
     @ViewBuilder
-    private func addContent(isSheet: Bool) -> some View {
+    private func addContent() -> some View {
         if let addPopover {
             AddPopover(
-                popover: addPopover, adds: adds, model: model, isSheet: isSheet,
+                popover: addPopover, adds: adds, model: model,
                 importFiles: { files, configuration in
                     workspace.importVideos(files, configuration: configuration)
                 },
                 chooseFiles: {
                     self.addPopover = nil
-                    // Once the popover or sheet is gone, so the open panel
+                    // Once the popover is gone, so the open panel
                     // hangs from the window itself.
                     DispatchQueue.main.async { chooseVideosToImport() }
-                }
+                },
+                addOnline: { links in try await workspace.addStreamLinks(links) }
             ) { self.addPopover = nil }
                 .environmentObject(localizer)
         }
@@ -256,8 +240,6 @@ struct BrowseShell: View {
             return
         }
         let links = ViewModel.extractURLs(from: text ?? model.clipboardLinksForNewDownload() ?? "")
-        // The popover hangs from ＋; the player has none, so it is a sheet there.
-        addIsSheet = browseHolder.page == .player
         addPopover = AddPopoverModel(links: links, settings: model.settings)
     }
 
@@ -376,13 +358,8 @@ struct BrowseShell: View {
                 open: { id in
                     if let entry = adds.entry(id) {
                         openPendingAdd(entry)
-                    } else if HomeCardClick.playsAtOnce(
-                        primary: workspace.primaryAction(for: id),
-                        playback: workspace.fileStatus(for: id).embeddedPlayback
-                    ) {
-                        browse.open(id, upNext: layout.upNextOrder(containing: id))
                     } else {
-                        browse.showDetail(id, upNext: layout.upNextOrder(containing: id))
+                        browse.activate(id, upNext: layout.upNextOrder(containing: id))
                     }
                 },
                 play: { browse.open($0, upNext: layout.upNextOrder(containing: $0)) },
@@ -416,7 +393,7 @@ struct BrowseShell: View {
                 ),
                 minimumWidth: browse.coverMinimumWidth,
                 open: { id in
-                    if let entry = adds.entry(id) { openPendingAdd(entry) } else { browse.open(id) }
+                    if let entry = adds.entry(id) { openPendingAdd(entry) } else { browse.activate(id) }
                 },
                 remove: { trashSelected(browse) },
                 paste: pasteLinks,
@@ -498,11 +475,17 @@ struct BrowseShell: View {
     }
 
     /// The home page has no selection, so no Share or inspector: the iPhone
-    /// button, its tasks, ＋ and the search field (D9). Pairing lives on the
-    /// home page only, so the library's and a video's toolbars stay as they are.
+    /// button on its own, then the tasks and ＋, and the search field (D9).
+    /// Pairing lives on the home page only, so the library's and a video's
+    /// toolbars stay as they are. Without a title (the picture says where
+    /// you are) the toolbar keeps these at the leading end: a flexible
+    /// spacer only stops the pair midway, since the search field keeps a
+    /// stretch of its own.
     @ToolbarContentBuilder
     private func homeTools(_ browse: BrowseModel) -> some ToolbarContent {
-        ToolbarItem { RemotePhoneButton() }
+        // Beside the sidebar button, apart from the rest: it pairs a phone,
+        // it does not act on the library.
+        ToolbarItem(placement: .navigation) { RemotePhoneButton() }
         taskTools(browse)
         ToolbarSpacer(.fixed)
         DefaultToolbarItem(kind: .search, placement: .automatic)
@@ -515,7 +498,7 @@ struct BrowseShell: View {
             ActivityButton(browse: browse, workspace: workspace, adds: adds, model: model, isPresented: $showsActivity)
             Button(localizer.t(L.Library.newDownload), systemImage: "plus") { presentAdd(with: nil) }
                 .help(localizer.t(L.Library.newDownload))
-                .popover(isPresented: addIsPresented, arrowEdge: .bottom) { addContent(isSheet: false) }
+                .popover(isPresented: addIsPresented, arrowEdge: .bottom) { addContent() }
         }
     }
 

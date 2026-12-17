@@ -2,27 +2,61 @@ import AVFoundation
 import MoongateRemoteCore
 import os
 import SwiftUI
+import MoongateStream
 import UIKit
 
-/// The player. Upright it reads like Now Playing in Music: the picture on
-/// top with 收起 and "…" in its corners, then the title, the transcript in
-/// the middle like lyrics (or what to watch next), and at the bottom the
-/// timeline, the transport and one row with 字幕 and the transcript switch.
+/// The player. Upright it reads like Now Playing in Music: a handle, the
+/// picture, the title with "…", the transcript in the middle like lyrics,
+/// and at the bottom the timeline and one row of 字幕, back, play, forward
+/// and the transcript switch. With the transcript off, the title stays over
+/// the timeline and the picture sits in the middle of the room above it.
 /// Turned sideways the picture fills the screen and a tap brings the
 /// controls over it. One tree for both, so the picture keeps playing through
 /// a rotation. Always dark.
 struct PlayerScreen: View {
     let controller: PlayerController
-    /// Starts the videos offered under 接着看; it lives here so it outlasts
-    /// the video it replaces.
-    @State private var launcher = PlaybackLauncher()
 
     var body: some View {
-        PlayerPage(controller: controller, launcher: launcher)
+        PlayerPage(controller: controller)
             // A new video starts with fresh controls and a fresh picture layer.
             .id(ObjectIdentifier(controller))
             .preferredColorScheme(.dark)
             .onAppear { OrientationLock.set(.allButUpsideDown) }
+    }
+}
+
+/// The cover's zoom transition can also pinch back into the mini player.
+/// Give only the landscape picture's pinch priority. Leave the system's
+/// single-finger dismissal and the controls' taps alone.
+private struct PicturePinch: UIGestureRecognizerRepresentable {
+    let enabled: Bool
+    let setFill: (Bool) -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            otherGestureRecognizer is UIPinchGestureRecognizer
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPinchGestureRecognizer {
+        let pinch = UIPinchGestureRecognizer()
+        pinch.delegate = context.coordinator
+        pinch.isEnabled = enabled
+        return pinch
+    }
+
+    func updateUIGestureRecognizer(_ pinch: UIPinchGestureRecognizer, context: Context) {
+        pinch.isEnabled = enabled
+    }
+
+    func handleUIGestureRecognizerAction(_ pinch: UIPinchGestureRecognizer, context: Context) {
+        guard pinch.state == .ended, enabled else { return }
+        setFill(pinch.scale > 1)
     }
 }
 
@@ -33,19 +67,45 @@ struct ControlsActivity {
     var menu: (_ isOpen: Bool) -> Void = { _ in }
 }
 
+/// Held by the whole player so resizing or hiding the controls cannot
+/// dismiss a document. Live transcript lines are frozen while reading.
+@Observable @MainActor final class PlayerReading {
+    enum Page: Identifiable {
+        case transcript(RemoteSubtitles)
+        case summary(RemoteSubtitles?)
+
+        var id: String {
+            switch self {
+            case .transcript: "transcript"
+            case .summary: "summary"
+            }
+        }
+    }
+
+    var page: Page?
+
+    static func jump(to seconds: Double, on controller: PlayerController) {
+        guard seconds.isFinite, seconds >= 0 else { return }
+        // play() can reset a finished video to zero. Seek after that reset.
+        if !controller.intendsToPlay { controller.play() }
+        controller.seek(to: seconds)
+    }
+}
+
 private struct PlayerPage: View {
+    @State private var reading = PlayerReading()
     @Bindable var controller: PlayerController
-    let launcher: PlaybackLauncher
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @Environment(\.verticalSizeClass) private var heightClass
     @State private var controlsVisible = true
     @State private var hideTask: Task<Void, Never>?
     /// A menu is open: the controls under it stay.
     @State private var isMenuOpen = false
     @State private var fills = false
     @State private var skipFlash: SkipFlash?
-    @State private var dragDown: CGFloat = 0
     @State private var stageWidth: CGFloat = 0
     /// Top of the sideways timeline, in screen points: subtitles stay above
     /// it while the controls show.
@@ -63,17 +123,86 @@ private struct PlayerPage: View {
 
     var body: some View {
         GeometryReader { geo in
-            let landscape = geo.size.width > geo.size.height
+            // A wide, tall window has room for the transcript beside the
+            // picture. Only a phone held sideways needs the full-screen overlay.
+            let wide = geo.size.width >= 600 && geo.size.height >= 500
+            let landscape = !wide && geo.size.width > geo.size.height
+            // No transcript upright: as Music's artwork, the picture sits in
+            // the middle of the room between the handle and the title, which
+            // stays over the timeline.
+            let hasMiddle = !landscape && PortraitPanel.hasMiddle(controller)
+            let lowered = !landscape && !wide && !hasMiddle
+            // A landscape movie in a tall iPad window needs the full width.
+            // Keep tall video and unfolded phone transcripts side by side.
+            let stacked = wide && hasMiddle && UIDevice.current.userInterfaceIdiom == .pad
+                && geo.size.height > geo.size.width && (pictureAspect ?? 16 / 9) > 1
+            let transcriptWidth = wide && hasMiddle && !stacked ? min(410, geo.size.width * 0.38) : 0
+            let room = geo.size.height - 226
+            let card = landscape ? nil : wide
+                ? fittedSize(width: geo.size.width - transcriptWidth - 40, height: stacked ? room * 0.56 : room)
+                : uprightStageSize(in: geo.size, hasMiddle: hasMiddle)
             VStack(spacing: 0) {
-                stage(landscape: landscape, safeArea: geo.safeAreaInsets)
-                    .frame(height: landscape ? nil : min(geo.size.width * 9 / 16, geo.size.height * 0.4))
-                    .frame(maxHeight: landscape ? .infinity : nil)
                 if !landscape {
-                    PortraitPanel(controller: controller, launcher: launcher, activity: activity)
+                    CollapseHandle(action: close)
+                        // Without a status bar above it (the folded iPhone
+                        // keeps it at the side) it would sit on the edge.
+                        .padding(.top, geo.safeAreaInsets.top < 12 ? 8 : 0)
+                }
+                if lowered { Spacer(minLength: 0) }
+                HStack(spacing: 0) {
+                    stage(landscape: landscape, safeArea: geo.safeAreaInsets)
+                        .frame(width: card?.width, height: card?.height)
+                        .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: pictureAspect)
+                        .modifier(UprightCard(
+                            isOn: !landscape,
+                            isPlaying: controller.wantsPlay || controller.failure != nil,
+                            reduceMotion: reduceMotion
+                        ))
+                        .frame(maxHeight: landscape ? .infinity : nil)
+                        .frame(maxWidth: wide ? .infinity : nil)
+                    if transcriptWidth > 0 {
+                        TranscriptPanel(controller: controller)
+                            .frame(width: transcriptWidth)
+                    }
+                }
+                .frame(maxHeight: wide && !stacked ? .infinity : nil)
+                if stacked {
+                    TranscriptPanel(controller: controller)
+                        .frame(maxWidth: 820, maxHeight: .infinity)
+                        .padding(.top, 12)
+                }
+                if lowered { Spacer(minLength: 0) }
+                if wide {
+                    WidePlayerControls(controller: controller, activity: activity)
+                } else if !landscape {
+                    PortraitPanel(
+                        controller: controller, activity: activity, fullScreen: uprightFullScreen,
+                        pictureControlsVisible: controlsVisible
+                    )
+                    .fixedSize(horizontal: false, vertical: lowered)
                 }
             }
-            .background { Backdrop(item: controller.item, landscape: landscape) }
-            .offset(y: dragDown)
+            .animation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.45), value: lowered)
+            .background { Backdrop(controller: controller, landscape: landscape) }
+            // 重新处理… and 存到手机 from the player's "…".
+            .playerVolume(compact: landscape)
+            .environment(reading)
+            .itemActionSheet($controller.itemAction)
+            .sheet(item: $reading.page) { page in
+                readingPage(page)
+                    .presentationDetents([.large])
+            }
+            .alert(controller.cloudOffer?.resuming == true ? "继续翻译剩余字幕？" : "这次使用在线翻译？",
+                   isPresented: $controller.confirmCloud, presenting: controller.cloudOffer) { offer in
+                Button("暂不翻译", role: .cancel) {}
+                Button(offer.resuming ? "继续翻译" : "开始翻译") { controller.startCloudTranslation(offer) }
+            } message: { offer in
+                if controller.stream?.fullTrack == true {
+                    Text("将待译字幕和上下文发送至 \(offer.endpoint.origin)（\(offer.endpoint.model)），可能产生费用。暂停播放仍会继续翻译。最多 600 次请求，可在「…」中停止。")
+                } else {
+                    Text("仅将播放时的字幕发送至 \(offer.endpoint.origin)（\(offer.endpoint.model)），可能产生费用。最多 600 次请求，可在「…」中停止。")
+                }
+            }
             .statusBarHidden(landscape)
             .persistentSystemOverlays(landscape && !controlsVisible ? .hidden : .automatic)
             .onChange(of: landscape) {
@@ -97,6 +226,34 @@ private struct PlayerPage: View {
         .onChange(of: controller.rate) { extendControls() }
         .onChange(of: controller.showsTranscript) { extendControls() }
         .onChange(of: voiceOver) { showControls() }
+        // Back from 连不上 Mac: carry on from where it stopped without a tap.
+        .onChange(of: model.isOnline) { _, online in
+            if online, controller.failure == .offline { controller.retry(automatic: true) }
+        }
+    }
+
+    @ViewBuilder
+    private func readingPage(_ page: PlayerReading.Page) -> some View {
+        switch page {
+        case let .transcript(subtitles):
+            NavigationStack {
+                TranscriptPage(item: controller.item, subtitles: subtitles, mode: controller.transcriptMode, play: jump)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button(role: .close) { reading.page = nil }
+                        }
+                    }
+            }
+            .presentationBackground(Color.black)
+        case let .summary(subtitles):
+            PhoneSummaryPage(item: controller.item, subtitles: subtitles, media: controller.summaryMedia, play: jump)
+        }
+    }
+
+    private func jump(_ seconds: Double) {
+        reading.page = nil
+        PlayerReading.jump(to: seconds, on: controller)
+        showControls()
     }
 
     private var activity: ControlsActivity {
@@ -104,6 +261,23 @@ private struct PlayerPage: View {
     }
 
     // MARK: Picture
+
+    /// Width over height of the video, once known.
+    private var pictureAspect: CGFloat? {
+        PictureGeometry.aspect(picture: controller.presentationSize, fallback: controller.file.video)
+    }
+
+    /// Fit the card to the picture itself. With the transcript open, leave
+    /// enough space for the current bilingual cue above the controls.
+    private func uprightStageSize(in size: CGSize, hasMiddle: Bool) -> CGSize {
+        fittedSize(width: size.width - 2 * UprightCard.margin, height: size.height * (hasMiddle ? 0.30 : 0.45))
+    }
+
+    private func fittedSize(width: CGFloat, height maxHeight: CGFloat) -> CGSize {
+        let aspect = pictureAspect ?? 16 / 9
+        let height = max(0, min(width / aspect, maxHeight))
+        return CGSize(width: height * aspect, height: height)
+    }
 
     private func stage(landscape: Bool, safeArea: EdgeInsets) -> some View {
         let fill = fills && landscape
@@ -121,21 +295,48 @@ private struct PlayerPage: View {
                 let shown = picture.intersection(bounds)
                 ZStack {
                     Color.black
-                    VideoSurface(controller: controller, fills: fill)
+                    if let web = controller.stream?.web {
+                        StreamWeb(web: web)
+                            .simultaneousGesture(TapGesture().onEnded { if landscape { showControls() } })
+                    } else {
+                        VideoSurface(controller: controller, fills: fill)
+                    }
                     if controller.isPreparing {
-                        PosterFrame(item: controller.item, rect: shown)
+                        PosterFrame(item: controller.item, rect: shown, landscape: landscape)
+                    }
+                    if !controller.isPreparing, controller.failure == nil, !controller.isPictureInPictureActive {
+                        ForEach(Array(controller.screenLabels.enumerated()), id: \.offset) { _, label in
+                            let center = CGPoint(x: picture.minX + (label.x + label.width / 2) * picture.width,
+                                                 y: picture.minY + (label.y + label.height / 2) * picture.height)
+                            if shown.contains(center) {
+                                let w = min(shown.width, max(48, picture.width * label.width + 10))
+                                let h = min(shown.height, max(19, picture.height * label.height + 5))
+                                Text(verbatim: label.text)
+                                    .font(.system(size: max(11, picture.height * label.height * (label.text.contains("\n") ? 0.4 : 0.76)), weight: .semibold))
+                                    .lineLimit(2).minimumScaleFactor(0.7)
+                                    .multilineTextAlignment(.center)
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 4)
+                                    .frame(width: w, height: h)
+                                    .background(.black.opacity(0.8), in: .rect(cornerRadius: 4))
+                                    .position(x: min(shown.maxX - w/2, max(shown.minX + w/2, center.x)),
+                                              y: min(shown.maxY - h/2, max(shown.minY + h/2, center.y)))
+                                    .allowsHitTesting(false)
+                            }
+                        }
                     }
                     SubtitleLayer(
                         // Out of sync while loading, hidden by the dimmed failure, absent in the small window.
                         lines: !drawsLines || controller.isPreparing || controller.failure != nil || controller.isPictureInPictureActive ? [] : controller.currentLines,
                         area: shown,
+                        referenceHeight: PictureGeometry.subtitleReferenceHeight(shown: shown, bounds: bounds),
                         bottom: subtitleBottom(visible: shown, bounds: bounds, insets: insets, originY: geo.frame(in: .global).minY, landscape: landscape),
-                        maxWidth: min(shown.width * 0.92, bounds.width - insets.leading - insets.trailing - 16),
+                        maxWidth: PictureGeometry.subtitleWidth(shown: shown, bounds: bounds, insets: insets),
                         scale: controller.subtitleSize.scale
                     )
                 }
                 .animation(.easeOut(duration: 0.3), value: controller.isPreparing)
-                .accessibilityHidden(true)
+                .accessibilityHidden(controller.stream?.web == nil)
             }
             .ignoresSafeArea(edges: landscape ? .all : [])
 
@@ -147,7 +348,15 @@ private struct PlayerPage: View {
                     .foregroundStyle(.secondary)
             } else if controller.isLoading, !(landscape && visible) {
                 // Sideways with the controls up, the play button turns into the spinner instead.
-                Spinner()
+                VStack(spacing: 12) {
+                    Spinner()
+                    // A long wait says what it waits for.
+                    if controller.isWaitingForLink {
+                        Text("正在等 Mac 连上")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
             if let flash = skipFlash {
                 SkipFlashView(flash: flash)
@@ -163,40 +372,30 @@ private struct PlayerPage: View {
                 .ignoresSafeArea(edges: landscape ? .all : [])
                 .onTapGesture { tapped() }
                 .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { skipFromDoubleTap(at: $0.location) })
-                .simultaneousGesture(
-                    MagnifyGesture().onEnded { value in
-                        withAnimation(.easeInOut(duration: 0.2)) { fills = value.magnification > 1 }
-                    },
-                    including: landscape ? .all : .none
-                )
-                .simultaneousGesture(swipeDownToClose, including: landscape ? .none : .all)
+                .gesture(PicturePinch(enabled: landscape) { fill in
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { fills = fill }
+                })
                 .accessibilityHidden(true)
+                .allowsHitTesting(controller.stream?.web == nil)
             if landscape {
                 LandscapeControls(
                     controller: controller,
                     visible: visible,
                     activity: activity,
                     close: close,
-                    fullScreen: FullScreenItem(isOn: true) { rotate(to: .portrait) },
+                    fullScreen: FullScreenItem(isOn: true, isOffered: turns) { rotate(to: .portrait) },
                     reportTop: { controlsTop = $0 }
                 )
-            } else {
-                // Upright the controls under the picture never hide, so 收起
-                // and "…" stay too, as in Music: a hidden 收起 took the first
-                // tap only to show itself.
-                PortraitCorners(
-                    controller: controller,
-                    visible: true,
-                    activity: activity,
-                    close: close,
-                    fullScreen: FullScreenItem(isOn: false) {
-                        // Held sideways with rotation locked: turn the way the phone already faces.
-                        rotate(to: UIDevice.current.orientation == .landscapeRight ? .landscapeLeft : .landscapeRight)
-                    }
-                )
             }
-            if controller.failure != nil {
-                FailureMessage(text: model.isOnline ? "视频没有加载出来" : "连不上 Mac，视频没有加载出来", retry: controller.retry)
+            if let failure = controller.failure {
+                // The last frame stays under it, darkened, so the sentence
+                // reads over any picture and old burned-in subtitles.
+                Color.black.opacity(0.6)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                FailureMessage(failure: failure) { controller.retry() }
+                    // A narrow picture needs the room for the connection hint and retry button.
+                    .padding(landscape ? 24 : UprightCard.margin)
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stageWidth = $0 }
@@ -241,18 +440,6 @@ private struct PlayerPage: View {
             try? await Task.sleep(for: .milliseconds(650))
             if skipFlash == flash { withAnimation(.easeIn(duration: 0.25)) { skipFlash = nil } }
         }
-    }
-
-    private var swipeDownToClose: some Gesture {
-        DragGesture(minimumDistance: 20)
-            .onChanged { value in dragDown = max(0, value.translation.height) }
-            .onEnded { value in
-                if value.translation.height > 140 || value.predictedEndTranslation.height > 320 {
-                    close()
-                } else {
-                    withAnimation(.spring(duration: 0.3)) { dragDown = 0 }
-                }
-            }
     }
 
     // MARK: Controls visibility
@@ -306,9 +493,23 @@ private struct PlayerPage: View {
 
     // MARK: Actions
 
+    /// 收起: the video plays on in the bar above the tabs.
     private func close() {
         hideTask?.cancel()
-        PlayerPresenter.shared.close()
+        PlayerPresenter.shared.collapse()
+    }
+
+    /// "…" upright: full screen turns the phone sideways; held sideways with
+    /// rotation locked, the way it already faces.
+    private var uprightFullScreen: FullScreenItem {
+        FullScreenItem(isOn: false, isOffered: turns) {
+            rotate(to: UIDevice.current.orientation == .landscapeRight ? .landscapeLeft : .landscapeRight)
+        }
+    }
+
+    /// A phone-sized screen, where turning to full screen means something.
+    private var turns: Bool {
+        UIDevice.current.userInterfaceIdiom != .pad && !(widthClass == .regular && heightClass == .regular)
     }
 
     /// Locks the screen to `mask` first, so the request is allowed even
@@ -349,29 +550,40 @@ extension Logger {
 
 // MARK: - Around the picture
 
-/// A blurred, darkened copy of the cover behind the upright player, as
-/// Music does behind Now Playing; plain black sideways.
+/// Behind the upright player, as Music's behind Now Playing: the
+/// picture's colours flowing slowly and swelling with the sound
+/// (`AmbientBackdrop`); the cover's colours until the first frame. Plain
+/// black sideways, where the picture fills the screen.
 private struct Backdrop: View {
     @Environment(AppModel.self) private var model
-    let item: RemoteItem
+    @Environment(\.scenePhase) private var scenePhase
+    let controller: PlayerController
     let landscape: Bool
 
     var body: some View {
         Color.black
             .overlay {
-                // An overlay, so the filled image never sizes the page.
-                if !landscape, let image = model.covers.cached(item, width: 640) ?? model.covers.cached(item, width: 1280) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                        .blur(radius: 60, opaque: true)
-                        .saturation(1.3)
-                        .opacity(0.5)
-                    LinearGradient(colors: [.black.opacity(0.25), .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
+                // An overlay, so the background never sizes the page.
+                if !landscape {
+                    AmbientBackdrop(ambience: controller.ambience, isPlaying: controller.isPlaying)
                 }
             }
             .clipped()
             .ignoresSafeArea()
+            .task(id: controller.item.id) {
+                // Loaded, not only looked up: a cover not cached any more left the page black.
+                let item = controller.item
+                if let cover = await model.covers.image(for: item, width: 640) {
+                    await controller.ambience.useCover(cover)
+                }
+            }
+            .task(id: !landscape && scenePhase == .active) {
+                guard !landscape, scenePhase == .active else { return }
+                while !Task.isCancelled {
+                    await controller.ambience.sample()
+                    try? await Task.sleep(for: .seconds(2.5))
+                }
+            }
     }
 }
 
@@ -381,11 +593,12 @@ private struct PosterFrame: View {
     @Environment(AppModel.self) private var model
     let item: RemoteItem
     let rect: CGRect
+    let landscape: Bool
 
     var body: some View {
         if let image = model.covers.cached(item, width: 1280) ?? model.covers.cached(item, width: 640) {
             Color.clear
-                .aspectRatio(Theme.cardAspect, contentMode: .fit)
+                .aspectRatio(landscape ? Theme.cardAspect : rect.width / max(rect.height, 1), contentMode: .fit)
                 .overlay {
                     Image(uiImage: image)
                         .resizable()
@@ -401,18 +614,26 @@ private struct PosterFrame: View {
 
 /// One plain sentence and one way out, over a dimmed picture.
 private struct FailureMessage: View {
-    let text: String
+    let failure: PlaybackFailure
     let retry: () -> Void
 
     var body: some View {
         VStack(spacing: 14) {
-            Text(text)
-                .font(.callout.weight(.medium))
-                .multilineTextAlignment(.center)
-            Button("重试", action: retry)
-                .buttonStyle(.glass)
+            VStack(spacing: 6) {
+                Text(failure.text)
+                    .font(.callout.weight(.medium))
+                if let hint = failure.hint {
+                    Text(hint)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .multilineTextAlignment(.center)
+            if failure.canRetry {
+                Button("重试", action: retry)
+                    .buttonStyle(.glass)
+            }
         }
-        .padding(24)
     }
 }
 
@@ -449,6 +670,29 @@ private struct SkipFlashView: View {
 /// Where the picture lands inside its area. Filled, it runs past the edges;
 /// the caller keeps the part that shows.
 private enum PictureGeometry {
+    static func aspect(picture: CGSize, fallback: VideoTrackInfo?) -> CGFloat? {
+        if picture.width > 0, picture.height > 0 { return picture.width / picture.height }
+        if let v = fallback, v.width > 0, v.height > 0 { return CGFloat(v.width) / CGFloat(v.height) }
+        return nil
+    }
+
+    /// How wide the subtitles may run. Over a wide picture, nine tenths of
+    /// it. Over an upright one they may reach past its sides onto the dark
+    /// on either side, as wide as a 16:9 picture of the same height would
+    /// be: inside a narrow picture they broke into five lines.
+    static func subtitleWidth(shown: CGRect, bounds: CGRect, insets: EdgeInsets) -> CGFloat {
+        let room = bounds.width - insets.leading - insets.trailing - 16
+        let wideBox = max(shown.width, min(bounds.width, shown.height * 16 / 9))
+        return max(0, min(wideBox * 0.92, room))
+    }
+
+    /// The picture height the subtitles' size is taken from: an upright
+    /// picture counts as the 16:9 picture as wide as the stage would show,
+    /// so its lines are the size a wide video's are, not giant.
+    static func subtitleReferenceHeight(shown: CGRect, bounds: CGRect) -> CGFloat {
+        min(shown.height, max(shown.width, bounds.width) * 9 / 16)
+    }
+
     static func rect(picture: CGSize, fallback: VideoTrackInfo?, in area: CGSize, fills: Bool) -> CGRect {
         var size = picture
         if size.width <= 0 || size.height <= 0, let v = fallback, v.width > 0, v.height > 0 {
@@ -469,7 +713,8 @@ private struct VideoSurface: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PlayerLayerView {
         let view = PlayerLayerView()
-        view.backgroundColor = .black
+        // Clear: the stage's black, or the ambient glow, shows in the bars.
+        view.backgroundColor = .clear
         // Only a picture: touches go to the controls and gestures above it.
         view.isUserInteractionEnabled = false
         view.playerLayer.player = controller.player
@@ -495,13 +740,15 @@ private struct VideoSurface: UIViewRepresentable {
 private struct SubtitleLayer: View {
     let lines: [ShownLine]
     let area: CGRect
+    /// The picture height the type size follows (see PictureGeometry).
+    let referenceHeight: CGFloat
     let bottom: CGFloat
     let maxWidth: CGFloat
     let scale: Double
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        let height = Double(area.height)
+        let height = Double(referenceHeight)
         let span = max(0, bottom - area.minY)
         // Increase Contrast thickens the outline and drops the fade, as on the Mac.
         let increased = contrast == .increased
@@ -519,7 +766,7 @@ private struct SubtitleLayer: View {
             }
         }
         .frame(maxWidth: max(0, maxWidth))
-        .frame(width: area.width, height: span, alignment: .bottom)
+        .frame(width: max(area.width, maxWidth), height: span, alignment: .bottom)
         .position(x: area.midX, y: area.minY + span / 2)
         .animation(.easeOut(duration: 0.2), value: bottom)
         .allowsHitTesting(false)
@@ -558,5 +805,40 @@ private struct OutlinedText: View {
             label.foregroundStyle(.white)
         }
         .opacity(opacity)
+    }
+}
+
+/// Upright, the picture is a card, as Music's artwork: a little in from the
+/// sides, its corners rounded, a touch smaller while paused, and back to
+/// full size with a small bounce when it plays. Sideways it fills the
+/// screen as before.
+private struct UprightCard: ViewModifier {
+    let isOn: Bool
+    let isPlaying: Bool
+    let reduceMotion: Bool
+
+    static let margin: CGFloat = 10
+    static let cornerRadius: CGFloat = 14
+    /// Fraction of the playing size while paused.
+    static let pausedScale: CGFloat = 0.9
+
+    // Keep the same video layer through a turn. A zero-radius clip still
+    // cuts off the part of the sideways picture outside the safe area.
+    func body(content: Content) -> some View {
+        content
+            .mask {
+                RoundedRectangle(cornerRadius: isOn ? Self.cornerRadius : 0, style: .continuous)
+                    .ignoresSafeArea(edges: isOn ? [] : .all)
+            }
+            .scaleEffect(isOn && !isPlaying && !reduceMotion ? Self.pausedScale : 1)
+            .animation(motion, value: isPlaying)
+            .padding(.horizontal, isOn ? Self.margin : 0)
+    }
+
+    private var motion: Animation? {
+        guard isOn, !reduceMotion else { return nil }
+        return isPlaying
+            ? .spring(response: 0.42, dampingFraction: 0.62)
+            : .spring(response: 0.38, dampingFraction: 0.9)
     }
 }

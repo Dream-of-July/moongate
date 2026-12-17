@@ -20,6 +20,17 @@ jobs:
       - name: Show Swift version
         run: swift --version
 
+      - name: Prepare media fixtures
+        run: |
+          brew install ffmpeg-full
+          bin="$(brew --prefix ffmpeg-full)/bin"
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/ffprobe" -version
+          "$bin/ffmpeg" -hide_banner -filters | grep ' subtitles '
+          for encoder in libx264 libx265 libsvtav1; do
+            "$bin/ffmpeg" -hide_banner -encoders | grep " $encoder "
+          done
+
       - name: Run Swift tests
         run: swift test
 

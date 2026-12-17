@@ -83,7 +83,7 @@ struct BrowseItemActions: Equatable {
         var hasSavedPosition: (UUID) -> Bool = { _ in false }
         /// The task asks whether to use the video's own subtitle or translate with AI.
         var asksSubtitleSource: (UUID) -> Bool = { _ in false }
-        /// Its own page or the player is in front, so 查看详情 has nowhere to go.
+        /// Its own page is in front in the main window, so 查看详情 has nowhere to go.
         var pageIsOpen: (UUID) -> Bool = { _ in false }
     }
 
@@ -229,9 +229,9 @@ enum BrowseItemCall: Equatable {
     case perform(LibraryWorkspaceModel.ItemAction, UUID)
     /// Answers the task's subtitle question.
     case chooseSubtitle(PlatformTargetSubtitleUse, UUID)
-    /// The full page, which plays what it can.
+    /// The player window, which plays what it can.
     case open(UUID)
-    /// The full page, playing from the start.
+    /// The player window, playing from the start.
     case openFromBeginning(UUID)
     case cancelTask(UUID)
     case showQueuedOptions(UUID)
@@ -368,7 +368,7 @@ extension BrowseModel {
         return BrowseItemActions.evaluate(targets, facts: itemFacts)
     }
 
-    /// The workspace's facts, what the player remembers, and the page in front.
+    /// The workspace's facts, what the player remembers, and the main window's page.
     var itemFacts: BrowseItemActions.Facts {
         var facts = workspace.browseItemFacts
         let positions = playbackPositions
@@ -382,10 +382,16 @@ extension BrowseModel {
     /// Carries out a command. Moving to the Trash is handed back to the
     /// window, which asks first. `upNext`: the row a video was chosen in, for
     /// the player's Up Next (a home card's shelf); nil takes the library's order.
+    /// `player`: the command came from the player window. Show Info opens its
+    /// inspector there, and what only the main window shows brings that
+    /// window forward first.
     func run(
-        _ entry: BrowseItemEntry, confirmTrash: ([UUID]) -> Void, upNext: (UUID) -> [UUID]? = { _ in nil }
+        _ entry: BrowseItemEntry, confirmTrash: ([UUID]) -> Void, upNext: (UUID) -> [UUID]? = { _ in nil },
+        player: PlayerWindowModel? = nil
     ) {
-        for call in entry.calls {
+        let calls = entry.calls
+        if let player, calls.contains(where: \.presentsInMainWindow) { player.showMainWindow() }
+        for call in calls {
             switch call {
             case .perform(let action, let id): perform(action, on: id)
             case .chooseSubtitle(let use, let id): workspace.choosePlatformSubtitle(use, itemID: id)
@@ -395,7 +401,12 @@ extension BrowseModel {
             case .showQueuedOptions(let id): workspace.showQueuedOptions(for: id)
             case .showReprocessOptions(let id): workspace.showReprocessOptions(for: id)
             case .showDetail(let id): showDetail(id, upNext: upNext(id))
-            case .showInformation(let id): workspace.showInformation(for: id)
+            case .showInformation(let id):
+                if let player, player.itemID == id {
+                    player.showInformation()
+                } else {
+                    workspace.showInformation(for: id)
+                }
             case .revealInFinder(let id): workspace.revealInFinder(itemID: id)
             case .revealFiles(let ids):
                 let urls = ids.compactMap(fileURL(for:))

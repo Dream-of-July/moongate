@@ -398,7 +398,9 @@ final class DownloadDefaultsTests: XCTestCase {
     }
 
     func testRelabellingKeepsEverySoundtrackAndSubtitle() async throws {
-        let ffmpeg = try XCTUnwrap(FFmpegBurner.locateAnyFFmpeg() ?? { throw XCTSkip("needs ffmpeg") }())
+        guard let ffmpeg = FFmpegBurner.locateAnyFFmpeg() else {
+            throw XCTSkip("needs ffmpeg")
+        }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tracks-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }

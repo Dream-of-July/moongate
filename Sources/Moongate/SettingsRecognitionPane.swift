@@ -68,13 +68,96 @@ extension SettingsView {
     /// 模型列表（最后一行是「添加模型…」）、自己添加的模型（有才出现）、云端识别、全部删除。
     @ViewBuilder
     var recognitionModelsPane: some View {
+        Section {
+            Toggle(isOn: Binding(get: { draft.distinguishVoices }, set: { enabled in
+                voiceFailure = false
+                guard enabled else { draft.distinguishVoices = false; return }
+                installingVoices = true
+                Task {
+                    defer { installingVoices = false }
+                    do {
+                        try await Conversation.install()
+                        draft.distinguishVoices = true
+                    } catch { voiceFailure = true }
+                }
+            })) {
+                HStack {
+                    Text(localizer.t(L.Models.voices))
+                    if installingVoices { ProgressView().controlSize(.small) }
+                }
+            }
+            .disabled(installingVoices)
+        } footer: {
+            Text(localizer.t(voiceFailure ? L.Models.voiceFailure : L.Models.voiceHint))
+        }
         recognitionModelListSection
+        if let snapshot = recognitionModels.snapshot {
+            reviewedModelSection(snapshot)
+        }
         if showsCustomRecognitionModelsSection {
             customRecognitionModelsSection
         }
         cloudRecognitionServiceSection
         if let snapshot = recognitionModels.snapshot, snapshot.installedBytes + snapshot.partialDownloadBytes > 0 {
             deleteAllRecognitionModelsSection
+        }
+    }
+
+    @ViewBuilder
+    private func reviewedModelSection(_ snapshot: RecognitionModelList.Snapshot) -> some View {
+        let available = reviewedModels.filter { item in
+            guard let metadata = item.metadata else { return false }
+            return !snapshot.entries.contains { $0.id == metadata.modelID && $0.isInstalled }
+        }
+        let ready = reviewedRuntimePath != nil && reviewedRuntimePath == availableLocalASRRuntimePath
+        if !available.isEmpty {
+            Section {
+                ForEach(available) { item in
+                    if let metadata = item.metadata {
+                        let update = snapshot.custom.contains { item.matches($0.downloadURL) }
+                        LabeledContent {
+                            recognitionModelIconButton(
+                                update ? L.Models.catalogUpdate : L.Models.download,
+                                systemImage: update ? "arrow.triangle.2.circlepath" : "arrow.down.circle"
+                            ) {
+                                downloadRecognitionModelFromLink(metadata)
+                            }
+                            .disabled(!ready || localRecognitionDownload.isRunning)
+                        } label: {
+                            VStack(alignment: .leading, spacing: Spacing.xs) {
+                                Text(item.name)
+                                Text([localizer.t(update ? L.Models.catalogUpdate : L.Models.catalogNew),
+                                      catalogLanguage(item.language), formattedModelSize(item.size)]
+                                      .joined(separator: " · "))
+                                    .foregroundStyle(.secondary).font(.caption)
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text(localizer.t(L.Models.catalogTitle))
+            } footer: {
+                if !ready {
+                    Text(localizer.t(L.Models.catalogNeedsRuntime))
+                        .help(localizer.t(L.Models.catalogRuntimeVersion))
+                        .accessibilityHint(localizer.t(L.Models.catalogRuntimeVersion))
+                }
+            }
+            .task(id: availableLocalASRRuntimePath) {
+                let path = availableLocalASRRuntimePath
+                let supported = await Task.detached { ReviewedModel.supportsRuntime(at: path) }.value
+                guard !Task.isCancelled else { return }
+                reviewedRuntimePath = supported ? path : nil
+            }
+        }
+    }
+
+    private func catalogLanguage(_ language: String) -> String {
+        switch language {
+        case "en": localizer.t(L.Models.languageEnglish)
+        case "ja": localizer.t(L.Models.catalogJapanese)
+        case "zh": localizer.t(L.Models.catalogChinese)
+        default: localizer.t(L.Models.languageMultilingual)
         }
     }
 
@@ -464,6 +547,7 @@ extension SettingsView {
             // 已下载的模型一共多大，在「存储与组件」里说，这里不重复。
             Text(localizer.t(L.Models.footer))
         }
+        .task { reviewedModels = await ReviewedModelCatalog.shared.available() }
         .task(id: localASRModelCatalogVersion) {
             recognitionModels.reload(directoryURL: localASRModelStoreURL)
         }

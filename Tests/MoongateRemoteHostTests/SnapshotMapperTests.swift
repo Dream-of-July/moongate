@@ -52,6 +52,23 @@ final class SnapshotMapperTests: XCTestCase {
         XCTAssertEqual(SnapshotMapper.state(record(item(state: .interrupted, artifacts: [video])), hasPlayableFile: true), .needsAttention)
     }
 
+    /// Cancelled while it was still being downloaded or converted, what is
+    /// on disk is not the video: the phone says 已取消 and offers no Play,
+    /// as the Mac does. Cancelled later, the finished video still plays.
+    func testAVideoCancelledBeforeItWasFinishedDoesNotPlay() throws {
+        let video = try LibraryArtifact(role: .video, relativePath: "video.mp4", size: 10)
+        for stage in [LibraryProcessingStage.download, .transcode] {
+            let cancelled = record(item(state: .cancelled, stage: stage, progress: 0.5, artifacts: [video]))
+            XCTAssertEqual(SnapshotMapper.state(cancelled, hasPlayableFile: true), .failed, "\(stage)")
+            XCTAssertEqual(SnapshotMapper.stage(cancelled, state: .failed, task: nil), .cancelled, "\(stage)")
+        }
+        let later = record(item(state: .cancelled, stage: .translate, progress: 0.5, artifacts: [video]))
+        XCTAssertEqual(SnapshotMapper.state(later, hasPlayableFile: true), .ready)
+        XCTAssertEqual(SnapshotMapper.state(later, hasPlayableFile: false), .failed)
+        let failed = record(item(state: .failed, stage: .download, artifacts: []))
+        XCTAssertEqual(SnapshotMapper.stage(failed, state: .failed, task: nil), .failed, "A failure still says so")
+    }
+
     func testAProcessingItemShowsItsStageAndProgress() throws {
         let running = record(item(state: .translating, stage: .translate, progress: 0.4, artifacts: []))
         let mapped = SnapshotMapper.item(running, files: [], duration: nil, task: nil)
@@ -72,6 +89,67 @@ final class SnapshotMapperTests: XCTestCase {
         let files = SnapshotMapper.playableFiles(record(item(state: .completed, mode: "burnIn", artifacts: [burned, subtitle, clean, export])))
         XCTAssertEqual(files.map(\.file.artifact.id), [clean.id, burned.id])
         XCTAssertEqual(files.map(\.role), [.original, .burned])
+    }
+
+    /// Processing again adds the new version at once and copies the video
+    /// into it; until it is done the phone keeps playing the finished one.
+    func testWhileAVideoIsProcessedAgainThePhoneWatchesTheFinishedVersion() throws {
+        let oldVideo = try LibraryArtifact(role: .video, relativePath: "v1/video.mp4", size: 10)
+        let oldSubtitles = try LibraryArtifact(role: .subtitleDocument, relativePath: "v1/video.subtitles.json")
+        let copied = try LibraryArtifact(role: .video, relativePath: "v2/video.mp4", size: 10)
+        func summary(_ state: LibraryItemState, _ stage: LibraryProcessingStage) -> ProcessingSummary {
+            ProcessingSummary(
+                state: state, stage: stage, progress: state.isActive ? 0.4 : 1,
+                configuration: LibraryProcessingConfiguration(subtitleMode: "srtOnly", targetLanguage: "zh-Hans"),
+                updatedAt: Date(timeIntervalSince1970: 10)
+            )
+        }
+        let first = LibraryVersion(number: 1, processing: summary(.completed, .complete), artifacts: [oldVideo, oldSubtitles], createdAt: Date(timeIntervalSince1970: 5))
+        var second = LibraryVersion(number: 2, processing: summary(.transcribing, .transcribe), artifacts: [copied], createdAt: Date(timeIntervalSince1970: 20))
+        var item = MoongateCore.LibraryItem(title: "Video", versions: [first, second])
+
+        XCTAssertEqual(item.phoneVersion?.id, first.id)
+        let record = HostLibraryRecord(item: item, files: [oldVideo, oldSubtitles].map {
+            HostArtifactFile(artifact: $0, url: root.appendingPathComponent($0.relativePath), root: root)
+        })
+        XCTAssertEqual(SnapshotMapper.playableFiles(record).map(\.file.artifact.id), [oldVideo.id])
+        XCTAssertEqual(SnapshotMapper.subtitleTracks(item), [RemoteSubtitleTrack(originalLanguage: nil, targetLanguage: "zh-Hans")])
+        // The progress is still the new version's.
+        XCTAssertEqual(record.processing?.state, .transcribing)
+
+        // Done: the new version takes over.
+        second.processing = summary(.completed, .complete)
+        item.versions = [first, second]
+        XCTAssertEqual(item.phoneVersion?.id, second.id)
+
+        // A first download has nothing finished to stand in.
+        let only = MoongateCore.LibraryItem(title: "New", versions: [LibraryVersion(number: 1, processing: summary(.downloading, .download))])
+        XCTAssertEqual(only.phoneVersion?.number, 1)
+    }
+
+    /// Recognition, translation and burning work on a whole video: it plays
+    /// meanwhile. Only a download in progress offers nothing.
+    func testAVideoPlaysWhileItsSubtitlesAreMadeButNotWhileItDownloads() throws {
+        let video = try LibraryArtifact(role: .video, relativePath: "video.mp4", size: 10)
+        for stage in [LibraryProcessingStage.transcribe, .translate, .burning, .transcode] {
+            let working = record(item(state: .transcribing, stage: stage, progress: 0.4, artifacts: [video]))
+            XCTAssertEqual(SnapshotMapper.playableFiles(working).map(\.file.artifact.id), [video.id], "\(stage)")
+        }
+        let downloading = record(item(state: .downloading, stage: .download, progress: 0.4, artifacts: [video]))
+        XCTAssertEqual(SnapshotMapper.playableFiles(downloading), [])
+        let recovering = record(item(state: .downloading, stage: .recovery, progress: 0.4, artifacts: [video]))
+        XCTAssertEqual(SnapshotMapper.playableFiles(recovering), [])
+    }
+
+    func testTheLinkIsTheOneTheMacWouldCopy() throws {
+        var video = item(state: .completed, artifacts: [])
+        XCTAssertNil(SnapshotMapper.webPage(video), "Stored without ?v=, /watch no longer names the video")
+        video.source = LibrarySourceDescriptor(urlString: "https://youtu.be/abc123?si=tracking")
+        XCTAssertEqual(SnapshotMapper.webPage(video)?.absoluteString, "https://youtu.be/abc123")
+        video.source = LibrarySourceDescriptor(urlString: "https://www.bilibili.com/video/BV1xx411c7mD")
+        XCTAssertEqual(SnapshotMapper.webPage(video)?.absoluteString, "https://www.bilibili.com/video/BV1xx411c7mD")
+        video.source = LibrarySourceDescriptor(urlString: "file:///Users/someone/Movies/clip.mkv")
+        XCTAssertNil(SnapshotMapper.webPage(video), "A file on the Mac is never a link")
     }
 
     func testAFileThatCouldNotBeResolvedIsNotOffered() throws {

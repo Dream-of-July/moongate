@@ -1,4 +1,5 @@
 import MoongateCore
+import MoongateRemoteHost
 import SwiftUI
 
 /// One video's own page, opened from its 查看详情 and from a card that cannot
@@ -13,6 +14,8 @@ struct DetailPage: View {
     /// Runs a menu entry; moving to the Trash asks first in the window.
     let run: (BrowseItemEntry) -> Void
     @EnvironmentObject private var localizer: Localizer
+
+    @State private var showingSummary = false
 
     private var item: MoongateCore.LibraryItem? { workspace.item(for: itemID) }
 
@@ -49,6 +52,22 @@ struct DetailPage: View {
             }
         }
         .navigationTitle(item?.title ?? "")
+        .sheet(isPresented: HostFeatures.videoSummary ? $showingSummary : .constant(false)) {
+            if let source = workspace.subtitleSource(for: itemID), let item, let videoURL {
+                SummarySheet(source: source, title: item.title, video: videoURL, sourceIsCurrent: {
+                    guard let active = workspace.subtitleSource(for: itemID) else { return false }
+                    return active.key == source.key && active.root == source.root
+                        && self.videoURL == videoURL && self.item?.title == item.title
+                }, settings: {
+                    workspace.appModel.settings
+                }) { seconds in
+                    workspace.play(itemID: itemID, at: seconds)
+                }
+                .id(source.key)
+            } else {
+                Button(localizer.t(L.Common.close)) { showingSummary = false }.padding()
+            }
+        }
         // The title is on the picture, large; the toolbar does not say it again.
         .toolbar(removing: .title)
         // Esc and ⌘[ go back one page, to where the page was opened from.
@@ -155,14 +174,14 @@ struct DetailPage: View {
         }
     }
 
-    /// The page's one main button: white, not blue (12-14); how much was
-    /// watched is the solid part of the capsule.
+    /// The page's one main button: white, not blue (12-14); how much is
+    /// left is on the info line above it.
     private func playButton(_ card: ItemCard) -> some View {
         ResumeButton(card: card, localizer: localizer) { browse.open(itemID) }
     }
 
     /// A fix or another card action in the main button's place: the same
-    /// white capsule as Play, all white.
+    /// white capsule as Play.
     private func actionButton(_ action: LibraryWorkspaceModel.ItemAction) -> some View {
         Button {
             browse.perform(action, on: itemID)
@@ -174,7 +193,7 @@ struct DetailPage: View {
                 systemImage: LibraryDisplay.actionSymbol(action)
             )
         }
-        .buttonStyle(HeroCapsuleButtonStyle(fraction: nil))
+        .buttonStyle(HeroCapsuleButtonStyle())
     }
 
     /// The reason is read, so it is white; only the symbol is orange.
@@ -221,6 +240,11 @@ struct DetailPage: View {
         let menu = DetailMenu.actions(actions, main: main)
         if !BrowseItemMenu.groups(menu).isEmpty {
             MoreMenuButton(title: localizer.t(L.Models.moreActions), diameter: HeroButtonMetrics.capsuleHeight) {
+                if HostFeatures.videoSummary, videoURL != nil, let version = item?.latestVersion,
+                   version.artifacts.contains(where: { SubtitleSource.subtitleRoles.contains($0.role) }) {
+                    Button(localizer.t(L.Summary.title), systemImage: "text.document") { showingSummary = true }
+                    Divider()
+                }
                 BrowseItemMenu(
                     actions: menu,
                     componentsOutdated: { workspace.componentsAreOutdated(for: $0) },

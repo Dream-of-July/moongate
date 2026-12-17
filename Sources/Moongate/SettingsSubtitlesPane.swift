@@ -370,8 +370,12 @@ extension SettingsView {
     private func applyFinishedLocalRecognitionDownloadIfNeeded() {
         guard case .finished(let outcome) = localRecognitionDownload.phase else { return }
         if localRecognitionDownload.request?.origin == .modelList {
+            let update = localRecognitionDownload.request?.addedFromLink
             localRecognitionDownload.acknowledge()
             draft = RecognitionModelChoice.settings(draft, afterModelListDownload: outcome)
+            if let update, update.reviewedName != nil, commitDraftImmediately() {
+                Self.retireOlderVersions(of: update, model: model)
+            }
             localASRModelCatalogVersion += 1
             storageSizes["asrModels"] = nil
             return
@@ -404,7 +408,9 @@ extension SettingsView {
             let updated = RecognitionModelChoice.settings(model.settings, afterModelListDownload: outcome)
             guard updated != model.settings else { return }
             model.settings = updated
-            _ = model.saveSettings()
+            if model.saveSettings(), let update = request.addedFromLink {
+                retireOlderVersions(of: update, model: model)
+            }
             return
         }
         let recognitionTool = model.settings.localASRRuntimePath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -417,6 +423,18 @@ extension SettingsView {
         guard model.saveSettings(), toolReady,
               let queueID = request.capabilityRequest?.queuedTaskID else { return }
         _ = model.refreshQueuedLocalRecognitionCapability(id: queueID)
+    }
+
+    @MainActor
+    private static func retireOlderVersions(of update: HuggingFaceModelMetadata, model: ViewModel) {
+        guard update.reviewedName != nil, model.settings.localASRModelID == update.modelID else { return }
+        let library = RecognitionModelPresentation.appLibrary()
+        for old in ReviewedModel.obsolete(after: update, in: library.registry.load()) {
+            let path = library.customDirectoryURL.appendingPathComponent(old.fileName).path
+            guard ASRModelUsage.tasks(using: path, in: model.queue.items).isEmpty,
+                  path != model.settings.localASRModelPath else { continue }
+            try? library.delete(id: old.id)
+        }
     }
 
     func useAutomaticSubtitles() {

@@ -13,6 +13,9 @@ import MoongateRemoteKit
 //   moongate-remote-host devices          list paired phones
 //   moongate-remote-host forget <id>      remove a phone (prefix of its id)
 //   moongate-remote-host probe <url>      pair as a test device and exercise every request
+//
+// With MOONGATE_HOST_NO_PREVIEW=1, a new invite is only written (pairing-qr.png and
+// pairing.txt) and Preview isn't opened: for simulator runs, which read pairing.txt.
 
 setvbuf(stdout, nil, _IOLBF, 0)
 let state = HostState.default
@@ -74,7 +77,8 @@ func serve(folder: URL) async throws {
     signal(SIGUSR1, SIG_IGN)
     signal(SIGUSR2, SIG_IGN)
     let pairSignal = DispatchSource.makeSignalSource(signal: SIGUSR1)
-    pairSignal.setEventHandler { showInvite(server, open: true) }
+    let opensPreview = ProcessInfo.processInfo.environment["MOONGATE_HOST_NO_PREVIEW"] != "1"
+    pairSignal.setEventHandler { showInvite(server, open: opensPreview) }
     pairSignal.resume()
     let reloadSignal = DispatchSource.makeSignalSource(signal: SIGUSR2)
     reloadSignal.setEventHandler {
@@ -84,7 +88,7 @@ func serve(folder: URL) async throws {
     reloadSignal.resume()
 
     if gate.pairedDevices.isEmpty || CommandLine.arguments.contains("--pair") {
-        showInvite(server, open: true)
+        showInvite(server, open: opensPreview)
     }
     while true { try await Task.sleep(nanoseconds: 3_600_000_000_000) }
 }

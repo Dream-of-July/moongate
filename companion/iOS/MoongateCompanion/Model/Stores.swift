@@ -42,12 +42,13 @@ enum LibraryCache {
 @MainActor
 @Observable
 final class PositionStore {
-    private static let key = "positions.v1"
+    private let key: String
     private(set) var positions: [String: ResumePosition] = [:]
     private(set) var watched: Set<String> = []
 
-    init() {
-        if let data = UserDefaults.standard.data(forKey: Self.key),
+    init(key: String = "positions.v1") {
+        self.key = key
+        if let data = UserDefaults.standard.data(forKey: key),
            let stored = try? JSONDecoder().decode(Stored.self, from: data) {
             positions = stored.positions
             watched = stored.watched
@@ -106,7 +107,7 @@ final class PositionStore {
     }
 
     private func persist() {
-        UserDefaults.standard.set(try? JSONEncoder().encode(Stored(positions: positions, watched: watched)), forKey: Self.key)
+        UserDefaults.standard.set(try? JSONEncoder().encode(Stored(positions: positions, watched: watched)), forKey: key)
     }
 }
 
@@ -142,11 +143,19 @@ final class CoverStore {
     }
 
     nonisolated private static func key(_ item: RemoteItem, _ revision: String, _ width: Int) -> String {
-        "\(item.id)-\(revision)-\(width)"
+        // Above 640 the Mac sends a frame of the video; since it picks one
+        // without a title card, frames kept from before are not reused.
+        width > 640 ? "\(item.id)-\(revision)-\(width)-pick2" : "\(item.id)-\(revision)-\(width)"
     }
 
     nonisolated private static func file(_ key: String) -> URL {
         directory.appendingPathComponent(key + ".jpg")
+    }
+
+    /// This size of the cover if it is in memory, and no other.
+    func exact(_ item: RemoteItem, width: Int) -> UIImage? {
+        guard let rev = item.coverRevision else { return nil }
+        return memory.object(forKey: Self.key(item, rev, width) as NSString)
     }
 
     /// What can be drawn right now without waiting: the exact size, else

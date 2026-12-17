@@ -44,6 +44,10 @@ public protocol RemoteAppBridge: AnyObject {
     /// The add choices to offer and the Mac's remembered ones.
     func addDefaults() -> HostAddDefaults
 
+    /// Credentials are hydrated only after the user accepts the Mac offer.
+    func summarySettings(confirmed: Bool) -> AppSettings
+    func resolveSummaryService(_ offer: VideoSummaryOffer) async throws -> AppSettings
+
     /// What adding links with this choice would run, from the Mac's settings
     /// now. nil: the Mac cannot run this combination.
     func addPlan(for choice: HostAddChoice) -> HostAddPlan?
@@ -51,6 +55,13 @@ public protocol RemoteAppBridge: AnyObject {
     /// The cover the app already has on disk (at most 640 px wide), if any.
     /// Never fetches anything.
     func cachedCover(itemID: UUID) async -> Data?
+
+    /// Puts the item's subtitle times back on the video's clock when old
+    /// local recognition left them running ahead, as opening the player on
+    /// the Mac does, and returns once that is done or nothing needed doing.
+    /// Only speech detection runs, once per subtitle file; the host bounds
+    /// how long a phone waits for it.
+    func prepareSubtitlesForPhone(itemID: UUID) async
 
     /// Hands links to the app's own add queue (parsing, de-duplication and
     /// the format choice stay the app's). False when the queue is not ready.
@@ -63,6 +74,19 @@ public protocol RemoteAppBridge: AnyObject {
     /// only `confirmPaid` continues it.
     @discardableResult
     func perform(_ action: HostQueueAction, on task: HostTaskRef) -> Bool
+
+    /// What the Mac's 重新处理 sheet would open with for this item; nil when
+    /// the library has no such item.
+    func reprocessDefaults(itemID: UUID) -> HostReprocessDefaults?
+
+    /// Starts a new pass over a finished item, as the 重新处理 sheet does,
+    /// without opening anything on the Mac's screen. `approve` is called with
+    /// what the pass would pay for, worked out with the settings it runs with,
+    /// in the same main-actor turn that starts it; when it throws, nothing is
+    /// started and the error comes out of this call.
+    func submitReprocess(
+        itemID: UUID, choice: HostReprocessChoice, approve: @Sendable (PaidStepPlanner.Plan) throws -> Void
+    ) async throws -> HostReprocessOutcome
 }
 
 public enum HostChange: Sendable, Equatable {
@@ -70,12 +94,13 @@ public enum HostChange: Sendable, Equatable {
     case tasks
 }
 
-/// One library item with its latest version's files resolved.
+/// One library item with its watched version's files resolved
+/// (`LibraryItem.phoneVersion`).
 public struct HostLibraryRecord: Sendable, Equatable {
     public var item: LibraryItem
     /// The queue's live state while the item is being processed.
     public var live: ProcessingSummary?
-    /// The latest version's files, where the library knows them.
+    /// The files of `item.phoneVersion`, where the library knows them.
     public var files: [HostArtifactFile]
 
     public init(item: LibraryItem, live: ProcessingSummary? = nil, files: [HostArtifactFile] = []) {
@@ -85,6 +110,28 @@ public struct HostLibraryRecord: Sendable, Equatable {
     }
 
     public var processing: ProcessingSummary? { live ?? item.latestVersion?.processing }
+}
+
+extension LibraryItem {
+    /// The version the phone plays and reads subtitles from: the newest one,
+    /// unless it is still being made. Processing again adds its version at
+    /// once and fills it as it goes (the video is copied in, the subtitles
+    /// come later), so until it is done the newest finished version that has
+    /// a video stands in. With none, as on a first download, the newest.
+    /// The progress the phone shows still comes from the newest
+    /// (`HostLibraryRecord.processing`).
+    public var phoneVersion: LibraryVersion? {
+        guard let latest = latestVersion else { return nil }
+        guard latest.processing.state.isActive else { return latest }
+        return versions
+            .filter { version in
+                version.id != latest.id && !version.processing.state.isActive
+                    && version.artifacts.contains { $0.role == .video || $0.role == .renderedVideo }
+            }
+            .max { lhs, rhs in
+                lhs.number == rhs.number ? lhs.createdAt < rhs.createdAt : lhs.number < rhs.number
+            } ?? latest
+    }
 }
 
 public struct HostArtifactFile: Sendable, Equatable {
@@ -153,6 +200,116 @@ public struct HostAddChoice: Sendable, Equatable {
         self.resolution = resolution
         self.screenText = screenText
         self.glosses = glosses
+    }
+}
+
+/// The choices of the Mac's 重新处理 sheet. nil keeps what the item has.
+public struct HostReprocessChoice: Sendable, Equatable {
+    /// The sheet's 输出格式 (`DownloadFormatChoice`).
+    public enum Format: String, Sendable, Equatable, CaseIterable {
+        case automatic, original, mp4H264, mp4H265, mkv
+    }
+
+    /// The sheet's 字幕识别 (`DownloadRecognitionChoice`).
+    public enum Recognition: String, Sendable, Equatable, CaseIterable {
+        case automatic, local, cloud
+    }
+
+    public var output: HostAddChoice.Output
+    /// nil: no translation.
+    public var targetLanguage: String?
+    /// nil: 保持当前画质.
+    public var resolution: DownloadResolution?
+    public var format: Format?
+    public var subtitleStyle: SubtitleStyle?
+    public var recognition: Recognition?
+
+    public init(
+        output: HostAddChoice.Output, targetLanguage: String?, resolution: DownloadResolution? = nil,
+        format: Format? = nil, subtitleStyle: SubtitleStyle? = nil, recognition: Recognition? = nil
+    ) {
+        self.output = output
+        self.targetLanguage = targetLanguage
+        self.resolution = resolution
+        self.format = format
+        self.subtitleStyle = subtitleStyle
+        self.recognition = recognition
+    }
+}
+
+/// What the 重新处理 sheet opens with for one item.
+public struct HostReprocessDefaults: Sendable, Equatable {
+    /// The item's own choices, every one filled in.
+    public var choice: HostReprocessChoice
+    public var languages: [HostAddDefaults.Language]
+    /// The item has one exact format, so 画质 also offers 保持当前画质.
+    public var keepsCurrentQuality: Bool
+    public var offersUntranslatedFile: Bool
+    /// Why the Mac would not offer 重新处理 for it now; nil when it would.
+    public var unavailable: HostReprocessRefusal?
+
+    public init(
+        choice: HostReprocessChoice, languages: [HostAddDefaults.Language], keepsCurrentQuality: Bool,
+        offersUntranslatedFile: Bool, unavailable: HostReprocessRefusal? = nil
+    ) {
+        self.choice = choice
+        self.languages = languages
+        self.keepsCurrentQuality = keepsCurrentQuality
+        self.offersUntranslatedFile = offersUntranslatedFile
+        self.unavailable = unavailable
+    }
+}
+
+public enum HostReprocessOutcome: Sendable, Equatable {
+    /// With what it pays for, as `approve` saw it.
+    case started(PaidStepPlanner.Plan)
+    case refused(HostReprocessRefusal)
+}
+
+/// Why the Mac does not start a new pass the phone asked for. Each is said
+/// to the phone in its language (Chinese), with what to do about it.
+public enum HostReprocessRefusal: Sendable, Equatable {
+    /// The library has no such item now.
+    case gone
+    /// A task works on the item.
+    case busy
+    /// The latest version has no video to work from.
+    case noVideo
+    /// The library cannot be written to now.
+    case libraryUnavailable
+    case retiming
+    /// These choices change nothing the pass would make.
+    case noChange
+    /// The pass downloads again, and the saved link cannot.
+    case needsOriginalLink
+    case needsBurner
+    case cloudRecognitionNotSetUp
+    case translationNotSetUp
+    case screenshotConsentNeeded
+    /// A choice the sheet does not offer for this item.
+    case unsupportedChoice
+    /// The app could not start it; its reason when the Mac shows Chinese,
+    /// so the phone never mixes in another language.
+    case failed(String?)
+
+    public var message: String {
+        switch self {
+        case .gone: return "找不到这个视频，它可能已从 Mac 上移除"
+        case .busy: return "这个视频正在处理，处理完再试"
+        case .noVideo: return "这个视频没有可用的视频文件，不能重新处理"
+        case .libraryUnavailable: return "Mac 上的资料库现在打不开，请先在 Mac 上处理"
+        case .retiming: return "Mac 正在对齐字幕时间，完成后再试"
+        case .noChange: return "这样改不会让结果有变化"
+        case .needsOriginalLink: return "这样改要重新下载视频，但保存的链接不完整，请在 Mac 上用原链接重新添加"
+        case .needsBurner: return "Mac 上还缺把字幕压进画面的组件，请先在 Mac 上安装"
+        case .cloudRecognitionNotSetUp: return "Mac 上的云端识别还没设置好，请先在 Mac 上设置"
+        case .translationNotSetUp: return PaidStepPlanner.translationNotSetUp
+        case .screenshotConsentNeeded: return PaidStepPlanner.screenshotConsentNeeded
+        case .unsupportedChoice: return "Mac 上的月之门现在不能这样重新处理"
+        case .failed(let reason):
+            guard let reason, !reason.isEmpty else { return "Mac 没能开始重新处理，请在 Mac 上再试一次" }
+            return reason.hasSuffix("。") ? String(reason.dropLast()) : reason
+        }
     }
 }
 
@@ -249,4 +406,14 @@ public enum HostQueueAction: String, Sendable, Equatable, CaseIterable {
     case usePlatformSubtitles, useGeneratedSubtitles
     /// The person approved the paid step a resumed task waits for.
     case confirmPaid
+}
+
+extension RemoteAppBridge {
+    public func summarySettings(confirmed: Bool) -> AppSettings { addDefaults().settings }
+
+    public func resolveSummaryService(_ offer: VideoSummaryOffer) async throws -> AppSettings {
+        let approved = summarySettings(confirmed: true)
+        guard approved.videoSummaryOffer == offer else { throw VideoSummary.Failure.confirmationRequired }
+        return approved
+    }
 }

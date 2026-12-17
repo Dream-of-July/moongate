@@ -48,6 +48,18 @@ enum DownloadRecognitionChoice: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
+    /// The choice a saved subtitle source stands for: only an explicit
+    /// on-device or cloud source is more than "automatic".
+    init(subtitleSource source: String?) {
+        if source == SubtitleSourceKind.localASR.rawValue {
+            self = .local
+        } else if source == SubtitleSourceKind.cloudASR.rawValue {
+            self = .cloud
+        } else {
+            self = .automatic
+        }
+    }
+
     var localizationKey: String {
         switch self {
         case .automatic: L.Download.recognitionAutomatic

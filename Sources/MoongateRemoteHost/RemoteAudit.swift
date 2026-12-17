@@ -21,6 +21,10 @@ enum RemoteAudit {
         "phone \(shortID(deviceID)) \(action.rawValue) task \(taskID)" + paidSuffix(steps, service)
     }
 
+    static func reprocessed(by deviceID: String, paid steps: [AddPreview.PaidStep], service: String?) -> String {
+        "phone \(shortID(deviceID)) reprocessed a video" + paidSuffix(steps, service)
+    }
+
     private static func paidSuffix(_ steps: [AddPreview.PaidStep], _ service: String?) -> String {
         guard !steps.isEmpty else { return "" }
         return ", paid: " + steps.map(\.rawValue).joined(separator: "+") + (service.map { " via \($0)" } ?? "")

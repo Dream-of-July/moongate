@@ -5,26 +5,54 @@ import SwiftUI
 import XCTest
 @testable import Moongate
 
-/// The picture's Play with its watched part, and the round buttons beside it.
+/// The picture's Play, the time left beside it, and the round buttons.
 @MainActor
 final class HeroButtonsTests: XCTestCase {
-    // MARK: Fill
-
-    func testTheSolidPartFollowsHowMuchWasWatched() {
-        XCTAssertEqual(HeroButtonMetrics.fillWidth(total: 200, fraction: 0.3), 60)
-        XCTAssertEqual(HeroButtonMetrics.fillWidth(total: 200, fraction: 1), 200)
-        XCTAssertEqual(HeroButtonMetrics.fillWidth(total: 200, fraction: 1.4), 200, "Never past the capsule")
+    func testBannerUsesThePlatformNameOnlyForKnownHosts() {
+        func name(_ site: String, _ language: AppLanguage = .zhHans) -> String {
+            DetailWording.infoLine(site: site, duration: nil, subtitles: nil, localizer: Localizer(language: language))
+        }
+        XCTAssertEqual(name("m.youtube.com"), "YouTube")
+        XCTAssertEqual(name("youtu.be"), "YouTube")
+        XCTAssertEqual(name("b23.tv"), "哔哩哔哩")
+        XCTAssertEqual(name("www.bilibili.com", .zhHant), "嗶哩嗶哩")
+        XCTAssertEqual(name("bilibili.com", .en), "Bilibili")
+        XCTAssertEqual(name("youtube.com.example"), "youtube.com.example")
+        XCTAssertEqual(name(""), "")
     }
 
-    func testOnePercentStillShowsASliver() {
-        XCTAssertEqual(HeroButtonMetrics.fillWidth(total: 200, fraction: 0.01), HeroButtonMetrics.minimumFill)
-        XCTAssertEqual(HeroButtonMetrics.fillWidth(total: 200, fraction: 0), HeroButtonMetrics.minimumFill)
-        XCTAssertEqual(HeroButtonMetrics.fillWidth(total: 6, fraction: 0.01), 6, "The minimum never overflows a tiny capsule")
+    // MARK: Time left
+
+    func testTheTimeLeftIsShortAndCountsHoursPastAnHour() {
+        let zh = Localizer(language: .zhHans)
+        func left(_ seconds: Double, of duration: Double, _ localizer: Localizer) -> String {
+            HomeShelves.timeLeft(PlaybackPosition(seconds: seconds, duration: duration, savedAt: Date()), localizer: localizer)
+        }
+        XCTAssertEqual(left(972, of: 3240, zh), "剩 38 分钟")
+        XCTAssertEqual(left(0, of: 6780, zh), "剩 1 小时 53 分")
+        XCTAssertEqual(left(600, of: 7800, zh), "剩 2 小时")
+        XCTAssertEqual(left(3239, of: 3240, zh), "剩 1 分钟", "Never 0 minutes while part way")
+        XCTAssertEqual(left(0, of: 6780, Localizer(language: .en)), "1 hr 53 min left")
+        XCTAssertEqual(left(0, of: 6780, Localizer(language: .zhHant)), "剩 1 小時 53 分")
     }
 
-    func testNotStartedOrFinishedIsAllWhite() {
-        XCTAssertEqual(HeroButtonMetrics.fillWidth(total: 181, fraction: nil), 181)
-        XCTAssertEqual(HeroButtonMetrics.fillWidth(total: 0, fraction: 0.5), 0)
+    func testPartWayTheInfoLineSaysTheTimeLeftInPlaceOfTheLength() {
+        let zh = Localizer(language: .zhHans)
+        let whole = DetailWording.infoLine(site: "YouTube", duration: 3240, subtitles: nil, localizer: zh)
+        let partWay = DetailWording.infoLine(
+            site: "YouTube", duration: 3240, timeLeft: "剩 38 分钟", subtitles: nil, localizer: zh
+        )
+        XCTAssertEqual(partWay, "YouTube · 剩 38 分钟")
+        XCTAssertNotEqual(whole, partWay)
+        XCTAssertFalse(partWay.contains(DetailWording.duration(3240, localizer: zh) ?? "—"), "Not both")
+    }
+
+    func testTheTimeLeftStringsExistInEveryLanguage() {
+        for key in [L.Home.minutesLeft, L.Home.hoursLeft, L.Home.hoursMinutesLeft] {
+            for language in ResolvedLanguage.allCases {
+                XCTAssertNotEqual(LocalizedStrings.string(key, language: language), key, "\(key) in \(language)")
+            }
+        }
     }
 
     func testThePercentReadAloudIsNeverZeroOrAHundredPartWay() {
@@ -44,16 +72,26 @@ final class HeroButtonsTests: XCTestCase {
         )
     }
 
+    /// Resume is white for the share watched and glass after it,
+    /// never less than its rounded end; Play is all white.
+    func testResumeIsWhiteForTheShareWatched() {
+        XCTAssertEqual(HeroButtonMetrics.fillWidth(total: 200, fraction: nil), 200)
+        XCTAssertEqual(HeroButtonMetrics.fillWidth(total: 200, fraction: 0.3), 60)
+        XCTAssertEqual(HeroButtonMetrics.fillWidth(total: 200, fraction: 0.01), HeroButtonMetrics.capsuleHeight / 2)
+        XCTAssertEqual(HeroButtonMetrics.fillWidth(total: 200, fraction: 1.4), 200)
+        XCTAssertEqual(HeroButtonMetrics.fillWidth(total: 0, fraction: 0.5), 0)
+    }
+
     func testResumeIsShortAndVoiceOverSaysMinutesLeftAndPercent() {
         let localizer = Localizer(language: .zhHans)
         // 54 minutes, 30 % watched: 37.8 minutes left, read as 38. The
-        // capsule's solid part shows how much; its words stay short (12-16).
+        // capsule's words stay short; its white share shows how far along.
         let button = ResumeButton(
             card: card(watched: PlaybackPosition(seconds: 972, duration: 3240, savedAt: Date())), localizer: localizer
         ) {}
         XCTAssertEqual(button.title, "继续播放")
+        XCTAssertEqual(button.fraction ?? 0, 0.3, accuracy: 0.001)
         XCTAssertEqual(button.accessibilityLabel, "继续播放，剩 38 分钟，已看 30%")
-        XCTAssertEqual(button.fraction ?? 0, 0.3, accuracy: 0.0001)
 
         let english = ResumeButton(
             card: card(watched: PlaybackPosition(seconds: 972, duration: 3240, savedAt: Date())),
@@ -71,11 +109,10 @@ final class HeroButtonsTests: XCTestCase {
     func testAVideoWithNoProgressShownIsPlainPlay() {
         let localizer = Localizer(language: .zhHans)
         let fresh = ResumeButton(card: card(watched: nil), localizer: localizer) {}
-        XCTAssertNil(fresh.fraction)
         XCTAssertEqual(fresh.title, localizer.t(L.Library.play))
         XCTAssertEqual(fresh.accessibilityLabel, fresh.title)
 
-        // A task running on it: its bar comes first, so Play shows no progress.
+        // A task running on it: its ring comes first, so Play shows no progress.
         let working = ResumeButton(
             card: card(
                 watched: PlaybackPosition(seconds: 90, duration: 600, savedAt: Date()),
@@ -83,7 +120,7 @@ final class HeroButtonsTests: XCTestCase {
             ),
             localizer: localizer
         ) {}
-        XCTAssertNil(working.fraction)
+        XCTAssertEqual(working.title, localizer.t(L.Library.play))
     }
 
     func testTheSpokenStringExistsInEveryLanguage() {
@@ -145,14 +182,12 @@ final class HeroButtonsTests: XCTestCase {
     func testPlayIsFortyPointsTallAndAtLeast160Wide() {
         XCTAssertEqual(HeroButtonMetrics.capsuleHeight, 40)
         XCTAssertEqual(HeroButtonMetrics.capsuleMinimumWidth, 160)
-        for fraction in [nil, 0.3] as [Double?] {
-            let play = size(ResumeButton(title: "播放", fraction: fraction, accessibilityLabel: "") {})
-            XCTAssertEqual(play, CGSize(width: 160, height: 40), "A short title keeps the capsule's width")
-            let resume = size(ResumeButton(title: "继续播放", fraction: fraction, accessibilityLabel: "") {})
-            XCTAssertEqual(resume.height, 40)
-            XCTAssertGreaterThanOrEqual(resume.width, 160)
-        }
-        let long = size(ResumeButton(title: "Resume Playback From Here", fraction: nil, accessibilityLabel: "") {})
+        let play = size(ResumeButton(title: "播放", accessibilityLabel: "") {})
+        XCTAssertEqual(play, CGSize(width: 160, height: 40), "A short title keeps the capsule's width")
+        let resume = size(ResumeButton(title: "继续播放", accessibilityLabel: "") {})
+        XCTAssertEqual(resume.height, 40)
+        XCTAssertGreaterThanOrEqual(resume.width, 160)
+        let long = size(ResumeButton(title: "Resume Playback From Here", accessibilityLabel: "") {})
         XCTAssertEqual(long.height, 40)
         XCTAssertGreaterThan(long.width, 160, "A longer title widens it rather than being cut")
     }
@@ -160,7 +195,7 @@ final class HeroButtonsTests: XCTestCase {
     func testAFixAndTheSubtitleAnswersAreAsLargeAsPlay() {
         let fix = size(
             Button {} label: { Label("重新下载", systemImage: "arrow.clockwise") }
-                .buttonStyle(HeroCapsuleButtonStyle(fraction: nil))
+                .buttonStyle(HeroCapsuleButtonStyle())
         )
         XCTAssertEqual(fix, CGSize(width: 160, height: 40))
         let answer = size(Button("用 AI 翻译") {}.buttonStyle(HeroGlassCapsuleButtonStyle()))
@@ -189,7 +224,7 @@ final class HeroButtonsTests: XCTestCase {
         let page = try source("Detail/DetailPage.swift")
         // From Beginning and Pin are in "…" now (12-16): no round buttons on the picture.
         XCTAssertFalse(page.contains("RoundGlassButton("), "Only Play and \"…\" on the picture")
-        XCTAssertTrue(page.contains("buttonStyle(HeroCapsuleButtonStyle(fraction: nil))"), "A fix is Play's capsule")
+        XCTAssertTrue(page.contains("buttonStyle(HeroCapsuleButtonStyle())"), "A fix is Play's capsule")
         XCTAssertFalse(page.contains("DetailMainButtonStyle"))
         XCTAssertTrue(home.contains("ResumeButton(card: card, localizer: localizer) { play(card.id) }"))
         XCTAssertTrue(page.contains("ResumeButton(card: card, localizer: localizer) { browse.open(itemID) }"))

@@ -28,6 +28,23 @@ final class FakeSource: RemoteHostSource, @unchecked Sendable {
     }
     func control(_ request: ControlRequest, device: PairedDevice) async throws { controls.append(request) }
     func task(id: String) async -> RemoteTask? { tasks[id] }
+
+    /// What a new pass would pay for when it starts.
+    var reprocessCost: [AddPreview.PaidStep] = []
+    var reprocessService: String? = "DeepSeek"
+    var reprocessed: [RemoteReprocessRequest] = []
+    func reprocessOptions(itemID: String, device: PairedDevice) async throws -> RemoteReprocessOptions {
+        RemoteReprocessOptions(
+            current: RemoteReprocessRequest(itemID: itemID, output: .subtitleFile, targetLanguage: "zh-Hans"),
+            languages: [.init(code: "zh-Hans", name: "简体中文")], resolutions: ["best"],
+            keepsCurrentQuality: false, offersUntranslatedFile: false
+        )
+    }
+    func reprocess(_ request: RemoteReprocessRequest, device: PairedDevice, approve: @escaping ReprocessApproval) async throws -> ReprocessReply {
+        try approve(reprocessCost, reprocessCost.isEmpty ? nil : reprocessService)
+        reprocessed.append(request)
+        return ReprocessReply(itemID: request.itemID)
+    }
 }
 
 final class HandlerTests: XCTestCase {
@@ -62,7 +79,7 @@ final class HandlerTests: XCTestCase {
             return XCTFail("hello must answer")
         }
         XCTAssertFalse(try RemoteJSON.decoder.decode(HelloReply.self, from: data).paired)
-        for r: RemoteRequest in [.library, .subscribe, .read(fileID: "f1", offset: 0, length: 1), .cover(itemID: "i", maxPixelWidth: 100)] {
+        for r: RemoteRequest in [.library, .subscribe, .summary(itemID: "i"), .read(fileID: "f1", offset: 0, length: 1), .cover(itemID: "i", maxPixelWidth: 100)] {
             let code = failureCode(await handler.handle(r, from: "stranger"))
             XCTAssertEqual(code, .notPaired, "\(r)")
         }
@@ -83,11 +100,47 @@ final class HandlerTests: XCTestCase {
         XCTAssertEqual(missing, .notFound)
     }
 
+    func testSummaryRequiresCapabilityAndValidItem() async throws {
+        await pairPhone()
+        let request = RemoteRequest.summary(itemID: "i")
+        XCTAssertEqual(try RemoteJSON.decoder.decode(RemoteRequest.self, from: RemoteJSON.encoder.encode(request)), request)
+        let invalid = await handler.handle(.summary(itemID: ""), from: "phone")
+        XCTAssertEqual(failureCode(invalid), .badRequest)
+        source.capabilities.remove(.summary)
+        let unsupported = await handler.handle(request, from: "phone")
+        XCTAssertEqual(failureCode(unsupported), .unsupported)
+    }
+
     func testMissingCapabilityIsUnsupported() async {
         await pairPhone()
         source.capabilities = [.library]
         let code = failureCode(await handler.handle(.add(AddRequest(links: ["https://a.com/v"], output: .videoOnly, targetLanguage: nil)), from: "phone"))
         XCTAssertEqual(code, .unsupported)
+    }
+
+    func testAddExtrasAreIndependentAndNeverAuthorizeAnOmittedStep() throws {
+        let all: [AddPreview.PaidStep] = [.translation, .screenText, .glosses]
+        let original = AddRequest(links: ["a", "b"], output: .subtitleFile, targetLanguage: "zh-Hans", screenText: true, glosses: true)
+        for screen in [true, false] {
+            for notes in [true, false] {
+                var omitted: Set<AddPreview.PaidStep> = [.translation]
+                if !screen { omitted.insert(.screenText) }
+                if !notes { omitted.insert(.glosses) }
+                let selected = original.confirming(all, service: "DeepSeek", excluding: omitted)
+                let wire = try JSONDecoder().decode(AddRequest.self, from: JSONEncoder().encode(selected))
+                XCTAssertEqual(wire.links, original.links)
+                XCTAssertEqual(wire.targetLanguage, "zh-Hans")
+                XCTAssertEqual(wire.screenText, screen)
+                XCTAssertEqual(wire.glosses, notes)
+                XCTAssertEqual(wire.confirmedPaidSteps, all.filter { $0 == .translation || !omitted.contains($0) })
+                XCTAssertEqual(wire.covers(AddPreview(links: wire.links, paidSteps: all, paidService: "DeepSeek")), screen && notes)
+                XCTAssertFalse(wire.covers(AddPreview(links: wire.links, paidSteps: [.translation], paidService: "Other")))
+            }
+        }
+        let none = original.confirming([.screenText, .glosses], service: "DeepSeek", excluding: [.screenText, .glosses])
+        XCTAssertFalse(none.paidStepsConfirmed)
+        XCTAssertNil(none.confirmedPaidService)
+        XCTAssertFalse(none.covers(AddPreview(links: none.links, paidSteps: [.translation])))
     }
 
     func testPaidAddNeedsExplicitConfirmation() async {

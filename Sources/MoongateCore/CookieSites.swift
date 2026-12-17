@@ -64,7 +64,7 @@ public enum CookieSites {
 
     public static let all = [youtube, bilibili]
 
-    /// 未注册站点的动态 cookie key。只用于文件名，不出现在设置页站点列表。
+    /// 未注册站点的动态 cookie key。设置页从文件名还原站点。
     public static func dynamicKey(forHost host: String) -> String? {
         let normalized = normalizedHost(host)
         guard !normalized.isEmpty else { return nil }
@@ -77,10 +77,69 @@ public enum CookieSites {
 
     /// 按登录站点标识（如 "youtube.com"）找到对应隔离定义；未知站点返回 nil。
     public static func forLoginSite(_ site: String) -> CookieSite? {
-        let s = site.lowercased()
-        if s.contains("youtube") { return youtube }
-        if s.contains("bilibili") { return bilibili }
-        return nil
+        let identifier = normalizedHost(site)
+        return all.first { $0.key == identifier } ?? forHost(identifier)
+    }
+
+    /// Accept a web address or a bare domain. Never pass pasted credentials or
+    /// a non-web scheme to the embedded browser.
+    public static func loginURL(_ input: String) -> URL? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("\\"), !trimmed.hasPrefix("//"),
+              trimmed.rangeOfCharacter(from: .newlines) == nil else { return nil }
+        let address = trimmed.contains("://") ? trimmed : "https://" + trimmed
+        guard let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              url.user == nil, url.password == nil, let host = url.host, host.contains("."),
+              validHost(host), url.port.map({ (1...65535).contains($0) }) ?? true else { return nil }
+        return url
+    }
+
+    private static func validHost(_ host: String) -> Bool {
+        guard !host.isEmpty, host.utf8.count <= 253 else { return false }
+        return host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { label in
+            !label.isEmpty && label.utf8.count <= 63 && !label.hasPrefix("-") && !label.hasSuffix("-")
+                && label.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        }
+    }
+
+    public static func accountSites(savedKeys: Set<String>) -> [CookieSite] {
+        let others: [CookieSite] = savedKeys.sorted().compactMap { key in
+            guard key.hasPrefix("site-") else { return nil }
+            let host = String(key.dropFirst(5))
+            guard validHost(host), dynamicKey(forHost: host) == key, forHost(host) == nil else { return nil }
+            return CookieSite(key: key, hosts: [host], allowedCookieDomains: [host], authCookieNames: [])
+        }
+        return all + others
+    }
+
+    public enum AccountStatus: Equatable, Sendable {
+        case signedIn, signedOut, expired, uncertain
+    }
+
+    public static func accountStatus(
+        _ site: CookieSite, records: [NetscapeCookieFile.Record], now: Date = Date()
+    ) -> AccountStatus {
+        let dynamic = site.authCookieNames.isEmpty
+        if !dynamic && savedLoginVerdict(site, records: records, now: now) == .ready { return .signedIn }
+        let relevant = records.filter { record in
+            dynamic ? domainMatches(host: site.loginSite, cookieDomain: record.domain)
+                : domainAllowed(site, record.domain) && site.authCookieNames.contains(record.name)
+        }
+        if !relevant.isEmpty && relevant.allSatisfy({ ($0.expiresEpochSeconds ?? Int.max) <= Int(now.timeIntervalSince1970) }) {
+            return .expired
+        }
+        return dynamic ? .uncertain : .signedOut
+    }
+
+    /// A shared parent domain may also serve other accounts. Remove only
+    /// parent cookies that this login actually saved, never a sibling's jar.
+    public static func belongsToLogin(_ cookie: HTTPCookie, site: CookieSite, saved: [NetscapeCookieFile.Record]) -> Bool {
+        if !site.authCookieNames.isEmpty { return domainAllowed(site, cookie.domain) }
+        let domain = normalizedHost(cookie.domain)
+        if domain == site.loginSite { return true }
+        return domainMatches(host: site.loginSite, cookieDomain: domain) && saved.contains {
+            normalizedHost($0.domain) == domain && $0.path == cookie.path && $0.name == cookie.name && $0.value == cookie.value
+        }
     }
 
     /// 按下载 URL 的 host 选择对应 cookie jar（无匹配返回 nil → 该下载不带 cookies）。

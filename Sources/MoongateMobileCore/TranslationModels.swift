@@ -217,11 +217,26 @@ public struct TranslationContext: Codable, Sendable, Equatable {
     /// recognized source subtitle was planned with, when known. The translator uses it instead of
     /// detecting the profile again from the written cues. nil: detect.
     public var sourceTimingProfile: String?
+    /// The video's own information, when the pipeline has it: how names, groups and works are
+    /// really spelled (recognition writes them as it hears them). nil: not known.
+    public var videoTitle: String?
+    public var videoChannel: String?
+    public var videoDescription: String?
 
-    public init(sourceLanguage: String? = nil, targetLanguage: String = "zh-Hans", sourceTimingProfile: String? = nil) {
+    public init(
+        sourceLanguage: String? = nil,
+        targetLanguage: String = "zh-Hans",
+        sourceTimingProfile: String? = nil,
+        videoTitle: String? = nil,
+        videoChannel: String? = nil,
+        videoDescription: String? = nil
+    ) {
         self.sourceLanguage = sourceLanguage
         self.targetLanguage = targetLanguage
         self.sourceTimingProfile = sourceTimingProfile
+        self.videoTitle = videoTitle
+        self.videoChannel = videoChannel
+        self.videoDescription = videoDescription
     }
 
     public static func sourceLanguageIdentifier(fromSubtitleFile file: URL) -> String? {

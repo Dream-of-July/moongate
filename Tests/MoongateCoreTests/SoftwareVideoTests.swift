@@ -1,5 +1,6 @@
 import AVFoundation
 import CDav1dShim
+import CoreImage
 import CoreMedia
 import XCTest
 @testable import Moongate
@@ -17,6 +18,8 @@ enum AV1Clips {
         case plain
         /// The same, ten-bit.
         case tenBit
+        /// Two seconds at 4K60, for visual checks on demand.
+        case ultraHD
         /// `plain` turned a quarter (display matrix).
         case rotated
         /// `plain` cut with `-ss 1.5 -c copy`: an edit list from the keyframe at 1 s.
@@ -42,6 +45,9 @@ enum AV1Clips {
         switch clip {
         case .plain: try encode("yuv420p", to: url)
         case .tenBit: try encode("yuv420p10le", to: url)
+        case .ultraHD:
+            try run(ffmpeg, ["-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=60", "-t", "2",
+                             "-c:v", "libsvtav1", "-preset", "12", "-g", "60", "-pix_fmt", "yuv420p10le", url.path])
         case .rotated:
             let plain = made[.plain] ?? folder.appendingPathComponent("plain-for-rotation.mp4")
             if made[.plain] == nil { try encode("yuv420p", to: plain) }
@@ -78,6 +84,32 @@ enum AV1Clips {
 }
 
 // MARK: - The trial's tests
+
+final class DisplayRecoveryTests: XCTestCase {
+    func testFailureWhileWaitingFlushesImmediatelyThenFallsBack() {
+        var recovery = SoftwareVideoRenderer.DisplayRecovery()
+        XCTAssertEqual(recovery.action(needsFlush: false, waitingForPicture: true, now: 0), .wait)
+        XCTAssertEqual(recovery.action(needsFlush: true, waitingForPicture: true, now: 0.25), .flush)
+        XCTAssertEqual(recovery.action(needsFlush: true, waitingForPicture: true, now: 0.5), .wait)
+        XCTAssertEqual(recovery.action(needsFlush: false, waitingForPicture: true, now: 1.25), .fail)
+    }
+
+    func testBackPressureWithNoPictureHasABoundedWait() {
+        var recovery = SoftwareVideoRenderer.DisplayRecovery()
+        XCTAssertEqual(recovery.action(needsFlush: false, waitingForPicture: true, now: 0), .wait)
+        XCTAssertEqual(recovery.action(needsFlush: false, waitingForPicture: true, now: 1), .flush)
+        XCTAssertEqual(recovery.action(needsFlush: false, waitingForPicture: true, now: 2), .fail)
+    }
+
+    func testPausedOrBufferedPlaybackDoesNotSpendTheRecoveryBudget() {
+        var recovery = SoftwareVideoRenderer.DisplayRecovery()
+        XCTAssertEqual(recovery.action(needsFlush: false, waitingForPicture: true, now: 0), .wait)
+        XCTAssertEqual(recovery.action(needsFlush: false, waitingForPicture: false, now: 30), .wait)
+        XCTAssertEqual(recovery.action(needsFlush: false, waitingForPicture: true, now: 60), .wait)
+        XCTAssertEqual(recovery.action(needsFlush: true, waitingForPicture: false, now: 61), .flush)
+        XCTAssertEqual(recovery.action(needsFlush: false, waitingForPicture: false, now: 90), .wait)
+    }
+}
 
 final class KeepUpWatchdogTests: XCTestCase {
     private let frame = 1.0 / 60
@@ -421,7 +453,10 @@ final class Dav1dDecodeTests: XCTestCase {
 
     func testEveryCompressedSampleComesBackAsOnePictureAtEitherDepth() async throws {
         try AV1Clips.requireDecoder()
-        for (clip, bits) in [(AV1Clips.Clip.plain, 8), (.tenBit, 10)] {
+        let directory = ProcessInfo.processInfo.environment["MOONGATE_AV1_SNAPSHOTS"]
+        var formats = [(AV1Clips.Clip.plain, 8), (.tenBit, 10)]
+        if directory != nil { formats.append((.ultraHD, 10)) }
+        for (clip, bits) in formats {
             let (asset, info) = try await AV1Clips.load(try AV1Clips.url(clip))
             let source = try AssetReaderVideoSource(asset: asset, info: info)
             let decoder = try Dav1dDecoder()
@@ -429,7 +464,8 @@ final class Dav1dDecodeTests: XCTestCase {
             var count = 0
             var last = CMTime.negativeInfinity
             while let picture = try decoder.decodeNext(from: source) {
-                XCTAssertEqual(picture.width, 320)
+                XCTAssertEqual(picture.width, clip == .ultraHD ? 3840 : 320)
+                XCTAssertEqual(picture.height, clip == .ultraHD ? 2160 : 240)
                 XCTAssertEqual(picture.layout, 1)
                 XCTAssertEqual(picture.bitsPerComponent, bits)
                 XCTAssertGreaterThan(picture.presentationTime, last)
@@ -439,10 +475,15 @@ final class Dav1dDecodeTests: XCTestCase {
                 let sample = try XCTUnwrap(try converter.makeSampleBuffer(picture, tags: tags))
                 let buffer = try XCTUnwrap(sample.imageBuffer)
                 XCTAssertEqual(CVPixelBufferGetPixelFormatType(buffer), FrameConverter.pixelFormat(bits: bits, fullRange: false))
+                if let directory, clip == .ultraHD, [0, 59, 119].contains(count) {
+                    let file = URL(fileURLWithPath: directory).appendingPathComponent("av1-\(count)-small.png")
+                    let image = CIImage(cvPixelBuffer: buffer).transformed(by: .init(scaleX: 0.2, y: 0.2))
+                    try CIContext().writePNGRepresentation(of: image, to: file, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+                }
                 count += 1
             }
             XCTAssertEqual(count, decoder.samplesSent, "\(clip)")
-            XCTAssertEqual(count, 90, "\(clip)")
+            XCTAssertEqual(count, clip == .ultraHD ? 120 : 90, "\(clip)")
         }
     }
 
@@ -601,20 +642,35 @@ final class SoftwareDecodeSupportTests: XCTestCase {
 // MARK: - The app
 
 final class SoftwarePlaybackChoiceTests: XCTestCase {
+    func testSystemDecodingTakesPrecedenceOverTheSoftwareDecoder() async throws {
+        let url = try AV1Clips.url(.plain)
+        let system = await EmbeddedPlayback.examine(url, systemDecodes: true) { _, _ in
+            XCTFail("The system already decodes this track")
+            return true
+        }
+        XCTAssertEqual(system, .supported)
+
+        let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let decodable = try await track.load(.isDecodable)
+        let actual = await EmbeddedPlayback.examine(url, softwareDecodes: { _, _ in true })
+        XCTAssertEqual(actual, decodable ? .supported : .softwareDecodable(codec: "AV1"))
+    }
+
     func testAnAV1FileTheAppDrawsIsSaidSoAndOtherwiseStaysUndecodable() async throws {
         let url = try AV1Clips.url(.plain)
-        let drawn = await EmbeddedPlayback.examine(url, softwareDecodes: { _, _ in true })
+        let drawn = await EmbeddedPlayback.examine(url, systemDecodes: false, softwareDecodes: { _, _ in true })
         XCTAssertEqual(drawn, .softwareDecodable(codec: "AV1"))
         XCTAssertTrue(drawn.playsHere)
         XCTAssertTrue(drawn.decodesInSoftware)
-        let notDrawn = await EmbeddedPlayback.examine(url, softwareDecodes: { _, _ in false })
+        let notDrawn = await EmbeddedPlayback.examine(url, systemDecodes: false, softwareDecodes: { _, _ in false })
         XCTAssertEqual(notDrawn, .undecodable(codec: "AV1"))
         XCTAssertFalse(notDrawn.playsHere)
     }
 
     func testTheRealGateTakesTheClipsWhenLibdav1dIsThere() async throws {
-        let plain = await EmbeddedPlayback.examine(try AV1Clips.url(.plain))
-        let cut = await EmbeddedPlayback.examine(try AV1Clips.url(.cut))
+        let plain = await EmbeddedPlayback.examine(try AV1Clips.url(.plain), systemDecodes: false)
+        let cut = await EmbeddedPlayback.examine(try AV1Clips.url(.cut), systemDecodes: false)
         if Dav1dLibrary.isAvailable {
             XCTAssertEqual(plain, .softwareDecodable(codec: "AV1"))
             XCTAssertEqual(cut, .softwareDecodable(codec: "AV1"), "one plain stretch of media")
@@ -801,6 +857,31 @@ final class SoftwarePlaybackSessionTests: XCTestCase {
         XCTAssertNil(session.softwareRenderer)
         XCTAssertEqual(activity.last, false)
         await waitUntil { renderer == nil }
+    }
+
+    /// Exercise the actual clock, speed test, renderer and seek hold on 4K60
+    /// when capturing the large fixture. Keep the normal run inexpensive.
+    func testTenBitPlaybackAndSeekingAtNativeSize() async throws {
+        try AV1Clips.requireDecoder()
+        let large = ProcessInfo.processInfo.environment["MOONGATE_AV1_SNAPSHOTS"] != nil
+        let url = try AV1Clips.url(large ? .ultraHD : .tenBit)
+        let session = PlaybackSession(defaults: defaults)
+        defer { session.close() }
+        var failed = false
+        session.onSoftwarePlaybackFailed = { _ in failed = true }
+        session.setVideo(url, hasBurnedSubtitles: false, decodesInSoftware: true, identity: PlaybackFileIdentity(url))
+        session.attachView()
+        session.startPlayback()
+        await waitUntil(12) { failed || (session.isPlaying && session.shownPicture != nil) }
+        guard !failed else { return XCTFail("Playback fell back to conversion") }
+        XCTAssertEqual(session.videoSize, large ? CGSize(width: 3840, height: 2160) : CGSize(width: 320, height: 240))
+        session.pause()
+        for target in [1.5, 0.5] {
+            session.seek(to: target)
+            await waitUntil { session.shownPicture.map { PlaybackSession.pictureShows(target, from: $0.start, to: $0.end) } == true }
+            XCTAssertNotNil(session.softwareRenderer)
+            XCTAssertFalse(failed)
+        }
     }
 
     /// PLAYER-1: the first play after the speed check waited only for the

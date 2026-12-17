@@ -4,8 +4,8 @@ import SwiftUI
 import XCTest
 @testable import Moongate
 
-/// A cover's bottom edge: the hover buttons and the watched line or task bar
-/// share it without ever sitting on each other.
+/// A cover's bottom edge: the hover buttons and the watched line share it
+/// without ever sitting on each other. A running task is a ring at the top.
 @MainActor
 final class CoverEdgeTests: XCTestCase {
     private func card(watched: Double? = nil, activity: ItemCard.Activity? = nil) -> ItemCard {
@@ -19,13 +19,13 @@ final class CoverEdgeTests: XCTestCase {
 
     private let running = ItemCard.Activity(progress: 0.4, isPaused: false, detail: "")
 
-    func testTheStripIsTheTasksBarElseTheWatchedLineElseNothing() {
+    func testTheStripIsTheWatchedLineElseNothing() {
         XCTAssertEqual(CoverStrip(card()), .none)
         XCTAssertEqual(CoverStrip(card(watched: 0)), .none, "Not started: no line")
         XCTAssertEqual(CoverStrip(card(watched: 0.3)), .watched(0.3))
-        XCTAssertEqual(CoverStrip(card(watched: 0.3, activity: running)), .task(running),
-                       "A running task's bar takes the line's place")
-        XCTAssertEqual(CoverStrip.task(running).bottomInset, 0, "The bar runs to the cover's edge")
+        XCTAssertEqual(CoverStrip(card(watched: 0.3, activity: running)), .none,
+                       "A running task is the ring at the top; the line waits until it is done")
+        XCTAssertEqual(CoverStrip(card(activity: running)), .none, "Work is never drawn as a line at the foot")
         XCTAssertEqual(CoverStrip.watched(0.3).bottomInset, Spacing.md)
         XCTAssertEqual(CoverStrip.none.bottomInset, Spacing.md)
     }
@@ -43,11 +43,11 @@ final class CoverEdgeTests: XCTestCase {
     }
 
     /// Measured: the buttons stack above the strip with a gap, so the line
-    /// and the bar stay whole under the pointer.
+    /// stays whole under the pointer.
     func testTheButtonsSitAboveTheStripNeverOnIt() {
         let diameter = HeroButtonMetrics.cardButtonDiameter
         let line = WatchedProgressLine.height
-        let strips: [CoverStrip] = [.none, .watched(0.5), .task(running)]
+        let strips: [CoverStrip] = [.none, .watched(0.5)]
         for strip in strips {
             let atRest = height(CoverBottomEdge(strip: strip) { EmptyView() })
             let hovered = height(CoverBottomEdge(strip: strip) { buttons })
@@ -73,11 +73,22 @@ final class CoverEdgeTests: XCTestCase {
     func testEveryCoverSharesOneBottomEdge() throws {
         let cell = try source("Browse/CoverCell.swift")
         let home = try source("Home/HomeView.swift")
-        XCTAssertTrue(cell.contains(".overlay(alignment: .bottom) { CoverBottomEdge(card: card) { controls } }"))
+        XCTAssertTrue(cell.contains("CoverBottomEdge(strip: strip, timeLeft: timeLeft) { controls }"))
         XCTAssertEqual(cell.components(separatedBy: ".overlay(alignment: .bottom)").count - 1, 1,
                        "No second overlay on the bottom edge")
-        XCTAssertTrue(home.contains("CoverCell(card: card, isSelected: isFocused, isEmphasized: true) { buttons }"))
+        XCTAssertTrue(home.contains("showsDoneStatus: false, showsProgress: showsProgress"))
         XCTAssertFalse(home.contains("cell.size.width * 9 / 16"), "No buttons placed over the cover by hand")
+    }
+
+    /// As on Apple TV: only 继续观看 says where a video was left. The grid,
+    /// the library and the other shelves show the picture and the title.
+    func testOnlyContinueWatchingDrawsWhereItWasLeft() throws {
+        let cell = try source("Browse/CoverCell.swift")
+        let home = try source("Home/HomeView.swift")
+        XCTAssertTrue(cell.contains("var showsProgress = false"), "Off unless asked for")
+        XCTAssertTrue(cell.contains("showsProgress ? CoverStrip(card) : .none"))
+        XCTAssertTrue(home.contains("showsProgress: shelf.kind == .continueWatching"))
+        XCTAssertTrue(home.contains("isFocused: focusedID(in: .grid) == card.id, showsProgress: false"))
     }
 
     /// Home's picture: the dots and Next share the title's row instead of

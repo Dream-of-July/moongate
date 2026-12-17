@@ -144,7 +144,7 @@ struct CoverList: View {
         } primaryAction: { ids in
             // Return and double-click.
             if ids.count == 1, let id = ids.first {
-                if !openPending(id) { browse.open(id) }
+                if !openPending(id) { browse.activate(id) }
             } else {
                 NSSound.beep()
             }

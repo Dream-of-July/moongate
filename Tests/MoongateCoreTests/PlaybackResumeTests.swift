@@ -215,6 +215,84 @@ final class PlaybackResumeSessionTests: XCTestCase {
         XCTAssertTrue(condition(), file: file, line: line)
     }
 
+    @MainActor
+    private final class Website: WebsitePlayback {
+        var seeks: [Double] = []
+        var plays = 0
+        func seek(_ value: Double) { seeks.append(value) }
+        func play() { plays += 1 }
+        func pause() {}
+        func speed(_ value: Float) {}
+    }
+
+    func testWebResumeWaitsForMatchingMetadataAndDoesNotSaveThePreSeekClock() {
+        leftAt(90)
+        let (session, _) = makeSession()
+        let site = Website()
+        session.attachWebsite(site)
+        let request = LibraryWorkspaceModel.PlaybackRequest(itemID: itemID)
+        XCTAssertTrue(session.playWebsite(request))
+        XCTAssertFalse(session.playWebsite(request))
+        session.followWebsite(seconds: 0, total: 0, playing: false)
+        session.followWebsite(seconds: 0.1, total: .infinity, playing: true)
+        XCTAssertTrue(site.seeks.isEmpty)
+        XCTAssertEqual(site.plays, 1)
+        session.followWebsite(seconds: 0.2, total: 600, playing: true)
+        session.followWebsite(seconds: 0.3, total: 600, playing: true)
+        XCTAssertEqual(site.seeks, [90])
+        XCTAssertEqual(store.position(for: itemID)?.seconds, 90)
+        XCTAssertNil(session.resumeNotice)
+        session.followWebsite(seconds: 90.1, total: 600, playing: true)
+        XCTAssertEqual(session.resumeNotice?.seconds, 90)
+        session.followWebsite(seconds: 91, total: 600, playing: false)
+        XCTAssertEqual(store.position(for: itemID)?.seconds, 91, "A pause commits even within the periodic save interval")
+        session.followWebsite(seconds: 93, total: 600, playing: true)
+        session.close()
+        XCTAssertEqual(store.position(for: itemID)?.seconds, 93)
+        XCTAssertFalse(session.canControlPlayback)
+    }
+
+    func testWebResumeProtectsUnknownLengthAndRejectsAnotherVideo() {
+        leftAt(90)
+        let (session, _) = makeSession()
+        let site = Website()
+        session.attachWebsite(site)
+        session.followWebsite(seconds: 30, total: .nan, playing: true)
+        session.close()
+        XCTAssertTrue(site.seeks.isEmpty)
+        XCTAssertEqual(store.position(for: itemID)?.seconds, 90)
+
+        session.attachWebsite(site)
+        session.followWebsite(seconds: 0, total: 120, playing: false)
+        XCTAssertTrue(site.seeks.isEmpty)
+        XCTAssertNil(store.position(for: itemID))
+    }
+
+    func testWebPlayRequestsOverrideResumeWithoutOpeningAnotherPage() {
+        leftAt(90)
+        let (session, _) = makeSession()
+        let site = Website()
+        session.attachWebsite(site)
+        XCTAssertFalse(session.playWebsite(.init(itemID: UUID(), fromBeginning: true)))
+        session.playWebsite(.init(itemID: itemID, startSeconds: 42))
+        session.followWebsite(seconds: 0, total: 600, playing: false)
+        XCTAssertEqual(site.seeks, [42])
+        session.followWebsite(seconds: 42, total: 600, playing: true)
+        session.followWebsite(seconds: 43, total: 600, playing: false)
+        XCTAssertNil(session.resumeNotice)
+
+        session.playWebsite(.init(itemID: itemID))
+        XCTAssertEqual(site.plays, 2, "Continue plays from the current page without a second seek")
+        XCTAssertEqual(site.seeks, [42])
+        let restart = LibraryWorkspaceModel.PlaybackRequest(itemID: itemID, fromBeginning: true)
+        XCTAssertTrue(session.playWebsite(restart))
+        XCTAssertFalse(session.playWebsite(restart))
+        XCTAssertEqual(site.seeks, [42, 0])
+        session.followWebsite(seconds: 43, total: 600, playing: true)
+        session.close()
+        XCTAssertNil(store.position(for: itemID), "A stale clock must not undo Play from Beginning")
+    }
+
     func testPlayWaitsForTheResumePointSoNothingIsHeardFromZero() throws {
         leftAt(90)
         let (session, clock) = makeSession()
@@ -423,7 +501,9 @@ final class PlaybackResumeSessionTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(session.player).rate, 0, "Paused: it came back long after")
     }
 
-    func testHidingTheWindowBetweenTwoFilesKeepsItPaused() throws {
+    /// The player is a window of its own (12-16): hiding the main window
+    /// leaves it playing; closing the player window is what stops it.
+    func testHidingTheMainWindowBetweenTwoFilesPlaysOn() throws {
         let (session, clock) = makeSession()
         session.setVideo(url, hasBurnedSubtitles: false)
         session.itemBecameReady(duration: 600)
@@ -435,10 +515,10 @@ final class PlaybackResumeSessionTests: XCTestCase {
         session.setVideo(URL(fileURLWithPath: "/nonexistent-burned.mp4"), hasBurnedSubtitles: true)
         session.itemBecameReady(duration: 600)
         XCTAssertEqual(clock.seeks, [200])
-        XCTAssertEqual(try XCTUnwrap(session.player).rate, 0, "The window is hidden: no sound")
+        XCTAssertEqual(try XCTUnwrap(session.player).rate, 1, "The player window is still on screen")
     }
 
-    func testHidingTheWindowWhileTheStartIsSetKeepsItPaused() throws {
+    func testHidingTheMainWindowWhileTheStartIsSetStillStarts() throws {
         leftAt(90)
         let (session, clock) = makeSession()
         session.setVideo(url, hasBurnedSubtitles: false)
@@ -446,7 +526,7 @@ final class PlaybackResumeSessionTests: XCTestCase {
         NotificationCenter.default.post(name: MainWindowPresenter.didHide, object: nil)
         session.itemBecameReady(duration: 600)
         XCTAssertEqual(clock.seeks, [90])
-        XCTAssertEqual(try XCTUnwrap(session.player).rate, 0, "The window is hidden: no sound")
+        XCTAssertEqual(try XCTUnwrap(session.player).rate, 1, "The player window is still on screen")
     }
 
     func testAPlacePickedBetweenTwoFilesIsWhereTheNextOneStarts() throws {

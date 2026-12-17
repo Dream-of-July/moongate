@@ -10,7 +10,7 @@ import SwiftUI
 /// toolbar. A dark layer from the leading edge lies under the words, and the
 /// picture fades into the window at the bottom. Both are drawn with the
 /// picture, before it is extended, so the part under the sidebar matches the
-/// part beside it. The main window is always dark (12-16 D2), so nothing
+/// part beside it. The app is always dark (12-16 D2), so nothing
 /// here sets its own appearance; the words are white because they stand on
 /// a picture.
 struct HeroBanner<Actions: View, Accessory: View>: View {
@@ -18,6 +18,8 @@ struct HeroBanner<Actions: View, Accessory: View>: View {
     /// The subtitles' language, from the video's record (`DetailWording.subtitles`).
     let subtitles: String?
     let height: CGFloat
+    /// The home page's silent video over the picture, when it plays.
+    var preview: HeroVideoPreview? = nil
     /// The buttons, or what stands in their place on a video's page.
     @ViewBuilder let actions: () -> Actions
     /// At the bottom trailing edge, in the words' row: the home page's dots and Next.
@@ -36,7 +38,8 @@ struct HeroBanner<Actions: View, Accessory: View>: View {
             // A frame from the video itself (TV2); a new video, a new picture.
             HeroPicture(
                 coverURL: card.coverURL, videoFileURL: card.videoFileURL,
-                bottomInset: detailsHeight + Layout.contentInset * 2
+                bottomInset: detailsHeight + Layout.contentInset * 2,
+                preview: preview
             )
             .id(card.id)
             .overlay { HeroScrim() }
@@ -85,7 +88,8 @@ struct HeroBanner<Actions: View, Accessory: View>: View {
         .frame(maxWidth: HeroBannerMetrics.textWidth, alignment: .leading)
     }
 
-    /// Site · length · subtitles, and 4K when it is; what is not known is left out.
+    /// Site · length · subtitles, and 4K when it is; what is not known is left
+    /// out. How far along it is, Resume's capsule shows.
     @ViewBuilder
     private var infoLine: some View {
         let shown = facts.url == card.videoFileURL ? facts.facts : DetailFileFacts()

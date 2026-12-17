@@ -31,7 +31,7 @@ final class ComponentWiringTests: XCTestCase {
         manager.reportProgress(ComponentInstallProgress(component: .ytDlp, phase: .downloading, fraction: 0.5))
         try await waitUntil { service.activity?.fraction != nil }
         XCTAssertEqual(service.activity?.purpose, .preparing)
-        XCTAssertEqual(service.activity?.line(), "正在准备下载组件… 25%")
+        XCTAssertEqual(service.activity?.line(), CoreL10n.t(L.Components.preparing) + " 25%")
 
         manager.releaseEnsureReady()
         await adds.waitUntilIdle()
@@ -230,7 +230,7 @@ final class ComponentWiringTests: XCTestCase {
         adds.add([link], configuration: QueuedProcessingConfiguration())
         try await waitUntil { manager.heldUpdateNowCount == 1 }
         XCTAssertEqual(adds.entries.first?.state, .updatingComponents)
-        XCTAssertEqual(service.activity?.line(), "正在更新下载组件…")
+        XCTAssertEqual(service.activity?.line(), CoreL10n.t(L.Components.updating))
         manager.releaseUpdateNow()
         await adds.waitUntilIdle()
 

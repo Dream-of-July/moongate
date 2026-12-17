@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import MoongateCore
+import MoongateStream
 import SwiftUI
 
 /// Keeps durable queue writes keyed to structural state rather than progress.
@@ -271,7 +272,10 @@ final class LibraryWorkspaceModel: ObservableObject {
         /// Play from the start instead of where the video was left.
         let fromBeginning: Bool
 
-        init(itemID: UUID, fromBeginning: Bool = false) {
+        let startSeconds: Double?
+
+        init(itemID: UUID, fromBeginning: Bool = false, startSeconds: Double? = nil) {
+            self.startSeconds = startSeconds
             requestID = UUID()
             self.itemID = itemID
             self.fromBeginning = fromBeginning
@@ -373,23 +377,21 @@ final class LibraryWorkspaceModel: ObservableObject {
         }
     }
     /// A macOS inspector is opt-in. The system command and toolbar button share
-    /// this single binding through SwiftUI's `.inspector(isPresented:)`.
-    @Published var showInspector = false {
-        // A request no one took goes when the inspector closes.
-        didSet { if !showInspector { inspectorRequest = nil } }
+    /// this single binding through SwiftUI's `.inspector(isPresented:)`. The
+    /// player window has its own (`PlayerWindowModel.showsInspector`).
+    @Published var showInspector = false
+    /// The video in the player window; nil while it is closed. Its files are
+    /// kept like the selection's, so the player never reads the disk as it
+    /// draws, and a file it waits on is examined even when the main window
+    /// has selected another video. Set by `PlayerWindowModel`.
+    @Published var playerItemID: UUID? {
+        didSet { if playerItemID != oldValue { refreshSelectedFiles() } }
     }
     /// Bound to the library's search field; the Find command sets it.
     @Published var searchPresented = false
     /// The page the main window shows; the window keeps it current. The
     /// inspector toggle and Find act on what that page shows.
-    var page: BrowsePage = .library {
-        didSet {
-            // A request no one took stays with the page it was made on.
-            if page != oldValue { inspectorRequest = nil }
-        }
-    }
-    /// For the player's inspector: show a tab, perhaps search the transcript.
-    @Published private(set) var inspectorRequest: InspectorRequest?
+    var page: BrowsePage = .library
     @Published var processingSheet: ProcessingSheet?
     /// A one-way request from a list context-menu action to the AVKit stage.
     /// Its nonce makes repeated explicit plays of the same item distinguishable.
@@ -409,6 +411,8 @@ final class LibraryWorkspaceModel: ObservableObject {
     @Published private(set) var sidebarCounts: [LibraryFilter: Int] = [:]
     @Published private(set) var toast: Toast?
     @Published private(set) var selectedFiles = FileStatus()
+    /// The player window's video's files (`playerItemID`).
+    @Published private(set) var playerFiles = FileStatus()
     /// False until the saved library has been read, so an empty state is
     /// never shown for a library that is still loading.
     @Published private(set) var isLoaded = false
@@ -976,31 +980,31 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// would fail there as well, so the detail explains and offers other apps.
     /// `explainsInPlace`: the caller shows that explanation itself.
     /// `fromBeginning`: the built-in player starts at 0, not where it was left.
-    func play(itemID: UUID, explainsInPlace: Bool = false, fromBeginning: Bool = false) {
+    func play(itemID: UUID, explainsInPlace: Bool = false, fromBeginning: Bool = false, at seconds: Double? = nil) {
         let files = fileStatus(for: itemID)
         guard let url = files.videoURL, files.videoExists else {
             showToast(CoreL10n.t(L.Library.embeddedPlaybackUnavailable), style: .warning)
             return
         }
+        // The player window shows the video (`PlayerWindowModel`); the main
+        // window's selection stays as it is.
         switch files.embeddedPlayback {
         case .supported, .softwareDecodable:
-            selectedItemID = itemID
-            playbackRequest = PlaybackRequest(itemID: itemID, fromBeginning: fromBeginning)
+            playbackRequest = PlaybackRequest(itemID: itemID, fromBeginning: fromBeginning, startSeconds: seconds)
         case .undecodable:
-            selectedItemID = itemID
             guard !explainsInPlace else { return }
             showToast(CoreL10n.t(L.Library.pictureUndecodable), style: .warning)
         case .checking:
-            selectedItemID = itemID
             Task {
                 await examinePlayback(of: url)
                 // The person may have moved on; a file that keeps changing is
                 // not worth chasing either.
-                guard selectedItemID == itemID else { return }
+                guard playerItemID == itemID else { return }
                 // Still checking is fine only when the file changed: the clean
                 // original could not play here and the next video is examined.
-                if selectedFiles.embeddedPlayback == .checking, selectedFiles.videoURL == url { return }
-                play(itemID: itemID, explainsInPlace: explainsInPlace, fromBeginning: fromBeginning)
+                let now = fileStatus(for: itemID)
+                if now.embeddedPlayback == .checking, now.videoURL == url { return }
+                play(itemID: itemID, explainsInPlace: explainsInPlace, fromBeginning: fromBeginning, at: seconds)
             }
         case .unavailable:
             // The full page offers the default app itself; a file found
@@ -1010,8 +1014,8 @@ final class LibraryWorkspaceModel: ObservableObject {
         }
     }
 
-    func openSelectedVideo(with player: ExternalPlayer) {
-        guard let url = selectedFiles.videoURL else { return }
+    func openVideo(itemID: UUID, with player: ExternalPlayer) {
+        guard let url = fileStatus(for: itemID).videoURL else { return }
         NSWorkspace.shared.open(
             [url], withApplicationAt: player.url, configuration: NSWorkspace.OpenConfiguration()
         )
@@ -1020,18 +1024,25 @@ final class LibraryWorkspaceModel: ObservableObject {
     // MARK: - Files on disk
 
     func fileStatus(for itemID: UUID) -> FileStatus {
-        itemID == selectedItemID ? selectedFiles : computeFileStatus(for: itemID)
+        if itemID == selectedItemID { return selectedFiles }
+        if itemID == playerItemID { return playerFiles }
+        return computeFileStatus(for: itemID)
     }
 
-    /// Re-reads the selected item's files. Call it when the selection or the
-    /// saved record changes, or when the app becomes active again.
+    /// Re-reads the files of the selected item and of the player window's.
+    /// Call it when the selection, the player's video or the saved record
+    /// changes, or when the app becomes active again.
     func refreshSelectedFiles() {
         let next = selectedItemID.map { computeFileStatus(for: $0) } ?? FileStatus()
         if next != selectedFiles {
             selectedFiles = next
         }
-        if next.embeddedPlayback == .checking, let url = next.videoURL {
-            Task { await examinePlayback(of: url) }
+        let player = playerItemID.map { $0 == selectedItemID ? next : computeFileStatus(for: $0) } ?? FileStatus()
+        if player != playerFiles {
+            playerFiles = player
+        }
+        for status in [next, player] where status.embeddedPlayback == .checking {
+            if let url = status.videoURL { Task { await examinePlayback(of: url) } }
         }
     }
 
@@ -1095,13 +1106,21 @@ final class LibraryWorkspaceModel: ObservableObject {
     func softwarePlaybackFailed(_ identity: PlaybackFileIdentity) {
         guard case .softwareDecodable(let codec)? = examinedPlayback[identity] else { return }
         examinedPlayback[identity] = .undecodable(codec: codec)
-        // The page reads the status of an item that may not be the selected one.
+        // The player reads the status of an item that may be neither the
+        // selected one nor, for a moment, its own.
         objectWillChange.send()
         refreshSelectedFiles()
     }
 
     private func computeFileStatus(for itemID: UUID) -> FileStatus {
         var status = FileStatus()
+        if let item = libraryItem(id: itemID), item.onlinePlayback == true, item.versions.isEmpty,
+           let source = item.source, let url = StreamLink.parse(source.urlString) {
+            status.videoURL = url
+            status.videoExists = true
+            status.embeddedPlayback = .supported
+            return status
+        }
         guard let version = libraryItem(id: itemID)?.latestVersion, !version.artifacts.isEmpty else {
             return status
         }
@@ -1203,8 +1222,8 @@ final class LibraryWorkspaceModel: ObservableObject {
                 self?.relinkMissingArtifact(for: itemID, selectedURL: selectedURL)
             }
         }
-        // A sheet on the main window, as the import panel is, so it takes the
-        // window's dark look instead of the system's (12-16 D2).
+        // A sheet on the main window, as the import panel is; dark like every
+        // panel of the app (12-16 D2).
         if let window = NSApp.mainWindow ?? NSApp.keyWindow {
             panel.beginSheetModal(for: window, completionHandler: handler)
         } else {
@@ -1393,29 +1412,14 @@ final class LibraryWorkspaceModel: ObservableObject {
         }
     }
 
+    /// The main window's inspector. The player window's is its own
+    /// (`PlayerWindowModel.toggleInspector`).
     func toggleInspector() {
         showInspector.toggle()
-        if showInspector, let request = page.requestOnShowingInspector {
-            post(request)
-        }
     }
 
-    func consumeInspectorRequest(id: UUID) {
-        guard inspectorRequest?.id == id else { return }
-        inspectorRequest = nil
-    }
-
-    /// Hands a request to the player's inspector. One with a lifetime is
-    /// dropped once that has passed without the inspector taking it.
-    private func post(_ request: InspectorRequest) {
-        inspectorRequest = request
-        guard let lifetime = request.lifetime else { return }
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: lifetime)
-            self?.consumeInspectorRequest(id: request.id)
-        }
-    }
-
+    /// The video's information in the main window's inspector. From the
+    /// player window it opens there instead (`BrowseModel.run`).
     func showInformation(for itemID: UUID? = nil) {
         // The home page has no inspector: the video's information is in All.
         if sidebarDestination == .home, page == .library { sidebarDestination = .all }
@@ -1423,10 +1427,6 @@ final class LibraryWorkspaceModel: ObservableObject {
             selectedItemID = itemID
         }
         showInspector = true
-        // On a video's page the inspector also holds the transcript.
-        if let request = page.infoRequest {
-            post(request)
-        }
     }
 
     func showQueuedOptions(for itemID: UUID) {
@@ -1496,16 +1496,11 @@ final class LibraryWorkspaceModel: ObservableObject {
         playbackRequest = nil
     }
 
-    /// Find: moves keyboard focus to the library's search field, or on a
-    /// video's page to the search field of its transcript.
+    /// Find: moves keyboard focus to the library's search field. In the
+    /// player window Find searches its transcript (`PlayerWindowModel.presentSearch`).
     func presentSearch() {
         // A video's page has nothing to search, and no search field.
         guard page != .detail else { return NSSound.beep() }
-        if let request = page.findRequest {
-            showInspector = true
-            post(request)
-            return
-        }
         guard searchPresented else {
             searchPresented = true
             return
@@ -2243,16 +2238,10 @@ final class LibraryWorkspaceModel: ObservableObject {
         itemID: UUID,
         configuration: LibraryProcessingConfiguration
     ) async -> ReprocessCreationResult {
-        // Subtitles on whisper's shortened clock are put right first, or the new
-        // version would translate and burn the old times.
-        await repairSubtitleClockBeforeReuse(itemID: itemID)
-        guard let item = libraryItem(id: itemID),
-              let plan = reprocessPlan(itemID: itemID, draft: configuration),
-              reprocessBlockerReason(for: plan, itemID: itemID) == nil else {
-            return .failure(
-                reprocessBlockerReason(itemID: itemID, draft: configuration)
-                    ?? CoreL10n.t(L.Library.cannotCreateReprocess)
-            )
+        let item: MoongateCore.LibraryItem, plan: ReprocessPlan
+        switch await preparedReprocess(itemID: itemID, configuration: configuration) {
+        case .failure(let reason): return .failure(reason.message)
+        case .success(let prepared): (item, plan) = prepared
         }
         if reprocessNeedsMissingBurner(configuration: configuration, plan: plan) {
             offerComponentSetupAfterClosingProcessingSheet()
@@ -2268,6 +2257,58 @@ final class LibraryWorkspaceModel: ObservableObject {
         } catch {
             return .failure(Self.reprocessFailureReason(error))
         }
+    }
+
+    /// Why a new pass did not start, in the Mac's language.
+    struct ReprocessRefusal: Error, Equatable {
+        let message: String
+    }
+
+    /// A new pass asked for from the phone (`AppRemoteBridge`): the same
+    /// repair, checks and enqueue as `createReprocessTask`, but nothing opens
+    /// on the Mac's screen. `check` decides last: it gets the item and the
+    /// plan after the repair, in the same main-actor turn as the enqueue, and
+    /// throws to start nothing. Other failures come out as `ReprocessRefusal`.
+    func createReprocessTaskFromPhone(
+        itemID: UUID,
+        configuration: LibraryProcessingConfiguration,
+        check: (MoongateCore.LibraryItem, ReprocessPlan) throws -> Void
+    ) async throws {
+        let item: MoongateCore.LibraryItem, plan: ReprocessPlan
+        switch await preparedReprocess(itemID: itemID, configuration: configuration) {
+        case .failure(let reason): throw reason
+        case .success(let prepared): (item, plan) = prepared
+        }
+        try check(item, plan)
+        do {
+            _ = try await appModel.enqueueLibraryReprocess(
+                item: item,
+                configuration: configuration,
+                plan: plan
+            )
+        } catch {
+            throw ReprocessRefusal(message: Self.reprocessFailureReason(error))
+        }
+    }
+
+    /// Puts the subtitle clock right, then works out the pass, or why it
+    /// cannot run.
+    private func preparedReprocess(
+        itemID: UUID,
+        configuration: LibraryProcessingConfiguration
+    ) async -> Result<(MoongateCore.LibraryItem, ReprocessPlan), ReprocessRefusal> {
+        // Subtitles on whisper's shortened clock are put right first, or the new
+        // version would translate and burn the old times.
+        await repairSubtitleClockBeforeReuse(itemID: itemID)
+        guard let item = libraryItem(id: itemID),
+              let plan = reprocessPlan(itemID: itemID, draft: configuration),
+              reprocessBlockerReason(for: plan, itemID: itemID) == nil else {
+            return .failure(ReprocessRefusal(
+                message: reprocessBlockerReason(itemID: itemID, draft: configuration)
+                    ?? CoreL10n.t(L.Library.cannotCreateReprocess)
+            ))
+        }
+        return .success((item, plan))
     }
 
     /// An analyze failure's reason is already short, localized and free of paths.
@@ -2316,7 +2357,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// Mirrors how `enqueueLibraryReprocess` picks the subtitle mode: burning
     /// in needs the full ffmpeg build. Checked only when the person confirms,
     /// because the check probes the installed tools.
-    private func reprocessNeedsMissingBurner(
+    func reprocessNeedsMissingBurner(
         configuration: LibraryProcessingConfiguration,
         plan: ReprocessPlan
     ) -> Bool {
@@ -2446,6 +2487,25 @@ final class LibraryWorkspaceModel: ObservableObject {
     private static func accessProblem(for error: Error) -> AccessProblem {
         if case LibraryStoreError.unsupportedSchemaVersion = error { return .newerVersion }
         return .unreadable
+    }
+
+    func addStreamLinks(_ links: [String]) async throws {
+        guard !links.isEmpty else { throw StreamShelf.Problem.invalid }
+        let incoming = try links.map { link -> MoongateCore.LibraryItem in
+            guard let safe = StreamLink.permanent(link), let source = LibrarySourceDescriptor(urlString: safe.absoluteString) else {
+                throw StreamShelf.Problem.invalid
+            }
+            var item = MoongateCore.LibraryItem(title: StreamLink.title(safe), source: source)
+            item.onlinePlayback = true
+            return item
+        }
+        envelope = try await store.mutate { library in
+            for entry in incoming where !library.items.contains(where: { $0.onlinePlayback == true && $0.source == entry.source }) {
+                library.items.append(entry)
+            }
+        }
+        sidebarDestination = .all
+        searchText = ""
     }
 
     func reloadLibrary() async throws {

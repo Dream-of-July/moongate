@@ -10,6 +10,14 @@ struct CoverCell<Controls: View>: View {
     let isSelected: Bool
     /// False while another pane has the keyboard, as in Finder.
     let isEmphasized: Bool
+    /// False on Home, as on Apple TV: a finished video is its picture and
+    /// title, and only a state worth knowing (failed, cancelled, running)
+    /// gets a line under them. The grid keeps where and when it came from.
+    var showsDoneStatus = true
+    /// True on Home's 继续观看 only, as on Apple TV: where it was left, at
+    /// the foot of the picture. Everywhere else the picture and the title
+    /// are enough, and the video's page has the rest.
+    var showsProgress = false
     @ViewBuilder let controls: Controls
 
     @EnvironmentObject private var localizer: Localizer
@@ -49,8 +57,10 @@ struct CoverCell<Controls: View>: View {
                     videoFileURL: card.videoFileURL, showsProgressWhileLoading: false
                 )
             }
-            .overlay(alignment: .bottom) { CoverBottomEdge(card: card) { controls } }
-            .overlay(alignment: .topTrailing) { pin }
+            .overlay(alignment: .bottom) {
+                CoverBottomEdge(strip: strip, timeLeft: timeLeft) { controls }
+            }
+            .overlay(alignment: .topTrailing) { topEdge }
             .aspectRatio(16 / 9, contentMode: .fit)
             .modifier(CoverFrame(
                 ring: isEmphasized ? Color.accentColor : Color(nsColor: .unemphasizedSelectedContentBackgroundColor),
@@ -58,19 +68,31 @@ struct CoverCell<Controls: View>: View {
             ))
     }
 
-    @ViewBuilder
-    private var pin: some View {
-        if card.isPinned {
-            Image(systemName: "pin.fill")
-                .font(.caption)
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.6), radius: 2)
-                .padding(Spacing.md)
+    /// The pin, then how far a running task has got, at the cover's top
+    /// right: apart from the watched line at its foot, so the two never look
+    /// alike (12-17).
+    private var topEdge: some View {
+        HStack(spacing: Spacing.sm) {
+            if card.isPinned {
+                Image(systemName: "pin.fill")
+                    .font(.caption)
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.6), radius: 2)
+            }
+            if let activity = card.activity {
+                CoverActivityRing(activity: activity)
+            }
         }
+        .padding(Spacing.md)
     }
 
     @ViewBuilder
     private var statusLine: some View {
+        if showsDoneStatus || !card.status.isComplete { statusLabel }
+    }
+
+    @ViewBuilder
+    private var statusLabel: some View {
         let label = LibraryStatusLabel(status: card.status, text: card.statusText(in: .cover))
             .font(.subheadline)
             .monospacedDigit()
@@ -85,6 +107,14 @@ struct CoverCell<Controls: View>: View {
     private var accessibilityValue: String {
         BrowseAccessibility.coverValue(card, localizer: localizer)
     }
+
+    private var strip: CoverStrip { showsProgress ? CoverStrip(card) : .none }
+
+    /// Beside the watched line, as on Apple TV and the iPhone: how much is left.
+    private var timeLeft: String? {
+        guard case .watched = strip, let watched = card.watched else { return nil }
+        return HomeShelves.timeLeft(watched, localizer: localizer)
+    }
 }
 
 extension CoverCell where Controls == EmptyView {
@@ -98,40 +128,78 @@ extension CoverCell where Controls == EmptyView {
     }
 }
 
-/// What runs along the bottom of a cover at rest: a task's bar, else how far
-/// the video was watched, else nothing.
+/// What runs along the bottom of a cover at rest: how far the video was
+/// watched, or nothing. A running task is the ring at the top instead
+/// (`CoverActivityRing`), and hides the line while it runs.
 enum CoverStrip: Equatable {
     case none
     case watched(Double)
-    case task(ItemCard.Activity)
 
     init(_ card: ItemCard) {
-        if let activity = card.activity {
-            self = .task(activity)
-        } else if card.showsWatchedProgress, let fraction = card.watched?.fraction {
+        if card.activity == nil, card.showsWatchedProgress, let fraction = card.watched?.fraction {
             self = .watched(fraction)
         } else {
             self = .none
         }
     }
 
-    /// From the strip's bottom to the cover's: a task's bar runs to the edge,
-    /// a watched line and the buttons alone keep the corner inset.
-    var bottomInset: CGFloat {
-        if case .task = self { return 0 }
-        return Spacing.md
+    /// From the strip's bottom to the cover's: the corner inset.
+    var bottomInset: CGFloat { Spacing.md }
+}
+
+/// How far a running task has got, as a small ring on dark glass at a
+/// cover's top right, the way the iPhone shows it: white on a faint track,
+/// spinning while the amount is unknown, a pause symbol when paused.
+struct CoverActivityRing: View {
+    let activity: ItemCard.Activity
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    static let diameter: CGFloat = 24
+
+    var body: some View {
+        ZStack {
+            if let progress = activity.shownProgress {
+                Circle().stroke(.white.opacity(0.3), lineWidth: 2)
+                Circle()
+                    .trim(from: 0, to: max(0.03, min(progress, 1)))
+                    .stroke(.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            } else if !activity.isPaused {
+                ProgressView()
+                    .controlSize(.mini)
+            } else {
+                Circle().stroke(.white.opacity(0.3), lineWidth: 2)
+            }
+            if activity.isPaused {
+                Image(systemName: "pause.fill")
+                    .font(.system(size: 6, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+        }
+        .frame(width: 14, height: 14)
+        .frame(width: Self.diameter, height: Self.diameter)
+        .background {
+            if reduceTransparency { Circle().fill(Color(white: 0.15)) }
+        }
+        .glassEffect(reduceTransparency ? .identity : .regular.tint(.black.opacity(0.3)), in: .circle)
+        .environment(\.colorScheme, .dark)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.4), value: activity.shownProgress)
+        .accessibilityHidden(true)
     }
 }
 
 /// The bottom edge of a cover: the hover buttons stacked above its strip, so
-/// they never sit on the line or the bar, in one layout for every card.
+/// they never sit on the watched line, in one layout for every card.
 struct CoverBottomEdge<Controls: View>: View {
     let strip: CoverStrip
+    /// Written at the line's end, in the cover's white.
+    var timeLeft: String? = nil
     @ViewBuilder let controls: Controls
-    @Environment(\.colorSchemeContrast) private var contrast
 
-    init(strip: CoverStrip, @ViewBuilder controls: () -> Controls) {
+    init(strip: CoverStrip, timeLeft: String? = nil, @ViewBuilder controls: () -> Controls) {
         self.strip = strip
+        self.timeLeft = timeLeft
         self.controls = controls()
     }
 
@@ -155,20 +223,29 @@ struct CoverBottomEdge<Controls: View>: View {
         case .none:
             EmptyView()
         case .watched(let fraction):
-            // How far the video was watched: a thin white line; a task's bar
-            // takes its place while a task runs.
-            WatchedProgressLine(fraction: fraction)
-                .padding(.horizontal, Spacing.md)
-                .accessibilityHidden(true)
-        case .task(let activity):
-            ProgressView(value: activity.shownProgress)
-                .progressViewStyle(.linear)
-                .tint(activity.isPaused ? Color.secondary : Color.accentColor)
-                .padding(.horizontal, Spacing.lg)
-                .padding(.vertical, Spacing.sm)
-                // Increase Contrast: a darker strip so the bar stands out on any cover.
-                .background(.black.opacity(contrast == .increased ? 0.75 : 0.45))
-                .environment(\.colorScheme, .dark)
+            // As on Apple TV: a small Play, how far the video was watched
+            // as a thin white line, and how much is left at its end.
+            HStack(spacing: Spacing.sm) {
+                Image(systemName: "play.fill")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.6), radius: 2)
+                WatchedProgressLine(fraction: fraction)
+                if let timeLeft {
+                    Text(timeLeft)
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .shadow(color: .black.opacity(0.6), radius: 2)
+                }
+            }
+            // The Play and the words centre on the line and leave its row
+            // the line's height: the line stays where it always was.
+            .frame(height: WatchedProgressLine.height)
+            .padding(.horizontal, Spacing.md)
+            .accessibilityHidden(true)
         }
     }
 }

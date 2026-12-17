@@ -4,29 +4,153 @@ import os
 import UIKit
 
 /// Which video is on the player screen. The root view presents the player
-/// whenever `controller` is set. A video that goes on in Picture in Picture
-/// after its screen closes is held in `background` until the small window
-/// closes or asks for the full player back.
+/// whenever `controller` is set. 收起 puts the screen away and keeps the
+/// video playing in the bar above the tabs (`docked`) until it is opened
+/// again, closed there, or another video starts. A video that goes on in
+/// Picture in Picture after its screen closes is held in `background` until
+/// the small window closes or asks for the full player back.
 @MainActor
 @Observable
 final class PlayerPresenter {
     static let shared = PlayerPresenter()
 
     private(set) var controller: PlayerController?
+    /// The video whose screen is still going away: the screen keeps showing
+    /// it until the system's swipe down has shrunk it into the bar. Taken
+    /// off at once, the shrinking card went blank half way and the bar
+    /// appeared below it, instead of the card landing in the bar.
+    private(set) var leaving: PlayerController?
+    /// What the player screen shows.
+    var onScreen: PlayerController? { controller ?? leaving }
+    /// The player has come up over the page and not yet gone, so the tab
+    /// bar under it holds still. Not while it grows or shrinks: a minimised
+    /// bar opened out to its full width first, so the player came out of a
+    /// bar it had not been tapped in, and on the way back the bar moved
+    /// under the shrinking card, which lost it and faded half way down.
+    private(set) var coversPage = false
+    /// Put away with 收起, still playing in the bar above the tabs.
+    private(set) var docked: PlayerController?
+    /// A video is open, or plays in the bar above the tabs: the home page's
+    /// featured video stays still meanwhile. One paused in the bar does not
+    /// hold it.
+    var isPlayingSomething: Bool { controller != nil || docked?.isPlaying == true }
+    /// The video in the bar above the tabs: the docked one, and the open one
+    /// too, under the player, so the player always grows out of the bar and
+    /// a swipe down shrinks it back in, as Music's does.
+    var inBar: PlayerController? { docked ?? (openInBar ? controller : nil) }
+    /// The open video is in the bar under the player. Opened from a card it
+    /// goes there only once the player covers the page: put there at once,
+    /// the bar and the whole tab bar flashed up over the page before the
+    /// player grew out of the card. Opened from the bar it never left it.
+    private(set) var openInBar = false
+    /// The bar's zoom source.
+    static let barZoomID = "now-playing-bar"
     @ObservationIgnored private var background: PlayerController?
+    /// When the player screen last began to come up.
+    @ObservationIgnored private var openedAt: Date?
+    /// The player is still growing over the page: a second tap that lands
+    /// on the page under it then is a slip, not a new choice.
+    var isOpening: Bool {
+        guard controller != nil, let openedAt else { return false }
+        return Date().timeIntervalSince(openedAt) < 0.8
+    }
 
     /// Shows `next`, replacing whatever was playing, on screen or in the
     /// small window.
     func present(_ next: PlayerController) {
+        // From search: the keyboard goes with the page, or it would cover
+        // the bar the video is put away into.
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         if let background, background !== next { background.end() }
         background = nil
-        if let current = controller, current !== next { current.end() }
+        if let docked, docked !== next { docked.end() }
+        docked = nil
+        if let current = controller, current !== next {
+            next.ambience.continueFrom(current.ambience)
+            current.end()
+        }
+        if controller == nil {
+            openedAt = Date()
+            intoBarOnceCovered(next)
+        }
         controller = next
     }
 
-    /// The player screen closed: by the person, or at the end of the video.
+    private func intoBarOnceCovered(_ next: PlayerController) {
+        openInBar = false
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.openingTime)
+            guard let self, self.controller === next else { return }
+            self.openInBar = true
+            self.coversPage = true
+        }
+    }
+
+    private func coverOnceUp(_ next: PlayerController) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.openingTime)
+            guard let self, self.controller === next else { return }
+            self.coversPage = true
+        }
+    }
+
+    /// Long enough for the player to have grown over the page.
+    private static let openingTime: Duration = .milliseconds(600)
+
+    /// 收起: the screen goes, the video plays on in the bar above the tabs
+    /// (or in the small window, when that is up).
+    func collapse() {
+        guard let current = controller else { return }
+        leaving = current
+        controller = nil
+        if current.isPictureInPictureActive {
+            background = current
+        } else if #available(iOS 26.1, *) {
+            docked = current
+        } else {
+            // No bar to keep it in.
+            current.end()
+        }
+        Self.turnUpright()
+    }
+
+    /// The player screen has gone.
+    func screenDismissed() {
+        leaving = nil
+        coversPage = false
+    }
+
+    /// The bar was tapped: the player comes back as it was.
+    func expand() {
+        guard controller == nil, let docked else { return }
+        self.docked = nil
+        openedAt = Date()
+        openInBar = true
+        coverOnceUp(docked)
+        controller = docked
+    }
+
+    /// The bar's close button: the video stops and the bar goes.
+    func stopDocked() {
+        docked?.end()
+        docked = nil
+    }
+
+    /// Removing a link also ends its media playback. Do this before clearing
+    /// history, since end() records the last position.
+    func removedStream(_ id: String) {
+        if docked?.stream?.entry.id == id { stopDocked() }
+        if controller?.stream?.entry.id == id { close() }
+        if let background, background.stream?.entry.id == id {
+            self.background = nil
+            background.end()
+        }
+    }
+
+    /// The player screen closed for good, at the end of the video.
     func close() {
         guard let current = controller else { return }
+        leaving = current
         controller = nil
         if current.isPictureInPictureActive {
             background = current
@@ -39,7 +163,10 @@ final class PlayerPresenter {
     /// Picture in Picture asked for the full player.
     func restore(_ controller: PlayerController) {
         guard self.controller == nil else { return }
+        // A late PiP restore must not resurrect a removed stream.
+        if controller.stream != nil, background !== controller, docked !== controller { return }
         if background === controller { background = nil }
+        intoBarOnceCovered(controller)
         self.controller = controller
     }
 
@@ -52,15 +179,20 @@ final class PlayerPresenter {
     /// The video played to its end: back to where it was opened, like the
     /// TV app. In the small window it stays, so the person decides.
     func finished(_ ended: PlayerController) {
+        if docked === ended {
+            stopDocked()
+            return
+        }
         guard !ended.isPictureInPictureActive, controller === ended else { return }
         close()
     }
 
-    /// Browse screens are portrait only: turn back on the way out, also when
-    /// the player closes sideways.
+    /// Browse screens are portrait only on a phone: turn back on the way
+    /// out, also when the player closes sideways. A roomy screen stays as it is.
     private static func turnUpright() {
         OrientationLock.set(.portrait)
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+              !OrientationLock.isRoomy(scene.traitCollection),
               scene.effectiveGeometry.interfaceOrientation.isLandscape else { return }
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { error in
             Logger.player.error("Turning upright after the player failed: \(error.localizedDescription, privacy: .public)")

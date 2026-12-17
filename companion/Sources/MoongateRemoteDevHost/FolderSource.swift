@@ -4,6 +4,7 @@ import Foundation
 import ImageIO
 import MoongateRemoteCore
 import UniformTypeIdentifiers
+import Vision
 
 /// A folder of Moongate outputs served as a library, read-only. Stands in for
 /// the app's library until the host moves into the app.
@@ -85,7 +86,7 @@ public final class FolderSource: RemoteHostSource, @unchecked Sendable {
         let (videos, item) = lock.withLock { (itemFiles[itemID] ?? [], snapshot.items.first { $0.id == itemID }) }
         guard let item, let revision = item.coverRevision else { throw RemoteFailure(.notFound, "没有封面") }
         let width = maxPixelWidth <= 640 ? 640 : (maxPixelWidth <= 1280 ? 1280 : 1920)
-        let cached = cacheDir.appendingPathComponent("covers/\(itemID)-\(revision)-\(width).jpg")
+        let cached = cacheDir.appendingPathComponent("covers/\(itemID)-\(revision)-\(width)-pick2.jpg")
         if let data = try? Data(contentsOf: cached) { return data }
         for url in videos {
             if let data = await Self.frame(of: url, width: width, duration: item.duration) {
@@ -236,8 +237,7 @@ public final class FolderSource: RemoteHostSource, @unchecked Sendable {
         generator.maximumSize = CGSize(width: width, height: width)
         generator.requestedTimeToleranceBefore = CMTime(seconds: 2, preferredTimescale: 600)
         generator.requestedTimeToleranceAfter = CMTime(seconds: 2, preferredTimescale: 600)
-        let at = min((duration ?? 30) * 0.1, 30)
-        guard let image = try? await generator.image(at: CMTime(seconds: at, preferredTimescale: 600)).image else { return nil }
+        guard let image = await FramePick.best(from: generator, duration: duration) else { return nil }
         let out = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
@@ -312,5 +312,58 @@ enum SRT {
         let p = t.split(separator: ":")
         guard p.count == 3, let h = Double(p[0]), let m = Double(p[1]), let sec = Double(p[2]) else { return nil }
         return h * 3600 + m * 60 + sec
+    }
+}
+
+/// Picks the frame the phone shows for a video: not a title card, not a
+/// black cut. A few moments are tried; the one with the least writing on it
+/// (above the bottom quarter, where subtitles sit) and enough light wins,
+/// and a clean one ends the search early.
+enum FramePick {
+    /// Seconds to try, in order: early, but past an intro.
+    static func moments(duration: Double?) -> [Double] {
+        guard let duration, duration > 0 else { return [3, 30] }
+        let wanted = [min(duration * 0.1, 30), duration * 0.25, duration * 0.4, duration * 0.55]
+        return wanted.filter { $0 < duration - 1 }.isEmpty ? [duration / 2] : wanted.filter { $0 < duration - 1 }
+    }
+
+    static func best(from generator: AVAssetImageGenerator, duration: Double?) async -> CGImage? {
+        var best: (image: CGImage, score: Double)?
+        for at in moments(duration: duration) {
+            guard let image = try? await generator.image(at: CMTime(seconds: at, preferredTimescale: 600)).image else { continue }
+            let score = score(image)
+            if best.map({ score < $0.score }) ?? true { best = (image, score) }
+            if score < 0.005 { break }
+        }
+        return best?.image
+    }
+
+    /// Lower is better: the share of the frame covered by writing, plus one
+    /// when the frame is nearly black.
+    static func score(_ image: CGImage) -> Double {
+        let request = VNDetectTextRectanglesRequest()
+        try? VNImageRequestHandler(cgImage: image).perform([request])
+        // Vision counts up from the bottom.
+        let writing = (request.results ?? [])
+            .map(\.boundingBox)
+            .filter { $0.midY > 0.25 }
+            .reduce(0) { $0 + Double($1.width * $1.height) }
+        return writing + (brightness(image) < 0.12 ? 1 : 0)
+    }
+
+    /// The frame's average brightness, 0 black to 1 white.
+    static func brightness(_ image: CGImage) -> Double {
+        var pixels = [UInt8](repeating: 0, count: 8 * 8 * 4)
+        guard let context = CGContext(
+            data: &pixels, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return 1 }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 8, height: 8))
+        var total = 0.0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            total += 0.2126 * Double(pixels[i]) + 0.7152 * Double(pixels[i + 1]) + 0.0722 * Double(pixels[i + 2])
+        }
+        return total / (64 * 255)
     }
 }

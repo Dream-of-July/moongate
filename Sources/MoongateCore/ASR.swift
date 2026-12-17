@@ -5849,6 +5849,12 @@ public enum LocalASRGeneratorFactory {
         guard isExecutable(runtimeURL), FileManager.default.fileExists(atPath: modelURL.path) else {
             return nil
         }
+        if CustomASRModelID.isCustom(modelID) {
+            let folder = supportDirectoryURL.appendingPathComponent("asr/models/custom", isDirectory: true)
+            let added = CustomASRModelRegistry(directoryURL: folder).load()
+            if added.contains(where: { $0.id == modelID && $0.reviewed == true }),
+               !ReviewedModel.supportsRuntime(at: runtimePath) { return nil }
+        }
         guard isReadyModel(modelID: modelID, modelURL: modelURL, supportDirectoryURL: supportDirectoryURL) else {
             return nil
         }
@@ -7075,7 +7081,7 @@ public struct ASRRuntimeLocator: Sendable {
         return urls
     }
 
-    private static func matchesCurrentRuntime(_ runtime: ASRRuntimeBundleInfo) -> Bool {
+    static func matchesCurrentRuntime(_ runtime: ASRRuntimeBundleInfo) -> Bool {
         runtime.platform.compare(currentPlatform, options: .caseInsensitive) == .orderedSame
             && runtime.architecture.compare(currentArchitecture, options: .caseInsensitive) == .orderedSame
     }

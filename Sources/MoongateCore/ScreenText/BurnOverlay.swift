@@ -152,13 +152,21 @@ public struct BurnOverlay: Sendable, Equatable {
     }
 
     /// The cues of a subtitle file as labels keep clear of them; cues whose
-    /// times cannot be read are left out.
-    public static func subtitles(of cues: [SubtitleCue]) -> [ScreenTextPlacement.Subtitle] {
-        cues.compactMap { cue in
+    /// times cannot be read are left out. A cue with known `roles` (same order
+    /// as `cues`, see `SubtitleCueRoles`) is laid out by them, the others by script.
+    public static func subtitles(
+        of cues: [SubtitleCue],
+        roles: [SubtitleCueRoles.Lines?] = []
+    ) -> [ScreenTextPlacement.Subtitle] {
+        cues.enumerated().compactMap { index, cue in
             guard let start = srtTimeToSeconds(cue.start), let end = srtTimeToSeconds(cue.end), end > start else {
                 return nil
             }
-            return ScreenTextPlacement.Subtitle(start: start, end: end, text: .burned(cue.text))
+            let role = index < roles.count ? roles[index] : nil
+            let text: ScreenTextPlacement.Subtitle.Text = role.map {
+                .roles(translation: $0.translation.joined(separator: "\n"), original: $0.original.joined(separator: "\n"))
+            } ?? .burned(cue.text)
+            return ScreenTextPlacement.Subtitle(start: start, end: end, text: text)
         }
     }
 

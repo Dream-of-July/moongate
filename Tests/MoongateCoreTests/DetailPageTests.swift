@@ -12,21 +12,13 @@ final class DetailPageTests: XCTestCase {
 
     // MARK: Routing
 
-    func testAHomeCardOpensTheVideosPageAndPlayGoesOnTopOfIt() {
+    func testAHomeCardOpensTheVideosPageAndBackGoesToTheLibrary() {
         var navigation = BrowseNavigation()
         navigation.showDetail(a)
         XCTAssertEqual(navigation.path, [.detail])
         XCTAssertEqual(navigation.page, .detail)
         XCTAssertEqual(navigation.openItemID, a)
 
-        navigation.showPlayer(a)
-        XCTAssertEqual(navigation.path, [.detail, .player], "Played from its page, the player is pushed over it")
-        XCTAssertEqual(navigation.page, .player)
-        XCTAssertEqual(navigation.openItemID, a)
-
-        navigation.goBack()
-        XCTAssertEqual(navigation.path, [.detail], "Back from the player is the video's page, not the library")
-        XCTAssertEqual(navigation.openItemID, a)
         navigation.goBack()
         XCTAssertEqual(navigation.path, [])
         XCTAssertEqual(navigation.page, .library)
@@ -36,46 +28,37 @@ final class DetailPageTests: XCTestCase {
         XCTAssertEqual(navigation.path, [], "Nothing further back")
     }
 
-    func testTheGridStillPlaysAtOnceAndAnotherVideoKeepsThePath() {
-        var navigation = BrowseNavigation()
-        navigation.showPlayer(a)
-        XCTAssertEqual(navigation.path, [.player], "Double-click in the grid: the player only (D2)")
-        navigation.showPlayer(b)
-        XCTAssertEqual(navigation.path, [.player], "Another video changes the page's content, not the stack")
-        XCTAssertEqual(navigation.openItemID, b)
+    func testTheMainWindowHasNoPlayerPageAndAnotherVideoKeepsThePath() throws {
+        // Videos play in their own window; the main window only pushes a video's page.
+        let source = try self.source("Presentation/BrowseNavigation.swift")
+        XCTAssertFalse(source.contains("case player"), "No pushed player route any more")
+        XCTAssertFalse(source.contains("showPlayer"))
 
+        var navigation = BrowseNavigation()
         navigation.showDetail(a)
         XCTAssertEqual(navigation.path, [.detail])
         navigation.showDetail(b)
-        XCTAssertEqual(navigation.path, [.detail])
+        XCTAssertEqual(navigation.path, [.detail], "Another video changes the page's content, not the stack")
         XCTAssertEqual(navigation.openItemID, b)
     }
 
     func testAPageAboutAVideoThatLeftTheLibraryCloses() {
         var navigation = BrowseNavigation()
         navigation.showDetail(a)
-        navigation.showPlayer(a)
         navigation.closePages(keeping: { $0 != self.a })
-        XCTAssertEqual(navigation.path, [], "Its page and its player both go")
-
-        navigation.showPlayer(b)
-        navigation.closePages(keeping: { $0 == self.a })
-        XCTAssertEqual(navigation.path, [])
+        XCTAssertEqual(navigation.path, [], "Its page goes")
 
         navigation.showDetail(a)
         navigation.closePages(keeping: { $0 == self.a })
         XCTAssertEqual(navigation.path, [.detail], "A video still there stays open")
     }
 
-    func testTheWindowBringsBackTheVideosPageUnderThePlayer() throws {
+    func testTheWindowBringsBackTheVideosPage() throws {
         var navigation = BrowseNavigation()
         navigation.showDetail(a)
-        navigation.showPlayer(a)
-        XCTAssertEqual(navigation.openPlayerItemID, a)
         XCTAssertEqual(navigation.openDetailItemID, a)
         navigation.goBack()
-        XCTAssertNil(navigation.openPlayerItemID, "The player is closed")
-        XCTAssertEqual(navigation.openDetailItemID, a)
+        XCTAssertNil(navigation.openDetailItemID, "The page is closed")
 
         let saved = BrowseSceneState(
             destination: .home, layout: .grid, order: .recent, showsInspector: false,
@@ -88,14 +71,25 @@ final class DetailPageTests: XCTestCase {
     }
 
     func testAStateWithoutTheVideosPageStillReadsBothWays() throws {
-        // Saved before TV2: no detail key.
+        // Saved before TV2: no detail key, and the player that was open then.
         let old = #"{"destination":{"all":{}},"layout":"grid","order":"recent","showsInspector":false,"openItemID":"\#(a.uuidString)"}"#
         let restored = try XCTUnwrap(BrowseSceneState.decode(old))
         XCTAssertNil(restored.detailItemID)
-        XCTAssertEqual(restored.openItem(exists: { _ in true }), a)
+        XCTAssertEqual(restored.openItemID, a, "Still read, so the rest of the state is not lost")
+        XCTAssertNil(restored.detailItem(exists: { _ in true }), "Nothing to bring back in the main window")
         // Saved now without a video's page: the key is left out, so the file is what an older version wrote.
         let plain = BrowseSceneState(destination: .all, layout: .grid, order: .recent, showsInspector: false, openItemID: nil)
         XCTAssertFalse(plain.encoded().contains("detailItemID"))
+    }
+
+    func testThePlayerIsNotBroughtBackAtLaunch() throws {
+        // The player window opens when something plays; restoring the main
+        // window never plays a video.
+        let commands = try source("Shell/BrowseCommands.swift")
+        XCTAssertTrue(commands.contains("openItemID: nil,\n            detailItemID: browse.navigation.openDetailItemID"))
+        XCTAssertFalse(commands.contains("startsPlayback"))
+        let app = try source("App.swift")
+        XCTAssertTrue(app.contains(".restorationBehavior(.disabled)\n        .defaultLaunchBehavior(.suppressed)"))
     }
 
     // MARK: Commands on a video's page
@@ -387,8 +381,10 @@ final class DetailPageTests: XCTestCase {
     func testTheViewsRouteThroughTheVideosPage() throws {
         let shell = try source("Shell/BrowseShell.swift")
         // TV3b: both carry the row they came from, for the player's Up Next.
-        XCTAssertTrue(shell.contains("browse.showDetail(id, upNext: layout.upNextOrder(containing: id))"),
-                      "A home card that cannot play yet opens the video's page (D1)")
+        // A home card plays when it can and otherwise opens the video's page (D1); the rule
+        // itself is BrowseModel.activate's (HomeFocusTests).
+        XCTAssertTrue(shell.contains("browse.activate(id, upNext: layout.upNextOrder(containing: id))"),
+                      "A home card goes through the one play-or-page rule (D1)")
         XCTAssertTrue(shell.contains("play: { browse.open($0, upNext: layout.upNextOrder(containing: $0)) }"),
                       "The picture's Play plays at once")
         XCTAssertTrue(shell.contains(".navigationDestination(for: BrowseRoute.self)"))
@@ -399,10 +395,11 @@ final class DetailPageTests: XCTestCase {
         XCTAssertTrue(detail.contains(".inspector(isPresented: $workspace.showInspector)"))
 
         let player = try source("Player/PlayerPage.swift")
-        // TV3a: Esc leaves full screen first, then goes back one page (PlayerControlsTests).
+        // Esc leaves full screen first, then closes the player window, which
+        // is not a page of the main window any more (PlayerControlsTests).
         XCTAssertTrue(player.contains(".onExitCommand(perform: leaveOnEscape)"))
-        XCTAssertTrue(player.contains("case .goBack: browse.goBack()"), "Esc goes back one page, not to the root")
-        XCTAssertFalse(player.contains(".onExitCommand { browse.path = [] }"))
+        XCTAssertTrue(player.contains("case .closeWindow: playerWindow.close()"), "Esc closes the player window")
+        XCTAssertFalse(player.contains("browse.goBack()"), "The main window's page stays where it is")
 
         let page = try source("Detail/DetailPage.swift")
         XCTAssertTrue(page.contains(".onExitCommand { browse.goBack() }"))
@@ -419,7 +416,10 @@ final class DetailPageTests: XCTestCase {
         // under the sidebar and the toolbar with its darkening, so the part
         // under the sidebar is as dark as the part beside it.
         let banner = try source("Detail/HeroBanner.swift")
-        XCTAssertTrue(home.contains("HeroBanner(card: card, subtitles: subtitles(card.id), height: height)"))
+        XCTAssertTrue(home.contains("HeroBanner(card: card, subtitles: subtitles(card.id), height: height, preview: preview)"))
+        // The home page's silent video goes inside the shared picture, under
+        // its darkening, never over it.
+        XCTAssertTrue(banner.contains("preview: preview\n            )\n            .id(card.id)\n            .overlay { HeroScrim() }"))
         XCTAssertTrue(page.contains("HeroBanner("))
         XCTAssertFalse(page.contains("HeroPicture("), "Only the shared picture draws it")
         XCTAssertFalse(home.contains("HeroPicture("))
@@ -427,8 +427,8 @@ final class DetailPageTests: XCTestCase {
         let scrim = try XCTUnwrap(banner.range(of: ".overlay { HeroScrim() }"))
         let extension_ = try XCTUnwrap(banner.range(of: ".backgroundExtensionEffect()"))
         XCTAssertLessThan(scrim.lowerBound, extension_.lowerBound, "The darkening is extended with the picture")
-        // The main window is dark (12-16 D2): no page darkens itself.
-        for text in [banner, page, home] {
+        // The app is dark (12-16 D2): no page darkens itself.
+        for text in [banner, page, home, player] {
             XCTAssertFalse(text.contains(".environment(\\.colorScheme, .dark)"))
         }
 

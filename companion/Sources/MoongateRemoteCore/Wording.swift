@@ -55,6 +55,16 @@ public enum RemoteWording {
         return rest == 0 ? "剩 \(hours) 小时" : "剩 \(hours) 小时 \(rest) 分钟"
     }
 
+    /// The same time left, short enough for a card's footer beside its
+    /// watched line: "剩 38 分钟", "剩 1 小时 5 分"; nil when unknown.
+    public static func remainingShort(_ seconds: Double?) -> String? {
+        guard let seconds, seconds.isFinite, seconds >= 60 else { return remaining(seconds) }
+        let minutes = Int((seconds / 60).rounded(.up))
+        guard minutes >= 60 else { return remaining(seconds) }
+        let hours = minutes / 60, rest = minutes % 60
+        return rest == 0 ? "剩 \(hours) 小时" : "剩 \(hours) 小时 \(rest) 分"
+    }
+
     /// "3 分钟", "1 小时 8 分钟", "45 秒"; nil when unknown.
     public static func duration(_ seconds: Double?) -> String? {
         guard let seconds, seconds.isFinite, seconds > 0 else { return nil }
@@ -94,6 +104,34 @@ public enum RemoteWording {
         }
     }
 
+    /// 重新处理's 输出格式, in the Mac's words.
+    public static func formatName(_ format: RemoteReprocessRequest.Format) -> String {
+        switch format {
+        case .automatic: return "自动"
+        case .original: return "原始格式"
+        case .mp4H264: return "MP4 · H.264"
+        case .mp4H265: return "MP4 · H.265"
+        case .mkv: return "MKV"
+        }
+    }
+
+    /// 重新处理's 字幕样式.
+    public static func styleName(_ style: RemoteReprocessRequest.Style) -> String {
+        switch style {
+        case .bilingual: return "双语"
+        case .translationOnly: return "只有译文"
+        }
+    }
+
+    /// 重新处理's 字幕识别.
+    public static func recognitionName(_ recognition: RemoteReprocessRequest.Recognition) -> String {
+        switch recognition {
+        case .automatic: return "自动选择"
+        case .local: return "本机识别"
+        case .cloud: return "云端识别"
+        }
+    }
+
     /// The subtitles a video has, in a few words: "中文字幕", "日语字幕";
     /// nil when it has none.
     public static func subtitleLanguage(_ tracks: [RemoteSubtitleTrack]) -> String? {
@@ -122,6 +160,16 @@ public enum RemoteWording {
 
     public static func infoLine(_ item: RemoteItem) -> String {
         infoLine(site: item.site, duration: item.duration, subtitles: item.subtitleTracks)
+    }
+
+    /// The info line of a video part way through: the time left in place of
+    /// its length, as under Apple TV's Play.
+    public static func infoLine(_ item: RemoteItem, remaining: String?) -> String {
+        guard let remaining else { return infoLine(item) }
+        return [item.site, remaining, subtitleLanguage(item.subtitleTracks)]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
     }
 
     /// Mode names, the same on both sides (the Mac's 原文 / 译文 / 双语 / 关闭).

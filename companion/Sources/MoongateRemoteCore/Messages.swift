@@ -26,6 +26,8 @@ public enum RemoteRequest: Codable, Equatable, Sendable {
     /// place in the host's device list.
     case pair(PairRequest)
     case library
+    case summary(itemID: String)
+    case minutes(itemID: String, action: SummaryAction)
     case subtitles(itemID: String)
     /// JPEG bytes, at most `maxPixelWidth` wide.
     case cover(itemID: String, maxPixelWidth: Int)
@@ -43,6 +45,17 @@ public enum RemoteRequest: Codable, Equatable, Sendable {
     case control(ControlRequest)
     /// The phone forgets this Mac; the host drops the device too.
     case unpair
+    /// What the Mac's 重新处理 sheet would open with for one video.
+    /// Needs `HostCapability.reprocess`.
+    case reprocessOptions(itemID: String)
+    /// Processes a finished video again, as the Mac's 重新处理 sheet does.
+    /// Answered with a `ReprocessReply`, or `needsPaidConfirmation` with the
+    /// paid steps in the failure (`RemoteFailure.paidSteps`).
+    case reprocess(RemoteReprocessRequest)
+    /// Where the Mac's local channel listens and its key (`LanTicket`), to
+    /// read files over the local network. A Mac without one fails it as
+    /// a request it cannot read; the phone then reads over iroh.
+    case lan
 }
 
 public struct Hello: Codable, Equatable, Sendable {
@@ -53,13 +66,28 @@ public struct Hello: Codable, Equatable, Sendable {
     /// Codecs this device decodes, so the host can tell which files need a
     /// playback copy for it.
     public var decoders: Set<VideoCodec>
+    /// The `HostCapability` names this phone can read. nil from a phone
+    /// built before the field: it knows `HostCapability.firstRelease` only,
+    /// and a reply naming anything else would not decode there. Strings, so
+    /// a Mac reads a newer phone's list too.
+    public var knownCapabilities: [String]?
 
-    public init(protocolVersion: Int = RemoteProtocol.version, appVersion: String, deviceName: String, deviceModel: String, decoders: Set<VideoCodec>) {
+    public init(
+        protocolVersion: Int = RemoteProtocol.version, appVersion: String, deviceName: String, deviceModel: String,
+        decoders: Set<VideoCodec>, knownCapabilities: [String]? = HostCapability.allCases.map(\.rawValue)
+    ) {
         self.protocolVersion = protocolVersion
         self.appVersion = appVersion
         self.deviceName = deviceName
         self.deviceModel = deviceModel
         self.decoders = decoders
+        self.knownCapabilities = knownCapabilities
+    }
+
+    /// What of `offered` this phone can be told about.
+    public func understood(_ offered: Set<HostCapability>) -> Set<HostCapability> {
+        let known = knownCapabilities.map { Set($0.compactMap(HostCapability.init(rawValue:))) } ?? HostCapability.firstRelease
+        return offered.intersection(known)
     }
 }
 
@@ -78,12 +106,33 @@ public struct HelloReply: Codable, Equatable, Sendable {
         self.capabilities = capabilities
         self.paired = paired
     }
+
+    private enum CodingKeys: String, CodingKey { case protocolVersion, hostName, hostVersion, capabilities, paired }
+
+    /// A capability this phone does not know is left out, not a failure: a
+    /// newer Mac may offer more than it can use.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        protocolVersion = try c.decode(Int.self, forKey: .protocolVersion)
+        hostName = try c.decode(String.self, forKey: .hostName)
+        hostVersion = try c.decode(String.self, forKey: .hostVersion)
+        let names = try c.decodeIfPresent([String].self, forKey: .capabilities) ?? []
+        capabilities = Set(names.compactMap(HostCapability.init(rawValue:)))
+        paired = try c.decode(Bool.self, forKey: .paired)
+    }
 }
 
 /// What a host offers. The phone hides what is missing instead of showing
 /// controls that would fail.
 public enum HostCapability: String, Codable, Sendable, CaseIterable {
-    case library, subtitles, covers, events, add, control
+    case library, subtitles, covers, events, add, control, summary, minutes
+    /// 重新处理 from the phone (`reprocessOptions`, `reprocess`).
+    case reprocess
+
+    /// What the first phone app knows. Its reply decoding fails on any
+    /// other name, so a phone that does not list what it knows is told
+    /// about these only.
+    public static let firstRelease: Set<HostCapability> = [.library, .subtitles, .covers, .events, .add, .control]
 }
 
 public struct PairRequest: Codable, Equatable, Sendable {
@@ -137,10 +186,18 @@ public struct RemoteFailure: Codable, Equatable, Sendable, Error, CustomStringCo
 
     public var code: Code
     public var message: String
+    /// With `needsPaidConfirmation` for a `reprocess`: what the run would pay
+    /// for now, so the phone can show it before asking. nil otherwise, and
+    /// from a Mac older than the field.
+    public var paidSteps: [AddPreview.PaidStep]?
+    /// Who would be paid, e.g. "DeepSeek"; nil when the Mac cannot name it.
+    public var paidService: String?
 
-    public init(_ code: Code, _ message: String) {
+    public init(_ code: Code, _ message: String, paidSteps: [AddPreview.PaidStep]? = nil, paidService: String? = nil) {
         self.code = code
         self.message = message
+        self.paidSteps = paidSteps
+        self.paidService = paidService
     }
 
     public var description: String { message }
@@ -184,12 +241,19 @@ public struct RemoteItem: Codable, Equatable, Hashable, Sendable, Identifiable {
     public var hasScreenText: Bool
     /// Changes when the cover changes; nil when there is none.
     public var coverRevision: String?
+    /// The web page it was downloaded from, for 拷贝链接; nil for a video
+    /// imported from the Mac, and from a Mac older than this field.
+    public var sourceURL: URL?
+    /// The Mac would offer 重新处理 for it now: nothing is working on it and
+    /// its version has a video. nil from a Mac older than this field.
+    public var canReprocess: Bool?
 
     public init(
         id: String, title: String, site: String? = nil, addedAt: Date, updatedAt: Date,
         isPinned: Bool = false, tags: [String] = [], duration: Double? = nil, state: State = .ready,
         stage: RemoteStage? = nil, progress: Double? = nil, files: [RemoteFile] = [],
-        subtitleTracks: [RemoteSubtitleTrack] = [], hasScreenText: Bool = false, coverRevision: String? = nil
+        subtitleTracks: [RemoteSubtitleTrack] = [], hasScreenText: Bool = false, coverRevision: String? = nil,
+        sourceURL: URL? = nil, canReprocess: Bool? = nil
     ) {
         self.id = id
         self.title = title
@@ -206,6 +270,8 @@ public struct RemoteItem: Codable, Equatable, Hashable, Sendable, Identifiable {
         self.subtitleTracks = subtitleTracks
         self.hasScreenText = hasScreenText
         self.coverRevision = coverRevision
+        self.sourceURL = sourceURL
+        self.canReprocess = canReprocess
     }
 }
 
@@ -289,13 +355,47 @@ public struct RemoteSubtitleTrack: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// A translated label, already placed by the Mac. The frame is relative
+/// to the whole video, with a top-left origin. Never transmit source OCR.
+public struct RemoteScreenLabel: Codable, Equatable, Hashable, Sendable {
+    public let start, end, x, y, width, height: Double
+    public let text: String
+
+    public init(start: Double, end: Double, x: Double, y: Double, width: Double, height: Double, text: String) {
+        self.start = start
+        self.end = end
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.text = text
+    }
+
+    public func visible(at time: Double) -> Bool {
+        start <= time && time < end && width > 0 && height > 0 &&
+            width <= 1 && height <= 1 && (0...1).contains(x) && (0...1).contains(y) && !text.isEmpty
+    }
+}
+
 public struct RemoteSubtitles: Codable, Equatable, Sendable {
     public var originalLanguage: String?
     public var targetLanguage: String?
     /// Sorted by start.
     public var cues: [RemoteCue]
 
-    public init(originalLanguage: String?, targetLanguage: String?, cues: [RemoteCue]) {
+    /// Voice IDs are allocated by speech duration, not appearance. Keep sides
+    /// stable across seeks, ignoring unassigned cues and additional speakers.
+    public var secondVoice: Int? {
+        let voices = cues.lazy.compactMap(\.voice).filter { $0 >= 0 }
+        guard let first = voices.first else { return nil }
+        return voices.first { $0 != first }
+    }
+
+    /// Nil for an older host/cache. An empty list means the Mac found no displayable labels.
+    public var screenLabels: [RemoteScreenLabel]?
+
+    public init(originalLanguage: String?, targetLanguage: String?, cues: [RemoteCue], screenLabels: [RemoteScreenLabel]? = nil) {
+        self.screenLabels = screenLabels
         self.originalLanguage = originalLanguage
         self.targetLanguage = targetLanguage
         self.cues = cues.sorted { $0.start < $1.start }
@@ -303,6 +403,7 @@ public struct RemoteSubtitles: Codable, Equatable, Sendable {
 }
 
 public struct RemoteCue: Codable, Equatable, Hashable, Sendable {
+    public var voice: Int?
     public var start: Double
     public var end: Double
     public var original: String
@@ -547,6 +648,19 @@ public struct AddRequest: Codable, Equatable, Sendable {
         self.confirmedPaidService = confirmedPaidService
     }
 
+    /// Confirm only the displayed steps that remain selected. An optional
+    /// step must leave both the job configuration and the cost approval.
+    public func confirming(_ steps: [AddPreview.PaidStep], service: String?, excluding omitted: Set<AddPreview.PaidStep>) -> Self {
+        var request = self
+        let declined = omitted.intersection(steps).filter { $0.isOptionalForAdd }
+        if declined.contains(.screenText) { request.screenText = false }
+        if declined.contains(.glosses) { request.glosses = false }
+        request.confirmedPaidSteps = steps.filter { !declined.contains($0) }
+        request.paidStepsConfirmed = !request.confirmedPaidSteps.isEmpty
+        request.confirmedPaidService = request.paidStepsConfirmed ? service : nil
+        return request
+    }
+
     /// True when this add said yes to everything `preview` would pay for.
     public func covers(_ preview: AddPreview) -> Bool {
         preview.paidSteps.isEmpty
@@ -614,6 +728,13 @@ public struct AddPreview: Codable, Equatable, Sendable {
         case translation, cloudRecognition, screenText
         /// Word notes, written by a paid model.
         case glosses
+
+        public var isOptionalForAdd: Bool {
+            switch self {
+            case .screenText, .glosses: true
+            case .translation, .cloudRecognition: false
+            }
+        }
     }
 
     /// Links the host will take, normalised and de-duplicated.
@@ -650,5 +771,223 @@ public struct AddReply: Codable, Equatable, Sendable {
     public init(started: [String], rejected: [Rejection] = []) {
         self.started = started
         self.rejected = rejected
+    }
+}
+
+// MARK: - Processing again
+
+/// A new pass over a finished video, with the choices of the Mac's 重新处理
+/// sheet and nothing else. Each optional choice left nil keeps what the
+/// video has. The Mac keeps the earlier result and makes a new version.
+public struct RemoteReprocessRequest: Codable, Equatable, Hashable, Sendable {
+    /// The sheet's 输出格式, as the Mac names its choices.
+    public enum Format: String, Codable, Sendable, CaseIterable {
+        case automatic, original, mp4H264, mp4H265, mkv
+    }
+
+    /// 字幕样式 of burned translated subtitles.
+    public enum Style: String, Codable, Sendable, CaseIterable {
+        case bilingual
+        /// The Mac's "只有译文".
+        case translationOnly
+    }
+
+    /// 字幕识别.
+    public enum Recognition: String, Codable, Sendable, CaseIterable {
+        case automatic, local, cloud
+    }
+
+    public var itemID: String
+    /// 只要视频, 字幕文件 or 字幕压进画面.
+    public var output: AddRequest.Output
+    /// nil: no translation.
+    public var targetLanguage: String?
+    /// Raw values as in `AddRequest.resolution`; nil keeps the quality the
+    /// video has (保持当前画质).
+    public var resolution: String?
+    public var format: Format?
+    public var subtitleStyle: Style?
+    public var recognition: Recognition?
+    /// Set only after the phone showed the paid steps the Mac named in its
+    /// `needsPaidConfirmation` and the person said yes with an explicit action.
+    public var paidStepsConfirmed: Bool
+    /// The steps the person saw. If the Mac would now pay for more, it refuses
+    /// and names them again.
+    public var confirmedPaidSteps: [AddPreview.PaidStep]
+    public var confirmedPaidService: String?
+
+    public init(
+        itemID: String, output: AddRequest.Output, targetLanguage: String?, resolution: String? = nil,
+        format: Format? = nil, subtitleStyle: Style? = nil, recognition: Recognition? = nil,
+        paidStepsConfirmed: Bool = false, confirmedPaidSteps: [AddPreview.PaidStep] = [], confirmedPaidService: String? = nil
+    ) {
+        self.itemID = itemID
+        self.output = output
+        self.targetLanguage = targetLanguage
+        self.resolution = resolution
+        self.format = format
+        self.subtitleStyle = subtitleStyle
+        self.recognition = recognition
+        self.paidStepsConfirmed = paidStepsConfirmed
+        self.confirmedPaidSteps = confirmedPaidSteps
+        self.confirmedPaidService = confirmedPaidService
+    }
+
+    /// The same choices, saying yes to exactly these paid steps.
+    public func confirming(steps: [AddPreview.PaidStep], service: String?) -> RemoteReprocessRequest {
+        var request = self
+        request.paidStepsConfirmed = true
+        request.confirmedPaidSteps = steps
+        request.confirmedPaidService = service
+        return request
+    }
+
+    /// The choices alone, without any yes to a payment.
+    public var choices: RemoteReprocessRequest {
+        var request = self
+        request.paidStepsConfirmed = false
+        request.confirmedPaidSteps = []
+        request.confirmedPaidService = nil
+        return request
+    }
+
+    /// True when this request said yes to every step of a run that pays for
+    /// `steps` through `service`.
+    public func covers(steps: [AddPreview.PaidStep], service: String?) -> Bool {
+        steps.isEmpty
+            || paidStepsConfirmed
+            && Set(steps).isSubset(of: Set(confirmedPaidSteps))
+            && (service == nil || service == confirmedPaidService)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case itemID, output, targetLanguage, resolution, format, subtitleStyle, recognition
+        case paidStepsConfirmed, confirmedPaidSteps, confirmedPaidService
+    }
+
+    /// A choice this side does not know reads as "keep what the video has".
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        itemID = try c.decode(String.self, forKey: .itemID)
+        output = try c.decode(AddRequest.Output.self, forKey: .output)
+        targetLanguage = try c.decodeIfPresent(String.self, forKey: .targetLanguage)
+        resolution = try c.decodeIfPresent(String.self, forKey: .resolution)
+        format = try c.decodeIfPresent(String.self, forKey: .format).flatMap(Format.init(rawValue:))
+        subtitleStyle = try c.decodeIfPresent(String.self, forKey: .subtitleStyle).flatMap(Style.init(rawValue:))
+        recognition = try c.decodeIfPresent(String.self, forKey: .recognition).flatMap(Recognition.init(rawValue:))
+        paidStepsConfirmed = try c.decodeIfPresent(Bool.self, forKey: .paidStepsConfirmed) ?? false
+        confirmedPaidSteps = try c.decodeIfPresent([AddPreview.PaidStep].self, forKey: .confirmedPaidSteps) ?? []
+        confirmedPaidService = try c.decodeIfPresent(String.self, forKey: .confirmedPaidService)
+    }
+}
+
+/// What the phone's 重新处理 sheet opens with: the video's own choices, as
+/// the Mac's sheet reads them, and what each menu offers.
+public struct RemoteReprocessOptions: Codable, Equatable, Sendable {
+    /// The video's choices now; every optional choice is filled in.
+    public var current: RemoteReprocessRequest
+    /// Languages to translate into, the current one included.
+    public var languages: [AddOptions.Language]
+    /// Raw values as in `AddRequest.resolution`, best first.
+    public var resolutions: [String]
+    /// The video has one exact format rather than a resolution, so 画质 also
+    /// offers 保持当前画质 (`resolution` nil).
+    public var keepsCurrentQuality: Bool
+    public var formats: [RemoteReprocessRequest.Format]
+    /// A subtitle file without translation can be chosen: only for a video
+    /// that already is one, as on the Mac.
+    public var offersUntranslatedFile: Bool
+
+    public init(
+        current: RemoteReprocessRequest, languages: [AddOptions.Language], resolutions: [String],
+        keepsCurrentQuality: Bool, formats: [RemoteReprocessRequest.Format] = RemoteReprocessRequest.Format.allCases,
+        offersUntranslatedFile: Bool
+    ) {
+        self.current = current
+        self.languages = languages
+        self.resolutions = resolutions
+        self.keepsCurrentQuality = keepsCurrentQuality
+        self.formats = formats
+        self.offersUntranslatedFile = offersUntranslatedFile
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case current, languages, resolutions, keepsCurrentQuality, formats, offersUntranslatedFile
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        current = try c.decode(RemoteReprocessRequest.self, forKey: .current)
+        languages = try c.decodeIfPresent([AddOptions.Language].self, forKey: .languages) ?? []
+        resolutions = try c.decodeIfPresent([String].self, forKey: .resolutions) ?? []
+        keepsCurrentQuality = try c.decodeIfPresent(Bool.self, forKey: .keepsCurrentQuality) ?? false
+        // A format a newer Mac offers and this phone cannot name is left out.
+        formats = (try c.decodeIfPresent([String].self, forKey: .formats) ?? [])
+            .compactMap(RemoteReprocessRequest.Format.init(rawValue:))
+        offersUntranslatedFile = try c.decodeIfPresent(Bool.self, forKey: .offersUntranslatedFile) ?? false
+    }
+}
+
+public struct ReprocessReply: Codable, Equatable, Sendable {
+    /// The video the Mac started on. The task shows up in the next `tasks`
+    /// event; there is no task id yet at this point.
+    public var itemID: String
+    public init(itemID: String) { self.itemID = itemID }
+}
+
+/// A read-only view of a summary saved on the Mac. Times refer to this
+/// version's subtitle clock. Neither file paths nor credentials travel.
+public struct RemoteSummary: Codable, Equatable, Sendable {
+    public struct Relation: Codable, Equatable, Sendable {
+        public let from: String
+        public let label: String
+        public let to: String
+        public init(from: String, label: String, to: String) {
+            self.from = from
+            self.label = label
+            self.to = to
+        }
+    }
+
+    public struct Paragraph: Codable, Equatable, Sendable {
+        public let kind: String
+        public let text: String
+        public let seconds: Double
+        public init(kind: String, text: String, seconds: Double) {
+            self.kind = kind
+            self.text = text
+            self.seconds = seconds
+        }
+    }
+
+    public struct Chapter: Codable, Equatable, Sendable {
+        public let title: String
+        public let lead: String
+        public let seconds: Double
+        public let jpeg: Data
+        public let frameSeconds: Double
+        public let paragraphs: [Paragraph]
+        public let relations: [Relation]
+        public init(title: String, lead: String, seconds: Double, jpeg: Data, frameSeconds: Double,
+                    paragraphs: [Paragraph], relations: [Relation]) {
+            self.title = title
+            self.lead = lead
+            self.seconds = seconds
+            self.jpeg = jpeg
+            self.frameSeconds = frameSeconds
+            self.paragraphs = paragraphs
+            self.relations = relations
+        }
+    }
+
+    public let cueCount: Int
+    public let overview: String
+    public let relations: [Relation]
+    public let chapters: [Chapter]
+    public init(cueCount: Int, overview: String, relations: [Relation], chapters: [Chapter]) {
+        self.cueCount = cueCount
+        self.overview = overview
+        self.relations = relations
+        self.chapters = chapters
     }
 }

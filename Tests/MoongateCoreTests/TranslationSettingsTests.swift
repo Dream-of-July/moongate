@@ -748,7 +748,10 @@ final class TranslationSettingsTests: XCTestCase {
             )
             XCTFail("Direct LLM message path should not run Apple Translation engines.")
         } catch MoongateError.translateFailed(let message) {
-            XCTAssertTrue(message.contains("当前语言组合暂不支持。"))
+            XCTAssertEqual(message, [
+                CoreL10n.t(L.Core.readinessNeedsRuntimeVerification),
+                CoreL10n.t(L.Core.readinessUnsupportedLanguagePair)
+            ].joined(separator: " "))
         }
     }
 
@@ -772,10 +775,11 @@ final class TranslationSettingsTests: XCTestCase {
                 _ = try await listTranslationModels(settings: settings)
                 XCTFail("Apple engines should not use the cloud model-list endpoint.")
             } catch MoongateError.translateFailed(let message) {
-                XCTAssertTrue(message.contains("不支持拉取云端模型列表"))
-                XCTAssertFalse(message.contains("API 凭证"))
-                XCTAssertFalse(message.contains("服务地址"))
-                XCTAssertFalse(message.contains("模型名称"))
+                XCTAssertEqual(message, CoreL10n.text(
+                    en: "\(engine.displayName) does not support fetching cloud model lists. Use the runtime check to confirm system capability.",
+                    zhHans: "\(engine.displayName) 不支持拉取云端模型列表。请使用运行前检测确认系统能力。",
+                    zhHant: "\(engine.displayName) 不支援拉取雲端模型列表。請使用執行前檢測確認系統能力。"
+                ))
             }
         }
         XCTAssertEqual(ModelListURLProtocol.requestCount(), 0)

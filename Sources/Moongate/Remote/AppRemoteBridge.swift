@@ -22,6 +22,9 @@ final class AppRemoteBridge: RemoteAppBridge {
     private let defaults: UserDefaults
     private var handler: (@MainActor (HostChange) -> Void)?
     private var subscriptions: Set<AnyCancellable> = []
+    /// One time check per item: a phone that asks again while it runs (the
+    /// player retries) waits for the same one.
+    private var subtitleChecks: [UUID: Task<Void, Never>] = [:]
 
     init(model: ViewModel, workspace: LibraryWorkspaceModel, adds: AddQueue, defaults: UserDefaults = .standard) {
         self.model = model
@@ -31,6 +34,14 @@ final class AppRemoteBridge: RemoteAppBridge {
     }
 
     var hostVersion: String { model.updater.currentVersion }
+
+    func summarySettings(confirmed: Bool) -> AppSettings {
+        model.settings.videoSummarySettings(confirmed: confirmed)
+    }
+
+    func resolveSummaryService(_ offer: VideoSummaryOffer) async throws -> AppSettings {
+        try await AppSettings.resolveSummaryService(offer) { self.model.settings }
+    }
 
     /// The add queue is made once with the library's models, so it names them.
     var attachmentID: ObjectIdentifier { ObjectIdentifier(adds) }
@@ -96,7 +107,7 @@ final class AppRemoteBridge: RemoteAppBridge {
 
     private func record(for item: MoongateCore.LibraryItem, resolvingFiles: Bool) -> HostLibraryRecord {
         var files: [HostArtifactFile] = []
-        if resolvingFiles, let version = item.latestVersion {
+        if resolvingFiles, let version = item.phoneVersion {
             files = version.artifacts.compactMap { artifact in
                 workspace.absoluteURL(for: artifact).map {
                     HostArtifactFile(artifact: artifact, url: $0, root: workspace.root(of: artifact))
@@ -107,6 +118,14 @@ final class AppRemoteBridge: RemoteAppBridge {
     }
 
     /// The cover the main window already has on disk; nothing is fetched.
+    func prepareSubtitlesForPhone(itemID: UUID) async {
+        if let running = subtitleChecks[itemID] { return await running.value }
+        let check = Task { [workspace] in await workspace.repairSubtitleClockBeforeReuse(itemID: itemID) }
+        subtitleChecks[itemID] = check
+        await check.value
+        subtitleChecks[itemID] = nil
+    }
+
     func cachedCover(itemID: UUID) async -> Data? {
         guard let item = workspace.envelope.items.first(where: { $0.id == itemID }) else { return nil }
         return await BrowseModel.cachedCoverData(for: item, in: workspace)
@@ -242,7 +261,7 @@ final class AppRemoteBridge: RemoteAppBridge {
         TranslationTargetLanguages.nameKey(for: code).map { LocalizedStrings.string($0, language: .zhHans) } ?? code
     }
 
-    static func addChoice(_ output: HostAddChoice.Output) -> AddChoice {
+    nonisolated static func addChoice(_ output: HostAddChoice.Output) -> AddChoice {
         switch output {
         case .videoOnly: .videoOnly
         case .subtitleFile: .subtitleFile
@@ -256,6 +275,176 @@ final class AppRemoteBridge: RemoteAppBridge {
         case .srtOnly?: .subtitleFile
         case .burnIn?, .burnOriginal?: .burnIn
         case .off?, nil: .videoOnly
+        }
+    }
+
+    // MARK: Processing again
+
+    func reprocessDefaults(itemID: UUID) -> HostReprocessDefaults? {
+        guard workspace.libraryItem(id: itemID) != nil else { return nil }
+        let original = workspace.configuration(for: itemID)
+        // What the sheet's controls open with (`ProcessingOptionsSheet`).
+        let subtitles = ProcessingSubtitleChoice(reading: original, defaultLanguage: workspace.defaultTargetLanguage)
+        let choice = HostReprocessChoice(
+            output: Self.output(subtitles.choice),
+            targetLanguage: subtitles.language,
+            resolution: original.resolutionChoice,
+            format: HostReprocessChoice.Format(rawValue: original.formatChoice.rawValue),
+            subtitleStyle: SubtitleStyle(rawValue: original.subtitleStyle ?? workspace.defaultSubtitleStyle),
+            recognition: HostReprocessChoice.Recognition(
+                rawValue: DownloadRecognitionChoice(subtitleSource: original.subtitleSource).rawValue
+            )
+        )
+        let languages = TranslationTargetLanguages.choices(including: subtitles.language).map { code in
+            HostAddDefaults.Language(code: code, name: Self.phoneLanguageName(code))
+        }
+        return HostReprocessDefaults(
+            choice: choice,
+            languages: languages,
+            keepsCurrentQuality: original.resolutionChoice == nil,
+            offersUntranslatedFile: ProcessingSubtitleChoice.offersUntranslatedFile(isQueued: false, original: original),
+            unavailable: reprocessUnavailable(itemID: itemID)
+        )
+    }
+
+    func submitReprocess(
+        itemID: UUID, choice: HostReprocessChoice, approve: @Sendable (PaidStepPlanner.Plan) throws -> Void
+    ) async throws -> HostReprocessOutcome {
+        guard workspace.libraryItem(id: itemID) != nil else { return .refused(.gone) }
+        if let refusal = reprocessUnavailable(itemID: itemID) { return .refused(refusal) }
+        // The checks below read the service keys, as a run will.
+        model.hydrateCredentials()
+        let original = workspace.configuration(for: itemID)
+        guard let draft = Self.reprocessDraft(
+            for: choice, original: original,
+            defaultLanguage: workspace.defaultTargetLanguage, defaultStyle: workspace.defaultSubtitleStyle
+        ) else { return .refused(.unsupportedChoice) }
+        // Said in the phone's words before the workspace says it in the Mac's.
+        guard let plan = workspace.reprocessPlan(itemID: itemID, draft: draft), !plan.steps.isEmpty else {
+            return .refused(.noChange)
+        }
+        if plan.steps.contains(.refreshVideo), workspace.libraryItem(id: itemID)?.source?.supportsRestart != true {
+            return .refused(.needsOriginalLink)
+        }
+        var paid = PaidStepPlanner.Plan.free
+        do {
+            // After the subtitle clock repair, in the turn that enqueues.
+            try await workspace.createReprocessTaskFromPhone(itemID: itemID, configuration: draft) { item, plan in
+                if let refusal = reprocessUnavailable(itemID: itemID) ?? reprocessProblem(plan, draft: draft, item: item) {
+                    throw PhoneReprocessRefusal(refusal: refusal)
+                }
+                let cost = reprocessCost(plan, draft: draft, item: item)
+                try approve(cost)
+                paid = cost
+            }
+        } catch let refused as PhoneReprocessRefusal {
+            return .refused(refused.refusal)
+        } catch let refused as LibraryWorkspaceModel.ReprocessRefusal {
+            // The phone shows Chinese only.
+            return .refused(.failed(CoreL10n.language == .zhHans ? refused.message : nil))
+        }
+        return .started(paid)
+    }
+
+    private struct PhoneReprocessRefusal: Error {
+        let refusal: HostReprocessRefusal
+    }
+
+    /// The Mac would not offer 重新处理 for the item now.
+    private func reprocessUnavailable(itemID: UUID) -> HostReprocessRefusal? {
+        if workspace.accessProblem != nil { return .libraryUnavailable }
+        if workspace.processing(for: itemID)?.state.isActive == true { return .busy }
+        if !workspace.browseItemFacts.canReprocess(itemID) { return .noVideo }
+        if workspace.retimingSubtitleItemIDs.contains(itemID) { return .retiming }
+        return nil
+    }
+
+    /// What would stop the pass, or open a sheet or settings on the Mac
+    /// instead (the phone cannot answer those).
+    private func reprocessProblem(
+        _ plan: ReprocessPlan, draft: LibraryProcessingConfiguration, item: MoongateCore.LibraryItem
+    ) -> HostReprocessRefusal? {
+        if plan.steps.isEmpty { return .noChange }
+        if plan.steps.contains(.refreshVideo), item.source?.supportsRestart != true { return .needsOriginalLink }
+        if workspace.reprocessNeedsMissingBurner(configuration: draft, plan: plan) { return .needsBurner }
+        let previous = item.latestVersion?.processing.configuration ?? LibraryProcessingConfiguration()
+        if PaidStepPlanner.reprocessRecognizesInCloud(steps: plan.steps, configuration: draft, previous: previous),
+           !model.queue.hasCloudASRGenerator {
+            return .cloudRecognitionNotSetUp
+        }
+        let settings = model.settings
+        if plan.steps.contains(.translate), AddPopoverModel.translationSetupProblem(in: settings) != nil {
+            return .translationNotSetUp
+        }
+        if reprocessCost(plan, draft: draft, item: item).steps.contains(.screenText),
+           settings.screenTextJudgement == .textWithScreenshots, !settings.screenTextScreenshotConsentAccepted {
+            return .screenshotConsentNeeded
+        }
+        return nil
+    }
+
+    private func reprocessCost(
+        _ plan: ReprocessPlan, draft: LibraryProcessingConfiguration, item: MoongateCore.LibraryItem
+    ) -> PaidStepPlanner.Plan {
+        PaidStepPlanner.reprocess(
+            steps: plan.steps,
+            configuration: draft,
+            previous: item.latestVersion?.processing.configuration ?? LibraryProcessingConfiguration(),
+            settings: model.settings
+        )
+    }
+
+    /// The options the 重新处理 sheet would make from the same choices
+    /// (`ProcessingOptionsSheet`); nil for a choice it does not offer.
+    /// `defaultLanguage` and `defaultStyle` are the app's, for options that
+    /// leave them open.
+    nonisolated static func reprocessDraft(
+        for choice: HostReprocessChoice, original: LibraryProcessingConfiguration,
+        defaultLanguage: String, defaultStyle: String
+    ) -> LibraryProcessingConfiguration? {
+        let shown = ProcessingSubtitleChoice(reading: original, defaultLanguage: defaultLanguage)
+        let offersUntranslatedFile = ProcessingSubtitleChoice.offersUntranslatedFile(isQueued: false, original: original)
+        let output = Self.addChoice(choice.output)
+        // 只要视频 keeps the language the menu showed, as the sheet does.
+        let language = output == .videoOnly ? shown.language : choice.targetLanguage
+        if output != .videoOnly, let language,
+           !TranslationTargetLanguages.choices(including: shown.language).contains(language) {
+            return nil
+        }
+        if output == .subtitleFile, language == nil, !offersUntranslatedFile { return nil }
+        var draft = ProcessingSubtitleChoice(choice: output, language: language)
+            .applied(to: original, original: original, defaultLanguage: defaultLanguage)
+
+        let format = choice.format.flatMap { DownloadFormatChoice(rawValue: $0.rawValue) } ?? original.formatChoice
+        (draft.outputFormat, draft.quality) = original.choosing(
+            format: format, resolution: choice.resolution ?? original.resolutionChoice, isFinished: true
+        )
+
+        let mode = ChineseSubtitleMode(rawValue: draft.subtitleMode ?? "") ?? .off
+        // 字幕样式 is offered for burned translations only.
+        if let style = choice.subtitleStyle, mode.requiresTranslation, mode.requiresBurner,
+           style.rawValue != (original.subtitleStyle ?? defaultStyle) {
+            draft.subtitleStyle = style.rawValue
+        }
+        // 字幕识别 is offered whenever there are subtitles.
+        if let raw = choice.recognition, mode != .off,
+           let picked = DownloadRecognitionChoice(rawValue: raw.rawValue),
+           picked != DownloadRecognitionChoice(subtitleSource: original.subtitleSource) {
+            switch picked {
+            case .local: draft.subtitleSource = SubtitleSourceKind.localASR.rawValue
+            case .cloud: draft.subtitleSource = SubtitleSourceKind.cloudASR.rawValue
+            // Away from an explicit choice: the pass picks again.
+            case .automatic: draft.subtitleSource = nil
+            }
+        }
+        return draft
+    }
+
+    static func output(_ choice: AddChoice) -> HostAddChoice.Output {
+        switch choice {
+        case .videoOnly: .videoOnly
+        case .subtitleFile: .subtitleFile
+        case .burnIn: .burnIn
         }
     }
 

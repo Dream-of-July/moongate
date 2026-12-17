@@ -1,19 +1,31 @@
 import MoongateRemoteCore
 import SwiftUI
+import MoongateStream
 import UIKit
 import UniformTypeIdentifiers
 
 /// Sends links to the Mac to download and process. The Mac decides what it
 /// takes: the sheet asks it first (`previewAdd`), shows why a link was turned
 /// down, and stops at a separate step when anything would cost money. Only
-/// the "确认付费并添加" button sends `paidStepsConfirmed: true`.
+/// the "确认并添加" button sends `paidStepsConfirmed: true`.
 struct AddLinkSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var text = ""
+    @State private var saveVideo: Bool?
+    @State private var translation: StreamTranslation = {
+        guard let name = UserDefaults.standard.string(forKey: "stream.lastService"),
+              let service = StreamTranslation(rawValue: name), PhoneKey.saved(service) != nil else { return .local }
+        return service
+    }()
+    @State private var settings = false
+    @State private var savedEndpoint: SubtitleEndpoint?
+    private var hasKey: Bool { savedEndpoint != nil }
+    private var saving: Bool { saveVideo ?? model.can(.add) }
     @State private var parsed = ParsedText()
     @FocusState private var editing: Bool
     /// The person tapped a link card to change what was pasted: the field
@@ -41,6 +53,7 @@ struct AddLinkSheet: View {
 
     @State private var verdict: Verdict?
     @State private var confirmation: PaidConfirmation?
+    @State private var omitted: Set<AddPreview.PaidStep> = []
     @State private var sending: Origin?
     @State private var message: String?
     @State private var detent = PresentationDetent.medium
@@ -70,9 +83,16 @@ struct AddLinkSheet: View {
         .tint(.primary)
         .presentationDetents([.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)
-        // Opaque at half height too: through the glass, the covers on the
-        // page behind showed between the rows.
-        .presentationBackground(Color(.systemGroupedBackground))
+        .sheet(isPresented: $settings, onDismiss: { savedEndpoint = PhoneKey.saved(translation) }) {
+            NavigationStack {
+                SubtitleServiceEditor(service: translation) { translation = $0 }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("取消") { settings = false } }
+                    }
+            }
+        }
+        .onChange(of: translation, initial: true) { _, method in savedEndpoint = PhoneKey.saved(method) }
+        // The system's Liquid Glass sheet: no painted ground over it.
         .interactiveDismissDisabled(sending != nil)
         .onChange(of: text, initial: true) {
             parsed = Self.parse(text)
@@ -83,9 +103,12 @@ struct AddLinkSheet: View {
         }
         .onChange(of: confirmation) {
             // A long list of paid steps gets the room; a short one fits.
-            if let confirmation, confirmation.steps.count > 3 { detent = .large }
+            if let confirmation, confirmation.steps.count > 3 || typeSize.isAccessibilitySize || confirmation.request.links.count > 1 {
+                detent = .large
+            }
         }
         .task {
+            saveVideo = saving
             await detectClipboard()
             if !clipboardHasLink, text.isEmpty { editing = true }
         }
@@ -102,20 +125,37 @@ struct AddLinkSheet: View {
 
     private var form: some View {
         Form {
-            connectionSection
-            if clipboardHasLink {
-                Section {
-                    // The one prominent thing while the clipboard holds a link.
-                    PasteControl { strings in paste(strings) }
-                        .frame(height: pasteHeight)
-                        .accessibilityLabel("粘贴链接")
-                }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
-            }
             linksSection
-            if model.can(.add), !parsed.links.isEmpty {
-                optionsSection
+            Section {
+                if model.can(.add) || saving {
+                    Toggle("保存视频到 Mac", isOn: Binding(get: { saving }, set: { saveVideo = $0; message = nil }))
+                        .tint(.green)
+                }
+                if !saving {
+                    Picker("实时字幕", selection: $translation) {
+                        ForEach(StreamTranslation.allCases, id: \.self) { method in
+                            Text(method.rawValue).tag(method)
+                        }
+                    }
+                    if translation.isCloud {
+                        Button(hasKey ? "管理翻译服务" : "设置 \(translation.rawValue) 密钥") { settings = true }
+                    }
+                }
+            } footer: {
+                if !saving {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(model.can(.add) ? "只保存链接。" : "在线播，下载需连接 Mac。")
+                        if translation.isCloud, let savedEndpoint {
+                            Text("确认后将分批发送字幕到 \(savedEndpoint.origin)，可能收费。每次播放最多 600 次请求。")
+                        } else if translation == .local {
+                            Text("在本机翻译为中文。网页视频请先开启网站字幕。")
+                        }
+                    }
+                }
+            }
+            if saving {
+                connectionSection
+                if model.can(.add) { optionsSection }
             }
         }
         .scrollContentBackground(.hidden)
@@ -171,16 +211,27 @@ struct AddLinkSheet: View {
             }
         } footer: {
             let notes = [message, invalidNote, remainderNote].compactMap { $0 }
-            if !notes.isEmpty { Text(notes.joined(separator: "\n")) }
+            if !notes.isEmpty {
+                Text(notes.joined(separator: "\n"))
+            } else if text.isEmpty {
+                // What happens next, once, while there is nothing else to read.
+                Text(saving ? "Mac 会下载视频，按你的设置做字幕和翻译。一次可以粘贴多个链接。" : "支持 YouTube 等视频网站和 HTTPS 视频直链。")
+            }
         }
     }
 
+    /// One field, as a search field is: a link symbol before it, and at its
+    /// end the system's paste button while the clipboard holds a link (it
+    /// pastes without the "allow paste" question), else Clear once typed.
     private var field: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            TextField("输入视频链接", text: $text, axis: .vertical)
-                // With nothing to paste the field is the sheet's one thing,
-                // so it gets room; beside the paste button it stays a line.
-                .lineLimit(clipboardHasLink ? 1...5 : 3...6)
+        HStack(alignment: .center, spacing: Self.iconGap) {
+            Image(systemName: "link")
+                .font(.body.weight(.medium))
+                .foregroundStyle(.secondary)
+                .frame(width: Self.iconWidth)
+                .accessibilityHidden(true)
+            TextField("粘贴或输入视频链接", text: $text, axis: .vertical)
+                .lineLimit(1...5)
                 .keyboardType(.URL)
                 .textContentType(.URL)
                 .textInputAutocapitalization(.never)
@@ -191,9 +242,19 @@ struct AddLinkSheet: View {
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.tertiary)
                     .buttonStyle(.borderless)
+            } else if clipboardHasLink {
+                PasteControl { strings in paste(strings) }
+                    .frame(width: pasteHeight, height: pasteHeight)
+                    .accessibilityLabel("粘贴链接")
             }
         }
+        .frame(minHeight: pasteHeight)
     }
+
+    /// The field's symbol column, which the recognised site under it
+    /// shares, so the two lines of words start at one edge.
+    static let iconWidth: CGFloat = 24
+    static let iconGap: CGFloat = 10
 
     @ViewBuilder private var optionsSection: some View {
         if let options = shownOptions {
@@ -268,37 +329,66 @@ struct AddLinkSheet: View {
 
     // MARK: Paid step
 
+    @ViewBuilder private func paidRow(_ step: AddPreview.PaidStep) -> some View {
+        let selected = !omitted.contains(step)
+        let row = HStack(spacing: 10) {
+            Label {
+                Text(RemoteWording.paidStep(step))
+            } icon: {
+                Image(systemName: PaidSymbol.of(step)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            if !step.isOptionalForAdd {
+                Text("必选").font(.footnote).foregroundStyle(.secondary)
+            }
+            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                .font(.title3)
+                .foregroundStyle(step.isOptionalForAdd && selected ? .primary : .secondary)
+                .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(.rect)
+
+        if step.isOptionalForAdd {
+            Button {
+                if selected { omitted.insert(step) } else { omitted.remove(step) }
+                message = nil
+            } label: { row }
+            .accessibilityValue(selected ? "已选" : "未选")
+            .disabled(sending != nil)
+        } else {
+            row.accessibilityElement(children: .combine)
+        }
+    }
+
     private func confirmStep(_ paid: PaidConfirmation) -> some View {
         List {
             // Who is paid, written over the steps it does.
             Section {
                 ForEach(paid.steps, id: \.self) { step in
-                    Label {
-                        Text(RemoteWording.paidStep(step))
-                    } icon: {
-                        Image(systemName: Self.symbol(for: step))
-                            .foregroundStyle(.secondary)
-                    }
+                    paidRow(step)
                 }
             } header: {
-                Text(paid.service ?? "付费服务")
+                Text(paid.service ?? "第三方服务")
             } footer: {
-                if paid.request.links.count > 1 {
-                    Text("一共 \(paid.request.links.count) 个视频，每个都会用到。")
-                }
+                // Whose money it is: the person's own account with that
+                // service, never a price for the video.
+                let who = paid.service.map { "你在 \($0) 的账户" } ?? "你自己的服务账户"
+                let each = paid.request.links.count > 1 ? "一共 \(paid.request.links.count) 个视频，每个都会用到。" : ""
+                Text("\(each)费用按\(who)计算，月之门本身不收费。")
             }
         }
         .scrollContentBackground(.hidden)
         // The question is the page's title, so the steps and both answers
         // fit the half-height sheet without scrolling.
-        .navigationTitle("这次会用到付费服务")
+        .navigationTitle("这次可能产生费用")
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaBar(edge: .bottom) {
             // Same size, told apart by style: the white one is the yes.
             VStack(spacing: 10) {
                 if let message { footnote(message) }
                 Button { start(.confirmPaid) } label: {
-                    busyLabel("确认付费并添加", busy: sending == .confirmPaid)
+                    busyLabel("确认并添加", busy: sending == .confirmPaid)
                 }
                 .buttonStyle(ActionCapsuleStyle(kind: .prominent))
                 Button { start(.videoOnly) } label: {
@@ -310,15 +400,6 @@ struct AddLinkSheet: View {
             .disabled(sending != nil || !model.can(.add))
             .padding(.horizontal, Theme.margin)
             .padding(.vertical, 8)
-        }
-    }
-
-    private static func symbol(for step: AddPreview.PaidStep) -> String {
-        switch step {
-        case .translation: return "translate"
-        case .cloudRecognition: return "waveform"
-        case .screenText: return "text.viewfinder"
-        case .glosses: return "text.book.closed"
         }
     }
 
@@ -335,6 +416,16 @@ struct AddLinkSheet: View {
 
     private func start(_ origin: Origin) {
         guard sending == nil else { return }
+        if !saving {
+            guard origin == .send, canSend else { return }
+            do {
+                try model.streams.add(parsed.links, titles: parsed.titles, translation: translation)
+                model.openedLibrary = UUID()
+                dismiss()
+            } catch StreamShelf.Problem.invalid { message = "在线播放需要不含账号密码的 HTTPS 链接" }
+            catch { message = "未能保存链接，请检查储存空间" }
+            return
+        }
         if origin == .videoOnly { choice = .off }
         sending = origin
         message = nil
@@ -347,13 +438,15 @@ struct AddLinkSheet: View {
                     outcome = try await review()
                 case .confirmPaid:
                     guard let paid = confirmation else { return }
-                    outcome = try await submit(paid.request, key: paid.key, confirmed: paid.steps, service: paid.service)
+                    let selected = paid.request.confirming(paid.steps, service: paid.service, excluding: omitted)
+                    outcome = try await submit(selected, key: paid.key)
                 }
                 switch outcome {
                 case .sent:
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                     dismiss()
                 case let .confirm(paid):
+                    if origin != .confirmPaid { omitted = [] }
                     confirmation = paid
                 case .stopped:
                     confirmation = nil
@@ -384,16 +477,10 @@ struct AddLinkSheet: View {
         guard preview.paidSteps.isEmpty else {
             return .confirm(PaidConfirmation(request: accepted, key: key, steps: preview.paidSteps, service: preview.paidService))
         }
-        return try await submit(accepted, key: key, confirmed: nil, service: nil)
+        return try await submit(accepted, key: key)
     }
 
-    /// `confirmed` is what the person said yes to on the paid step; nil when
-    /// nothing was paid.
-    private func submit(_ request: AddRequest, key: AddRequest, confirmed: [AddPreview.PaidStep]?, service: String?) async throws -> Outcome {
-        var request = request
-        request.paidStepsConfirmed = confirmed != nil
-        request.confirmedPaidSteps = confirmed ?? []
-        request.confirmedPaidService = confirmed == nil ? nil : service
+    private func submit(_ request: AddRequest, key: AddRequest) async throws -> Outcome {
         do {
             let reply = try await model.add(request)
             guard reply.started.isEmpty else { return .sent }
@@ -403,6 +490,10 @@ struct AddLinkSheet: View {
         } catch let failure as RemoteFailure where failure.code == .needsPaidConfirmation {
             // The Mac's settings changed after the preview (or would now pay
             // for more than was confirmed): show what costs money now and ask.
+            var request = request
+            request.paidStepsConfirmed = false
+            request.confirmedPaidSteps = []
+            request.confirmedPaidService = nil
             let fresh = try await model.previewAdd(request)
             guard !fresh.paidSteps.isEmpty, !fresh.links.isEmpty else { throw failure }
             request.links = fresh.links
@@ -410,7 +501,7 @@ struct AddLinkSheet: View {
         }
     }
 
-    private static let cannotAdd = "请更新 Mac 上的月之门，才能从手机添加视频"
+    private static let cannotAdd = "请更新 Mac 上的月之门，才能从本机添加视频"
 
     private static func explain(_ error: Error) -> String {
         if let failure = error as? RemoteFailure, failure.code == .unsupported { return cannotAdd }
@@ -435,7 +526,9 @@ struct AddLinkSheet: View {
     }
 
     private var canSend: Bool {
-        guard model.can(.add), sending == nil, !parsed.links.isEmpty else { return false }
+        guard sending == nil, !parsed.links.isEmpty else { return false }
+        if !saving { return !translation.isCloud || hasKey }
+        guard model.can(.add) else { return false }
         // Wait for the Mac's own choices, unless they could not be read.
         guard shownOptions != nil else { return false }
         if let preview = currentVerdict, preview.links.isEmpty { return false }
@@ -451,7 +544,7 @@ struct AddLinkSheet: View {
     /// The Mac's answer, while the links and choices are still the ones it
     /// answered for.
     private var currentVerdict: AddPreview? {
-        guard let verdict, verdict.key == request(for: parsed.links) else { return nil }
+        guard saving, let verdict, verdict.key == request(for: parsed.links) else { return nil }
         return verdict.preview
     }
 
@@ -787,9 +880,17 @@ private struct LinkRow: View {
 
     var body: some View {
         if compact {
-            Label(line.site, systemImage: line.symbol)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            // Under the field, in its columns; the site name in the normal
+            // text colour, so it reads as found rather than as greyed out.
+            HStack(spacing: AddLinkSheet.iconGap) {
+                Image(systemName: line.symbol)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: AddLinkSheet.iconWidth)
+                    .accessibilityHidden(true)
+                Text(line.site)
+                    .font(.subheadline)
+            }
         } else {
             HStack(spacing: 12) {
                 Image(systemName: line.problem == nil ? line.symbol : "exclamationmark.circle")
@@ -910,10 +1011,12 @@ private final class PasteTarget: UIView {
             UTType.url.identifier, UTType.plainText.identifier, UTType.text.identifier,
         ])
         var configuration = UIPasteControl.Configuration()
-        configuration.displayMode = .iconAndLabel
+        // A round icon at the field's end, as quiet as Clear would be; the
+        // white capsule it used to be read as a second field above the real one.
+        configuration.displayMode = .iconOnly
         configuration.cornerStyle = .capsule
-        configuration.baseForegroundColor = .black
-        configuration.baseBackgroundColor = .white
+        configuration.baseForegroundColor = .label
+        configuration.baseBackgroundColor = .tertiarySystemFill
         let control = UIPasteControl(configuration: configuration)
         control.target = self
         control.translatesAutoresizingMaskIntoConstraints = false

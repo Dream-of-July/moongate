@@ -55,6 +55,7 @@ packageTargets.append(
         dependencies: [
             "MoongateCore",
             "MoongateRemoteHost",
+            .product(name: "MoongateStream", package: "companion"),
             .product(name: "Sparkle", package: "Sparkle"),
         ],
         path: "Sources/Moongate"

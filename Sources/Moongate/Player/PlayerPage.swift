@@ -1,21 +1,27 @@
 import AppKit
 import MoongateCore
+import MoongateStream
 import SwiftUI
 
-/// One video on the whole page, with soft subtitles over the clean picture
-/// and its transcript in the inspector. What cannot play here shows its
-/// cover, one sentence, and the button that helps.
-struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
+/// One video filling the player window, edge to edge on black, with soft
+/// subtitles over the clean picture, AVKit's floating controls, the window's
+/// own subtitle and transcript buttons (`PlayerWindowControls`), and the
+/// transcript in the inspector. What cannot play here shows its cover, one
+/// sentence, and the button that helps.
+struct PlayerPage<Info: View>: View {
     let itemID: UUID
     let browse: BrowseModel
     @ObservedObject var workspace: LibraryWorkspaceModel
+    let playerWindow: PlayerWindowModel
     let appearance: SubtitleOverlayAppearance
     /// The video's information, as the library's inspector shows it.
     @ViewBuilder let info: () -> Info
-    /// Share and the transcript's toggle, shared with the library page.
-    @ToolbarContentBuilder let itemTools: () -> ItemTools
     @State private var session = PlaybackSession()
+    @State private var stream: StreamSession?
+    @State private var websiteFailed = false
     @State private var nowPlaying = NowPlayingController()
+    /// Where the pointer is over the picture, sampled by the subtitle's host.
+    @State private var chrome = PlayerChrome()
     @EnvironmentObject private var localizer: Localizer
     @Environment(\.undoManager) private var undoManager
 
@@ -29,59 +35,85 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
         files.videoExists && files.embeddedPlayback == .checking && session.player != nil && !session.failedToOpen
     }
 
+    /// The website handles its own gestures. Only the AVKit branch installs
+    /// the pointer observer that can bring faded window controls back.
+    private var usesNativePlayer: Bool {
+        stream?.web == nil && (isPlayable || keepsOpenFileWhileChecking) && !session.failedToOpen && session.player != nil
+    }
+
     var body: some View {
-        Group {
-            if isPlayable || keepsOpenFileWhileChecking, !session.failedToOpen, let player = session.player {
+        ZStack {
+            if let stream, let web = stream.web {
+                StreamWeb(web: web)
+                    .safeAreaInset(edge: .bottom) {
+                        if websiteFailed {
+                            Button(localizer.t(L.Add.reloadWebsite)) {
+                                websiteFailed = false
+                                stream.loadOriginalPage()
+                            }.padding()
+                        } else if let cue = session.currentCue, let text = cue.shownTranslation,
+                                  session.shownMode == .translation || session.shownMode == .bilingual {
+                            Text(text).font(.title3).foregroundStyle(.white).padding(8)
+                                .frame(maxWidth: .infinity).background(.black)
+                        } else if !stream.message.isEmpty {
+                            Text(stream.message).font(.callout).foregroundStyle(.secondary).padding(8)
+                        }
+                    }
+            } else if usesNativePlayer, let player = session.player {
                 NativeVideoPlayer(
                     session: session,
                     player: player,
                     appearance: appearance,
+                    chrome: chrome,
                     playbackRequestID: playbackRequestID,
                     playsFromBeginning: playbackRequest?.fromBeginning == true,
+                    startSeconds: playbackRequest?.startSeconds,
                     onPlaybackRequestHandled: { requestID in
                         DispatchQueue.main.async { workspace.consumePlaybackRequest(id: requestID) }
                     }
                 )
-                // Over the picture, not inside AVKit's overlay, so it can be
-                // clicked; at the top, clear of the subtitles and the controls.
-                .overlay(alignment: .topLeading) {
-                    ResumeNoticeChip(session: session)
-                        .padding(Spacing.xl)
-                }
-                // In the corner, above the system's playback bar.
-                .overlay(alignment: .bottomTrailing) { upNext }
+                // Edge to edge, under the title bar's band too.
+                .ignoresSafeArea()
             } else if !session.failedToOpen, isPlayable || (files.videoExists && files.embeddedPlayback == .checking) {
                 // Black first: most files open at once, and a spinner would only flash.
                 DelayedProgressView(delay: DelayedProgressView.player)
             } else {
                 unavailable
             }
+            // Over the picture, not inside AVKit's overlay, so they can be
+            // clicked; below the band of the window's buttons, clear of the
+            // subtitles and of AVKit's bar, which is centred at the bottom.
+            // Only they take clicks; the rest goes through to the picture.
+            Color.clear
+                .allowsHitTesting(false)
+                .overlay(alignment: .topLeading) {
+                    ResumeNoticeChip(session: session)
+                        .padding(Spacing.xl)
+                }
+                .overlay(alignment: .topTrailing) {
+                    PlayerWindowControls(
+                        session: session, chrome: chrome, playerWindow: playerWindow,
+                        hasPicture: usesNativePlayer, inProgress: subtitlesInProgress?.step
+                    )
+                    .padding(Spacing.xl)
+                }
+                // In the corner, above the system's playback bar.
+                .overlay(alignment: .bottomTrailing) { upNext }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { Color.black.ignoresSafeArea() }
-        // The title only: the site is in the video's information, and the
-        // title needs the width.
+        // The window's name in the Window menu, Mission Control and the Dock's
+        // list; the bar over the picture has no title of its own.
         .navigationTitle(item?.title ?? "")
         .onExitCommand(perform: leaveOnEscape)
-        // The whole toolbar in one place, so its order is the one written:
-        // subtitles | share | transcript.
-        .toolbar {
-            ToolbarItem {
-                SubtitleMenu(session: session, inProgress: subtitlesInProgress?.step)
-            }
-            ToolbarSpacer(.fixed)
-            itemTools()
-        }
-        // The library's search filters the library; here the transcript has its own.
-        .toolbar(removing: .search)
-        .inspector(isPresented: $workspace.showInspector) {
+        .inspector(isPresented: Bindable(playerWindow).showsInspector) {
             PlayerInspector(
                 session: session, editing: transcriptEditing, screenTextEditing: screenTextEditing,
                 subtitlesInProgress: subtitlesInProgress,
                 reprocess: workspace.browseItemFacts.canReprocess(itemID)
-                    ? { [workspace, itemID] in workspace.showReprocessOptions(for: itemID) } : nil,
-                request: workspace.inspectorRequest,
-                consumeRequest: { [workspace] id in workspace.consumeInspectorRequest(id: id) },
+                    ? { [playerWindow, itemID] in playerWindow.showReprocessOptions(for: itemID) } : nil,
+                request: playerWindow.inspectorRequest,
+                consumeRequest: { [playerWindow] id in playerWindow.consumeInspectorRequest(id: id) },
                 info: info
             )
                 .inspectorColumnWidth(
@@ -95,52 +127,67 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
             followNowPlaying()
         }
         .onChange(of: files) { syncSession() }
+        .onChange(of: playbackRequestID) { handleWebsitePlayback() }
         .onChange(of: subtitleKey) { syncSession() }
         .onChange(of: appearance) { session.setAppearance(appearance) }
         .onChange(of: session.player) { followNowPlaying() }
         .onChange(of: item?.title) { followNowPlaying() }
         .task(id: itemID) { await loadNowPlayingCover() }
-        // A hidden window stops playback, so the media keys do not start it unseen.
-        .onReceive(NotificationCenter.default.publisher(for: MainWindowPresenter.didHide)) { _ in nowPlaying.stop() }
-        .onReceive(NotificationCenter.default.publisher(for: MainWindowPresenter.didShow)) { _ in followNowPlaying() }
+        // The window closed, or shows another video: playback stops and its
+        // place is saved, so Continue Watching in the main window moves on.
         .onDisappear {
             // A correction's Undo belongs to this page: off it, ⌘Z would
             // change a video no longer on screen.
             undoManager?.removeAllActions(withTarget: session)
             session.close()
+            stream?.webFailed = nil
+            stream?.webTime = nil
+            stream?.stop()
+            stream = nil
             nowPlaying.stop()
         }
     }
 
-    /// Esc leaves full screen first, then goes back one page: to the video's
-    /// page when it was played from there.
+    /// Esc leaves full screen first, then closes the window, as ⌘W does.
     private func leaveOnEscape() {
-        let window = NSApp.keyWindow
+        let window = playerWindow.window ?? NSApp.keyWindow
         switch PlayerEscape.decide(isFullScreen: window?.styleMask.contains(.fullScreen) == true) {
         case .exitFullScreen: window?.toggleFullScreen(nil)
-        case .goBack: browse.goBack()
+        case .closeWindow: playerWindow.close()
         }
     }
 
     // MARK: Up Next
 
     /// The next video of the row this one came from, once this one is
-    /// nearly over. It never plays by itself.
+    /// nearly over. It never plays by itself; clicked, it plays in this window.
     @ViewBuilder
     private var upNext: some View {
         ZStack {
-            if session.isNearEnd, let nextID = browse.upNextItemID, let next = workspace.item(for: nextID) {
-                UpNextCard(
-                    title: next.title,
-                    coverURL: next.thumbnail.flatMap { URL(string: $0.urlString) },
-                    coverFileURL: BrowseModel.coverVideoURL(for: next, in: workspace)
-                ) { browse.playNext(nextID) }
+            if session.canOfferUpNext, !chrome.pictureControlsHidden,
+               let nextID = browse.upNextItemID, let next = workspace.item(for: nextID) {
+                Group {
+                    if chrome.playerHeight < 400 {
+                        Button(localizer.t(L.Playback.upNext), systemImage: "forward.end.fill") {
+                            browse.playNext(nextID)
+                        }
+                        .buttonStyle(.glass)
+                        .accessibilityLabel(localizer.t(L.Playback.upNextLabel, next.title))
+                        .help(next.title)
+                    } else {
+                        UpNextCard(
+                            title: next.title,
+                            coverURL: next.thumbnail.flatMap { URL(string: $0.urlString) },
+                            coverFileURL: BrowseModel.coverVideoURL(for: next, in: workspace)
+                        ) { browse.playNext(nextID) }
+                    }
+                }
                     .padding(.trailing, Spacing.xl)
-                    .padding(.bottom, ControlBarClearance.height + Spacing.md)
+                    .padding(.bottom, ControlBarClearance.clearance(for: chrome.playerHeight) + Spacing.md)
                     .transition(.opacity)
             }
         }
-        .animation(.smooth(duration: 0.25), value: session.isNearEnd)
+        .animation(.smooth(duration: 0.25), value: session.canOfferUpNext)
     }
 
     // MARK: Now Playing
@@ -170,9 +217,46 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
 
     private var subtitleKey: String? { workspace.subtitleSource(for: itemID)?.key }
 
+    private func handleWebsitePlayback() {
+        guard let request = playbackRequest, session.playWebsite(request) else { return }
+        DispatchQueue.main.async { workspace.consumePlaybackRequest(id: request.requestID) }
+    }
+
     private func syncSession() {
         session.setAppearance(appearance)
         session.trackPositions(of: itemID, in: browse.playbackPositions)
+        if let item, item.onlinePlayback == true, let url = files.videoURL, !url.isFileURL {
+            guard stream?.entry.url != url else { return }
+            session.attachWebsite(nil)
+            stream?.stop()
+            let live = StreamSession(StreamEntry(id: item.id.uuidString, url: url, title: item.title,
+                                                 added: item.createdAt, translation: .local))
+            stream = live
+            session.setDocument(nil)
+            live.changed = { [weak live, weak session] in
+                guard let live else { return }
+                session?.setDocument(SubtitleDocument(targetLanguage: "zh-Hans", style: .bilingual,
+                    cues: live.cues.map { .init(start: $0.start, end: $0.end, original: $0.original, translation: $0.translation) }))
+            }
+            if live.web != nil {
+                session.setVideo(nil, hasBurnedSubtitles: false)
+                session.attachWebsite(live)
+                websiteFailed = false
+                live.webFailed = { [weak live] in if live != nil { websiteFailed = true } }
+                live.webTime = { [weak session] seconds, total, playing, _ in
+                    session?.followWebsite(seconds: seconds, total: total, playing: playing)
+                }
+                handleWebsitePlayback()
+                live.startWeb(at: nil)
+            } else {
+                session.setVideo(url, hasBurnedSubtitles: false)
+                if let playerItem = session.player?.currentItem { live.attach(playerItem) }
+            }
+            return
+        }
+        session.attachWebsite(nil)
+        stream?.stop()
+        stream = nil
         if keepsOpenFileWhileChecking {
             session.setVideo(
                 session.url, hasBurnedSubtitles: files.videoHasBurnedSubtitles,
@@ -287,8 +371,7 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
         .frame(maxWidth: 520)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            // The cover is a backdrop here, so it may run under the sidebar
-            // and the toolbar.
+            // The cover is a backdrop here, so it may run under the title bar.
             Color.clear
                 .overlay {
                     VideoThumbnail(
@@ -303,7 +386,6 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
                 .ignoresSafeArea()
                 .accessibilityHidden(true)
         }
-        .environment(\.colorScheme, .dark)
     }
 
     private struct ShownProgress {
@@ -387,7 +469,7 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
                 if files.videoExists, !files.externalPlayers.isEmpty {
                     Menu(localizer.t(L.Library.openWithOtherApp)) {
                         ForEach(files.externalPlayers) { player in
-                            Button(player.name) { workspace.openSelectedVideo(with: player) }
+                            Button(player.name) { workspace.openVideo(itemID: itemID, with: player) }
                         }
                     }
                     .menuStyle(.button)
@@ -406,7 +488,7 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
                             action, componentsOutdated: workspace.componentsAreOutdated(for: itemID), localizer: localizer
                         ),
                         systemImage: LibraryDisplay.actionSymbol(action)
-                    ) { browse.perform(action, on: itemID) }
+                    ) { playerWindow.perform(action, on: itemID) }
                 }
             }
         }
@@ -414,7 +496,7 @@ struct PlayerPage<Info: View, ItemTools: ToolbarContent>: View {
     }
 }
 
-/// Why the picture is not on the player page, checked in this order: a conversion
+/// Why the picture is not in the player window, checked in this order: a conversion
 /// that will make it playable, a picture this Mac cannot decode, a format the
 /// built-in player does not open, a file that would not open after all, a file
 /// that is gone, and last the task the video still waits for.
@@ -489,7 +571,7 @@ struct ResumeNoticeChip: View {
 
 /// The next video, offered in the corner of the picture as this one ends: its
 /// cover, "Up Next" and its title. A system glass button, as the other
-/// controls over the picture are; it plays on the same page.
+/// controls over the picture are; it plays in the same window.
 struct UpNextCard: View {
     let title: String
     let coverURL: URL?
@@ -546,7 +628,7 @@ struct UpNextCard: View {
     }
 }
 
-/// The player's one subtitle button: 原文 / 译文 / 双语 / 关闭, and below them
+/// The player window's one subtitle button: 原文 / 译文 / 双语 / 关闭, and below them
 /// 画面翻译 and 名词注释 when the video has them. Only what the subtitle has
 /// can be chosen; with nothing to choose the button is off and says why.
 struct SubtitleMenu: View {
@@ -566,7 +648,7 @@ struct SubtitleMenu: View {
             Label(localizer.t(L.Subtitles.modePicker), systemImage: "captions.bubble")
         }
         .disabled(!SubtitleMenu.isEnabled(session))
-        // The toolbar shows only the symbol, so its name is the tooltip; when
+        // The button shows only the symbol, so its name is the tooltip; when
         // it is off, or starts off, the reason is.
         .help(reason ?? localizer.t(L.Subtitles.modePicker))
         .accessibilityLabel(localizer.t(L.Subtitles.modePicker))

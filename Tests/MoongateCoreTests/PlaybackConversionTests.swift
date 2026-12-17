@@ -271,9 +271,8 @@ final class PlaybackConversionTests: XCTestCase {
     /// same name, replacing the original only once the new file is complete.
     @MainActor
     func testTheRealConversionTurnsA2KAV1FileIntoH265InPlace() async throws {
-        let ffmpeg = try XCTUnwrap(FFmpegBurner.locateAnyFFmpeg() ?? { throw XCTSkip("needs ffmpeg") }())
+        guard let ffmpeg = FFmpegBurner.locateAnyFFmpeg() else { throw XCTSkip("needs ffmpeg") }
         try XCTSkipUnless(FFmpegBurner.encoderAvailable("libsvtav1", ffmpeg: ffmpeg), "needs an AV1 encoder for the sample")
-        try XCTSkipIf(PlaybackConversion.hardwareDecodes("av1"), "this Mac decodes AV1, so nothing is converted")
         let folder = try makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let sample = folder.appendingPathComponent("sample.mp4")
@@ -295,7 +294,8 @@ final class PlaybackConversionTests: XCTestCase {
             concurrencySettings: AppSettings()
         )
         runner.availableCapacity = { _ in nil }
-        let id = enqueue(in: runner, folder: folder)
+        runner.playbackHardwareDecodes = noHardware
+        let id = enqueue(in: runner, folder: folder, settings: AppSettings(encodeBackend: .software))
         let item = try await waitFor(id, in: runner, timeout: 120) { $0.stage == .done }
 
         XCTAssertNil(item.playbackConversionNote)
@@ -324,6 +324,7 @@ final class PlaybackConversionTests: XCTestCase {
             concurrencySettings: AppSettings()
         )
         runner.availableCapacity = { _ in nil }
+        runner.playbackHardwareDecodes = noHardware
         runner.playbackShape = { _ in (codec, width, height) }
         return runner
     }
@@ -333,10 +334,11 @@ final class PlaybackConversionTests: XCTestCase {
         in runner: PipelineRunner,
         folder: URL,
         preferHDR: Bool = false,
-        chineseMode: ChineseSubtitleMode = .off
+        chineseMode: ChineseSubtitleMode = .off,
+        settings: AppSettings = AppSettings()
     ) -> UUID {
         let (request, info) = requestAndInfo(folder: folder, preferHDR: preferHDR)
-        return runner.enqueue(info: info, request: request, chineseMode: chineseMode, settings: AppSettings())
+        return runner.enqueue(info: info, request: request, chineseMode: chineseMode, settings: settings)
     }
 
     private func requestAndInfo(folder: URL, preferHDR: Bool = false) -> (DownloadRequest, VideoInfo) {

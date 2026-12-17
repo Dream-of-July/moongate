@@ -98,6 +98,26 @@ final class PlayerDetailsTests: XCTestCase {
 
     // MARK: Up Next
 
+    func testUpNextWaitsForTheEndOfCaptionedVideoEvenBetweenCues() throws {
+        let (session, clock) = try readySession()
+        session.select(.bilingual)
+        session.updateTime(55)
+        XCTAssertTrue(session.isNearEnd)
+        XCTAssertFalse(session.canOfferUpNext)
+        clock.time = 60
+        session.playbackReachedEnd()
+        XCTAssertTrue(session.canOfferUpNext)
+        session.updateTime(54)
+        XCTAssertFalse(session.canOfferUpNext)
+        session.select(.off)
+        XCTAssertTrue(session.canOfferUpNext)
+
+        let (burned, _) = try readySession(burned: true)
+        burned.select(.off)
+        burned.updateTime(55)
+        XCTAssertFalse(burned.canOfferUpNext)
+    }
+
     func testTheEndOfAVideoIsItsLastSecondsOrItsEnd() throws {
         XCTAssertFalse(PlaybackSession.isNearEnd(40, duration: 60))
         XCTAssertTrue(PlaybackSession.isNearEnd(50, duration: 60))
@@ -170,54 +190,58 @@ final class PlayerDetailsTests: XCTestCase {
         XCTAssertEqual(small.upNextOrder(containing: ids[3]), [ids[0], ids[3]])
     }
 
-    func testTheNextVideoPlaysInPlaceAndBackReachesItsOwnPage() {
-        let a = UUID(), b = UUID()
-        var navigation = BrowseNavigation()
-        navigation.showDetail(a)
-        navigation.showPlayer(a)
-        navigation.showNext(b)
-        XCTAssertEqual(navigation.path, [.detail, .player], "Still one player over one page")
-        XCTAssertEqual(navigation.openItemID, b)
-        navigation.goBack()
-        XCTAssertEqual(navigation.openItemID, b, "Back goes to the page of the video that played")
+    func testTheNextVideoPlaysInTheSameWindowFromTheSameRow() {
+        let a = UUID(), b = UUID(), c = UUID()
+        let player = PlayerWindowModel(defaults: defaults, showMainWindow: {})
+        player.show(a, upNext: [a, b, c], videoURL: nil)
+        player.windowDidAppear()
+        XCTAssertEqual(player.upNextItemID(playsHere: { _ in true }), b)
+        XCTAssertEqual(player.upNextItemID(playsHere: { $0 != b }), c, "One that cannot play here is skipped")
 
-        var fromLibrary = BrowseNavigation()
-        fromLibrary.showPlayer(a)
-        fromLibrary.showNext(b)
-        XCTAssertEqual(fromLibrary.path, [.player])
-        XCTAssertEqual(fromLibrary.openItemID, b)
-        fromLibrary.goBack()
-        XCTAssertEqual(fromLibrary.page, .library)
+        let page = player.pageID
+        player.showNext(b)
+        XCTAssertEqual(player.itemID, b, "Played in the same window")
+        XCTAssertNotEqual(player.pageID, page, "A fresh session for the next video")
+        XCTAssertEqual(player.upNextOrder, [a, b, c], "Still the row it came from")
+        XCTAssertEqual(player.upNextItemID(playsHere: { _ in true }), c)
+        player.showNext(c)
+        XCTAssertNil(player.upNextItemID(playsHere: { _ in true }), "The row has nothing after its last video")
     }
 
-    /// 12-16 D1: a home card plays at once, with no page under the player, so
-    /// Back returns to the home page as it was left. A page opened from
-    /// 查看详情 stays under its player: Back returns there, then home.
-    func testAHomeCardPlaysWithNoPageUnderneathAndBackReturnsHome() {
-        let a = UUID(), b = UUID()
-        var home = BrowseNavigation()
-        home.showPlayer(a)
-        XCTAssertEqual(home.path, [.player], "No video page under the player")
-        XCTAssertEqual(home.openPlayerItemID, a)
-        XCTAssertNil(home.openDetailItemID)
-        home.goBack()
-        XCTAssertEqual(home.path, [])
-        XCTAssertEqual(home.page, .library, "The home page: the library with nothing pushed")
-        XCTAssertNil(home.openItemID)
+    /// 12-16: a video plays in the player window, whatever page the main
+    /// window shows, and the main window stays on that page; closing the
+    /// player returns to it as it was left.
+    func testPlayingLeavesTheMainWindowOnItsPage() throws {
+        let model = try source("Presentation/BrowseModel.swift")
+        let open = try XCTUnwrap(model.range(of: "func open(_ id: UUID, fromBeginning: Bool = false, upNext: [UUID]? = nil) {").map {
+            String(model[$0.upperBound...]).components(separatedBy: "\n    }\n").first ?? ""
+        })
+        XCTAssertTrue(open.contains("playerWindow.show(id, upNext: row, videoURL: workspace.fileStatus(for: id).videoURL)"))
+        for change in ["navigation.show", "navigation.close", "navigation.goBack", "path ="] {
+            XCTAssertFalse(open.contains(change), "No page is pushed or closed: \(change)")
+        }
+        XCTAssertFalse(open.contains("selection ="), "The main window's selection stays")
+        let play = try XCTUnwrap(model.range(of: "private func play(_ id: UUID, fromBeginning: Bool) {").map {
+            String(model[$0.upperBound...]).components(separatedBy: "\n    }\n").first ?? ""
+        })
+        XCTAssertFalse(play.contains("selection"))
+        let workspace = try source("LibraryWorkspaceModel.swift")
+        let request = try XCTUnwrap(workspace.range(of: "func play(itemID: UUID, explainsInPlace: Bool = false").map {
+            String(workspace[$0.upperBound...].prefix(2200))
+        })
+        XCTAssertFalse(request.contains("selectedItemID = itemID"), "Playing does not select")
+        XCTAssertTrue(request.contains("guard playerItemID == itemID else { return }"),
+                      "A file still being examined plays if the player still shows it")
+    }
 
-        var details = BrowseNavigation()
-        details.showDetail(a)
-        details.showPlayer(a)
-        XCTAssertEqual(details.path, [.detail, .player])
-        details.goBack()
-        XCTAssertEqual(details.page, .detail, "Back to the page it was played from")
-        XCTAssertEqual(details.openItemID, a)
-        details.goBack()
-        XCTAssertEqual(details.page, .library)
-
-        details.showPlayer(b)
-        XCTAssertEqual(details.path, [.player], "A page seen before is not put back under the next player")
-        XCTAssertNil(details.openDetailItemID)
+    /// The player's files are kept like the selection's, so the player never
+    /// reads the disk as it draws, even for a video the main window has not selected.
+    func testThePlayersVideoHasItsFilesKeptLikeTheSelections() throws {
+        let workspace = try source("LibraryWorkspaceModel.swift")
+        XCTAssertTrue(workspace.contains("if itemID == playerItemID { return playerFiles }"))
+        XCTAssertTrue(workspace.contains("didSet { if playerItemID != oldValue { refreshSelectedFiles() } }"))
+        let model = try source("Player/PlayerWindowModel.swift")
+        XCTAssertTrue(model.contains("didSet { if itemID != oldValue { browse?.workspace.playerItemID = itemID } }"))
     }
 
     /// The thumbnail's hairline follows its rounded corners, whatever the
@@ -233,17 +257,18 @@ final class PlayerDetailsTests: XCTestCase {
         XCTAssertEqual(shown.fittingSize.height, Thumbnail.cardHeight + 2 * UpNextCard.thumbnailInset,
                        "The glass is as far from the thumbnail above and below as at its side")
         XCTAssertTrue(card.contains(".font(.title3.weight(.semibold))"), "A step up from 13 pt")
-        XCTAssertTrue(page.contains(".padding(.bottom, ControlBarClearance.height + Spacing.md)"),
+        XCTAssertTrue(page.contains(".padding(.bottom, ControlBarClearance.clearance(for: chrome.playerHeight) + Spacing.md)"),
                       "Still clear of the playback bar")
     }
 
     func testTheUpNextCardIsWiredAndWordedInEveryLanguage() throws {
         let page = try source("Player/PlayerPage.swift")
-        XCTAssertTrue(page.contains("session.isNearEnd, let nextID = browse.upNextItemID"))
+        XCTAssertTrue(page.contains("session.canOfferUpNext, !chrome.pictureControlsHidden"))
+        XCTAssertTrue(page.contains("let nextID = browse.upNextItemID"))
         XCTAssertTrue(page.contains("browse.playNext(nextID)"), "It plays only when clicked")
         XCTAssertTrue(page.contains(".buttonStyle(.glass)"), "A system glass button, no new glass surface")
         let model = try source("Presentation/BrowseModel.swift")
-        XCTAssertTrue(model.contains("upNextOrder = cards.map(\\.id)"), "From the library: its order as filtered")
+        XCTAssertTrue(model.contains("row = cards.map(\\.id)"), "From the library: its order as filtered")
         for key in [L.Playback.upNext, L.Playback.upNextLabel, L.Subtitles.noSubtitlesTitle, L.Revisions.undoEditName] {
             for language in ResolvedLanguage.allCases {
                 let text = LocalizedStrings.string(key, language: language)
@@ -258,23 +283,33 @@ final class PlayerDetailsTests: XCTestCase {
     // MARK: Clear of the playback bar
 
     func testBottomSubtitlesRiseOnlyAsFarAsTheBarReaches() {
-        let height = ControlBarClearance.height
-        XCTAssertEqual(ControlBarClearance.lift(controlsShown: false, alignsTop: false, letterbox: 0, verticalMargin: 20), 0)
+        let height = ControlBarClearance.clearance(for: 450)
+        XCTAssertEqual(ControlBarClearance.lift(controlsShown: false, alignsTop: false, playerHeight: 450, letterbox: 0, verticalMargin: 20), 0)
         XCTAssertEqual(
-            ControlBarClearance.lift(controlsShown: true, alignsTop: false, letterbox: 0, verticalMargin: 20), height - 20
+            ControlBarClearance.lift(controlsShown: true, alignsTop: false, playerHeight: 450, letterbox: 0, verticalMargin: 20), height - 20
         )
         XCTAssertEqual(
-            ControlBarClearance.lift(controlsShown: true, alignsTop: false, letterbox: 30, verticalMargin: 20), height - 50,
+            ControlBarClearance.lift(controlsShown: true, alignsTop: false, playerHeight: 450, letterbox: 30, verticalMargin: 20), height - 50,
             "A letterbox under the picture takes part of it"
         )
         XCTAssertEqual(
-            ControlBarClearance.lift(controlsShown: true, alignsTop: false, letterbox: 200, verticalMargin: 20), 0,
+            ControlBarClearance.lift(controlsShown: true, alignsTop: false, playerHeight: 450, letterbox: 200, verticalMargin: 20), 0,
             "The bar sits in the letterbox"
         )
         XCTAssertEqual(
-            ControlBarClearance.lift(controlsShown: true, alignsTop: true, letterbox: 0, verticalMargin: 20), 0,
+            ControlBarClearance.lift(controlsShown: true, alignsTop: true, playerHeight: 450, letterbox: 0, verticalMargin: 20), 0,
             "Top subtitles are clear of it"
         )
+    }
+
+    func testBottomSubtitlesClearTheMeasuredFloatingBarWithoutExcessiveTravel() {
+        // Actual distance from window bottom to AVKit's top edge, at 2 pt resolution.
+        let measured: [(Double, Double)] = [(302, 140), (450, 170), (648, 208),
+                                            (800, 238), (828, 244), (1080, 292)]
+        for (height, top) in measured {
+            let clearance = ControlBarClearance.clearance(for: height)
+            XCTAssertTrue((8...20).contains(clearance - top))
+        }
     }
 
     func testTheBarIsGuessedFromThePointer() {
@@ -383,9 +418,12 @@ final class PlayerDetailsTests: XCTestCase {
         XCTAssertTrue(BrowseModel.keepsUpNextOrder(page: .detail, openItemID: a, opening: a),
                       "Play on a video's page keeps the row the page came from")
         XCTAssertTrue(BrowseModel.keepsUpNextOrder(page: .player, openItemID: a, opening: a),
-                      "Play from Beginning in the player keeps it")
+                      "Play from Beginning in the player window keeps it")
         XCTAssertFalse(BrowseModel.keepsUpNextOrder(page: .player, openItemID: a, opening: b),
                        "Another video from the activity popover: the library's order")
+        let model = try? source("Presentation/BrowseModel.swift")
+        XCTAssertEqual(model?.contains("Self.keepsUpNextOrder(page: .player, openItemID: playerWindow.itemID, opening: id)"), true,
+                       "The player window's own video keeps its row")
         XCTAssertFalse(BrowseModel.keepsUpNextOrder(page: .detail, openItemID: a, opening: b))
         XCTAssertFalse(BrowseModel.keepsUpNextOrder(page: .library, openItemID: nil, opening: a))
     }

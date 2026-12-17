@@ -2,7 +2,8 @@
 # Builds the companion iPhone app and installs it on a connected iPhone.
 # Needs: an Apple ID in Xcode › Settings › Accounts (a free one is fine),
 # the phone connected and unlocked, Developer Mode on. Building for the
-# phone itself (not generic iOS) registers it in the free team's profile;
+# phone itself requires its profile to include this device. To provision,
+# set PROVISION=1 or, to also register a new device, REGISTER_DEVICE=1.
 # otherwise the install fails with 0xe8008012. A free team's app stops
 # opening after 7 days: run this again.
 # Usage: zsh run-on-phone.sh [device name or UDID]   (TEAM=XXXXXXXXXX to pick a team,
@@ -19,12 +20,18 @@ device=${1:-$(xcrun devicectl list devices 2>/dev/null | awk '/iPhone/ && /avail
 derived="$HOME/Library/Caches/vdl-build-companion-ios-device"
 cd "$src/iOS"
 # The ID signed and launched is the same one: the project's, or BUNDLE_ID.
-bundle=${BUNDLE_ID:-$(grep -m1 -oE 'PRODUCT_BUNDLE_IDENTIFIER = "?[^";]+' MoongateCompanion.xcodeproj/project.pbxproj | sed -E 's/.*= "?//')}
+bundle=${BUNDLE_ID:-$(grep -m1 -oE 'MOONGATE_APP_ID = "?[^";]+' MoongateCompanion.xcodeproj/project.pbxproj | sed -E 's/.*= "?//')}
 [[ -n "$bundle" ]] || { echo "读不到项目里的 Bundle Identifier，请用 BUNDLE_ID=… 指定。" >&2; exit 1; }
+provision=()
+if [[ ${REGISTER_DEVICE:-0} == 1 ]]; then
+  provision=(-allowProvisioningUpdates -allowProvisioningDeviceRegistration)
+elif [[ ${PROVISION:-0} == 1 ]]; then
+  provision=(-allowProvisioningUpdates)
+fi
 xcodebuild -project MoongateCompanion.xcodeproj -scheme MoongateCompanion -configuration Release \
   -destination "id=$device" -derivedDataPath "$derived" \
-  -allowProvisioningUpdates -allowProvisioningDeviceRegistration DEVELOPMENT_TEAM="$team" \
-  PRODUCT_BUNDLE_IDENTIFIER="$bundle" build | grep -E "error:|warning: .*[Pp]rovision|BUILD"
+  "${provision[@]}" DEVELOPMENT_TEAM="$team" \
+  MOONGATE_APP_ID="$bundle" build | grep -E "error:|warning: .*[Pp]rovision|BUILD"
 app="$derived/Build/Products/Release-iphoneos/MoongateCompanion.app"
 xcrun devicectl device install app --device "$device" "$app"
 xcrun devicectl device process launch --device "$device" "$bundle" || echo "已装好。第一次打开前要在 iPhone 的 设置 › 通用 › VPN与设备管理 里信任开发者。"

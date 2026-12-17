@@ -310,7 +310,7 @@ public enum TaskMapper {
 
     static func message(_ facts: TaskFacts, attention: RemoteTask.Attention?) -> String? {
         switch attention {
-        case .paidConfirmation?: return "下一步要用付费服务，确认后才会继续"
+        case .paidConfirmation?: return "下一步可能产生费用，确认后才会继续"
         case .subtitleSource?: return "视频自带了字幕，用它还是用 AI 翻译？"
         case .login?: return "要先在 Mac 上登录这个网站"
         case .components?, nil: break
@@ -345,27 +345,27 @@ public enum TaskMapper {
 public enum ControlGate {
     public static func decide(_ request: ControlRequest, task: RemoteTask) -> Result<HostQueueAction, RemoteFailure> {
         if task.attention == .paidConfirmation, request.action == .resume || request.action == .retry {
-            return .failure(RemoteFailure(.needsPaidConfirmation, "这一步要付费，请用“确认付费”继续"))
+            return .failure(RemoteFailure(.needsPaidConfirmation, "这一步可能产生费用，请用“确认继续”"))
         }
         if request.action == .confirmPaid, task.attention != .paidConfirmation {
-            return .failure(RemoteFailure(.refused, "这个任务现在不需要确认付费"))
+            return .failure(RemoteFailure(.refused, "这个任务现在不需要确认费用"))
         }
         guard task.actions.contains(request.action) else {
             return .failure(RemoteFailure(.refused, "这个任务现在不能这样操作"))
         }
         if task.paidActions.contains(request.action), request.action != .confirmPaid {
             guard request.paidStepsConfirmed else {
-                return .failure(RemoteFailure(.needsPaidConfirmation, "这一步要付费，需要在手机上单独确认"))
+                return .failure(RemoteFailure(.needsPaidConfirmation, "这一步可能产生费用，需要在手机上单独确认"))
             }
             // The phone said yes to what it was shown; a plan that grew or
             // changed hands since needs a new yes.
             if let plan = task.paidPlan(for: request.action), !request.covers(plan) {
-                return .failure(RemoteFailure(.needsPaidConfirmation, "要付费的步骤变了，请在手机上重新确认"))
+                return .failure(RemoteFailure(.needsPaidConfirmation, "会产生费用的步骤变了，请在手机上重新确认"))
             }
         }
         // `confirmPaid` is the yes itself, but to the plan the phone showed.
         if request.action == .confirmPaid, let plan = task.paidPlan(for: .confirmPaid), !request.covers(plan) {
-            return .failure(RemoteFailure(.needsPaidConfirmation, "要付费的步骤变了，请在手机上重新确认"))
+            return .failure(RemoteFailure(.needsPaidConfirmation, "会产生费用的步骤变了，请在手机上重新确认"))
         }
         switch request.action {
         case .pause: return .success(.pause)

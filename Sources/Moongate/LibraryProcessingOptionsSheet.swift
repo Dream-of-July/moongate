@@ -349,9 +349,7 @@ struct ProcessingOptionsSheet: View {
     }
 
     private static func recognitionChoice(for source: String?) -> DownloadRecognitionChoice {
-        if source == SubtitleSourceKind.localASR.rawValue { return .local }
-        if source == SubtitleSourceKind.cloudASR.rawValue { return .cloud }
-        return .automatic
+        DownloadRecognitionChoice(subtitleSource: source)
     }
 
     // MARK: What a new pass will do

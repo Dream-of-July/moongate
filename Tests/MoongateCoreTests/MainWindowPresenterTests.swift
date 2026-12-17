@@ -168,7 +168,9 @@ final class MainWindowPresenterTests: XCTestCase {
         XCTAssertEqual(window.calls, [])
     }
 
-    func testHidingPausesPlaybackAndShowingDoesNotResumeIt() throws {
+    /// The player is a window of its own (12-16): hiding the main window,
+    /// and showing it again, leaves the video playing.
+    func testHidingTheMainWindowLeavesThePlayerPlaying() throws {
         let suite = "MainWindowPresenterTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -181,31 +183,40 @@ final class MainWindowPresenterTests: XCTestCase {
         XCTAssertEqual(player.rate, 1)
         _ = window
         presenter.hide()
-        XCTAssertEqual(player.rate, 0)
+        XCTAssertEqual(player.rate, 1, "The player window is still on screen")
         presenter.show()
-        XCTAssertEqual(player.rate, 0)
+        XCTAssertEqual(player.rate, 1)
+        let session_ = try String(
+            contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().appendingPathComponent("Sources/Moongate/Player/PlaybackSession.swift"),
+            encoding: .utf8
+        )
+        XCTAssertFalse(session_.contains("MainWindowPresenter.didHide"), "Nothing pauses on it")
     }
 
-    /// D2 (12-16): the main window is dark whatever the system's appearance,
-    /// from the moment its content joins it, before it first draws. The app,
-    /// and with it the Settings window and the About panel, follows the system.
-    func testTheMainWindowIsDarkAndTheOtherWindowsFollowTheSystem() {
-        let appAppearance = NSApplication.shared.appearance
-        XCTAssertNil(window.appearance)
-        window.contentView?.addSubview(MainWindowAppearanceView())
-        XCTAssertEqual(window.appearance?.name, .darkAqua, "Set as the content joins the window")
+    /// D2 (12-16): the app is dark whatever the system's appearance, and a
+    /// window, the main one or any other, inherits it without setting its own.
+    func testTheAppIsDarkAndEveryWindowInheritsIt() {
+        let app = NSApplication.shared
+        let before = app.appearance
+        defer { app.appearance = before }
+        AppAppearance.apply(to: app)
+        XCTAssertEqual(app.appearance?.name, .darkAqua)
+        AppAppearance.apply(to: app)
+        XCTAssertEqual(app.appearance?.name, .darkAqua, "Applying again changes nothing")
 
-        window.appearance = nil
         let coordinator = WindowAccessor.Coordinator()
         coordinator.adopt(window)
-        XCTAssertEqual(window.appearance?.name, .darkAqua, "And again whenever the window is adopted")
+        XCTAssertNil(window.appearance, "The main window sets none of its own")
+        XCTAssertEqual(window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), .darkAqua)
 
         let settings = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: true
         )
         settings.isReleasedWhenClosed = false
-        XCTAssertNil(settings.appearance, "Another window follows the app")
-        XCTAssertEqual(NSApplication.shared.appearance, appAppearance, "The app keeps the system's appearance")
+        XCTAssertNil(settings.appearance)
+        XCTAssertEqual(settings.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), .darkAqua,
+                       "Settings and every other window are dark too")
     }
 
     func testCloseButtonHidesAndNeverCloses() {

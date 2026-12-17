@@ -1,5 +1,6 @@
 import Foundation
 import IrohLib
+import MoongateStream
 import MoongateRemoteCore
 import MoongateRemoteKit
 import Observation
@@ -26,8 +27,13 @@ final class AppModel {
     private(set) var pairing: StoredPairing?
     private(set) var host: HelloReply?
     private(set) var library: LibrarySnapshot?
-    private(set) var tasks: [RemoteTask] = []
+    private let downloadActivity = DownloadActivity()
+    private(set) var tasks: [RemoteTask] = [] {
+        didSet { downloadActivity.sync(tasks) }
+    }
     private(set) var route: RemoteRoute?
+    /// Video bytes go straight over the local network (`RemoteClient.joinLan`).
+    private(set) var isOnLan = false
     /// One sentence about the last pairing attempt.
     private(set) var pairingMessage: String?
     private(set) var isPairing = false
@@ -40,7 +46,20 @@ final class AppModel {
     private(set) var pendingInvite: PairingInvite?
 
     let positions = PositionStore()
+    let onlinePositions = PositionStore(key: "online.positions.v1")
+
+    func history(for item: RemoteItem) -> PositionStore {
+        item.isStream ? onlinePositions : positions
+    }
+
+    let streams = StreamShelf()
+    var openedLibrary = UUID()
     let covers = CoverStore()
+    /// 存到手机: one copy at a time, kept going when its sheet closes.
+    let saver = PhoneSaver()
+    /// The videos 存到手机 kept here, which play with the Mac away.
+    let downloads = DownloadStore()
+    @ObservationIgnored private var uploads: [String: Task<Void, Never>] = [:]
     let bridge = LoopbackBridge()
 
     @ObservationIgnored private var endpoint: Endpoint?
@@ -87,15 +106,46 @@ final class AppModel {
         // The bridge must know the files before the first play, which can
         // come before the fresh library does.
         if let library { bridge.update(files: library.items.flatMap(\.files)) }
+        downloadActivity.model = self
         covers.fetch = { [weak self] itemID, width in
-            guard let client = await self?.client else { throw NotConnected() }
+            guard let client = try await self?.connectedClient(for: itemID) else { throw NotConnected() }
             return try await client.cover(itemID: itemID, maxPixelWidth: width)
         }
     }
 
-    var items: [RemoteItem] { library?.items ?? [] }
+    /// The Mac's videos, then any kept on this phone that the Mac no longer
+    /// lists: they are still here and still play.
+    var items: [RemoteItem] {
+        let online = streams.entries.map { entry in
+            RemoteItem(id: entry.id, title: entry.title, site: entry.site + " · 在线", addedAt: entry.added,
+                       updatedAt: entry.added, duration: onlinePositions.position(for: entry.id)?.duration,
+                       sourceURL: entry.url, canReprocess: false)
+        }
+        let listed = online + (library?.items ?? []).filter { !$0.isStream }
+        guard !downloads.downloads.isEmpty else { return listed }
+        let ids = Set(listed.map(\.id))
+        let kept = downloads.downloads.values
+            .filter { !ids.contains($0.item.id) }
+            .sorted { $0.savedAt > $1.savedAt }
+            .map(\.item)
+        return listed + kept
+    }
+
+    /// The Mac still has it: a copy kept here can be made again.
+    func isListedOnMac(_ item: RemoteItem) -> Bool { library?.items.contains { $0.id == item.id } ?? false }
+
+    /// Plays now: the Mac is there, or the video is kept on this phone.
+    func canPlay(_ item: RemoteItem) -> Bool { item.isStream || isOnline || downloads.has(item.id) }
     var isOnline: Bool { link == .online }
-    func can(_ capability: HostCapability) -> Bool { isOnline && host?.capabilities.contains(capability) == true }
+
+    // A paused feature must neither start work on reconnect nor prompt an
+    // update when a Mac on the same beta also omits that capability.
+    private static let enabledCapabilities = BetaFeatures.capabilities
+
+    func can(_ capability: HostCapability) -> Bool {
+        isOnline && Self.enabledCapabilities.contains(capability) && host?.capabilities.contains(capability) == true
+    }
+
     func item(_ id: String) -> RemoteItem? { items.first { $0.id == id } }
 
     /// The Mac's app is older than this one: some things are hidden until
@@ -103,7 +153,7 @@ final class AppModel {
     var macNeedsUpdate: Bool {
         guard isOnline, let host else { return false }
         return host.protocolVersion < RemoteProtocol.version
-            || !HostCapability.allCases.allSatisfy(host.capabilities.contains)
+            || !Self.enabledCapabilities.isSubset(of: host.capabilities)
     }
 
     /// The Mac's app is newer than this one: retrying will not help.
@@ -119,10 +169,16 @@ final class AppModel {
     func start() {
         guard !started else { return }
         started = true
+        SpeechJobs.shared.changed = { [weak self] in
+            guard let self else { return }
+            self.downloadActivity.sync(self.tasks)
+        }
+        downloadActivity.sync(tasks)
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.backgroundedAt = Date() }
         }
         // Connecting does not wait for the local bridge: only playback needs it.
+        guard pairing != nil else { return }
         Task { try? await bridge.start() }
         connect()
     }
@@ -130,8 +186,10 @@ final class AppModel {
     /// Back in the foreground: the system may have taken the bridge's socket
     /// and the connection while the app slept.
     func becameActive() {
+        downloadActivity.sync(tasks)
         guard pairing != nil else { return }
         bridge.restartIfNeeded()
+        syncMinutes()
         let away = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
         backgroundedAt = nil
 
@@ -242,16 +300,34 @@ final class AppModel {
             p.save()
             pairing = p
         }
+        isOnLan = false
         startEvents(client)
         startRouteWatch(client)
         startLibraryLoad(client)
+        joinLan(client)
     }
+
+    /// On the same network, videos skip iroh. Tried at each connection and
+    /// again now and then, for a phone that joined the Wi-Fi later.
+    private func joinLan(_ client: RemoteClient) {
+        Task {
+            let joined = await client.joinLan()
+            guard self.client === client else { return }
+            if joined != isOnLan || !joined && lanTries == 0 {
+                PlaybackLog.note(joined ? "局域网直连：可用" : "局域网直连：不可用，走 \(client.route.logDescription)")
+            }
+            lanTries += 1
+            isOnLan = joined
+        }
+    }
+    @ObservationIgnored private var lanTries = 0
 
     /// `retry: false` when trying again cannot help (the app needs an update).
     private func dropConnection(reason: String, retry: Bool = true) {
         let wasOnline = link == .online
         client?.close()
         client = nil
+        isOnLan = false
         bridge.update(client: nil)
         connectTask?.cancel()
         eventsTask?.cancel()
@@ -307,13 +383,18 @@ final class AppModel {
 
     private func startRouteWatch(_ client: RemoteClient) {
         routeTask?.cancel()
+        lanTries = 0
         routeTask = Task {
+            var ticks = 0
             while !Task.isCancelled, self.client === client {
                 if client.closeReason != nil {
                     dropConnection(reason: Words.lost)
                     return
                 }
                 noteRoute(client.route)
+                if isOnLan != client.readsOverLan { isOnLan = client.readsOverLan }
+                ticks += 1
+                if ticks % 15 == 0, !client.readsOverLan { joinLan(client) }
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
@@ -370,9 +451,11 @@ final class AppModel {
         // The Mac may have been forgotten or swapped while this was in flight.
         guard self.client === client else { return }
         bridge.update(files: snapshot.items.flatMap(\.files))
+        defer { syncMinutes() }
         guard snapshot != library else { return }
         library = snapshot
         LibraryCache.save(snapshot)
+        downloads.refresh(from: snapshot.items, hostID: client.hostID)
     }
 
     // MARK: Pairing
@@ -556,6 +639,23 @@ final class AppModel {
         return try await client.add(request)
     }
 
+    func reprocessOptions(itemID: String) async throws -> RemoteReprocessOptions {
+        try await connectedClient(for: itemID).reprocessOptions(itemID: itemID)
+    }
+
+    /// Starts a new pass. `paidStepsConfirmed` only after the person said yes
+    /// on the page that showed the steps the Mac named.
+    func reprocess(_ request: RemoteReprocessRequest) async throws -> ReprocessReply {
+        try await connectedClient(for: request.itemID).reprocess(request)
+    }
+
+    /// A saved copy may have come from another Mac. Never send its ID
+    /// to the active client until that Mac lists the item itself.
+    func connectedClient(for itemID: String) throws -> RemoteClient {
+        guard library?.items.contains(where: { $0.id == itemID }) == true, let client else { throw NotConnected() }
+        return client
+    }
+
     /// Sends one control. The task list updates from the Mac's next event.
     /// `paidStepsConfirmed` only after the person said yes to an action in
     /// `task.paidActions`.
@@ -575,20 +675,42 @@ final class AppModel {
 
     // MARK: Helpers
 
+    /// Recheck the current listing after every suspension. The same item ID
+    /// alone does not identify a saved file or the Mac that sent it.
+    func canFetchSubtitles(_ id: String, from host: String, copying file: RemoteFile? = nil) -> Bool {
+        guard pairing?.hostID == host, let listed = library?.items.first(where: { $0.id == id }) else { return false }
+        if let file { return SaveToPhone.matches(file, sourceHost: nil, host: host, listing: listed) }
+        guard let saved = downloads.download(id) else { return true }
+        return SaveToPhone.matches(saved.file, sourceHost: saved.sourceHost, host: host, listing: listed)
+    }
+
     /// The video's subtitles from the Mac. Right after the app comes back the
     /// link may still be coming up, so a failed fetch is tried twice more
     /// (after 1 s, then 3 s) before the player says they did not load.
-    func subtitles(for item: RemoteItem) async -> RemoteSubtitles? {
-        guard !item.subtitleTracks.isEmpty else { return nil }
+    func subtitles(for item: RemoteItem, copying file: RemoteFile? = nil) async -> RemoteSubtitles? {
+        let saved = downloads.download(item.id)
+        let kept = saved?.subtitles
+        guard item.hasScreenText || !item.subtitleTracks.isEmpty, let host = pairing?.hostID else { return kept }
+        if !isOnline, let kept { return kept }
         for wait in [0, 1, 3] {
             if wait > 0 {
                 try? await Task.sleep(for: .seconds(wait))
                 if Task.isCancelled { return nil }
             }
             // Read each time: the client is replaced when the link comes back.
-            if let client, let loaded = try? await client.subtitles(itemID: item.id) { return loaded }
+            guard canFetchSubtitles(item.id, from: host, copying: file) else { return kept }
+            guard let client, client.hostID == host, let loaded = try? await client.subtitles(itemID: item.id),
+                  self.client === client else { continue }
+            let current = downloads.download(item.id)
+            guard !Task.isCancelled, current?.savedAt == saved?.savedAt,
+                  canFetchSubtitles(item.id, from: host, copying: file) else { return kept }
+            guard let current, file == nil else { return loaded }
+            let local = current.localTranscript == true
+            let merged = SaveToPhone.merging(loaded, into: current.subtitles, localTranscript: local)
+            downloads.refreshSubtitles(merged, for: item.id, local: local)
+            return merged
         }
-        return nil
+        return kept
     }
 
     /// One plain sentence for any failure. Only the sentences written here
@@ -597,12 +719,12 @@ final class AppModel {
         switch error {
         case let failure as RemoteFailure:
             switch failure.code {
-            case .notPaired: return "这部手机还没和 Mac 配对"
+            case .notPaired: return "本机还没和 Mac 配对"
             case .pairingClosed: return Words.codeExpired
             case .pairingCodeWrong: return Words.pairAgain
             case .notFound: return "Mac 上找不到了，可能已被移走或删除"
             case .unsupported, .versionTooNew: return Words.updateMac
-            case .needsPaidConfirmation: return "这一步要付费，需要单独确认"
+            case .needsPaidConfirmation: return "这一步可能产生费用，需要单独确认"
             case .refused: return "现在不能这样操作"
             case .outOfRange, .badRequest: return "这次没成功，请再试一次"
             case .hostError: return "Mac 那边出了点问题，请稍后再试"
@@ -625,6 +747,101 @@ final class AppModel {
         switch error {
         case is RemoteFailure, is RemoteTransportError, is DeviceKeyError: return describe(error)
         default: return Words.pairAgain
+        }
+    }
+}
+
+extension AppModel {
+    // Retain only a non-secret in-flight flag. Inspect on reconnect; never
+    // replay a paid command after an ambiguous network failure.
+    func markMacGeneration(_ id: String, host: String, started: Bool) {
+        let key = "pending.summary." + host + "." + id
+        if started { UserDefaults.standard.set(true, forKey: key) }
+        else { UserDefaults.standard.removeObject(forKey: key) }
+    }
+
+    func waitingForMacSummary(_ id: String) -> Bool {
+        guard let host = pairing?.hostID else { return false }
+        return UserDefaults.standard.bool(forKey: "pending.summary." + host + "." + id)
+    }
+
+    func summaryRoute(_ item: RemoteItem) -> SummaryRoute {
+        let saved = downloads.download(item.id)
+        let listed = isListedOnMac(item) && (saved?.sourceHost == nil || saved?.sourceHost == pairing?.hostID)
+        let local = saved?.localTranscript == true ||
+            (item.subtitleTracks.isEmpty && saved?.subtitles?.cues.isEmpty == false)
+        return .resolve(stream: item.isStream, listed: listed, online: isOnline, saved: saved != nil,
+                        phoneTranscript: local)
+    }
+
+    /// A legacy download has no host in its manifest. Only bind it if the
+    /// paired host listed exactly the same opaque, host-salted file ID.
+    func summaryOwner(_ item: RemoteItem) -> String? {
+        guard !item.isStream, let host = pairing?.hostID, let saved = downloads.download(item.id) else { return nil }
+        if let source = saved.sourceHost { return source == host ? host : nil }
+        guard let listed = library?.items.first(where: { $0.id == item.id }),
+              listed.files.contains(where: { $0.id == saved.file.id }) else { return nil }
+        return host
+    }
+
+    func summaryState(_ id: String, action: SummaryAction, hostID: String) async throws -> SummaryState {
+        guard can(.minutes), hostID == pairing?.hostID else { throw NotConnected() }
+        let remote = try connectedClient(for: id)
+        guard remote.hostID == hostID else { throw NotConnected() }
+        let request = RemoteRequest.minutes(itemID: id, action: action)
+        if case .receive = action, try RemoteJSON.encoder.encode(request).count > RemoteProtocol.maxRequestBytes {
+            return .failed(.tooLarge)
+        }
+        let state: SummaryState = try await remote.call(request, timeout: 45)
+        try Task.checkCancellation()
+        guard remote === client, pairing?.hostID == hostID else { throw NotConnected() }
+        return state
+    }
+
+    /// The library may be unchanged after a reconnect. Start the drain even
+    /// then, and again when a local generation finishes during reconnection.
+    func syncMinutes() {
+        guard let hostID = pairing?.hostID, can(.minutes), let remote = client else { return }
+        for id in downloads.pendingMinutes(for: hostID) where uploads[id] == nil {
+            guard let item = library?.items.first(where: { $0.id == id }),
+                  summaryOwner(item) == hostID else { continue }
+            uploads[id] = Task {
+                defer {
+                    uploads[id] = nil
+                    if let client, remote !== client { syncMinutes() }
+                }
+                for delay in [0, 5, 30] {
+                    do {
+                        if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
+                        guard !Task.isCancelled, remote === client, let saved = downloads.minutes(id),
+                              saved.hostID == hostID, summaryOwner(item) == hostID else { return }
+                        let action = SummaryAction.receive(revision: saved.revision, text: saved.result.textOnly)
+                        var state = try await summaryState(id, action: action, hostID: hostID)
+                        while case .working(let job) = state {
+                            try await Task.sleep(for: .seconds(2))
+                            state = try await summaryState(id, action: .progress(job: job), hostID: hostID)
+                        }
+                        guard let same = downloads.minutes(id), same.revision == saved.revision,
+                              same.hostID == hostID, remote === client else { return }
+                        let status: DownloadStore.MinutesStatus
+                        switch state {
+                        case .ready: status = .synced
+                        case .failed(.conflict): status = .conflict
+                        case .failed(.changed): status = .changed
+                        case .failed(.tooLarge): status = .tooLarge
+                        case .failed(.format): status = .invalid
+                        default: continue
+                        }
+                        try downloads.setMinutesStatus(status, for: id)
+                        return
+                    } catch {
+                        if Task.isCancelled || remote !== client { return }
+                    }
+                }
+                if remote === client, summaryOwner(item) == hostID {
+                    try? downloads.setMinutesStatus(.failed, for: id)
+                }
+            }
         }
     }
 }

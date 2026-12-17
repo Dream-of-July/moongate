@@ -1,5 +1,28 @@
 import Foundation
 
+/// Generated identifiers are metadata. Keep names, ordinary references to
+/// speakers, and quoted dialogue. Some English tracks invert "Speaker 2:".
+enum CaptionSpeakerLabel {
+    private static let prefix = try! NSRegularExpression(
+        pattern: #"(?m)^[\t ]*(?:[-–—][\t ]*)?(?:(?:(?i:speaker)|说话人|說話人)[\t ]*#?[0-9０-９]{1,3}[\t ]*[:：]|[0-9]{1,3}[\t ]+Speaker(?:[\t ]*[:：]|[\t ]+(?=[A-Z][a-z]*\b)(?!(?:System|Setup|Set|Pair|Mode|Kit)\b)))[\t ]*"#
+    )
+
+    static func dialogue(_ text: String) -> String {
+        guard text.contains("说话人") || text.contains("說話人") || text.localizedCaseInsensitiveContains("speaker") else { return text }
+        let range = NSRange(text.startIndex..., in: text)
+        return prefix.stringByReplacingMatches(in: text, range: range, withTemplate: "")
+    }
+}
+
+public extension RemoteCue {
+    var displayOriginal: String { CaptionSpeakerLabel.dialogue(original) }
+    var displayTranslation: String? {
+        guard let translation else { return nil }
+        let text = CaptionSpeakerLabel.dialogue(translation)
+        return text.isEmpty ? nil : text
+    }
+}
+
 /// Which file the phone plays. Pure, so every case is tested without a player.
 public enum PlaybackChoice: Equatable, Sendable {
     /// `softSubtitles` is false for a burned copy: drawing them again would
@@ -51,8 +74,14 @@ public enum SubtitleMode: String, Codable, Sendable, CaseIterable {
     /// Modes that show something with these subtitles.
     public static func available(for subtitles: RemoteSubtitles?) -> [SubtitleMode] {
         guard let subtitles, !subtitles.cues.isEmpty else { return [.off] }
-        let translated = subtitles.cues.contains { ($0.translation ?? "").isEmpty == false }
+        let translated = subtitles.cues.contains { $0.displayTranslation != nil }
         return translated ? [.bilingual, .original, .translation, .off] : [.original, .off]
+    }
+
+    /// Paid translation is explicitly enabled for this playback only.
+    public func resolved(for subtitles: RemoteSubtitles?, translating: Bool) -> SubtitleMode {
+        let visible: SubtitleMode = translating && (self == .off || self == .original) ? .bilingual : self
+        return visible.resolved(for: subtitles)
     }
 
     /// The mode to use when the stored one is not available here.
@@ -63,18 +92,27 @@ public enum SubtitleMode: String, Codable, Sendable, CaseIterable {
         return modes.first ?? .off
     }
 
+    /// An open transcript always has a reading language, even with picture captions off.
+    public func readingMode(transcriptVisible: Bool, available: [SubtitleMode]) -> SubtitleMode {
+        guard transcriptVisible, self == .off else { return self }
+        return available.first(where: { $0 != .off }) ?? .off
+    }
+
     /// Lines to draw for one cue, top to bottom, the way the Mac lays them
     /// out: the translation above, the original under it, smaller.
     public func lines(for cue: RemoteCue) -> [SubtitleLine] {
-        let translation = cue.translation.flatMap { $0.isEmpty ? nil : $0 }
-        switch self {
-        case .off: return []
-        case .original: return [SubtitleLine(role: .main, text: cue.original)]
-        case .translation: return [SubtitleLine(role: .main, text: translation ?? cue.original)]
-        case .bilingual:
-            guard let translation, translation != cue.original else { return [SubtitleLine(role: .main, text: cue.original)] }
-            return [SubtitleLine(role: .main, text: translation), SubtitleLine(role: .secondary, text: cue.original)]
+        guard self != .off else { return [] }
+        let original = cue.displayOriginal
+        let translation = cue.displayTranslation
+        if self == .original || translation == nil || original == translation {
+            return original.isEmpty ? [] : [SubtitleLine(role: .main, text: original)]
         }
+        guard let translation else { return [] }
+        var lines = [SubtitleLine(role: .main, text: translation)]
+        if self == .bilingual && !original.isEmpty {
+            lines.append(SubtitleLine(role: .secondary, text: original))
+        }
+        return lines
     }
 }
 
@@ -107,6 +145,18 @@ public struct SubtitleLine: Equatable, Hashable, Sendable {
 }
 
 extension RemoteSubtitles {
+    public func hasExportContent(duration: Double) -> Bool {
+        guard duration.isFinite, duration > 0 else { return false }
+        if screenLabels?.contains(where: {
+            $0.start < duration && $0.visible(at: max(0, $0.start)) &&
+                !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) == true { return true }
+        return cues.contains { cue in
+            cue.start < duration && cue.end > max(0, cue.start) &&
+                SubtitleMode.bilingual.lines(for: cue).contains { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        }
+    }
+
     /// The cue on screen at `time`, by binary search over the sorted starts.
     public func cue(at time: Double) -> RemoteCue? {
         guard let i = index(at: time) else { return nil }

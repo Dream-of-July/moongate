@@ -57,6 +57,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
 /// 设置窗口里发起的站点登录。
 struct SettingsLoginRequest: Identifiable, Equatable {
     let site: String
+    var startURL: URL? = nil
     var id: String { site }
 }
 
@@ -75,6 +76,8 @@ struct SettingsView: View {
     @Environment(\.appearsActive) private var windowAppearsActive
 
     // MARK: 草稿
+    @State var installingVoices = false
+    @State var voiceFailure = false
     @State var draft = AppSettings()
     @State var settingsDraftCoordinator = SettingsDraftCoordinator()
     @State var selectedPane: SettingsPane? = .general
@@ -87,6 +90,8 @@ struct SettingsView: View {
 
     // MARK: 语音识别
     @State var localASRModelCatalogVersion = 0
+    @State var reviewedModels = ReviewedModel.bundled
+    @State var reviewedRuntimePath: String?
     @State var showLocalRecognitionCapability = false
     /// 识别文件的下载归应用所有，不随设置窗口结束；这里只是观察它。
     @ObservedObject var localRecognitionDownload = LocalRecognitionModelDownload.shared
@@ -104,7 +109,10 @@ struct SettingsView: View {
     @State var recognitionModelProblem: String?
 
     // MARK: 账号
-    @State var siteLoginStates: [String: CookieExportVerdict] = [:]
+    @State var siteLoginStates: [String: CookieSites.AccountStatus] = [:]
+    @State var savedSiteKeys: Set<String> = []
+    @State var showingOtherLogin = false
+    @State var otherLoginAddress = ""
     @State var hasAnySavedLogin = false
     @State var showClearConfirm = false
     @State var settingsLoginRequest: SettingsLoginRequest?

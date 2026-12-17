@@ -33,6 +33,7 @@ private struct RemotePhonePanel: View {
     /// Chosen with "Pair Another", or at once with no phone paired.
     @State private var pairingChosen = false
     @State private var owner = UUID()
+    @State private var firewall: FirewallVerdict?
 
     var body: some View {
         let mode = RemotePhonePanelMode(hasDevices: !remote.devices.isEmpty, pairingChosen: pairingChosen)
@@ -44,6 +45,7 @@ private struct RemotePhonePanel: View {
         }
         .padding(Spacing.xl)
         .frame(width: 300)
+        .readsFirewall(into: $firewall)
         .onAppear {
             // Kept on pairing once the phone pairs, so its name is confirmed
             // here instead of the list taking its place.
@@ -75,12 +77,48 @@ private struct RemotePhonePanel: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            RemoteFirewallNote(verdict: firewall)
             Button(localizer.t(L.Remote.pairAnother), systemImage: "plus") {
                 pairingChosen = true
                 remote.startPairing(owner: owner)
             }
             .frame(maxWidth: .infinity)
         }
+    }
+}
+
+// MARK: - Firewall
+
+/// Says so when the Mac's firewall keeps paired phones from connecting
+/// directly (they fall back to the slower relay), with the way to change it.
+/// Nothing while the firewall lets them in or could not be read.
+struct RemoteFirewallNote: View {
+    @EnvironmentObject private var localizer: Localizer
+    let verdict: FirewallVerdict?
+
+    var body: some View {
+        if let verdict, verdict != .open {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                Label(localizer.t(L.Remote.firewallBlocks), systemImage: "firewall")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(localizer.t(L.Remote.openFirewall)) {
+                    NSWorkspace.shared.open(Firewall.settingsURL)
+                }
+            }
+        }
+    }
+}
+
+extension View {
+    /// Reads the firewall when this appears and again when the app comes
+    /// back, as from System Settings. On a view that is always there: the
+    /// note itself is often nothing, and nothing never appears.
+    func readsFirewall(into verdict: Binding<FirewallVerdict?>) -> some View {
+        task { verdict.wrappedValue = await Firewall.check(appPath: Bundle.main.bundlePath) }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                Task { verdict.wrappedValue = await Firewall.check(appPath: Bundle.main.bundlePath) }
+            }
     }
 }
 

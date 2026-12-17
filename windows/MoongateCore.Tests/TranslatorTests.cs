@@ -769,6 +769,7 @@ public class ConfiguredTranslatorTests : IDisposable
         Assert.Contains("Plusonica", translateSystem);
         Assert.Contains("不要把上下文里没有对应原文的信息添加到译文", translateSystem);
         Assert.Contains("允许在相邻同句的行之间", translateSystem);
+        Assert.Contains("只往后挪，见第 5 条", translateSystem);
         Assert.Contains("歌词", translateSystem);
         Assert.Contains("画面感", translateSystem);
         Assert.Contains("呼吸感", translateSystem);
@@ -1242,6 +1243,55 @@ public class ConfiguredTranslatorTests : IDisposable
     }
 
     [Fact]
+    public async Task ResegmentForReadability_KeepsSentencesWhenTheModelDropsAStutterOrJoinsAName()
+    {
+        // 与 macOS testResegmentKeepsSentencesWhenTheModelDropsAStutterOrJoinsAName 一致。
+        string[] parts =
+        [
+            "I was just trying to say what",
+            "can I do to make the most progress on",
+            "this research that's ultimately going to",
+            "help us do well on biology as I",
+            "worked at existing companies like open",
+            "AI for a while I I think I just",
+            "eventually came to the realization that",
+        ];
+        var cues = parts.Select((text, i) => new SubtitleCue(
+            i + 1, SrtTools.SecondsToSrtTime(i * 1.2), SrtTools.SecondsToSrtTime((i + 1) * 1.2), text)).ToList();
+        const string first = "I was just trying to say what can I do to make the most progress on this research that's ultimately going to help us do well on biology.";
+        const string second = "As I worked at existing companies like OpenAI for a while, I think I just eventually came to the realization that.";
+        var handler = new FakeHttpHandler
+        {
+            Responder = _ => FakeHttpHandler.Json(200, AnthropicReply($"1|{first}\n2|{second}")),
+        };
+        var translator = new ConfiguredTranslator(Settings, handler);
+
+        var output = await translator.ResegmentForReadabilityAsync(cues, CancellationToken.None);
+
+        Assert.Equal([first, second], output.Select(c => c.Text).ToList());
+        Assert.Equal("00:00:00,000", output[0].Start);
+        Assert.Equal(SrtTools.SecondsToSrtTime(8.4), output[^1].End);
+        var secondStart = SrtTools.SrtTimeToSeconds(output[1].Start) ?? -1;
+        Assert.InRange(secondStart, 3.6, 4.8);
+    }
+
+    [Fact]
+    public void WordSplitCuts_ALongEnglishSentenceIsCutAtAClauseEdgeNotAfterGoingTo()
+    {
+        var words = "I was just trying to say what can I do to make the most progress on this research that's ultimately going to help us do well on biology, and at the same time reduce those risks".Split(' ');
+        // 附近有逗号时切在逗号后，而不是正中间。
+        var shortWords = "we tried many things over the years, and none of them worked the way we hoped they would".Split(' ');
+        var cuts = ConfiguredTranslator.WordSplitCuts(shortWords, 2);
+        Assert.Equal(3, cuts.Count);
+        Assert.EndsWith("years,", string.Join(" ", shortWords[0..cuts[1]]));
+        for (var parts = 2; parts <= 4; parts++)
+        {
+            foreach (var cut in ConfiguredTranslator.WordSplitCuts(words, parts).Skip(1).SkipLast(1))
+                Assert.DoesNotContain(words[cut - 1], new[] { "to", "the", "going", "on", "of" });
+        }
+    }
+
+    [Fact]
     public async Task ResegmentForReadability_UsesCueLocalTimeInterpolation()
     {
         var cues = new List<SubtitleCue>
@@ -1424,6 +1474,86 @@ public class ConfiguredTranslatorTests : IDisposable
         var output = await translator.ResegmentForReadabilityAsync(cues, CancellationToken.None);
 
         Assert.Equal(cues.Select(c => c.Text), output.Select(c => c.Text));
+    }
+
+    [Fact]
+    public async Task ResegmentForReadability_PerChunkAlignment_KeepsOnlyFailedChunkOriginal()
+    {
+        var cues = Enumerable.Range(0, 30).Select(i => new SubtitleCue(
+            i + 1, SrtTools.SecondsToSrtTime(i), SrtTools.SecondsToSrtTime(i + 1), $"word{i}")).ToList();
+        var first = string.Join(" ", Enumerable.Range(0, 13).Select(i => $"word{i}")) + ".";
+        var second = string.Join(" ", Enumerable.Range(13, 12).Select(i => $"word{i}")) + ".";
+        var handler = new FakeHttpHandler
+        {
+            Responder = captured => captured.Body.Contains("word0 ", StringComparison.Ordinal)
+                ? FakeHttpHandler.Json(200, AnthropicReply($"1|{first}\n2|{second}"))
+                : FakeHttpHandler.Json(200, AnthropicReply("1|word25 word26 world27 word28 word29.")),
+        };
+        var translator = new ConfiguredTranslator(Settings, handler);
+
+        var output = await translator.ResegmentForReadabilityAsync(cues, CancellationToken.None);
+
+        Assert.True(output.Count < 25);
+        var tail = output.TakeLast(5).ToList();
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.Equal($"word{25 + i}", tail[i].Text);
+            Assert.Equal(cues[25 + i].Start, tail[i].Start);
+            Assert.Equal(cues[25 + i].End, tail[i].End);
+        }
+        Assert.Equal(first + " " + second, string.Join(" ", output.Take(output.Count - 5).Select(c => c.Text)));
+        Assert.Equal(Enumerable.Range(1, output.Count), output.Select(c => c.Index));
+        Assert.All(handler.Requests, r => Assert.Contains("务必逐字保留原文的每一个字", RequestSystem(r.Body)));
+    }
+
+    [Fact]
+    public async Task ResegmentForReadability_AllChunksFail_ReturnsInputTextsAndTimes()
+    {
+        var cues = Enumerable.Range(0, 30).Select(i => new SubtitleCue(
+            i + 1, SrtTools.SecondsToSrtTime(i), SrtTools.SecondsToSrtTime(i + 1), $"word{i}")).ToList();
+        var handler = new FakeHttpHandler
+        {
+            Responder = _ => FakeHttpHandler.Json(200, AnthropicReply("1|totally different words.")),
+        };
+        var translator = new ConfiguredTranslator(Settings, handler);
+
+        var output = await translator.ResegmentForReadabilityAsync(cues, CancellationToken.None);
+
+        Assert.Equal(cues.Select(c => c.Text), output.Select(c => c.Text));
+        Assert.Equal(cues.Select(c => c.Start), output.Select(c => c.Start));
+        Assert.Equal(cues.Select(c => c.End), output.Select(c => c.End));
+    }
+
+    [Fact]
+    public async Task ResegmentForReadability_SongLyricsPreset_OmitsVerbatimRule()
+    {
+        var cues = AsrCues();
+        var handler = new FakeHttpHandler
+        {
+            Responder = _ => FakeHttpHandler.Json(200, AnthropicReply("1|x.")),
+        };
+        var translator = new ConfiguredTranslator(Settings, handler);
+
+        await translator.ResegmentForReadabilityAsync(cues, TranslationPromptPreset.SongLyrics, CancellationToken.None);
+
+        Assert.All(handler.Requests, r => Assert.DoesNotContain("务必逐字保留原文的每一个字", RequestSystem(r.Body)));
+    }
+
+    [Fact]
+    public async Task Translate_SystemPrompt_HasPacingRuleFive()
+    {
+        var srt = WriteSrt("pacing.srt",
+        [
+            new SubtitleCue(1, "00:00:01,000", "00:00:02,000", "Hello there."),
+        ]);
+        var handler = new FakeHttpHandler();
+        handler.Responder = captured => FakeHttpHandler.Json(200, AnthropicReply(TranslateAllLines(captured.Body)));
+        var translator = new ConfiguredTranslator(Settings, handler);
+
+        await translator.TranslateAsync(srt, SubtitleStyle.ChineseOnly, null, _ => { });
+
+        var system = RequestSystem(handler.Requests[0].Body);
+        Assert.Contains("5) 每行字幕只在说到这一行原文时显示", system);
     }
 
     private static List<SubtitleCue> AsrCues()

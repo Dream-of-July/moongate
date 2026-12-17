@@ -3,11 +3,25 @@ import AVFoundation
 import Combine
 import Foundation
 import MoongateCore
+import MoongateStream
 import Observation
 
+/// Playback commands for the web view the page already owns.
+@MainActor
+protocol WebsitePlayback: AnyObject {
+    func play()
+    func pause()
+    func seek(_ value: Double)
+    func speed(_ value: Float)
+}
+
+extension StreamSession: WebsitePlayback {}
+
 /// One open video: its player, its subtitle and where playback is in it.
-/// Owned by the player page; the picture, the soft subtitle, the toolbar
-/// switch and the transcript all read from here.
+/// Owned by the player window's page; the picture, the soft subtitle, the
+/// subtitle menu and the transcript all read from here. It plays on while
+/// the main window is hidden: the player is a window of its own, and closing
+/// it is what stops playback.
 @MainActor
 @Observable
 final class PlaybackSession {
@@ -18,6 +32,9 @@ final class PlaybackSession {
         case none
     }
 
+    private weak var website: (any WebsitePlayback)?
+    @ObservationIgnored private var websiteRequestID: UUID?
+    @ObservationIgnored private var websiteSeekSentAt: Date?
     private(set) var player: AVPlayer?
     private(set) var url: URL?
     private(set) var document: SubtitleDocument?
@@ -51,7 +68,7 @@ final class PlaybackSession {
     /// The subtitle switch only acts on a picture that is on screen and a
     /// subtitle that was read. Without a picture (missing, undecodable or
     /// still being checked) the switch and its menu commands are disabled.
-    var canSwitchMode: Bool { player != nil && subtitleState == .loaded }
+    var canSwitchMode: Bool { canControlPlayback && subtitleState == .loaded }
 
     var currentCue: SubtitleDocument.Cue? {
         guard let document, let currentCueIndex, document.cues.indices.contains(currentCueIndex) else { return nil }
@@ -136,7 +153,6 @@ final class PlaybackSession {
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private weak var observedPlayer: AVPlayer?
     @ObservationIgnored private var presentationObservation: NSKeyValueObservation?
-    @ObservationIgnored private var pauseWhenHidden: AnyCancellable?
     @ObservationIgnored private var subtitleKey: String?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     /// Called when the picture's size becomes known, so the overlay can lay out.
@@ -249,7 +265,15 @@ final class PlaybackSession {
     @ObservationIgnored private(set) var duration: Double?
     @ObservationIgnored private var lastTime: Double = 0
     /// Where playback reached the end, until it moves back from there.
-    @ObservationIgnored private var endedAt: Double?
+    private var endedAt: Double?
+
+    /// Keep the entire last line readable. Checking the track instead of the
+    /// current cue avoids flashing the card in the gaps between lines.
+    var canOfferUpNext: Bool {
+        guard isNearEnd else { return false }
+        if endedAt != nil { return true }
+        return !videoHasBurnedSubtitles && (shownMode == .off || document?.cues.isEmpty != false)
+    }
     @ObservationIgnored private var lastPeriodicSave: Date?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
     @ObservationIgnored private var pauseObservation: NSKeyValueObservation?
@@ -331,7 +355,6 @@ final class PlaybackSession {
         resumeNotice = nil
         guard let url else {
             player = nil
-            stopWhenHidden(nil)
             pendingStart = nil
             // Kept with `playsAfterStart` for the file that comes next.
             carriedOverGap = carried
@@ -352,7 +375,6 @@ final class PlaybackSession {
         if pendingStart == nil { playsAfterStart = false }
         lastTime = 0
         observePosition(of: player)
-        stopWhenHidden(player)
         // No system picture means no AirPlay video either (TV4).
         player.allowsExternalPlayback = !decodesInSoftware
         if decodesInSoftware {
@@ -366,22 +388,6 @@ final class PlaybackSession {
             }
         }
         addTimeObserver()
-    }
-
-    /// Hiding the window keeps the page alive, so it has to stop the sound
-    /// itself. Playback stays paused when the window returns, also when a
-    /// start was still being set or the next file had not come yet.
-    private func stopWhenHidden(_ player: AVPlayer?) {
-        pauseWhenHidden = NotificationCenter.default
-            .publisher(for: MainWindowPresenter.didHide)
-            .sink { [weak self, weak player] _ in
-                // Posted on the main thread by MainWindowPresenter.
-                MainActor.assumeIsolated {
-                    self?.playsAfterStart = false
-                    self?.releaseHeldSeek(playing: false)
-                    player?.pause()
-                }
-            }
     }
 
     func updateVideoSize(_ size: CGSize) {
@@ -417,6 +423,7 @@ final class PlaybackSession {
         if loadTask != nil { subtitleKey = nil }
         loadTask?.cancel()
         loadTask = nil
+        attachWebsite(nil)
         detachView()
         // The page is gone: coming back starts from the remembered place,
         // paused, rather than playing on by surprise.
@@ -468,6 +475,10 @@ final class PlaybackSession {
     /// is still being set.
     func startPlayback(fromBeginning: Bool = false) {
         if fromBeginning { return restartFromBeginning() }
+        if let website {
+            if itemIsReady { website.play() } else { playsAfterStart = true }
+            return
+        }
         guard let player else { return }
         if pendingStart != nil || holdsPlaybackForPicture {
             playsAfterStart = true
@@ -482,6 +493,7 @@ final class PlaybackSession {
         if let positions, let positionItemID { positions.remove(positionItemID) }
         playsAfterStart = false
         seek(to: 0)
+        if website != nil { return startPlayback() }
         // A picture the app draws: Play waits for its speed check, and for
         // the picture at the start (a seek held for it plays on by itself).
         playsAfterStart = true
@@ -494,14 +506,7 @@ final class PlaybackSession {
         resumeNotice = nil
     }
 
-    /// The open item can play and its length is known (nil: unknown). The
-    /// player goes to its start position before anything is heard.
-    func itemBecameReady(duration: Double?) {
-        itemIsReady = true
-        self.duration = duration
-        startSoftwarePictureIfReady()
-        // Nothing to go to: a play that waited for the picture's check may begin.
-        guard let pending = pendingStart, let player else { return beginPlaybackIfAsked() }
+    private func startTarget(for pending: PendingStart, duration: Double?) -> Double? {
         var target: Double?
         switch pending.origin {
         case .stored(let position):
@@ -513,6 +518,18 @@ final class PlaybackSession {
         case .carried:
             target = duration.map { min(pending.seconds, $0) } ?? pending.seconds
         }
+        return target
+    }
+
+    /// The open item can play and its length is known (nil: unknown). The
+    /// player goes to its start position before anything is heard.
+    func itemBecameReady(duration: Double?) {
+        itemIsReady = true
+        self.duration = duration
+        startSoftwarePictureIfReady()
+        // Nothing to go to: a play that waited for the picture's check may begin.
+        guard let pending = pendingStart, let player else { return beginPlaybackIfAsked() }
+        let target = startTarget(for: pending, duration: duration)
         guard let target else {
             pendingStart = nil
             return beginPlaybackIfAsked()
@@ -567,8 +584,12 @@ final class PlaybackSession {
     /// remembered position must not be overwritten by the 0 it opens at.
     /// `commits`: the covers show the change.
     func savePosition(commits: Bool) {
-        guard let positions, let positionItemID, let player, pendingStart == nil, itemIsReady else { return }
-        positions.record(playerTime(player), duration: duration, for: positionItemID, commits: commits)
+        guard let positions, let positionItemID, pendingStart == nil, itemIsReady else { return }
+        if let player {
+            positions.record(playerTime(player), duration: duration, for: positionItemID, commits: commits)
+        } else if website != nil, let duration {
+            positions.record(lastTime, duration: duration, for: positionItemID, commits: commits)
+        } else { return }
         lastPeriodicSave = now()
     }
 
@@ -679,7 +700,7 @@ final class PlaybackSession {
         // for a clip too short for the last-seconds window: the card stays
         // until playback moves back from there.
         let stillAtEnd = endedAt.map { seconds.isFinite && seconds >= $0 - Self.endTolerance } ?? false
-        if !stillAtEnd { endedAt = nil }
+        if endedAt != nil, !stillAtEnd { endedAt = nil }
         let nearEnd = stillAtEnd || Self.isNearEnd(seconds, duration: duration)
         if nearEnd != isNearEnd { isNearEnd = nearEnd }
     }
@@ -698,6 +719,7 @@ final class PlaybackSession {
     }
 
     private var currentTime: Double {
+        if website != nil { return lastTime }
         let time = player.map(playerTime) ?? 0
         return time.isFinite ? time : 0
     }
@@ -706,6 +728,13 @@ final class PlaybackSession {
     func seek(to seconds: Double) {
         guard seconds.isFinite else { return }
         let target = max(0, seconds)
+        if website != nil {
+            resumeNotice = nil
+            pendingStart = PendingStart(seconds: target, origin: .carried)
+            websiteSeekSentAt = nil
+            applyWebsiteStart()
+            return
+        }
         // A place the person picked wins over the one playback would start at.
         if pendingStart != nil {
             pendingStart = nil
@@ -742,10 +771,83 @@ final class PlaybackSession {
 
     /// The Controls menu, the space bar and the media keys work on a picture
     /// that is on screen.
-    var canControlPlayback: Bool { player != nil }
+    var canControlPlayback: Bool { player != nil || website != nil }
+
+    func attachWebsite(_ next: (any WebsitePlayback)?) {
+        guard website !== next else { return }
+        if website != nil { savePosition(commits: true) }
+        website = next
+        websiteRequestID = nil
+        websiteSeekSentAt = nil
+        pendingStart = next == nil ? nil : storedStart()
+        lastPeriodicSave = nil
+        lastTime = 0
+        duration = nil
+        itemIsReady = false
+        isPlaying = false
+        playsAfterStart = false
+        resumeNotice = nil
+    }
+
+    /// A new play request for the same page must not reload the website.
+    @discardableResult
+    func playWebsite(_ request: LibraryWorkspaceModel.PlaybackRequest) -> Bool {
+        guard website != nil, request.itemID == positionItemID, request.requestID != websiteRequestID else { return false }
+        websiteRequestID = request.requestID
+        if let seconds = request.startSeconds, seconds.isFinite {
+            seek(to: seconds)
+        } else if request.fromBeginning {
+            restartFromBeginning()
+            return true
+        }
+        startPlayback()
+        return true
+    }
+
+    /// Wait for metadata before comparing lengths. A live stream with no
+    /// known duration never seeks to, or overwrites, a saved VOD position.
+    private func applyWebsiteStart() {
+        guard let website, let duration, let pending = pendingStart, websiteSeekSentAt == nil else { return }
+        guard let target = startTarget(for: pending, duration: duration) else {
+            pendingStart = nil
+            return
+        }
+        websiteSeekSentAt = now()
+        website.seek(target)
+    }
+
+    func followWebsite(seconds: Double, total: Double, playing: Bool) {
+        guard let website, seconds.isFinite, seconds >= 0 else { return }
+        let paused = isPlaying && !playing
+        let moved = lastTime != seconds
+        if isPlaying != playing { isPlaying = playing }
+        itemIsReady = true
+        duration = total.isFinite && total > 0 ? total : nil
+        applyWebsiteStart()
+        if playsAfterStart {
+            playsAfterStart = false
+            if !playing { website.play() }
+        }
+        updateTime(seconds)
+        // The sample that dispatched an asynchronous seek still reports
+        // the old time. Never save that over the position we just read.
+        if let pending = pendingStart {
+            guard let duration, let sent = websiteSeekSentAt else { return }
+            let arrived = abs(seconds - min(pending.seconds, duration)) <= Self.jumpThreshold
+            guard arrived || (seconds > 0 && now().timeIntervalSince(sent) >= Self.periodicSaveInterval) else { return }
+            pendingStart = nil
+            websiteSeekSentAt = nil
+            if arrived, case .stored = pending.origin { resumeNotice = ResumeNotice(seconds: pending.seconds) }
+        }
+        if paused || (!playing && moved) {
+            savePosition(commits: true)
+        } else if playing, lastPeriodicSave.map({ now().timeIntervalSince($0) >= Self.periodicSaveInterval }) ?? true {
+            savePosition(commits: false)
+        }
+    }
 
     /// Previous and Next Line need lines to go to.
-    var canStepLines: Bool { player != nil && document?.cues.isEmpty == false }
+    var canStepLines: Bool { canControlPlayback && document?.cues.isEmpty == false }
 
     /// Where the skips and the line steps go from: the place playback is
     /// about to start at while the player is still getting there, so a skip
@@ -760,6 +862,10 @@ final class PlaybackSession {
 
     /// Play or Pause, as the space bar and the media keys do.
     func togglePlayback() {
+        if let website {
+            if isPlaying { website.pause() } else { website.play() }
+            return
+        }
         if togglePauses {
             pause()
         } else if let duration, pendingStart == nil, currentTime >= duration - 0.5 {
@@ -771,6 +877,7 @@ final class PlaybackSession {
     }
 
     func pause() {
+        website?.pause()
         playsAfterStart = false
         releaseHeldSeek(playing: false)
         player?.pause()
@@ -778,7 +885,7 @@ final class PlaybackSession {
 
     /// Back or forward by `seconds`, never past either end.
     func skip(by seconds: Double) {
-        guard player != nil else { return }
+        guard canControlPlayback else { return }
         var target = controlTime + seconds
         if let duration { target = min(target, duration) }
         seek(to: target)
@@ -821,6 +928,7 @@ final class PlaybackSession {
 
     /// The speed playback goes at, kept when playback pauses and goes on.
     func setSpeed(_ rate: Float) {
+        if let website, rate > 0 { speed = rate; website.speed(rate); return }
         guard let player, rate > 0 else { return }
         speed = rate
         player.defaultRate = rate

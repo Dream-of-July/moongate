@@ -3,9 +3,10 @@ import AVKit
 import MoongateCore
 import SwiftUI
 
-/// What the menu bar needs from the front main window. The window publishes
-/// it as a scene value, so commands always act on the window in front and
-/// are disabled while another window, such as Settings, is key.
+/// What the menu bar needs from the window in front: the main window, or
+/// the player window acting on its video. The window publishes it as a scene
+/// value, so commands always act on the window in front and are disabled
+/// while another window, such as Settings, is key.
 struct BrowseCommandTarget {
     let browse: BrowseModel
     let workspace: LibraryWorkspaceModel
@@ -19,6 +20,9 @@ struct BrowseCommandTarget {
     /// The row a video is chosen in, for the player's Up Next: a home card's
     /// shelf, as its own buttons use. Nil takes the library's order.
     var upNext: (UUID) -> [UUID]? = { _ in nil }
+    /// Set by the player window: the commands act on the video it shows, the
+    /// inspector toggle and Find on its inspector.
+    var player: PlayerWindowModel? = nil
 }
 
 /// What the Video menu can do to the one selected link card: the same as its
@@ -75,7 +79,7 @@ extension FocusedValues {
         set { self[BrowseCommandTargetKey.self] = newValue }
     }
 
-    /// The open player page's session, for the subtitle commands.
+    /// The player window's session, for the Controls menu.
     var playbackSession: PlaybackSession? {
         get { self[PlaybackSessionKey.self] }
         set { self[PlaybackSessionKey.self] = newValue }
@@ -84,20 +88,27 @@ extension FocusedValues {
 
 @MainActor
 extension BrowseCommandTarget {
+    /// The page of the window in front.
+    var page: BrowsePage { player != nil ? .player : browse.page }
+
     var availability: BrowseCommandAvailability {
         let workspace = workspace
         let browse = browse
+        let facts = BrowseCommandAvailability.Facts(
+            exists: { workspace.item(for: $0) != nil },
+            isPinned: { workspace.item(for: $0)?.isPinned == true },
+            hasFile: { browse.fileURL(for: $0) != nil },
+            hasSourceLink: { workspace.copyableSourceLink(itemID: $0) != nil }
+        )
+        if let player {
+            return Self.playerAvailability(itemID: player.itemID, facts: facts)
+        }
         var availability = BrowseCommandAvailability.evaluate(
             selection: browse.selection,
             openItemID: browse.openItemID,
             page: browse.page,
             order: browse.commandOrder,
-            facts: BrowseCommandAvailability.Facts(
-                exists: { workspace.item(for: $0) != nil },
-                isPinned: { workspace.item(for: $0)?.isPinned == true },
-                hasFile: { browse.fileURL(for: $0) != nil },
-                hasSourceLink: { workspace.copyableSourceLink(itemID: $0) != nil }
-            )
+            facts: facts
         )
         // The home page's shelves have no grid, list or order to change; a
         // search from it shows the grid again.
@@ -107,6 +118,29 @@ extension BrowseCommandTarget {
         return availability
     }
 
+    /// In the player window the commands act on its video. There is no page
+    /// to go back from: the window closes instead (Esc, ⌘W).
+    static func playerAvailability(itemID: UUID?, facts: BrowseCommandAvailability.Facts) -> BrowseCommandAvailability {
+        var availability = BrowseCommandAvailability.evaluate(
+            selection: [], openItemID: itemID, page: .player, order: [], facts: facts
+        )
+        availability.canGoBack = false
+        return availability
+    }
+
+    /// The file File ▸ Share… sends: the library's main result of the one
+    /// video the commands act on, as the toolbar's Share does.
+    func shareURL(for availability: BrowseCommandAvailability) -> URL? {
+        availability.single.flatMap { workspace.fileStatus(for: $0).revealURL }
+    }
+
+    /// View ▸ Show Inspector (⌥⌘I): the window's own inspector.
+    var inspectorIsShown: Bool { player?.showsInspector ?? workspace.showInspector }
+
+    func toggleInspector() {
+        if let player { player.toggleInspector() } else { workspace.toggleInspector() }
+    }
+
     /// The task and Trash commands for the same videos as `availability`.
     func itemActions(for availability: BrowseCommandAvailability) -> BrowseItemActions {
         BrowseItemActions.evaluate(availability.targets, facts: browse.itemFacts)
@@ -114,7 +148,7 @@ extension BrowseCommandTarget {
 
     func run(_ entry: BrowseItemEntry?) {
         guard let entry else { return }
-        browse.run(entry, confirmTrash: requestTrash, upNext: upNext)
+        browse.run(entry, confirmTrash: requestTrash, upNext: upNext, player: player)
     }
 
     /// Open and Play from Beginning, with the same Up Next as a click.
@@ -181,7 +215,7 @@ struct BrowseShareExportMenuItems: View {
         Divider()
         let availability = target?.availability ?? BrowseCommandAvailability()
         // The same file the toolbar's Share button offers.
-        if let url = target?.workspace.selectedFiles.revealURL, availability.single != nil {
+        if let url = target?.shareURL(for: availability) {
             ShareLink(item: url) { Text(localizer.t(L.Library.shareEllipsis)) }
         } else {
             Button(localizer.t(L.Library.shareEllipsis)) {}
@@ -231,12 +265,13 @@ private struct BrowseViewMenuItems: View {
         }
         .disabled(!availability.canArrange(hasWindow: browse != nil))
 
+        // Only the library's grid has covers to size, not a page over it or the player window.
         Button(localizer.t(L.Library.largerCovers)) { _ = browse?.enlargeCovers() }
             .keyboardShortcut("=", modifiers: .command)
-            .disabled(browse?.layout != .grid || browse?.canEnlargeCovers != true || availability.canGoBack || availability.showsHome)
+            .disabled(browse?.layout != .grid || browse?.canEnlargeCovers != true || !canArrange)
         Button(localizer.t(L.Library.smallerCovers)) { _ = browse?.shrinkCovers() }
             .keyboardShortcut("-", modifiers: .command)
-            .disabled(browse?.layout != .grid || browse?.canShrinkCovers != true || availability.canGoBack || availability.showsHome)
+            .disabled(browse?.layout != .grid || browse?.canShrinkCovers != true || !canArrange)
 
         Divider()
 
@@ -246,10 +281,10 @@ private struct BrowseViewMenuItems: View {
         // toggling one nobody can see.
         let canToggleInspector = availability.canToggleInspector(hasWindow: target != nil)
         let inspectorTitle = BrowsePage.inspectorMenuTitleKey(
-            isShown: target?.workspace.showInspector == true && canToggleInspector
+            isShown: target?.inspectorIsShown == true && canToggleInspector
         )
         Button(localizer.t(inspectorTitle)) {
-            target?.workspace.toggleInspector()
+            target?.toggleInspector()
         }
         .keyboardShortcut("i", modifiers: [.command, .option])
         .disabled(!canToggleInspector)
@@ -302,18 +337,18 @@ private struct BrowseViewMenuItems: View {
 // MARK: - Controls menu
 
 /// Play or Pause, the skips, Previous and Next Line, Speed and the subtitle
-/// switch of the open video. Every item keeps its place and is disabled
-/// unless a video's page is open with its picture on screen. Space is not a
-/// shortcut here: a menu sees keys before the text being typed, so the page
-/// handles it (`PlayerKeys`).
+/// switch of the video in the player window. Every item keeps its place and
+/// is disabled unless that window is in front with its picture on screen.
+/// Space is not a shortcut here: a menu sees keys before the text being
+/// typed, so the window handles it (`PlayerKeys`).
 struct PlaybackMenuItems: View {
     let target: BrowseCommandTarget?
     let focusedSession: PlaybackSession?
     @ObservedObject var localizer: Localizer
 
-    /// The page stays alive a moment after going back; only an open one counts.
+    /// Only the player window's session counts, while that window is in front.
     private var session: PlaybackSession? {
-        PlaybackMenuItems.session(page: target?.browse.page, focused: focusedSession)
+        PlaybackMenuItems.session(page: target?.page, focused: focusedSession)
     }
 
     static func session(page: BrowsePage?, focused: PlaybackSession?) -> PlaybackSession? {
@@ -465,7 +500,8 @@ private struct BrowseVideoMenuItems: View {
         Divider()
 
         // A click on a card plays it (D1), so its own page is opened here, as
-        // from its "…" and context menus; off on that page and on the player.
+        // from its "…" and context menus; off on that page. From the player
+        // window it opens in the main window, which comes forward.
         Button(localizer.t(L.Library.viewDetails)) { target?.run(actions.entry(.showDetail)) }
             .disabled(actions.entry(.showDetail) == nil)
 
@@ -577,8 +613,9 @@ enum TextEditing {
 
 // MARK: - Window restoration
 
-/// Brings back the sidebar choice, layout, order, inspector and open video
-/// of this window after a relaunch, and keeps them up to date.
+/// Brings back the sidebar choice, layout, order, inspector and video's page
+/// of this window after a relaunch, and keeps them up to date. The player
+/// window is not brought back: it opens when a video is played.
 struct BrowseSceneRestoration: ViewModifier {
     let browse: BrowseModel
     @ObservedObject var workspace: LibraryWorkspaceModel
@@ -612,7 +649,7 @@ struct BrowseSceneRestoration: ViewModifier {
             layout: browse.layout,
             order: browse.order,
             showsInspector: workspace.showInspector,
-            openItemID: browse.navigation.openPlayerItemID,
+            openItemID: nil,
             detailItemID: browse.navigation.openDetailItemID
         )
     }
@@ -681,9 +718,6 @@ struct BrowseSceneRestoration: ViewModifier {
         let exists = { (id: UUID) in workspace.item(for: id) != nil }
         if let id = saved.detailItem(exists: exists) {
             browse.showDetail(id)
-        }
-        if let id = saved.openItem(exists: exists) {
-            browse.open(id, startsPlayback: false)
         }
         isRestored = true
         stored = current.encoded()

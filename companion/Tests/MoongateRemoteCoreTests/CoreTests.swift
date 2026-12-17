@@ -181,6 +181,24 @@ final class SubtitleTests: XCTestCase {
         XCTAssertEqual(subs.cue(at: 99), nil)
     }
 
+    func testSpeakerLabelsAt5815AreNotDialogue() throws {
+        let original = "2 Speaker And that's where that interloper plan came in,"
+        let translated = "说话人 2：然后那个 interloper 计划就出现了，"
+        let english = "And that's where that interloper plan came in,"
+        let chinese = "然后那个 interloper 计划就出现了，"
+        for raw in ["这位说话人 2 次提到这个词。", "说话人 2 是谁？", "Speaker 2 is here.", "2 Speaker System", "I saw 2 speakers.", "Ayase: Hi"] {
+            XCTAssertEqual(CaptionSpeakerLabel.dialogue(raw), raw)
+        }
+        XCTAssertEqual(CaptionSpeakerLabel.dialogue("Speaker 1: Hi\n說話人 ２：好"), "Hi\n好")
+        let old = RemoteCue(start: 3495, end: 3498, original: original, translation: translated)
+        let cue = try JSONDecoder().decode(RemoteCue.self, from: JSONEncoder().encode(old))
+        XCTAssertEqual(cue.start, 3495)
+        XCTAssertEqual(SubtitleMode.bilingual.lines(for: cue).map(\.text), [chinese, english])
+        XCTAssertEqual(SubtitleMode.original.lines(for: cue).map(\.text), [english])
+        XCTAssertEqual(SubtitleMode.translation.lines(for: cue).map(\.text), [chinese])
+        XCTAssertEqual(cue, old)
+    }
+
     func testLines() {
         XCTAssertEqual(SubtitleMode.bilingual.lines(for: subs.cues[0]), [SubtitleLine(role: .main, text: "yi"), SubtitleLine(role: .secondary, text: "一")])
         // Same text twice shows once.
@@ -190,6 +208,22 @@ final class SubtitleTests: XCTestCase {
         XCTAssertEqual(SubtitleMode.off.lines(for: subs.cues[0]), [])
         XCTAssertEqual(SubtitleLine.fontSize(role: .main, pictureHeight: 288), 13)
         XCTAssertEqual(SubtitleLine.fontSize(role: .secondary, pictureHeight: 288), 10.4, accuracy: 0.001)
+    }
+
+    func testMenuTracksTheVisibleTextWhenPictureCaptionsAreOff() {
+        for preference in [SubtitleMode.off, .original] {
+            XCTAssertEqual(preference.resolved(for: subs, translating: true), .bilingual)
+            XCTAssertEqual(preference.resolved(for: subs, translating: false), preference)
+        }
+        XCTAssertEqual(SubtitleMode.translation.resolved(for: subs, translating: true), .translation)
+        let modes = SubtitleMode.available(for: subs)
+        XCTAssertEqual(SubtitleMode.off.readingMode(transcriptVisible: true, available: modes), .bilingual)
+        XCTAssertEqual(SubtitleMode.off.readingMode(transcriptVisible: true, available: [.original, .off]), .original)
+        XCTAssertEqual(SubtitleMode.off.readingMode(transcriptVisible: true, available: [.off]), .off)
+        XCTAssertEqual(SubtitleMode.off.readingMode(transcriptVisible: false, available: modes), .off)
+        for mode in modes where mode != .off {
+            XCTAssertEqual(mode.readingMode(transcriptVisible: true, available: modes), mode)
+        }
     }
 
     func testAvailableModes() {
@@ -217,5 +251,42 @@ extension Result where Failure == RemoteFailure {
     var failureCode: RemoteFailure.Code? {
         if case let .failure(f) = self { return f.code }
         return nil
+    }
+}
+
+/// The Mac keeps serving at full speed while any phone is connected.
+final class ConnectionActivityTests: XCTestCase {
+    func testHeldFromTheFirstPhoneUntilTheLastLeaves() {
+        final class Counter: @unchecked Sendable { var begun = 0; var ended = 0 }
+        let counter = Counter()
+        let activity = ConnectionActivity(begin: { counter.begun += 1; return NSObject() }, end: { _ in counter.ended += 1 })
+        XCTAssertFalse(activity.isHolding)
+        activity.opened()
+        activity.opened()
+        XCTAssertTrue(activity.isHolding)
+        activity.closed()
+        XCTAssertTrue(activity.isHolding, "One phone is still there")
+        activity.closed()
+        XCTAssertFalse(activity.isHolding)
+        activity.closed()
+        activity.opened()
+        XCTAssertEqual(counter.begun, 2)
+        XCTAssertEqual(counter.ended, 1)
+    }
+}
+
+final class TranscriptVoiceTests: XCTestCase {
+    func testSidesFollowFirstAppearanceInsteadOfNumericID() throws {
+        func cue(_ start: Double, _ voice: Int?) -> RemoteCue {
+            var line = RemoteCue(start: start, end: start + 1, original: "Hi")
+            line.voice = voice
+            return line
+        }
+        var track = RemoteSubtitles(originalLanguage: "en", targetLanguage: "zh",
+                                    cues: [cue(0, nil), cue(1, 3), cue(2, 3)])
+        XCTAssertNil(track.secondVoice)
+        track.cues += [cue(3, 0), cue(4, 1), cue(5, 3), cue(6, 0)]
+        let stored = try JSONDecoder().decode(RemoteSubtitles.self, from: JSONEncoder().encode(track))
+        XCTAssertEqual(stored.secondVoice, 0)
     }
 }

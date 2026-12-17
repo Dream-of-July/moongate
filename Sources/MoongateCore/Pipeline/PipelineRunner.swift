@@ -477,6 +477,9 @@ public final class PipelineRunner {
     var playbackShape: (URL) async -> (codec: String?, width: Int?, height: Int?) = {
         await FFmpegBurner.probeVideoShape(file: $0)
     }
+    /// Playback policy depends on the Mac that will play the file. Tests can model
+    /// either capability without changing the decoder used by the transcoder.
+    var playbackHardwareDecodes: (String) -> Bool = PlaybackConversion.hardwareDecodes
     /// Converts a downloaded video to H.265 with the normal conversion path and returns
     /// the new file; the original is replaced only after success. `sourceIsHDRFallback`
     /// is what counts when ffprobe cannot tell (the request's HDR wish), as in
@@ -983,6 +986,13 @@ public final class PipelineRunner {
                         subtitle.deletingPathExtension().lastPathComponent + ".srt"
                     )
                     try Data(subtitleText.utf8).write(to: burnSubtitle, options: .atomic)
+                    // The subtitle document goes beside it, so the burner lays each cue out by
+                    // its known translation and original. Best effort: without it the burner
+                    // tells the lines apart by script, as before.
+                    try? FileManager.default.copyItem(
+                        at: SubtitleDocument.sidecarURL(forTranslatedSubtitle: subtitle),
+                        to: SubtitleDocument.sidecarURL(forTranslatedSubtitle: burnSubtitle)
+                    )
                 } else {
                     burnSubtitle = try BurnedExport.burnableSubtitle(subtitle, workDirectory: workDirectory)
                 }
@@ -1559,6 +1569,18 @@ public final class PipelineRunner {
                 break
             }
         }
+        #if os(macOS)
+        var turns = [Conversation.Turn]()
+        if settings.distinguishVoices, reusedTranslation == nil,
+           let tool = ComponentLocator.standard.locate(.ffmpeg) {
+            guard await joinPlaybackConversion(&downloadFiles, context: context) else { return }
+            if let media = downloadFiles.first(where: { Self.videoExtensions.contains($0.pathExtension.lowercased()) }) {
+                turns = (try? await Conversation.scan(media, ffmpeg: URL(fileURLWithPath: tool.path),
+                                                     control: { control.isCancelled })) ?? []
+                guard ensureRunActive(context) else { return }
+            }
+        }
+        #endif
         let zhSrt: URL
         if let platformTranslation {
             zhSrt = platformTranslation
@@ -1616,8 +1638,20 @@ public final class PipelineRunner {
             }
             await notePaidStageStarting(.translation, id: id, generation: generation)
             guard ensureRunActive(context) else { return }
-            var translationContext = settings.makeTranslationContext(sourceLanguage: primarySubtitleTrack?.languageCode)
+            // Recognition can replace "auto" with the actual language. System
+            // translation needs the detected pair, just as lyric alignment does.
+            var sourceLanguage = primarySubtitleTrack?.languageCode
+            let filename = sourceSubtitle.lastPathComponent.lowercased()
+            if filename.contains(".local-asr.") || filename.contains(".cloud-asr.") {
+                sourceLanguage = LyricsReferenceStage.readingLanguage(sourceLanguage: sourceLanguage, sourceSubtitle: sourceSubtitle)
+            }
+            var translationContext = settings.makeTranslationContext(sourceLanguage: sourceLanguage)
             translationContext.sourceTimingProfile = plannedTimingProfile?.rawValue
+            // How the video spells its names (YOASOBI, Ayase, ikura): the translator unifies the
+            // recognized spellings with these and tells the model about them.
+            translationContext.videoTitle = info.title
+            translationContext.videoChannel = info.uploader
+            translationContext.videoDescription = info.description
             let onProgress: @Sendable (Double) -> Void = { [weak self] p in
                 Task { @MainActor in
                     self?.update(id, generation: generation) {
@@ -1626,24 +1660,31 @@ public final class PipelineRunner {
                     }
                 }
             }
-            if let lyricsReference, let aware = translator as? any LyricsReferenceAwareTranslator {
-                zhSrt = try await aware.translate(
-                    srtFile: sourceSubtitle,
-                    style: settings.subtitleStyle,
-                    context: translationContext,
-                    lyricsReference: lyricsReference,
-                    control: control,
-                    progress: onProgress
-                )
-            } else {
-                zhSrt = try await translator.translate(
-                    srtFile: sourceSubtitle,
-                    style: settings.subtitleStyle,
-                    context: translationContext,
-                    control: control,
-                    progress: onProgress
-                )
+            func translateWithContext() async throws -> URL {
+                if let lyricsReference, let aware = translator as? any LyricsReferenceAwareTranslator {
+                    return try await aware.translate(
+                        srtFile: sourceSubtitle,
+                        style: settings.subtitleStyle,
+                        context: translationContext,
+                        lyricsReference: lyricsReference,
+                        control: control,
+                        progress: onProgress
+                    )
+                } else {
+                    return try await translator.translate(
+                        srtFile: sourceSubtitle,
+                        style: settings.subtitleStyle,
+                        context: translationContext,
+                        control: control,
+                        progress: onProgress
+                    )
+                }
             }
+            #if os(macOS)
+            zhSrt = try await Conversation.$current.withValue(turns) { try await translateWithContext() }
+            #else
+            zhSrt = try await translateWithContext()
+            #endif
             guard ensureRunActive(context) else { return }
             completeProgressPhase(id, generation: generation, phase: .translate)
             let lyricsNote = lyricsReference == nil ? nil : Self.lyricsReferenceNote(forTranslatedSubtitle: zhSrt)
@@ -1668,6 +1709,9 @@ public final class PipelineRunner {
         }
         applyFinishedPlaybackConversion(&downloadFiles, context: context)
 
+        #if os(macOS)
+        if !turns.isEmpty { try? Conversation.save(turns, beside: zhSrt) }
+        #endif
         // 2b. 画面翻译（开了才做）。这一步怎么失败都不影响任务：视频和字幕照常完成。
         // Reading the picture waits for the conversion: it reads (and caches by) the
         // final file. Without the step the conversion keeps running beside the glosses.
@@ -2212,7 +2256,8 @@ public final class PipelineRunner {
         let shape = await playbackShape(videoFile)
         guard PlaybackConversion.needsConversion(
             outputFormat: request.outputFormat, formatID: request.formatID,
-            codec: shape.codec, width: shape.width, height: shape.height
+            codec: shape.codec, width: shape.width, height: shape.height,
+            hardwareDecodes: playbackHardwareDecodes
         ) else {
             if item(id)?.isConversionPending == true {
                 update(id, generation: generation) { $0.isConversionPending = false }

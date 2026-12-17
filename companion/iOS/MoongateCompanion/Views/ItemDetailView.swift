@@ -16,11 +16,32 @@ struct ItemDetailView: View {
     let itemID: String
 
     @State private var player = PlaybackLauncher()
+    /// The tab's opener, whose info sheet this page may be in.
+    @Environment(ItemOpener.self) private var opener: ItemOpener?
     @State private var subtitles: RemoteSubtitles?
+
+    /// A minimised stream may have acquired a track since it was added.
+    /// Keep live fragments out of the full-video generation path.
+    private var docked: PlayerController? {
+        guard let current = PlayerPresenter.shared.docked, current.item.id == itemID else { return nil }
+        return current
+    }
+
+    private var transcriptTrack: RemoteSubtitles? { subtitles ?? docked?.subtitles }
+    private var summaryTrack: RemoteSubtitles? {
+        if let subtitles, !subtitles.cues.isEmpty { return subtitles }
+        guard let docked, docked.hasFullTranscript else { return nil }
+        return docked.subtitles
+    }
+    @State private var showingSummary = false
+    @State private var summarySeek: Double?
     @State private var showingTranscript = false
     /// Pause, continue or cancel picked in the "…" menu, answered by
     /// `taskActionConfirmations`.
     @State private var taskRequest: RemoteTask.Action?
+    /// 存到手机 or 重新处理, picked in the "…" menu: its sheet opens over
+    /// this one.
+    @State private var itemAction: ItemAction?
     /// The page title has scrolled under the bar, so the bar shows it.
     @State private var titleShown = false
     /// This page has shown the video, so its disappearing later means the
@@ -60,6 +81,7 @@ struct ItemDetailView: View {
             if wasShown && model.item(itemID) == nil && model.isOnline { dismiss() }
         }
         .onDisappear { isOnTop = false }
+        .itemActionSheet($itemAction)
     }
 
     private func content(_ item: RemoteItem) -> some View {
@@ -126,16 +148,84 @@ struct ItemDetailView: View {
         .task(id: "\(item.id)-\(model.isOnline)") {
             if subtitles == nil { subtitles = await model.subtitles(for: item) }
         }
-        .navigationDestination(isPresented: $showingTranscript) {
-            if let subtitles {
-                // Without the Mac the lines are only for reading, as Play is grey.
-                TranscriptPage(item: item, subtitles: subtitles, mode: transcriptMode(for: subtitles), play: model.isOnline ? { start in
-                    player.play(item, model: model, from: start, subtitles: subtitles)
-                } : nil)
+        .onChange(of: model.downloads.download(item.id)?.subtitles) { _, current in
+            if let current, !current.cues.isEmpty { subtitles = current }
+        }
+        // On a page of its own the transcript is pushed. In the info sheet
+        // it comes up as a full-height sheet over it: the info sheet keeps
+        // the height it opened at, and pushed there it stayed that low.
+        .navigationDestination(isPresented: pushesTranscript) { transcriptPage(item) }
+        .sheet(isPresented: $showingSummary, onDismiss: {
+            if let seconds = summarySeek {
+                summarySeek = nil
+                play(item, from: seconds)
+            }
+        }) {
+            PhoneSummaryPage(item: item, subtitles: summaryTrack, media: model.downloads.videoURL(item.id) ?? docked?.summaryMedia,
+                             play: model.canPlay(item) ? { seconds in
+                summarySeek = seconds
+                showingSummary = false
+            } : nil)
+            .presentationDetents([.large])
+        }
+        .sheet(isPresented: sheetsTranscript) {
+            NavigationStack {
+                transcriptPage(item)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button(role: .close) { showingTranscript = false }
+                        }
+                    }
+            }
+            .presentationDetents([.large])
+            .presentationBackground(Color.black)
+        }
+    }
+
+    /// In the info sheet, the sheet goes first and the video starts once it
+    /// has: the player comes up from the app's root, which cannot cover
+    /// the page while a sheet is up. Started under it, the video played on
+    /// with only its sound and the bar would not open it.
+    private func play(_ item: RemoteItem, from start: Double? = nil) {
+        guard sheetSizing != nil, let opener, opener.info != nil else {
+            if let start, let docked {
+                PlayerReading.jump(to: start, on: docked)
+                PlayerPresenter.shared.expand()
+            } else {
+                player.play(item, model: model, from: start, subtitles: subtitles)
+            }
+            return
+        }
+        // The tab's launcher, so a reason it could not start shows on the
+        // tab once the sheet has gone.
+        showingTranscript = false
+        opener.info = nil
+        Task { @MainActor [model] in
+            try? await Task.sleep(for: .milliseconds(450))
+            if let start, let current = PlayerPresenter.shared.docked, current.item.id == item.id {
+                PlayerReading.jump(to: start, on: current)
+                PlayerPresenter.shared.expand()
+            } else {
+                opener.play(item, model: model, from: start)
             }
         }
-        // Full height for the transcript; back to the details' height after.
-        .onChange(of: showingTranscript) { _, shown in sheetSizing?.full(shown) }
+    }
+
+    private var pushesTranscript: Binding<Bool> {
+        Binding(get: { sheetSizing == nil && showingTranscript }, set: { showingTranscript = $0 })
+    }
+
+    private var sheetsTranscript: Binding<Bool> {
+        Binding(get: { sheetSizing != nil && showingTranscript }, set: { showingTranscript = $0 })
+    }
+
+    @ViewBuilder private func transcriptPage(_ item: RemoteItem) -> some View {
+        if let subtitles = transcriptTrack {
+            // Without the Mac the lines are only for reading, as Play is grey.
+            TranscriptPage(item: item, subtitles: subtitles, mode: transcriptMode(for: subtitles), play: model.canPlay(item) ? { start in
+                play(item, from: start)
+            } : nil)
+        }
     }
 
     /// The sheet opens to exactly the details: picture, words and Play. A
@@ -185,7 +275,7 @@ struct ItemDetailView: View {
     @ViewBuilder
     private func primary(_ item: RemoteItem, task: RemoteTask?) -> some View {
         let choice = PlaybackChoice.choose(files: item.files, decoders: DeviceInfo.decoders)
-        let reason: PlaybackChoice.Unplayable? = if case let .unplayable(reason) = choice { reason } else { nil }
+        let reason: PlaybackChoice.Unplayable? = if !item.isStream, case let .unplayable(reason) = choice { reason } else { nil }
         let work = Work(item: item, task: task)
         if reason == nil || item.state == .ready {
             playArea(item, task: task, reason: reason, work: work)
@@ -205,22 +295,22 @@ struct ItemDetailView: View {
 
     @ViewBuilder
     private func playArea(_ item: RemoteItem, task: RemoteTask?, reason: PlaybackChoice.Unplayable?, work: Work) -> some View {
-        let disabled = reason != nil || !model.isOnline || player.isStarting
+        // Kept on this phone, it plays whatever the Mac's files are now.
+        let kept = model.downloads.has(item.id)
+        let disabled = (reason != nil && !kept) || !model.canPlay(item) || player.isStarting
         VStack(alignment: .leading, spacing: 12) {
-            // No GlassEffectContainer: it draws the capsule's glass over its
-            // white watched share and washes the words out.
             HStack(spacing: 12) {
                 PlayCapsule(item: item, model: model, isStarting: player.isStarting) {
-                    player.play(item, model: model, subtitles: subtitles)
+                    play(item)
                 }
                 .disabled(disabled)
                 moreMenu(item, canRestart: model.resumePoint(for: item) != nil && !disabled, task: task)
             }
-            if let message = player.message ?? reason.map(PlaybackLauncher.explain) {
+            if let message = player.message ?? (kept ? nil : reason.map(PlaybackLauncher.explain)) {
                 Text(message)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-            } else if !model.isOnline {
+            } else if !model.canPlay(item) {
                 OfflineLine()
             }
             if work.isStuck {
@@ -259,28 +349,40 @@ struct ItemDetailView: View {
     }
 
     private func moreMenu(_ item: RemoteItem, canRestart: Bool, task: RemoteTask?) -> some View {
-        // Never empty: marking watched is always possible.
+        // Never empty: marking watched is always possible. The groups come
+        // in the order of every video's menu (`ItemMenu`): how to start it,
+        // what to read about it, keeping it, watched, its link. Here the
+        // page is already its 信息, so that slot holds the 字幕稿 instead.
         Menu {
             if canRestart {
                 Section {
                     Button("从头播放", systemImage: "arrow.counterclockwise") {
-                        player.play(item, model: model, from: 0, subtitles: subtitles)
+                        play(item, from: 0)
                     }
                 }
             }
-            Section {
-                if model.positions.isWatched(item.id) {
-                    Button("标为未看", systemImage: "circle") { model.positions.clear(item.id) }
-                } else {
-                    Button("标为已看", systemImage: "checkmark.circle") { model.positions.markWatched(item.id) }
-                }
-            }
             // Only once the text is here, so the row never opens an empty page.
-            if let subtitles, !subtitles.cues.isEmpty {
+            let hasTranscript = transcriptTrack?.cues.isEmpty == false
+            let showSummary = BetaFeatures.videoSummary && (summaryTrack != nil || model.offersSummary(for: item))
+            if hasTranscript || showSummary {
                 Section {
-                    Button(RemoteWording.transcriptTitle, systemImage: "text.alignleft") { showingTranscript = true }
+                    if hasTranscript {
+                        Button(RemoteWording.transcriptTitle, systemImage: "text.alignleft") { showingTranscript = true }
+                    }
+                    if showSummary {
+                        Button("AI 总结", systemImage: "text.document") { showingSummary = true }
+                    }
                 }
             }
+            ItemActionButtons(item: item) { itemAction = $0 }
+            Section {
+                if model.history(for: item).isWatched(item.id) {
+                    Button("标为未看", systemImage: "circle") { model.history(for: item).clear(item.id) }
+                } else {
+                    Button("标为已看", systemImage: "checkmark.circle") { model.history(for: item).markWatched(item.id) }
+                }
+            }
+            LinkButtons(item: item)
             // Pause, continue and cancel; paying is never in here.
             if let task {
                 Section {

@@ -11,17 +11,36 @@ import MoongateRemoteCore
 public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
     public let hostName: String
     public let hostVersion: String
-    public let capabilities: Set<HostCapability> = Set(HostCapability.allCases)
+    public let capabilities: Set<HostCapability>
 
     let box: BridgeBox
     let files: FileIndex
     let probe: MediaProbe
+    /// How long a subtitle request waits for the Mac's time check (see
+    /// `RemoteAppBridge.prepareSubtitlesForPhone`). Past it the phone gets the
+    /// files as they are, well inside its own 20 s, and the check carries on.
+    let subtitleCheckWait: Duration
     let hub = EventHub()
+    let summaryJobs = SummaryJobs()
     private let feed: ChangeFeed
     private let reindexGate = ReindexGate()
 
     @MainActor
-    public init(bridge: RemoteAppBridge, hostName: String, fileIDSalt: Data, probe: MediaProbe) {
+    public convenience init(
+        bridge: RemoteAppBridge, hostName: String, fileIDSalt: Data, probe: MediaProbe,
+        subtitleCheckWait: Duration = .seconds(10)
+    ) {
+        self.init(bridge: bridge, hostName: hostName, fileIDSalt: fileIDSalt, probe: probe,
+                  subtitleCheckWait: subtitleCheckWait, capabilities: BetaFeatures.capabilities)
+    }
+
+    @MainActor
+    init(
+        bridge: RemoteAppBridge, hostName: String, fileIDSalt: Data, probe: MediaProbe,
+        subtitleCheckWait: Duration = .seconds(10), capabilities: Set<HostCapability>
+    ) {
+        self.capabilities = capabilities
+        self.subtitleCheckWait = subtitleCheckWait
         self.hostName = hostName
         self.hostVersion = bridge.hostVersion
         self.box = BridgeBox(bridge: bridge)
@@ -46,7 +65,7 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
     // MARK: Library
 
     public func librarySnapshot() async throws -> LibrarySnapshot {
-        let (records, tasks) = await MainActor.run { [box] in (box.bridge.libraryRecords(resolvingFiles: true), box.tasksByItem()) }
+        let (records, tasks) = await MainActor.run { [box] in (box.bridge.libraryRecords(resolvingFiles: true).filter(\.availableToPhone), box.tasksByItem()) }
         let built = await withTaskGroup(of: (Int, RemoteItem, [String: FileIndex.Entry], [String]).self) { group in
             for (index, record) in records.enumerated() {
                 group.addTask { [self] in
@@ -133,9 +152,78 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
         files.replace(with: entries)
     }
 
-    public func subtitles(itemID: String) async throws -> RemoteSubtitles {
+    public func summary(itemID: String) async throws -> RemoteSummary {
         let record = try await record(itemID)
-        guard let version = record.item.latestVersion else {
+        guard let version = record.item.phoneVersion else {
+            throw RemoteFailure(.notFound, "这个视频还没有字幕")
+        }
+        let loaded = SubtitleRevisionFiles.load(for: version, resolve: { artifact in
+            guard let file = record.files.first(where: { $0.artifact.id == artifact.id }) else { return nil }
+            return FileIndex.containedPath(.init(url: file.url, root: file.root, size: 0, modifiedAt: .distantPast))
+        })
+        guard let loaded,
+              let book = try? IllustratedSummary.load(beside: loaded.url, document: loaded.document) else {
+            throw RemoteFailure(.notFound, "请先在 Mac 上为当前版本生成总结")
+        }
+        let cues = loaded.document.cues
+        func relations(_ diagram: VideoSummary.Diagram?) -> [RemoteSummary.Relation] {
+            guard let diagram else { return [] }
+            return diagram.edges.map { edge in
+                .init(from: diagram.nodes[edge.from - 1], label: edge.label, to: diagram.nodes[edge.to - 1])
+            }
+        }
+        // The sidecar loader verifies all cue and graph indices against this
+        // document before the image and section arrays can be paired.
+        let chapters = zip(book.summary.sections.filter { $0.chapter != nil }, book.frames).compactMap {
+            section, frame -> RemoteSummary.Chapter? in
+            guard let chapter = section.chapter else { return nil }
+            let paragraphs = chapter.paragraphs.map {
+                RemoteSummary.Paragraph(kind: $0.kind.rawValue, text: $0.text, seconds: cues[$0.cue - 1].start)
+            }
+            return .init(title: chapter.title, lead: chapter.lead, seconds: cues[section.first - 1].start,
+                         jpeg: frame, frameSeconds: cues[chapter.frameCue - 1].start,
+                         paragraphs: paragraphs, relations: relations(chapter.diagram))
+        }
+        let result = RemoteSummary(cueCount: cues.count, overview: book.summary.overview,
+                                   relations: relations(book.summary.diagram), chapters: chapters)
+        return try Self.fitSummary(result)
+    }
+
+    static func fitSummary(_ summary: RemoteSummary, limit: Int = RemoteProtocol.maxFrameBytes) throws -> RemoteSummary {
+        if try RemoteJSON.encoder.encode(summary).count <= limit { return summary }
+        for width in [768, 480, 256, 128] {
+            let chapters = summary.chapters.map { chapter -> RemoteSummary.Chapter in
+                let resized = MediaProbe.summaryThumbnail(chapter.jpeg, width: width)
+                return .init(title: chapter.title, lead: chapter.lead, seconds: chapter.seconds,
+                             jpeg: resized.flatMap { $0.count < chapter.jpeg.count ? $0 : nil } ?? chapter.jpeg,
+                             frameSeconds: chapter.frameSeconds, paragraphs: chapter.paragraphs, relations: chapter.relations)
+            }
+            let result = RemoteSummary(cueCount: summary.cueCount, overview: summary.overview,
+                                       relations: summary.relations, chapters: chapters)
+            if try RemoteJSON.encoder.encode(result).count <= limit { return result }
+        }
+        throw RemoteFailure(.outOfRange, "这份总结较大，请在 Mac 上查看")
+    }
+
+    public func subtitles(itemID: String) async throws -> RemoteSubtitles {
+        try await subtitleSnapshot(itemID: itemID).subtitles
+    }
+
+    /// Keep the phone's view (including glosses) and the exact track it was
+    /// derived from together. A later load can have new text at the same times.
+    struct SubtitleSnapshot: Sendable {
+        let item: UUID
+        let version: UUID
+        let track: LoadedSubtitleDocument?
+        let subtitles: RemoteSubtitles
+    }
+
+    func subtitleSnapshot(itemID: String) async throws -> SubtitleSnapshot {
+        let uuid = try await record(itemID).item.id
+        await Self.wait(atMost: subtitleCheckWait) { [box] in await box.prepareSubtitles(uuid) }
+        // Read again: the check may have rewritten the files and the record.
+        let record = try await record(itemID)
+        guard let version = record.item.phoneVersion else {
             throw RemoteFailure(.notFound, "这个视频还没有字幕")
         }
         var resolved: [UUID: URL] = [:]
@@ -143,17 +231,59 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
             let entry = FileIndex.Entry(url: file.url, root: file.root, size: 0, modifiedAt: .distantPast)
             if let path = FileIndex.containedPath(entry) { resolved[file.artifact.id] = path }
         }
-        guard let loaded = SubtitleRevisionFiles.load(for: version, resolve: { resolved[$0.id] }) else {
+        let track = SubtitleRevisionFiles.load(for: version, resolve: { resolved[$0.id] })
+        let document = track?.document
+        let screens = version.artifacts.filter { $0.role == .screenText }.compactMap { resolved[$0.id] }
+        let translated = version.artifacts.filter { $0.role == .translatedSubtitle }.compactMap { resolved[$0.id] }
+        let sidecar = translated.lazy.compactMap { url in
+            screens.first { $0.standardizedFileURL == ScreenTextDocument.sidecarURL(forTranslatedSubtitle: url).standardizedFileURL }
+        }.first ?? (translated.isEmpty && screens.count == 1 ? screens.first : nil)
+        let screen = sidecar.flatMap(ScreenTextDocument.load)
+        guard document != nil || screen != nil else {
             throw RemoteFailure(.notFound, "这个视频还没有字幕")
         }
-        let document = loaded.document
-        return RemoteSubtitles(
-            originalLanguage: nil,
-            targetLanguage: document.targetLanguage,
-            cues: document.cues.map {
-                RemoteCue(start: $0.start, end: $0.end, original: $0.shownOriginal, translation: Self.nonEmpty($0.shownTranslation))
-            }
+        let overlay = BurnOverlay.make(
+            document: screen, cues: document.map(BurnOverlay.cues) ?? [], includeScreenText: true, includeGlosses: true
         )
+        let video = overlay == nil ? nil : await files(of: record, probing: true).0.compactMap(\.video).first
+        let layout = SubtitleLayout(videoWidth: video.map { Double($0.width) }, videoHeight: video.map { Double($0.height) })
+        let cues = document?.cues ?? []
+        let plan = overlay?.resolved(layout: layout, subtitles: cues.map {
+            .init(start: $0.start, end: $0.end, text: .roles(translation: $0.shownTranslation, original: $0.shownOriginal))
+        })
+        let labels = plan?.labels.map {
+            RemoteScreenLabel(start: $0.start, end: $0.end, x: $0.frame.x, y: $0.frame.y,
+                              width: $0.frame.width, height: $0.frame.height, text: $0.lines.joined(separator: "\n"))
+        }
+        let subtitles = RemoteSubtitles(
+            originalLanguage: nil, targetLanguage: document?.targetLanguage ?? screen?.targetLanguage,
+            cues: cues.enumerated().map { index, cue in
+                let key = SubtitleDocument.CueKey(index: index, start: cue.start)
+                let text = plan?.glossPlan.assignments[key]?.text ?? cue.shownTranslation
+                var line = RemoteCue(start: cue.start, end: cue.end, original: cue.shownOriginal, translation: Self.nonEmpty(text))
+                line.voice = cue.voice
+                return line
+            },
+            screenLabels: labels ?? (screen == nil ? nil : [])
+        )
+        return SubtitleSnapshot(item: uuid, version: version.id, track: track, subtitles: subtitles)
+    }
+
+    /// Returns when `work` ends or `limit` passes, whichever is first; past
+    /// the limit `work` goes on by itself.
+    static func wait(atMost limit: Duration, for work: @escaping @Sendable () async -> Void) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let once = ResumeOnce(continuation)
+            let timer = Task {
+                try? await Task.sleep(for: limit)
+                once.resume()
+            }
+            Task {
+                await work()
+                timer.cancel()
+                once.resume()
+            }
+        }
     }
 
     static func nonEmpty(_ text: String?) -> String? {
@@ -185,9 +315,9 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
         throw RemoteFailure(.notFound, "这个视频还没有封面")
     }
 
-    private func record(_ itemID: String) async throws -> HostLibraryRecord {
+    func record(_ itemID: String) async throws -> HostLibraryRecord {
         guard let uuid = UUID(uuidString: itemID),
-              let record = await MainActor.run(body: { [box] in box.bridge.libraryRecord(id: uuid) }) else {
+              let record = await MainActor.run(body: { [box] in box.bridge.libraryRecord(id: uuid) }), record.availableToPhone else {
             throw RemoteFailure(.notFound, "找不到这个视频，它可能已从 Mac 上移除")
         }
         return record
@@ -276,13 +406,13 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
     static func checkPaidConfirmation(_ paid: PaidStepPlanner.Plan, request: AddRequest) throws {
         guard paid.isPaid else { return }
         guard request.paidStepsConfirmed else {
-            throw RemoteFailure(.needsPaidConfirmation, "这次会用到付费服务，需要在手机上单独确认")
+            throw RemoteFailure(.needsPaidConfirmation, "这次可能产生费用，需要在手机上单独确认")
         }
         guard Set(paid.steps).isSubset(of: Set(request.confirmedPaidSteps)) else {
-            throw RemoteFailure(.needsPaidConfirmation, "要付费的步骤变了，请在手机上重新确认")
+            throw RemoteFailure(.needsPaidConfirmation, "会产生费用的步骤变了，请在手机上重新确认")
         }
         guard paid.service == nil || paid.service == request.confirmedPaidService else {
-            throw RemoteFailure(.needsPaidConfirmation, "付费服务换了，请在手机上重新确认")
+            throw RemoteFailure(.needsPaidConfirmation, "用到的服务换了，请在手机上重新确认")
         }
     }
 
@@ -322,6 +452,105 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
         }
     }
 
+    // MARK: Processing again
+
+    public func reprocessOptions(itemID: String, device: PairedDevice) async throws -> RemoteReprocessOptions {
+        let uuid = try Self.itemUUID(itemID)
+        guard let defaults = await MainActor.run(body: { [box] in box.bridge.reprocessDefaults(itemID: uuid) }) else {
+            throw RemoteFailure(.notFound, Self.itemGone)
+        }
+        if let refusal = defaults.unavailable { throw RemoteFailure(.refused, refusal.message) }
+        return Self.options(itemID: itemID, defaults)
+    }
+
+    /// The bridge works out the paid steps in the same main-actor turn that
+    /// starts the pass, and starts nothing unless the request said yes to
+    /// all of them (and the handler's `approve` agrees).
+    public func reprocess(_ request: RemoteReprocessRequest, device: PairedDevice, approve: @escaping ReprocessApproval) async throws -> ReprocessReply {
+        let uuid = try Self.itemUUID(request.itemID)
+        let choice = try Self.choice(from: request)
+        let outcome = try await box.submitReprocess(itemID: uuid, choice: choice) { plan in
+            // The phone's own yes, whoever passed the request on.
+            try RemoteRequestHandler.approve(request, paidSteps: plan.steps, service: plan.service)
+            try approve(plan.steps, plan.service)
+        }
+        switch outcome {
+        case .refused(.gone):
+            throw RemoteFailure(.notFound, HostReprocessRefusal.gone.message)
+        case .refused(let refusal):
+            throw RemoteFailure(.refused, refusal.message)
+        case .started(let paid):
+            DiagnosticLog.shared.info(
+                RemoteAudit.reprocessed(by: device.id, paid: paid.steps, service: paid.service),
+                category: "remote"
+            )
+            return ReprocessReply(itemID: request.itemID)
+        }
+    }
+
+    static let itemGone = HostReprocessRefusal.gone.message
+
+    static func itemUUID(_ itemID: String) throws -> UUID {
+        guard let uuid = UUID(uuidString: itemID) else { throw RemoteFailure(.notFound, itemGone) }
+        return uuid
+    }
+
+    static func options(itemID: String, _ defaults: HostReprocessDefaults) -> RemoteReprocessOptions {
+        let choice = defaults.choice
+        return RemoteReprocessOptions(
+            current: RemoteReprocessRequest(
+                itemID: itemID,
+                output: output(choice.output),
+                targetLanguage: choice.targetLanguage,
+                resolution: choice.resolution?.rawValue,
+                format: choice.format.flatMap { RemoteReprocessRequest.Format(rawValue: $0.rawValue) },
+                subtitleStyle: choice.subtitleStyle.map(style),
+                recognition: choice.recognition.flatMap { RemoteReprocessRequest.Recognition(rawValue: $0.rawValue) }
+            ),
+            languages: defaults.languages.map { AddOptions.Language(code: $0.code, name: $0.name) },
+            resolutions: DownloadResolution.allCases.map(\.rawValue),
+            keepsCurrentQuality: defaults.keepsCurrentQuality,
+            formats: RemoteReprocessRequest.Format.allCases,
+            offersUntranslatedFile: defaults.offersUntranslatedFile
+        )
+    }
+
+    static func choice(from request: RemoteReprocessRequest) throws -> HostReprocessChoice {
+        var resolution: DownloadResolution?
+        if let raw = request.resolution?.trimmingCharacters(in: .whitespaces).lowercased(), !raw.isEmpty {
+            guard let parsed = DownloadResolution(rawValue: raw) else { throw RemoteFailure(.badRequest, "画质不对") }
+            resolution = parsed
+        }
+        let output: HostAddChoice.Output
+        switch request.output {
+        case .videoOnly: output = .videoOnly
+        case .subtitleFile: output = .subtitleFile
+        case .burnIn: output = .burnIn
+        }
+        let target = request.targetLanguage.flatMap { $0.isEmpty ? nil : $0 }
+        let subtitleStyle: SubtitleStyle?
+        switch request.subtitleStyle {
+        case .bilingual?: subtitleStyle = .bilingual
+        case .translationOnly?: subtitleStyle = .chineseOnly
+        case nil: subtitleStyle = nil
+        }
+        return HostReprocessChoice(
+            output: output,
+            targetLanguage: output == .videoOnly ? nil : target,
+            resolution: resolution,
+            format: request.format.flatMap { HostReprocessChoice.Format(rawValue: $0.rawValue) },
+            subtitleStyle: subtitleStyle,
+            recognition: request.recognition.flatMap { HostReprocessChoice.Recognition(rawValue: $0.rawValue) }
+        )
+    }
+
+    static func style(_ style: SubtitleStyle) -> RemoteReprocessRequest.Style {
+        switch style {
+        case .bilingual: return .bilingual
+        case .chineseOnly: return .translationOnly
+        }
+    }
+
     // MARK: Tasks
 
     public func task(id: String) async -> RemoteTask? {
@@ -356,6 +585,12 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
 final class BridgeBox {
     let bridge: RemoteAppBridge
 
+    func submitReprocess(
+        itemID: UUID, choice: HostReprocessChoice, approve: @escaping @Sendable (PaidStepPlanner.Plan) throws -> Void
+    ) async throws -> HostReprocessOutcome {
+        try await bridge.submitReprocess(itemID: itemID, choice: choice, approve: approve)
+    }
+
     init(bridge: RemoteAppBridge) {
         self.bridge = bridge
     }
@@ -383,11 +618,15 @@ final class BridgeBox {
 
     /// The library's revision, from the records alone (no file is resolved).
     func revision() -> String {
-        SnapshotMapper.revision(bridge.libraryRecords(resolvingFiles: false))
+        SnapshotMapper.revision(bridge.libraryRecords(resolvingFiles: false).filter(\.availableToPhone))
     }
 
     func cachedCover(_ id: UUID) async -> Data? {
         await bridge.cachedCover(itemID: id)
+    }
+
+    func prepareSubtitles(_ id: UUID) async {
+        await bridge.prepareSubtitlesForPhone(itemID: id)
     }
 
     private func pendingTask(_ add: HostPendingAdd) -> RemoteTask {
@@ -542,4 +781,26 @@ final class ReindexGate: @unchecked Sendable {
             return true
         }
     }
+}
+
+/// Resumes a continuation the first time it is asked to, and never again.
+private final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    init(_ continuation: CheckedContinuation<Void, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume() {
+        lock.lock()
+        let waiting = continuation
+        continuation = nil
+        lock.unlock()
+        waiting?.resume()
+    }
+}
+
+private extension HostLibraryRecord {
+    var availableToPhone: Bool { item.onlinePlayback != true || !item.versions.isEmpty }
 }

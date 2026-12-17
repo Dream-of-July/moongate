@@ -74,19 +74,37 @@ final class MacOSAppBoundaryTests: XCTestCase {
         XCTAssertFalse(shell.contains(".glassProminent"), "主窗口工具栏不用强调色按钮")
     }
 
-    /// D2 (12-16): only the main window is dark. A preferred color scheme
-    /// could reach the Settings window, and the app's own appearance would
-    /// darken every window, so neither is used.
-    func testOnlyTheMainWindowIsDark() throws {
+    /// D2 (12-16), widened the same day at the owner's request: every window
+    /// of the app is dark (Settings, About, update windows, alerts, open and
+    /// save panels, the player window), not only the main one. The app's own
+    /// appearance is set once, as it finishes launching and before SwiftUI
+    /// opens a window, so no window draws a light first frame. Nothing else
+    /// sets an appearance: windows, sheets and panels inherit it, and nothing
+    /// asks for a light look anywhere.
+    func testTheWholeAppIsDarkFromLaunchAndNothingSetsAnotherAppearance() throws {
         let source = try appSource()
-        let content = try contentViewSource()
         XCTAssertTrue(source.contains("static let name: NSAppearance.Name = .darkAqua"))
-        XCTAssertTrue(source.contains("MainWindowAppearance.apply(to: window)"), "Set on the main window it adopts")
-        XCTAssertTrue(source.contains("let view = MainWindowAppearanceView()"), "Before the window first draws")
-        for text in [source, content] {
-            XCTAssertFalse(text.contains(".preferredColorScheme("))
-            XCTAssertFalse(text.contains("NSApp.appearance ="))
-            XCTAssertFalse(text.contains("NSApplication.shared.appearance ="))
+        XCTAssertTrue(source.contains("app.appearance = NSAppearance(named: name)"))
+        let willFinish = try XCTUnwrap(functionBody(prefix: "func applicationWillFinishLaunching", in: source))
+        XCTAssertTrue(willFinish.contains("AppAppearance.apply(to: NSApp)"), "Before the first window")
+        XCTAssertEqual(source.components(separatedBy: "AppAppearance.apply(").count - 1, 1, "Set once")
+
+        let root = packageRoot().appendingPathComponent("Sources").appendingPathComponent("Moongate")
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+        XCTAssertFalse(files.isEmpty)
+        for file in files {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            let name = file.lastPathComponent
+            // Window and app appearances: only `AppAppearance` sets one.
+            XCTAssertEqual(text.components(separatedBy: ".appearance = NSAppearance(").count - 1,
+                           name == "App.swift" ? 1 : 0, name)
+            XCTAssertFalse(text.contains("NSApp.appearance ="), name)
+            XCTAssertFalse(text.contains("NSApplication.shared.appearance ="), name)
+            XCTAssertFalse(text.contains(".preferredColorScheme("), "\(name): the app's appearance is enough")
+            for light in ["named: .aqua", "named: .vibrantLight", "colorScheme, .light", "ColorScheme.light"] {
+                XCTAssertFalse(text.contains(light), "\(name) asks for a light look")
+            }
         }
     }
 

@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import MoongateCore
 import MoongateRemoteCore
 @testable import MoongateRemoteHost
@@ -8,6 +9,27 @@ import XCTest
 /// paid yes they need, and the event stream stays quiet about progress.
 @MainActor
 final class AppLibrarySourceTests: XCTestCase {
+    func testOversizedSummaryPreservesTextAndClockWhenResizing() throws {
+        let image = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1240, pixelsHigh: 720,
+            bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let data = try XCTUnwrap(image.representation(using: .jpeg, properties: [:]))
+        let source = RemoteSummary(cueCount: 2, overview: "Intro", relations: [], chapters: [
+            .init(title: "Chapter", lead: "Lead", seconds: 4, jpeg: data, frameSeconds: 6,
+                  paragraphs: [.init(kind: "example", text: "Example", seconds: 5)], relations: [])
+        ])
+        XCTAssertEqual(try AppLibrarySource.fitSummary(source), source)
+        let limit = try RemoteJSON.encoder.encode(source).count / 2
+        let smaller = try AppLibrarySource.fitSummary(source, limit: limit)
+        XCTAssertLessThanOrEqual(try RemoteJSON.encoder.encode(smaller).count, limit)
+        let first = try XCTUnwrap(smaller.chapters.first)
+        XCTAssertEqual(first.paragraphs, source.chapters[0].paragraphs)
+        XCTAssertEqual(first.seconds, 4)
+        XCTAssertEqual(first.frameSeconds, 6)
+        XCTAssertNotNil(NSBitmapImageRep(data: first.jpeg))
+        XCTAssertThrowsError(try AppLibrarySource.fitSummary(source, limit: 10))
+    }
+
     private var bridge: FakeBridge!
     private var source: AppLibrarySource!
 
@@ -34,6 +56,14 @@ final class AppLibrarySourceTests: XCTestCase {
         }
     }
 
+    func testDeviceLocalOnlineBookmarksAreNotFailedMacDownloads() async throws {
+        var link = LibraryItem(title: "Online")
+        link.onlinePlayback = true
+        bridge.records = [HostLibraryRecord(item: link, live: nil, files: [])]
+        let snapshot = try await source.librarySnapshot()
+        XCTAssertTrue(snapshot.items.isEmpty)
+    }
+
     // MARK: Adding
 
     func testThePreviewSaysWhatWouldBePaid() async throws {
@@ -42,6 +72,29 @@ final class AppLibrarySourceTests: XCTestCase {
         XCTAssertEqual(preview.links, [link])
         XCTAssertEqual(preview.paidSteps, [.translation])
         XCTAssertEqual(preview.paidService, "DeepSeek")
+    }
+
+    func testOnlySelectedPhoneExtrasReachTheQueue() async throws {
+        let request = AddRequest(links: [link], output: .burnIn, targetLanguage: "zh-Hans", screenText: true, glosses: true)
+        for screen in [true, false] {
+            for notes in [true, false] {
+                var settings = Fixture.deepSeek()
+                settings.screenTextEnabled = screen
+                settings.screenTextJudgement = .textOnly
+                settings.glossesEnabled = notes
+                bridge.plan = translatingPlan(settings)
+                var omitted = Set<AddPreview.PaidStep>()
+                if !screen { omitted.insert(.screenText) }
+                if !notes { omitted.insert(.glosses) }
+                let selected = request.confirming([.translation, .screenText, .glosses], service: "DeepSeek", excluding: omitted)
+                let result = try await source.add(selected, device: Fixture.device)
+                XCTAssertEqual(result.started, [link])
+                let choice = try XCTUnwrap(bridge.submittedChoices.last)
+                XCTAssertEqual(choice.screenText, screen)
+                XCTAssertEqual(choice.glosses, notes)
+                XCTAssertEqual(choice.targetLanguage, "zh-Hans")
+            }
+        }
     }
 
     func testAPaidAddNeedsTheYesForEveryStep() async throws {
@@ -261,6 +314,80 @@ final class AppLibrarySourceTests: XCTestCase {
         try Data(repeating: 1, count: 129).write(to: videoURL)
         let code = await failureCode { _ = try await self.source.file(id: file.id) }
         XCTAssertEqual(code, .notFound)
+    }
+
+    // MARK: Subtitles
+
+    /// A version with one local-recognition subtitle, its first cue at `start` seconds.
+    private func subtitledItem(in folder: URL, start: Int) throws -> (MoongateCore.LibraryItem, URL) {
+        let root = folder.appendingPathComponent("v1", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let url = root.appendingPathComponent("video.local-asr.en.srt")
+        try Self.srt(start: start).write(to: url, atomically: true, encoding: .utf8)
+        let subtitle = try LibraryArtifact(role: .sourceSubtitle, relativePath: url.lastPathComponent, size: 64)
+        let version = LibraryVersion(number: 1, processing: ProcessingSummary(state: .completed, stage: .complete, progress: 1), artifacts: [subtitle])
+        let item = MoongateCore.LibraryItem(title: "Video", versions: [version])
+        bridge.records = [HostLibraryRecord(item: item, files: [HostArtifactFile(artifact: subtitle, url: url, root: root)])]
+        return (item, url)
+    }
+
+    func testPhoneGetsOnlyVisibleScreenTranslationsEvenBetweenCues() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("video.zh.screen.json")
+        let box = ScreenTextBox(x: 0.15, y: 0.2, width: 0.16, height: 0.06)
+        let screen = ScreenTextDocument(targetLanguage: "zh-Hans", items: [
+            .init(id: "1", start: 2, end: 9, box: box, original: "Award", translation: "年度大奖", decision: .shown, reason: .important),
+            .init(id: "2", start: 12, end: 16, box: box, original: "Logo", translation: "隐藏", decision: .hidden, reason: .watermark)
+        ])
+        try screen.write(to: url)
+        let artifact = try LibraryArtifact(role: .screenText, relativePath: url.lastPathComponent, size: 100)
+        let version = LibraryVersion(number: 1, processing: ProcessingSummary(state: .completed, stage: .complete, progress: 1), artifacts: [artifact])
+        let item = MoongateCore.LibraryItem(title: "Title", versions: [version])
+        bridge.records = [HostLibraryRecord(item: item, files: [.init(artifact: artifact, url: url, root: root)])]
+        let result = try await source.subtitles(itemID: item.id.uuidString)
+        XCTAssertTrue(result.cues.isEmpty)
+        let labels = try XCTUnwrap(result.screenLabels)
+        XCTAssertEqual(labels.map(\.text), ["年度大奖"])
+        let label = try XCTUnwrap(labels.first)
+        XCTAssertTrue(label.visible(at: 2))
+        XCTAssertFalse(label.visible(at: 9))
+    }
+
+    private static func srt(start: Int) -> String {
+        "1\n00:00:0\(start),000 --> 00:00:0\(start + 1),000\nHello there\n"
+    }
+
+    func testThePhoneGetsTheSubtitlesAfterTheMacPutsTheirTimesRight() async throws {
+        let folder = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (item, url) = try subtitledItem(in: folder, start: 5)
+        // The check rewrites the file, as the clock repair does.
+        bridge.subtitleCheck = { _ in try? Self.srt(start: 3).write(to: url, atomically: true, encoding: .utf8) }
+
+        let subtitles = try await source.subtitles(itemID: item.id.uuidString)
+        XCTAssertEqual(bridge.subtitleChecks, 1)
+        XCTAssertEqual(subtitles.cues.first?.start ?? -1, 3, accuracy: 0.001)
+        XCTAssertEqual(subtitles.cues.first?.original, "Hello there")
+    }
+
+    func testASlowTimeCheckDoesNotHoldThePhoneBack() async throws {
+        let folder = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (item, _) = try subtitledItem(in: folder, start: 5)
+        source = AppLibrarySource(
+            bridge: bridge, hostName: "Test Mac", fileIDSalt: Data(repeating: 3, count: 32), probe: MediaProbe(directory: nil),
+            subtitleCheckWait: .milliseconds(100)
+        )
+        bridge.subtitleCheck = { _ in try? await Task.sleep(for: .seconds(3)) }
+
+        let clock = ContinuousClock()
+        let started = clock.now
+        let subtitles = try await source.subtitles(itemID: item.id.uuidString)
+        XCTAssertLessThan(clock.now - started, .seconds(2))
+        // As the files were: the check finishes on its own later.
+        XCTAssertEqual(subtitles.cues.first?.start ?? -1, 5, accuracy: 0.001)
     }
 
     // MARK: Events

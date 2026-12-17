@@ -18,6 +18,8 @@ struct HeroPicture: View {
     /// Kept clear at the bottom for the title and the buttons, so a cover
     /// shown at its own size sits above them.
     var bottomInset: CGFloat = 0
+    /// The home page's silent video over the picture, when it plays.
+    var preview: HeroVideoPreview? = nil
     @State private var frame: HeroFrame?
     @State private var failed = false
     @State private var cover: HeroCover?
@@ -37,7 +39,8 @@ struct HeroPicture: View {
                 // turning the home page's picture never flashes black.
                 cover: cover ?? coverRequest.memoryKey.flatMap { HeroCoverCache.shared.cover(for: $0) },
                 showsCover: failed,
-                bottomInset: bottomInset
+                bottomInset: bottomInset,
+                preview: preview
             )
             .frame(width: area.size.width, height: area.size.height)
             .task(id: HeroFrameRequest(videoFileURL: videoFileURL, pixelWidth: width)) {
@@ -101,6 +104,7 @@ struct HeroPictureLayers: View {
     /// No frame could be read: the cover stands in, at its own size.
     let showsCover: Bool
     var bottomInset: CGFloat = 0
+    var preview: HeroVideoPreview? = nil
 
     var body: some View {
         Color.black
@@ -123,6 +127,12 @@ struct HeroPictureLayers: View {
                     }
                 } else if showsCover, let cover {
                     naturalCover(cover.image)
+                }
+            }
+            .overlay {
+                // Over a wide frame only: a portrait one is shown whole.
+                if let preview, let frame, !frame.isPortrait {
+                    HeroVideoLayer(preview: preview)
                 }
             }
     }

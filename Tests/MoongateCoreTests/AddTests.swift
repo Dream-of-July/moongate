@@ -97,6 +97,36 @@ final class AddTests: XCTestCase {
 
     // MARK: Remembered options
 
+    func testThePanelStartsWithSeparateTranslatedSubtitlesAndRemembersWhatItShows() {
+        var settings = configuredSettings()
+        settings.lastSubtitleMode = ChineseSubtitleMode.burnIn.rawValue
+
+        let first = AddPopoverModel(links: ["https://example.com/a"], settings: settings, defaults: defaults)
+        XCTAssertTrue(first.options.subtitles)
+        XCTAssertFalse(first.options.burnsIn, "Settings' last subtitle mode does not leak in")
+        XCTAssertEqual(first.options.choice, .subtitleFile)
+
+        first.options.burnsIn = true
+        XCTAssertEqual(AddPopoverModel(links: [], settings: settings, defaults: defaults).options.choice, .burnIn)
+
+        first.options.subtitles = false
+        let third = AddPopoverModel(links: [], settings: settings, defaults: defaults)
+        XCTAssertEqual(third.options.choice, .videoOnly)
+        XCTAssertEqual(third.options.targetLanguage, first.options.targetLanguage,
+                       "The language waits for subtitles to come back")
+    }
+
+    func testAddStartsWhatThePanelShows() {
+        let settings = configuredSettings()
+        let popover = AddPopoverModel(links: ["https://example.com/a"], settings: settings, defaults: defaults)
+        popover.options.subtitles = false
+        guard case .start(_, let configuration) = popover.start(settings: settings) else {
+            return XCTFail("Expected a start")
+        }
+        XCTAssertEqual(configuration.subtitleMode, .off)
+        XCTAssertEqual(popover.choice, .videoOnly)
+    }
+
     func testLanguageAndQualityAreRememberedAndFollowSettingsUntilThen() {
         var settings = configuredSettings()
         settings.translationTargetLanguage = "zh-Hant"
@@ -274,20 +304,25 @@ final class AddTests: XCTestCase {
         XCTAssertEqual(adds.entries.count, 2)
     }
 
-    func testTheAddPopoverIsASheetOnAVideosPageAndPlaybackGoesOn() throws {
+    func testAddStaysAnchoredInTheBrowserAndLeavesThePlayerWindowAlone() throws {
         let shell = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/Moongate/Shell/BrowseShell.swift"))
         XCTAssertFalse(shell.contains("asyncAfter(deadline: .now() + 0.35)"), "No more leaving the video to add")
-        // The player has no ＋; a video's page (TV2) has one, so the popover hangs from it there.
-        XCTAssertTrue(shell.contains("addIsSheet = browseHolder.page == .player"))
-        XCTAssertFalse(shell.contains("addIsSheet = !browseHolder.path.isEmpty"))
-        XCTAssertTrue(shell.contains(".sheet(isPresented: addSheetIsPresented) { addContent(isSheet: true) }"))
+        XCTAssertFalse(shell.contains("addIsSheet"))
+        XCTAssertFalse(shell.contains("addSheetIsPresented"))
+        XCTAssertTrue(shell.contains(".popover(isPresented: addIsPresented, arrowEdge: .bottom) { addContent() }"))
+        XCTAssertTrue(shell.contains("player.importVideos ="))
+        XCTAssertFalse(shell.contains("browseHolder.page == .player"))
         XCTAssertTrue(shell.contains("private var adds: AddQueue { workspace.adds }"), "One queue, kept by the workspace")
         let popover = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/Moongate/Add/AddPopover.swift"))
-        XCTAssertTrue(popover.contains(".keyboardShortcut(.cancelAction)"), "A sheet needs its own way out")
+        XCTAssertTrue(popover.contains(".onExitCommand(perform: close)"))
+        XCTAssertFalse(popover.contains("isSheet"))
+        // One button starts it, Return included; the choices are options, not buttons.
+        XCTAssertEqual(popover.components(separatedBy: ".keyboardShortcut(.defaultAction)").count - 1, 1)
+        XCTAssertTrue(popover.contains("popover.start(settings: model.settings)"))
     }
 
     func testAFailedLinkCanBeRetriedOrRemoved() async throws {

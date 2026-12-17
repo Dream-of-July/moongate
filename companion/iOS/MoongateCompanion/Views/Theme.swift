@@ -49,7 +49,20 @@ extension EnvironmentValues {
     /// navigation stack.
     @Entry var itemZoomNamespace: Namespace.ID? = nil
 
+    /// The namespace the bar above the tabs registers in, so the player grows
+    /// out of it when the bar is tapped; set by the root view, which presents
+    /// the player.
+    @Entry var playerZoomNamespace: Namespace.ID? = nil
+
     /// The height of the status bar area at the top of the window, so a
     /// page that runs under the bars knows where they end. Set at the root.
     @Entry var screenTopInset: CGFloat = 0
+
+    /// The window's side strips the system keeps (the folded iPhone has one
+    /// on the right), for a page that runs under them. Set at the root.
+    @Entry var screenSideInsets = EdgeInsets()
+
+    /// The window's full height, bars included, for a picture sized to the
+    /// screen rather than to what the bars leave. Set at the root.
+    @Entry var screenHeight: CGFloat = 0
 }

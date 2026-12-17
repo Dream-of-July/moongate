@@ -170,11 +170,9 @@ struct SubtitleCueLayer: View {
             ) {
                 let fill = appearance.fillRGB
                 let lift = ControlBarClearance.lift(
-                    controlsShown: chrome.map { ControlBarClearance.controlsShown(
-                        pointerInside: $0.pointerInside, movedRecently: $0.pointerMovedRecently,
-                        isPlaying: session.isPlaying
-                    ) } ?? false,
+                    controlsShown: chrome?.controlsShown(isPlaying: session.isPlaying) ?? false,
                     alignsTop: frame.alignsTop,
+                    playerHeight: chrome?.playerHeight ?? proxy.size.height,
                     letterbox: chrome?.bottomLetterbox ?? 0,
                     verticalMargin: frame.verticalMargin
                 )
@@ -241,23 +239,77 @@ struct OutlinedSubtitleLine: View {
 
 // MARK: - The playback bar
 
-/// What the subtitle needs to know about the system's floating playback bar.
-/// AVKit does not say when the bar shows, so it is guessed from the pointer:
-/// over the player and moved lately, or over it while paused.
+/// The window buttons and subtitle clearance follow AVKit's automatic
+/// visibility. A deliberate click overrides it until the pointer moves.
 @MainActor
 @Observable
 final class PlayerChrome {
-    fileprivate(set) var pointerInside = false
-    fileprivate(set) var pointerMovedRecently = false
+    private(set) var pointerInside = false
+    private(set) var pointerMovedRecently = false
+    fileprivate(set) var pointerOverWindowButtons = false
+    var menuIsOpen = false
+    private var hiddenAt: CGPoint?
+    var pictureControlsHidden: Bool { hiddenAt != nil }
     /// Points between the picture's bottom edge and the player's: the letterbox
     /// the bar may sit in without covering the picture.
     fileprivate(set) var bottomLetterbox: Double = 0
+    fileprivate(set) var playerHeight: Double = 0
+
+    @ObservationIgnored private var lastPointer: CGPoint?
+    @ObservationIgnored private var lastMoveAt = Date.distantPast
+    @ObservationIgnored private var wasPlaying = false
+
+    func controlsShown(isPlaying: Bool) -> Bool {
+        !pictureControlsHidden && ControlBarClearance.controlsShown(
+            pointerInside: pointerInside, movedRecently: pointerMovedRecently, isPlaying: isPlaying
+        )
+    }
+
+    /// Ignore trackpad jitter, but never dismiss controls the pointer has
+    /// already left the click location to use.
+    static func isAtClick(_ point: CGPoint, _ click: CGPoint) -> Bool {
+        hypot(point.x - click.x, point.y - click.y) <= 4
+    }
+
+    /// Use screen coordinates. A window moving under a stationary mouse
+    /// (or a full-screen transition) is not a mouse movement.
+    func samplePointer(at point: CGPoint?, isPlaying: Bool, now: Date) {
+        let paused = wasPlaying && !isPlaying
+        wasPlaying = isPlaying
+        if let point {
+            if let hiddenAt, lastPointer == nil || paused || !Self.isAtClick(point, hiddenAt) {
+                self.hiddenAt = nil
+            }
+            if point != lastPointer || paused { lastMoveAt = now }
+        }
+        // Leaving the picture must not remount AVKit's floating bar over the
+        // video. Even a return to the very same point counts as re-entry.
+        lastPointer = point
+        let sample = ControlBarPointer.state(inside: point != nil, lastMoveAt: lastMoveAt, now: now)
+        if pointerInside != sample.inside { pointerInside = sample.inside }
+        if pointerMovedRecently != sample.movedRecently { pointerMovedRecently = sample.movedRecently }
+    }
+
+    func toggleControls(at point: CGPoint, isPlaying: Bool, now: Date, wasShown: Bool? = nil) {
+        let hide = wasShown ?? controlsShown(isPlaying: isPlaying)
+        hiddenAt = hide ? point : nil
+        lastMoveAt = now
+        wasPlaying = isPlaying
+        samplePointer(at: point, isPlaying: isPlaying, now: now)
+    }
 }
 
 /// Keeping bottom subtitles clear of the playback bar. Pure, for tests.
 enum ControlBarClearance {
-    /// The floating bar's height plus its gap to the player's bottom edge.
-    static let height: Double = 76
+    /// AVKit's default floating bar is 100 pt tall. Its bottom gap scales
+    /// with the free height (measured at six player sizes on macOS 26).
+    /// Leave a little space between the glass and the last line of text.
+    static func clearance(for playerHeight: Double) -> Double {
+        let barHeight = 100.0
+        let gap = max(0, playerHeight - barHeight) * 0.2
+        return barHeight + gap + 12
+    }
+
     /// AVKit hides its bar after the pointer rests this long during playback.
     static let restSeconds: Double = 3
 
@@ -267,9 +319,9 @@ enum ControlBarClearance {
 
     /// How far a bottom subtitle rises while the bar shows: only as far as
     /// the bar reaches above its own margin and the letterbox under the picture.
-    static func lift(controlsShown: Bool, alignsTop: Bool, letterbox: Double, verticalMargin: Double) -> Double {
+    static func lift(controlsShown: Bool, alignsTop: Bool, playerHeight: Double, letterbox: Double, verticalMargin: Double) -> Double {
         guard controlsShown, !alignsTop else { return 0 }
-        return max(0, height - max(0, letterbox) - verticalMargin)
+        return max(0, clearance(for: playerHeight) - max(0, letterbox) - verticalMargin)
     }
 }
 
@@ -297,17 +349,19 @@ final class SubtitleOverlayHost: NSView {
     private let hosting: PassthroughHostingView<SubtitleOverlayView>
     private weak var playerView: AVPlayerView?
     private let videoSize: () -> CGSize?
-    /// Followed here, where the pointer is known, and read by the subtitle.
-    let chrome = PlayerChrome()
-    /// The pointer is sampled, not tracked: a tracking area inside AVKit's
-    /// overlay kept the system's playback bar from ever hiding (12-15).
+    /// Followed here, where the pointer is known, and read by the subtitle
+    /// and the player window's own controls.
+    let chrome: PlayerChrome
+    /// Movement comes from the window. The timer covers rest, leaving
+    /// the window and playback changes. A tracking area here would keep
+    /// AVKit's controls showing indefinitely.
     private var pointerTimer: Timer?
-    private var lastPointer: NSPoint?
-    private var lastMoveAt = Date.distantPast
+    var setPictureControlsHidden: ((Bool) -> Void)?
 
     init(playerView: AVPlayerView, session: PlaybackSession, appearance: SubtitleOverlayAppearance,
-         videoSize: @escaping () -> CGSize?) {
+         chrome: PlayerChrome, videoSize: @escaping () -> CGSize?) {
         self.playerView = playerView
+        self.chrome = chrome
         self.videoSize = videoSize
         hosting = PassthroughHostingView(rootView: SubtitleOverlayView(session: session, appearance: appearance))
         hosting.sizingOptions = []
@@ -321,10 +375,7 @@ final class SubtitleOverlayHost: NSView {
         super.viewDidMoveToWindow()
         pointerTimer?.invalidate()
         pointerTimer = nil
-        guard window != nil else {
-            apply(ControlBarPointer.State())
-            return
-        }
+        guard window != nil else { return }
         let timer = Timer(timeInterval: ControlBarPointer.sampleSeconds, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.samplePointer() }
         }
@@ -333,20 +384,34 @@ final class SubtitleOverlayHost: NSView {
     }
 
     private func samplePointer() {
-        guard let window, window.isVisible else {
-            apply(ControlBarPointer.State())
-            return
-        }
-        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        let now = Date()
-        if let lastPointer, lastPointer != point { lastMoveAt = now }
-        lastPointer = point
-        apply(ControlBarPointer.state(inside: bounds.contains(point), lastMoveAt: lastMoveAt, now: now))
+        guard let window, !chrome.menuIsOpen, window.attachedSheet == nil else { return }
+        samplePointer(at: window.mouseLocationOutsideOfEventStream, in: window)
     }
 
-    private func apply(_ state: ControlBarPointer.State) {
-        if chrome.pointerInside != state.inside { chrome.pointerInside = state.inside }
-        if chrome.pointerMovedRecently != state.movedRecently { chrome.pointerMovedRecently = state.movedRecently }
+    /// Observe only boundary changes. Motion within the picture updates
+    /// the unobserved timestamp without repainting the player each frame.
+    func samplePointer(at point: CGPoint, in window: NSWindow) {
+        let overButtons = window.isVisible && PlayerWindowButtons.contains(point, in: window)
+        let inside = overButtons || (window.isVisible && bounds.contains(convert(point, from: nil)))
+        let isPlaying = rootView.session.isPlaying
+        let wasShown = chrome.controlsShown(isPlaying: isPlaying)
+        let wasHidden = chrome.pictureControlsHidden
+        let enteredButton = overButtons && !chrome.pointerOverWindowButtons
+        if chrome.pointerOverWindowButtons != overButtons { chrome.pointerOverWindowButtons = overButtons }
+        chrome.samplePointer(at: inside ? window.convertPoint(toScreen: point) : nil, isPlaying: isPlaying, now: Date())
+        if enteredButton || (!wasShown && chrome.controlsShown(isPlaying: isPlaying)) {
+            // SwiftUI's onChange runs after the event. The first click may
+            // already be queued when the pointer enters the title bar.
+            PlayerWindowButtons.reveal(in: window)
+        }
+        if wasHidden != chrome.pictureControlsHidden {
+            setPictureControlsHidden?(chrome.pictureControlsHidden)
+        }
+    }
+
+    func toggleControls(at screenPoint: CGPoint, wasShown: Bool?) {
+        chrome.toggleControls(at: screenPoint, isPlaying: rootView.session.isPlaying, now: Date(), wasShown: wasShown)
+        setPictureControlsHidden?(chrome.pictureControlsHidden)
     }
 
     @available(*, unavailable)
@@ -370,6 +435,7 @@ final class SubtitleOverlayHost: NSView {
         hosting.frame = SubtitleOverlayFrame.videoRect(videoBounds: videoBounds, videoSize: videoSize(), in: bounds)
         let letterbox = Double(hosting.frame.minY - bounds.minY)
         if chrome.bottomLetterbox != letterbox { chrome.bottomLetterbox = letterbox }
+        if chrome.playerHeight != bounds.height { chrome.playerHeight = bounds.height }
     }
 }
 

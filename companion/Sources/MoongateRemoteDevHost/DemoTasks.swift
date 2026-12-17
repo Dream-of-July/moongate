@@ -5,6 +5,8 @@ import MoongateRemoteCore
 /// to run tasks, so the phone's add sheet, task list and controls can be
 /// checked without the Moongate app. Nothing is downloaded. The first added
 /// link that needs translation stops once to ask for paid confirmation.
+/// While a task runs, its video is in the library as a processing item, as
+/// the Mac lists one, so cards and shelves show the work.
 public final class DemoTaskSource: RemoteHostSource, @unchecked Sendable {
     private let base: FolderSource
     public var hostName: String { base.hostName }
@@ -16,6 +18,7 @@ public final class DemoTaskSource: RemoteHostSource, @unchecked Sendable {
     private var subscribers: [UUID: AsyncStream<RemoteEvent>.Continuation] = [:]
     private var ticker: Task<Void, Never>?
     private var askedForPayment = false
+    private var addedAt: [String: Date] = [:]
 
     public init(base: FolderSource) {
         self.base = base
@@ -23,7 +26,30 @@ public final class DemoTaskSource: RemoteHostSource, @unchecked Sendable {
 
     // MARK: Library, passed through
 
-    public func librarySnapshot() async throws -> LibrarySnapshot { try await base.librarySnapshot() }
+    public func librarySnapshot() async throws -> LibrarySnapshot {
+        let snap = try await base.librarySnapshot()
+        let (working, revision) = lock.withLock { (processingItems(), workRevision()) }
+        guard !working.isEmpty else { return snap }
+        return LibrarySnapshot(revision: snap.revision + "+" + revision, items: working + snap.items)
+    }
+
+    /// The videos being worked on, newest first. Caller holds the lock.
+    private func processingItems() -> [RemoteItem] {
+        tasks.reversed().map { task in
+            let added = addedAt[task.id] ?? Date()
+            let state: RemoteItem.State = task.state == .failed ? .failed : task.attention != nil ? .needsAttention : .processing
+            return RemoteItem(
+                id: "demo-\(task.id)", title: task.title, site: task.site, addedAt: added, updatedAt: added,
+                state: state, stage: task.stage, progress: task.progress
+            )
+        }
+    }
+
+    /// Changes as the work moves, in steps of 2 %, so the phone refetches
+    /// the library about once a second, not on every tick. Caller holds the lock.
+    private func workRevision() -> String {
+        tasks.map { "\($0.id)|\($0.stage.rawValue)|\(Int(($0.progress ?? 0) * 50))" }.joined(separator: ";")
+    }
     public func subtitles(itemID: String) async throws -> RemoteSubtitles { try await base.subtitles(itemID: itemID) }
     public func cover(itemID: String, maxPixelWidth: Int) async throws -> Data { try await base.cover(itemID: itemID, maxPixelWidth: maxPixelWidth) }
     public func file(id: String) async throws -> ServedFile { try await base.file(id: id) }
@@ -79,6 +105,8 @@ public final class DemoTaskSource: RemoteHostSource, @unchecked Sendable {
                     progress: 0, actions: [.pause, .cancel]
                 )
                 task.message = translate ? "translate" : nil
+                task.itemID = "demo-\(task.id)"
+                addedAt[task.id] = Date()
                 tasks.append(task)
             }
         }
@@ -169,7 +197,17 @@ public final class DemoTaskSource: RemoteHostSource, @unchecked Sendable {
     }
 
     private func publish() {
-        let (list, subs) = lock.withLock { (tasks.map { var t = $0; t.message = nil; return t }, Array(subscribers.values)) }
+        let (list, subs, revision) = lock.withLock {
+            (tasks.map { var t = $0; t.message = nil; return t }, Array(subscribers.values), workRevision())
+        }
         for c in subs { c.yield(.tasks(list)) }
+        if revision != lastPublishedRevision {
+            lastPublishedRevision = revision
+            for c in subs { c.yield(.library(revision: "demo:" + revision)) }
+        }
     }
+
+    /// Only touched from `publish`, which the ticker and the handlers call
+    /// one at a time in this dev tool.
+    private var lastPublishedRevision = ""
 }

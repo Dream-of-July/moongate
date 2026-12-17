@@ -241,6 +241,27 @@ final class BackgroundPlaybackConversionTests: XCTestCase {
         XCTAssertEqual(done.resultFiles.map(\.lastPathComponent), ["video.mp4", "video.en.srt", "video.en.zh.srt"])
     }
 
+    func testHardwareDecodableAV1KeepsTheOriginalInBothConversionLanes() async throws {
+        for sequential in [false, true] {
+            let run = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
+            let converter = BGConverter()
+            converter.release.open()
+            let runner = makeRunner(
+                converter: converter, translator: BGTranslator(),
+                cloud: sequential ? BGCloudRecognizer() : nil, folder: run
+            )
+            runner.playbackHardwareDecodes = { $0 == "av1" }
+            let id = enqueue(in: runner, mode: .srtOnly, folder: run)
+            let done = try await until(id, in: runner) { $0.stage == .done }
+            XCTAssertTrue(converter.inputs.isEmpty)
+            XCTAssertFalse(done.isConversionPending)
+            XCTAssertNil(done.playbackConversionNote)
+            XCTAssertEqual(done.resultFiles.map(\.lastPathComponent), ["video.webm", "video.en.srt", "video.en.zh.srt"])
+            assertEveryResultFileExists(done)
+        }
+    }
+
     // MARK: - Failure
 
     /// A conversion that fails behind the translation leaves only its note: the
@@ -797,6 +818,7 @@ final class BackgroundPlaybackConversionTests: XCTestCase {
         )
         engines[ObjectIdentifier(runner)] = engine
         runner.availableCapacity = { _ in nil }
+        runner.playbackHardwareDecodes = { _ in false }
         runner.playbackShape = { url in
             switch (try? String(contentsOf: url, encoding: .utf8)) ?? "" {
             case "hevc": return ("hevc", 3840, 2160)

@@ -4,8 +4,9 @@ import Observation
 
 // MARK: Choice
 
-/// The three ways to add a video. Nothing is chosen until the person picks
-/// one, and the pick is never remembered.
+/// The three ways to add a video. The panel shows the one its own remembered
+/// options make (`AddOptions.choice`); Settings' last subtitle mode never
+/// leaks in. 1, 2 and 3 still start one of them straight away.
 enum AddChoice: Int, CaseIterable, Identifiable {
     case videoOnly = 1
     case subtitleFile = 2
@@ -64,9 +65,11 @@ enum AddChoice: Int, CaseIterable, Identifiable {
 
 // MARK: Remembered options
 
-/// The secondary row: target language, quality, on-screen translation and term
-/// glosses. All are remembered for the next add; until then language and quality
-/// follow Settings and the two switches are off.
+/// What the panel shows: whether to make subtitles, how they are shown,
+/// target language, quality, on-screen translation and term glosses. All are
+/// remembered for the next add; until then subtitles are made, shown
+/// separately (they can be turned off), language and quality follow
+/// Settings, and the two switches are off.
 struct AddOptions: Equatable {
     /// A translation target such as "zh-Hans", or nil for no translation.
     var targetLanguage: String?
@@ -78,7 +81,14 @@ struct AddOptions: Equatable {
     /// only takes effect for a choice that translates, with a service that
     /// can look things up (see `configuration(for:)`).
     var glosses = false
+    /// 字幕: false is 不要字幕, the video only. The language is kept for
+    /// when subtitles are wanted again.
+    var subtitles = true
+    /// 字幕显示: true is 压进画面, false 可开关.
+    var burnsIn = false
 
+    private static let subtitlesKey = "add.subtitles"
+    private static let burnInKey = "add.burnIn"
     private static let languageKey = "add.targetLanguage"
     private static let resolutionKey = "add.resolution"
     private static let screenTextKey = "add.screenText"
@@ -90,6 +100,12 @@ struct AddOptions: Equatable {
     var offersScreenText: Bool { targetLanguage != nil }
     /// Glosses go into the translated subtitles, so they are offered with them too.
     var offersGlosses: Bool { targetLanguage != nil }
+
+    /// The choice the panel's 添加 starts.
+    var choice: AddChoice {
+        guard subtitles else { return .videoOnly }
+        return burnsIn ? .burnIn : .subtitleFile
+    }
 
     static func load(from defaults: UserDefaults, settings: AppSettings) -> Self {
         let language: String?
@@ -104,7 +120,9 @@ struct AddOptions: Equatable {
             targetLanguage: language,
             resolution: resolution,
             screenText: defaults.bool(forKey: screenTextKey),
-            glosses: defaults.bool(forKey: glossesKey)
+            glosses: defaults.bool(forKey: glossesKey),
+            subtitles: defaults.object(forKey: subtitlesKey) as? Bool ?? true,
+            burnsIn: defaults.bool(forKey: burnInKey)
         )
     }
 
@@ -113,6 +131,8 @@ struct AddOptions: Equatable {
         defaults.set(resolution.rawValue, forKey: Self.resolutionKey)
         defaults.set(screenText, forKey: Self.screenTextKey)
         defaults.set(glosses, forKey: Self.glossesKey)
+        defaults.set(subtitles, forKey: Self.subtitlesKey)
+        defaults.set(burnsIn, forKey: Self.burnInKey)
     }
 
     /// The task configuration for a choice, built the way the old sheet
@@ -136,8 +156,8 @@ struct AddOptions: Equatable {
 
 // MARK: Popover
 
-/// One opening of the add popover. A new one is made every time, so nothing
-/// is chosen in advance.
+/// One opening of the add popover. A new one is made every time; what it
+/// shows comes from its own remembered options.
 @MainActor
 @Observable
 final class AddPopoverModel {
@@ -169,7 +189,8 @@ final class AddPopoverModel {
     var options: AddOptions {
         didSet { if options != oldValue { options.save(to: defaults) } }
     }
-    /// The choice being started. Always nil when the popover opens.
+    /// The choice being started. Always nil when the popover opens (the
+    /// options only say what 添加 would start).
     private(set) var choice: AddChoice?
     /// Set when a pick needed translation that is not set up.
     private(set) var translationProblem: String?
@@ -224,6 +245,11 @@ final class AddPopoverModel {
         let added = ViewModel.extractURLs(from: text).filter { !existing.contains($0) }
         guard !added.isEmpty else { return }
         linkText = (existing + added).joined(separator: "\n")
+    }
+
+    /// 添加: starts what the options show.
+    func start(settings: AppSettings) -> Pick {
+        pick(options.choice, settings: settings)
     }
 
     /// `settings` should already carry the credentials, so the translation

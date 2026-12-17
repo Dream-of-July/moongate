@@ -130,7 +130,11 @@ final class LoginDetectionTests: XCTestCase {
         if case .siteCookieRequired(let site, let url, let reason) = error {
             XCTAssertEqual(site, "missav.live")
             XCTAssertEqual(url, "https://missav.live/cn/hublk-074")
-            XCTAssertTrue(reason.contains("浏览器验证"))
+            XCTAssertEqual(reason, CoreL10n.text(
+                en: "The site didn’t return the real video page. Open the page here, finish any verification, then try again.",
+                zhHans: "网站没有返回真正的视频页面。请在这里打开页面，完成浏览器验证后再试。",
+                zhHant: "網站沒有回傳真正的影片頁面。請在這裡打開頁面，完成瀏覽器驗證後再試。"
+            ))
         } else {
             XCTFail("generic webpage 404 should offer site cookie verification, actual: \(String(describing: error))")
         }
@@ -191,7 +195,7 @@ final class LoginDetectionTests: XCTestCase {
         XCTAssertFalse(isSiteCookieRequired(error))
     }
 
-    func testBilibili412WithSavedCookiesKeepsRiskControlHint() {
+    func testBilibili412WithSavedCookiesKeepsRiskControlHint() throws {
         let stderr = "ERROR: [BiliBili] BV1: Unable to download JSON metadata: HTTP Error 412: Precondition Failed"
         let loginError = YtDlpEngine._testLoginRequired(
             stderr: stderr,
@@ -200,9 +204,13 @@ final class LoginDetectionTests: XCTestCase {
         )
         XCTAssertFalse(isSiteCookieRequired(loginError))
 
-        let riskMessage = YtDlpEngine._testRiskControlMessage(stderr: stderr, host: "www.bilibili.com")
-        XCTAssertNotNil(riskMessage)
-        XCTAssertTrue(riskMessage?.contains("暂时拒绝了请求") == true)
+        let riskMessage = try XCTUnwrap(YtDlpEngine._testRiskControlMessage(stderr: stderr, host: "www.bilibili.com"))
+        XCTAssertTrue(riskMessage.hasPrefix(CoreL10n.text(
+            en: "Bilibili is refusing requests for now (412)",
+            zhHans: "哔哩哔哩暂时拒绝了请求（412）",
+            zhHant: "嗶哩嗶哩暫時拒絕了請求（412）"
+        )), riskMessage)
+        XCTAssertTrue(riskMessage.contains("10–30"), riskMessage)
     }
 
     func testPlainNetworkErrorIsNeitherLoginNorRisk() {

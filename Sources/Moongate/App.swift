@@ -32,6 +32,7 @@ struct MoongateApp: App {
             ContentView(model: model)
                 .environmentObject(localizer)
                 .environmentObject(remote)
+                // Dark like every window of the app: `AppAppearance`.
                 .background(WindowAccessor())
                 .onAppear {
                     appDelegate.model = model
@@ -99,7 +100,9 @@ struct MoongateApp: App {
                     key: "f",
                     modifiers: .command,
                     opensMainWindow: true,
-                    isEnabled: !rootFlowIsBusy
+                    isEnabled: !rootFlowIsBusy,
+                    // In the player window Find searches its transcript.
+                    inPlayerWindow: { $0.presentSearch() }
                 )
             }
             // 显示：系统标准的显示/隐藏边栏（⌃⌘S）；主窗口自带的显示菜单项（含检查器 ⌥⌘I）和「视频」菜单。
@@ -133,6 +136,23 @@ struct MoongateApp: App {
         // 和 SettingsView 的 frame 同一组数：宽度固定，高度 480–720。
         .defaultSize(width: Layout.settingsWidth, height: Layout.settingsIdealHeight)
         .windowResizability(.contentSize)
+
+        // The one window every video plays in (`PlayerWindowModel`): no title
+        // bar over the picture, no toolbar, the content under the window's
+        // buttons. It opens only when something plays, never at launch, and
+        // its frame is kept by the window itself (`PlayerWindowAccessor`).
+        Window(localizer.t(L.Playback.windowTitle), id: PlayerWindowScene.id) {
+            PlayerWindowRoot(model: model, playerWindow: .shared)
+                .environmentObject(localizer)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
+        .restorationBehavior(.disabled)
+        .defaultLaunchBehavior(.suppressed)
+        .defaultWindowPlacement { _, context in
+            let frame = PlayerWindowModel.shared.placement(in: context.defaultDisplay.visibleRect)
+            return WindowPlacement(frame.origin, size: frame.size)
+        }
     }
 
     /// 登录、组件安装或本机识别面板正占着主窗口时，新建下载和查找都没有意义。
@@ -152,10 +172,17 @@ private struct WorkspaceCommandButton: View {
     /// 主窗口被隐藏或最小化时先把它带回来。
     let opensMainWindow: Bool
     let isEnabled: Bool
+    /// 播放器窗口在最前时改做这件事，不去主窗口。
+    var inPlayerWindow: ((PlayerWindowModel) -> Void)? = nil
     @Environment(\.openWindow) private var openWindow
+    @FocusedValue(\.browseCommandTarget) private var target
 
     var body: some View {
         Button(title) {
+            if let inPlayerWindow, let player = target?.player {
+                inPlayerWindow(player)
+                return
+            }
             if opensMainWindow {
                 if AppWorkspaceCommand.libraryCommands.contains(command) {
                     AppWorkspaceCommand.pendingLibraryCommand = command
@@ -353,12 +380,11 @@ private func abortAllTasks(_ model: ViewModel) {
 }
 
 /// 把 window.delegate 接到 Coordinator：关闭按钮只隐藏主窗口，任务继续进行。
-/// 主窗口也在这里固定成深色（`MainWindowAppearance`）。
 struct WindowAccessor: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSView {
-        let view = MainWindowAppearanceView()
+        let view = NSView()
         DispatchQueue.main.async {
             if let window = view.window { context.coordinator.adopt(window) }
         }
@@ -379,7 +405,6 @@ struct WindowAccessor: NSViewRepresentable {
 
         func adopt(_ window: NSWindow) {
             window.delegate = self
-            MainWindowAppearance.apply(to: window)
             presenter.attach(window)
         }
 
@@ -415,27 +440,22 @@ struct WindowAccessor: NSViewRepresentable {
     }
 }
 
-/// D2 (12-16): the main window is always dark, whatever the system's
-/// appearance, as HIG allows an app made for watching video. Only this
-/// window: the app keeps the system's appearance, so the Settings window and
-/// the About panel follow it. Sheets, popovers and menus opened from the main
-/// window inherit its appearance from AppKit.
+/// D2 (12-16): every window of the app is dark, whatever the system's
+/// appearance, as HIG allows an app made for watching video: the main
+/// window, the player window, Settings, the About panel, Sparkle's update
+/// windows, alerts and the open and save panels. Set once on the app at
+/// launch, before SwiftUI makes the first window, so none ever draws a
+/// light frame; windows, sheets, popovers and menus inherit it from AppKit,
+/// so nothing else sets an appearance. (The main window alone was dark
+/// before: its own appearance did not last, as SwiftUI resets it from the
+/// scene, and the scene's color scheme preference reached that window only.)
 @MainActor
-enum MainWindowAppearance {
+enum AppAppearance {
     static let name: NSAppearance.Name = .darkAqua
 
-    static func apply(to window: NSWindow) {
-        guard window.appearance?.name != name else { return }
-        window.appearance = NSAppearance(named: name)
-    }
-}
-
-/// Darkens the window as the view joins it, before the window first draws,
-/// so a light system never shows a light frame at launch.
-final class MainWindowAppearanceView: NSView {
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        super.viewWillMove(toWindow: newWindow)
-        if let newWindow { MainWindowAppearance.apply(to: newWindow) }
+    static func apply(to app: NSApplication) {
+        guard app.appearance?.name != name else { return }
+        app.appearance = NSAppearance(named: name)
     }
 }
 
@@ -452,6 +472,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var remote: RemoteHostController?
     private var keepAwake: QueueKeepAwake?
     private var dockProgress: DockProgressController?
+
+    /// Before SwiftUI opens the first window, so the first frame is dark.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        AppAppearance.apply(to: NSApp)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 必须在启动完成前设好，App 没运行时点的通知才收得到。无 bundle id 的环境原因同下。

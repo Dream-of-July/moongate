@@ -466,7 +466,7 @@ private func stripNonSpeechMarkers(_ text: String) -> String {
             line = noteRegex.stringByReplacingMatches(
                 in: line, range: NSRange(line.startIndex..., in: line), withTemplate: " ")
         }
-        line = stripSpeakerChangeMarkers(line)
+        line = CaptionSpeakerLabel.dialogue(stripSpeakerChangeMarkers(line))
         let cleaned = collapseSubtitleWhitespace(line)
         return cleaned.isEmpty ? nil : cleaned
     }
@@ -3168,7 +3168,8 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         targetLanguageDisplayName: String,
         sourceLanguageCode: String? = nil,
         advice: TranslationPromptAdvice? = nil,
-        hasLyricsReference: Bool = false
+        hasLyricsReference: Bool = false,
+        notes: TranslationPromptNotes? = nil
     ) -> String {
         // 点名源语言能让模型针对日语/韩语等谓语后置、修饰语前置的语言主动调整语序；未知源语言时退回不点名的措辞。
         // 管线/文件名确定的源语言优先；缺值时用第一层规划判定的 advice.sourceLanguageCode 兜底点名。
@@ -3194,6 +3195,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         2) 一句话被拆到多行时，先在心里组成完整自然的译句，再按原行数在目标语言的自然停顿处切回各行；不要让某行停在「你的」「被你」这类悬空成分，也不要让某行变成没有主语或中心词的残句。当一句的谓语/动词落在靠后的行时，前面的行只翻译修饰语或状语，不要提前把动词译出来、造成相邻行重复同一个动作。
         3) 数字、百分比、单位、版本号和型号要按完整表达理解。若相邻行把小数或单位拆开，如「99.」+「8%」、「0.」+「1%」、「Sun's」+「energy」，译文要合成自然中文，不要翻成「99点」/「8%」两段，也不要让某行停在「太阳的」。
         4) 口语自然、简洁，保留专有名词；只翻译原文已有的信息，不增不减。
+        5) 每行字幕只在说到这一行原文时显示：每行译文只写这一行原文已经说出的内容。不要把后面几行才说到的内容（尤其是下一行的谓语、结论或新起的一句话）提前写进前面的行；调整语序时，宁可把前一行的内容挪到后一行，也不要把后一行的内容挪到前一行。前一行因此只剩修饰语、状语或半句时，就让它短一点。
         """
         // 日语源语言额外给重排范例：抽象规则对弱模型不够稳，用具体「日文→自然中文」示例压制"逐行硬贴原文语序"的倒退。
         if TranslationLanguage.normalizedScript(resolvedSourceLanguageCode ?? "") == "ja" {
@@ -3206,6 +3208,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
             日语谐音梗、双关和祭典/动漫专名：先理解原词，再翻成自然中文。无法做出等效中文谐音时，保留原词并给短意译，不要硬改成无关词；例如「チョコバナナ」「ソースせんべい」「くじ引きやろう」要按食物/活动语境处理。
             """
         }
+        if let notes { prompt += notes.promptText }
         guard let advice else {
             return hasLyricsReference ? prompt + "\n\n" + LyricsTranslationContext.systemRule : prompt
         }
@@ -3223,7 +3226,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
             prompt += "\n翻译注意：\n" + advice.translationNotes.map { "- \($0)" }.joined(separator: "\n")
         }
         let profile = advice.preset.profile
-        prompt += "\n这些上下文只用于理解人物、专名、场景和主题；不要把上下文里没有对应原文的信息加进译文。仍按编号逐行输出、行数不变，但允许在相邻同句的行之间按上面的自然语序要求重新分配文字。先通读整段上下文再逐编号翻译，不要因为字幕被切成多行就丢失数字、主谓关系、角色称呼或歌词的上下文承接。"
+        prompt += "\n这些上下文只用于理解人物、专名、场景和主题；不要把上下文里没有对应原文的信息加进译文。仍按编号逐行输出、行数不变，但允许在相邻同句的行之间按上面的自然语序要求重新分配文字（只往后挪，见第 5 条）。先通读整段上下文再逐编号翻译，不要因为字幕被切成多行就丢失数字、主谓关系、角色称呼或歌词的上下文承接。"
         prompt += "\n类型策略：\(profile.translationGuidance)"
         prompt += "\n质量锚点：\(profile.qualityAnchors.joined(separator: "、"))。"
         if hasLyricsReference { prompt += "\n\n" + LyricsTranslationContext.systemRule }
@@ -3271,7 +3274,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         timingProfile 必须服务后续确定性分段：普通讲话用 speech，歌曲/歌词用 lyrics，日语歌曲/歌词用 japaneseLyrics，动漫/动画对白用 anime。J-pop/MV/现场演唱若是日语歌词，asrHints.disablePromptContext、preferVAD、suppressIntroHallucination 优先为 true。
         preset 必须从下列类型中选择最贴近的一个；无法高置信判断时选 general：
         \(translationPresetPlanningHints)
-        安全边界：你只做判断和规划，不能直接写时间轴，不能覆盖 local-ASR 源字幕，不能修改、增删或伪造源字幕文字；不要把自动翻译字幕当作源语言真相。terms / characters / translationNotes 只放字幕里出现或能高置信识别的信息，不确定官方译名时保留原文写法并说明不确定；判断不了的字段写 unknown 或空数组。
+        安全边界：你只做判断和规划，不能直接写时间轴，不能覆盖 local-ASR 源字幕，不能修改、增删或伪造源字幕文字；不要把自动翻译字幕当作源语言真相。terms / characters / translationNotes 只放字幕里出现或能高置信识别的信息，不确定官方译名时保留原文写法并说明不确定；给了视频信息时，人名、团体名、作品名用视频信息里的写法，并写明识别稿里的同音写法（如「夜遊び」「よあそび」读作 YOASOBI 时写「YOASOBI：团体名，识别稿写作夜遊び/よあそび」），视频信息里没有的名字不要自己补；判断不了的字段写 unknown 或空数组。
         """
     }
 
@@ -3344,6 +3347,31 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         // 平台自动字幕（YouTube 等）维持原行为，仅在 smart 开启时才重分段，避免影响既有路径与成本。
         let isLocalASRSource = srtFile.lastPathComponent.lowercased().contains(".local-asr.")
         cues = Self.sanitizedSourceCuesForTranslation(cues, sourceLanguageCode: context.sourceLanguage)
+        // Names as the video's information spells them (YOASOBI, Ayase, ikura). The spellings
+        // recognition used are listed for the model first; then the lines it reads get the
+        // video's spelling where the evidence is strong (see SubtitleNameSpelling).
+        // Only for a transcript in Chinese, Japanese or Korean: there a Latin word of the title
+        // stands out as a name. In an English transcript every word of the title is also an
+        // ordinary word ("Maybe", "HOW TO"), so no list and no unification; the title and the
+        // channel still reach the prompt as they are.
+        let videoNames = Self.isCJKHeavy(cues)
+            ? SubtitleNameSpelling.names(
+                title: context.videoTitle,
+                channel: context.videoChannel,
+                description: context.videoDescription
+            )
+            : []
+        let nameReader = videoNames.isEmpty ? nil : SubtitleNameSpelling.systemNormalizer
+        let nameVariants = SubtitleNameSpelling.variants(in: cues.map(\.text), names: videoNames, normalizer: nameReader)
+        if !videoNames.isEmpty {
+            cues = cues.map { cue in
+                SubtitleCue(
+                    index: cue.index, start: cue.start, end: cue.end,
+                    text: SubtitleNameSpelling.unifyBeforeTranslation(cue.text, names: videoNames, normalizer: nameReader),
+                    sourceFragments: cue.sourceFragments
+                )
+            }
+        }
         var advice = try await makeTranslationPromptAdvice(cues: cues, context: context, lyricsReference: lyrics)
         if advice == nil, isLocalASRSource {
             advice = Self.localASRLyricsFallbackAdvice(fileName: srtFile.lastPathComponent, cues: cues, context: context)
@@ -3358,6 +3386,18 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                 preset: advice?.preset ?? .general
             )
             cues = reseg
+        }
+        // A line of one or two words that a pause cut off ("in", then "weapons of mass
+        // destruction, right?") is read with the line it belongs to before it is translated:
+        // alone it is a second long and its clause's translation lands on it or on the line
+        // before. Machine transcripts only (recognition, a platform's automatic captions): a
+        // person's subtitles keep their lines, and so do song lyrics and text without spaces.
+        if isLocalASRSource || sourceLooksLikeAutoCaption,
+           advice?.preset != .songLyrics,
+           lyrics == nil,
+           !Self.isCJKHeavy(cues),
+           !(isLocalASRSource && Self.looksLikeLocalASRLyrics(fileName: srtFile.lastPathComponent, cues: cues, context: context)) {
+            cues = StrandedWords.merge(cues)
         }
 
         // Reference lyrics: a cue that reads almost the same as a lyric line takes its
@@ -3396,6 +3436,13 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                     try await control?.gate()
                     let range = chunkRanges[nextChunk]
                     nextChunk += 1
+                    let notes = TranslationPromptNotes.forChunk(
+                        range,
+                        of: allCues,
+                        videoTitle: context.videoTitle,
+                        videoChannel: context.videoChannel,
+                        names: nameVariants
+                    )
                     group.addTask {
                         let mapping = try await self.translateChunk(
                             allCues[range],
@@ -3403,6 +3450,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                             context: context,
                             advice: passAdvice,
                             lyrics: chunkReferences.map { $0[range.lowerBound] ?? .init(block: nil, echoKeys: []) },
+                            notes: notes,
                             depth: 0
                         )
                         return (range, mapping)
@@ -3448,6 +3496,32 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
             translatedLines = try await translateAllCues(
                 advice: Self.sourceLeakageRetryAdvice(base: advice, context: context)
             )
+        }
+
+        // Names, now that each line's translation is known: a recognized word that reads as a
+        // name the translation of that line uses takes the video's spelling, and so does a
+        // recognized spelling the translation copied.
+        if !videoNames.isEmpty {
+            for cueIndex in cues.indices {
+                // A line that took its text from reference lyrics keeps the lyrics' words.
+                if lyricsContext?.alignment.corrections[cueIndex] != nil { continue }
+                let line = translatedLines[cueIndex]
+                // The translation first: the recognized line follows the names it then uses.
+                let translation = line.usedSourceFallback
+                    ? nil
+                    : SubtitleNameSpelling.unifyTranslation(
+                        line.text, names: videoNames, variants: nameVariants, normalizer: nameReader)
+                let source = SubtitleNameSpelling.unifyAfterTranslation(
+                    source: cues[cueIndex].text,
+                    translation: translation,
+                    names: videoNames,
+                    variants: nameVariants,
+                    normalizer: nameReader
+                )
+                cues[cueIndex].text = source
+                translatedLines[cueIndex] = translation.map { (text: $0, usedSourceFallback: false) }
+                    ?? (text: source, usedSourceFallback: true)
+            }
         }
 
         // Readability pass: now that the translated length is known, give short cues
@@ -3677,6 +3751,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         context: TranslationContext,
         advice: TranslationPromptAdvice?,
         lyrics: LyricsTranslationContext.ChunkReference? = nil,
+        notes: TranslationPromptNotes? = nil,
         depth: Int
     ) async throws -> [Int: String] {
         if Task.isCancelled { throw MoongateError.cancelled }
@@ -3694,6 +3769,18 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         var userContent = chunk.enumerated().map { offset, cue in
             "\(startNumber + offset)|\(Self.flattened(cue.text))"
         }.joined(separator: "\n")
+        #if os(macOS)
+        if !Conversation.current.isEmpty {
+            let hints = chunk.enumerated().compactMap { offset, cue -> String? in
+                guard let start = srtTimeToSeconds(cue.start), let end = srtTimeToSeconds(cue.end),
+                      let voice = Conversation.speaker(Conversation.current, from: start, to: end) else { return nil }
+                return "\(startNumber + offset)=\(voice)"
+            }
+            if !hints.isEmpty {
+                userContent = "Voice groups by line for pronouns and tone only. Never print group labels. " + hints.joined(separator: ", ") + "\n" + userContent
+            }
+        }
+        #endif
         if let block = lyrics?.block {
             userContent = LyricsTranslationContext.userContent(block: block, numberedLines: userContent)
         }
@@ -3704,7 +3791,8 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                 targetLanguageDisplayName: context.targetLanguageDisplayName,
                 sourceLanguageCode: context.sourceLanguage,
                 advice: advice,
-                hasLyricsReference: lyrics != nil
+                hasLyricsReference: lyrics != nil,
+                notes: notes
             ),
             userContent: userContent,
             maxTokens: 8000,
@@ -3722,6 +3810,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                 context: context,
                 advice: advice,
                 lyrics: lyrics,
+                notes: notes,
                 depth: depth + 1
             )
             let second = try await translateChunk(
@@ -3730,6 +3819,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                 context: context,
                 advice: advice,
                 lyrics: lyrics,
+                notes: notes,
                 depth: depth + 1
             )
             merged.merge(second) { _, new in new }
@@ -3758,6 +3848,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                     context: context,
                     advice: advice,
                     lyrics: lyrics,
+                    notes: notes,
                     depth: depth + 1
                 )
                 let second = try await translateChunk(
@@ -3766,6 +3857,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                     context: context,
                     advice: advice,
                     lyrics: lyrics,
+                    notes: notes,
                     depth: depth + 1
                 )
                 merged.merge(second) { _, new in new }
@@ -3777,7 +3869,8 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                 currentMap: map,
                 context: context,
                 advice: advice,
-                lyrics: lyrics
+                lyrics: lyrics,
+                notes: notes
             )
         }
         return map
@@ -3789,7 +3882,8 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         currentMap: [Int: String],
         context: TranslationContext,
         advice: TranslationPromptAdvice?,
-        lyrics: LyricsTranslationContext.ChunkReference? = nil
+        lyrics: LyricsTranslationContext.ChunkReference? = nil,
+        notes: TranslationPromptNotes? = nil
     ) async throws -> [Int: String] {
         var repaired = currentMap
         for (offset, cue) in chunk.enumerated() {
@@ -3809,7 +3903,11 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                         targetLanguageDisplayName: context.targetLanguageDisplayName,
                         sourceLanguageCode: context.sourceLanguage,
                         advice: advice,
-                        hasLyricsReference: lyrics != nil
+                        hasLyricsReference: lyrics != nil,
+                        // One line on its own: only what the video is and how it spells names.
+                        notes: notes.map {
+                            TranslationPromptNotes(videoTitle: $0.videoTitle, videoChannel: $0.videoChannel, names: $0.names)
+                        }
                     ),
                     userContent: userContent,
                     maxTokens: 1200,
@@ -3846,6 +3944,12 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         let summarySettings = settings.applyingTranslationConfig(config)
         var userContent = """
         目标译文语言：\(context.targetLanguageDisplayName)
+        """
+        if let videoInfo = Self.plannerVideoInfo(context) {
+            userContent += "\n" + videoInfo
+        }
+        userContent += """
+
         字幕内容分析样本：
         \(sample)
         """
@@ -3865,6 +3969,24 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         }
         return advice
     }
+
+    /// The video's title, channel and the start of its description, for the planner: how the
+    /// names it lists in terms / characters are really spelled.
+    static func plannerVideoInfo(_ context: TranslationContext) -> String? {
+        var lines: [String] = []
+        if let title = TranslationPromptNotes.info(context.videoTitle) { lines.append("视频标题：\(title)") }
+        if let channel = TranslationPromptNotes.info(context.videoChannel) { lines.append("频道：\(channel)") }
+        if let description = context.videoDescription?.trimmingCharacters(in: .whitespacesAndNewlines), !description.isEmpty {
+            let excerpt = description.count > plannerDescriptionLength
+                ? String(description.prefix(plannerDescriptionLength)) + "…"
+                : description
+            lines.append("视频简介（节选）：\n\(excerpt)")
+        }
+        guard !lines.isEmpty else { return nil }
+        return "视频信息（人名、团体名、作品名的写法以这里为准；识别稿常写成同音的假名或汉字）：\n" + lines.joined(separator: "\n")
+    }
+
+    private static let plannerDescriptionLength = 600
 
     private static var translationPresetPlanningHints: String {
         TranslationPromptPreset.allCases
@@ -4087,6 +4209,9 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
     // 与 Windows SrtTools/ConfiguredTranslator 的 ResegmentForReadability 同构。
 
     private static let resegmentChunkCues = 25        // 单次请求最多原始 cue 数（在 cue 边界切块）
+    /// 非歌词断句也要逐字保留：识别稿常有同音错写、口吃重复和切在词中间的碎片，模型一「纠正」，
+    /// 这一块就对不齐、退回原来的碎句（歌词的断句指引里已有同样的要求）。
+    static let verbatimSegmentationRule = "务必逐字保留原文的每一个字（假名、汉字、字母和数字都不能改），只能添加标点和断行；即使看到疑似错字、同音错写、口吃重复或被切开的半个词，也照原样保留，不要纠正、补字或删字（一旦改字，这一段的重新断行会因对不齐被放弃，反而退回更碎的断行）。"
     private static let resegmentMaxSegmentSeconds = 6.0 // 单条安全时长上限：超过且 token 足够多才再切
     private static let resegmentMinSplitTokens = 6      // 只有 token 数达到此值的段才按时长再切
     private static let resegmentMinSegmentSeconds = 3.0 // 合并判据：时长 < 此秒数
@@ -4308,7 +4433,7 @@ extension ConfiguredTranslator {
         let transcript = (start..<(start + count))
             .map { Self.flattened(cues[$0].text) }
             .joined(separator: " ")
-        let instruction = preset.profile.segmentationGuidance
+        let instruction = preset.profile.segmentationGuidance + (preset == .songLyrics ? "" : Self.verbatimSegmentationRule)
         let system = """
         \(instruction)
         待断句文本：
@@ -4414,30 +4539,166 @@ extension ConfiguredTranslator {
             return cues
         }
 
-        // 2) 展平原始 token，并把所有句子的 token 顺序拼接，逐 token 严格对齐。
+        // 2) 逐块对齐：每块的句子只和这一块原 cue 的 token 比，对得上的块重分段，对不上的块
+        //    原样保留这几条原 cue。块本来就在 cue 边界切开，两种块首尾相接不会错位。
+        //    此前是整段视频一起对齐：一次请求里模型改了一个字（纠正同音字、删口吃），几十次
+        //    请求的结果全部作废，长视频的重分段几乎从不生效，翻译拿到的仍是切在词中间的碎句。
         //    CJK（中日韩，词间无空格）按字符对齐；其它语言按空白切词——否则无空格语言整条
-        //    只算一个 token，模型重新断句后必然对不上而整体回退（这是此前日文重分段不生效的根因）。
+        //    只算一个 token，模型重新断句后必然对不上而整体回退。
         let cjk = Self.isCJKHeavy(cues)
-        let flat = Self.flattenCueTokens(cues, start: 0, count: cues.count, cjk: cjk)
+        var result: [SubtitleCue] = []
+        var resegmentedChunks = 0
+        for chunk in chunkRanges {
+            let original = Array(cues[chunk.start..<(chunk.start + chunk.count)])
+            guard let rebuilt = Self.alignedChunk(
+                cues, start: chunk.start, count: chunk.count,
+                sentences: chunkSentences[chunk.index] ?? [], cjk: cjk
+            ) else {
+                result += original
+                continue
+            }
+            resegmentedChunks += 1
+            result += rebuilt
+        }
+        guard resegmentedChunks > 0 else {
+            Self.resegmentLog("对齐失败（\(chunkRanges.count) 块都对不上），保留原 \(cues.count) 条字幕")
+            return cues
+        }
+        // 重排 index；块与块相接处时间保持单调（结束不晚于下一条开始）。
+        for position in result.indices {
+            var end = result[position].end
+            if position + 1 < result.count,
+               let endSeconds = srtTimeToSeconds(end),
+               let nextStart = srtTimeToSeconds(result[position + 1].start),
+               endSeconds > nextStart {
+                end = result[position + 1].start
+            }
+            result[position] = SubtitleCue(
+                index: position + 1,
+                start: result[position].start,
+                end: end,
+                text: result[position].text,
+                sourceFragments: result[position].sourceFragments
+            )
+        }
+        Self.resegmentLog("生效：\(resegmentedChunks)/\(chunkRanges.count) 块，\(cues.count) 条 → \(result.count) 条整句")
+        return result
+    }
+
+    /// One chunk's sentences, aligned token for token with the chunk's own cues and cut into
+    /// timed segments; nil when they do not align (the model changed, added or dropped a word).
+    fileprivate static func alignedChunk(
+        _ cues: [SubtitleCue],
+        start: Int,
+        count: Int,
+        sentences: [String],
+        cjk: Bool
+    ) -> [SubtitleCue]? {
+        let flat = flattenCueTokens(cues, start: start, count: count, cjk: cjk)
         var sentenceTokenCounts: [Int] = []
         var alignedNorms: [String] = []
         for sentence in sentences {
-            let toks = Self.alignmentUnits(sentence, cjk: cjk)
+            let toks = alignmentUnits(sentence, cjk: cjk)
             sentenceTokenCounts.append(toks.count)
-            alignedNorms += toks.map(Self.normalizeAlignToken)
+            alignedNorms += toks.map(normalizeAlignToken)
         }
-        // 对齐校验：句子拼接后的 token 必须与原 token 序列逐一一致；不一致则放弃重分段。
-        guard alignedNorms.count == flat.count,
-              !zip(alignedNorms, flat).contains(where: { $0 != $1.norm }) else {
-            Self.resegmentLog("对齐失败（原 \(flat.count) token vs 模型 \(alignedNorms.count) token），保留原 \(cues.count) 条字幕")
-            return cues
+        // 对齐校验：句子拼接后的 token 必须与这一块原 token 序列逐一一致。
+        guard !flat.isEmpty else { return nil }
+        if alignedNorms.count != flat.count || zip(alignedNorms, flat).contains(where: { $0 != $1.norm }) {
+            // 有空格的语言里，模型常顺手删口吃（"I I think"）或并词（"open AI" → "OpenAI"），
+            // 一处就让整块退回自动字幕按时间窗切的碎句，下一句的句头挂在上一行末尾。改动很少时
+            // 按最长公共子序列把每句的切点落回原 token，时间仍只取原 token 的时间。
+            guard !cjk,
+                  let counts = tolerantSentenceCounts(flat: flat, sentenceNorms: sentences.map { alignmentUnits($0, cjk: false).map(normalizeAlignToken) }) else {
+                resegmentLog("第 \(start + 1)–\(start + count) 条对齐失败（原 \(flat.count) token vs 模型 \(alignedNorms.count) token），这几条保留原样")
+                return nil
+            }
+            resegmentLog("第 \(start + 1)–\(start + count) 条模型改了少量词，按容错对齐重分段")
+            let segments = buildSegments(cues, flat: flat, sentences: sentences, counts: counts)
+            return finalizeSegments(cues, flat: flat, segments: segments)
         }
-
         // 3) 切段 → 4) 合并/拆分/重排。
-        let segments = Self.buildSegments(cues, flat: flat, sentences: sentences, counts: sentenceTokenCounts)
-        let result = Self.finalizeSegments(cues, flat: flat, segments: segments)
-        Self.resegmentLog("生效：\(cues.count) 条 → \(result.count) 条整句")
-        return result
+        let segments = buildSegments(cues, flat: flat, sentences: sentences, counts: sentenceTokenCounts)
+        return finalizeSegments(cues, flat: flat, segments: segments)
+    }
+
+    /// At most this share of a chunk's words may differ between the model's sentences and
+    /// the cues (a removed stutter, two words joined) for its sentence cuts still to be used.
+    static let resegmentTolerance = 0.1
+
+    /// How many of the chunk's own tokens each sentence covers, when the model changed only
+    /// a few words: the sentences are matched to the tokens by their longest common
+    /// subsequence, and each cut falls where the matched words say. Nil when more than
+    /// `resegmentTolerance` of either side is unmatched, or a sentence would get no token.
+    fileprivate static func tolerantSentenceCounts(flat: [FlatToken], sentenceNorms: [[String]]) -> [Int]? {
+        let original = flat.map(\.norm)
+        var model: [String] = []
+        var sentenceOf: [Int] = []
+        for (s, norms) in sentenceNorms.enumerated() {
+            model += norms
+            sentenceOf += Array(repeating: s, count: norms.count)
+        }
+        let n = original.count, m = model.count
+        guard n > 0, m > 0 else { return nil }
+        // LCS table, then the matched pairs walked from the start.
+        var table = Array(repeating: Array(repeating: 0, count: m + 1), count: n + 1)
+        for i in stride(from: n - 1, through: 0, by: -1) {
+            for j in stride(from: m - 1, through: 0, by: -1) {
+                table[i][j] = original[i] == model[j] ? table[i + 1][j + 1] + 1 : max(table[i + 1][j], table[i][j + 1])
+            }
+        }
+        let matched = table[0][0]
+        guard Double(n - matched) <= Double(n) * resegmentTolerance,
+              Double(m - matched) <= Double(m) * resegmentTolerance else { return nil }
+        var pairs: [(orig: Int, model: Int)] = []
+        var i = 0, j = 0
+        while i < n, j < m {
+            if original[i] == model[j] {
+                pairs.append((i, j)); i += 1; j += 1
+            } else if table[i + 1][j] >= table[i][j + 1] {
+                i += 1
+            } else {
+                j += 1
+            }
+        }
+        let count = sentenceNorms.count
+        var first = Array<Int?>(repeating: nil, count: count)
+        var last = Array<Int?>(repeating: nil, count: count)
+        // Unmatched model words at a sentence's end and at its start, to share the gap.
+        for pair in pairs {
+            let s = sentenceOf[pair.model]
+            if first[s] == nil { first[s] = pair.orig }
+            last[s] = pair.orig
+        }
+        // Every sentence needs a word of its own to place it.
+        for s in 0..<count where !sentenceNorms[s].isEmpty {
+            guard first[s] != nil else { return nil }
+        }
+        let placed = (0..<count).filter { !sentenceNorms[$0].isEmpty }
+        var cuts: [Int] = [0]
+        for (k, s) in placed.enumerated().dropLast() {
+            let next = placed[k + 1]
+            guard let lastHere = last[s], let firstNext = first[next], firstNext > lastHere else { return nil }
+            // The unmatched words between the two go to the side whose model words were
+            // unmatched there: "open AI" written "OpenAI" at a sentence's head stays with it.
+            let gap = firstNext - lastHere - 1
+            let modelEnd = sentenceOf.lastIndex(of: s)!
+            let modelStart = sentenceOf.firstIndex(of: next)!
+            let lastMatchedModel = pairs.last { $0.orig == lastHere }!.model
+            let firstMatchedModel = pairs.first { $0.orig == firstNext }!.model
+            let tail = modelEnd - lastMatchedModel
+            let head = firstMatchedModel - modelStart
+            let share = tail + head == 0 ? gap : Int((Double(gap) * Double(tail) / Double(tail + head)).rounded())
+            cuts.append(lastHere + 1 + share)
+        }
+        cuts.append(n)
+        var counts = Array(repeating: 0, count: count)
+        for (k, s) in placed.enumerated() {
+            let size = cuts[k + 1] - cuts[k]
+            guard size > 0 else { return nil }
+            counts[s] = size
+        }
+        return counts
     }
 
     /// 重分段诊断日志：写 stderr，便于排查「是否生效 / 为何回退」。与 Engine 的 stderr 诊断风格一致。
@@ -4516,6 +4777,23 @@ extension ConfiguredTranslator {
         }
         var parts = Int((duration / resegmentMaxSegmentSeconds).rounded(.up))
         parts = max(2, min(parts, tokenCount)) // 至少 2 份，至多每份 1 token
+        // Words with spaces: the cuts go where the sentence allows (after a comma, before
+        // "and"/"but"), never after "the" or "going to", and the times follow the same cuts.
+        let words = seg.text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        if words.count >= parts * 2, !words.contains(where: { $0.contains(where: { isCJKScalar($0) }) }) {
+            let cuts = wordSplitCuts(words, parts: parts)
+            var output: [Segment] = []
+            for p in 0..<parts {
+                let tStart = min(seg.tokenStart + tokenCount * cuts[p] / words.count, flat.count - 1)
+                let tEnd = max(tStart + 1, p == parts - 1 ? seg.tokenEnd : seg.tokenStart + tokenCount * cuts[p + 1] / words.count)
+                output.append(Segment(
+                    startSec: tokenTime(cues, flat[tStart], edge: false),
+                    endSec: tokenTime(cues, flat[tEnd - 1], edge: true),
+                    tokenStart: tStart, tokenEnd: tEnd,
+                    text: words[cuts[p]..<cuts[p + 1]].joined(separator: " ")))
+            }
+            return output
+        }
         let textParts = splitSegmentText(seg.text, parts: parts)
         var output: [Segment] = []
         for p in 0..<parts {
@@ -4549,6 +4827,53 @@ extension ConfiguredTranslator {
         let characters = text.filter { !$0.isWhitespace }.map(String.init)
         guard characters.count >= parts else { return [text] }
         return splitCJKSegmentText(characters, parts: parts)
+    }
+
+    /// Where a long sentence of spaced words is cut into `parts`: near equal shares, moved
+    /// to a clause's edge when one is close. 0, the cuts, then `words.count`.
+    static func wordSplitCuts(_ words: [String], parts: Int) -> [Int] {
+        var cuts: [Int] = [0]
+        let reach = max(2, words.count / max(2, parts * 2))
+        for part in 1..<parts {
+            let target = words.count * part / parts
+            let lower = max(cuts.last! + 1, target - reach)
+            let upper = min(words.count - (parts - part), target + reach)
+            let cut = (lower...max(lower, upper)).max { lhs, rhs in
+                wordSplitScore(words, cut: lhs, target: target) < wordSplitScore(words, cut: rhs, target: target)
+            } ?? target
+            cuts.append(cut)
+        }
+        cuts.append(words.count)
+        return cuts
+    }
+
+    /// Words that open a clause: a cut before them reads as the line's natural end.
+    private static let clauseOpeners: Set<String> = [
+        "and", "but", "so", "because", "which", "who", "where", "when", "while", "if",
+        "or", "then", "although", "though", "since", "unless", "until", "whether", "as"
+    ]
+    /// Words that lean on the next one: a line must not end on them.
+    private static let leaningWords: Set<String> = [
+        "the", "a", "an", "to", "of", "on", "in", "at", "for", "with", "from", "by", "about",
+        "into", "my", "our", "your", "their", "his", "her", "its", "this", "that", "these",
+        "those", "and", "but", "or", "so", "i", "we", "you", "they", "he", "she", "it",
+        "is", "are", "was", "were", "be", "been", "going", "gonna", "can", "could", "will",
+        "would", "should", "might", "must", "have", "has", "had", "do", "does", "did",
+        "not", "very", "really", "more", "most", "that's", "it's", "i'm", "we're", "there"
+    ]
+
+    private static func wordSplitScore(_ words: [String], cut: Int, target: Int) -> Int {
+        guard cut > 0, cut < words.count else { return Int.min }
+        var score = -abs(cut - target) * 4
+        let previous = words[cut - 1]
+        let next = normalizeAlignToken(words[cut])
+        if let mark = previous.last, ".?!;:,—".contains(mark) {
+            score += mark == "," ? 30 : 50
+        } else if leaningWords.contains(normalizeAlignToken(previous)) {
+            score -= 40
+        }
+        if clauseOpeners.contains(next) { score += 20 }
+        return score
     }
 
     private static func splitCJKSegmentText(_ characters: [String], parts: Int) -> [String] {

@@ -4,7 +4,7 @@ import SwiftUI
 import UIKit
 import VisionKit
 
-/// The first screen: scan the code the Mac shows. One thing to do, and the
+/// Connect Mac: scan the code the Mac shows. One thing to do, and the
 /// camera is already looking for it.
 struct PairingView: View {
     @Environment(AppModel.self) private var model
@@ -72,7 +72,7 @@ struct PairingView: View {
             Text(model.wasForgotten ? "重新连接 Mac" : "连接你的 Mac")
                 .font(.largeTitle.bold())
                 .multilineTextAlignment(.center)
-            Text("在 Mac 上打开月之门，进入设置 › iPhone")
+            Text("在 Mac 的月之门首页点 iPhone 按钮")
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -112,7 +112,13 @@ struct PairingView: View {
             }
         case .unavailable:
             placeholder {
-                ContentUnavailableView("这部手机现在不能扫码", systemImage: "qrcode.viewfinder")
+                // Pasting is the only way in then, so it says what to paste;
+                // "拷贝配对链接" is the Mac's own button.
+                ContentUnavailableView(
+                    "本机暂时无法扫码",
+                    systemImage: "qrcode.viewfinder",
+                    description: Text("在 Mac 上点“拷贝配对链接”，再点下面的粘贴")
+                )
             }
         }
     }

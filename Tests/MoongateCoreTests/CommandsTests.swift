@@ -301,7 +301,8 @@ final class CommandsTests: XCTestCase {
         XCTAssertEqual(restored.browseOrder, .title)
         XCTAssertTrue(restored.showsInspector)
         XCTAssertEqual(restored.sidebarDestination(knownTags: ["Music"]), .tag("Music"))
-        XCTAssertEqual(restored.openItem(exists: { $0 == self.a }), a)
+        // An older state's player is still read, though the player window does not come back.
+        XCTAssertEqual(restored.openItemID, a)
     }
 
     func testEveryDestinationComesBack() throws {
@@ -347,7 +348,7 @@ final class CommandsTests: XCTestCase {
     }
 
     func testImportingOneVideoDoesNotCloseThePageInFront() {
-        // Selecting it would close the player or the video's page; the toast says it was imported.
+        // Selecting it would close the video's page; the toast says it was imported.
         XCTAssertTrue(LibraryWorkspaceModel.selectsImportedVideo(importedCount: 1, page: .library))
         XCTAssertFalse(LibraryWorkspaceModel.selectsImportedVideo(importedCount: 1, page: .player))
         XCTAssertFalse(LibraryWorkspaceModel.selectsImportedVideo(importedCount: 1, page: .detail))
@@ -356,10 +357,10 @@ final class CommandsTests: XCTestCase {
 
     func testAVideoThatIsGoneFallsBackToTheLibrary() throws {
         let saved = BrowseSceneState(
-            destination: .all, layout: .grid, order: .recent, showsInspector: false, openItemID: a
+            destination: .all, layout: .grid, order: .recent, showsInspector: false, openItemID: a, detailItemID: a
         )
         let restored = try XCTUnwrap(BrowseSceneState.decode(saved.encoded()))
-        XCTAssertNil(restored.openItem(exists: { _ in false }))
+        XCTAssertNil(restored.detailItem(exists: { _ in false }))
         XCTAssertEqual(restored.browseLayout, .grid, "The rest still comes back")
     }
 

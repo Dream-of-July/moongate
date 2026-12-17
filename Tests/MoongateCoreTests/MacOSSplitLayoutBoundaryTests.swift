@@ -105,7 +105,9 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
     func testPlayRecordsAnExplicitRequest() throws {
         let model = try source("LibraryWorkspaceModel.swift")
         // The request also says whether to start from the beginning (续播).
-        XCTAssertTrue(model.contains("playbackRequest = PlaybackRequest(itemID: itemID, fromBeginning: fromBeginning)"))
+        XCTAssertTrue(model.contains("playbackRequest = PlaybackRequest(itemID: itemID, fromBeginning: fromBeginning, startSeconds: seconds)"))
+        XCTAssertTrue(model.contains("play(itemID: itemID, explainsInPlace: explainsInPlace, fromBeginning: fromBeginning, at: seconds)"),
+                      "A deferred playback check must preserve the chapter time and restart flag")
     }
 
     // MARK: 检查器
@@ -431,14 +433,17 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         XCTAssertTrue(search.contains("clearSelectionIfHiddenByProjection()"))
     }
 
+    /// 播放器窗口自己的检查器（转写、画面文字、视频信息）收着这些请求；主窗口的检查器不需要。
     func testAnInspectorRequestGoesWhenTheInspectorCloses() throws {
-        let model = try source("LibraryWorkspaceModel.swift")
-        let toggle = try XCTUnwrap(slice(model, from: "@Published var showInspector", to: "@Published var searchPresented"))
-        XCTAssertTrue(toggle.contains("didSet { if !showInspector { inspectorRequest = nil } }"), "关掉检查器时，没被取走的请求一起作废")
+        let model = try source("Player/PlayerWindowModel.swift")
+        let toggle = try XCTUnwrap(slice(model, from: "var showsInspector: Bool", to: "private(set) var inspectorRequest"))
+        XCTAssertTrue(toggle.contains("if !showsInspector { inspectorRequest = nil }"), "关掉检查器时，没被取走的请求一起作废")
         let post = try XCTUnwrap(body(of: "post", in: model))
         XCTAssertTrue(post.contains("request.lifetime"), "聚焦请求过期后作废，光标不会突然跳进搜索框")
         let info = try XCTUnwrap(body(of: "showInformation", in: model))
-        XCTAssertTrue(info.contains("page.infoRequest"), "播放页上的显示简介打开信息标签")
+        XCTAssertTrue(info.contains("BrowsePage.player.infoRequest"), "播放器窗口里的显示简介打开信息标签")
+        let workspace = try source("LibraryWorkspaceModel.swift")
+        XCTAssertFalse(workspace.contains("inspectorRequest"), "主窗口不再替播放器收请求")
     }
 
     // MARK: 无障碍
