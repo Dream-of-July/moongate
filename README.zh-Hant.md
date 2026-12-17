@@ -5,7 +5,7 @@
 通向影片、字幕與本地收藏的入口。
 
 ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-1f1f1f?style=flat-square)
-![version](https://img.shields.io/badge/version-1.0.0--beta.1-1f1f1f?style=flat-square)
+![version](https://img.shields.io/badge/version-1.0.0--beta.2-1f1f1f?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-1f1f1f?style=flat-square)
 
 貼上影片連結，選一種字幕形態就開始下載；下好的影片放在封面格狀檢視裡，點開整頁播放，字幕浮在畫面上。macOS 與 Windows 原生 App。
@@ -19,15 +19,10 @@
 
 ## 怎麼用（macOS）
 
-1. **新增** — 在視窗任意位置按 ⌘V，或把連結拖進視窗，也可以點工具列的 ＋（⌘N）。浮層裡有三個選項，沒有預選：
-   - **只下載影片**
-   - **字幕檔案** — 影片不改動，播放時字幕可開關，可切原文、譯文、雙語
-   - **字幕壓進畫面** — 另存一份帶字幕的影片，任何播放器都能看
-
-   按 1、2、3 選中就開始。下方可以選翻譯成哪種語言（含「不翻譯」）和畫質，這兩項記住上次的值。
-2. **看進度** — 項目立刻出現在格狀檢視裡，封面上顯示進度；所有進行中的任務彙整在工具列的「活動」裡，Dock 圖像也顯示總進度。
-3. **播放** — 點開項目整頁播放。字幕浮在畫面上，原文、譯文、雙語、關閉隨時切；右側的字幕稿可以搜尋、點句跳轉、雙擊改錯字。
-4. **匯出** — 任何項目事後都能匯出字幕檔案（SRT、VTT、TXT），或產生一份壓好字幕的影片。
+1. **新增** — 按 ⌘V 貼上連結，或點 ＋（⌘N）。開啟「儲存影片到 Mac」時，在「新增」旁選擇畫質和字幕。關閉後，支援的連結會存入資料庫，播放時從網站載入。
+2. **看進度** — 在工具列的「活動」裡查看下載和處理進度。
+3. **播放** — 已儲存的影片在獨立視窗中播放。按一下畫面可顯示或隱藏控制項，按兩下切換全螢幕。內嵌網頁的手勢由網站處理。有字幕稿時，點一句就能跳到對應位置。
+4. **匯出** — 有字幕時，可匯出 SRT、VTT 或 TXT，也可另存一份把字幕壓進畫面的影片。
 
 ## 主要功能
 
@@ -55,9 +50,9 @@
 
 版本號和建置號只寫在儲存庫根目錄的 `VERSION` 和 `BUILD_NUMBER` 裡，所有打包腳本都從這裡讀；臨時覆寫可以設 `MOONGATE_VERSION`、`MOONGATE_BUILD_NUMBER`。
 
-App 本身僅透過 SwiftPM 引入 Sparkle 2，用於 macOS 自更新。
+Mac 版透過 SwiftPM 引入 Sparkle 2 和 iroh，分別用於自動更新和連接 iPhone。
 
-發布 / 更新包和本機安裝建置分開：`./make-sparkle-zip.sh` 產生 Sparkle 使用的 `Moongate-macOS-v1.0.0-beta.1.zip`，上傳到對應 GitHub Release 後，再用 `./make-appcast.sh` 寫入簽名後的 `docs/appcast.xml`。`./make-dmg.sh` 仍保留為手動拖曳安裝包。
+發布 / 更新包和本機安裝建置分開：`./make-sparkle-zip.sh` 產生 Sparkle 使用的 `Moongate-macOS-v1.0.0-beta.2.zip`，上傳到對應 GitHub Release 後，再用 `./make-appcast.sh` 寫入簽名後的 `docs/appcast.xml`。`./make-dmg.sh` 仍保留為手動拖曳安裝包。
 
 ### Windows
 
@@ -65,11 +60,13 @@ App 本身僅透過 SwiftPM 引入 Sparkle 2，用於 macOS 自更新。
 ./build-windows.sh
 ```
 
-產出 `Moongate-Windows-Setup-v1.0.0-beta.1.exe`（附 `.sha256`）。雙擊安裝、無需系統管理員權限，首次啟動自動下載 yt-dlp / ffmpeg / deno。詳見 [docs/WINDOWS.zh-Hant.md](docs/WINDOWS.zh-Hant.md)。
+產出 `Moongate-Windows-Setup-v1.0.0-beta.2.exe`（附 `.sha256`）。雙擊安裝、無需系統管理員權限，首次啟動自動下載 yt-dlp / ffmpeg / deno。詳見 [docs/WINDOWS.zh-Hant.md](docs/WINDOWS.zh-Hant.md)。
 
 ## iPhone
 
-手機端用來播放 Mac 上的影片：資料庫、字幕和播放進度都在，在家在外都能看。它直接連到你的 Mac，影片都留在 Mac 上。手機端沒有上架 App Store，需要自己建置安裝。
+iPhone 版仍在開發中，尚未上架 App Store，需要用 Xcode 自行建置安裝。
+
+安裝後，無須配對 Mac。點一下首頁的 **＋**，貼上支援的 YouTube 連結或 HTTPS 影片直連網址，就能從資料庫線上播放。影片以串流播放，資料庫只儲存連結。播放和字幕受網站限制。
 
 **需要準備**
 
@@ -78,12 +75,17 @@ App 本身僅透過 SwiftPM 引入 Sparkle 2，用於 macOS 自更新。
 
 **步驟**
 
-1. 用 Xcode 打開 `companion/iOS/MoongateCompanion.xcodeproj`。第一次打開時 Xcode 會下載一個依賴套件（iroh），等它下載完。
-2. 選取 MoongateCompanion 這個 target › Signing & Capabilities：Team 選你自己的，Bundle Identifier 改成你自己的，例如 `com.yourname.moongate`。專案裡原本那個屬於別的開發者團隊，無法使用。
+1. 用 Xcode 開啟 `companion/iOS/MoongateCompanion.xcodeproj`，等 iroh、whisper.cpp 等相依套件下載完成。
+2. 在 **PROJECT** 下選取 `MoongateCompanion`，開啟 **Build Settings**，將 Debug 和 Release 的 `MOONGATE_APP_ID` 都改成自己的唯一識別碼，例如 `com.yourname.moongate`。
+
+   在 **TARGETS** 下分別選取 `MoongateCompanion` 和 `DownloadWidget`，在 **Signing & Capabilities** 裡選擇同一個 Team，保留自動簽署。兩個目標的 Bundle Identifier 都維持原設定，擴充功能會自動加上 `.download` 後綴。
 3. 用傳輸線連上 iPhone 並解鎖，在視窗上方把執行目標選成這部手機，按執行（⌘R）。
 4. 如果手機提示要打開開發者模式：設定 › 隱私權與安全性 › 開發者模式，打開後手機會重新開機。重開後再按一次執行。
 5. 第一次打開前要先信任開發者：設定 › 一般 › VPN 與裝置管理 › 你的 Apple ID › 信任。
-6. 在 Mac 上打開月之門，按首頁工具列的手機圖示，用手機上的 App 掃碼（它在手機上叫「月之门」）。允許使用相機；允許取用區域網路，同一 Wi-Fi 下播放會更快。
+
+**連接 Mac（選用）**
+
+若要播放 Mac 資料庫裡的影片、查看字幕和同步播放進度，或將影片下載到 Mac，先點一下 Mac 版首頁工具列的手機圖示。在手機上開啟「月之门」，前往「设置 › 连接 Mac」，允許使用相機後掃描 QR 碼。允許取用區域網路後，同一 Wi-Fi 下播放會更快。
 
 配對過的手機會列在同一個彈出面板裡，也在 設定 › 帳號 › iPhone 裡，可以在那裡移除。
 
@@ -133,7 +135,7 @@ swift run --scratch-path ~/Library/Caches/vdl-build moongate-cli download <url> 
 
 ## 平台支援
 
-macOS 與 Windows 是發行中的原生 App。iOS 與 Android 仍是開發中的面，**不**屬於目前發行矩陣——不要把原始碼邊界測試或本地煙霧測試當作行動端發行就緒。播放 Mac 資料庫的 iPhone 手機端需要自己建置安裝，見 [iPhone](#iphone)。
+目前已發行 macOS 和 Windows 版。iOS 和 Android 版仍在開發中。iPhone 版需自行建置安裝，步驟見 [iPhone](#iphone)。
 
 ## 已知限制
 

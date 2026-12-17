@@ -2,20 +2,28 @@ import AppKit
 import MoongateCore
 import SwiftUI
 
-/// The popover under ＋: the links, three choices side by side with none
-/// picked, and one quiet row for language and quality. Picking a choice,
-/// by click or by 1, 2 or 3, starts at once and closes it.
+/// The popover under ＋: the link field (or ⬇︎ for a video on this Mac), and
+/// one row with what 添加 will make on the left ("简体中文字幕") and 添加 on
+/// the right; Return adds too. The line names only what differs from the
+/// usual (burned in, a lower quality, the two extras), and it is a menu for
+/// the rare time something else is wanted; what it is set to is remembered.
+/// HIG: a popover holds a small amount of functionality, and good defaults
+/// mean people need not adjust anything before they start.
+/// 1, 2 and 3 still start the video only, separate subtitles or burned-in
+/// subtitles straight away, as before.
 struct AddPopover: View {
     @Bindable var popover: AddPopoverModel
     let adds: AddQueue
     @ObservedObject var model: ViewModel
-    /// Shown as a sheet on a video's page: a sheet needs its own way out.
-    var isSheet = false
     /// Imports the chosen video files with the picked configuration.
     var importFiles: ([URL], QueuedProcessingConfiguration?) -> Void = { _, _ in }
     /// Closes the popover and asks for videos on this Mac instead of a link
     /// (File > Import Videos…). Nil leaves the button out.
     var chooseFiles: (() -> Void)?
+    var addOnline: (([String]) async throws -> Void)?
+    @State private var saveVideo = true
+    @State private var savingLink = false
+    @State private var failed = false
     let close: () -> Void
     @EnvironmentObject private var localizer: Localizer
     @FocusState private var linkFieldFocused: Bool
@@ -23,24 +31,32 @@ struct AddPopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.lg) {
             linkSection
-            choices
-            if popover.recognitionProblem {
-                recognitionNotice
-            }
-            if popover.translationProblem != nil {
-                translationNotice
-            }
-            secondaryOptions
-            if isSheet {
-                HStack {
-                    Spacer()
-                    Button(localizer.t(L.Common.cancel), action: close)
-                        .keyboardShortcut(.cancelAction)
+            if !popover.isImportingFiles, addOnline != nil {
+                Toggle(localizer.t(L.Add.saveOnMac), isOn: $saveVideo)
+                    .toggleStyle(.switch)
+                if !saveVideo {
+                    Text(localizer.t(L.Add.streamOnly))
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                if failed {
+                    Text(localizer.t(L.Add.streamFailed))
+                        .foregroundStyle(.orange)
                 }
             }
+            if saveVideo && popover.recognitionProblem {
+                recognitionNotice
+            }
+            if saveVideo && popover.translationProblem != nil {
+                translationNotice
+            }
+            buttons
         }
         .padding(Spacing.xl)
-        .frame(width: 480)
+        .frame(width: 420)
+        .disabled(savingLink)
+        .background { if saveVideo { numberShortcuts } }
+        .onChange(of: saveVideo) { failed = false }
+        .onExitCommand(perform: close)
         .onAppear { linkFieldFocused = popover.isEditingLinks }
         .onChange(of: popover.options) { popover.clearTranslationProblem() }
         .onPasteCommand(of: [.url, .utf8PlainText, .plainText]) { _ in
@@ -70,16 +86,14 @@ struct AddPopover: View {
                     .textFieldStyle(.roundedBorder)
                     .lineLimit(1...4)
                     .focused($linkFieldFocused)
-                    .onSubmit {
-                        // Return leaves the field, so the number keys choose again.
-                        if !popover.links.isEmpty { popover.isEditingLinks = false }
-                    }
+                    // Return adds, as the 添加 button does.
+                    .onSubmit { if !popover.links.isEmpty { start() } }
                     .accessibilityLabel(localizer.t(L.Main.urlInputAccessibility))
                 if let chooseFiles {
                     // A video already on this Mac instead of a link: the same
                     // choices follow once it is picked.
                     Button(action: chooseFiles) {
-                        Image(systemName: "folder")
+                        Image(systemName: "square.and.arrow.down")
                     }
                     .help(localizer.t(L.Import.fromMac))
                     .accessibilityLabel(localizer.t(L.Import.fromMac))
@@ -116,56 +130,173 @@ struct AddPopover: View {
         return localizer.t(L.Download.linkCount, links.count)
     }
 
-    // MARK: Choices
+    // MARK: What will be made
 
-    private var choices: some View {
-        HStack(spacing: Spacing.md) {
-            ForEach(AddChoice.allCases) { choice in
-                choiceButton(choice)
+    /// What 添加 will make; it opens the choices.
+    private var summaryMenu: some View {
+        Menu {
+            subtitlePicker
+            if popover.options.subtitles {
+                Picker(localizer.t(L.Add.subtitleDisplay), selection: $popover.options.burnsIn) {
+                    Text(localizer.t(L.Add.switchable)).tag(false)
+                    Text(localizer.t(L.Add.burned)).tag(true)
+                }
+                .pickerStyle(.inline)
             }
+            if popover.showsQualityPicker {
+                Picker(localizer.t(L.Download.quality), selection: $popover.options.resolution) {
+                    ForEach(DownloadResolution.allCases) { resolution in
+                        Text(localizer.t(resolution.localizationKey)).tag(resolution)
+                    }
+                }
+            }
+            if offersMore {
+                Section { toggleRow }
+            }
+        } label: {
+            Text(summary)
+        }
+        .menuStyle(.borderlessButton)
+        .foregroundStyle(.secondary)
+        .help(summary)
+        .accessibilityLabel(localizer.t(L.Add.summaryAccessibility, summary))
+        .alert(
+            localizer.t(L.ScreenText.consentTitle),
+            isPresented: $popover.isAskingScreenTextConsent
+        ) {
+            Button(localizer.t(L.ScreenText.consentAllow)) { answerScreenTextConsent(.allowScreenshots) }
+            Button(localizer.t(L.ScreenText.consentTextOnly)) { answerScreenTextConsent(.textOnly) }
+            Button(localizer.t(L.ScreenText.consentCancel), role: .cancel) {}
+        } message: {
+            Text(localizer.t(L.ScreenText.consentMessage))
         }
     }
 
-    private func choiceButton(_ choice: AddChoice) -> some View {
-        let number = Character(String(choice.rawValue))
-        return Button { pick(choice) } label: {
-            VStack(spacing: Spacing.xs) {
-                Image(systemName: choice.symbol)
-                    .font(.title2)
-                    .frame(height: 28)
-                    .accessibilityHidden(true)
-                Text(localizer.t(popover.titleKey(for: choice)))
-                    .font(.callout.weight(.medium))
-                Text(localizer.t(choice.detailKey))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                Text(String(number))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, Spacing.sm)
-                    .overlay(Capsule().strokeBorder(.tertiary))
-                    .accessibilityHidden(true)
-            }
-            .frame(maxWidth: .infinity, minHeight: 116)
-            .padding(.vertical, Spacing.md)
-            .padding(.horizontal, Spacing.sm)
-            .contentShape(.rect)
+    /// "简体中文字幕", "原文字幕 · 压进画面 · 720p画质 · 画面翻译": the
+    /// subtitles always, the rest only when it is not the usual.
+    private var summary: String {
+        let options = popover.options
+        var parts: [String] = []
+        if options.subtitles {
+            let language = options.targetLanguage.map { TranslationTargetLanguages.name(for: $0, localizer: localizer) }
+                ?? localizer.t(L.Add.originalLanguage)
+            parts.append(localizer.t(L.Add.summarySubtitles, language))
+            if options.burnsIn { parts.append(localizer.t(L.Add.burned)) }
+        } else {
+            parts.append(localizer.t(popover.isImportingFiles ? L.Import.videoOnly : L.Add.videoOnly))
         }
-        .buttonStyle(AddChoiceButtonStyle())
-        // Number keys would type into the link field while it is being edited.
-        .keyboardShortcut(linkFieldFocused ? nil : KeyboardShortcut(KeyEquivalent(number), modifiers: []))
-        .disabled(!popover.isImportingFiles && popover.links.isEmpty)
-        .help(localizer.t(L.Add.choiceShortcut, choice.rawValue))
-        .accessibilityHint(localizer.t(L.Add.choiceShortcut, choice.rawValue))
+        if popover.showsQualityPicker, options.resolution != .best {
+            parts.append(localizer.t(L.Add.summaryQuality, localizer.t(options.resolution.localizationKey)))
+        }
+        if offersMore {
+            if options.screenText { parts.append(localizer.t(L.ScreenText.optionTitle)) }
+            if options.glosses, GlossAvailability.of(model.settings).isAvailable {
+                parts.append(localizer.t(L.Glosses.optionTitle))
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// One menu for whether there are subtitles and in which language:
+    /// the translations first, then the original, then none.
+    private var subtitlePicker: some View {
+        Picker(localizer.t(L.Add.subtitles), selection: subtitleSelection) {
+            ForEach(TranslationTargetLanguages.choices(including: popover.options.targetLanguage), id: \.self) { code in
+                Text(TranslationTargetLanguages.name(for: code, localizer: localizer))
+                    .tag(SubtitleSelection.translated(code))
+            }
+            Divider()
+            Text(localizer.t(L.Add.originalSubtitles)).tag(SubtitleSelection.original)
+            Text(localizer.t(popover.isImportingFiles ? L.Import.videoOnly : L.Add.noSubtitles))
+                .tag(SubtitleSelection.none)
+        }
+        .pickerStyle(.inline)
+    }
+
+    private enum SubtitleSelection: Hashable {
+        case translated(String)
+        case original
+        case none
+    }
+
+    private var subtitleSelection: Binding<SubtitleSelection> {
+        Binding(
+            get: {
+                guard popover.options.subtitles else { return .none }
+                return popover.options.targetLanguage.map(SubtitleSelection.translated) ?? .original
+            },
+            set: { selection in
+                switch selection {
+                case .translated(let code):
+                    popover.options.subtitles = true
+                    popover.options.targetLanguage = code
+                case .original:
+                    popover.options.subtitles = true
+                    popover.options.targetLanguage = nil
+                case .none:
+                    popover.options.subtitles = false
+                }
+            }
+        )
+    }
+
+    // MARK: Buttons
+
+    private var buttons: some View {
+        HStack(spacing: Spacing.md) {
+            if saveVideo { summaryMenu }
+            Spacer(minLength: Spacing.md)
+            Button(localizer.t(popover.isImportingFiles ? L.Add.importButton : L.Add.addButton), action: start)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!popover.isImportingFiles && popover.links.isEmpty)
+        }
+    }
+
+    /// The two switches go with translated subtitles only.
+    private var offersMore: Bool {
+        popover.options.subtitles && (popover.options.offersScreenText || popover.options.offersGlosses)
+    }
+
+    /// 1, 2 and 3 start a choice at once, as before; not while the link
+    /// field takes the keys.
+    private var numberShortcuts: some View {
+        ZStack {
+            ForEach(AddChoice.allCases) { choice in
+                Button(localizer.t(popover.titleKey(for: choice))) { pick(choice) }
+                    .keyboardShortcut(
+                        linkFieldFocused ? nil : KeyboardShortcut(KeyEquivalent(Character(String(choice.rawValue))), modifiers: [])
+                    )
+            }
+        }
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func start() {
+        guard !savingLink else { return }
+        if !saveVideo, !popover.isImportingFiles, let addOnline {
+            savingLink = true
+            let links = popover.links
+            Task {
+                defer { savingLink = false }
+                do { try await addOnline(links); close() }
+                catch { failed = true }
+            }
+            return
+        }
+        model.hydrateCredentials()
+        handle(popover.start(settings: model.settings))
     }
 
     private func pick(_ choice: AddChoice) {
         // A run reads the saved keys too; the check must see what it will see.
         model.hydrateCredentials()
-        switch popover.pick(choice, settings: model.settings) {
+        handle(popover.pick(choice, settings: model.settings))
+    }
+
+    private func handle(_ result: AddPopoverModel.Pick) {
+        switch result {
         case .start(let links, let configuration):
             adds.add(links, configuration: configuration)
             close()
@@ -214,76 +345,21 @@ struct AddPopover: View {
         }
     }
 
-    // MARK: Language and quality
+    // MARK: 更多
 
-    /// Pickers on one row, the checkboxes on their own row under them: next
-    /// to the pickers there was no room, so a title wrapped ("画面 / 翻译"),
-    /// and the English titles are longer still.
-    private var secondaryOptions: some View {
-        VStack(alignment: .leading, spacing: Spacing.sm) {
-            pickerRow
-            if popover.options.offersScreenText || popover.options.offersGlosses {
-                toggleRow
-            }
-        }
-        .controlSize(.small)
-        .font(.callout)
-        .foregroundStyle(.secondary)
-        .alert(
-            localizer.t(L.ScreenText.consentTitle),
-            isPresented: $popover.isAskingScreenTextConsent
-        ) {
-            Button(localizer.t(L.ScreenText.consentAllow)) { answerScreenTextConsent(.allowScreenshots) }
-            Button(localizer.t(L.ScreenText.consentTextOnly)) { answerScreenTextConsent(.textOnly) }
-            Button(localizer.t(L.ScreenText.consentCancel), role: .cancel) {}
-        } message: {
-            Text(localizer.t(L.ScreenText.consentMessage))
-        }
-    }
-
-    private var pickerRow: some View {
-        HStack(spacing: Spacing.xl) {
-            Picker(localizer.t(L.Add.translateInto), selection: $popover.options.targetLanguage) {
-                ForEach(
-                    TranslationTargetLanguages.choices(including: popover.options.targetLanguage), id: \.self
-                ) { code in
-                    Text(TranslationTargetLanguages.name(for: code, localizer: localizer)).tag(Optional(code))
-                }
-                Divider()
-                Text(localizer.t(L.Add.noTranslation)).tag(String?.none)
-            }
-            .fixedSize()
-            if popover.showsQualityPicker {
-                Picker(localizer.t(L.Download.quality), selection: $popover.options.resolution) {
-                    ForEach(DownloadResolution.allCases) { resolution in
-                        Text(localizer.t(resolution.localizationKey)).tag(resolution)
-                    }
-                }
-                .fixedSize()
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
+    /// Menu items: a menu shows a switch as a checkmark.
     private var toggleRow: some View {
-        HStack(spacing: Spacing.xl) {
+        Group {
             if popover.options.offersScreenText {
                 Toggle(localizer.t(L.ScreenText.optionTitle), isOn: screenTextBinding)
-                    .toggleStyle(.checkbox)
-                    .lineLimit(1)
-                    .fixedSize()
                     .help(localizer.t(L.ScreenText.optionHelp))
             }
             if popover.options.offersGlosses {
                 let availability = GlossAvailability.of(model.settings)
                 Toggle(localizer.t(L.Glosses.optionTitle), isOn: glossesBinding(availability))
-                    .toggleStyle(.checkbox)
-                    .lineLimit(1)
-                    .fixedSize()
                     .disabled(!availability.isAvailable)
                     .help(localizer.t(availability.isAvailable ? L.Glosses.optionHelp : L.Glosses.unavailableHelp))
             }
-            Spacer(minLength: 0)
         }
     }
 
@@ -307,35 +383,5 @@ struct AddPopover: View {
 
     private func answerScreenTextConsent(_ answer: AddPopoverModel.ScreenTextConsentAnswer) {
         model.storeScreenTextConsent(popover.answerScreenTextConsent(answer, settings: model.settings))
-    }
-}
-
-/// A plain tile: the popover is the glass, the choices sit on it.
-/// Under Increase Contrast each tile also gets a visible edge.
-private struct AddChoiceButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.colorSchemeContrast) private var contrast
-    @State private var isHovered = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(
-                RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
-                    .fill(fill(isPressed: configuration.isPressed))
-            )
-            .overlay {
-                if contrast == .increased {
-                    RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
-                        .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
-                }
-            }
-            .opacity(isEnabled ? 1 : 0.45)
-            .onHover { isHovered = $0 }
-    }
-
-    private func fill(isPressed: Bool) -> Color {
-        if isPressed { return Color.primary.opacity(0.16) }
-        if isHovered, isEnabled { return Color.primary.opacity(0.1) }
-        return Color.primary.opacity(0.05)
     }
 }

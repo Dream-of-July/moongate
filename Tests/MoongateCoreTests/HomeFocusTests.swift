@@ -163,14 +163,30 @@ final class HomeFocusTests: XCTestCase {
         }
     }
 
+    /// The library's grid, its list and Return follow Home's rule: a
+    /// cancelled run's leftover original never opens the player.
+    func testEveryWayIntoAVideoFollowsOneRule() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        func source(_ path: String) throws -> String {
+            try String(contentsOf: root.appendingPathComponent("Sources/Moongate/" + path), encoding: .utf8)
+        }
+        XCTAssertTrue(try source("Shell/BrowseShell.swift").contains("openPendingAdd(entry) } else { browse.activate(id) }"), "The grid")
+        XCTAssertTrue(try source("Browse/CoverList.swift").contains("if !openPending(id) { browse.activate(id) }"), "The list")
+        XCTAssertTrue(try source("Presentation/BrowseModel+Grid.swift").contains("activate(id)\n        return true"), "Return")
+        XCTAssertTrue(try source("Shell/ActivityButton.swift").contains("browse.activate(card.id)"), "The tasks popover")
+    }
+
     func testAClickIsRoutedByTheShellAndTheCardsPageStaysWithinReach() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
         let view = try String(contentsOf: root.appendingPathComponent("Sources/Moongate/Home/HomeView.swift"), encoding: .utf8)
         let shell = try String(contentsOf: root.appendingPathComponent("Sources/Moongate/Shell/BrowseShell.swift"), encoding: .utf8)
-        XCTAssertTrue(shell.contains("} else if HomeCardClick.playsAtOnce("), "Ready videos play at once")
-        XCTAssertTrue(shell.contains("browse.open(id, upNext: layout.upNextOrder(containing: id))"), "Up Next is the row")
-        XCTAssertTrue(shell.contains("browse.showDetail(id, upNext: layout.upNextOrder(containing: id))"))
+        let model = try String(contentsOf: root.appendingPathComponent("Sources/Moongate/Presentation/BrowseModel.swift"), encoding: .utf8)
+        XCTAssertTrue(shell.contains("browse.activate(id, upNext: layout.upNextOrder(containing: id))"), "Up Next is the row")
+        XCTAssertTrue(model.contains("if HomeCardClick.playsAtOnce("), "Ready videos play at once")
+        XCTAssertTrue(model.contains("open(id, upNext: upNext)"))
+        XCTAssertTrue(model.contains("showDetail(id, upNext: upNext)"), "Anything else opens its page")
         XCTAssertTrue(shell.contains("openPendingAdd(entry)"), "A link being added still opens its fix")
         XCTAssertFalse(shell.contains("showNeedsAttention:"), "No Needs Attention button on the page")
         XCTAssertTrue(view.contains("Button(localizer.t(L.Library.viewDetails)) { showDetail(card.id) }"),

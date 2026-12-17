@@ -2,17 +2,19 @@ import MoongateRemoteCore
 import SwiftUI
 
 struct MainTabs: View {
+    @Environment(AppModel.self) private var model
+    @State private var tab = 0
     @State private var query = ""
 
     var body: some View {
-        TabView {
-            Tab("首页", systemImage: "house") {
+        TabView(selection: $tab) {
+            Tab("首页", systemImage: "house", value: 0) {
                 BrowseStack { HomeView() }
             }
-            Tab("资料库", systemImage: "square.grid.2x2") {
+            Tab("资料库", systemImage: "square.grid.2x2", value: 1) {
                 BrowseStack { LibraryView() }
             }
-            Tab(role: .search) {
+            Tab(value: 2, role: .search) {
                 BrowseStack {
                     SearchView(query: query)
                         // Only on this tab, and always shown: the tab exists
@@ -21,8 +23,45 @@ struct MainTabs: View {
                 }
             }
         }
-        .tabBarMinimizeBehavior(.onScrollDown)
-        .activityAccessory()
+        // While a video is docked, keep both rows stable. Rapid reversals
+        // otherwise animate the accessory through the tab bar on expansion.
+        .tabBarMinimizeBehavior(PlayerPresenter.shared.inBar != nil ||
+            PlayerPresenter.shared.coversPage || PageTop.shared.isOpeningBar ? .never : .onScrollDown)
+        .nowPlayingAccessory()
+        .onChange(of: model.openedLibrary) { tab = 1 }
+    }
+}
+
+/// A page has scrolled back to its top: for a moment the tab bar may not
+/// stay minimised, which opens it out. Only a moment: held while the page
+/// sat at the top, the next scroll down began under that rule and the bar
+/// never minimised for it.
+@MainActor
+@Observable
+final class PageTop {
+    static let shared = PageTop()
+    private(set) var isOpeningBar = false
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    func reachedTop() {
+        task?.cancel()
+        isOpeningBar = true
+        task = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            self?.isOpeningBar = false
+        }
+    }
+}
+
+extension View {
+    /// Tells the tab bar when this page's scroll is back at its top.
+    func reportsPageTop() -> some View {
+        onScrollGeometryChange(for: Bool.self) { geo in
+            geo.contentOffset.y + geo.contentInsets.top <= 1
+        } action: { _, atTop in
+            if atTop { PageTop.shared.reachedTop() }
+        }
     }
 }
 
@@ -46,11 +85,23 @@ private struct BrowseStack<Root: View>: View {
         // On the stack, not the root, so the full lists get them too.
         .environment(\.itemZoomNamespace, namespace)
         .environment(opener)
+        .onChange(of: model.openedLibrary) { path = NavigationPath() }
         .sheet(item: $opener.info) { target in
             infoSheet(target)
         }
-        // While the sheet is up, the sheet says it instead.
-        .modifier(ProblemAlert(opener: opener, active: opener.info == nil))
+        .itemActionSheet($opener.action)
+        .alert("重命名", isPresented: Binding(get: { opener.renaming != nil }, set: { if !$0 { opener.renaming = nil } }),
+               presenting: opener.renaming) { item in
+            TextField("视频标题", text: $opener.editedTitle)
+            Button("取消", role: .cancel) {}
+            Button("保存") {
+                do { try model.streams.rename(item.id, title: opener.editedTitle) }
+                catch { opener.problem = "未能更改标题，请检查储存空间" }
+            }
+            .disabled(opener.editedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        // An alert cannot come from under a sheet; the info sheet has its own.
+        .modifier(ProblemAlert(opener: opener, active: opener.info == nil && opener.action == nil))
     }
 
     /// The info sheet grows out of the card it was opened from.
@@ -107,6 +158,7 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
     @Binding var showingAdd: Bool
     let offlineNotice: Bool
     let lead: Lead
+    @State private var showingActivity = false
 
     func body(content: Content) -> some View {
         content
@@ -115,27 +167,31 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
                 if offlineNotice, !model.items.isEmpty { OfflineNotice() }
             }
             .toolbar {
+                // What the Mac is working on, and a copy to this phone, on
+                // its own: only while there is one.
+                if model.leadTask != nil || model.saver.isCopying || SpeechJobs.shared.visible {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        ActivityButton(task: model.leadTask) { showingActivity = true }
+                    }
+                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                }
                 // The extra button acts on the videos, so it waits for some.
                 if Lead.self != EmptyView.self, !model.items.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) { lead }
                     ToolbarSpacer(.fixed, placement: .topBarTrailing)
                 }
                 // Add and the Mac: the same size, one glass group.
-                if model.canAddVideos {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("添加视频", systemImage: "plus") { showingAdd = true }
-                    }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("添加视频", systemImage: "plus") { showingAdd = true }
                 }
                 MacToolbar()
             }
             .sheet(isPresented: $showingAdd) { AddLinkSheet() }
+            .sheet(isPresented: $showingActivity) { ActivityView() }
     }
 }
 
 private extension AppModel {
-    /// The Mac said it takes new links from the phone.
-    var canAddVideos: Bool { host?.capabilities.contains(.add) == true }
-
     /// Pull to refresh: fetch again, or try to reach the Mac when it is away.
     func pullToRefresh() async {
         if isOnline { try? await refreshLibrary() } else { connect() }
@@ -165,8 +221,10 @@ private struct LibraryPlaceholder: View {
         case .online, .unpaired:
             ContentUnavailableView {
                 Label("还没有视频", systemImage: "film.stack")
+            } description: {
+                if model.pairing == nil { Text("添加视频链接就能在线观看。\n也可以在设置中连接 Mac。") }
             } actions: {
-                if let add, model.canAddVideos {
+                if let add {
                     Button("添加视频", action: add)
                         .primaryButton()
                 }
@@ -207,9 +265,10 @@ private struct HomeShelves {
         let newestFirst = model.items.sorted { $0.addedAt > $1.addedAt }
         let ready = newestFirst.filter { $0.state == .ready }
         let processing = newestFirst.filter { $0.state != .ready }
-        // Only a real resume point counts, by the player's own rule.
-        let resumable = ready
-            .filter { model.resumePoint(for: $0) != nil }
+        // Only a real resume point counts, by the player's own rule. A video
+        // whose subtitles are being made again stays here: it still plays.
+        let resumable = newestFirst
+            .filter { ($0.state == .ready || $0.canPlayOnPhone) && model.resumePoint(for: $0) != nil }
             .sorted { Self.savedAt($0, model) > Self.savedAt($1, model) }
         self.ready = ready
         self.processing = processing
@@ -250,15 +309,20 @@ private struct HomeShelves {
 
     @MainActor
     private static func savedAt(_ item: RemoteItem, _ model: AppModel) -> Date {
-        model.positions.position(for: item.id)?.savedAt ?? .distantPast
+        model.history(for: item).position(for: item.id)?.savedAt ?? .distantPast
     }
 }
 
 struct HomeView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.screenHeight) private var screenHeight
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingAdd = false
     /// The featured page's words have scrolled up to the toolbar buttons.
     @State private var pastHero = false
+    @AppStorage("welcome.completed.v1") private var welcomed = false
+    @State private var guide = false
+    @State private var addAfterGuide = false
 
     var body: some View {
         let shelves = HomeShelves(model: model)
@@ -277,8 +341,10 @@ struct HomeView: View {
                                 Shelf(title: row.kind.title, items: row.items, total: row.total, kind: row.kind)
                             }
                         }
-                        // The first row starts where the blur is nearly gone.
-                        .padding(.top, hasHero ? -HeroCarousel.fade / 2 : 0)
+                        // A shelf that comes or goes (正在处理 once the last
+                        // task is done) fades while the rest close up,
+                        // rather than the page jumping under a finger.
+                        .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: shelves.rows.map(\.kind))
                     }
                     .padding(.bottom, Theme.sectionSpacing)
                 }
@@ -286,25 +352,40 @@ struct HomeView: View {
                 // the status bar and the toolbar buttons, as on a TV app.
                 .ignoresSafeArea(edges: hasHero ? .top : [])
                 .onScrollGeometryChange(for: Bool.self) { geo in
-                    // About when the title under the picture reaches the
-                    // buttons: the picture's height, less the bar's.
+                    // About when the title on the picture reaches the
+                    // buttons: the picture's height, less the words'.
                     let scrolled = geo.contentOffset.y + geo.contentInsets.top
-                    return scrolled > geo.containerSize.width / Theme.cardAspect - 40
+                    return scrolled > HeroCarousel.height(screen: screenHeight) - 200
                 } action: { _, past in
                     withAnimation(.easeInOut(duration: 0.2)) { pastHero = past }
                 }
-                // Nothing over the picture while it is under the bars: the
-                // dark blur already carries the status bar. Once the words
+                // Nothing over the picture while it is under the bars: its
+                // own shade carries the status bar. Once the words
                 // would run under the buttons, a solid bar.
                 .scrollEdgeEffectHidden(hasHero && !pastHero, for: .top)
                 .scrollEdgeEffectStyle(hasHero ? .hard : .automatic, for: .top)
                 .refreshable { await model.pullToRefresh() }
+                .reportsPageTop()
             }
         }
         // The picture is the page's title; once it has gone the bar names the page.
         .navigationTitle(hasHero && !pastHero ? "" : "首页")
         .navigationBarTitleDisplayMode(hasHero ? .inline : .large)
         .browseChrome(showingAdd: $showingAdd, offlineNotice: !hasHero)
+        .onAppear {
+            guard !welcomed else { return }
+            if model.pairing != nil || !model.items.isEmpty { welcomed = true }
+            else if model.pendingInvite == nil { guide = true }
+        }
+        .sheet(isPresented: $guide, onDismiss: {
+            welcomed = true
+            if addAfterGuide { addAfterGuide = false; showingAdd = true }
+        }) {
+            WelcomeGuide { addAfterGuide = true }
+        }
+        .onChange(of: model.pairing != nil || model.pendingInvite != nil) { _, pairing in
+            if pairing { guide = false }
+        }
     }
 }
 
@@ -324,6 +405,7 @@ private struct ShelfPage: View {
                         .padding(.bottom, Theme.sectionSpacing)
                 }
                 .refreshable { await model.pullToRefresh() }
+                .reportsPageTop()
             }
         }
         .navigationTitle(kind.title)
@@ -359,12 +441,16 @@ struct LibraryView: View {
                 LibraryPlaceholder { showingAdd = true }
             } else if shown.isEmpty {
                 ContentUnavailableView {
-                    Label(emptyTitle, systemImage: "line.3.horizontal.decrease")
+                    Label(emptyTitle, systemImage: emptySymbol)
                 } actions: {
                     Button("清除筛选") {
                         filter = .all
                         tag = nil
                     }
+                    .buttonStyle(.glass)
+                    // Clear of the title: with no description under it,
+                    // the button sat only a few points below.
+                    .padding(.top, 12)
                 }
             } else {
                 ScrollView {
@@ -373,9 +459,11 @@ struct LibraryView: View {
                         .padding(.bottom, Theme.sectionSpacing)
                 }
                 .refreshable { await model.pullToRefresh() }
+                .reportsPageTop()
             }
         }
         .navigationTitle("资料库")
+        .onChange(of: model.openedLibrary) { filter = .all; tag = nil; sort = .added }
         // What the grid is narrowed to, under the title, while it shows
         // something; an empty page says it itself.
         .navigationSubtitle(shown.isEmpty ? "" : narrowedTo ?? "")
@@ -429,6 +517,17 @@ struct LibraryView: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    /// The thing filtered for, so the empty page says what it looked for.
+    private var emptySymbol: String {
+        if tag != nil { return "tag" }
+        switch filter {
+        case .all: return "line.3.horizontal.decrease"
+        case .unwatched: return "circle"
+        case .pinned: return "pin"
+        case .processing: return "gearshape.2"
+        }
+    }
+
     private var emptyTitle: String {
         switch (filter, tag) {
         case (.all, let tag?): return "没有标签为“\(tag)”的视频"
@@ -447,7 +546,7 @@ struct LibraryView: View {
             if let tag, !item.tags.contains(tag) { return false }
             switch filter {
             case .all: return true
-            case .unwatched: return item.state == .ready && !model.positions.isWatched(item.id)
+            case .unwatched: return item.state == .ready && !model.history(for: item).isWatched(item.id)
             case .pinned: return item.isPinned
             case .processing: return item.state != .ready
             }
@@ -492,10 +591,16 @@ struct SearchView: View {
                     }
                     .listStyle(.plain)
                     .scrollDismissesKeyboard(.immediately)
+                    .reportsPageTop()
                 }
             }
         }
         .navigationTitle("搜索")
+        // The same every time: left to itself the title came up small the
+        // first time and large after a search was cancelled, and the field
+        // jumped between the two. Asking for large changed nothing on the
+        // first visit, so it stays small, the field high up, ready to type.
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private var suggestions: some View {
@@ -518,6 +623,7 @@ struct SearchView: View {
         .listStyle(.plain)
         // Like the results: scrolling means looking, so the keyboard goes.
         .scrollDismissesKeyboard(.immediately)
+        .reportsPageTop()
     }
 
     private var ready: [RemoteItem] {

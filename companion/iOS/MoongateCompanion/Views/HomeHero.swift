@@ -1,25 +1,42 @@
-import CoreImage
-import CoreImage.CIFilterBuiltins
+import AVFoundation
 import MoongateRemoteCore
 import SwiftUI
 import UIKit
+import Vision
 
 /// The home page's featured videos, one page each, swiped sideways. Each
-/// page shows its cover whole at the top, just under the status bar, the
-/// same picture blurred and enlarged below it fading into the page, and the
-/// title, one grey line, Play and "…" centred on the blur. About two thirds
-/// of the screen on a phone. No auto-advance.
+/// page is the video's picture from the top of the screen down to about six
+/// tenths of it, cropped around what the eye goes to, with the title, one
+/// grey line, Play and "…" on its lower part where it runs into the page.
+/// On a home network the page in front plays its video silently for a
+/// while, then the next page comes; once someone swipes or taps the dots,
+/// the pages stay where they are put (`HeroPreviewPolicy`).
 struct HeroCarousel: View {
     let items: [RemoteItem]
 
     @Environment(\.screenTopInset) private var topInset
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The strips the system keeps at the sides: the words stay clear of them.
+    @Environment(\.screenSideInsets) private var sides
+    @Environment(\.screenHeight) private var screenHeight
     @State private var current: String?
+    /// Swiped or stepped this visit: the pages no longer turn by themselves.
+    @State private var touched = false
+    /// Half the pictures are on screen, not scrolled away up the page.
+    @State private var isVisible = true
 
-    /// Room under the buttons for the page dots, then the fade into the page.
-    private static let dotsGap: CGFloat = 20
+    /// How much of the screen's height the picture takes.
+    static let share: CGFloat = 0.55
+
+    /// The featured picture's height on a screen this tall.
+    static func height(screen: CGFloat) -> CGFloat {
+        // Before the root has measured the window: about a phone's.
+        ((screen > 0 ? screen : 880) * share).rounded()
+    }
+    /// Room under the buttons for the page dots, and under the dots.
+    private static let dotsGap: CGFloat = 18
     private static let dotSize: CGFloat = 7
-    static let fade: CGFloat = 56
+    private static let below: CGFloat = 20
 
     var body: some View {
         ScrollView(.horizontal) {
@@ -28,7 +45,10 @@ struct HeroCarousel: View {
                     HeroPage(
                         item: item,
                         topInset: topInset,
-                        bottomSpace: Self.dotsGap + Self.dotSize + Self.fade
+                        sides: sides,
+                        bottomSpace: Self.dotsGap + Self.dotSize + Self.below,
+                        isInFront: isVisible && item.id == (current ?? items.first?.id),
+                        finished: { advance(from: item.id) }
                     )
                     .containerRelativeFrame(.horizontal)
                     .id(item.id)
@@ -38,13 +58,26 @@ struct HeroCarousel: View {
         }
         .scrollTargetBehavior(.paging)
         .scrollPosition(id: $current)
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting { touched = true }
+        }
+        .onScrollVisibilityChange(threshold: 0.5) { isVisible = $0 }
         .scrollIndicators(.hidden)
-        // The blur reaches above the first page for a pull-down.
-        .scrollClipDisabled()
+        // A pull-down stretches the picture above the page.
+        .scrollClipDisabled(sides.leading == 0 && sides.trailing == 0)
+        // Edge to edge, also under a side strip the system keeps (the
+        // folded iPhone's): the next page starts past the screen's edge.
+        .ignoresSafeArea(edges: .horizontal)
+        // From the whole screen, so the picture keeps its height when the
+        // bar of a playing video comes and goes under it.
+        .frame(height: Self.height(screen: screenHeight))
         .overlay(alignment: .bottom) {
             if items.count > 1 {
-                PageDots(count: items.count, current: index, size: Self.dotSize) { step($0) }
-                    .padding(.bottom, Self.fade)
+                PageDots(count: items.count, current: index, size: Self.dotSize) {
+                    touched = true
+                    step($0)
+                }
+                    .padding(.bottom, Self.below)
             }
         }
         .onChange(of: items.map(\.id)) { _, ids in
@@ -58,72 +91,183 @@ struct HeroCarousel: View {
         return items.firstIndex { $0.id == current } ?? 0
     }
 
+    /// The page in front is done (its video played, or it rested): the next
+    /// one, after the last the first, unless the pages should stay.
+    private func advance(from id: String) {
+        guard id == (current ?? items.first?.id),
+              HeroPreviewPolicy.advances(
+                  touched: touched, reducesMotion: reduceMotion, voiceOver: UIAccessibility.isVoiceOverRunning,
+                  isPlayingSomething: PlayerPresenter.shared.isPlayingSomething, pages: items.count
+              ) else { return }
+        let next = (index + 1) % items.count
+        withAnimation(.smooth(duration: 0.8)) { current = items[next].id }
+    }
+
     private func step(_ by: Int) {
         let next = min(max(index + by, 0), items.count - 1)
         withAnimation(reduceMotion ? nil : .default) { current = items[next].id }
     }
 }
 
-/// One featured video. Every page is the same height, title lines or not,
-/// so Play sits at one height on all of them.
+/// One featured video. The words sit at the bottom of the page, so Play is
+/// at one height on every page, title lines or not.
 private struct HeroPage: View {
     @Environment(AppModel.self) private var model
     @Environment(ItemOpener.self) private var opener: ItemOpener?
     @Environment(\.itemZoomNamespace) private var zoomNamespace
     let item: RemoteItem
-    /// Where the status bar ends: the picture starts there, its blurred
-    /// reflection reaches up behind the status bar.
+    /// Where the status bar ends: the words never go above it.
     let topInset: CGFloat
+    let sides: EdgeInsets
     let bottomSpace: CGFloat
+    /// The page in front, with its picture on screen.
+    let isInFront: Bool
+    /// Its video played, or it rested on its picture: time for the next.
+    let finished: () -> Void
 
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var player = PlaybackLauncher()
+    @State private var preview = HeroPreviewPlayer()
     /// Play's height, which grows with the text size; "…" matches it.
     @State private var capsuleHeight = ControlMetrics.height
+    /// How tall the title, the line and the buttons are: the shade under
+    /// them starts above them.
+    @State private var wordsHeight: CGFloat = 200
+    /// The picture and where the eye goes in it; nil until both are known,
+    /// so it never shows the middle first and jumps sideways.
+    @State private var shown: (image: UIImage, focus: UnitPoint)?
+
+    /// A frame of the video, large enough to fill the page on any phone.
+    private static let width = 1920
 
     private var sourceID: String { "home.hero.\(item.id)" }
-    private var canStart: Bool { model.isOnline && !player.isStarting }
+    private var canStart: Bool { model.canPlay(item) && !player.isStarting }
 
     var body: some View {
-        VStack(spacing: 0) {
-            picture
-            details
-                .padding(.horizontal, Theme.margin)
-                .padding(.top, 16)
+        details
+            // The page has a fixed height: past this the title and Play
+            // would outgrow it, so they stop here, as Apple TV's do.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { wordsHeight = $0 }
+            .padding(.leading, Theme.margin + sides.leading)
+            .padding(.trailing, Theme.margin + sides.trailing)
+            .padding(.top, topInset + 96)
+            .padding(.bottom, bottomSpace)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .background { picture }
+            // Wide on the sides only: a pull-down shows more picture above.
+            .mask { Rectangle().padding(.top, -2000) }
+            .task(id: "\(item.id)-\(item.coverRevision ?? "")-\(model.isOnline)") {
+                await load()
+            }
+            .task(id: previewConditions) { await runPreview() }
+            .onDisappear { preview.stop() }
+    }
+
+    // MARK: Moving preview
+
+    private var previewConditions: HeroPreviewPolicy.Conditions {
+        let route = model.route
+        return HeroPreviewPolicy.Conditions(
+            isCurrentPage: isInFront,
+            isOnline: model.isOnline,
+            // Straight to the Mac, on Wi-Fi or inside this network (the Mac on
+            // the phone's hotspot): never mobile data or a relay.
+            isOnLocalNetwork: model.isOnLan || route?.kind == .direct
+                && (NetworkCost.shared.isUnmetered || HeroPreviewPolicy.isLocalAddress(route?.remote ?? "")),
+            canPlay: item.canPlayOnPhone,
+            isLowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
+            reducesMotion: reduceMotion,
+            isPlayingSomething: PlayerPresenter.shared.isPlayingSomething,
+            isActive: scenePhase == .active
+        )
+    }
+
+    /// Rests on the picture, plays the video silently for a while and fades
+    /// back; or, when it may not move, rests a little longer. Then says so.
+    /// A change of any condition cancels it and starts again.
+    private func runPreview() async {
+        let conditions = previewConditions
+        guard conditions.isCurrentPage else {
+            preview.stop()
+            return
         }
-        .padding(.top, topInset)
-        .padding(.bottom, bottomSpace)
-        .frame(maxWidth: .infinity, alignment: .top)
-        .background(alignment: .top) {
-            HeroBackdrop(item: item, pictureTop: topInset, fade: HeroCarousel.fade)
+        // Music from another app keeps playing: a silent video would still
+        // take the sound away from it.
+        let plays = HeroPreviewPolicy.plays(conditions) && !AVAudioSession.sharedInstance().isOtherAudioPlaying
+        if plays, case let .play(file, _) = PlaybackChoice.choose(files: item.files, decoders: DeviceInfo.decoders) {
+            guard await rest(HeroPreviewPolicy.delay) else { return }
+            do {
+                try await model.bridge.start()
+            } catch {
+                PlaybackLog.note("预览：桥没有开始监听 \(error)")
+                return
+            }
+            let from = HeroPreviewPolicy.startTime(resume: model.resumePoint(for: item), duration: item.duration ?? 0)
+            preview.start(url: model.bridge.url(for: file), at: from)
+            guard await rest(HeroPreviewPolicy.length) else { return }
+            preview.settle()
+            guard await rest(0.8) else { return }
+            preview.stop()
+        } else {
+            preview.stop()
+            guard await rest(HeroPreviewPolicy.stillDwell) else { return }
+        }
+        finished()
+    }
+
+    /// Waits; false when the wait was cut short.
+    private func rest(_ seconds: Double) async -> Bool {
+        do {
+            try await Task.sleep(for: .seconds(seconds))
+            return true
+        } catch {
+            return false
         }
     }
 
     // MARK: Picture
 
-    /// The cover, whole. Tapping it plays, like Play below it.
+    /// The picture, filling the page. Tapping it plays, like Play on it.
     private var picture: some View {
         Button(action: play) {
-            Color.clear
-                .aspectRatio(Theme.cardAspect, contentMode: .fit)
-                .overlay { CoverImage(item: item, points: 400) }
-                .clipped()
-                // The lower edge runs into the blur instead of ending on a line.
-                .mask {
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black, location: 0),
-                            .init(color: .black, location: 0.78),
-                            .init(color: .clear, location: 1),
-                        ],
-                        startPoint: .top, endPoint: .bottom
-                    )
+            Color.black
+                .overlay {
+                    if let shown {
+                        FocusedFill(image: shown.image, focus: shown.focus)
+                            .transition(.opacity)
+                    }
                 }
+                .overlay { HeroPreviewLayer(preview: preview, focus: shown?.focus ?? .center) }
+                .clipped()
+                .overlay { HeroShade(topInset: topInset, wordsTop: wordsHeight + bottomSpace) }
         }
         .buttonStyle(HeroPress())
         .zoomSource(id: sourceID, in: zoomNamespace, radius: 0)
         .disabled(!canStart)
-        // Play below says the same; VoiceOver meets it once.
+        // Play says the same; VoiceOver meets it once.
         .accessibilityHidden(true)
+        // Pulled down at the top of the page, the picture grows upward
+        // instead of leaving a gap.
+        .visualEffect { content, proxy in
+            let pull = max(proxy.frame(in: .scrollView(axis: .vertical)).minY, 0)
+            return content.scaleEffect(1 + pull / max(proxy.size.height, 1), anchor: .bottom)
+        }
+    }
+
+    /// The large frame, and where its subject is. Without a picture the
+    /// page stays black under the words.
+    private func load() async {
+        guard let key = CoverFocus.key(item) else { return }
+        if let image = model.covers.exact(item, width: Self.width),
+           let focus = CoverFocus.shared.cached(key, image) {
+            shown = (image, focus)
+            return
+        }
+        guard let image = await model.covers.image(for: item, width: Self.width) else { return }
+        let focus = await CoverFocus.shared.focus(key, of: image)
+        withAnimation(.easeOut(duration: 0.25)) { shown = (image, focus) }
     }
 
     // MARK: Words and buttons
@@ -131,6 +275,7 @@ private struct HeroPage: View {
     private var details: some View {
         VStack(spacing: 0) {
             title
+            // The length: how far along it is, the Play capsule shows.
             let info = RemoteWording.infoLine(item)
             // A blank line still takes its place, so Play stays put.
             Text(info.isEmpty ? " " : info)
@@ -147,7 +292,7 @@ private struct HeroPage: View {
                     Text(note)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                } else if !model.isOnline {
+                } else if !model.canPlay(item) {
                     OfflineLine()
                 }
             }
@@ -204,7 +349,11 @@ private struct HeroPage: View {
                     opener?.showInfo(item, from: sourceID)
                 }
             }
+            if let opener {
+                ItemActionButtons(item: item) { opener.action = $0 }
+            }
             WatchedButtons(item: item)
+            LinkButtons(item: item)
         } label: {
             GlassCircle(diameter: max(ControlMetrics.height, capsuleHeight)) {
                 Label("更多", systemImage: "ellipsis")
@@ -230,231 +379,93 @@ private struct HeroPress: ButtonStyle {
     }
 }
 
-// MARK: - Backdrop
+// MARK: - Shade
 
-/// The cover blurred, enlarged and darkened, from behind the status bar down
-/// to the bottom of the page, where it fades into the page. Right above the
-/// sharp picture, behind the status bar, sits the picture's own top edge
-/// mirrored and blurred, so it carries on without a seam. It all reaches
-/// above the page too, so a pull-down shows more of it rather than a gap.
-private struct HeroBackdrop: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+/// Over the picture: a little dark at the top so the clock and the buttons
+/// there read, and from just above the words down into the page's black,
+/// so white words read on any picture. Darker when the person asked for
+/// more contrast or less see-through.
+private struct HeroShade: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
-    let item: RemoteItem
-    /// Where the sharp picture starts on the page.
-    let pictureTop: CGFloat
-    /// How tall the fade into the page is.
-    let fade: CGFloat
-
-    @State private var backdrop: BlurredCover?
-
-    /// How far it reaches above the page.
-    private static let reach: CGFloat = 400
+    let topInset: CGFloat
+    /// From the bottom of the page to the top of the words.
+    let wordsTop: CGFloat
 
     var body: some View {
+        let strong = reduceTransparency || contrast == .increased
         GeometryReader { geo in
-            let size = geo.size
-            let pictureHeight = size.width / Theme.cardAspect
-            ZStack(alignment: .top) {
-                if let image = backdrop?.image {
-                    let still = reduceMotion
-                    Image(uiImage: image)
-                        .resizable()
-                        .interpolation(.medium)
-                        .scaledToFill()
-                        .frame(width: size.width, height: size.height)
-                        .saturation(1.2)
-                        // Moves slower than the page while swiping: depth,
-                        // not motion, and none with Reduce Motion.
-                        .visualEffect { content, proxy in
-                            content.offset(x: still ? 0 : -proxy.frame(in: .scrollView(axis: .horizontal)).minX * 0.3)
-                        }
-                        .transition(.opacity)
-                }
-                shade(height: size.height, width: size.width)
-                reflection(width: size.width, height: pictureHeight)
-                    .offset(y: Self.reach + pictureTop - pictureHeight)
-            }
-            .frame(width: size.width, height: size.height, alignment: .top)
-            .mask {
-                // Into the page's own black, over the last stretch.
+            let height = max(geo.size.height, 1)
+            let at = { (y: CGFloat) in min(max(y / height, 0), 1) }
+            ZStack {
                 LinearGradient(
                     stops: [
-                        .init(color: .black, location: 0),
-                        .init(color: .black, location: max(0, 1 - fade / max(size.height, 1))),
-                        .init(color: .clear, location: 1),
+                        .init(color: .black.opacity(strong ? 0.6 : 0.4), location: 0),
+                        .init(color: .clear, location: at(topInset + 90)),
+                    ],
+                    startPoint: .top, endPoint: .bottom
+                )
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: at(height - wordsTop - 110)),
+                        .init(color: .black.opacity(strong ? 0.8 : 0.6), location: at(height - wordsTop + 20)),
+                        .init(color: .black.opacity(strong ? 0.92 : 0.85), location: at(height - 60)),
+                        .init(color: .black, location: 1),
                     ],
                     startPoint: .top, endPoint: .bottom
                 )
             }
         }
-        .padding(.top, -Self.reach)
-        .accessibilityHidden(true)
-        .task(id: "\(item.id)-\(item.coverRevision ?? "")-\(model.isOnline)") {
-            await load()
-        }
-    }
-
-    private var strong: Bool { reduceTransparency || contrast == .increased }
-
-    /// The picture flipped upside down and blurred, its lower edge on the
-    /// picture's top edge: what shows behind the status bar. Dimmed so the
-    /// clock reads, more on a bright cover; it fades out upward into the blur.
-    private func reflection(width: CGFloat, height: CGFloat) -> some View {
-        Color.clear
-            .frame(width: width, height: height)
-            .overlay { CoverImage(item: item, points: 400) }
-            .clipped()
-            .scaleEffect(x: 1, y: -1)
-            .blur(radius: 14, opaque: true)
-            .overlay(Color.black.opacity(Self.darkness(strong ? 0.55 : 0.32, over: backdrop?.top, keep: 0.45)))
-            .mask {
-                LinearGradient(colors: [.clear, .black, .black], startPoint: .top, endPoint: .bottom)
-            }
-    }
-
-    /// Darker toward the bottom, where the words sit; darker still on a
-    /// bright cover, and when the person asked for more contrast or less
-    /// see-through.
-    private func shade(height: CGFloat, width: CGFloat) -> some View {
-        let top = Self.reach + pictureTop
-        let pictureBottom = top + width / Theme.cardAspect
-        // What the title sits on: dark enough that white words stay clear.
-        let base = strong ? 0.66 : 0.45
-        let lift = Self.darkness(base, over: backdrop?.words, keep: 0.22) - base
-        func at(_ y: CGFloat) -> CGFloat { min(max(y / max(height, 1), 0), 1) }
-        func black(_ opacity: Double) -> Color { .black.opacity(min(opacity + lift, 0.92)) }
-        return LinearGradient(
-            stops: [
-                .init(color: .black.opacity(strong ? 0.6 : 0.35), location: 0),
-                .init(color: .black.opacity(strong ? 0.6 : 0.35), location: at(top)),
-                .init(color: black(strong ? 0.62 : 0.4), location: at(pictureBottom)),
-                .init(color: black(strong ? 0.78 : 0.58), location: at(pictureBottom + 170)),
-                .init(color: black(strong ? 0.85 : 0.7), location: 1),
-            ],
-            startPoint: .top, endPoint: .bottom
-        )
-    }
-
-    /// How dark a black layer over a picture this bright (0 black, 1 white)
-    /// must be so that what shows through stays at `keep` or darker; never
-    /// less than `base`.
-    private static func darkness(_ base: Double, over brightness: CGFloat?, keep: CGFloat) -> Double {
-        guard let brightness, brightness > keep else { return base }
-        return max(base, Double(1 - keep / brightness))
-    }
-
-    private func load() async {
-        guard let key = BackdropStore.key(item) else { return }
-        if let done = BackdropStore.shared.cached(key) {
-            backdrop = done
-            return
-        }
-        // Any size of the cover will do: the blur keeps nothing finer.
-        let source: UIImage?
-        if let cached = model.covers.cached(item, width: 640) {
-            source = cached
-        } else {
-            source = await model.covers.image(for: item, width: 640)
-        }
-        guard let source, let made = await BackdropStore.shared.make(key, from: source) else { return }
-        withAnimation(.easeOut(duration: 0.25)) { backdrop = made }
+        .allowsHitTesting(false)
     }
 }
 
-/// A featured cover made small and soft, and how bright it is where words
-/// and the clock sit over it.
-final class BlurredCover: Sendable {
-    let image: UIImage
-    /// 0 black to 1 white: the middle of the lower part, behind the title
-    /// and the buttons.
-    let words: CGFloat
-    /// The top edge, which shows mirrored behind the clock.
-    let top: CGFloat
+// MARK: - Focus
 
-    init(image: UIImage, words: CGFloat, top: CGFloat) {
-        self.image = image
-        self.words = words
-        self.top = top
-    }
-}
-
-/// Blurred stand-ins for the featured covers, made once per cover and kept,
-/// so the page never blurs a full-size picture while it scrolls.
+/// Where the eye goes in each featured cover, worked out once per cover by
+/// the system's attention finder, so a tall crop of a wide picture keeps the
+/// people in it rather than the middle of the frame.
 @MainActor
-final class BackdropStore {
-    static let shared = BackdropStore()
-    private let done = NSCache<NSString, BlurredCover>()
-    private var working: [String: Task<BlurredCover?, Never>] = [:]
+final class CoverFocus {
+    static let shared = CoverFocus()
+    private var done: [String: UnitPoint] = [:]
+    private var working: [String: Task<UnitPoint, Never>] = [:]
 
     /// The cover as the Mac last changed it; nil without a cover.
     static func key(_ item: RemoteItem) -> String? {
         item.coverRevision.map { "\(item.id)-\($0)" }
     }
 
-    func cached(_ key: String) -> BlurredCover? {
-        done.object(forKey: key as NSString)
-    }
+    /// Per cover and size: a smaller size the Mac sends is the website's
+    /// picture, not the frame.
+    func cached(_ key: String, _ image: UIImage) -> UnitPoint? { done[Self.sized(key, image)] }
 
-    func make(_ key: String, from source: UIImage) async -> BlurredCover? {
-        if let backdrop = cached(key) { return backdrop }
+    private static func sized(_ key: String, _ image: UIImage) -> String { "\(key)-\(Int(image.size.width))" }
+
+    func focus(_ key: String, of image: UIImage) async -> UnitPoint {
+        let key = Self.sized(key, image)
+        if let known = done[key] { return known }
         if let task = working[key] { return await task.value }
-        let task = Task.detached(priority: .userInitiated) { BackdropStore.blur(source) }
+        let picture = image.cgImage
+        let task = Task.detached(priority: .userInitiated) { await CoverFocus.find(in: picture) }
         working[key] = task
-        let backdrop = await task.value
+        let found = await task.value
         working[key] = nil
-        if let backdrop { done.setObject(backdrop, forKey: key as NSString) }
-        return backdrop
+        done[key] = found
+        return found
     }
 
-    nonisolated private static let context = CIContext(options: [.cacheIntermediates: false])
-
-    /// A small, soft copy: 96 pixels across is plenty once blurred, and it
-    /// draws for nothing at any size.
-    nonisolated static func blur(_ source: UIImage) -> BlurredCover? {
-        guard let cgImage = source.cgImage, cgImage.width > 0 else { return nil }
-        let input = CIImage(cgImage: cgImage)
-        let shrink = CIFilter.lanczosScaleTransform()
-        shrink.inputImage = input
-        shrink.scale = Float(96 / input.extent.width)
-        shrink.aspectRatio = 1
-        guard let small = shrink.outputImage else { return nil }
-        let area = small.extent
-        let blurred = small.clampedToExtent()
-            .applyingGaussianBlur(sigma: 5)
-            .cropped(to: area)
-        guard let output = context.createCGImage(blurred, from: area) else { return nil }
-        // Core Image counts up from the bottom. Filled into the tall page,
-        // the picture shows only its middle; the words sit over its lower
-        // part, the clock over its top edge.
-        let words = CGRect(x: area.minX + area.width * 0.35, y: area.minY + area.height * 0.05,
-                           width: area.width * 0.3, height: area.height * 0.3)
-        let top = CGRect(x: area.minX, y: area.minY + area.height * 0.85,
-                         width: area.width, height: area.height * 0.15)
-        return BlurredCover(
-            image: UIImage(cgImage: output),
-            words: brightness(of: blurred, in: words),
-            top: brightness(of: blurred, in: top)
-        )
-    }
-
-    /// The average brightness of one part of a picture, 0 black to 1 white;
-    /// 0 when it cannot tell, which leaves the shade as it is.
-    nonisolated private static func brightness(of image: CIImage, in rect: CGRect) -> CGFloat {
-        let average = CIFilter.areaAverage()
-        average.inputImage = image
-        average.extent = rect
-        // One pixel, placed where the part starts.
-        guard let output = average.outputImage, !output.extent.isInfinite else { return 0 }
-        var pixel = [UInt8](repeating: 0, count: 4)
-        context.render(output, toBitmap: &pixel, rowBytes: 4,
-                       bounds: CGRect(origin: output.extent.origin, size: CGSize(width: 1, height: 1)),
-                       format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
-        // Weighted as the eye weighs the three colours: near enough to judge
-        // white words on it.
-        return (0.2126 * CGFloat(pixel[0]) + 0.7152 * CGFloat(pixel[1]) + 0.0722 * CGFloat(pixel[2])) / 255
+    /// The middle of everything the finder picks out; the picture's middle
+    /// when it finds nothing.
+    nonisolated private static func find(in picture: CGImage?) async -> UnitPoint {
+        guard let picture,
+              let seen = try? await GenerateAttentionBasedSaliencyImageRequest().perform(on: picture)
+        else { return .center }
+        let boxes = seen.salientObjects.map(\.boundingBox.cgRect)
+        guard let first = boxes.first else { return .center }
+        let all = boxes.dropFirst().reduce(first) { $0.union($1) }
+        // Vision counts up from the bottom.
+        return UnitPoint(x: all.midX, y: 1 - all.midY)
     }
 }
 

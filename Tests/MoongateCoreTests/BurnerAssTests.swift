@@ -169,6 +169,28 @@ final class BurnerAssTests: XCTestCase {
         XCTAssertEqual(SubtitlePosition.top.assAlignment, 8, "顶部应映射到 ASS Alignment=8（顶部居中）")
     }
 
+    func testSpeakerLabelsAt5815AreNotDialogue() throws {
+        let original = "2 Speaker And that's where that interloper plan came in,"
+        let translated = "说话人 2：然后那个 interloper 计划就出现了，"
+        let english = "And that's where that interloper plan came in,"
+        let chinese = "然后那个 interloper 计划就出现了，"
+        for raw in ["这位说话人 2 次提到这个词。", "说话人 2 是谁？", "Speaker 2 is here.", "2 Speaker System", "I saw 2 speakers.", "Ayase: Hi"] {
+            XCTAssertEqual(CaptionSpeakerLabel.dialogue(raw), raw)
+        }
+        XCTAssertEqual(CaptionSpeakerLabel.dialogue("Speaker 1: Hi\n說話人 ２：好"), "Hi\n好")
+        let cue = SubtitleDocument.Cue(start: 3495, end: 3498, original: original, translation: translated)
+        XCTAssertEqual(cue.shownOriginal, english)
+        XCTAssertEqual(cue.shownTranslation, chinese)
+        XCTAssertEqual(cue.original, original)
+        let raw = SubtitleCue(index: 1, start: "00:58:15,000", end: "00:58:18,000", text: translated + "\n" + original)
+        let ass = FFmpegBurner.makeASS(cues: [raw])
+        XCTAssertTrue(ass.contains("interloper"))
+        XCTAssertFalse(ass.contains("说话人"))
+        XCTAssertFalse(ass.contains("2 Speaker"))
+        let source = SubtitleCue(index: 1, start: raw.start, end: raw.end, text: original)
+        XCTAssertEqual(cleanCues([source]).first?.text, english)
+    }
+
     func testMakeASSDefaultAlignmentIsBottom() {
         let ass = FFmpegBurner.makeASS(cues: [
             SubtitleCue(index: 1, start: "00:00:01,000", end: "00:00:02,500", text: "测试")

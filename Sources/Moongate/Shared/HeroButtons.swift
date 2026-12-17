@@ -8,27 +8,27 @@ enum HeroButtonMetrics {
     /// 40 pt (12-16 plan), taller than any system control size; a test
     /// measures it.
     static let capsuleHeight: CGFloat = 40
-    /// A capsule is never narrower, so the watched part still reads on a
-    /// short title such as "播放".
+    /// A capsule is never narrower, so a short title such as "播放" still
+    /// makes a button and not a pill.
     static let capsuleMinimumWidth: CGFloat = 160
     /// The capsule's own side padding.
     static let capsulePadding: CGFloat = 20
+    /// Watched this little or less still shows a whole rounded end: a cut
+    /// through the curve looks like a second, smaller capsule.
+    static let minimumFill: CGFloat = capsuleHeight / 2
+
+    /// How much of the capsule, from the leading edge, is white: all of it
+    /// for Play (nil).
+    static func fillWidth(total: CGFloat, fraction: Double?) -> CGFloat {
+        guard total > 0 else { return 0 }
+        guard let fraction else { return total }
+        let clamped = min(max(fraction, 0), 1)
+        return min(total, max(minimumFill, (total * clamped).rounded()))
+    }
     /// The round buttons that show on a card under the pointer.
     static let cardButtonDiameter: CGFloat = 24
     /// The capsules' words: 15 pt semibold.
     static let labelFont: Font = .title3.weight(.semibold)
-
-    /// Watched this little or less still shows a sliver of white.
-    static let minimumFill: CGFloat = 9
-
-    /// How much of the capsule, from the left, is solid white. A video not
-    /// started (or finished, which shows no progress) is all white.
-    static func fillWidth(total: CGFloat, fraction: Double?, minimum: CGFloat = minimumFill) -> CGFloat {
-        guard total > 0 else { return 0 }
-        guard let fraction else { return total }
-        let clamped = min(max(fraction, 0), 1)
-        return min(total, max(minimum, (total * clamped).rounded()))
-    }
 
     /// The watched percentage read aloud: never 0 % or 100 % for a video
     /// that is part way, as "剩 1 分钟" and "已看 100%" would disagree.
@@ -42,14 +42,14 @@ enum HeroButtonMetrics {
     }
 }
 
-/// The picture's Play: one capsule that also shows how much was watched.
-/// The watched part, from the left, is solid white with black words; the
-/// rest is glass with white words. One mask cuts both, so the words read at
-/// any point.
+/// The picture's Play: a solid white capsule with black words, as Apple
+/// TV's is (12-17). How far along it is shows on the picture's info line
+/// and on the 继续观看 cards, not in the button.
 struct ResumeButton: View {
     let title: String
-    /// 0…1 for a video part way through; nil for one not started or finished.
-    let fraction: Double?
+    /// 0…1 while part way: that share of the capsule, from the leading
+    /// edge, is white and the rest Liquid Glass. nil: all white.
+    var fraction: Double? = nil
     /// "继续播放，剩 38 分钟，已看 30%" while part way; otherwise the title.
     let accessibilityLabel: String
     let action: () -> Void
@@ -64,10 +64,9 @@ struct ResumeButton: View {
 }
 
 extension ResumeButton {
-    /// Play, or Resume while part way. How much is left shows as the solid
-    /// part of the capsule, never as words on it (12-16); VoiceOver still
-    /// reads the minutes left and the percent watched. Finished videos show
-    /// no progress (`showsWatchedProgress`).
+    /// Play, or Resume while part way; VoiceOver also reads the minutes
+    /// left and the percent watched. Finished videos show no progress
+    /// (`showsWatchedProgress`).
     init(card: ItemCard, localizer: Localizer, action: @escaping () -> Void) {
         if card.showsWatchedProgress, let watched = card.watched {
             let minutes = HomeShelves.minutesLeft(watched)
@@ -81,15 +80,15 @@ extension ResumeButton {
             )
         } else {
             let play = localizer.t(L.Library.play)
-            self.init(title: play, fraction: nil, accessibilityLabel: play, action: action)
+            self.init(title: play, accessibilityLabel: play, action: action)
         }
     }
 }
 
-/// The white capsule on a large picture: Play with its watched part, or a
-/// video page's fix in Play's place (`fraction` nil: all white).
+/// The white capsule on a large picture: Play, or a video page's fix in
+/// Play's place.
 struct HeroCapsuleButtonStyle: ButtonStyle {
-    let fraction: Double?
+    var fraction: Double? = nil
 
     func makeBody(configuration: Configuration) -> some View {
         HeroCapsuleBody(configuration: configuration, fraction: fraction)
@@ -105,27 +104,28 @@ private struct HeroCapsuleBody: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        // Three layers: the part not watched yet at the bottom (glass), the
+        // words in white, then the white with black words over them, cut by
+        // one capsule. The white is laid on the glass, not drawn in it: in
+        // it the glass's edge bent the white into a pill of its own.
         label(.white)
             .background {
-                GeometryReader { button in
-                    ZStack(alignment: .leading) {
-                        if fraction != nil { base }
-                        Rectangle()
-                            // Under the pointer the white gives a little, as glass lights up.
-                            .fill(.white.opacity(isHovered && isEnabled ? 0.9 : 1))
-                            .frame(width: HeroButtonMetrics.fillWidth(total: button.size.width, fraction: fraction))
-                    }
-                    .clipShape(.capsule)
-                }
+                if fraction != nil { base }
             }
             .overlay {
                 GeometryReader { button in
-                    label(.black)
-                        .frame(width: button.size.width, height: button.size.height)
-                        .mask(alignment: .leading) {
-                            Rectangle()
-                                .frame(width: HeroButtonMetrics.fillWidth(total: button.size.width, fraction: fraction))
-                        }
+                    let fill = HeroButtonMetrics.fillWidth(total: button.size.width, fraction: fraction)
+                    ZStack(alignment: .leading) {
+                        Rectangle()
+                            // Under the pointer the white gives a little, as glass lights up.
+                            .fill(.white.opacity(isHovered && isEnabled ? 0.9 : 1))
+                            .frame(width: fill)
+                        label(.black)
+                            .frame(width: button.size.width, height: button.size.height)
+                            .mask(alignment: .leading) { Rectangle().frame(width: fill) }
+                    }
+                    .frame(width: button.size.width, height: button.size.height, alignment: .leading)
+                    .clipShape(.capsule)
                 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -152,7 +152,7 @@ private struct HeroCapsuleBody: View {
         if reduceTransparency || contrast == .increased {
             Capsule().fill(Color(white: 0.24))
         } else {
-            Color.clear.glassEffect(.regular.tint(.white.opacity(0.25)).interactive(), in: .capsule)
+            Color.clear.glassEffect(.regular.tint(.white.opacity(0.12)).interactive(), in: .capsule)
         }
     }
 }

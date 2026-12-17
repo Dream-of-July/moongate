@@ -144,7 +144,7 @@ extension BrowseModel {
     @discardableResult
     func openSelection() -> Bool {
         guard selection.count == 1, let id = selection.first else { return false }
-        open(id)
+        activate(id)
         return true
     }
 

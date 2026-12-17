@@ -11,8 +11,6 @@ struct ItemInfoSheet: View {
     /// The details' own height, as the page measured it; nil until then.
     @State private var fittedHeight: CGFloat?
     @State private var detent: PresentationDetent = .medium
-    /// The transcript is open: full height is offered too.
-    @State private var expanded = false
 
     var body: some View {
         NavigationStack {
@@ -26,19 +24,17 @@ struct ItemInfoSheet: View {
                     }
                 }
         }
-        .environment(\.infoSheetSizing, InfoSheetSizing(measured: fit, full: setFull))
+        .environment(\.infoSheetSizing, InfoSheetSizing(measured: fit))
         .presentationDetents(detents, selection: $detent)
         // The page paints its own picture-coloured ground; this only shows
         // for a moment before it does.
         .presentationBackground(Color.black)
     }
 
-    /// The fitted height (`.medium` until it is known); full height only
-    /// while the transcript is open, so the details never sit in a sheet
-    /// that is mostly empty.
-    private var detents: Set<PresentationDetent> {
-        expanded ? [fitted, .large] : [fitted]
-    }
+    /// The fitted height (`.medium` until it is known), so the details
+    /// never sit in a sheet that is mostly empty. The transcript comes up
+    /// in a sheet of its own, at full height.
+    private var detents: Set<PresentationDetent> { [fitted] }
 
     private var fitted: PresentationDetent {
         fittedHeight.map { .height($0) } ?? .medium
@@ -48,21 +44,12 @@ struct ItemInfoSheet: View {
         // Whole points, so a sub-point wobble never moves the sheet.
         let height = height.rounded(.up)
         guard height > 120, height != fittedHeight else { return }
-        let wasFitted = detent == fitted
+        // It once opened at full height with the details half as tall; the
+        // connection log keeps what it measured, for the next time.
+        PlaybackLog.note("信息页高度 \(Int(height))（之前 \(fittedHeight.map { String(Int($0)) } ?? "无")）")
         fittedHeight = height
-        // Follow the details while the sheet sits at their height; a sheet
-        // at full height for the transcript stays there.
-        if wasFitted { detent = fitted }
-    }
-
-    private func setFull(_ full: Bool) {
-        if full {
-            expanded = true
-            detent = .large
-        } else {
-            detent = fitted
-            expanded = false
-        }
+        // Follow the details' height.
+        detent = fitted
     }
 }
 
@@ -70,8 +57,6 @@ struct ItemInfoSheet: View {
 struct InfoSheetSizing {
     /// The height the details need, without the bottom safe area.
     let measured: (CGFloat) -> Void
-    /// Full height for the transcript; false goes back to the details' height.
-    let full: (Bool) -> Void
 }
 
 extension EnvironmentValues {

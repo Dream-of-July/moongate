@@ -116,6 +116,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
     /// 本地 ASR 模型文件路径（ggml*.bin）。
     public var localASRModelPath: String
     /// 用户选择/安装的模型标识，用于缓存与 UI 展示。
+    public var distinguishVoices = false
     public var localASRModelID: String
     /// 是否优先使用用户配置的本地精准识别 sidecar。默认关闭；不下载 Python/模型。
     public var localASRPreciseModeEnabled: Bool
@@ -375,6 +376,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         case defaultDownloadResolution, downloadPrefersPlayableFormat
         case appLanguage, translationTargetLanguage, preferredSourceLanguage, subtitleRecognitionMode, localRecognitionQuality
         case onboardingCompleted, smartTranslationPromptsEnabled
+        case distinguishVoices
         case localASREnabled, localASRRuntimePath, localASRModelPath, localASRModelID
         case localASRPreciseModeEnabled, localASRSidecarRuntimePath, localASRSidecarModelPath, localASRVADModelPath
         case cloudASREnabled, cloudASRConsentAccepted, cloudASRBaseURL, cloudASRModel, cloudASRAuthToken
@@ -499,6 +501,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         localASRModelPath = Self.normalizedSingleLineField(
             try c.decodeIfPresent(String.self, forKey: .localASRModelPath) ?? ""
         )
+        distinguishVoices = try c.decodeIfPresent(Bool.self, forKey: .distinguishVoices) ?? false
         localASRModelID = Self.normalizedSingleLineField(
             try c.decodeIfPresent(String.self, forKey: .localASRModelID) ?? ""
         )
@@ -593,6 +596,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         try c.encode(localASREnabled, forKey: .localASREnabled)
         try c.encode(Self.normalizedSingleLineField(localASRRuntimePath), forKey: .localASRRuntimePath)
         try c.encode(Self.normalizedSingleLineField(localASRModelPath), forKey: .localASRModelPath)
+        if distinguishVoices { try c.encode(true, forKey: .distinguishVoices) }
         try c.encode(Self.normalizedSingleLineField(localASRModelID), forKey: .localASRModelID)
         try c.encode(localASRPreciseModeEnabled, forKey: .localASRPreciseModeEnabled)
         try c.encode(Self.normalizedSingleLineField(localASRSidecarRuntimePath), forKey: .localASRSidecarRuntimePath)

@@ -1,6 +1,20 @@
 import Foundation
 import MoongateMobileCore
 
+/// Generated identifiers are metadata. Keep names, ordinary references to
+/// speakers, and quoted dialogue. Some English tracks invert "Speaker 2:".
+enum CaptionSpeakerLabel {
+    private static let prefix = try! NSRegularExpression(
+        pattern: #"(?m)^[\t ]*(?:[-–—][\t ]*)?(?:(?:(?i:speaker)|说话人|說話人)[\t ]*#?[0-9０-９]{1,3}[\t ]*[:：]|[0-9]{1,3}[\t ]+Speaker(?:[\t ]*[:：]|[\t ]+(?=[A-Z][a-z]*\b)(?!(?:System|Setup|Set|Pair|Mode|Kit)\b)))[\t ]*"#
+    )
+
+    static func dialogue(_ text: String) -> String {
+        guard text.contains("说话人") || text.contains("說話人") || text.localizedCaseInsensitiveContains("speaker") else { return text }
+        let range = NSRange(text.startIndex..., in: text)
+        return prefix.stringByReplacingMatches(in: text, range: range, withTemplate: "")
+    }
+}
+
 /// The aligned subtitle of one item version: per cue the original sentence, its
 /// translation (when there is one) and the time it is on screen.
 ///
@@ -40,6 +54,7 @@ public struct SubtitleDocument: Codable, Sendable, Equatable {
         public var recognized: String?
         /// Only on a corrected cue: how closely it read like the lyric line (0...1).
         public var lyricsConfidence: Double?
+        public var voice: Int?
 
         public init(
             start: Double,
@@ -73,8 +88,11 @@ public struct SubtitleDocument: Codable, Sendable, Equatable {
         }
 
         /// What the person sees: the correction where there is one.
-        public var shownOriginal: String { revision?.original ?? original }
-        public var shownTranslation: String? { revision?.translation ?? translation }
+        public var shownOriginal: String { revision?.original ?? CaptionSpeakerLabel.dialogue(original) }
+        public var shownTranslation: String? { revision?.translation ?? translation.flatMap { text in
+            let cleaned = CaptionSpeakerLabel.dialogue(text)
+            return !text.isEmpty && cleaned.isEmpty ? nil : cleaned
+        } }
         public var isRevised: Bool { revision != nil }
     }
 

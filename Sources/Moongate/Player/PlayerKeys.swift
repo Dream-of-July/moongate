@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The player page's own keys. They are not menu shortcuts: a menu sees a
+/// The player window's own keys. They are not menu shortcuts: a menu sees a
 /// key before the text field being typed in, so space and the like would be
 /// taken from the transcript's search field and its line editor.
 enum PlayerKeys {
@@ -35,32 +35,15 @@ enum PlayerKeys {
     }
 }
 
-/// What Esc does on the player page: a full-screen window leaves full
-/// screen first; otherwise the page goes back one step. Popovers and sheets
-/// take their own Esc before it reaches the page.
+/// What Esc does in the player window: a full-screen window leaves full
+/// screen first; otherwise the window closes, as ⌘W does. Popovers, sheets,
+/// menus and the transcript's search field take their own Esc before it
+/// reaches the window.
 enum PlayerEscape: Equatable {
     case exitFullScreen
-    case goBack
+    case closeWindow
 
     static func decide(isFullScreen: Bool) -> PlayerEscape {
-        isFullScreen ? .exitFullScreen : .goBack
-    }
-}
-
-/// The sidebar while a video plays: it folds away when the player comes in
-/// and returns as it was when the player goes. Opened by hand on the player,
-/// it stays open after.
-struct PlayerSidebar: Equatable {
-    private(set) var before: NavigationSplitViewVisibility?
-
-    /// The visibility to show now that the player is, or is no longer, in front.
-    mutating func update(isPlayer: Bool, current: NavigationSplitViewVisibility) -> NavigationSplitViewVisibility {
-        if isPlayer {
-            if before == nil { before = current }
-            return .detailOnly
-        }
-        guard let before else { return current }
-        self.before = nil
-        return current == .detailOnly ? before : current
+        isFullScreen ? .exitFullScreen : .closeWindow
     }
 }

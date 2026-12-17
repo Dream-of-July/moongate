@@ -50,6 +50,29 @@ final class SoftwareVideoRenderer: @unchecked Sendable {
         init() {}
     }
 
+    /// A GPU reset can happen *during* a back-pressure wait. Flush once,
+    /// then use the same fallback as decoder failure if no picture gets
+    /// through. The two waits together fit inside the player's seek hold.
+    struct DisplayRecovery {
+        enum Action { case wait, flush, fail }
+        private var blockedSince: TimeInterval?
+        private var flushedAt: TimeInterval?
+
+        mutating func action(needsFlush: Bool, waitingForPicture: Bool, now: TimeInterval) -> Action {
+            guard needsFlush || waitingForPicture else {
+                // Full queues, future frames and a paused clock are not stalls.
+                self = DisplayRecovery()
+                return .wait
+            }
+            if let flushedAt { return now - flushedAt >= 1 ? .fail : .wait }
+            let start = blockedSince ?? now
+            blockedSince = start
+            guard needsFlush || now - start >= 1 else { return .wait }
+            flushedAt = now
+            return .flush
+        }
+    }
+
     /// Why the picture stopped for good. The sound plays on; the app falls
     /// back to conversion (or reloads the file if it was replaced).
     enum Failure: Equatable, CustomStringConvertible {
@@ -61,12 +84,14 @@ final class SoftwareVideoRenderer: @unchecked Sendable {
         case decode(String)
         /// A picture the converter does not handle (4:4:4, 12-bit, …).
         case unsupportedPicture(String)
+        case displayStalled
 
         var description: String {
             switch self {
             case .decoderUnavailable(let why): return "decoder unavailable: \(why)"
             case .reader(let why): return "cannot read the file: \(why)"
             case .decode(let why): return "decoding keeps failing: \(why)"
+            case .displayStalled: return "the display did not recover after flushing"
             case .unsupportedPicture(let why): return "unsupported picture: \(why)"
             }
         }
@@ -465,6 +490,16 @@ final class SoftwareVideoRenderer: @unchecked Sendable {
             }
 
             // Pace: wait until the frame is within the lead and there is room.
+            var recovery = DisplayRecovery()
+            func recover(_ action: DisplayRecovery.Action) {
+                // Never flush or invoke the client's fallback under the lock.
+                if action == .flush {
+                    renderer.flush()
+                    ahead.removeAll()
+                } else if action == .fail {
+                    fail(.displayStalled)
+                }
+            }
             while true {
                 condition.lock()
                 if !running || generation != currentGeneration {
@@ -476,9 +511,21 @@ final class SoftwareVideoRenderer: @unchecked Sendable {
                 rate = CMTimebaseGetEffectiveRate(timebase)
                 ahead.removeAll { $0.end <= clock }
                 let lead = (pts - clock).seconds
-                if lead <= configuration.maximumLead, ahead.count < maxAhead, renderer.isReadyForMoreMediaData {
+                let needsFlush = renderer.status == .failed || renderer.requiresFlushToResumeDecoding
+                let inRange = lead <= configuration.maximumLead && ahead.count < maxAhead
+                if inRange, !needsFlush, renderer.isReadyForMoreMediaData {
                     condition.unlock()
                     break
+                }
+                let action = recovery.action(
+                    needsFlush: needsFlush,
+                    waitingForPicture: inRange && ahead.isEmpty && (rate > 0 || !shownSinceRestart),
+                    now: ProcessInfo.processInfo.systemUptime)
+                if action != .wait {
+                    condition.unlock()
+                    recover(action)
+                    if failed { continue outer }
+                    continue
                 }
                 // Playing: until the frame comes within the lead, or a short
                 // poll for room in the renderer. Paused: until something
@@ -499,7 +546,13 @@ final class SoftwareVideoRenderer: @unchecked Sendable {
                 while true {
                     sample = try converter!.makeSampleBuffer(picture, tags: tags!, duration: duration)
                     if sample != nil { break }
-                    // Pool at its limit: the renderer still holds the buffers.
+                    // The layer can also stop returning buffers to the pool.
+                    let action = recovery.action(
+                        needsFlush: renderer.status == .failed || renderer.requiresFlushToResumeDecoding,
+                        waitingForPicture: CMTimebaseGetEffectiveRate(timebase) > 0 || !shownSinceRestart,
+                        now: ProcessInfo.processInfo.systemUptime)
+                    recover(action)
+                    if failed { continue outer }
                     condition.lock()
                     let changed = !running || generation != currentGeneration
                     if !changed { _ = condition.wait(until: Date(timeIntervalSinceNow: 0.002)) }

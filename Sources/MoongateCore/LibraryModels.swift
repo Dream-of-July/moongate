@@ -1055,6 +1055,8 @@ public struct LibraryItem: Codable, Sendable, Equatable, Identifiable {
     public let id: UUID
     public var title: String
     public var source: LibrarySourceDescriptor?
+    /// An explicit bookmark, never inferred from a missing local artifact.
+    public var onlinePlayback: Bool?
     /// Sanitized remote thumbnail descriptor. It is optional so a recovered
     /// local file can still be represented without inventing a preview URL.
     public var thumbnail: LibrarySourceDescriptor?
@@ -1099,6 +1101,7 @@ public struct LibraryItem: Codable, Sendable, Equatable, Identifiable {
         case id
         case title
         case source
+        case onlinePlayback
         case thumbnail
         case tags
         case isPinned
@@ -1133,6 +1136,7 @@ public struct LibraryItem: Codable, Sendable, Equatable, Identifiable {
             createdAt: createdAt,
             updatedAt: storedUpdatedAt ?? createdAt
         )
+        onlinePlayback = try container.decodeIfPresent(Bool.self, forKey: .onlinePlayback)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1140,6 +1144,7 @@ public struct LibraryItem: Codable, Sendable, Equatable, Identifiable {
         try container.encode(id, forKey: .id)
         try container.encode(title, forKey: .title)
         try container.encodeIfPresent(source, forKey: .source)
+        try container.encodeIfPresent(onlinePlayback, forKey: .onlinePlayback)
         try container.encodeIfPresent(thumbnail, forKey: .thumbnail)
         try container.encode(tags, forKey: .tags)
         try container.encode(isPinned, forKey: .isPinned)

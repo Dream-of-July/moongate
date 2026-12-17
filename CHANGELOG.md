@@ -4,6 +4,15 @@
 
 This project follows semantic versioning (major.minor.patch).
 
+## 1.0.0-beta.2
+
+- On Mac, click the video to show or hide controls. Double-click to enter or leave full screen.
+- Hide stray numbered speaker labels during playback and when rendering new subtitles.
+- iPhone playback follows the video's aspect ratio. On wide displays, the transcript can sit beside the video.
+- Saved videos keep switchable subtitles in the app. Sharing renders available subtitles into the exported copy.
+- On iPhone, add supported YouTube links or direct HTTPS video URLs to your library and stream them without pairing a Mac.
+- Manage additional website logins individually and browse four more speech models on compatible runtimes.
+
 ## 1.0.0-beta.1
 
 The last beta before 1.0. These are the changes finished after 0.9.5.

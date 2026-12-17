@@ -19,6 +19,8 @@ public protocol RemoteHostSource: AnyObject, Sendable {
     var capabilities: Set<HostCapability> { get }
 
     func librarySnapshot() async throws -> LibrarySnapshot
+    func summary(itemID: String) async throws -> RemoteSummary
+    func minutes(itemID: String, action: SummaryAction, device: PairedDevice) async throws -> SummaryState
     func subtitles(itemID: String) async throws -> RemoteSubtitles
     func cover(itemID: String, maxPixelWidth: Int) async throws -> Data
     func file(id: String) async throws -> ServedFile
@@ -31,9 +33,26 @@ public protocol RemoteHostSource: AnyObject, Sendable {
     /// The current state of one task, for the checks the handler makes
     /// before passing a control on.
     func task(id: String) async -> RemoteTask?
+    func reprocessOptions(itemID: String, device: PairedDevice) async throws -> RemoteReprocessOptions
+    /// Starts processing one video again. Calls `approve` with what the run
+    /// would pay for, worked out with the Mac's settings at that moment and
+    /// in the same step that starts it; starts nothing when it throws.
+    func reprocess(_ request: RemoteReprocessRequest, device: PairedDevice, approve: @escaping ReprocessApproval) async throws -> ReprocessReply
 }
 
+/// The handler's yes or no to the paid steps of a new pass: throws
+/// `needsPaidConfirmation`, naming them, when the phone did not confirm them.
+public typealias ReprocessApproval = @Sendable (_ paidSteps: [AddPreview.PaidStep], _ service: String?) throws -> Void
+
 extension RemoteHostSource {
+    public func minutes(itemID: String, action: SummaryAction, device: PairedDevice) async throws -> SummaryState {
+        throw RemoteFailure(.unsupported, "请更新 Mac 上的月之门")
+    }
+
+    public func summary(itemID: String) async throws -> RemoteSummary {
+        throw RemoteFailure(.unsupported, "这台 Mac 还不能提供总结")
+    }
+
     public func addOptions(device: PairedDevice) async throws -> AddOptions {
         throw RemoteFailure(.unsupported, "这台 Mac 上的月之门还不能从手机添加")
     }
@@ -51,6 +70,14 @@ extension RemoteHostSource {
     }
 
     public func task(id: String) async -> RemoteTask? { nil }
+
+    public func reprocessOptions(itemID: String, device: PairedDevice) async throws -> RemoteReprocessOptions {
+        throw RemoteFailure(.unsupported, "这台 Mac 上的月之门还不能从手机重新处理")
+    }
+
+    public func reprocess(_ request: RemoteReprocessRequest, device: PairedDevice, approve: @escaping ReprocessApproval) async throws -> ReprocessReply {
+        throw RemoteFailure(.unsupported, "这台 Mac 上的月之门还不能从手机重新处理")
+    }
 }
 
 /// How to answer one request. The transport turns it into bytes.
@@ -92,7 +119,10 @@ public final class RemoteRequestHandler: Sendable {
             }
             let paired = gate.isPaired(deviceID)
             if paired { gate.noteSeen(deviceID) }
-            return try json(HelloReply(hostName: source.hostName, hostVersion: source.hostVersion, capabilities: source.capabilities, paired: paired))
+            // Only what the phone can read: an older phone fails on a name it
+            // does not know.
+            return try json(HelloReply(hostName: source.hostName, hostVersion: source.hostVersion,
+                                       capabilities: hello.understood(source.capabilities), paired: paired))
 
         case let .pair(pair):
             switch gate.pair(code: pair.code, deviceID: deviceID, name: pair.deviceName, model: pair.deviceModel) {
@@ -116,6 +146,19 @@ public final class RemoteRequestHandler: Sendable {
         case .library:
             try require(.library)
             return try json(try await source.librarySnapshot())
+
+        case let .minutes(itemID, action):
+            try require(.minutes)
+            return try json(try await source.minutes(itemID: validated(itemID: itemID), action: action, device: device))
+
+        case let .summary(itemID):
+            try require(.summary)
+            let summary = try await source.summary(itemID: validated(itemID: itemID))
+            let data = try RemoteJSON.encoder.encode(summary)
+            guard data.count <= RemoteProtocol.maxFrameBytes else {
+                throw RemoteFailure(.outOfRange, "这份总结包含的图片较多，请在 Mac 上查看")
+            }
+            return .json(data)
 
         case let .subtitles(itemID):
             try require(.subtitles)
@@ -155,7 +198,7 @@ public final class RemoteRequestHandler: Sendable {
                 throw Self.phoneTooOld
             }
             if !add.covers(preview) {
-                throw RemoteFailure(.needsPaidConfirmation, "这次会用到付费服务，需要在手机上单独确认")
+                throw RemoteFailure(.needsPaidConfirmation, "这次可能产生费用，需要在手机上单独确认")
             }
             return try json(try await source.add(add, device: device))
 
@@ -167,10 +210,10 @@ public final class RemoteRequestHandler: Sendable {
             // Resume and retry approve a paid step in the app; from the phone
             // only the explicit confirmation does.
             if task.attention == .paidConfirmation, control.action == .resume || control.action == .retry {
-                throw RemoteFailure(.needsPaidConfirmation, "这一步要付费，请用“确认付费”继续")
+                throw RemoteFailure(.needsPaidConfirmation, "这一步可能产生费用，请用“确认继续”")
             }
             if control.action == .confirmPaid, task.attention != .paidConfirmation {
-                throw RemoteFailure(.refused, "这个任务现在不需要确认付费")
+                throw RemoteFailure(.refused, "这个任务现在不需要确认费用")
             }
             guard task.actions.contains(control.action) else {
                 throw RemoteFailure(.refused, "这个任务现在不能这样操作")
@@ -183,12 +226,12 @@ public final class RemoteRequestHandler: Sendable {
             // the same explicit yes as adding a paid link.
             if task.paidActions.contains(control.action), control.action != .confirmPaid,
                !control.paidStepsConfirmed || task.paidPlan(for: control.action).map(control.covers) == false {
-                throw RemoteFailure(.needsPaidConfirmation, "这一步要付费，需要在手机上单独确认")
+                throw RemoteFailure(.needsPaidConfirmation, "这一步可能产生费用，需要在手机上单独确认")
             }
             // The yes to a waiting paid step is for the plan the phone showed;
             // if the Mac would now pay for more or someone else, ask again.
             if control.action == .confirmPaid, let plan = task.paidPlan(for: .confirmPaid), !control.covers(plan) {
-                throw RemoteFailure(.needsPaidConfirmation, "要付费的步骤变了，请在手机上重新确认")
+                throw RemoteFailure(.needsPaidConfirmation, "会产生费用的步骤变了，请在手机上重新确认")
             }
             try await source.control(control, device: device)
             return try json(task)
@@ -196,7 +239,38 @@ public final class RemoteRequestHandler: Sendable {
         case .unpair:
             gate.forget(deviceID)
             return try json(PairReply(hostName: source.hostName))
+
+        case let .reprocessOptions(itemID):
+            try require(.reprocess)
+            return try json(try await source.reprocessOptions(itemID: try validated(itemID: itemID), device: device))
+
+        case .lan:
+            // The server answers this one itself, where it has a channel.
+            throw RemoteFailure(.unsupported, "这台 Mac 没有局域网通道")
+
+        case let .reprocess(request):
+            try require(.reprocess)
+            _ = try validated(itemID: request.itemID)
+            return try json(try await source.reprocess(request, device: device) { steps, service in
+                try Self.approve(request, paidSteps: steps, service: service)
+            })
         }
+    }
+
+    /// A new pass that would pay for something runs only when the phone
+    /// showed those steps and the person said yes to them. Otherwise the
+    /// failure names them, so the phone can ask.
+    public static func approve(_ request: RemoteReprocessRequest, paidSteps: [AddPreview.PaidStep], service: String?) throws {
+        guard !request.covers(steps: paidSteps, service: service) else { return }
+        let message: String
+        if !request.paidStepsConfirmed {
+            message = "这次可能产生费用，需要在手机上单独确认"
+        } else if !Set(paidSteps).isSubset(of: Set(request.confirmedPaidSteps)) {
+            message = "会产生费用的步骤变了，请在手机上重新确认"
+        } else {
+            message = "用到的服务换了，请在手机上重新确认"
+        }
+        throw RemoteFailure(.needsPaidConfirmation, message, paidSteps: paidSteps, paidService: service)
     }
 
     /// Ends the stream at the first event after the phone was removed, so a
@@ -219,7 +293,7 @@ public final class RemoteRequestHandler: Sendable {
     /// A phone app built before a paid yes named its steps says yes without
     /// saying to what. Asking again would loop on that phone forever, so it
     /// is told to update instead (`refused`, whose message every version shows).
-    public static let phoneTooOld = RemoteFailure(.refused, "没能确认付费：手机上的月之门可能太旧，请重新安装后再试")
+    public static let phoneTooOld = RemoteFailure(.refused, "没能确认费用：手机上的月之门可能太旧，请重新安装后再试")
 
     private func require(_ capability: HostCapability) throws {
         guard source.capabilities.contains(capability) else {
@@ -241,6 +315,11 @@ public final class RemoteRequestHandler: Sendable {
         var out = request
         out.links = links
         return out
+    }
+
+    private func validated(itemID: String) throws -> String {
+        guard !itemID.isEmpty, itemID.count <= 200 else { throw RemoteFailure(.badRequest, "请求格式不对") }
+        return itemID
     }
 
     private func json<T: Encodable>(_ value: T) throws -> RemoteReply {

@@ -275,7 +275,8 @@ struct LibraryInspector: View {
                     Button(localizer.t(L.Library.revealInFinder)) {
                         workspace.revealInFinder(itemID: item.id)
                     }
-                    .disabled(workspace.selectedFiles.revealURL == nil)
+                    // Also beside the player, whose video need not be the selected one.
+                    .disabled(workspace.fileStatus(for: item.id).revealURL == nil)
                 } else if let removal = version.removal {
                     Button(localizer.t(L.Files.moveVersionToTrash), role: .destructive) {
                         pendingRemoval = PendingRemoval(removal: removal, isWholeVersion: true)

@@ -11,7 +11,8 @@ final class MainWindowPresenter {
 
     /// Posted after the window was asked to come back.
     nonisolated static let didShow = Notification.Name("com.moongate.mainWindow.didShow")
-    /// Posted once the window is really off screen; playback pauses on it.
+    /// Posted once the window is really off screen. Playback goes on: videos
+    /// play in their own window (`PlayerWindowModel`).
     nonisolated static let didHide = Notification.Name("com.moongate.mainWindow.didHide")
 
     private enum FullScreenTransition {

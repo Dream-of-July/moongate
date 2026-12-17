@@ -3,11 +3,25 @@ import MoongateRemoteCore
 import SwiftUI
 import UIKit
 
-/// Browse screens stay upright, like Music and the TV app; only the player
-/// turns. The player widens the mask while it is on screen.
+/// Browse screens stay upright on a phone, like Music and the TV app; only
+/// the player turns. The player widens the mask while it is on screen. A
+/// screen that is roomy both ways (the unfolded iPhone) is never turned: it
+/// is held whichever way it is, so the lock leaves it alone.
 @MainActor
 enum OrientationLock {
     nonisolated(unsafe) private(set) static var mask: UIInterfaceOrientationMask = .portrait
+
+    /// Regular width and height: no reason to turn anything.
+    nonisolated static func isRoomy(_ traits: UITraitCollection) -> Bool {
+        traits.userInterfaceIdiom == .pad || (traits.horizontalSizeClass == .regular && traits.verticalSizeClass == .regular)
+    }
+
+    /// The mask for one window: the requested one, or every way on a roomy screen.
+    nonisolated static func mask(for window: UIWindow?) -> UIInterfaceOrientationMask {
+        guard let traits = window?.windowScene?.traitCollection ?? window?.traitCollection else { return mask }
+        if traits.userInterfaceIdiom == .pad { return .all }
+        return isRoomy(traits) ? .allButUpsideDown : mask
+    }
 
     static func set(_ newMask: UIInterfaceOrientationMask) {
         mask = newMask
@@ -27,7 +41,7 @@ enum OrientationLock {
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
-        OrientationLock.mask
+        OrientationLock.mask(for: window)
     }
 }
 
@@ -58,21 +72,29 @@ struct RootView: View {
     @State private var presenter = PlayerPresenter.shared
     /// Where the status bar ends, for pages whose picture runs under it.
     @State private var topInset: CGFloat = 0
+    /// The strips the system keeps at the sides (the folded iPhone's), for
+    /// pages whose picture runs under them.
+    @State private var sideInsets = EdgeInsets()
+    @State private var screenHeight: CGFloat = 0
+    @Namespace private var playerZoom
 
     var body: some View {
         Group {
-            if model.pairing == nil {
-                PairingView()
-            } else {
-                MainTabs()
-            }
+            MainTabs()
         }
         .environment(\.screenTopInset, topInset)
+        .environment(\.screenSideInsets, sideInsets)
+        .environment(\.screenHeight, screenHeight)
+        .environment(\.playerZoomNamespace, playerZoom)
         .background {
-            // Reaches under the status bar, so it reads the window's inset.
+            // Reaches under the status bar, so it reads the window's insets.
             Color.clear
                 .ignoresSafeArea()
-                .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topInset = $0 }
+                .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { insets in
+                    topInset = insets.top
+                    sideInsets = EdgeInsets(top: 0, leading: insets.leading, bottom: 0, trailing: insets.trailing)
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { screenHeight = $0 }
         }
         // A video app: always dark, like the player and the TV app. Info.plist
         // sets the same style, so the launch is dark too.
@@ -94,10 +116,16 @@ struct RootView: View {
         }
         .fullScreenCover(isPresented: Binding(
             get: { presenter.controller != nil },
-            set: { if !$0 { presenter.close() } }
-        )) {
-            if let controller = presenter.controller {
+            // The system only puts the player away itself with the zoom's
+            // own swipe down, which means 收起, as the player's swipe does.
+            set: { if !$0 { presenter.collapse() } }
+        ), onDismiss: { presenter.screenDismissed() }) {
+            // Always out of the bar above the tabs and back into it: one
+            // way in and one swipe down, the system's, which follows the
+            // finger and shrinks the player into the bar.
+            if let controller = presenter.onScreen {
                 PlayerScreen(controller: controller)
+                    .navigationTransition(.zoom(sourceID: PlayerPresenter.barZoomID, in: playerZoom))
             }
         }
         // One white tint so nothing turns system blue. Last, so the alerts
@@ -117,7 +145,7 @@ extension RootView {
 
     fileprivate var switchMessage: String? {
         guard !isSameMac, let current = model.pairing?.hostName else { return nil }
-        return "“\(current)”的资料库和观看记录会从这部手机上清除。"
+        return "“\(current)”的资料库和观看记录会从本机清除。"
     }
 }
 

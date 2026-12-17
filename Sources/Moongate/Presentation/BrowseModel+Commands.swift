@@ -4,8 +4,9 @@ import MoongateCore
 
 // MARK: - Menu commands
 
-/// What the menu commands of the main window may do right now. It is worked
-/// out from the selection alone, so the menu, the toolbar and the tests agree.
+/// What the menu commands may do right now, in the main window or the
+/// player window, whichever is in front. It is worked out from the selection
+/// or the open video alone, so the menu, the toolbar and the tests agree.
 struct BrowseCommandAvailability: Equatable {
     enum PinChange: Equatable {
         case pin
@@ -32,8 +33,8 @@ struct BrowseCommandAvailability: Equatable {
     /// Nil when there is nothing to pin.
     var pinChange: PinChange?
 
-    /// The page the window shows, which decides what the inspector toggle and
-    /// Find are about.
+    /// The page the window in front shows, which decides what the inspector
+    /// toggle and Find are about: `.player` is the player window.
     var page: BrowsePage = .library
 
     /// The one video a single-item command acts on.
@@ -73,9 +74,10 @@ struct BrowseCommandAvailability: Equatable {
         let single = result.single
 
         result.page = page ?? BrowsePage(openItemID: openItemID)
+        // The player window has no page to go back from (`BrowseCommandTarget`).
         result.canGoBack = openItemID != nil
         // The activity button lives on the library page and on a video's
-        // page, not on the player.
+        // page, not in the player window.
         result.canShowActivity = result.page != .player
         // A video's page plays its video, as its Play button does.
         result.canOpen = result.page != .player && single != nil
@@ -97,8 +99,8 @@ struct BrowseCommandAvailability: Equatable {
     }
 }
 
-/// What Play from Beginning in the Video menu acts on: on a video's page its
-/// player, in the library the one selected video whose place is remembered.
+/// What Play from Beginning in the Video menu acts on: in the player window
+/// its player, elsewhere the one video whose place is remembered.
 enum PlayFromBeginningTarget: Equatable {
     case openPlayer
     case item(UUID)
@@ -115,15 +117,16 @@ enum PlayFromBeginningTarget: Equatable {
 
 // MARK: - Pages
 
-/// The pages of the main window, as the inspector and Find see them.
+/// The pages of the windows, as the inspector and Find see them.
 /// In the library the inspector holds the selected video's information and
 /// Find goes to the library's search field. A video's page (detail) has the
-/// same inspector and nothing to find. On the player the toolbar has no
-/// library search: the inspector's toggle is about the transcript, and Find
-/// searches that transcript.
+/// same inspector and nothing to find. The player window has no library
+/// search: its inspector's toggle is about the transcript, and Find searches
+/// that transcript.
 enum BrowsePage: Equatable {
     case library
     case detail
+    /// The player window (`PlayerWindowModel`).
     case player
 
     init(openItemID: UUID?) {
@@ -201,9 +204,8 @@ extension BrowseModel {
         toggle()
     }
 
-    /// One page back: the player to the video's page it came from, a
-    /// video's page to the library or the home page. The video stays
-    /// selected there.
+    /// One page back: a video's page to the library or the home page. The
+    /// video stays selected there.
     func goBack() {
         guard canGoBack else { return }
         navigation.goBack()
@@ -233,10 +235,13 @@ struct BrowseSceneState: Codable, Equatable {
     var layout: String
     var order: String
     var showsInspector: Bool
-    /// The video playing on the whole page.
+    /// The video that played on the whole page, in states saved before videos
+    /// had their own window. Still read, so such a state is not lost, but no
+    /// longer written or brought back: the player window does not reopen at
+    /// launch.
     var openItemID: UUID?
     /// New with the video's page, and left out when there is none. A version
-    /// before it skips the key: it brings back the player, or the library.
+    /// before it skips the key: it brings back the library.
     var detailItemID: UUID?
 
     init(
@@ -301,14 +306,7 @@ struct BrowseSceneState: Codable, Equatable {
         homeEnabled ? .home : .all
     }
 
-    /// The video to show again, if it is still in the library. Otherwise the
-    /// window stays on the library page.
-    func openItem(exists: (UUID) -> Bool) -> UUID? {
-        guard let openItemID, exists(openItemID) else { return nil }
-        return openItemID
-    }
-
-    /// The video's page to show again, under the player when that is open too.
+    /// The video's page to show again.
     func detailItem(exists: (UUID) -> Bool) -> UUID? {
         guard let detailItemID, exists(detailItemID) else { return nil }
         return detailItemID

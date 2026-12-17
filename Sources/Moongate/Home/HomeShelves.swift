@@ -1,4 +1,5 @@
 import Foundation
+import MoongateMobileCore
 
 /// The switch behind the home page, so a problem can be undone by turning it
 /// off: the sidebar loses 首页 and a new window starts in All Videos again.
@@ -201,6 +202,16 @@ enum HomeShelves {
     /// Whole minutes left of a video left part-way, at least one.
     static func minutesLeft(_ position: PlaybackPosition) -> Int {
         max(1, Int(((position.duration - position.seconds) / 60).rounded(.up)))
+    }
+
+    /// "剩 38 分钟", "剩 1 小时 53 分": the time left, beside a watched line
+    /// and on the picture's info line, as Apple TV writes it under Play.
+    @MainActor
+    static func timeLeft(_ position: PlaybackPosition, localizer: Localizer) -> String {
+        let minutes = minutesLeft(position)
+        guard minutes >= 60 else { return localizer.t(L.Home.minutesLeft, minutes) }
+        let hours = minutes / 60, rest = minutes % 60
+        return rest == 0 ? localizer.t(L.Home.hoursLeft, hours) : localizer.t(L.Home.hoursMinutesLeft, hours, rest)
     }
 }
 

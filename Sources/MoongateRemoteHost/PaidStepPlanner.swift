@@ -73,6 +73,62 @@ public enum PaidStepPlanner {
         return Plan(steps: steps, service: service(for: steps, settings: settings))
     }
 
+    // MARK: A new pass (重新处理)
+
+    /// What a new pass over a finished item would pay for. It reads the
+    /// plan's steps and the options the way `enqueueLibraryReprocess` builds
+    /// the run: translation only when the pass translates, cloud recognition
+    /// only when it recognizes speech with an explicit cloud choice, and the
+    /// translation-only extras (on-screen text, glosses) whenever the result
+    /// is a translation and the settings turn them on.
+    ///
+    /// `settings` are the Mac's settings now; the pass changes only the
+    /// language, style and model in them, none of which changes what is paid
+    /// or who is paid.
+    public static func reprocess(
+        steps: [ReprocessStep], configuration: LibraryProcessingConfiguration,
+        previous: LibraryProcessingConfiguration, settings: AppSettings
+    ) -> Plan {
+        var settings = settings
+        if !reprocessMode(steps: steps, configuration: configuration).requiresTranslation {
+            settings.screenTextEnabled = false
+            settings.glossesEnabled = false
+        }
+        let cloud = reprocessRecognizesInCloud(steps: steps, configuration: configuration, previous: previous)
+        return plan(Input(
+            settings: settings,
+            translates: steps.contains(.translate),
+            picksSubtitleSource: cloud,
+            policy: cloud ? .cloudASR : .forceLocalASR,
+            cloudRecognitionAvailable: false
+        ))
+    }
+
+    /// The subtitle mode the pass runs in (`enqueueLibraryReprocess`): the
+    /// options' own, else what the steps imply.
+    static func reprocessMode(steps: [ReprocessStep], configuration: LibraryProcessingConfiguration) -> ChineseSubtitleMode {
+        if let mode = ChineseSubtitleMode(rawValue: configuration.subtitleMode ?? "") { return mode }
+        let burns = steps.contains(.burn), translates = steps.contains(.translate)
+        if burns { return translates ? .burnIn : .burnOriginal }
+        return translates ? .srtOnly : .off
+    }
+
+    /// The pass sends the speech to cloud recognition: the options ask for
+    /// it, and the pass needs new subtitles rather than burning the finished
+    /// ones again (`enqueueLibraryReprocess` picks its subtitle source so).
+    public static func reprocessRecognizesInCloud(
+        steps: [ReprocessStep], configuration: LibraryProcessingConfiguration, previous: LibraryProcessingConfiguration
+    ) -> Bool {
+        let source = configuration.subtitleSource?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard source == SubtitleSourceKind.cloudASR.rawValue else { return false }
+        let burns = steps.contains(.burn), translates = steps.contains(.translate), recognizes = steps.contains(.transcribe)
+        let sourceChanged = previous.subtitleSource != configuration.subtitleSource
+        if recognizes { return true }
+        if burns, !translates, !sourceChanged { return false }
+        let mode = reprocessMode(steps: steps, configuration: configuration)
+        return mode != .off && (burns || translates || sourceChanged)
+    }
+
     /// Why the Mac cannot run this add as asked, in one sentence; nil when it
     /// can. Asked before anything is added, so the phone never starts a run
     /// that stops at once for a setting only the Mac can change:

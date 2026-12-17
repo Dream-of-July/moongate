@@ -1,5 +1,6 @@
 import MoongateRemoteCore
 import SwiftUI
+import UIKit
 
 // MARK: - Cover
 
@@ -28,6 +29,16 @@ struct CoverImage: View {
                         .resizable()
                         .scaledToFill()
                         .transition(.opacity)
+                } else if item.isStream {
+                    VStack(spacing: 7) {
+                        Image(systemName: "play.rectangle")
+                            .font(.system(size: min(32, points * 0.14)))
+                        Text(item.sourceURL?.host()?.replacingOccurrences(of: "www.", with: "") ?? "在线")
+                            .font(.caption2).lineLimit(1).truncationMode(.middle)
+                    }
+                    .padding(.horizontal, 8)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 } else {
                     Image(systemName: "film")
                         .font(.system(size: points * 0.14))
@@ -36,7 +47,7 @@ struct CoverImage: View {
             }
             .clipped()
             .task(id: "\(item.id)-\(item.coverRevision ?? "")-\(width)-\(model.isOnline)") {
-                guard let loaded = await model.covers.image(for: item, width: width) else { return }
+                guard !item.isStream, let loaded = await model.covers.image(for: item, width: width) else { return }
                 // Fade only the first appearance; a swap for a sharper size is silent.
                 withAnimation(image == nil ? .easeOut(duration: 0.2) : nil) {
                     kept = (item.id, loaded)
@@ -50,6 +61,28 @@ struct CoverImage: View {
         if let exact = model.covers.cached(item, width: width) { return exact }
         if let kept, kept.itemID == item.id { return kept.image }
         return [640, 1280, 1920].lazy.compactMap { model.covers.cached(item, width: $0) }.first
+    }
+}
+
+/// A picture filling its box without stretching, cut so that `focus` stays
+/// as near the middle as the picture's edges allow.
+struct FocusedFill: View {
+    let image: UIImage
+    let focus: UnitPoint
+
+    var body: some View {
+        GeometryReader { geo in
+            let box = geo.size
+            let aspect = image.size.width / max(image.size.height, 1)
+            let width = max(box.width, box.height * aspect)
+            let height = width / max(aspect, 0.01)
+            let left = min(max(focus.x * width - box.width / 2, 0), width - box.width)
+            let top = min(max(focus.y * height - box.height / 2, 0), height - box.height)
+            Image(uiImage: image)
+                .resizable()
+                .frame(width: width, height: height)
+                .offset(x: -left, y: -top)
+        }
     }
 }
 
@@ -72,9 +105,14 @@ struct WatchedLine: View {
 // MARK: - Words and rules shared by cards and the hero
 
 extension RemoteItem {
-    /// Ready, and in a form this phone can play.
+    /// Ready, or still being worked on with a whole video already there
+    /// (the Mac offers no file while it downloads), in a form this phone
+    /// can play. Subtitles being made do not stop the video.
+    var isStream: Bool { id.hasPrefix("stream:") }
+
     var canPlayOnPhone: Bool {
-        guard state == .ready else { return false }
+        if isStream { return true }
+        guard state == .ready || state == .processing else { return false }
         if case .play = PlaybackChoice.choose(files: files, decoders: DeviceInfo.decoders) { return true }
         return false
     }
@@ -94,7 +132,7 @@ extension AppModel {
     /// Where playback would pick up, by the same rule the player uses, so a
     /// card never promises a resume that then starts from the beginning.
     func resumePoint(for item: RemoteItem) -> Double? {
-        ResumePolicy.startTime(stored: positions.position(for: item.id), duration: item.duration ?? 0)
+        ResumePolicy.startTime(stored: history(for: item).position(for: item.id), duration: item.duration ?? 0)
     }
 
     /// "剩 12 分钟" from where playback would pick up; nil without a resume
@@ -102,6 +140,12 @@ extension AppModel {
     func remainingWords(for item: RemoteItem) -> String? {
         guard let from = resumePoint(for: item), let duration = item.duration else { return nil }
         return RemoteWording.remaining(duration - from)
+    }
+
+    /// The same, short enough for the foot of a card's picture.
+    func remainingShortWords(for item: RemoteItem) -> String? {
+        guard let from = resumePoint(for: item), let duration = item.duration else { return nil }
+        return RemoteWording.remainingShort(duration - from)
     }
 }
 
@@ -157,6 +201,10 @@ final class ItemOpener {
     var info: InfoTarget?
     /// Why the video just tapped did not start.
     var problem: String?
+    var renaming: RemoteItem?
+    var editedTitle = ""
+    /// 存到手机 or 重新处理, picked in a card's menu.
+    var action: ItemAction?
 
     func open(_ item: RemoteItem, from sourceID: String?, model: AppModel) {
         if item.canPlayOnPhone {
@@ -169,7 +217,7 @@ final class ItemOpener {
     func play(_ item: RemoteItem, model: AppModel, from start: Double? = nil) {
         // The video streams from the Mac: without it the player would only
         // open onto an error.
-        guard model.isOnline else {
+        guard model.canPlay(item) else {
             problem = model.link == .connecting ? "正在连接 Mac…" : model.offlineTitle
             return
         }
@@ -184,37 +232,42 @@ final class ItemOpener {
 
 // MARK: - Card
 
-/// A 16:9 picture with the watched line inside it, the title on up to two
-/// lines (always reserved, so a row lines up) and one grey line.
+/// The same card on every shelf and in every grid, as Apple TV's: a 16:9
+/// picture whose foot says where the video stands (`CardStrip`), and the
+/// title under it on up to two lines (always reserved, so a row lines up).
+/// At the largest text sizes, three, and not reserved: a grid is one column
+/// then, so there is no row to line up.
 struct ItemCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.itemZoomNamespace) private var zoomNamespace
+    @Environment(\.dynamicTypeSize) private var typeSize
     let item: RemoteItem
     /// Roughly how wide the card is drawn; picks the cover size to fetch.
     var width: CGFloat = 200
     /// The id the info sheet zooms out of; nil for a card that opens nothing.
     var sourceID: String? = nil
+    /// Room kept at the end of the title for the card's "…".
+    var titleTrailing: CGFloat = 0
+    /// On 继续观看: where it was left, at the foot of the picture.
+    var showsProgress = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Self.titleGap) {
             // The clear box sets the shape; the picture only fills it.
             Color.clear
                 .aspectRatio(Theme.cardAspect, contentMode: .fit)
                 .overlay { CoverImage(item: item, points: width) }
-                .overlay(alignment: .bottom) { progressLine }
+                .overlay(alignment: .bottom) { CardStrip(item: item, showsProgress: showsProgress) }
+                .overlay(alignment: .topTrailing) { ProcessingBadge(item: item) }
                 .clipShape(.rect(cornerRadius: Theme.cardRadius))
                 .zoomSource(id: sourceID, in: zoomNamespace)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2, reservesSpace: true)
-                    .multilineTextAlignment(.leading)
-                Text(caption)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1, reservesSpace: true)
-            }
+            Text(item.title)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(typeSize.isAccessibilitySize ? 3 : 2, reservesSpace: !typeSize.isAccessibilitySize)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
+                .padding(.trailing, titleTrailing)
         }
         .contentShape(.rect)
         .accessibilityElement(children: .ignore)
@@ -222,46 +275,84 @@ struct ItemCard: View {
         .accessibilityValue(spokenValue)
     }
 
-    /// Watched share, or the Mac's progress, over a faint dark fade so a
-    /// white line shows on a bright cover.
-    @ViewBuilder private var progressLine: some View {
-        if let fraction = lineFraction {
-            WatchedLine(fraction: fraction)
-                .padding(8)
-                .padding(.top, 14)
-                .background {
-                    LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
-                }
-        }
-    }
+    static let titleGap: CGFloat = 8
 
-    private var lineFraction: Double? {
-        if item.state != .ready {
-            guard let stage = item.stage, RemoteWording.isMoving(stage), let p = item.progress, p.isFinite else { return nil }
-            return p
-        }
-        guard let f = model.positions.fraction(for: item.id), f > 0 else { return nil }
-        return f
-    }
-
-    /// Where it is from and how long, or how far the Mac has got. Minutes
-    /// left are never written: the line in the picture shows them.
-    private var caption: String {
-        item.state == .ready ? RemoteWording.infoLine(item) : item.statusWords
-    }
-
+    /// Everything the picture and the old grey line said, for VoiceOver:
+    /// the screen keeps it short, the voice need not.
     private var spokenValue: String {
         var parts: [String] = []
         if item.state == .ready {
-            if model.positions.isWatched(item.id) {
+            if model.history(for: item).isWatched(item.id) {
                 parts.append("已看完")
-            } else if let f = model.positions.fraction(for: item.id), f > 0 {
+            } else if let f = model.history(for: item).fraction(for: item.id), f > 0 {
                 parts.append("已看 \(max(1, Int((f * 100).rounded())))%")
                 if let left = model.remainingWords(for: item) { parts.append(left) }
             }
         }
+        let caption = item.state == .ready ? RemoteWording.infoLine(item) : item.statusWords
         if !caption.isEmpty { parts.append(caption) }
         return parts.joined(separator: "，")
+    }
+}
+
+/// The foot of a card's picture, only where it says something. On
+/// 继续观看, as on Apple TV: a small Play, the watched line and the time
+/// left. While the Mac works on a video, how far it has got (the ring at
+/// the top shows the share). Anywhere else nothing: the picture and the
+/// title are enough, and the length is on the video's page.
+struct CardStrip: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.colorSchemeContrast) private var contrast
+    let item: RemoteItem
+    var showsProgress = false
+
+    var body: some View {
+        if item.state != .ready {
+            strip {
+                Spacer(minLength: 0)
+                words(item.statusWords)
+            }
+        } else if showsProgress, let fraction, let left = model.remainingShortWords(for: item) {
+            strip {
+                Image(systemName: "play.fill")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white)
+                WatchedLine(fraction: fraction)
+                words(left)
+            }
+        }
+    }
+
+    private func strip<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 8) { content() }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 8)
+            .padding(.top, 20)
+            .background {
+                // Enough dark under the white for a bright cover, no more.
+                LinearGradient(
+                    colors: [.clear, .black.opacity(contrast == .increased ? 0.8 : 0.55)],
+                    startPoint: .top, endPoint: .bottom
+                )
+            }
+            // The card says it all to VoiceOver.
+            .accessibilityHidden(true)
+    }
+
+    private func words(_ text: String) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    /// The share watched when Play would pick up part way: the same rule
+    /// as the time left beside it, so the two always agree.
+    private var fraction: Double? {
+        guard let f = model.watchedFraction(for: item), f > 0 else { return nil }
+        return f
     }
 }
 
@@ -292,7 +383,8 @@ struct PressableCard: ButtonStyle {
 }
 
 /// A card that plays its video when tapped (or opens its info when it cannot
-/// play here), with the long-press menu every card shares.
+/// play here), with the long-press menu every card shares, and the same
+/// menu one tap away behind the "…" at the end of its title.
 struct ItemCardButton: View {
     @Environment(AppModel.self) private var model
     @Environment(ItemOpener.self) private var opener: ItemOpener?
@@ -301,16 +393,145 @@ struct ItemCardButton: View {
     let sourceID: String
     var kind: ShelfKind? = nil
     var width: CGFloat = 200
+    /// How wide the card is laid out, for where its title starts.
+    @State private var drawnWidth: CGFloat = 0
 
     var body: some View {
         Button {
             opener?.open(item, from: sourceID, model: model)
         } label: {
-            ItemCard(item: item, width: width, sourceID: sourceID)
+            ItemCard(
+                item: item, width: width, sourceID: sourceID,
+                titleTrailing: Self.menuWidth - Self.menuOverhang, showsProgress: kind == .continueWatching
+            )
         }
         .buttonStyle(PressableCard())
         .contextMenu { ItemMenu(item: item, sourceID: sourceID, kind: kind) }
         .accessibilityHint(item.canPlayOnPhone ? "播放" : "查看信息")
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { drawnWidth = $0 }
+        // On the card, not in it: a press on "…" opens the menu and leaves
+        // the card still. Its middle sits on the title's first line.
+        .overlay(alignment: .topTrailing) {
+            if drawnWidth > 0 {
+                Menu {
+                    ItemMenu(item: item, sourceID: sourceID, kind: kind)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: Self.menuWidth, height: Self.menuHeight)
+                        .contentShape(.rect)
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .accessibilityLabel("更多")
+                .padding(.top, drawnWidth / Theme.cardAspect + ItemCard.titleGap + firstLineMiddle - Self.menuHeight / 2)
+                // The dots end where the picture does.
+                .padding(.trailing, -Self.menuOverhang)
+            }
+        }
+    }
+
+    /// The smallest target a finger finds, as the HIG asks.
+    private static let menuWidth: CGFloat = 44
+    private static let menuHeight: CGFloat = 44
+    /// How far the target reaches past the card's edge, so the dots line up with it.
+    private static let menuOverhang: CGFloat = 12
+    /// Half the title's first line, growing with the text size.
+    @ScaledMetric(relativeTo: .subheadline) private var firstLineMiddle: CGFloat = 10
+}
+
+/// How far the Mac has got with a video, as a small ring at its picture's
+/// top right, apart from the watched line at the foot. Drawn like the rings
+/// in 正在处理: white on a faint track, a spinner while the share is
+/// unknown, "!" in orange when it needs the person and in red when it
+/// failed, a pause symbol when paused; nothing once ready.
+struct ProcessingBadge: View {
+    @Environment(AppModel.self) private var model
+    let item: RemoteItem
+    var diameter: CGFloat = 26
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Copying to this phone: the same ring, with an arrow down in it so it
+    /// is never read as the Mac's work.
+    private var copying: Double? {
+        guard model.saver.itemID == item.id, model.saver.isCopying else { return nil }
+        return model.saver.fraction ?? 0
+    }
+
+    var body: some View {
+        if item.state != .ready || copying != nil {
+            ring
+                .frame(width: diameter * 0.6, height: diameter * 0.6)
+                .frame(width: diameter, height: diameter)
+                .background {
+                    if reduceTransparency { Circle().fill(Color(white: 0.15)) }
+                }
+                .glassEffect(reduceTransparency ? .identity : .regular.tint(.black.opacity(0.3)), in: .circle)
+                .padding(diameter * 0.3)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.4), value: share)
+                .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder private var ring: some View {
+        let line = max(2, diameter * 0.09)
+        if let copying, item.state == .ready {
+            ZStack {
+                Circle().stroke(.white.opacity(contrast == .increased ? 0.3 : 0.16), lineWidth: line)
+                Circle()
+                    .trim(from: 0, to: copying)
+                    .stroke(.white, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Image(systemName: "arrow.down")
+                    .font(.system(size: diameter * 0.3, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+        } else if share == nil, moving {
+            ProgressView()
+                .controlSize(.mini)
+                .tint(.white)
+        } else {
+            ZStack {
+                // Faint, so the share done stands out from it: a brighter
+                // track at this size read as a ring nearly full.
+                Circle().stroke(.white.opacity(contrast == .increased ? 0.3 : 0.16), lineWidth: line)
+                Circle()
+                    .trim(from: 0, to: share ?? 0)
+                    .stroke(tint, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                if let glyph {
+                    Image(systemName: glyph)
+                        .font(.system(size: diameter * 0.3, weight: .bold))
+                        .foregroundStyle(tint)
+                }
+            }
+        }
+    }
+
+    private var stage: RemoteStage? { item.stage }
+    private var moving: Bool { stage.map(RemoteWording.isMoving) ?? (item.state == .processing) }
+    private var failed: Bool { item.state == .failed || stage == .failed }
+    private var needsPerson: Bool { item.state == .needsAttention || stage == .needsAttention }
+
+    /// The share done, while it means something.
+    private var share: Double? {
+        guard !failed, let p = item.progress, p.isFinite else { return nil }
+        return min(max(p, 0), 1)
+    }
+
+    private var tint: Color {
+        if failed { return .red }
+        if needsPerson { return .orange }
+        return .white
+    }
+
+    private var glyph: String? {
+        if failed || needsPerson { return "exclamationmark" }
+        if stage == .paused { return "pause.fill" }
+        return nil
     }
 }
 
@@ -344,19 +565,49 @@ struct ItemMenu: View {
                         }
                     }
                 }
-                .disabled(!model.isOnline)
+                .disabled(!model.canPlay(item))
             }
             Section {
                 Button("信息", systemImage: "info.circle") {
                     opener.showInfo(item, from: sourceID)
                 }
             }
+            ItemActionButtons(item: item) { opener.action = $0 }
         }
         WatchedButtons(item: item, kind: kind)
+        LinkButtons(item: item)
+        if item.isStream {
+            Button("重命名", systemImage: "pencil") {
+                opener?.editedTitle = item.title
+                opener?.renaming = item
+            }
+            Button("从资料库移除链接", systemImage: "trash", role: .destructive) {
+                do {
+                    try model.streams.remove(item.id)
+                    PlayerPresenter.shared.removedStream(item.id)
+                    model.history(for: item).clear(item.id)
+                } catch { opener?.problem = "未能移除链接，请检查储存空间" }
+            }
+        }
     }
 }
 
 /// Marking a video watched or not, and taking it off 继续观看 from there.
+/// The web page the video came from: copied, or shared. Nothing for a
+/// video imported on the Mac.
+struct LinkButtons: View {
+    let item: RemoteItem
+
+    var body: some View {
+        if let url = item.sourceURL {
+            Section {
+                Button("拷贝链接", systemImage: "link") { UIPasteboard.general.url = url }
+                ShareLink(item: url) { Label("分享链接…", systemImage: "square.and.arrow.up") }
+            }
+        }
+    }
+}
+
 struct WatchedButtons: View {
     @Environment(AppModel.self) private var model
     let item: RemoteItem
@@ -365,13 +616,13 @@ struct WatchedButtons: View {
     var body: some View {
         if item.state == .ready {
             Section {
-                if model.positions.isWatched(item.id) {
-                    Button("标为未看", systemImage: "circle") { model.positions.clear(item.id) }
+                if model.history(for: item).isWatched(item.id) {
+                    Button("标为未看", systemImage: "circle") { model.history(for: item).clear(item.id) }
                 } else {
-                    Button("标为已看", systemImage: "checkmark.circle") { model.positions.markWatched(item.id) }
+                    Button("标为已看", systemImage: "checkmark.circle") { model.history(for: item).markWatched(item.id) }
                 }
                 if kind == .continueWatching {
-                    Button("从继续观看中移除", systemImage: "minus.circle") { model.positions.clear(item.id) }
+                    Button("从继续观看中移除", systemImage: "minus.circle") { model.history(for: item).clear(item.id) }
                 }
             }
         }
@@ -410,16 +661,8 @@ struct ItemRow: View {
                     .aspectRatio(Theme.cardAspect, contentMode: .fit)
                     .frame(width: typeSize.isAccessibilitySize ? nil : Self.thumbWidth)
                     .overlay { CoverImage(item: item, points: typeSize.isAccessibilitySize ? 400 : Self.thumbWidth) }
-                    .overlay(alignment: .bottom) {
-                        // The same watched line the cards carry.
-                        if item.state == .ready, let f = model.positions.fraction(for: item.id), f > 0 {
-                            WatchedLine(fraction: f)
-                                .padding(6)
-                                .padding(.top, 8)
-                                .background {
-                                    LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
-                                }
-                        }
+                    .overlay(alignment: .topTrailing) {
+                        ProcessingBadge(item: item, diameter: typeSize.isAccessibilitySize ? 26 : 20)
                     }
                     .clipShape(.rect(cornerRadius: radius))
                     .zoomSource(id: sourceID, in: zoomNamespace, radius: radius)
@@ -427,12 +670,13 @@ struct ItemRow: View {
                     Text(item.title)
                         .foregroundStyle(.primary)
                         .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+                    // Where it was left is 继续观看's to show; a result says what it is.
                     let line = item.state == .ready ? RemoteWording.infoLine(item) : item.statusWords
                     if !line.isEmpty {
                         Text(line)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -462,6 +706,9 @@ struct Shelf: View {
     var sourceKey: String? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// The row's width, edge to edge.
+    @Environment(\.screenSideInsets) private var sideInsets
+    @State private var rowWidth: CGFloat = 0
 
     private var key: String { sourceKey ?? kind?.sourceKey ?? "shelf.\(title)" }
 
@@ -479,21 +726,37 @@ struct Shelf: View {
                 LazyHStack(alignment: .top, spacing: Theme.cardSpacing) {
                     ForEach(items) { item in
                         ItemCardButton(item: item, sourceID: "\(key).\(item.id)", kind: kind, width: 230)
-                            // Four sevenths of the row: one card and most of
-                            // the next, so the row plainly scrolls. Wider at
-                            // the accessibility sizes, so titles keep a line's worth.
-                            .containerRelativeFrame(.horizontal, count: 7, span: typeSize.isAccessibilitySize ? 6 : 4, spacing: Theme.cardSpacing)
+                            .frame(width: Self.cardWidth(in: rowWidth - 2 * Theme.margin, large: typeSize.isAccessibilitySize))
                     }
                 }
                 .scrollTargetLayout()
             }
             .contentMargins(.horizontal, Theme.margin, for: .scrollContent)
+            .contentMargins(.trailing, Theme.margin + sideInsets.trailing, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
             .scrollIndicators(.hidden)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowWidth = $0 }
         .transformEnvironment(\.itemZoomNamespace) { current in
             if let namespace { current = namespace }
         }
+    }
+
+    /// On a phone, four sevenths of the row: one card and most of the next,
+    /// so the row plainly scrolls; wider at the accessibility sizes, so
+    /// titles keep a line's worth. On a wide screen (the unfolded iPhone),
+    /// as many cards of about the phone's size as fit, and half of the next.
+    static func cardWidth(in length: CGFloat, large: Bool) -> CGFloat {
+        let spacing = Theme.cardSpacing
+        // Before the row is measured: a phone's card.
+        guard length > 0 else { return 200 }
+        guard length >= 600 else {
+            let span: CGFloat = large ? 6 : 4
+            return (length - 6 * spacing) / 7 * span + (span - 1) * spacing
+        }
+        let target: CGFloat = large ? 340 : 230
+        let shown = max(2, ((length + spacing) / (target + spacing)).rounded(.down))
+        return (length - shown * spacing) / (shown + 0.5)
     }
 
     private var header: some View {

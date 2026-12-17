@@ -41,6 +41,13 @@ final class WordingTests: XCTestCase {
         XCTAssertEqual(RemoteWording.remaining(3600), "剩 1 小时")
         XCTAssertEqual(RemoteWording.remaining(3900), "剩 1 小时 5 分钟")
         XCTAssertNil(RemoteWording.remaining(0))
+        XCTAssertEqual(RemoteWording.remainingShort(30), "剩不到 1 分钟")
+        XCTAssertEqual(RemoteWording.remainingShort(61), "剩 2 分钟")
+        XCTAssertEqual(RemoteWording.remainingShort(3600), "剩 1 小时")
+        XCTAssertEqual(RemoteWording.remainingShort(3900), "剩 1 小时 5 分")
+        XCTAssertEqual(RemoteWording.remainingShort(6780), "剩 1 小时 53 分")
+        XCTAssertNil(RemoteWording.remainingShort(0))
+        XCTAssertNil(RemoteWording.remainingShort(nil))
     }
 
     func testInfoLine() {

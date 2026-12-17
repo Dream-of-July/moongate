@@ -5,7 +5,7 @@
 A gateway to video, subtitles, and your local collection.
 
 ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-1f1f1f?style=flat-square)
-![version](https://img.shields.io/badge/version-1.0.0--beta.1-1f1f1f?style=flat-square)
+![version](https://img.shields.io/badge/version-1.0.0--beta.2-1f1f1f?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-1f1f1f?style=flat-square)
 
 Paste a video link, pick how you want subtitles, and the download starts. Finished videos sit in a cover grid; open one to play it full-window with subtitles drawn over the picture. Native apps for macOS and Windows.
@@ -19,15 +19,10 @@ Paste a video link, pick how you want subtitles, and the download starts. Finish
 
 ## How it works (macOS)
 
-1. **Add** — press ⌘V anywhere in the window, drag a link in, or click ＋ in the toolbar (⌘N). The popover offers three choices, none preselected:
-   - **Video Only**
-   - **Subtitle File** — the video is untouched; subtitles can be toggled during playback and switched between original, translation, and bilingual
-   - **Burn In Subtitles** — saves an extra copy with subtitles in the picture, for any player
-
-   Press 1, 2, or 3 to start. Below them you choose the translation language (including "Don't translate") and quality; both remember your last choice.
-2. **Watch progress** — the item appears in the grid right away with progress on its cover. Everything in flight is collected under Activity in the toolbar, and the Dock icon shows overall progress.
-3. **Play** — open an item to play it full-window. Subtitles float over the picture; switch between original, translation, bilingual, or off at any time. The transcript on the right can be searched, clicked to jump, and double-clicked to fix a typo.
-4. **Export** — any item can later export a subtitle file (SRT, VTT, TXT) or produce a copy with subtitles burned in.
+1. **Add** — Paste a link with ⌘V or click ＋ (⌘N). Leave **Save video on Mac** on to choose the quality and subtitle options next to **Add**. Turn it off to keep a supported link in the library and stream it from the website.
+2. **Watch progress** — Open Activity in the toolbar to follow downloads and processing.
+3. **Play** — Open a saved video in its own window. Click the picture to hide or show the controls and double-click for full screen. Embedded websites handle their own gestures. When a transcript is available, click a line to jump to it.
+4. **Export** — Export available subtitles as SRT, VTT or TXT, or save a copy of the video with subtitles burned in.
 
 ## Features
 
@@ -55,9 +50,9 @@ Build output lives in `~/Library/Caches/vdl-build` — this repo sits under iClo
 
 The version and build number are written once, in `VERSION` and `BUILD_NUMBER` at the repository root; every packaging script reads them from there. Set `MOONGATE_VERSION` / `MOONGATE_BUILD_NUMBER` to override for one run.
 
-The app itself pulls in only Sparkle 2 via SwiftPM, for macOS self-updates.
+The Mac app uses Sparkle 2 for updates and iroh for the iPhone connection. SwiftPM resolves both dependencies.
 
-Release/update packaging is separate from the local install build: `./make-sparkle-zip.sh` creates `Moongate-macOS-v1.0.0-beta.1.zip` for Sparkle, then `./make-appcast.sh` signs that ZIP into `docs/appcast.xml` after it is uploaded to the matching GitHub Release. `./make-dmg.sh` remains the manual drag-install fallback.
+Release/update packaging is separate from the local install build: `./make-sparkle-zip.sh` creates `Moongate-macOS-v1.0.0-beta.2.zip` for Sparkle, then `./make-appcast.sh` signs that ZIP into `docs/appcast.xml` after it is uploaded to the matching GitHub Release. `./make-dmg.sh` remains the manual drag-install fallback.
 
 ### Windows
 
@@ -65,11 +60,13 @@ Release/update packaging is separate from the local install build: `./make-spark
 ./build-windows.sh
 ```
 
-Produces `Moongate-Windows-Setup-v1.0.0-beta.1.exe` (plus a `.sha256`). Double-click to install — no admin rights — and the first launch auto-downloads yt-dlp / ffmpeg / deno. Details in [docs/WINDOWS.md](docs/WINDOWS.md).
+Produces `Moongate-Windows-Setup-v1.0.0-beta.2.exe` (plus a `.sha256`). Double-click to install — no admin rights — and the first launch auto-downloads yt-dlp / ffmpeg / deno. Details in [docs/WINDOWS.md](docs/WINDOWS.md).
 
 ## iPhone
 
-The iPhone app plays the videos on your Mac: your library, subtitles and progress, at home or away. It connects straight to the Mac, and the videos stay there. It is not on the App Store, so you build and install it yourself.
+The iPhone app is still in development and isn’t on the App Store. You can build and install it yourself with Xcode.
+
+To watch without pairing a Mac, tap **+** on Home, paste a supported YouTube link or a direct HTTPS video URL, then play it from your library. Your phone saves the link and streams the video. Playback and captions depend on what the site makes available.
 
 **You need**
 
@@ -78,12 +75,17 @@ The iPhone app plays the videos on your Mac: your library, subtitles and progres
 
 **Steps**
 
-1. Open `companion/iOS/MoongateCompanion.xcodeproj` in Xcode. The first time, Xcode downloads one package (iroh); wait for it to finish.
-2. Select the MoongateCompanion target › Signing & Capabilities. Choose your Team, and change Bundle Identifier to one of your own, for example `com.yourname.moongate`. The one in the project belongs to another team.
+1. Open `companion/iOS/MoongateCompanion.xcodeproj` in Xcode and wait for the dependencies, including iroh and whisper.cpp, to download.
+2. Select `MoongateCompanion` under **PROJECT**. In **Build Settings**, set `MOONGATE_APP_ID` to a unique identifier such as `com.yourname.moongate` for both Debug and Release.
+
+   Under **TARGETS**, open **Signing & Capabilities** for `MoongateCompanion` and `DownloadWidget`. Use the same Team and automatic signing for both. Keep the bundle identifiers as configured. The widget adds `.download` to your app ID automatically.
 3. Connect and unlock the iPhone, pick it as the run destination at the top of the window, and press Run (⌘R).
 4. If the iPhone asks for Developer Mode, turn it on in Settings › Privacy & Security › Developer Mode; the phone restarts. Then press Run again.
 5. The first time, the app won't open until you trust it: Settings › General › VPN & Device Management › your Apple ID › Trust.
-6. On the Mac, open Moongate, click the iPhone button in the Home toolbar, and scan the code with the app (it is called 月之门 on the phone). Allow the camera, and local network access for faster playback on the same Wi-Fi.
+
+**Optional · Connect your Mac**
+
+To play your Mac’s library with subtitles and synced progress, or download videos to your Mac, click the iPhone button on the Mac’s Home toolbar. On your phone, open 月之门, go to Settings › Connect Mac (设置 › 连接 Mac) and scan the code. Allow camera access to scan and local network access for faster playback on the same Wi-Fi.
 
 Paired phones are listed in the same popover and in Settings › Accounts › iPhone, where you can remove one.
 
@@ -133,7 +135,7 @@ Run `moongate-cli` with no arguments for the full usage.
 
 ## Platform support
 
-macOS and Windows are the released native apps. iOS and Android remain in-development surfaces and are **not** part of the current release matrix — do not treat source-boundary tests or local smoke checks as mobile release readiness. The iPhone app that plays a Mac's library is built and installed by hand; see [iPhone](#iphone).
+macOS and Windows are the released native apps. iOS and Android are still in development. To build and install the iPhone app yourself, see [iPhone](#iphone).
 
 ## Known limitations
 

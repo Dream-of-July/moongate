@@ -111,6 +111,7 @@ final class LyricsReferencePipelineTests: XCTestCase {
         _ = try await waitFor(id, in: queue) { $0.stage == .done }
 
         XCTAssertEqual(translator.references.first??.languageCode, "ja")
+        XCTAssertEqual(translator.sources, ["ja"])
     }
 
     func testAFailedLookupStillTranslates() async throws {
@@ -293,6 +294,8 @@ final class LyricsReferencePipelineTests: XCTestCase {
 final class LyricsAwareFakeTranslator: LyricsReferenceAwareTranslator, @unchecked Sendable {
     private let lock = NSLock()
     private var received: [AcceptedLyricsReference?] = []
+    private var receivedSources: [String?] = []
+    var sources: [String?] { lock.withLock { receivedSources } }
 
     var references: [AcceptedLyricsReference?] { lock.withLock { received } }
 
@@ -323,7 +326,10 @@ final class LyricsAwareFakeTranslator: LyricsReferenceAwareTranslator, @unchecke
         control: TaskControlToken?,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> URL {
-        lock.withLock { received.append(lyricsReference) }
+        lock.withLock {
+            received.append(lyricsReference)
+            receivedSources.append(context.sourceLanguage)
+        }
         let output = srtFile.deletingPathExtension().appendingPathExtension("zh-Hans.srt")
         try "1\n00:00:01,000 --> 00:00:04,000\n你好\n".write(to: output, atomically: true, encoding: .utf8)
         if let lyricsReference {

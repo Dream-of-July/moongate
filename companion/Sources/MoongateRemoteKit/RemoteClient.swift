@@ -7,6 +7,7 @@ import MoongateRemoteCore
 public final class RemoteClient: @unchecked Sendable {
     public let connection: Connection
     public let hostID: String
+    private let lan = LanState()
 
     private init(connection: Connection, hostID: String) {
         self.connection = connection
@@ -110,11 +111,52 @@ public final class RemoteClient: @unchecked Sendable {
         }
     }
 
+    // MARK: Local network
+
+    /// Asks the Mac for its local channel and knocks on it. True when file
+    /// reads now go over the local network. A Mac without the channel, or
+    /// one on another network, leaves reads on iroh.
+    @discardableResult
+    public func joinLan() async -> Bool {
+        guard let ticket = try? await call(.lan, as: LanTicket.self, timeout: 5),
+              let link = await LanLink.reach(ticket) else {
+            lan.set(nil)
+            return false
+        }
+        lan.set(link)
+        return true
+    }
+
+    /// File reads go over the local network now.
+    public var readsOverLan: Bool { lan.usable != nil }
+
     /// Streams a byte range of a file. `sink` returns false to stop early
     /// (the player moved on); the host then stops reading too. Returns the
-    /// file's total size.
+    /// file's total size. Over the local network when it answers; a read
+    /// that fails there before any byte is tried again over iroh at once,
+    /// and the local network is left alone for a while.
     @discardableResult
     public func read(fileID: String, offset: Int64, length: Int64, sink: (Data) async -> Bool) async throws -> Int64 {
+        if let link = lan.usable {
+            var delivered = 0
+            do {
+                return try await link.read(fileID: fileID, offset: offset, length: length) { chunk in
+                    delivered += chunk.count
+                    return await sink(chunk)
+                }
+            } catch let failure as RemoteFailure {
+                // The Mac answered and said no: iroh would say the same.
+                throw failure
+            } catch {
+                if Task.isCancelled { throw error }
+                lan.markDown()
+                if delivered > 0 { throw error }
+            }
+        }
+        return try await readOverIroh(fileID: fileID, offset: offset, length: length, sink: sink)
+    }
+
+    private func readOverIroh(fileID: String, offset: Int64, length: Int64, sink: (Data) async -> Bool) async throws -> Int64 {
         let (reader, header) = try await withHardDeadline(20, "开始读取视频", discard: { late in
             // The header came after the deadline: stop the stream nobody reads.
             Task { await late.0.stop() }
@@ -160,6 +202,14 @@ public final class RemoteClient: @unchecked Sendable {
 
     public func control(_ request: ControlRequest) async throws -> RemoteTask {
         try await call(.control(request))
+    }
+
+    public func reprocessOptions(itemID: String) async throws -> RemoteReprocessOptions {
+        try await call(.reprocessOptions(itemID: itemID))
+    }
+
+    public func reprocess(_ request: RemoteReprocessRequest) async throws -> ReprocessReply {
+        try await call(.reprocess(request), timeout: 60)
     }
 
     public func unpair() async throws {
@@ -285,5 +335,32 @@ private final class FirstResult<T: Sendable>: @unchecked Sendable {
         running.forEach { $0.cancel() }
         waiting?.resume(with: result)
         return true
+    }
+}
+
+/// The local channel one client found, and whether it is resting after a
+/// failure (another network now, or the Mac's address changed).
+private final class LanState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var link: LanLink?
+    private var downUntil: Date?
+    static let rest: TimeInterval = 60
+
+    func set(_ link: LanLink?) {
+        lock.withLock {
+            self.link = link
+            downUntil = nil
+        }
+    }
+
+    var usable: LanLink? {
+        lock.withLock {
+            if let downUntil, Date() < downUntil { return nil }
+            return link
+        }
+    }
+
+    func markDown() {
+        lock.withLock { downUntil = Date().addingTimeInterval(Self.rest) }
     }
 }

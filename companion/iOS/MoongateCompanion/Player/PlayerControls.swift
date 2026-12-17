@@ -1,3 +1,4 @@
+import AVKit
 import MoongateRemoteCore
 import SwiftUI
 import UIKit
@@ -26,11 +27,17 @@ struct CollapseButton: View {
 struct FullScreenItem {
     /// Sideways now: the item turns the screen back upright.
     let isOn: Bool
+    /// Only a phone-sized screen turns; a roomy one is held as it is.
+    var isOffered = true
     let action: () -> Void
 }
 
-/// "…": speed, Picture in Picture where the phone can, and full screen.
+/// "…": from the start, speed, Picture in Picture where the phone can and
+/// full screen; then the video's own rows, as in its "…" everywhere else
+/// (重新处理…, 存到手机, the link), so nothing needs a trip out of the player.
 struct MoreMenu: View {
+    @Environment(PlayerReading.self) private var reading
+    @Environment(AppModel.self) private var model
     let controller: PlayerController
     let fullScreen: FullScreenItem
     let activity: ControlsActivity
@@ -39,18 +46,55 @@ struct MoreMenu: View {
     private static let rates: [Float] = [0.75, 1, 1.25, 1.5, 2]
 
     var body: some View {
-        PlayerMenu(title: "更多", symbol: "ellipsis", isShown: isShown, presented: activity.menu, items: items) { isPressed in
+        let item = controller.item
+        let video = VideoRows(
+            reprocesses: model.can(.reprocess) && model.isListedOnMac(item) && item.canReprocess == true,
+            saves: !item.files.isEmpty,
+            kept: model.downloads.has(item.id),
+            transcribe: model.downloads.canTranscribe(item.id),
+            isOnline: model.isOnline
+        )
+        PlayerMenu(title: "更多", symbol: "ellipsis", isShown: isShown, presented: activity.menu, items: { items(video) }) { isPressed in
             GlassCircle(glass: .clear) { Image(systemName: "ellipsis") }
                 .opacity(isPressed ? 0.75 : 1)
         }
     }
 
-    private func items() -> [UIMenuElement] {
+    private struct VideoRows {
+        let reprocesses: Bool
+        let saves: Bool
+        let kept: Bool
+        let transcribe: Bool
+        let isOnline: Bool
+    }
+
+    private func items(_ video: VideoRows) -> [UIMenuElement] {
         let controller = controller
         let fullScreen = fullScreen
         let current = controller.rate
+        let item = controller.item
+        var elements: [UIMenuElement] = []
+        if let stream = controller.stream, stream.cloudEnabled, !stream.translationComplete {
+            elements.append(UIAction(title: "停止在线翻译", image: UIImage(systemName: "stop.circle")) { _ in
+                stream.stopCloud()
+            })
+        } else if let stream = controller.stream, stream.canOfferCloud, !stream.translationComplete {
+            elements.append(UIAction(title: stream.fullTrack && stream.cues.first?.translation != nil ? "继续翻译…" : "启用在线翻译…", image: UIImage(systemName: "translate")) { _ in
+                controller.requestCloudTranslation()
+            })
+        }
+        if let stream = controller.stream, stream.web != nil {
+            elements.append(UIAction(title: "重新加载原网页", image: UIImage(systemName: "arrow.clockwise")) { _ in
+                stream.loadOriginalPage()
+            })
+        }
+        if controller.currentTime > 5 {
+            elements.append(UIAction(title: "从头播放", image: UIImage(systemName: "arrow.counterclockwise")) { _ in
+                controller.seek(to: 0)
+            })
+        }
         // Changed least often: one level down, its row showing the speed.
-        var elements: [UIMenuElement] = [
+        elements += [
             UIMenu(
                 title: "播放速度",
                 subtitle: Self.rateName(current),
@@ -60,17 +104,89 @@ struct MoreMenu: View {
                 }
             ),
         ]
+        if controller.canShowScreenText {
+            elements.append(UIAction(title: "画面翻译", image: UIImage(systemName: "text.viewfinder"),
+                                     state: controller.showsScreenText ? .on : .off) { _ in
+                controller.showsScreenText.toggle()
+            })
+        }
         if controller.isPictureInPicturePossible || controller.isPictureInPictureActive {
             let active = controller.isPictureInPictureActive
             elements.append(UIAction(title: active ? "退出画中画" : "画中画", image: UIImage(systemName: active ? "pip.exit" : "pip.enter")) { _ in
                 controller.togglePictureInPicture()
             })
         }
-        elements.append(UIAction(
-            title: fullScreen.isOn ? "退出全屏" : "全屏",
-            image: UIImage(systemName: fullScreen.isOn ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-        ) { _ in fullScreen.action() })
+        if fullScreen.isOffered {
+            elements.append(UIAction(
+                title: fullScreen.isOn ? "回到竖屏" : "全屏",
+                image: UIImage(systemName: fullScreen.isOn ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+            ) { _ in fullScreen.action() })
+        }
+        var documents: [UIMenuElement] = []
+        if let subtitles = controller.subtitles, !subtitles.cues.isEmpty {
+            documents.append(UIAction(title: RemoteWording.transcriptTitle, image: UIImage(systemName: "text.alignleft")) { _ in
+                reading.page = .transcript(subtitles)
+            })
+        }
+        if BetaFeatures.videoSummary, controller.hasFullTranscript || model.offersSummary(for: item) {
+            documents.append(UIAction(title: "AI 总结", image: UIImage(systemName: "text.document")) { _ in
+                reading.page = .summary(controller.hasFullTranscript ? controller.subtitles : nil)
+            })
+        }
+        if !documents.isEmpty { elements.append(UIMenu(options: .displayInline, children: documents)) }
+        // Then the rest of every video's menu, in its order (`ItemMenu`),
+        // less two rows that belong to browsing: 信息 opens over the
+        // library, not over the player, and while it plays, watching
+        // decides 已看.
+        var own: [UIMenuElement] = []
+        if video.kept {
+            if video.transcribe {
+                let action = UIAction(title: "转写字幕", image: UIImage(systemName: "waveform")) { _ in
+                    model.startTranscription(item.id) { controller.itemAction = $0 }
+                }
+                if SpeechJobs.shared.busy { action.attributes = .disabled }
+                own.append(action)
+            }
+            // Its sheet shares or removes it.
+            own.append(UIAction(title: "已存至本机", image: UIImage(systemName: "checkmark.circle")) { _ in
+                controller.itemAction = .save(itemID: item.id)
+            })
+        } else if video.saves {
+            let save = UIAction(title: "存至本机", image: UIImage(systemName: "square.and.arrow.down")) { _ in
+                controller.itemAction = .save(itemID: item.id)
+            }
+            if !video.isOnline { save.attributes = .disabled }
+            own.append(save)
+        }
+        if video.reprocesses {
+            own.append(UIAction(title: "重新处理…", image: UIImage(systemName: "arrow.trianglehead.2.clockwise")) { _ in
+                controller.itemAction = .reprocess(itemID: item.id)
+            })
+        }
+        if !own.isEmpty { elements.append(UIMenu(options: .displayInline, children: own)) }
+        if let url = item.sourceURL {
+            elements.append(UIMenu(options: .displayInline, children: [
+                UIAction(title: "拷贝链接", image: UIImage(systemName: "link")) { _ in UIPasteboard.general.url = url },
+                UIAction(title: "分享链接…", image: UIImage(systemName: "square.and.arrow.up")) { _ in Self.share(url) },
+            ]))
+        }
         return elements
+    }
+
+    /// The system's share sheet over whatever is in front.
+    private static func share(_ url: URL) {
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        guard var top = scene?.keyWindow?.rootViewController else { return }
+        while let presented = top.presentedViewController { top = presented }
+        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = top.view
+            popover.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
+            popover.permittedArrowDirections = []
+        }
+        top.present(sheet, animated: true)
     }
 
     private static func rateName(_ rate: Float) -> String {
@@ -80,10 +196,8 @@ struct MoreMenu: View {
 
 // MARK: - Subtitles
 
-/// 字幕: 双语 / 原文 / 中文 / 关闭, and under them 字幕大小, as the TV app
-/// puts the subtitle choice behind one button. Off while there is nothing
-/// to choose. Over the picture it is a glass circle; under the transport a
-/// bare symbol, filled while subtitles show.
+/// Use the language of the visible text. A sideways phone only shows
+/// picture captions, even if the transcript is enabled when upright.
 struct SubtitleMenu: View {
     enum Look { case glass, bare }
 
@@ -92,15 +206,19 @@ struct SubtitleMenu: View {
     let activity: ControlsActivity
     var isShown = true
 
+    private var readingTranscript: Bool { look == .bare && controller.isTranscriptShown }
+    private var visibleMode: SubtitleMode { readingTranscript ? controller.transcriptMode : controller.subtitleMode }
+
     var body: some View {
-        let on = controller.hasSubtitles && controller.subtitleMode != .off
+        let on = controller.canChooseSubtitles && visibleMode != .off
         let symbol = on ? "captions.bubble.fill" : "captions.bubble"
         PlayerMenu(
-            title: RemoteWording.subtitlesTitle,
-            value: controller.hasSubtitles ? controller.modeName(controller.subtitleMode) : nil,
+            title: readingTranscript ? "字幕稿设置" : "画面字幕",
+            value: controller.canChooseSubtitles ? controller.modeName(visibleMode) : nil,
             symbol: symbol,
-            isEnabled: controller.hasSubtitles,
-            isShown: isShown,
+            isEnabled: controller.canChooseSubtitles,
+            // Subtitles in the picture: nothing to choose, so no button.
+            isShown: isShown && !controller.subtitlesBurnedIn,
             presented: activity.menu,
             items: items
         ) { isPressed in
@@ -116,20 +234,33 @@ struct SubtitleMenu: View {
 
     private func items() -> [UIMenuElement] {
         let controller = controller
-        let modes = controller.availableModes.map { mode in
-            UIAction(title: controller.modeName(mode), state: mode == controller.subtitleMode ? .on : .off) { _ in
-                controller.subtitleMode = mode
+        let transcript = readingTranscript
+        let selected = visibleMode
+        let languages = controller.availableModes.filter { $0 != .off }.map { mode in
+            UIAction(title: controller.modeName(mode), state: mode == selected ? .on : .off) { _ in
+                if mode != selected || (mode == .original && controller.stream?.cloudEnabled == true) { controller.subtitleMode = mode }
             }
         }
+        let title = transcript ? "字幕稿语言" : (selected == .off ? "画面字幕已关闭" : "画面字幕")
+        let choices = UIMenu(title: title, options: .displayInline, children: languages)
+        guard selected != .off else { return [choices] }
+
         let sizes = SubtitleSize.allCases.map { size in
             UIAction(title: size.label, state: size == controller.subtitleSize ? .on : .off) { _ in
                 controller.subtitleSize = size
             }
         }
+        let turnOff = UIAction(title: controller.stream?.web != nil ? "关闭应用字幕" : (transcript ? "关闭全部字幕" : "关闭画面字幕")) { _ in
+            controller.subtitleMode = .off
+            if transcript {
+                controller.showsTranscript = false
+                controller.showsScreenText = false
+            }
+        }
         return [
-            // The button already says 字幕; only the size section needs a title.
-            UIMenu(options: .displayInline, children: modes),
-            UIMenu(title: RemoteWording.subtitleSizeTitle, options: .displayInline, children: sizes),
+            choices,
+            UIMenu(title: transcript ? "字幕稿字号" : RemoteWording.subtitleSizeTitle, options: .displayInline, children: sizes),
+            UIMenu(options: .displayInline, children: [turnOff]),
         ]
     }
 }
@@ -144,8 +275,9 @@ struct TranscriptToggle: View {
             controller.showsTranscript.toggle()
         } label: {
             Label(RemoteWording.transcriptTitle, systemImage: on ? "quote.bubble.fill" : "quote.bubble")
+                .contentTransition(.symbolEffect(.replace))
         }
-        .buttonStyle(PlayerIconStyle(isOn: on))
+        .buttonStyle(PlayerIconStyle(isOn: on, backsWhenOn: true))
         .disabled(!controller.hasSubtitles)
         .accessibilityAddTraits(on ? .isSelected : [])
         .accessibilityShowsLargeContentViewer()
@@ -154,9 +286,13 @@ struct TranscriptToggle: View {
 
 /// A bare symbol in a 44 pt target, for the row under the transport, the
 /// way Music draws lyrics and the queue: bright while on, quieter while off.
+/// A switch also gets a light square behind it while on, as Music's lyrics
+/// button does, so on and off read at a glance and it is not taken for the
+/// 字幕 menu beside it, whose symbol is a bubble too.
 struct PlayerIcon<Content: View>: View {
     var isOn = false
     var isPressed = false
+    var backsWhenOn = false
     @ViewBuilder let content: Content
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorSchemeContrast) private var contrast
@@ -165,9 +301,18 @@ struct PlayerIcon<Content: View>: View {
     var body: some View {
         content
             .labelStyle(.iconOnly)
-            .font(.system(size: 21, weight: .medium))
+            .font(.system(size: 22, weight: .medium))
             .foregroundStyle(.white.opacity(opacity))
             .frame(width: ControlMetrics.height, height: ControlMetrics.height)
+            .background {
+                if backsWhenOn, isOn, isEnabled {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(.white.opacity(contrast == .increased ? 0.32 : 0.2))
+                        .padding(3)
+                        .transition(.opacity)
+                }
+            }
+            .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: isOn)
             .contentShape(.rect)
             .scaleEffect(isPressed && !reduceMotion ? 0.88 : 1)
             .animation(.spring(duration: 0.2), value: isPressed)
@@ -183,9 +328,10 @@ struct PlayerIcon<Content: View>: View {
 
 struct PlayerIconStyle: ButtonStyle {
     var isOn = false
+    var backsWhenOn = false
 
     func makeBody(configuration: Configuration) -> some View {
-        PlayerIcon(isOn: isOn, isPressed: configuration.isPressed) { configuration.label }
+        PlayerIcon(isOn: isOn, isPressed: configuration.isPressed, backsWhenOn: backsWhenOn) { configuration.label }
     }
 }
 
@@ -199,11 +345,23 @@ struct TransportRow: View {
     var interacted: () -> Void = {}
 
     var body: some View {
-        let skip: CGFloat = sideways ? 34 : 30
-        let main: CGFloat = sideways ? 54 : 48
-        HStack(spacing: sideways ? 56 : 0) {
+        // Sideways they sit on the picture, so each gets its own clear glass
+        // circle as in the system player; upright they stand on the dark
+        // page under the picture and stay bare symbols, as in Now Playing.
+        // No GlassEffectContainer, for the reason LandscapeControls gives:
+        // the circles have to fade with the controls.
+        row
+    }
+
+    static let uprightSkip: CGFloat = 34
+    static let uprightMain: CGFloat = 56
+
+    private var row: some View {
+        let skip: CGFloat = sideways ? 26 : Self.uprightSkip
+        let main: CGFloat = sideways ? 40 : Self.uprightMain
+        return HStack(spacing: sideways ? 40 : 0) {
             gap
-            TransportButton(symbol: "gobackward.10", size: skip, label: "后退 10 秒") {
+            TransportButton(symbol: "gobackward.10", size: skip, label: "后退 10 秒", glass: sideways) {
                 controller.skip(by: -10)
                 interacted()
             }
@@ -213,13 +371,14 @@ struct TransportRow: View {
                 size: main,
                 label: controller.intendsToPlay ? "暂停" : "播放",
                 // Sideways the spinner takes the play button's place, as in the system player.
-                loading: sideways && controller.isLoading
+                loading: sideways && controller.isLoading,
+                glass: sideways
             ) {
                 controller.togglePlay()
                 interacted()
             }
             gap
-            TransportButton(symbol: "goforward.10", size: skip, label: "前进 10 秒") {
+            TransportButton(symbol: "goforward.10", size: skip, label: "前进 10 秒", glass: sideways) {
                 controller.skip(by: 10)
                 interacted()
             }
@@ -232,15 +391,41 @@ struct TransportRow: View {
     }
 }
 
+/// The arrow of ±10 turns the way it skips, the number stays still.
+private struct SkipTurn: ViewModifier {
+    let symbol: String
+    let presses: Int
+
+    func body(content: Content) -> some View {
+        if symbol.hasPrefix("gobackward") {
+            content.symbolEffect(.rotate.counterClockwise.byLayer, options: .speed(1.6), value: presses)
+        } else if symbol.hasPrefix("goforward") {
+            content.symbolEffect(.rotate.clockwise.byLayer, options: .speed(1.6), value: presses)
+        } else {
+            content
+        }
+    }
+}
+
 private struct TransportButton: View {
     let symbol: String
     let size: CGFloat
     let label: String
     var loading = false
+    /// A clear glass circle behind the symbol, for the row over the picture.
+    var glass = false
     let action: () -> Void
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Counts presses, for the arrow's turn.
+    @State private var presses = 0
 
     var body: some View {
-        Button(action: action) {
+        let side = Self.side(size: size, glass: glass)
+        let button = Button {
+            presses += 1
+            action()
+        } label: {
             ZStack {
                 if loading {
                     ProgressView().controlSize(.large).tint(.white)
@@ -248,15 +433,119 @@ private struct TransportButton: View {
                     Image(systemName: symbol)
                         .font(.system(size: size, weight: .semibold))
                         .contentTransition(.symbolEffect(.replace))
+                        .modifier(SkipTurn(symbol: symbol, presses: reduceMotion ? 0 : presses))
                 }
             }
-            .frame(width: max(ControlMetrics.height, size * 1.6), height: max(ControlMetrics.height, size * 1.6))
+            .frame(width: side, height: side)
             .contentShape(.circle)
         }
-        .buttonStyle(TransportPressStyle())
         .foregroundStyle(.white)
         .accessibilityLabel(label)
         .accessibilityShowsLargeContentViewer()
+        if glass {
+            // The glass answers the press itself: no second highlight.
+            button
+                .buttonStyle(.plain)
+                .background { if reduceTransparency { Circle().fill(Color(white: 0.16)) } }
+                .glassEffect(reduceTransparency ? .identity : .clear.interactive(), in: .circle)
+        } else {
+            button.buttonStyle(TransportPressStyle())
+        }
+    }
+}
+
+extension TransportButton {
+    /// The square each button takes, so the row under the transport can use
+    /// the same columns.
+    static func side(size: CGFloat, glass: Bool) -> CGFloat {
+        // Bare, a little room around the symbol: the row's air is between
+        // the groups (timeline and transport; volume and the row under it).
+        max(ControlMetrics.height, size * (glass ? 1.9 : 1.35))
+    }
+}
+
+/// Three views in the columns of the upright transport row: 字幕稿 under
+/// back, the sound's output under play, 字幕 under forward, as Music keeps
+/// lyrics, AirPlay and the queue under its transport.
+struct UnderTransportRow<Leading: View, Center: View, Trailing: View>: View {
+    @ViewBuilder let leading: Leading
+    @ViewBuilder let center: Center
+    @ViewBuilder let trailing: Trailing
+
+    var body: some View {
+        let skip = TransportButton.side(size: TransportRow.uprightSkip, glass: false)
+        let main = TransportButton.side(size: TransportRow.uprightMain, glass: false)
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            leading.frame(width: skip)
+            Spacer(minLength: 0)
+            center.frame(width: main)
+            Spacer(minLength: 0)
+            trailing.frame(width: skip)
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+/// Where the sound goes, as Music's AirPlay: for AirPods, a HomePod or a
+/// speaker. The picture stays here (the player allows no external
+/// playback: the subtitles are drawn by the app and would not reach a TV),
+/// so it lists the sound's outputs. The symbol is drawn as its neighbours
+/// are; the system's own picker, under it and unseen, opens the list.
+struct AudioRouteButton: View {
+    var interacted: () -> Void = {}
+    @State private var routedAway = AudioRouteButton.isRoutedAway
+    @State private var opens = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        PlayerIcon(isOn: routedAway) {
+            Label("播放到", systemImage: "airplay.audio")
+        }
+        .symbolEffect(.bounce.down, options: .speed(1.5), value: reduceMotion ? 0 : opens)
+        .frame(width: ControlMetrics.height, height: ControlMetrics.height)
+        // The system's picker takes the tap, so the list is the system's,
+        // but is not seen: its own symbol and shape are not this row's.
+        .overlay {
+            RoutePicker {
+                opens += 1
+                interacted()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { _ in
+            Task { @MainActor in routedAway = AudioRouteButton.isRoutedAway }
+        }
+    }
+
+    /// Bright while the sound goes somewhere other than the phone itself.
+    private static var isRoutedAway: Bool {
+        let own: Set<AVAudioSession.Port> = [.builtInSpeaker, .builtInReceiver, .headphones, .lineOut]
+        return AVAudioSession.sharedInstance().currentRoute.outputs.contains { !own.contains($0.portType) }
+    }
+
+    private struct RoutePicker: UIViewRepresentable {
+        let opened: () -> Void
+
+        func makeCoordinator() -> Coordinator { Coordinator() }
+
+        func makeUIView(context: Context) -> AVRoutePickerView {
+            let view = AVRoutePickerView()
+            view.prioritizesVideoDevices = false
+            // Above the 0.01 below which a view takes no touches.
+            view.alpha = 0.02
+            view.delegate = context.coordinator
+            view.accessibilityLabel = "播放到"
+            return view
+        }
+
+        func updateUIView(_ view: AVRoutePickerView, context: Context) {
+            context.coordinator.opened = opened
+        }
+
+        final class Coordinator: NSObject, AVRoutePickerViewDelegate {
+            var opened: () -> Void = {}
+            func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) { opened() }
+        }
     }
 }
 

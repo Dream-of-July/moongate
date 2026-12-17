@@ -10,6 +10,8 @@ public final class RemoteServer: @unchecked Sendable {
     private let log: @Sendable (String) -> Void
     private var endpoint: Endpoint?
     private var acceptTask: Task<Void, Never>?
+    private let activity = ConnectionActivity()
+    private var lan: LanServer?
 
     public init(secretKey: Data, handler: RemoteRequestHandler, log: @escaping @Sendable (String) -> Void = { _ in }) {
         self.secretKey = secretKey
@@ -26,11 +28,16 @@ public final class RemoteServer: @unchecked Sendable {
         // Offline (no relay reachable) still serves the local network.
         _ = try? await withDeadline(onlineTimeout, "连接中转服务器") { await ep.online() }
         acceptTask = Task { [weak self] in await self?.acceptLoop(ep) }
+        let lan = LanServer(handler: handler, log: log)
+        lan.start()
+        self.lan = lan
         return ep.id().description
     }
 
     public func stop() async {
         acceptTask?.cancel()
+        lan?.stop()
+        lan = nil
         try? await endpoint?.close()
         endpoint = nil
     }
@@ -65,6 +72,8 @@ public final class RemoteServer: @unchecked Sendable {
         // No addresses in the log: people share it, and it would carry the
         // phone's home and public IPs.
         log("\(short) 连上：\(RemoteRoute.of(connection).logDescription)")
+        activity.opened()
+        defer { activity.closed() }
         let watcher = Task { [log] in
             var last = ""
             while !Task.isCancelled {
@@ -74,15 +83,18 @@ public final class RemoteServer: @unchecked Sendable {
             }
         }
         defer { watcher.cancel() }
+        let reads = ReadTally()
+        let tickets = IssuedTickets()
+        defer { lan?.revoke(tickets.all, short: short) }
         // Requests end with their connection: an event stream waiting for
         // the next change, or a file read, must not outlive it.
         await withDiscardingTaskGroup { group in
             while true {
                 do {
                     let bi = try await connection.acceptBi()
-                    group.addTask { [weak self] in await self?.handle(bi, peer: peer, short: short) }
+                    group.addTask { [weak self] in await self?.handle(bi, peer: peer, short: short, reads: reads, tickets: tickets) }
                 } catch {
-                    log("\(short) 断开")
+                    log("\(short) 断开\(reads.summary)")
                     group.cancelAll()
                     return
                 }
@@ -90,7 +102,7 @@ public final class RemoteServer: @unchecked Sendable {
         }
     }
 
-    private func handle(_ bi: BiStream, peer: String, short: String) async {
+    private func handle(_ bi: BiStream, peer: String, short: String, reads: ReadTally, tickets: IssuedTickets) async {
         let send = bi.send()
         let request: RemoteRequest
         do {
@@ -100,7 +112,12 @@ public final class RemoteServer: @unchecked Sendable {
             await write(send, .failed(RemoteFailure(.badRequest, "请求格式不对")), finish: true)
             return
         }
-        let reply = await handler.handle(request, from: peer)
+        let reply: RemoteReply
+        if case .lan = request {
+            reply = lanTicket(for: peer, tickets: tickets)
+        } else {
+            reply = await handler.handle(request, from: peer)
+        }
         do {
             switch reply {
             case let .failure(failure):
@@ -118,7 +135,15 @@ public final class RemoteServer: @unchecked Sendable {
 
             case let .file(file, offset, length):
                 try await send.writeAll(buf: try Frame.encode(ReplyHeader(ok: true, byteCount: length, totalSize: file.size)))
-                let sent = try await stream(file, offset: offset, length: length, to: send, peer: peer)
+                let began = Date()
+                let sent: Int64
+                do {
+                    sent = try await stream(file, offset: offset, length: length, to: send, peer: peer)
+                } catch {
+                    log("\(short) read 读文件出错：\(error.localizedDescription)")
+                    throw error
+                }
+                reads.add(bytes: sent, seconds: Date().timeIntervalSince(began), whole: sent >= length)
                 if sent < length {
                     // The phone stopped reading: a seek or a closed player.
                     return
@@ -161,6 +186,16 @@ public final class RemoteServer: @unchecked Sendable {
         return sent
     }
 
+    /// A paired phone's ticket to the local channel, kept for this connection.
+    private func lanTicket(for peer: String, tickets: IssuedTickets) -> RemoteReply {
+        guard handler.gate.isPaired(peer) else { return .failure(RemoteFailure(.notPaired, "这台手机还没和 Mac 配对")) }
+        guard let ticket = lan?.issue(for: peer), let data = try? RemoteJSON.encoder.encode(ticket) else {
+            return .failure(RemoteFailure(.unsupported, "局域网通道没开"))
+        }
+        tickets.add(ticket.id)
+        return .json(data)
+    }
+
     private func write(_ send: SendStream, _ header: ReplyHeader, finish: Bool) async {
         guard let data = try? Frame.encode(header) else { return }
         try? await send.writeAll(buf: data)
@@ -172,6 +207,8 @@ public final class RemoteServer: @unchecked Sendable {
         case .hello: return "hello"
         case .pair: return "pair"
         case .library: return "library"
+        case .summary: return "summary"
+        case .minutes: return "minutes"
         case .subtitles: return "subtitles"
         case .cover: return "cover"
         case .read: return "read"
@@ -181,6 +218,48 @@ public final class RemoteServer: @unchecked Sendable {
         case .add: return "add"
         case .control: return "control"
         case .unpair: return "unpair"
+        case .reprocessOptions: return "reprocessOptions"
+        case .reprocess: return "reprocess"
+        case .lan: return "lan"
         }
     }
+}
+
+/// The video one connection carried, said once when it closes: how much,
+/// how fast, and how many reads stopped early (a seek, or a stall).
+final class ReadTally: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private var early = 0
+    private var bytes: Int64 = 0
+    private var seconds: Double = 0
+
+    func add(bytes sent: Int64, seconds took: Double, whole: Bool) {
+        lock.withLock {
+            count += 1
+            if !whole { early += 1 }
+            bytes += sent
+            seconds += took
+        }
+    }
+
+    /// Empty when nothing was read; otherwise "（读 12 次，84 MB，3.1 MB/s，2 次中途停）".
+    var summary: String {
+        lock.withLock {
+            guard count > 0 else { return "" }
+            let megabytes = Double(bytes) / 1_000_000
+            let rate = seconds > 0 ? megabytes / seconds : 0
+            var text = "（读 \(count) 次，\(String(format: "%.0f", megabytes)) MB，\(String(format: "%.1f", rate)) MB/s"
+            if early > 0 { text += "，\(early) 次中途停" }
+            return text + "）"
+        }
+    }
+}
+
+/// The local-channel tickets one iroh connection was given; they end with it.
+private final class IssuedTickets: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: [Data] = []
+    func add(_ id: Data) { lock.withLock { ids.append(id) } }
+    var all: [Data] { lock.withLock { ids } }
 }

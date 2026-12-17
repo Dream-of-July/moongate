@@ -138,7 +138,7 @@ private struct ActivityRow: View {
         HStack(alignment: .top, spacing: Spacing.lg) {
             Button {
                 dismiss()
-                browse.open(card.id)
+                browse.activate(card.id)
             } label: {
                 Color.clear
                     .overlay {

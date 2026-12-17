@@ -13,15 +13,17 @@ enum ControlMetrics {
     /// Above and below the words: 17 pt text plus this stays within 44 pt,
     /// so only large text makes a capsule taller.
     static let capsuleVerticalPadding: CGFloat = 10
-    /// The narrowest a play capsule gets, so its fill still reads.
+    /// The narrowest a play capsule gets, so a short word still makes a
+    /// button and not a pill.
     static let capsuleMinimumWidth: CGFloat = 148
-    /// Watched this little or less still shows a sliver of fill.
-    static let minimumFill: CGFloat = 10
     /// The size of a round button's symbol.
     static let symbolSize: CGFloat = 17
+    /// Watched this little or less still shows the fill: the whole rounded
+    /// end. A cut through the curve looked like a second, smaller capsule.
+    static let minimumFill: CGFloat = height / 2
 
-    /// How much of the capsule, from the leading edge, is solid. A video not
-    /// started (or finished, which shows no progress) is all solid.
+    /// How much of the capsule, from the leading edge, is white. A video not
+    /// started (or finished, which shows no progress) is all white.
     static func fillWidth(total: CGFloat, fraction: Double?) -> CGFloat {
         guard total > 0 else { return 0 }
         guard let fraction else { return total }
@@ -47,16 +49,16 @@ extension AppModel {
     }
 }
 
-/// The one primary button of a screen: a white capsule that plays. Part way
+/// The one primary button of a screen: a capsule that plays. Part way
 /// through, the watched share from the leading edge is solid white with
-/// black words and the rest is glass with white words; one mask cuts both,
-/// so the words read at any point. The words stay short ("播放" or
-/// "继续播放"): the fill shows how far along it is, and VoiceOver reads the
-/// time left as the value. Same idea as the Mac's `ResumeButton`.
+/// black words and the rest Liquid Glass with white words; one mask cuts
+/// both, so the words read at any point. The words
+/// stay short ("播放" or "继续播放") and VoiceOver reads the time left as
+/// the value. Same look as the Mac's `ResumeButton`.
 struct PlayCapsule: View {
     let title: String
     /// 0…1 for a video part way through; nil for one not started or finished.
-    let fraction: Double?
+    var fraction: Double? = nil
     /// Shows a spinner in place of the play symbol while the player opens.
     let isStarting: Bool
     /// "剩 38 分钟，已看 30%" while part way; empty otherwise.
@@ -82,8 +84,8 @@ struct PlayCapsule: View {
 }
 
 extension PlayCapsule {
-    /// Play, or Resume filled to how much was watched; the minutes left go
-    /// to VoiceOver only.
+    /// Play, or Resume when it picks up part way; the minutes left go to
+    /// VoiceOver.
     init(item: RemoteItem, model: AppModel, isStarting: Bool, action: @escaping () -> Void) {
         let fraction = model.watchedFraction(for: item)
         var value = ""
@@ -101,7 +103,7 @@ extension PlayCapsule {
 }
 
 struct PlayCapsuleStyle: ButtonStyle {
-    let fraction: Double?
+    var fraction: Double? = nil
 
     func makeBody(configuration: Configuration) -> some View {
         PlayCapsuleBody(configuration: configuration, fraction: fraction)
@@ -112,36 +114,52 @@ private struct PlayCapsuleBody: View {
     let configuration: ButtonStyleConfiguration
     let fraction: Double?
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
+    /// Glass would not read (Reduce Transparency, Increase Contrast): the
+    /// part not watched yet is a solid dark grey instead.
+    private var solid: Bool { reduceTransparency || contrast == .increased }
+
     var body: some View {
+        // Three layers: the part not watched yet at the bottom (Liquid
+        // Glass), the words in white, then the white with black words over
+        // them, cut by one capsule. The white is laid on the glass, not
+        // drawn in it: in it the glass's edge bent the white into a pill of
+        // its own. A video not started is all white.
         label(.white)
             .background {
-                GeometryReader { button in
-                    ZStack(alignment: .leading) {
-                        if fraction != nil { base }
-                        Rectangle()
-                            .fill(.white)
-                            .frame(width: ControlMetrics.fillWidth(total: button.size.width, fraction: fraction))
+                if fraction != nil {
+                    if solid {
+                        Capsule().fill(Color(white: 0.24))
+                    } else {
+                        // Lightly tinted, so the picture behind shows through
+                        // and the edge catches the light, as the "…" beside it.
+                        Color.clear.glassEffect(.regular.tint(.white.opacity(0.12)), in: .capsule)
                     }
-                    .clipShape(.capsule)
                 }
             }
             .overlay {
                 GeometryReader { button in
-                    label(.black)
-                        .frame(width: button.size.width, height: button.size.height)
-                        .mask(alignment: .leading) {
-                            Rectangle()
-                                .frame(width: ControlMetrics.fillWidth(total: button.size.width, fraction: fraction))
-                        }
+                    let fill = ControlMetrics.fillWidth(total: button.size.width, fraction: fraction)
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(.white).frame(width: fill)
+                        label(.black)
+                            .frame(width: button.size.width, height: button.size.height)
+                            .mask(alignment: .leading) { Rectangle().frame(width: fill) }
+                    }
+                    .frame(width: button.size.width, height: button.size.height, alignment: .leading)
+                    .clipShape(.capsule)
                 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
             .contentShape(.capsule)
-            .opacity(isEnabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
+            // The glass and the white give together, so they never part.
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1) : 0.45)
+            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
     }
 
     private func label(_ color: Color) -> some View {
@@ -154,17 +172,6 @@ private struct PlayCapsuleBody: View {
             // capsule grow past 44 pt; at the usual sizes it stays 44.
             .padding(.vertical, ControlMetrics.capsuleVerticalPadding)
             .frame(minWidth: ControlMetrics.capsuleMinimumWidth, minHeight: ControlMetrics.height)
-    }
-
-    /// The part not watched yet: white glass, or a solid dark grey when
-    /// glass would not read (Reduce Transparency, Increase Contrast).
-    @ViewBuilder
-    private var base: some View {
-        if reduceTransparency || contrast == .increased {
-            Capsule().fill(Color(white: 0.24))
-        } else {
-            Color.clear.glassEffect(.regular.tint(.white.opacity(0.25)), in: .capsule)
-        }
     }
 }
 

@@ -148,49 +148,221 @@ final class PlayerControlsTests: XCTestCase {
         PlayerKeys.spacePlaysOrPauses(keyCode: PlayerKeys.spaceKeyCode, modifiers: modifiers, isRepeat: false, responder: .other)
     }
 
-    func testEscLeavesFullScreenBeforeGoingBackOnePage() throws {
+    func testEscLeavesFullScreenBeforeClosingThePlayerWindow() throws {
         XCTAssertEqual(PlayerEscape.decide(isFullScreen: true), .exitFullScreen)
-        XCTAssertEqual(PlayerEscape.decide(isFullScreen: false), .goBack)
+        XCTAssertEqual(PlayerEscape.decide(isFullScreen: false), .closeWindow)
 
         let page = try source("Player/PlayerPage.swift")
         XCTAssertTrue(page.contains(".onExitCommand(perform: leaveOnEscape)"))
         let leave = try XCTUnwrap(page.range(of: "private func leaveOnEscape()").map { String(page[$0.upperBound...].prefix(400)) })
-        XCTAssertTrue(leave.contains("case .goBack: browse.goBack()"), "One page back, not to the root")
+        XCTAssertTrue(leave.contains("case .closeWindow: playerWindow.close()"), "Closes the window, as ⌘W does")
         XCTAssertTrue(leave.contains("window?.toggleFullScreen(nil)"))
-        XCTAssertFalse(page.contains("browse.path = []"))
+        XCTAssertFalse(page.contains("browse.goBack()"), "The main window stays on its page")
+        let model = try source("Player/PlayerWindowModel.swift")
+        XCTAssertTrue(model.contains("window.performClose(nil)"), "Closing goes the way of the close button")
     }
 
-    // MARK: Sidebar and full screen
+    // MARK: The player window
 
-    func testTheSidebarFoldsForThePlayerAndComesBackAsItWas() {
-        var sidebar = PlayerSidebar()
-        XCTAssertEqual(sidebar.update(isPlayer: true, current: .all), .detailOnly)
-        XCTAssertEqual(sidebar.update(isPlayer: false, current: .detailOnly), .all, "Back as it was")
+    func testThePlayerIsAWindowOfItsOwnWithoutTitleBarOrToolbar() throws {
+        let app = try source("App.swift")
+        XCTAssertTrue(app.contains("Window(localizer.t(L.Playback.windowTitle), id: PlayerWindowScene.id)"),
+                      "One window scene: there is never a second player")
+        XCTAssertTrue(app.contains(".windowStyle(.hiddenTitleBar)"), "No title bar over the picture")
+        let page = try source("Player/PlayerPage.swift")
+        XCTAssertFalse(page.contains(".toolbar {"), "No toolbar: AVKit's bar and the window's own glass")
+        XCTAssertTrue(page.contains(".ignoresSafeArea()"), "The picture runs under the window's buttons")
 
-        XCTAssertEqual(sidebar.update(isPlayer: true, current: .detailOnly), .detailOnly)
-        XCTAssertEqual(sidebar.update(isPlayer: false, current: .detailOnly), .detailOnly, "Closed before, closed after")
-
-        XCTAssertEqual(sidebar.update(isPlayer: true, current: .automatic), .detailOnly)
-        XCTAssertEqual(sidebar.update(isPlayer: false, current: .all), .all, "Opened by hand on the player: it stays")
-        XCTAssertEqual(sidebar.update(isPlayer: false, current: .automatic), .automatic, "Nothing remembered: as it is")
-    }
-
-    func testOnlyThePlayerHidesTheToolbarInFullScreen() throws {
+        // The main window no longer pushes a player or folds its sidebar for one.
         let shell = try source("Shell/BrowseShell.swift")
-        XCTAssertTrue(shell.contains(".windowToolbarFullScreenVisibility(browse.page == .player ? .onHover : .automatic)"),
-                      "The library keeps its toolbar in full screen")
-        XCTAssertTrue(shell.contains("NavigationSplitView(columnVisibility: $columnVisibility)"))
-        XCTAssertTrue(shell.contains("playerSidebar.update(isPlayer: isPlayer, current: columnVisibility)"))
+        XCTAssertFalse(shell.contains("PlayerPage("))
+        XCTAssertFalse(shell.contains("columnVisibility"))
+        XCTAssertFalse(shell.contains(".windowToolbarFullScreenVisibility("))
+        XCTAssertTrue(shell.contains("player.registerSceneOpener { openWindow(id: PlayerWindowScene.id) }"))
+
+        // AVKit's own buttons that would not work right here stay off.
+        let player = try source("Player/NativeVideoPlayer.swift")
+        XCTAssertTrue(player.contains("playerView.controlsStyle = .floating"))
+        XCTAssertTrue(player.contains("playerView.allowsPictureInPicturePlayback = false"),
+                      "Picture in Picture would show the video without its subtitles")
+        XCTAssertTrue(player.contains("playerView.showsSharingServiceButton = false"),
+                      "It would share the clean original, not the library's result")
+        XCTAssertTrue(player.contains("playerView.showsFullScreenToggleButton = false"),
+                      "The window goes full screen, with its own controls")
     }
 
-    // MARK: Toolbar
+    func testPictureClickAndPointerShareOneVisibilityState() {
+        let origin = CGPoint(x: 100, y: 80)
+        let start = Date(timeIntervalSinceReferenceDate: 1)
+        for playing in [false, true] {
+            let chrome = PlayerChrome()
+            chrome.samplePointer(at: origin, isPlaying: playing, now: start)
+            XCTAssertTrue(chrome.controlsShown(isPlaying: playing))
+            chrome.toggleControls(at: origin, isPlaying: playing, now: start)
+            chrome.samplePointer(at: CGPoint(x: 104, y: 80), isPlaying: playing, now: start.addingTimeInterval(1))
+            XCTAssertTrue(chrome.pictureControlsHidden)
+            XCTAssertFalse(chrome.controlsShown(isPlaying: playing))
+            chrome.toggleControls(at: origin, isPlaying: playing, now: start.addingTimeInterval(2))
+            XCTAssertTrue(chrome.controlsShown(isPlaying: playing))
+            chrome.samplePointer(at: origin, isPlaying: playing, now: start.addingTimeInterval(6))
+            XCTAssertEqual(chrome.controlsShown(isPlaying: playing), !playing)
 
-    func testThePlayersToolbarIsSubtitlesShareTranscriptWithoutTheSite() throws {
+            chrome.samplePointer(at: nil, isPlaying: playing, now: start.addingTimeInterval(7))
+            XCTAssertFalse(chrome.controlsShown(isPlaying: playing))
+            chrome.samplePointer(at: origin, isPlaying: playing, now: start.addingTimeInterval(8))
+            XCTAssertTrue(chrome.controlsShown(isPlaying: playing))
+            chrome.toggleControls(at: origin, isPlaying: playing, now: start.addingTimeInterval(8))
+            chrome.samplePointer(at: CGPoint(x: 105, y: 80), isPlaying: playing, now: start.addingTimeInterval(9))
+            XCTAssertTrue(chrome.controlsShown(isPlaying: playing))
+        }
+    }
+
+    func testClickWakesIdleControlsAndPausingResetsManualHide() {
+        let chrome = PlayerChrome()
+        let point = CGPoint(x: 30, y: 70)
+        let start = Date(timeIntervalSinceReferenceDate: 1)
+        chrome.samplePointer(at: point, isPlaying: true, now: start)
+        chrome.samplePointer(at: point, isPlaying: true, now: start.addingTimeInterval(4))
+        XCTAssertFalse(chrome.controlsShown(isPlaying: true))
+        chrome.toggleControls(at: point, isPlaying: true, now: start.addingTimeInterval(5))
+        XCTAssertTrue(chrome.controlsShown(isPlaying: true))
+        chrome.toggleControls(at: point, isPlaying: true, now: start.addingTimeInterval(6))
+        chrome.samplePointer(at: point, isPlaying: false, now: start.addingTimeInterval(7))
+        XCTAssertTrue(chrome.controlsShown(isPlaying: false))
+    }
+
+    func testPlayerKeepsTheSystemGreenButtonAndSupportsFullScreenAfterReattachment() throws {
+        let window = NSWindow(contentRect: CGRect(x: 80, y: 80, width: 640, height: 360),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        let button = try XCTUnwrap(window.standardWindowButton(.zoomButton))
+        let originalAction = button.action
+        let frame = window.frame
+        for behavior: NSWindow.CollectionBehavior in [.fullScreenNone, .fullScreenAuxiliary, .fullScreenPrimary] {
+            window.collectionBehavior = [behavior, .fullScreenAllowsTiling]
+            PlayerWindowAccessor.AccessorView.enableFullScreen(in: window)
+            XCTAssertTrue(window.collectionBehavior.contains([.fullScreenPrimary, .fullScreenAllowsTiling]))
+            XCTAssertTrue(window.collectionBehavior.intersection([.fullScreenNone, .fullScreenAuxiliary]).isEmpty)
+            XCTAssertEqual(button.action, originalAction)
+            XCTAssertEqual(window.frame, frame)
+        }
+    }
+
+    func testPictureClickUsesMouseDownVisibilityAndDoesNotReshowWhenLeaving() {
+        let chrome = PlayerChrome()
+        let t = Date(timeIntervalSinceReferenceDate: 1)
+        let p = CGPoint(x: 30, y: 70)
+        chrome.samplePointer(at: p, isPlaying: true, now: t)
+        let shown = chrome.controlsShown(isPlaying: true)
+        chrome.samplePointer(at: p, isPlaying: true, now: t.addingTimeInterval(3.1))
+        XCTAssertFalse(chrome.controlsShown(isPlaying: true))
+        chrome.toggleControls(at: p, isPlaying: true, now: t.addingTimeInterval(3.2), wasShown: shown)
+        XCTAssertTrue(chrome.pictureControlsHidden)
+        chrome.samplePointer(at: nil, isPlaying: true, now: t.addingTimeInterval(4))
+        XCTAssertTrue(chrome.pictureControlsHidden)
+        chrome.samplePointer(at: p, isPlaying: true, now: t.addingTimeInterval(5))
+        XCTAssertFalse(chrome.pictureControlsHidden)
+        XCTAssertTrue(chrome.controlsShown(isPlaying: true))
+    }
+
+    func testHiddenTrafficLightsWakeBeforeTheNextClickAndEscapeUsesNormalClose() throws {
+        final class Observer: NSObject, NSWindowDelegate {
+            var requests = 0
+            func windowShouldClose(_ sender: NSWindow) -> Bool {
+                requests += 1
+                return false
+            }
+        }
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 640, height: 360),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        let delegate = Observer()
+        window.delegate = delegate
+        let green = try XCTUnwrap(window.standardWindowButton(.zoomButton))
+        let red = try XCTUnwrap(window.standardWindowButton(.closeButton))
+        let player = PlayerWindowModel(defaults: defaults, showMainWindow: {})
+        player.attach(window)
+        let point = green.convert(CGPoint(x: green.bounds.midX, y: green.bounds.midY), to: nil)
+        for button in PlayerWindowButtons.buttons(in: window) { button.alphaValue = 0 }
+        XCTAssertFalse(PlayerWindowButtons.revealIfHidden(at: CGPoint(x: 300, y: 200), in: window))
+        XCTAssertTrue(PlayerWindowButtons.revealIfHidden(at: point, in: window))
+        XCTAssertEqual(green.alphaValue, 1)
+        XCTAssertFalse(PlayerWindowButtons.revealIfHidden(at: point, in: window))
+        red.alphaValue = 0
+        player.close()
+        XCTAssertEqual(red.alphaValue, 1)
+        XCTAssertEqual(delegate.requests, 1)
+        window.delegate = nil
+    }
+
+    func testTheWindowsOwnControlsComeAndGoWithAVKits() {
+        func shown(
+            picture: Bool = true, inside: Bool = true, moved: Bool = true, playing: Bool = true,
+            menu: Bool = false, hovered: Bool = false
+        ) -> Bool {
+            PlayerOverlayVisibility.isShown(
+                hasPicture: picture, pointerInside: inside, movedRecently: moved, isPlaying: playing,
+                menuIsOpen: menu, isHovered: hovered
+            )
+        }
+        XCTAssertTrue(shown(), "The pointer moves over the picture")
+        XCTAssertFalse(shown(moved: false), "It rested while the video plays: gone with AVKit's bar")
+        XCTAssertTrue(shown(moved: false, playing: false), "Paused: they stay")
+        XCTAssertFalse(shown(inside: false, playing: false), "The pointer left the picture")
+        XCTAssertTrue(shown(moved: false, menu: true), "Their menu is open")
+        XCTAssertTrue(shown(moved: false, hovered: true), "The pointer is on them")
+        XCTAssertTrue(shown(picture: false, inside: false), "No picture: no bar to go with, the transcript stays at hand")
+
+        XCTAssertTrue(PlayerOverlayVisibility.hidesPointer(
+            wasShown: true, isShown: false, isPlaying: true, pointerInside: true, windowIsKey: true
+        ), "The pointer goes with them during playback")
+        XCTAssertFalse(PlayerOverlayVisibility.hidesPointer(
+            wasShown: true, isShown: false, isPlaying: true, pointerInside: true, windowIsKey: false
+        ), "Not over a window that is not in front")
+        XCTAssertFalse(PlayerOverlayVisibility.hidesPointer(
+            wasShown: true, isShown: false, isPlaying: true, pointerInside: false, windowIsKey: true
+        ))
+        XCTAssertFalse(PlayerOverlayVisibility.hidesPointer(
+            wasShown: false, isShown: true, isPlaying: true, pointerInside: true, windowIsKey: true
+        ))
+
+        XCTAssertFalse(PlayerOverlayVisibility.showsWindowButtons(controlsShown: false, isFullScreen: false),
+                       "Close, minimise and zoom fade with the controls, as QuickTime's title bar does")
+        XCTAssertTrue(PlayerOverlayVisibility.showsWindowButtons(controlsShown: true, isFullScreen: false))
+        XCTAssertTrue(PlayerOverlayVisibility.showsWindowButtons(controlsShown: false, isFullScreen: true),
+                      "Full screen has the system's own reveal at the top")
+    }
+
+    func testTheWindowsOwnControlsLeaveNoGlassBehind() throws {
+        let window = try source("Player/PlayerWindow.swift")
+        let controls = try XCTUnwrap(window.range(of: "struct PlayerWindowControls: View").map {
+            String(window[$0.upperBound...].prefix(6000))
+        })
+        XCTAssertTrue(controls.contains("if isShown {\n                buttons\n                    .transition(.opacity)"),
+                      "Faded, they leave the view tree, glass and all")
+        XCTAssertFalse(window.contains("GlassEffectContainer"), "No container that keeps drawing faded glass")
+        XCTAssertTrue(controls.contains("FeedbackLook(reduceTransparency: reduceTransparency, reduceMotion: reduceMotion"))
+        XCTAssertTrue(window.contains(".glassEffect(.regular, in: .capsule)"))
+        XCTAssertTrue(window.contains(".background(Color(nsColor: .windowBackgroundColor), in: .capsule)"),
+                      "Reduce Transparency: a solid plate")
+        XCTAssertTrue(controls.contains("NSCursor.setHiddenUntilMouseMoves(true)"))
+        // The pointer is shared with the subtitle's host, which samples it.
+        let page = try source("Player/PlayerPage.swift")
+        XCTAssertTrue(page.contains("chrome: chrome,"))
+        XCTAssertTrue(page.contains("PlayerWindowControls("))
+    }
+
+    // MARK: Subtitle and transcript buttons
+
+    func testThePlayersOwnButtonsAreSubtitlesAndTranscriptWithoutTheSite() throws {
         let page = try source("Player/PlayerPage.swift")
         XCTAssertFalse(page.contains(".navigationSubtitle("), "No site under the title")
-        XCTAssertTrue(page.contains("SubtitleMenu(session: session, inProgress: subtitlesInProgress?.step)"))
+        XCTAssertTrue(page.contains("inProgress: subtitlesInProgress?.step"))
         XCTAssertFalse(page.contains(".pickerStyle(.segmented)"), "One subtitle menu, not four segments")
         XCTAssertTrue(page.contains("systemImage: \"captions.bubble\""))
+        let window = try source("Player/PlayerWindow.swift")
+        XCTAssertTrue(window.contains("SubtitleMenu(session: session, inProgress: inProgress)"))
+        XCTAssertTrue(window.contains("BrowsePage.player.inspectorToggle(isShown: playerWindow.showsInspector)"),
+                      "The transcript's button, named as before")
+        XCTAssertTrue(window.contains("playerWindow.toggleInspector()"))
         let shell = try source("Shell/BrowseShell.swift")
         XCTAssertFalse(shell.contains("square.and.arrow.up.on.square"), "No Export in a toolbar")
     }

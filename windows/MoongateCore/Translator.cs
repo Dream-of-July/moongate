@@ -2829,7 +2829,8 @@ public sealed class ConfiguredTranslator : ISubtitleTranslator
             "1) 按目标语言的自然语序表达，不要保留原文语序——尤其日语等谓语后置、修饰语/领属前置的语言，要把句尾谓语、被动施事、领属修饰语挪到目标语言的自然位置。\n" +
             "2) 一句话被拆到多行时，先在心里组成完整自然的译句，再按原行数在目标语言的自然停顿处切回各行；不要让某行停在「你的」「被你」这类悬空成分，也不要让某行变成没有主语或中心词的残句。当一句的谓语/动词落在靠后的行时，前面的行只翻译修饰语或状语，不要提前把动词译出来、造成相邻行重复同一个动作。\n" +
             "3) 数字、百分比、单位、版本号和型号要按完整表达理解。若相邻行把小数或单位拆开，如「99.」+「8%」、「0.」+「1%」、「Sun's」+「energy」，译文要合成自然中文，不要翻成「99点」/「8%」两段，也不要让某行停在「太阳的」。\n" +
-            "4) 口语自然、简洁，保留专有名词；只翻译原文已有的信息，不增不减。圆括号、方括号里的音效/旁注（如「(笑声)」「[音乐]」）若已残留在原文中，按原样保留对应译文，不要展开描写。";
+            "4) 口语自然、简洁，保留专有名词；只翻译原文已有的信息，不增不减。圆括号、方括号里的音效/旁注（如「(笑声)」「[音乐]」）若已残留在原文中，按原样保留对应译文，不要展开描写。\n" +
+            "5) 每行字幕只在说到这一行原文时显示：每行译文只写这一行原文已经说出的内容。不要把后面几行才说到的内容（尤其是下一行的谓语、结论或新起的一句话）提前写进前面的行；调整语序时，宁可把前一行的内容挪到后一行，也不要把后一行的内容挪到前一行。前一行因此只剩修饰语、状语或半句时，就让它短一点。";
         // 日语源语言额外给重排范例：抽象规则对弱模型不够稳，用具体「日文→自然中文」示例压制"逐行硬贴原文语序"的倒退。
         if (TranslationLanguage.NormalizedScript(resolvedSourceLanguageCode ?? "") == "ja")
         {
@@ -2857,7 +2858,7 @@ public sealed class ConfiguredTranslator : ISubtitleTranslator
             prompt += "\n翻译注意：\n" + string.Join("\n", translationNotes.Select(n => "- " + n));
         }
         var profile = TranslationPromptPresetProfile.For(advice.Preset);
-        prompt += "\n这些上下文只用于理解人物、专名、场景和主题；不要把上下文里没有对应原文的信息添加到译文。仍按编号逐行输出、行数不变，但允许在相邻同句的行之间按上面的自然语序要求重新分配文字。先通读整段上下文再逐编号翻译，不要因为字幕被切成多行就丢失数字、主谓关系、角色称呼或歌词的上下文承接。";
+        prompt += "\n这些上下文只用于理解人物、专名、场景和主题；不要把上下文里没有对应原文的信息添加到译文。仍按编号逐行输出、行数不变，但允许在相邻同句的行之间按上面的自然语序要求重新分配文字（只往后挪，见第 5 条）。先通读整段上下文再逐编号翻译，不要因为字幕被切成多行就丢失数字、主谓关系、角色称呼或歌词的上下文承接。";
         prompt += "\n类型策略：" + profile.TranslationGuidance;
         prompt += "\n质量锚点：" + string.Join("、", profile.QualityAnchors) + "。";
         return prompt;
@@ -3143,6 +3144,17 @@ public sealed class ConfiguredTranslator : ISubtitleTranslator
                 advice?.Preset ?? TranslationPromptPreset.General,
                 ct).ConfigureAwait(false);
             cues = reseg;
+        }
+        // A line of one or two words that a pause cut off is read with the line it belongs to
+        // before it is translated (see StrandedWords). Machine transcripts only: a person's
+        // subtitles keep their lines, and so do song lyrics and text without spaces. Mirror of
+        // the Swift translate().
+        if ((isLocalAsrSource || sourceLooksLikeAutoCaption)
+            && advice?.Preset != TranslationPromptPreset.SongLyrics
+            && !IsCjkHeavy(cues)
+            && !(isLocalAsrSource && LooksLikeLocalAsrLyrics(Path.GetFileName(srtFile), cues, plannedProfile)))
+        {
+            cues = StrandedWords.Merge(cues);
         }
         async Task<List<(string Text, bool UsedSourceFallback)>> TranslateAllCuesAsync(TranslationPromptAdvice? passAdvice)
         {
@@ -3761,6 +3773,9 @@ public sealed class ConfiguredTranslator : ISubtitleTranslator
 
     // 单次发给模型的最多原始 cue 数（在 cue 边界切块，保证插值时 token 不跨块丢失上下文）。
     private const int ResegmentChunkCues = 25;
+    /// <summary>断句时逐字保留原文的规则（歌词预设除外）；与 Swift verbatimSegmentationRule 一致。</summary>
+    internal const string VerbatimSegmentationRule =
+        "务必逐字保留原文的每一个字（假名、汉字、字母和数字都不能改），只能添加标点和断行；即使看到疑似错字、同音错写、口吃重复或被切开的半个词，也照原样保留，不要纠正、补字或删字（一旦改字，这一段的重新断行会因对不齐被放弃，反而退回更碎的断行）。";
     // 单条重分段字幕的安全时长上限（秒）：超过且 token 足够多时再切，避免一条字幕长到糊屏。
     private const double ResegmentMaxSegmentSeconds = 6.0;
     // 只有 token 数达到此值的段才考虑按时长再切（避免把稀疏长 cue 里的极短句强行劈开）。
@@ -3948,7 +3963,9 @@ public sealed class ConfiguredTranslator : ISubtitleTranslator
         ct.ThrowIfCancellationRequested();
         var transcript = string.Join(" ",
             Enumerable.Range(start, count).Select(c => Flattened(cues[c].Text)));
-        var system = TranslationPromptPresetProfile.For(preset).SegmentationGuidance + "\n待断句文本：\n" + transcript;
+        var system = TranslationPromptPresetProfile.For(preset).SegmentationGuidance
+            + (preset == TranslationPromptPreset.SongLyrics ? "" : VerbatimSegmentationRule)
+            + "\n待断句文本：\n" + transcript;
 
         var reply = await TranslationApi.SendConfiguredMessageAsync(
             _settings, system, transcript, maxTokens: 4000, _handler, ct).ConfigureAwait(false);
@@ -4074,22 +4091,60 @@ public sealed class ConfiguredTranslator : ISubtitleTranslator
             try { await Task.WhenAll(inFlight).ConfigureAwait(false); } catch { /* canceled */ }
             throw;
         }
-        var sentences = chunkRanges
-            .OrderBy(range => range.Start)
-            .SelectMany(range => sentenceChunks[range.Start])
-            .ToList();
+        var orderedRanges = chunkRanges.OrderBy(range => range.Start).ToList();
+        var allSentences = orderedRanges.SelectMany(range => sentenceChunks[range.Start]).ToList();
         if (preset == TranslationPromptPreset.SongLyrics
-            && ContainsSuspiciousJapaneseLyricInternalDuplicateNoise(string.Join("、", sentences)))
+            && ContainsSuspiciousJapaneseLyricInternalDuplicateNoise(string.Join("、", allSentences)))
         {
             ResegmentLog($"歌词断句疑似包含 cue 内乱码重复，保留原 {cues.Count} 条字幕");
             return [.. cues];
         }
 
-        // 2) 展平原始 token，并把所有句子的 token 顺序拼接，逐 token 严格对齐。
-        //    CJK（中日韩，词间无空格）按字符对齐；其它语言按空白切词——否则无空格语言整条
-        //    只算一个 token，模型重新断句后必然对不上而整体回退（此前日文重分段不生效的根因）。
+        // 2) 逐块对齐：每块的句子只和这一块原 cue 的 token 比，对得上的块重分段，对不上的块
+        //    原样保留这几条原 cue。块本来就在 cue 边界切开，两种块首尾相接不会错位。
+        //    CJK（中日韩，词间无空格）按字符对齐；其它语言按空白切词。
         var cjk = IsCjkHeavy(cues);
-        var flat = FlattenCueTokens(cues, 0, cues.Count, cjk);
+        var result = new List<SubtitleCue>();
+        var resegmentedChunks = 0;
+        foreach (var range in orderedRanges)
+        {
+            var rebuilt = AlignedChunk(cues, range.Start, range.Count, sentenceChunks[range.Start], cjk);
+            if (rebuilt is null)
+            {
+                for (var c = range.Start; c < range.Start + range.Count; c++) result.Add(cues[c]);
+                continue;
+            }
+            resegmentedChunks++;
+            result.AddRange(rebuilt);
+        }
+        if (resegmentedChunks == 0)
+        {
+            ResegmentLog($"对齐失败（{orderedRanges.Count} 块都对不上），保留原 {cues.Count} 条字幕");
+            return [.. cues];
+        }
+
+        // 重排 Index；块与块相接处时间保持单调（结束不晚于下一条开始）。
+        for (var i = 0; i < result.Count; i++)
+        {
+            var end = result[i].End;
+            if (i + 1 < result.Count
+                && SrtTools.SrtTimeToSeconds(end) is { } endSeconds
+                && SrtTools.SrtTimeToSeconds(result[i + 1].Start) is { } nextStart
+                && endSeconds > nextStart)
+            {
+                end = result[i + 1].Start;
+            }
+            result[i] = new SubtitleCue(i + 1, result[i].Start, end, result[i].Text, result[i].SourceFragments);
+        }
+        ResegmentLog($"生效：{resegmentedChunks}/{orderedRanges.Count} 块，{cues.Count} 条 → {result.Count} 条整句");
+        return result;
+    }
+
+    /// <summary>一块的句子与这一块自己的原 cue token 逐一对齐并切成带时间的段；对不上（模型改/增/漏了词）返回 null。</summary>
+    private static List<SubtitleCue>? AlignedChunk(
+        IReadOnlyList<SubtitleCue> cues, int start, int count, List<string> sentences, bool cjk)
+    {
+        var flat = FlattenCueTokens(cues, start, count, cjk);
         var sentenceTokenCounts = new List<int>();
         var alignedNorms = new List<string>();
         foreach (var sentence in sentences)
@@ -4099,20 +4154,100 @@ public sealed class ConfiguredTranslator : ISubtitleTranslator
             alignedNorms.AddRange(toks.Select(NormalizeAlignToken));
         }
 
-        // 对齐校验：句子拼接后的 token 必须与原 token 序列逐一一致；不一致则放弃重分段。
+        if (flat.Count == 0) return null;
         if (alignedNorms.Count != flat.Count
             || alignedNorms.Where((t, i) => t != flat[i].Norm).Any())
         {
-            ResegmentLog($"对齐失败（原 {flat.Count} token vs 模型 {alignedNorms.Count} token），保留原 {cues.Count} 条字幕");
-            return [.. cues];
+            // 有空格的语言里，模型常顺手删口吃（"I I think"）或并词（"open AI" → "OpenAI"），
+            // 一处就让整块退回自动字幕按时间窗切的碎句。改动很少时按最长公共子序列把每句的
+            // 切点落回原 token，时间仍只取原 token 的时间。与 macOS alignedChunk 一致。
+            var tolerant = cjk ? null : TolerantSentenceCounts(
+                flat, sentences.Select(x => AlignmentUnits(x, false).Select(NormalizeAlignToken).ToList()).ToList());
+            if (tolerant is null)
+            {
+                ResegmentLog($"第 {start + 1}–{start + count} 条对齐失败（原 {flat.Count} token vs 模型 {alignedNorms.Count} token），这几条保留原样");
+                return null;
+            }
+            ResegmentLog($"第 {start + 1}–{start + count} 条模型改了少量词，按容错对齐重分段");
+            return FinalizeSegments(cues, flat, BuildSegments(cues, flat, sentences, tolerant));
         }
 
-        // 3) 按每句覆盖的 token 范围切出带时间的 cue。
         var segments = BuildSegments(cues, flat, sentences, sentenceTokenCounts);
-        // 4) 短句合并 + 长句安全拆分 + 重排 Index。
-        var result = FinalizeSegments(cues, flat, segments);
-        ResegmentLog($"生效：{cues.Count} 条 → {result.Count} 条整句");
-        return result;
+        return FinalizeSegments(cues, flat, segments);
+    }
+
+    /// <summary>模型与原文最多可有这一比例的词不同（删口吃、并词），仍采用它的断句。</summary>
+    internal const double ResegmentTolerance = 0.1;
+
+    /// <summary>
+    /// 模型只改了少量词时，每句覆盖原 token 的个数：按最长公共子序列配对，切点落在配上的词处。
+    /// 任一侧未配上的超过 <see cref="ResegmentTolerance"/>，或有一句分不到 token，返回 null。
+    /// </summary>
+    private static List<int>? TolerantSentenceCounts(List<FlatToken> flat, List<List<string>> sentenceNorms)
+    {
+        var original = flat.Select(f => f.Norm).ToList();
+        var model = new List<string>();
+        var sentenceOf = new List<int>();
+        for (var s = 0; s < sentenceNorms.Count; s++)
+        {
+            model.AddRange(sentenceNorms[s]);
+            sentenceOf.AddRange(Enumerable.Repeat(s, sentenceNorms[s].Count));
+        }
+        int n = original.Count, m = model.Count;
+        if (n == 0 || m == 0) return null;
+        var table = new int[n + 1, m + 1];
+        for (var i = n - 1; i >= 0; i--)
+            for (var j = m - 1; j >= 0; j--)
+                table[i, j] = original[i] == model[j] ? table[i + 1, j + 1] + 1 : Math.Max(table[i + 1, j], table[i, j + 1]);
+        var matched = table[0, 0];
+        if (n - matched > n * ResegmentTolerance || m - matched > m * ResegmentTolerance) return null;
+        var pairs = new List<(int Orig, int Model)>();
+        {
+            int i = 0, j = 0;
+            while (i < n && j < m)
+            {
+                if (original[i] == model[j]) { pairs.Add((i, j)); i++; j++; }
+                else if (table[i + 1, j] >= table[i, j + 1]) i++;
+                else j++;
+            }
+        }
+        var count = sentenceNorms.Count;
+        var first = new int?[count];
+        var last = new int?[count];
+        foreach (var pair in pairs)
+        {
+            var s = sentenceOf[pair.Model];
+            first[s] ??= pair.Orig;
+            last[s] = pair.Orig;
+        }
+        for (var s = 0; s < count; s++)
+            if (sentenceNorms[s].Count > 0 && first[s] is null) return null;
+        var placed = Enumerable.Range(0, count).Where(s => sentenceNorms[s].Count > 0).ToList();
+        var cuts = new List<int> { 0 };
+        for (var k = 0; k + 1 < placed.Count; k++)
+        {
+            int s = placed[k], next = placed[k + 1];
+            if (last[s] is not int lastHere || first[next] is not int firstNext || firstNext <= lastHere) return null;
+            // 两句之间没配上的原词，归到那一侧模型词也没配上的一方："open AI" 写成 "OpenAI" 在句首时留在句首。
+            var gap = firstNext - lastHere - 1;
+            var modelEnd = sentenceOf.LastIndexOf(s);
+            var modelStart = sentenceOf.IndexOf(next);
+            var lastMatchedModel = pairs.Last(p => p.Orig == lastHere).Model;
+            var firstMatchedModel = pairs.First(p => p.Orig == firstNext).Model;
+            var tail = modelEnd - lastMatchedModel;
+            var head = firstMatchedModel - modelStart;
+            var share = tail + head == 0 ? gap : (int)Math.Round((double)gap * tail / (tail + head), MidpointRounding.AwayFromZero);
+            cuts.Add(lastHere + 1 + share);
+        }
+        cuts.Add(n);
+        var counts = Enumerable.Repeat(0, count).ToList();
+        for (var k = 0; k < placed.Count; k++)
+        {
+            var size = cuts[k + 1] - cuts[k];
+            if (size <= 0) return null;
+            counts[placed[k]] = size;
+        }
+        return counts;
     }
 
     /// <summary>重分段诊断日志：写 stderr，便于排查「是否生效 / 为何回退」。与 macOS resegmentLog 一致。</summary>
@@ -4221,6 +4356,27 @@ public sealed class ConfiguredTranslator : ISubtitleTranslator
 
         var parts = (int)Math.Ceiling(duration / ResegmentMaxSegmentSeconds);
         parts = Math.Max(2, Math.Min(parts, tokenCount)); // 至少 2 份，至多每份 1 token
+        // 有空格的词：切在句子允许的地方（逗号后、and/but 前），不切在 the / going to 后，时间跟着同样的切点。
+        var words = seg.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length >= parts * 2 && !words.Any(w => w.Any(IsCjkScalar)))
+        {
+            var cuts = WordSplitCuts(words, parts);
+            var spaced = new List<Segment>();
+            for (var p = 0; p < parts; p++)
+            {
+                var tStart = Math.Min(seg.TokenStart + (int)((long)tokenCount * cuts[p] / words.Length), flat.Count - 1);
+                var tEnd = Math.Max(tStart + 1, p == parts - 1 ? seg.TokenEnd : seg.TokenStart + (int)((long)tokenCount * cuts[p + 1] / words.Length));
+                spaced.Add(new Segment
+                {
+                    TokenStart = tStart,
+                    TokenEnd = tEnd,
+                    StartSec = TokenTime(cues, flat[tStart], edge: false),
+                    EndSec = TokenTime(cues, flat[tEnd - 1], edge: true),
+                    Text = string.Join(" ", words[cuts[p]..cuts[p + 1]]),
+                });
+            }
+            return spaced;
+        }
         var textParts = SplitSegmentText(seg.Text, parts);
         var output = new List<Segment>();
         for (var p = 0; p < parts; p++)
@@ -4242,6 +4398,61 @@ public sealed class ConfiguredTranslator : ISubtitleTranslator
             });
         }
         return output;
+    }
+
+    /// <summary>长句（有空格的词）切成 parts 份的位置：接近均分，附近有分句处就挪过去。0、各切点、words.Length。</summary>
+    internal static List<int> WordSplitCuts(IReadOnlyList<string> words, int parts)
+    {
+        var cuts = new List<int> { 0 };
+        var reach = Math.Max(2, words.Count / Math.Max(2, parts * 2));
+        for (var part = 1; part < parts; part++)
+        {
+            var target = words.Count * part / parts;
+            var lower = Math.Max(cuts[^1] + 1, target - reach);
+            var upper = Math.Min(words.Count - (parts - part), target + reach);
+            var best = lower;
+            var bestScore = int.MinValue;
+            for (var cut = lower; cut <= Math.Max(lower, upper); cut++)
+            {
+                var score = WordSplitScore(words, cut, target);
+                // 与 Swift 的 max(by:) 一致：并列时取靠前的切点。
+                if (score > bestScore) { bestScore = score; best = cut; }
+            }
+            cuts.Add(best);
+        }
+        cuts.Add(words.Count);
+        return cuts;
+    }
+
+    private static readonly HashSet<string> ClauseOpeners =
+    [
+        "and", "but", "so", "because", "which", "who", "where", "when", "while", "if",
+        "or", "then", "although", "though", "since", "unless", "until", "whether", "as",
+    ];
+
+    private static readonly HashSet<string> LeaningWords =
+    [
+        "the", "a", "an", "to", "of", "on", "in", "at", "for", "with", "from", "by", "about",
+        "into", "my", "our", "your", "their", "his", "her", "its", "this", "that", "these",
+        "those", "and", "but", "or", "so", "i", "we", "you", "they", "he", "she", "it",
+        "is", "are", "was", "were", "be", "been", "going", "gonna", "can", "could", "will",
+        "would", "should", "might", "must", "have", "has", "had", "do", "does", "did",
+        "not", "very", "really", "more", "most", "that's", "it's", "i'm", "we're", "there",
+    ];
+
+    private static int WordSplitScore(IReadOnlyList<string> words, int cut, int target)
+    {
+        if (cut <= 0 || cut >= words.Count) return int.MinValue;
+        var score = -Math.Abs(cut - target) * 4;
+        var previous = words[cut - 1];
+        var next = NormalizeAlignToken(words[cut]);
+        var mark = previous.Length > 0 ? previous[^1] : '\0';
+        if (".?!;:,—".Contains(mark) && mark != '\0')
+            score += mark == ',' ? 30 : 50;
+        else if (LeaningWords.Contains(NormalizeAlignToken(previous)))
+            score -= 40;
+        if (ClauseOpeners.Contains(next)) score += 20;
+        return score;
     }
 
     private static List<string> SplitSegmentText(string text, int parts)

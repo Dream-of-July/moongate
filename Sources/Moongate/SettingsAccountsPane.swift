@@ -12,8 +12,28 @@ extension SettingsView {
     @ViewBuilder
     var accountsPane: some View {
         Section {
-            ForEach(CookieSites.all, id: \.key) { site in
+            ForEach(accountSites, id: \.key) { site in
                 siteLoginRow(site)
+            }
+            Button(localizer.t(L.Settings.otherLogin)) {
+                otherLoginAddress = ""
+                showingOtherLogin = true
+            }
+            .alert(localizer.t(L.Settings.otherLogin), isPresented: $showingOtherLogin) {
+                TextField(localizer.t(L.Settings.websiteAddress), text: $otherLoginAddress)
+                Button(localizer.t(L.Settings.signInEllipsis)) {
+                    defer { otherLoginAddress = "" }
+                    guard let url = CookieSites.loginURL(otherLoginAddress), let host = url.host?.lowercased() else { return }
+                    if let known = CookieSites.forHost(host) {
+                        startLogin(known)
+                    } else if commitDraftImmediately() {
+                        settingsLoginRequest = SettingsLoginRequest(site: host, startURL: url)
+                    }
+                }
+                .disabled(CookieSites.loginURL(otherLoginAddress) == nil)
+                Button(localizer.t(L.Common.cancel), role: .cancel) { otherLoginAddress = "" }
+            } message: {
+                Text(localizer.t(L.Settings.websitePrompt))
             }
         } footer: {
             Text(localizer.t(L.Settings.loginFooter))
@@ -37,43 +57,53 @@ extension SettingsView {
         SettingsRemoteSection()
     }
 
-    // MARK: 每个站点一行：状态 + 一个动作
+    private var accountSites: [CookieSite] {
+        CookieSites.accountSites(savedKeys: savedSiteKeys)
+    }
+
+    private func statusText(_ status: CookieSites.AccountStatus) -> String {
+        switch status {
+        case .signedIn: localizer.t(L.Settings.loginStatusSignedIn)
+        case .signedOut: localizer.t(L.Settings.loginStatusSignedOut)
+        case .expired: localizer.t(L.Settings.loginExpired)
+        case .uncertain: localizer.t(L.Settings.loginUncertain)
+        }
+    }
 
     private func siteLoginRow(_ site: CookieSite) -> some View {
-        let isSignedIn: Bool = siteLoginStates[site.key] == .ready
+        let status = siteLoginStates[site.key] ?? .signedOut
         return LabeledContent {
-            if isSignedIn {
-                // 行内按钮只是打开确认框，红色的「破坏性」样式留给确认框里的按钮。
-                Button(localizer.t(L.Settings.signOut)) {
-                    pendingSignOutSiteKey = site.key
-                    showSignOutConfirm = true
+            HStack {
+                if status != .signedIn {
+                    Button(localizer.t(savedSiteKeys.contains(site.key) ? L.Settings.signInAgain : L.Settings.signInEllipsis)) {
+                        startLogin(site)
+                    }
                 }
-            } else {
-                Button(localizer.t(L.Settings.signInEllipsis)) {
-                    startLogin(site)
+                if savedSiteKeys.contains(site.key) {
+                    Button(localizer.t(status == .signedIn ? L.Settings.signOut : L.Settings.removeSavedLogin)) {
+                        pendingSignOutSiteKey = site.key
+                        showSignOutConfirm = true
+                    }
                 }
             }
         } label: {
-            // 状态不再写一行字：已登录时名称旁一个绿勾，按钮（退出登录 / 登录…）本身也说明了状态。
-            HStack(spacing: Spacing.xs) {
-                Text(siteDisplayName(site))
-                if isSignedIn {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                        .imageScale(.small)
-                        .help(localizer.t(L.Settings.loginStatusSignedIn))
-                        .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                if status == .signedOut && !savedSiteKeys.contains(site.key) {
+                    Text(siteDisplayName(site)).textSelection(.enabled)
+                        .accessibilityValue(statusText(status))
+                } else {
+                    Text(siteDisplayName(site)).textSelection(.enabled)
+                    Text(statusText(status)).font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
-        .accessibilityValue(localizer.t(isSignedIn ? L.Settings.loginStatusSignedIn : L.Settings.loginStatusSignedOut))
     }
 
     private func siteDisplayName(_ site: CookieSite) -> String {
         if site.key == CookieSites.bilibili.key {
             return localizer.t(L.Login.siteBilibili)
         }
-        return "YouTube"
+        return site.key == CookieSites.youtube.key ? "YouTube" : site.loginSite
     }
 
     private var clearAllLoginsRow: some View {
@@ -99,7 +129,7 @@ extension SettingsView {
 
     private var pendingSignOutSiteName: String {
         guard let key = pendingSignOutSiteKey,
-              let site = CookieSites.all.first(where: { $0.key == key }) else {
+              let site = accountSites.first(where: { $0.key == key }) else {
             return ""
         }
         return siteDisplayName(site)
@@ -117,7 +147,7 @@ extension SettingsView {
     func settingsLoginSheet(for request: SettingsLoginRequest) -> some View {
         LoginSheet(
             site: request.site,
-            startURL: nil,
+            startURL: request.startURL,
             onComplete: {
                 settingsLoginRequest = nil
                 refreshLoginStatus()
@@ -136,30 +166,33 @@ extension SettingsView {
 
     /// 只读取「有没有有效的登录」这一判定；cookie 的内容不会被显示或记录。
     func refreshLoginStatus() {
-        var states: [String: CookieExportVerdict] = [:]
-        for site in CookieSites.all {
+        let keys = Set(cookieJarFileURLs().map { $0.deletingPathExtension().lastPathComponent })
+        savedSiteKeys = keys
+        var states: [String: CookieSites.AccountStatus] = [:]
+        for site in CookieSites.accountSites(savedKeys: keys) where keys.contains(site.key) {
             let records: [NetscapeCookieFile.Record] =
                 (try? NetscapeCookieFile.read(from: AppSettings.siteCookieFileURL(site.key))) ?? []
-            states[site.key] = CookieSites.savedLoginVerdict(site, records: records)
+            states[site.key] = CookieSites.accountStatus(site, records: records)
         }
         siteLoginStates = states
-        hasAnySavedLogin = !cookieJarFileURLs().isEmpty
+        hasAnySavedLogin = !keys.isEmpty
     }
 
     // MARK: 退出登录
 
     private func signOutPendingSite() {
         guard let key = pendingSignOutSiteKey,
-              let site = CookieSites.all.first(where: { $0.key == key }) else {
+              let site = accountSites.first(where: { $0.key == key }) else {
             return
         }
         pendingSignOutSiteKey = nil
+        let saved = (try? NetscapeCookieFile.read(from: AppSettings.siteCookieFileURL(site.key))) ?? []
         NetscapeCookieFile.clear(at: AppSettings.siteCookieFileURL(site.key))
         refreshLoginStatus()
         // 登录面板里的网页会话也要一并清掉，否则下次打开会被当成仍然登录着。
         let cookieStore: WKHTTPCookieStore = WKWebsiteDataStore.default().httpCookieStore
         cookieStore.getAllCookies { cookies in
-            for cookie in cookies where CookieSites.domainAllowed(site, cookie.domain) {
+            for cookie in cookies where CookieSites.belongsToLogin(cookie, site: site, saved: saved) {
                 cookieStore.delete(cookie)
             }
         }
@@ -183,12 +216,14 @@ extension SettingsView {
 
     private func cookieJarFileURLs() -> [URL] {
         let fm = FileManager.default
-        let dynamic: [URL] = (try? fm.contentsOfDirectory(
+        return (try? fm.contentsOfDirectory(
             at: AppSettings.cookieDirectory,
-            includingPropertiesForKeys: [.contentModificationDateKey],
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
-        ))?.filter { $0.pathExtension == "txt" } ?? []
-        let known: [URL] = CookieSites.all.map { AppSettings.siteCookieFileURL($0.key) }
-        return Array(Set(dynamic + known)).filter { fm.fileExists(atPath: $0.path) }
+        ))?.filter { url in
+            guard url.pathExtension == "txt",
+                  let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+            return info.isRegularFile == true && info.isSymbolicLink == false
+        } ?? []
     }
 }

@@ -33,16 +33,50 @@ final class LoopbackBridge: @unchecked Sendable {
     /// Listens, or returns at once when already listening. Gives up after a
     /// few seconds so no caller hangs; call again to retry.
     func start() async throws {
+        if try await listen(force: false) { return }
+        // Listening by its own account, but after a suspension the system
+        // can have taken the socket while the listener still says ready
+        // (TN2277): the player then gets "cannot connect" on every try.
+        // One knock tells; a socket that does not answer is made again.
+        guard await !answers() else { return }
+        PlaybackLog.note("桥：监听没有回应，重新监听")
+        _ = try await listen(force: true)
+    }
+
+    /// Binds unless already listening (or `force`). True when it bound.
+    private func listen(force: Bool) async throws -> Bool {
         let pending: Task<Void, Error>? = lock.withLock {
             if let starting { return starting }
-            if let listener, case .ready = listener.state { return nil }
+            if !force, let listener, case .ready = listener.state { return nil }
             let task = Task<Void, Error> { try await self.bind() }
             starting = task
             return task
         }
-        guard let pending else { return }
+        guard let pending else { return false }
         defer { lock.withLock { if starting == pending { starting = nil } } }
         try await pending.value
+        return true
+    }
+
+    /// Whether a connection to the listening port is taken, within a second.
+    private func answers() async -> Bool {
+        guard let port = NWEndpoint.Port(rawValue: self.port), port != 0 else { return false }
+        let conn = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
+        let answered: Bool = await withCheckedContinuation { cont in
+            let once = Once()
+            conn.stateUpdateHandler = { state in
+                switch state {
+                case .ready: once.run { cont.resume(returning: true) }
+                case .failed, .waiting, .cancelled: once.run { cont.resume(returning: false) }
+                default: break
+                }
+            }
+            conn.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 1) { once.run { cont.resume(returning: false) } }
+        }
+        conn.stateUpdateHandler = nil
+        conn.cancel()
+        return answered
     }
 
     /// Called when the app comes back to the foreground: the system may have
@@ -176,8 +210,14 @@ final class LoopbackBridge: @unchecked Sendable {
               let id = String(name).removingPercentEncoding else { return await finish(conn, status: "404 Not Found") }
 
         let (client, known) = await source(for: id)
-        guard let file = known else { return await finish(conn, status: "404 Not Found") }
-        guard let client else { return await finish(conn, status: "503 Service Unavailable") }
+        guard let file = known else {
+            PlaybackLog.note("桥：不认识的文件，回 404")
+            return await finish(conn, status: "404 Not Found")
+        }
+        guard let client else {
+            PlaybackLog.note("桥：没连上 Mac，回 503")
+            return await finish(conn, status: "503 Service Unavailable")
+        }
 
         let size = file.size
         guard let range = ByteRange.parse(lines.first(where: { $0.lowercased().hasPrefix("range:") }), size: size) else {
@@ -192,24 +232,30 @@ final class LoopbackBridge: @unchecked Sendable {
         if method == "HEAD" || range.length == 0 { return await close(conn) }
 
         let watch = StallWatch()
+        let began = Date()
         // The first bytes may take a relay hop; after that, 15 s of silence
         // from the Mac means the read is stuck.
         watch.expect(within: 25)
-        let complete = await Self.race(watch) { [weak self] in
+        let outcome = await Self.race(watch) { [weak self] in
             guard let self else { return false }
-            var sent: Int64 = 0
             try await client.read(fileID: id, offset: range.start, length: range.length) { chunk in
                 // A paused player stops reading; that is not the Mac stalling.
                 watch.hold()
                 guard await self.send(conn, chunk) else { return false }
-                sent += Int64(chunk.count)
+                watch.add(chunk.count)
                 watch.expect(within: 15)
                 return true
             }
-            return sent >= range.length
+            return watch.sent >= range.length
+        }
+        // A player that moved on is normal; a stall or an error from the Mac is not.
+        if outcome.stalled || outcome.error != nil {
+            let seconds = String(format: "%.1f", Date().timeIntervalSince(began))
+            let why = outcome.stalled ? "卡住" : "出错（\(outcome.error ?? "")）"
+            PlaybackLog.note("桥：读 \(PlaybackLog.short(id)) @\(range.start) \(why)，\(seconds) 秒收到 \(watch.sent)/\(range.length) 字节")
         }
         // Closing a short or stalled answer makes AVPlayer ask again.
-        if complete { await close(conn) } else { conn.cancel() }
+        if outcome.complete { await close(conn) } else { conn.cancel() }
     }
 
     /// After a reconnect the client is missing for a moment, and on a cold
@@ -227,19 +273,32 @@ final class LoopbackBridge: @unchecked Sendable {
     /// Runs `body` until it finishes or `watch` runs out. A read stuck inside
     /// iroh cannot be cancelled, so this stops waiting for it instead; when
     /// its next chunk does come, the closed connection ends it.
-    private static func race(_ watch: StallWatch, _ body: @escaping @Sendable () async throws -> Bool) async -> Bool {
-        await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+    private struct ReadOutcome {
+        var complete = false
+        var stalled = false
+        /// What the read threw, in short; nil when it returned.
+        var error: String?
+    }
+
+    private static func race(_ watch: StallWatch, _ body: @escaping @Sendable () async throws -> Bool) async -> ReadOutcome {
+        await withCheckedContinuation { (cont: CheckedContinuation<ReadOutcome, Never>) in
             let once = Once()
             let work = Task {
-                let ok = (try? await body()) ?? false
-                once.run { cont.resume(returning: ok) }
+                var outcome = ReadOutcome()
+                do {
+                    outcome.complete = try await body()
+                } catch is CancellationError {
+                } catch {
+                    outcome.error = PlaybackLog.errorCode(error)
+                }
+                once.run { cont.resume(returning: outcome) }
             }
             Task {
                 while !once.hasRun {
                     try? await Task.sleep(for: .seconds(1))
                     if watch.isOverdue {
                         work.cancel()
-                        once.run { cont.resume(returning: false) }
+                        once.run { cont.resume(returning: ReadOutcome(stalled: true)) }
                     }
                 }
             }
@@ -270,6 +329,14 @@ final class LoopbackBridge: @unchecked Sendable {
 private final class StallWatch: @unchecked Sendable {
     private let lock = NSLock()
     private var deadline: Date?
+    private var bytes: Int64 = 0
+
+    /// Bytes handed to the player so far.
+    var sent: Int64 { lock.withLock { bytes } }
+
+    func add(_ count: Int) {
+        lock.withLock { bytes += Int64(count) }
+    }
 
     /// The next bytes from the Mac are due within `seconds`.
     func expect(within seconds: TimeInterval) {

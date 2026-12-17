@@ -1,5 +1,6 @@
 import Foundation
 import MoongateCore
+import MoongateRemoteHost
 
 /// What takes the main button's place on a video's page. There is one main
 /// thing to do on the page; everything else is in the round buttons and "…".
@@ -172,11 +173,25 @@ enum DetailSteps {
 enum DetailWording {
     /// Site · length · subtitles, as the iPhone's line; what is not known is
     /// left out. The date added is on the cards, not here.
+    /// `timeLeft`, for a video part way through, takes the length's place.
     @MainActor
-    static func infoLine(site: String, duration: Double?, subtitles: String?, localizer: Localizer) -> String {
+    static func infoLine(
+        site: String, duration: Double?, timeLeft: String? = nil, subtitles: String?, localizer: Localizer
+    ) -> String {
         var parts: [String] = []
-        if !site.isEmpty { parts.append(site) }
-        if let duration, let length = self.duration(duration, localizer: localizer) { parts.append(length) }
+        // The card stores a display host. Keep unknown hosts unchanged.
+        if !site.isEmpty {
+            switch SiteName.of("https://" + site) {
+            case "YouTube": parts.append("YouTube")
+            case "Bilibili": parts.append(localizer.t(L.Login.siteBilibili))
+            default: parts.append(site)
+            }
+        }
+        if let timeLeft {
+            parts.append(timeLeft)
+        } else if let duration, let length = self.duration(duration, localizer: localizer) {
+            parts.append(length)
+        }
         if let subtitles, !subtitles.isEmpty { parts.append(subtitles) }
         return parts.joined(separator: " · ")
     }

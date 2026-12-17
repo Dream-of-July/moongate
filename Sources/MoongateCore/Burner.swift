@@ -272,7 +272,8 @@ public struct FFmpegBurner: SubtitleBurner {
                 fontScale: subtitleFontScale,
                 alignment: subtitleAlignment,
                 primaryColorBGRHex: subtitleColorBGRHex,
-                overlay: overlay
+                overlay: overlay,
+                document: Self.subtitleDocument(beside: subtitle)
             )
             if render.copiesSRT {
                 // 解析不出来就按原样走 SRT + force_style 的老路。外观设置也带上（见 srtForceStyleFilter）。
@@ -964,6 +965,14 @@ public struct FFmpegBurner: SubtitleBurner {
             + "Outline=1,Shadow=0,MarginV=20'"
     }
 
+    /// The subtitle document the translator wrote beside `subtitle`
+    /// (`<stem>.subtitles.json`); nil when there is none or it cannot be read.
+    /// Only its roles are used, and only for cues the file says as it does.
+    static func subtitleDocument(beside subtitle: URL) -> SubtitleDocument? {
+        (try? Data(contentsOf: SubtitleDocument.sidecarURL(forTranslatedSubtitle: subtitle)))
+            .flatMap(SubtitleDocument.decode)
+    }
+
     static let srtFileName = "subs.srt"
     static let assFileName = "subs.ass"
 
@@ -986,14 +995,15 @@ public struct FFmpegBurner: SubtitleBurner {
         fontScale: Double,
         alignment: Int,
         primaryColorBGRHex: String,
-        overlay: BurnOverlay?
+        overlay: BurnOverlay?,
+        document: SubtitleDocument? = nil
     ) -> SubtitleRender {
         let cues = parseSRT(srtText)
         let assFilter = "subtitles=\(assFileName)"
         guard cues.isEmpty else {
             let ass = makeASS(
                 cues: cues, aspect: aspect, fontScale: fontScale, alignment: alignment,
-                primaryColorBGRHex: primaryColorBGRHex, overlay: overlay
+                primaryColorBGRHex: primaryColorBGRHex, overlay: overlay, document: document
             )
             return SubtitleRender(ass: ass, copiesSRT: false, filter: assFilter)
         }
@@ -1031,34 +1041,52 @@ public struct FFmpegBurner: SubtitleBurner {
         fontScale: Double = 1.0,
         alignment: Int = 2,
         primaryColorBGRHex: String = "FFFFFF",
-        overlay: BurnOverlay? = nil
+        overlay: BurnOverlay? = nil,
+        document: SubtitleDocument? = nil
     ) -> String {
         let layout = ASSLayout(aspect: aspect, fontScale: fontScale, alignment: alignment, primaryColorBGRHex: primaryColorBGRHex)
         var cues = cues
+        // Known roles from the subtitle document, for the cues the file says exactly as it does.
+        var roles = SubtitleCueRoles.match(cues, document: document)
         var screenLines: [String] = []
         if let overlay, !overlay.isEmpty {
-            cues = overlay.applyingGlosses(overlay.glossPlan(layout: layout), to: cues)
+            let glossed = overlay.applyingGlosses(overlay.glossPlan(layout: layout), to: cues)
+            roles = SubtitleCueRoles.afterGlosses(roles, before: cues, after: glossed)
+            cues = glossed
             // Labels keep clear of the subtitle lines as burned, glosses included.
             // Without cues (a file burned as it is, or none) the whole band stays free.
-            let labels = overlay.labels(layout: layout, subtitles: cues.isEmpty ? nil : BurnOverlay.subtitles(of: cues))
+            let labels = overlay.labels(
+                layout: layout,
+                subtitles: cues.isEmpty ? nil : BurnOverlay.subtitles(of: cues, roles: roles)
+            )
             screenLines = ScreenTextASS.dialogueLines(for: labels, layout: layout)
         }
         // 只在有定位行时才多写一条样式。
         let screenStyle = screenLines.isEmpty ? "" : "\n" + ScreenTextASS.styleLine(layout: layout)
         var dialogues: [String] = []
-        for cue in cues {
+        for (cue, role) in zip(cues, roles) {
             guard let start = assTimestamp(cue.start), let end = assTimestamp(cue.end) else {
                 continue
             }
-            let lines = cue.text
-                .components(separatedBy: "\n")
-                .map(escapeASSText)
-                .filter { !$0.isEmpty }
-            guard !lines.isEmpty else { continue }
-
-            // 双语条目：简体中文译文排上面（正常字号），原文排下面（80% 字号 + 80% 不透明度）。
+            // 双语条目：译文排上面（正常字号），原文排下面（80% 字号 + 80% 不透明度）。
+            // 字幕文档里有这条的原文和译文时按它排；没有（外来 SRT、文件被改过）才按文字猜：
             // 判据是「简体中文」而非「含 CJK」（见 `SubtitleLayout.burnedLines`）。
-            let laidOut = layout.burnedLines(lines)
+            let laidOut: [ASSLayout.Line]
+            func escapeDialogue(_ text: String) -> String {
+                escapeASSText(CaptionSpeakerLabel.dialogue(text))
+            }
+            if let role {
+                let escaped = { (lines: [String]) in lines.map(escapeDialogue).filter { !$0.isEmpty }.joined(separator: "\n") }
+                laidOut = layout.lines(translation: escaped(role.translation), original: escaped(role.original))
+                guard !laidOut.isEmpty else { continue }
+            } else {
+                let lines = cue.text
+                    .components(separatedBy: "\n")
+                    .map(escapeDialogue)
+                    .filter { !$0.isEmpty }
+                guard !lines.isEmpty else { continue }
+                laidOut = layout.burnedLines(lines)
+            }
             let zhLines = laidOut.filter { $0.role == .translation }.map(\.text)
             let otherLines = laidOut.filter { $0.role == .original }.map(\.text)
             let text: String

@@ -128,6 +128,7 @@ public struct CustomASRModelRecord: Codable, Equatable, Sendable {
     public var sourceURL: String?
     public var header: Header
     public var addedAt: Date
+    public var reviewed: Bool?
 
     public init(
         id: String, displayName: String, fileName: String, sizeBytes: Int64, sha256: String,
@@ -468,7 +469,10 @@ public struct HuggingFaceModelMetadata: Equatable, Sendable {
     public let sizeBytes: Int64
     public let sha256: String
 
-    public init(link: HuggingFaceModelLink, sizeBytes: Int64, sha256: String) {
+    public let reviewedName: String?
+
+    public init(link: HuggingFaceModelLink, sizeBytes: Int64, sha256: String, reviewedName: String? = nil) {
+        self.reviewedName = reviewedName
         self.link = link
         self.sizeBytes = sizeBytes
         self.sha256 = sha256
@@ -483,7 +487,7 @@ public struct HuggingFaceModelMetadata: Equatable, Sendable {
         let fileName = String(id.dropFirst(CustomASRModelID.prefix.count)) + ".bin"
         return ASRModelInfo(
             id: id,
-            displayName: (link.fileName as NSString).deletingPathExtension,
+            displayName: reviewedName ?? (link.fileName as NSString).deletingPathExtension,
             fileName: fileName,
             downloadURL: link.resolveURL,
             sizeBytes: sizeBytes,
@@ -695,13 +699,16 @@ public enum HuggingFaceModelImporter {
         let status = try await installer.installModel(id: model.id, progress: progress)
         let header: GGMLModelHeader
         do {
+            guard try status.installedURL.resourceValues(forKeys: [.fileSizeKey]).fileSize == Int(metadata.sizeBytes) else {
+                throw CustomASRModelError.notAModel
+            }
             header = try GGMLModelHeader.read(status.installedURL)
         } catch {
             try? FileManager.default.removeItem(at: status.installedURL)
             throw CustomASRModelError.notAModel
         }
         let existing = library.registry.load().first { $0.id == model.id }
-        try library.registry.upsert(CustomASRModelRecord(
+        var record = CustomASRModelRecord(
             id: model.id,
             displayName: existing?.displayName ?? model.displayName,
             fileName: model.fileName,
@@ -711,7 +718,9 @@ public enum HuggingFaceModelImporter {
             sourceURL: existing?.sourceURL ?? metadata.link.resolveURL.absoluteString,
             header: .init(header),
             addedAt: existing?.addedAt ?? now
-        ))
+        )
+        record.reviewed = existing?.reviewed ?? (metadata.reviewedName != nil)
+        try library.registry.upsert(record)
         return status
     }
 }

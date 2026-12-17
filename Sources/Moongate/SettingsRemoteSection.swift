@@ -16,6 +16,7 @@ struct SettingsRemoteSection: View {
     /// The sheet's claim on the pairing window, so the home page's popover
     /// closing does not close it, nor this sheet the popover's.
     @State private var pairingOwner = UUID()
+    @State private var firewall: FirewallVerdict?
 
     var body: some View {
         Section {
@@ -27,11 +28,15 @@ struct SettingsRemoteSection: View {
                 Label(localizer.t(Self.problemKey(problem)), systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.secondary)
             }
+            if !remote.devices.isEmpty {
+                RemoteFirewallNote(verdict: firewall)
+            }
         } header: {
             Text(localizer.t(L.Remote.sectionTitle))
         } footer: {
             Text(localizer.t(L.Remote.footer))
         }
+        .readsFirewall(into: $firewall)
     }
 
     private func deviceRow(_ device: RemoteHostController.Device) -> some View {

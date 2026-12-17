@@ -132,7 +132,8 @@ final class BrowseModel: ObservableObject {
             shareSelection()
         }
     }
-    /// The pages pushed over the library: a video's page, the player, or both.
+    /// The page pushed over the library: a video's page. Videos play in the
+    /// player window (`playerWindow`).
     var navigation = BrowseNavigation() {
         didSet {
             guard navigation != oldValue else { return }
@@ -146,12 +147,13 @@ final class BrowseModel: ObservableObject {
         get { navigation.path }
         set { navigation.path = newValue }
     }
-    /// The row or list the open video came from, in its order: what the
-    /// player's Up Next card picks from. Empty offers nothing.
+    /// The row or list the open video's page came from, in its order: what
+    /// the player's Up Next card picks from when the video is played there.
     private(set) var upNextOrder: [UUID] = []
     /// Kept after going back, so a page does not go blank while it leaves.
     var detailItemID: UUID? { navigation.detailItemID }
-    var playerItemID: UUID? { navigation.playerItemID }
+    /// The video in the player window; nil while it is closed.
+    var playerItemID: UUID? { playerWindow.itemID }
     /// The video of the page in front; nil in the library.
     var openItemID: UUID? { navigation.openItemID }
     var page: BrowsePage { navigation.page }
@@ -188,6 +190,8 @@ final class BrowseModel: ObservableObject {
     @ObservationIgnored let quickLook = QuickLookCommand()
     /// Where each video was left in the built-in player.
     @ObservationIgnored let playbackPositions: PlaybackPositionStore
+    /// The one window every video plays in.
+    @ObservationIgnored let playerWindow: PlayerWindowModel
     @ObservationIgnored private let localizer: Localizer
     @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored private var subscriptions = Set<AnyCancellable>()
@@ -201,12 +205,16 @@ final class BrowseModel: ObservableObject {
         workspace: LibraryWorkspaceModel,
         localizer: Localizer,
         defaults: UserDefaults = .standard,
-        playbackPositions: PlaybackPositionStore? = nil
+        playbackPositions: PlaybackPositionStore? = nil,
+        playerWindow: PlayerWindowModel? = nil
     ) {
         self.workspace = workspace
-        // A model given its own defaults (a test's suite) keeps its own positions.
+        // A model given its own defaults (a test's suite) keeps its own positions
+        // and its own player window.
         self.playbackPositions = playbackPositions
             ?? (defaults === UserDefaults.standard ? .shared : PlaybackPositionStore(defaults: defaults))
+        self.playerWindow = playerWindow
+            ?? (defaults === UserDefaults.standard ? .shared : PlayerWindowModel(defaults: defaults, showMainWindow: {}))
         self.localizer = localizer
         self.defaults = defaults
         layout = defaults.string(forKey: Self.layoutKey).flatMap(BrowseLayout.init) ?? .grid
@@ -225,6 +233,7 @@ final class BrowseModel: ObservableObject {
             .store(in: &subscriptions)
         refresh()
         if let selected = workspace.selectedItemID { selection = [selected] }
+        self.playerWindow.attach(self)
     }
 
     // MARK: Cards
@@ -269,6 +278,7 @@ final class BrowseModel: ObservableObject {
         // Items that are gone cannot stay selected or open.
         let known = Set(workspace.envelope.items.map(\.id))
         navigation.closePages(keeping: known.contains)
+        if workspace.isLoaded, let playing = playerWindow.itemID, !known.contains(playing) { playerWindow.close() }
         dropHiddenSelection()
     }
 
@@ -374,7 +384,7 @@ final class BrowseModel: ObservableObject {
 
     // MARK: Selection
 
-    /// The item the inspector, Share and the player are about.
+    /// The item the main window's inspector, Share and commands are about.
     var focusedItemID: UUID? {
         openItemID ?? (selection.count == 1 ? selection.first : nil)
     }
@@ -411,7 +421,7 @@ final class BrowseModel: ObservableObject {
             selection = [id]
         case .closePage:
             // The page would otherwise stay on its video while the window's
-            // selection, and the information beside the player, name another.
+            // selection, and the information beside it, name another.
             path = []
             selection = []
         case .ignore:
@@ -462,63 +472,80 @@ final class BrowseModel: ObservableObject {
     func showDetail(_ id: UUID, upNext: [UUID]? = nil) {
         upNextOrder = upNext ?? cards.map(\.id)
         navigation.showDetail(id)
-        // Going back finds it selected, as after playing.
+        // Going back finds it selected.
         selection = [id]
         shareSelection()
     }
 
-    /// Opens the full page, and starts the video when it can be shown there:
-    /// where it was left, or from the beginning. A page brought back after a
-    /// relaunch opens without playing, at the place it was left. Over a
-    /// video's page it is pushed on top, so going back returns there.
-    /// `upNext`: the row it was played from. Played from the library, the
-    /// library's order as filtered now; from a video's page or the player,
-    /// the row that page came from.
-    func open(_ id: UUID, startsPlayback: Bool = true, fromBeginning: Bool = false, upNext: [UUID]? = nil) {
-        if let upNext {
-            upNextOrder = upNext
-        } else if !Self.keepsUpNextOrder(page: page, openItemID: navigation.openItemID, opening: id) {
-            upNextOrder = cards.map(\.id)
+    /// Plays the video in the player window, opening it or replacing what it
+    /// shows; the main window stays on its page. It starts where it was left,
+    /// or from the beginning. `upNext`: the row it was played from. Played
+    /// from the library, the library's order as filtered now; from a video's
+    /// page, the row that page came from; the video already in the player
+    /// keeps its own row.
+    /// A click on a card, a double-click or Return in the library: a video
+    /// that plays here plays (D1); one with a task on it, a problem or a
+    /// cancelled run opens its page, where the one thing to do is. The rule
+    /// Home's cards follow, for every way into a video: a run cancelled
+    /// during its conversion keeps the original it downloaded, which played
+    /// as a frozen picture with only its sound.
+    func activate(_ id: UUID, upNext: [UUID]? = nil) {
+        if HomeCardClick.playsAtOnce(
+            primary: workspace.primaryAction(for: id),
+            playback: workspace.fileStatus(for: id).embeddedPlayback
+        ) {
+            open(id, upNext: upNext)
+        } else {
+            showDetail(id, upNext: upNext)
         }
-        // Forgotten first, so the page does not go back to it even when it
+    }
+
+    func open(_ id: UUID, fromBeginning: Bool = false, upNext: [UUID]? = nil) {
+        let row: [UUID]
+        if let upNext {
+            row = upNext
+        } else if Self.keepsUpNextOrder(page: page, openItemID: navigation.openItemID, opening: id) {
+            row = upNextOrder
+        } else if Self.keepsUpNextOrder(page: .player, openItemID: playerWindow.itemID, opening: id) {
+            row = playerWindow.upNextOrder
+        } else {
+            row = cards.map(\.id)
+        }
+        // Forgotten first, so the player does not go back to it even when it
         // cannot play here.
         if fromBeginning { playbackPositions.remove(id) }
-        navigation.showPlayer(id)
-        play(id, startsPlayback: startsPlayback, fromBeginning: fromBeginning)
+        playerWindow.show(id, upNext: row, videoURL: workspace.fileStatus(for: id).videoURL)
+        play(id, fromBeginning: fromBeginning)
     }
 
     /// Played from the page of the video already open (its page's Play, the
-    /// player's Play from Beginning): the row that page came from still
-    /// holds. Anything else (the library, the activity popover over another
-    /// video) takes the library's order, so an old row is never offered.
+    /// player's own Play): the row that page came from still holds. Anything
+    /// else (the library, the activity popover over another video) takes the
+    /// library's order, so an old row is never offered.
     static func keepsUpNextOrder(page: BrowsePage, openItemID: UUID?, opening id: UUID) -> Bool {
         page != .library && openItemID == id
     }
 
-    /// The video the player's Up Next card offers after the open one.
+    /// The video the player's Up Next card offers after the one it shows.
     var upNextItemID: UUID? {
-        guard page == .player, let current = playerItemID else { return nil }
-        return UpNext.next(after: current, in: upNextOrder) { [workspace] id in
-            workspace.primaryAction(for: id) == .play
-        }
+        playerWindow.upNextItemID { [workspace] id in workspace.primaryAction(for: id) == .play }
     }
 
-    /// The player's Up Next card: the next video plays on the same page.
+    /// The player's Up Next card: the next video plays in the same window.
+    /// The main window and its selection stay as they are.
     func playNext(_ id: UUID) {
-        navigation.showNext(id)
-        play(id, startsPlayback: true, fromBeginning: false)
+        playerWindow.showNext(id)
+        play(id, fromBeginning: false)
     }
 
-    private func play(_ id: UUID, startsPlayback: Bool, fromBeginning: Bool) {
+    /// The play request the player window takes once it shows the video.
+    private func play(_ id: UUID, fromBeginning: Bool) {
         let files = workspace.fileStatus(for: id)
-        // Going back finds it selected, wherever it was opened from.
-        selection = [id]
-        shareSelection()
-        guard startsPlayback else { return }
         switch files.embeddedPlayback {
         case .supported, .softwareDecodable, .checking:
             if files.videoExists { workspace.play(itemID: id, explainsInPlace: true, fromBeginning: fromBeginning) }
         case .undecodable, .unavailable:
+            // The window says why and offers what helps.
             break
         }
     }

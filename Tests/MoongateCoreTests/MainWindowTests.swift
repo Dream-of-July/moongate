@@ -25,6 +25,18 @@ final class MainWindowTests: XCTestCase {
         return (PlaybackSession(defaults: defaults), defaults, suite)
     }
 
+    func testChapterAndRestartAreSeparatePlaybackRequests() {
+        let item = UUID()
+        let chapter = LibraryWorkspaceModel.PlaybackRequest(itemID: item, startSeconds: 3495)
+        XCTAssertEqual(chapter.itemID, item)
+        XCTAssertEqual(chapter.startSeconds, 3495)
+        XCTAssertFalse(chapter.fromBeginning)
+        let restart = LibraryWorkspaceModel.PlaybackRequest(itemID: item, fromBeginning: true)
+        XCTAssertTrue(restart.fromBeginning)
+        XCTAssertNil(restart.startSeconds)
+        XCTAssertNotEqual(restart.requestID, chapter.requestID)
+    }
+
     func testThePlayerPlaysAnExplicitRequestExactlyOnce() throws {
         let (session, defaults, suite) = playerSession()
         defer { defaults.removePersistentDomain(forName: suite) }

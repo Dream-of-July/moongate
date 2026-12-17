@@ -336,8 +336,14 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
     func testAccountsShowPerSiteStatusWithoutExposingCookies() throws {
         let source = try settingsFile("SettingsAccountsPane.swift")
 
-        XCTAssertTrue(source.contains("ForEach(CookieSites.all, id: \\.key)"))
-        XCTAssertTrue(source.contains("CookieSites.savedLoginVerdict(site, records: records)"))
+        XCTAssertTrue(source.contains("ForEach(accountSites, id: \\.key)"))
+        XCTAssertTrue(source.contains("CookieSites.accountSites(savedKeys: savedSiteKeys)"))
+        XCTAssertTrue(source.contains("CookieSites.accountStatus(site, records: records)"))
+        XCTAssertTrue(source.contains("L.Settings.loginExpired"))
+        XCTAssertTrue(source.contains("L.Settings.loginUncertain"))
+        XCTAssertTrue(source.contains("CookieSites.loginURL(otherLoginAddress)"))
+        XCTAssertTrue(source.contains("startURL: request.startURL"))
+        XCTAssertTrue(source.contains("if savedSiteKeys.contains(site.key)"))
         XCTAssertTrue(source.contains("AppSettings.siteCookieFileURL(site.key)"))
         XCTAssertTrue(source.contains("L.Settings.loginStatusSignedIn"))
         XCTAssertTrue(source.contains("L.Settings.loginStatusSignedOut"))
@@ -368,7 +374,7 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
         // 退出一个站点只清它自己的登录文件。
         let signOut = try XCTUnwrap(body(of: "signOutPendingSite", in: source))
         XCTAssertTrue(signOut.contains("NetscapeCookieFile.clear(at: AppSettings.siteCookieFileURL(site.key))"))
-        XCTAssertTrue(signOut.contains("CookieSites.domainAllowed(site, cookie.domain)"))
+        XCTAssertTrue(signOut.contains("CookieSites.belongsToLogin(cookie, site: site, saved: saved)"))
         XCTAssertFalse(signOut.contains("removeData("))
     }
 

@@ -1,0 +1,755 @@
+import AVFoundation
+import NaturalLanguage
+import Observation
+import SwiftUI
+import Translation
+import WebKit
+
+public struct LiveCue: Equatable, Sendable {
+    public let start: Double
+    public var end: Double
+    public let original: String
+    public var translation: String?
+}
+
+@MainActor @Observable
+public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegate, WKNavigationDelegate {
+    public let entry: StreamEntry
+    public let web: WKWebView?
+    public private(set) var message = ""
+    public private(set) var language: String?
+    public private(set) var cues: [LiveCue] = []
+    @ObservationIgnored public var changed: (() -> Void)?
+    @ObservationIgnored public var webTime: ((Double, Double, Bool, CGSize) -> Void)?
+    @ObservationIgnored public var webFailed: (() -> Void)?
+    @ObservationIgnored public var noTrack: (() -> Void)?
+    @ObservationIgnored public var translate: ((String) async throws -> String)?
+    @ObservationIgnored private weak var item: AVPlayerItem?
+    @ObservationIgnored private var output: AVPlayerItemLegibleOutput?
+    @ObservationIgnored private var monitor: Task<Void, Never>?
+    @ObservationIgnored private var work: Task<Void, Never>?
+    @ObservationIgnored private var pending: [UUID: Task<Void, Never>] = [:]
+    public private(set) var cloudEnabled = false
+    private var stopped = false
+    @ObservationIgnored public var nativePlaying: (() -> Bool)?
+    @ObservationIgnored public var redirectResolved: (() -> Void)?
+    @ObservationIgnored var checkpoint: CaptionCheckpoint?
+    @ObservationIgnored private var checkpointKey: String?
+    @ObservationIgnored private var captionEndpoint: SubtitleEndpoint?
+    @ObservationIgnored private var initialOffer: (() -> Void)?
+    public var translationComplete: Bool {
+        fullTrack && !cues.isEmpty && cues.last?.translation != nil
+    }
+
+    /// Restore an exact match before asking to send anything. A saved
+    /// translation never carries consent for subsequent network requests.
+    public func offerWhenNeeded(endpoint: SubtitleEndpoint?, _ offer: @escaping () -> Void) {
+        captionEndpoint = endpoint
+        initialOffer = offer
+    }
+
+    // A live cue can arrive well before the full track. Wait for discovery
+    // before either the menu or an automatic prompt can authorize billing.
+    private var liveReady = false
+    public var canOfferCloud: Bool {
+        guard entry.translation.isCloud, !stopped, !usesLibrary, !awaitingRedirect, !cloudEnabled else { return false }
+        return web == nil || ((fullTrack || liveReady) && onOriginalPage)
+    }
+
+    public func beginCloudOffer() -> Bool {
+        guard canOfferCloud, !translationComplete else { return false }
+        initialOffer = nil
+        return true
+    }
+
+    private func offerIfNeeded() {
+        guard let offer = initialOffer, !cloudEnabled, !disabled, onOriginalPage else { return }
+        initialOffer = nil
+        if !translationComplete { offer() }
+    }
+
+    public private(set) var sourceID = UUID()
+    @ObservationIgnored public var sourceChanged: (() -> Void)?
+
+    public func resumesTranslation(with endpoint: SubtitleEndpoint) -> Bool {
+        captionEndpoint == endpoint && fullTrack && cues.first?.translation != nil && !translationComplete
+    }
+
+    private func invalidateSource() {
+        sourceID = UUID()
+        liveReady = false
+        triedWithCaptions = false
+        probeCount = 0
+        lastProbe = .distantPast
+        checkpointKey = nil
+        stopCloud()
+        sourceChanged?()
+    }
+
+    private var redirectedURL: URL?
+    private var webPlaying = false
+    private var lastVideo: (time: Double, duration: Double, size: CGSize)?
+
+    private func pauseOriginalVideo() {
+        if webPlaying, let lastVideo { webTime?(lastVideo.time, lastVideo.duration, false, lastVideo.size) }
+        webPlaying = false
+        cancelTranslations()
+    }
+    public var awaitingRedirect: Bool { entry.url.host?.lowercased() == "b23.tv" && redirectedURL == nil }
+
+    private var onOriginalPage: Bool {
+        guard let url = web?.url, !awaitingRedirect else { return false }
+        return StreamLink.sameVideo(redirectedURL ?? entry.url, url)
+    }
+
+    public func allowCloud(for source: UUID? = nil, endpoint: SubtitleEndpoint? = nil) {
+        guard canOfferCloud, source == nil || source == sourceID,
+              endpoint == nil || endpoint?.service == entry.translation else { return }
+        guard requests < 600 else { message = "已达到本次播放的翻译上限"; return }
+        disabled = false
+        initialOffer = nil
+        let switching = endpoint != nil && captionEndpoint != endpoint
+        if let endpoint { captionEndpoint = endpoint }
+        if switching { checkpointKey = nil }
+        if fullTrack {
+            guard !translationComplete || switching else { return }
+            cloudEnabled = true
+            prepareTrack(reload: switching || checkpointKey == nil)
+        } else {
+            cloudEnabled = true
+            // Consent for live captions can arrive after the first cue.
+            if web != nil, webPlaying, !lastWebText.isEmpty, let current = cues.last,
+               current.original == lastWebText, current.translation == nil,
+               let time = lastVideo?.time, current.start <= time, time < current.end {
+                schedule(current.original, at: current.start)
+            }
+        }
+    }
+
+    public func stopCloud() {
+        cloudEnabled = false
+        if message.hasPrefix("准备字幕") { message = "" }
+        if entry.translation.isCloud { cancelTranslations() }
+    }
+
+    public func cancelTranslations() {
+        preparing?.cancel()
+        preparing = nil
+        preparationID = UUID()
+        work?.cancel()
+        for job in pending.values { job.cancel() }
+        pending.removeAll()
+    }
+
+    private func mayTranslate() -> Bool {
+        guard !stopped, !disabled else { return false }
+        guard entry.translation.isCloud else { return entry.translation == .local }
+        guard cloudEnabled else { return false }
+        if web == nil { return nativePlaying?() == true }
+        return webPlaying && onOriginalPage
+    }
+    private var lastWebText = ""
+    private var pendingStart: Double?
+    private var requests = 0
+    private var lastRequest = Date.distantPast
+    private var disabled = false
+
+    public init(_ entry: StreamEntry) {
+        self.entry = entry
+        if StreamLink.native(entry.url) {
+            web = nil
+        } else {
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            #if os(iOS)
+            config.allowsInlineMediaPlayback = true
+            #endif
+            web = WKWebView(frame: .zero, configuration: config)
+        }
+        super.init()
+    }
+
+    public func startWeb(at seconds: Double?) {
+        guard let web else { return }
+        pendingStart = seconds
+        web.navigationDelegate = self
+        if let id = StreamLink.youtubeID(entry.url), let bundle = Bundle.main.bundleIdentifier,
+           let embed = URL(string: "https://www.youtube.com/embed/\(id)?playsinline=1&cc_load_policy=1") {
+            var request = URLRequest(url: embed)
+            request.setValue("https://\(bundle.lowercased())", forHTTPHeaderField: "Referer")
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["MOONGATE_MUTED"] == "1" {
+                request.url?.append(queryItems: [URLQueryItem(name: "mute", value: "1")])
+            }
+            #endif
+            web.load(request)
+        } else {
+            web.load(URLRequest(url: entry.url))
+        }
+    }
+
+    public func loadOriginalPage() {
+        pendingStart = nil
+        web?.load(URLRequest(url: entry.url))
+    }
+
+    public func play() { command("play()") }
+    public func pause() {
+        webPlaying = false
+        work?.cancel()
+        command("pause()")
+    }
+    public func seek(_ value: Double) {
+        guard value.isFinite else { return }
+        command("currentTime = \(max(0, value))")
+        if fullTrack, !entry.translation.isCloud { prepareTrack() }
+    }
+    public func speed(_ value: Float) {
+        guard value.isFinite else { return }
+        command("playbackRate = \(value)")
+    }
+
+    private func command(_ body: String) {
+        web?.evaluateJavaScript("(() => {const v=Array.from(document.querySelectorAll('video')).find(x=>!x.paused)||document.querySelector('video'); if(v){v.\(body);}})()",
+                                in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    public func attach(_ item: AVPlayerItem) {
+        detach()
+        self.item = item
+        let output = AVPlayerItemLegibleOutput()
+        output.suppressesPlayerRendering = true
+        output.setDelegate(self, queue: .main)
+        item.add(output)
+        self.output = output
+        monitor = Task { [weak self] in
+            do {
+                let group = try await item.asset.loadMediaSelectionGroup(for: .legible)
+                while item.status == .unknown { try await Task.sleep(for: .milliseconds(100)) }
+                try Task.checkCancellation()
+                guard item.status == .readyToPlay else { return }
+                if let group, let selected = group.options.first(where: {
+                    $0.mediaType == .subtitle && !$0.hasMediaCharacteristic(.containsOnlyForcedSubtitles)
+                }) ?? group.defaultOption ?? group.options.first {
+                    self?.language = selected.locale?.language.languageCode?.identifier
+                    item.select(selected, in: group)
+                } else {
+                    self?.message = "视频没有可读取的字幕轨"
+                    self?.noTrack?()
+                }
+            } catch {
+                if !Task.isCancelled { self?.message = "暂时无法读取字幕轨" }
+            }
+        }
+    }
+
+    public func notice(_ text: String) { message = text }
+
+    private func detach() {
+        monitor?.cancel()
+        probing?.cancel()
+        probing = nil
+        probeCount = 0
+        cancelTranslations()
+        if let output { item?.remove(output) }
+        output = nil
+        item = nil
+    }
+
+    public func stop() {
+        guard !stopped else { return }
+        stopped = true
+        invalidateSource()
+        detach()
+        web?.navigationDelegate = nil
+        web?.stopLoading()
+        web?.loadHTMLString("", baseURL: nil)
+    }
+
+    nonisolated public func legibleOutput(_ output: AVPlayerItemLegibleOutput, didOutputAttributedStrings strings: [NSAttributedString],
+                                         nativeSampleBuffers: [Any], forItemTime itemTime: CMTime) {
+        let text = strings.map(\.string).joined(separator: "\n")
+        Task { @MainActor [weak self] in
+            guard self?.output === output else { return }
+            self?.receive(text, at: itemTime.seconds)
+        }
+    }
+
+    public func receive(_ text: String, at time: Double, replacingPartial: Bool = false) {
+        guard !usesLibrary, !fullTrack, !stopped, time.isFinite, time >= 0 else { return }
+        let line = String(text.prefix(600)).trimmingCharacters(in: .whitespacesAndNewlines)
+        if replacingPartial && !cues.isEmpty { cues.removeLast() }
+        if let last = cues.last, last.start == time && last.original == line { return }
+        if let last = cues.last, last.start >= time { cancelTranslations(); cues.removeAll { $0.start >= time } }
+        if let last = cues.last, last.end > time { cues[cues.count - 1].end = time }
+        if !line.isEmpty {
+            cues.append(.init(start: time, end: time + 8, original: line))
+            if cues.count > 200 { cues.removeFirst(cues.count - 200) }
+        }
+        changed?()
+        guard !line.isEmpty, !disabled else { return }
+        message = ""
+        schedule(line, at: time)
+    }
+
+    private func schedule(_ line: String, at time: Double) {
+        guard mayTranslate() else { return }
+        // Coalesce volatile captions without cancelling a translation already sent.
+        work?.cancel()
+        work = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(280))
+            guard !Task.isCancelled, let self, mayTranslate() else { return }
+            if entry.translation.isCloud {
+                let delay = min(1, max(0, 1 - Date().timeIntervalSince(lastRequest)))
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, mayTranslate() else { return }
+            }
+            guard pending.count < 3 else { message = "翻译暂时跟不上，当前显示原文"; return }
+            let job = UUID()
+            pending[job] = Task { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                defer { pending[job] = nil }
+                await translateCue(line, at: time)
+            }
+        }
+    }
+
+    private func translateCue(_ line: String, at time: Double) async {
+        guard mayTranslate() else { return }
+        do {
+            let result: String
+            if entry.translation.isCloud {
+                guard let translate, requests < 600 else {
+                    message = "已暂停翻译，请检查密钥或本次用量"; return
+                }
+                requests += 1
+                lastRequest = Date()
+                result = try await translate(line)
+            } else if #available(macOS 26, iOS 26, *) {
+                guard let from = language ?? NLLanguageRecognizer.dominantLanguage(for: line)?.rawValue else { return }
+                let src = Locale.Language(identifier: from), dst = Locale.Language(identifier: "zh-Hans")
+                guard src.languageCode != dst.languageCode else { return }
+                let status = await LanguageAvailability().status(from: src, to: dst)
+                try Task.checkCancellation()
+                guard status == .installed else {
+                    message = status == .supported ? "请先下载翻译语言包，当前显示原文" : "系统暂不支持这组语言，当前显示原文"
+                    return
+                }
+                let session = TranslationSession(installedSource: src, target: dst)
+                result = try await session.translate(line).targetText
+            } else { message = "系统翻译需要 macOS 26"; return }
+            try Task.checkCancellation()
+            guard !stopped, let index = cues.lastIndex(where: { $0.start == time && $0.original == line }) else { return }
+            cues[index].translation = result
+            changed?()
+        } catch {
+            if !Task.isCancelled {
+                message = (error as? SubtitleEndpoint.Problem)?.errorDescription ?? "翻译失败，当前显示原文"
+                if entry.translation.isCloud { disabled = true; stopCloud() }
+            }
+        }
+    }
+
+    public func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = action.request.url, action.targetFrame != nil, !action.shouldPerformDownload,
+              StreamLink.parse(url.absoluteString) != nil else { decisionHandler(.cancel); return }
+        decisionHandler(.allow)
+    }
+
+    public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code != NSURLErrorCancelled { webFailed?() }
+    }
+
+    public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code != NSURLErrorCancelled { webFailed?() }
+    }
+
+    public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        monitor?.cancel()
+        probing?.cancel()
+        probing = nil
+        probeCount = 0
+        lastProbe = .distantPast
+        invalidateSource()
+        pauseOriginalVideo()
+        lastWebText = ""
+        language = nil
+        fullTrack = false
+        cues.removeAll()
+        changed?()
+        message = "正在打开视频…"
+    }
+
+    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard !stopped else { return }
+        if awaitingRedirect, let destination = webView.url, StreamLink.isBilibiliVideo(destination) {
+            redirectedURL = destination
+            if entry.translation.isCloud { redirectResolved?() }
+        }
+        message = usesLibrary ? "" : "正在查找字幕…"
+        monitor?.cancel()
+        probing?.cancel()
+        probing = nil
+        probeCount = 0
+        monitor = Task { [weak self, weak webView] in
+            var stalled = 0
+            var previous: Double?
+            var leftOriginal = false
+            while !Task.isCancelled, let webView {
+                guard let page = webView.url, self?.onOriginalPage == true else {
+                    if let self, !leftOriginal {
+                        leftOriginal = true
+                        invalidateSource()
+                        pauseOriginalVideo()
+                        lastWebText = ""
+                        fullTrack = false
+                        probing?.cancel()
+                        probing = nil
+                        cues.removeAll()
+                        changed?()
+                        message = "页面已跳转，已暂停字幕和进度记录。可在更多中重新加载原网页，或单独添加新链接。"
+                    }
+                    try? await Task.sleep(for: .milliseconds(400))
+                    continue
+                }
+                if leftOriginal { self?.message = ""; leftOriginal = false }
+                let result = try? await webView.evaluateJavaScript(Self.readCaptions, in: nil, contentWorld: .defaultClient)
+                guard !Task.isCancelled else { return }
+                guard webView.url == page, self?.onOriginalPage == true else { continue }
+                if (result as? [String: Any])?["advertisement"] as? Bool == true {
+                    // A long ad is not a video load failure. Preserve the last
+                    // program clock, player binding and pending resume point.
+                    stalled = 0
+                    try? await Task.sleep(for: .milliseconds(320))
+                    continue
+                }
+                if let info = result as? [String: Any], let seconds = info["time"] as? Double, seconds.isFinite,
+                   let duration = info["duration"] as? Double, let playing = info["playing"] as? Bool,
+                   let text = info["text"] as? String, let self {
+                    if !usesLibrary && seconds > 0 && seconds != previous && cues.isEmpty && lastWebText.isEmpty && !disabled {
+                        message = "请在网站播放器中开启字幕"
+                    }
+                    stalled = playing && previous == seconds ? stalled + 1 : 0
+                    if stalled == 20 {
+                        message = "视频加载较慢，可在更多菜单中重新加载原网页"
+                    }
+                    previous = seconds
+                    if let start = pendingStart, duration > start {
+                        pendingStart = nil
+                        seek(start)
+                    }
+                    if info["switched"] as? Bool == true {
+                        probing?.cancel()
+                        probing = nil
+                        invalidateSource()
+                        cancelTranslations()
+                        fullTrack = false
+                        probeCount = 0
+                        lastWebText = ""
+                        cues.removeAll()
+                        changed?()
+                        message = "视频已切换，正在查找字幕…"
+                    }
+                    webPlaying = playing
+                    let size = CGSize(width: info["width"] as? Double ?? 0, height: info["height"] as? Double ?? 0)
+                    lastVideo = (seconds, duration, size)
+                    webTime?(seconds, duration, playing, size)
+                    if !fullTrack { language = info["lang"] as? String }
+                    if !usesLibrary && !fullTrack && playing {
+                        if !text.isEmpty && !triedWithCaptions {
+                            triedWithCaptions = true
+                            probeCount = 0
+                        }
+                        probe(webView)
+                    }
+                    if !playing && entry.translation.isCloud { work?.cancel() }
+                    if !usesLibrary && !fullTrack && playing && lastWebText != text {
+                        lastWebText = text
+                        receive(text, at: seconds)
+                    }
+                    if liveReady && playing && !text.isEmpty { offerIfNeeded() }
+                } else if let self {
+                    webPlaying = false
+                    stalled += 1
+                    if stalled == 30 { message = "未检测到视频，请在网页中播放或换一个链接" }
+                }
+                try? await Task.sleep(for: .milliseconds(320))
+            }
+        }
+    }
+
+    public private(set) var fullTrack = false
+    @ObservationIgnored public var translateTrack: ((String) async throws -> String)?
+    @ObservationIgnored private var preparing: Task<Void,Never>?
+    @ObservationIgnored private var probing: Task<Void,Never>?
+    private var preparationID = UUID()
+    private var triedWithCaptions = false
+    private static let probeLimit = 12
+
+    // Reserve the end of a short clip for the viewer to actually use live
+    // translation. Unknown duration (including a live stream) keeps the full
+    // search. Use the media clock so a pause never advances this fallback.
+    static func nearEndOfShortClip(time: Double, duration: Double) -> Bool {
+        duration > 0 && duration <= 30 && time >= duration * 0.6
+    }
+    private var probeCount = 0
+    private var lastProbe = Date.distantPast
+    public var usesLibrary = false
+
+    private func probe(_ view: WKWebView) {
+        let duration = lastVideo?.duration ?? 0
+        let interval = duration > 0 && duration <= 10 ? 0.45 : 1.5
+        guard !usesLibrary, !fullTrack, !liveReady, probing == nil, onOriginalPage,
+              probeCount < Self.probeLimit, Date().timeIntervalSince(lastProbe) > interval else { return }
+        probeCount += 1
+        lastProbe = Date()
+        let page = view.url
+        let videoID = StreamLink.youtubeID(entry.url) ?? ""
+        probing = Task { [weak self] in
+            // A new link also needs the full window. Sites often expose a
+            // live cue seconds before the track needed for context arrives.
+            defer {
+                if !Task.isCancelled, let self {
+                    probing = nil
+                    if entry.translation.isCloud, !fullTrack, triedWithCaptions,
+                       probeCount >= Self.probeLimit || Self.nearEndOfShortClip(time: lastVideo?.time ?? 0, duration: duration) {
+                        liveReady = true
+                    }
+                }
+            }
+            // YouTube embeds may expose caption tracks in their public player
+            // response without a timed-text entry in WebKit's resource timings.
+            var trackURL = ""
+            if !videoID.isEmpty, let page, StreamLink.youtubeID(page) == videoID {
+                let pick = """
+                (() => {
+                    const player = document.getElementById('movie_player');
+                    const response = player?.getPlayerResponse?.();
+                    const data = response?.captions?.playerCaptionsTracklistRenderer;
+                    const tracks = data?.captionTracks || [];
+                    const active = player?.getOption?.('captions','track')?.languageCode;
+                    const match = tracks.find(t=>t.languageCode===active && t.kind!=='asr')
+                        || tracks.find(t=>t.languageCode===active)
+                        || (tracks.length===1 ? tracks[0] : null);
+                    return match?.baseUrl || '';
+                })()
+                """
+                trackURL = (try? await view.evaluateJavaScript(pick, in:nil, contentWorld:.page) as? String) ?? ""
+            }
+            guard !Task.isCancelled, view.url == page,
+                  let info = try? await view.callAsyncJavaScript(Self.readTrack, arguments: ["videoID":videoID,"trackURL":trackURL],
+                    in:nil,contentWorld:.defaultClient) as? [String:Any],
+                  let raw = info["data"] as? String else { return }
+            let language = info["lang"] as? String
+            guard let entry = self?.entry else { return }
+            let endpoint = self?.captionEndpoint
+            let (rows, key) = await Task.detached {
+                let rows = CaptionTrack.parse(raw)
+                return (rows, CaptionCheckpoint.key(entry: entry, language: language, rows: rows, endpoint: endpoint))
+            }.value
+            var prefix: [String] = []
+            if let key, let store = self?.checkpoint {
+                prefix = await store.resume(key: key, count: rows.count)
+            }
+            let same = try? await view.evaluateJavaScript("""
+            (() => {
+                const v = Array.from(document.querySelectorAll('video')).find(x => !x.paused && !x.ended) || document.querySelector('video');
+                return !!v && v === globalThis.moongateVideo && v.currentSrc === globalThis.moongateSource;
+            })()
+            """, in:nil,contentWorld:.defaultClient)
+            guard same as? Bool == true else { return }
+            guard !Task.isCancelled, let self, !stopped, view.url == page, onOriginalPage,
+                  rows.count > 1, let video = lastVideo, video.duration > 0,
+                  let end = rows.last?.end, end >= video.duration*0.75, end <= video.duration+15 else { return }
+            cancelTranslations()
+            self.language = language
+            fullTrack = true
+            checkpointKey = endpoint == captionEndpoint ? key : nil
+            cues = rows
+            if checkpointKey != nil {
+                for (i, value) in prefix.enumerated() { cues[i].translation = value }
+            }
+            message = ""
+            changed?()
+            if translationComplete {
+                cloudEnabled = false
+                sourceChanged?()
+            }
+            offerIfNeeded()
+            prepareTrack(reload: cloudEnabled && checkpointKey == nil)
+        }
+    }
+
+    private func prepareTrack(reload: Bool = false) {
+        guard fullTrack, !stopped, preparing == nil, onOriginalPage, !disabled,
+              (entry.translation == .local || cloudEnabled),
+              reload || !translationComplete else { return }
+        let id = UUID()
+        preparationID = id
+        preparing = Task { [weak self] in
+            guard let self else { return }
+            defer { if preparationID == id { preparing = nil } }
+            do {
+                // A newly configured service gets its own prefix. Do this only
+                // after approval, keeping the previous display intact on cancel.
+                if reload {
+                    let (entry, language, rows, endpoint) = (self.entry, self.language, cues, captionEndpoint)
+                    let key = await Task.detached {
+                        CaptionCheckpoint.key(entry: entry, language: language, rows: rows, endpoint: endpoint)
+                    }.value
+                    var prefix: [String] = []
+                    if let key, let checkpoint { prefix = await checkpoint.resume(key: key, count: rows.count) }
+                    try Task.checkCancellation()
+                    guard preparationID == id, !stopped, onOriginalPage else { return }
+                    checkpointKey = key
+                    for i in cues.indices { cues[i].translation = i < prefix.count ? prefix[i] : nil }
+                    changed?()
+                }
+                var start = 0
+                while start < cues.count {
+                    try Task.checkCancellation()
+                    guard onOriginalPage, !stopped, preparationID == id else { return }
+                    if cues[start].translation != nil { start += 1; continue }
+                    var upper = start, chars = 0
+                    while upper < cues.count, upper-start < 32, chars < 2800, cues[upper].translation == nil {
+                        chars += cues[upper].original.count
+                        upper += 1
+                    }
+                    let range = start..<upper
+                    message = "准备字幕 · \(100*start/cues.count)%"
+                    let values: [String]
+                    if entry.translation.isCloud {
+                        guard cloudEnabled, let translateTrack, requests < 600 else { throw SubtitleEndpoint.Problem.format }
+                        let input = try CaptionTrack.prompt(cues,range:range)
+                        requests += 1
+                        let output = try await translateTrack(input)
+                        values = try CaptionTrack.decode(output,range:range)
+                    } else if #available(macOS 26, iOS 26, *) {
+                        let sample = cues[range].map(\.original).joined(separator:" ")
+                        guard let code = language?.isEmpty == false ? language : NLLanguageRecognizer.dominantLanguage(for: sample)?.rawValue else { return }
+                        let from = Locale.Language(identifier: code), to = Locale.Language(identifier:"zh-Hans")
+                        if from.languageCode == to.languageCode { message = ""; return }
+                        let available = await LanguageAvailability().status(from:from,to:to)
+                        try Task.checkCancellation()
+                        guard available == .installed else { message = "请先下载翻译语言包"; return }
+                        let translator = TranslationSession(installedSource:from,target:to)
+                        let batch = range.map { TranslationSession.Request(sourceText:self.cues[$0].original,clientIdentifier:String($0)) }
+                        let responses = try await translator.translations(from:batch)
+                        values = try range.map { index in
+                            guard let result = responses.first(where: { $0.clientIdentifier == String(index) }) else { throw SubtitleEndpoint.Problem.format }
+                            return result.targetText
+                        }
+                    } else { message = "系统翻译需要 macOS 26"; return }
+                    try Task.checkCancellation()
+                    guard !stopped, preparationID == id, onOriginalPage, upper <= cues.count else { return }
+                    for (i,text) in zip(range,values) { cues[i].translation = text }
+                    changed?()
+                    if let checkpointKey, let checkpoint {
+                        await checkpoint.save(cues.prefix(upper).compactMap(\.translation), key: checkpointKey)
+                        try Task.checkCancellation()
+                        guard preparationID == id else { return }
+                    }
+                    start = upper
+                }
+                message = ""
+                cloudEnabled = false
+            } catch {
+                if !Task.isCancelled, preparationID == id {
+                    message = entry.translation.isCloud
+                        ? (error as? SubtitleEndpoint.Problem)?.errorDescription ?? "翻译中断，可在「…」中继续"
+                        : "系统翻译中断，请重新打开视频"
+                    if entry.translation.isCloud { cloudEnabled = false }
+                }
+            }
+        }
+    }
+    // Read the loaded video's own timed text, never follow a URL supplied by a subtitle.
+    private static let readTrack = #"""
+    const videos = Array.from(document.querySelectorAll('video'));
+    const playing = videos.filter(x => !x.paused && !x.ended);
+    const v = playing.length === 1 ? playing[0] : videos.length === 1 ? videos[0] : null;
+    const original = v?.currentSrc;
+    const same = () => v?.isConnected && v.currentSrc === original && !document.querySelector(".ad-showing, .ad-interrupting") &&
+      (Array.from(document.querySelectorAll('video')).find(x => !x.paused && !x.ended) || document.querySelector('video')) === v;
+    if (document.querySelector(".ad-showing, .ad-interrupting") || !v || !Number.isFinite(v.duration) || v.duration <= 0) return null;
+    const host = location.hostname;
+    globalThis.moongateVideo = v;
+    globalThis.moongateSource = original;
+    const youtube = /(^|\.)youtube\.com$/.test(host);
+    for (const t of v.textTracks) {
+        if (!['subtitles','captions'].includes(t.kind) || !t.cues || t.cues.length < 2) continue;
+        if (t.mode !== "showing" || !same()) continue;
+        if (Array.from(v.textTracks).filter(x => x.mode === 'showing').length !== 1) return null;
+        if (t.cues.length > 20000 || t.cues[t.cues.length-1].endTime < v.duration * .75) continue;
+        const events = Array.from(t.cues).map(c => ({tStartMs:c.startTime*1000,dDurationMs:(c.endTime-c.startTime)*1000,segs:[{utf8:c.getCueAsHTML?.().textContent || c.text || ''}]}));
+        return {data:JSON.stringify({events}), lang:t.language || ''};
+    }
+    if (!youtube || !videoID) return null;
+    const list = performance.getEntriesByType('resource').filter(e=>e.name.includes('/api/timedtext')).reverse();
+    if (trackURL && trackURL.length < 12000 && trackURL.startsWith('https://')) list.push({name:trackURL});
+    for (const resource of list) {
+        const u = new URL(resource.name);
+        if (u.username || u.password || u.origin !== location.origin || u.pathname !== '/api/timedtext' || u.searchParams.get('v') !== videoID || u.searchParams.has('tlang')) continue;
+        u.searchParams.set('fmt','json3');
+        if (globalThis.moongateTried === u.href) continue;
+        globalThis.moongateTried = u.href;
+        const r = await fetch(u.href,{redirect:'error',cache:'force-cache',signal:AbortSignal.timeout(7000)});
+        if (!r.ok || Number(r.headers.get('content-length')) > 6000000) continue;
+        const data = await r.text();
+        if (same() && data.length < 6000000 && data.includes('"events"')) return {data,lang:u.searchParams.get('lang')||''};
+    }
+    return null;
+    """#
+
+    static let readCaptions = #"""
+    (() => {
+      // Do not bind a pre-roll to the library item, or report its clock
+      // as the program's duration while restoring a saved position.
+      if (document.querySelector(".ad-showing, .ad-interrupting")) return {advertisement:true};
+      const bound = globalThis.moongateActive;
+      const v = Array.from(document.querySelectorAll('video')).find(x => !x.paused && !x.ended) || (bound?.isConnected ? bound : document.querySelector('video'));
+      if (!v) return null;
+      // Bind to the first playing media, even if there is no whole track.
+      // The asynchronous caption lookup must not replace this identity.
+      const switched = !!bound && (bound !== v || globalThis.moongateActiveSource !== v.currentSrc);
+      if ((!v.paused || switched) && v.currentSrc) {
+          globalThis.moongateActive = v;
+          globalThis.moongateActiveSource = v.currentSrc;
+      } else if (switched) {
+          globalThis.moongateActive = null;
+          globalThis.moongateActiveSource = null;
+      }
+      const info = { switched, time:v.currentTime, duration:Number.isFinite(v.duration)?v.duration:0,
+                     playing:!v.paused && !v.ended, width:v.videoWidth, height:v.videoHeight };
+      for (const t of v.textTracks) {
+        if (t.mode !== 'showing' || !['captions','subtitles'].includes(t.kind)) continue;
+        const text = Array.from(t.activeCues || []).map(c => c.getCueAsHTML?.().textContent || c.text || '').join('\n');
+        if (text) return { ...info, text: text.slice(0,600), lang: t.language || null };
+      }
+      const host = location.hostname;
+      const selector = /(^|\.)youtube\.com$/.test(host) ? '.ytp-caption-segment'
+        : /(^|\.)bilibili\.com$/.test(host) ? '.bpx-player-subtitle-panel-text, .bilibili-player-video-subtitle-panel-text' : null;
+      if (!selector) return { ...info, text: '' };
+      const nodes = document.querySelectorAll(selector);
+      const text = Array.from(nodes).filter(n => n.checkVisibility()).map(n => n.innerText).join('\n');
+      return { ...info, text: text.slice(0,600) };
+    })()
+    """#
+}
+
+#if os(iOS)
+public struct StreamWeb: UIViewRepresentable {
+    let web: WKWebView
+    public init(web: WKWebView) { self.web = web }
+    public func makeUIView(context: Context) -> WKWebView { web }
+    public func updateUIView(_ view: WKWebView, context: Context) {}
+}
+#else
+public struct StreamWeb: NSViewRepresentable {
+    let web: WKWebView
+    public init(web: WKWebView) { self.web = web }
+    public func makeNSView(context: Context) -> WKWebView { web }
+    public func updateNSView(_ view: WKWebView, context: Context) {}
+}
+#endif

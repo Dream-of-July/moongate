@@ -50,7 +50,8 @@ struct HomeView: View {
                                 isFocused: focusedID(in: .hero) != nil,
                                 subtitles: subtitles,
                                 play: play,
-                                menu: menu
+                                menu: menu,
+                                isPlayingSomething: PlayerWindowModel.shared.isOpen
                             )
                             .id(HomeFocusSection.hero)
                         }
@@ -73,7 +74,7 @@ struct HomeView: View {
                             ) {
                                 ForEach(layout.grid) { card in
                                     HomeCard(
-                                        card: card, isFocused: focusedID(in: .grid) == card.id,
+                                        card: card, isFocused: focusedID(in: .grid) == card.id, showsProgress: false,
                                         open: open, play: play, playFromBeginning: playFromBeginning,
                                         showDetail: showDetail, menu: menu
                                     )
@@ -192,8 +193,10 @@ struct HomeView: View {
 
 // MARK: Picture
 
-/// The large picture: one video at a time, never turning by itself, so the
-/// Play button never changes video under the pointer or VoiceOver. Dots and
+/// The large picture: one video at a time. It plays its video silently for
+/// a while, then the next one comes, but never while the pointer or the
+/// keyboard is on it, with VoiceOver, or once someone turned it this visit
+/// (`HomeHeroMotion`), so Play never changes video under anyone. Dots and
 /// Next turn it. It is the video's page's picture too (`HeroBanner`).
 private struct HomeHero: View {
     let cards: [ItemCard]
@@ -204,7 +207,19 @@ private struct HomeHero: View {
     let subtitles: (UUID) -> String?
     let play: (UUID) -> Void
     let menu: (UUID) -> AnyView
+    /// A video plays in its window: the picture stays still meanwhile.
+    var isPlayingSomething = false
     @State private var isHovered = false
+    @State private var preview = HeroVideoPreview()
+    /// Turned by a click, a key or a dot this visit: no more turning by itself.
+    @State private var touched = false
+    /// The video the picture last turned to by itself.
+    @State private var turnedTo: UUID?
+    /// Done with the shown video, waiting for the pointer or keyboard to leave.
+    @State private var waitsToTurn = false
+    @State private var round = 0
+    @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @EnvironmentObject private var localizer: Localizer
 
@@ -216,7 +231,7 @@ private struct HomeHero: View {
 
     var body: some View {
         let card = card
-        HeroBanner(card: card, subtitles: subtitles(card.id), height: height) {
+        HeroBanner(card: card, subtitles: subtitles(card.id), height: height, preview: preview) {
             HStack(spacing: Spacing.lg) {
                 ResumeButton(card: card, localizer: localizer) { play(card.id) }
                 // Return plays it while the picture has the page's keyboard.
@@ -239,6 +254,71 @@ private struct HomeHero: View {
         .onChange(of: cards.map(\.id)) { _, ids in
             if let shownID, !ids.contains(shownID) { self.shownID = nil }
         }
+        .onChange(of: shownID) { _, id in
+            // Arrow keys on the page turn it through the binding.
+            if id != turnedTo { touched = true }
+        }
+        .onChange(of: isHovered || isFocused) { _, engaged in
+            if !engaged, waitsToTurn { round += 1 }
+        }
+        .task(id: MotionKey(card: card.id, active: appearsActive, reduceMotion: reduceMotion,
+                            playing: isPlayingSomething, round: round)) {
+            await move(card)
+        }
+        .onDisappear { preview.stop() }
+    }
+
+    private struct MotionKey: Hashable {
+        let card: UUID
+        let active: Bool
+        let reduceMotion: Bool
+        let playing: Bool
+        let round: Int
+    }
+
+    /// Rests, plays the shown video silently and fades back, or rests a
+    /// little longer when it may not move; then turns to the next video when
+    /// nothing speaks against it. Any change cancels it and starts again.
+    private func move(_ card: ItemCard) async {
+        if !waitsToTurn {
+            let plays = HomeHeroMotion.plays(
+                hasFile: card.videoFileURL != nil, isWindowActive: appearsActive, reducesMotion: reduceMotion,
+                isLowPower: ProcessInfo.processInfo.isLowPowerModeEnabled, isPlayingSomething: isPlayingSomething
+            )
+            if plays, let url = card.videoFileURL {
+                guard await rest(HomeHeroMotion.delay) else { return preview.stop() }
+                let resume = card.watched.map(\.seconds)
+                preview.start(url: url, at: HomeHeroMotion.startTime(resume: resume, duration: card.watched?.duration ?? 0))
+                guard await rest(HomeHeroMotion.length) else { return preview.stop() }
+                preview.settle()
+                guard await rest(0.8) else { return preview.stop() }
+                preview.stop()
+            } else {
+                preview.stop()
+                guard await rest(HomeHeroMotion.stillDwell) else { return }
+            }
+        }
+        guard HomeHeroMotion.advances(
+            touched: touched, isHovered: isHovered, isFocused: isFocused, reducesMotion: reduceMotion,
+            voiceOver: NSWorkspace.shared.isVoiceOverEnabled, isPlayingSomething: isPlayingSomething, pages: cards.count
+        ) else {
+            // Turned later, once the pointer or the keyboard leaves.
+            waitsToTurn = !touched && cards.count > 1
+            return
+        }
+        waitsToTurn = false
+        let next = cards[(index + 1) % cards.count].id
+        turnedTo = next
+        withAnimation(.smooth(duration: 0.8)) { shownID = next }
+    }
+
+    private func rest(_ seconds: Double) async -> Bool {
+        do {
+            try await Task.sleep(for: .seconds(seconds))
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// The dots are always there with more than one video; Next only while
@@ -250,7 +330,10 @@ private struct HomeHero: View {
             HStack(spacing: Spacing.lg) {
                 HStack(spacing: Spacing.sm) {
                     ForEach(Array(cards.enumerated()), id: \.element.id) { position, card in
-                        Button { shownID = card.id } label: {
+                        Button {
+                            touched = true
+                            shownID = card.id
+                        } label: {
                             Circle()
                                 .fill(.white.opacity(position == index ? 1 : contrast == .increased ? 0.6 : 0.4))
                                 .frame(width: 7, height: 7)
@@ -263,6 +346,7 @@ private struct HomeHero: View {
                     }
                 }
                 Button(localizer.t(L.Home.heroNext), systemImage: "chevron.forward") {
+                    touched = true
                     shownID = cards[(index + 1) % cards.count].id
                 }
                 .labelStyle(.iconOnly)
@@ -304,6 +388,7 @@ private struct HomeShelfRow: View {
                         ForEach(shelf.cards) { card in
                             HomeCard(
                                 card: card, isFocused: card.id == focusedID,
+                                showsProgress: shelf.kind == .continueWatching,
                                 open: open, play: play, playFromBeginning: playFromBeginning,
                                 showDetail: showDetail, menu: menu
                             )
@@ -373,6 +458,8 @@ private struct HomeShelfRow: View {
 private struct HomeCard: View {
     let card: ItemCard
     let isFocused: Bool
+    /// 继续观看's cards say where they were left; the others do not.
+    let showsProgress: Bool
     let open: (UUID) -> Void
     let play: (UUID) -> Void
     let playFromBeginning: (UUID) -> Void
@@ -383,7 +470,8 @@ private struct HomeCard: View {
     @EnvironmentObject private var localizer: Localizer
 
     var body: some View {
-        CoverCell(card: card, isSelected: isFocused, isEmphasized: true) { buttons }
+        CoverCell(card: card, isSelected: isFocused, isEmphasized: true,
+                  showsDoneStatus: false, showsProgress: showsProgress) { buttons }
             .contentShape(.rect)
             // VoiceOver: pressing does what a click does; the buttons that show
             // on hover, and the video's page, are actions, never out of reach.

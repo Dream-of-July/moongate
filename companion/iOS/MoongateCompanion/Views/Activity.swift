@@ -1,18 +1,25 @@
 import MoongateRemoteCore
 import SwiftUI
 
-/// What the Mac is working on, each video with the controls it offers now.
-/// Opened from the task bar above the tab bar.
+/// Phone and Mac tasks share the activity button in the home toolbar.
 struct ActivityView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingAdd = false
+    @State private var showedLocal = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var compact: Bool {
+        !typeSize.isAccessibilitySize && model.openTasks.isEmpty &&
+            (model.saver.isCopying != SpeechJobs.shared.visible || showedLocal && !model.saver.isCopying)
+    }
+    @State private var copyShown: ItemAction?
 
     var body: some View {
         NavigationStack {
             content
-                .navigationTitle("正在处理")
+                .navigationTitle("任务")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -20,22 +27,45 @@ struct ActivityView: View {
                     }
                 }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents(compact ? [.height(224), .large] : [.medium, .large])
         .presentationDragIndicator(.visible)
-        // A list to read and act on: a plain ground, not what lies behind.
-        .presentationBackground(Color(.systemGroupedBackground))
+        // The system's Liquid Glass sheet: no painted ground over it.
         .sheet(isPresented: $showingAdd) { AddLinkSheet() }
+        .itemActionSheet($copyShown)
+        .onChange(of: SpeechJobs.shared.visible || model.saver.isCopying, initial: true) { _, active in
+            if active { showedLocal = true }
+            else if showedLocal, model.openTasks.isEmpty { dismiss() }
+        }
+        .onDisappear {
+            if !SpeechJobs.shared.failed { SpeechJobs.shared.dismissResult() }
+        }
     }
 
     @ViewBuilder private var content: some View {
         let tasks = ordered
-        if !tasks.isEmpty {
+        let copying = model.saver.isCopying
+        let speech = SpeechJobs.shared
+        if !tasks.isEmpty || copying || speech.visible {
             List {
-                Section {
-                    ForEach(tasks) { TaskRow(task: $0) }
+                if speech.visible || copying {
+                    Section {
+                        if speech.visible { SpeechJobRow() }
+                        if copying {
+                            CopyRow { if let id = model.saver.itemID { copyShown = .save(itemID: id) } }
+                        }
+                    }
+                }
+                if !tasks.isEmpty {
+                    Section {
+                        ForEach(tasks) { TaskRow(task: $0) }
+                    }
                 }
             }
             .animation(reduceMotion ? nil : .default, value: tasks.map(\.id))
+            // The sheet's glass shows round the rows.
+            .scrollContentBackground(.hidden)
+        } else if showedLocal {
+            ContentUnavailableView("暂无任务", systemImage: "checkmark.circle")
         } else {
             switch model.link {
             case .connecting:
@@ -100,6 +130,8 @@ private struct TaskRow: View {
                     // than the picture does.
                     if !typeSize.isAccessibilitySize {
                         TaskThumbnail(task: task, width: 96, radius: 8)
+                    } else {
+                        Image(systemName:"laptopcomputer").accessibilityHidden(true)
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         Text(task.title)
@@ -114,6 +146,7 @@ private struct TaskRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .accessibilityElement(children: .combine)
+                .accessibilityValue("Mac")
                 ringButton
             }
             TaskControls(task: task, showsTransport: false)
@@ -261,10 +294,10 @@ struct TaskControls: View {
             let shown = TaskActionHandling.plan(for: .confirmPaid, of: task, in: model)
             if let plan = shown {
                 // Under the heading's words, not under its icon.
-                notice("需要确认付费才能继续", systemImage: "exclamationmark.circle.fill",
+                notice("下一步可能产生费用，确认后继续", systemImage: "exclamationmark.circle.fill",
                        detail: RemoteWording.paidSummary(steps: plan.steps, service: plan.service))
             } else {
-                notice("需要确认付费才能继续", systemImage: "exclamationmark.circle.fill")
+                notice("下一步可能产生费用，确认后继续", systemImage: "exclamationmark.circle.fill")
                 messageLine
             }
             if canControl {
@@ -272,7 +305,7 @@ struct TaskControls: View {
                     // Resume and retry are never offered here: the Mac would
                     // take them as a yes to pay. Without a plan to show there
                     // is no yes either: it has to name what it pays for.
-                    if has(.confirmPaid), shown != nil { textButton(.confirmPaid, "确认付费", main: true, paying: shown) }
+                    if has(.confirmPaid), shown != nil { textButton(.confirmPaid, "确认继续", main: true, paying: shown) }
                     stopButton
                 }
                 if has(.confirmPaid), shown == nil { onMacLine }
@@ -530,8 +563,8 @@ private struct TaskActionHandling: ViewModifier {
                 handle(action)
             }
             .confirmationDialog(paidTitle, isPresented: askingPaid, titleVisibility: .visible, presenting: paidQuestion) { question in
-                Button("确认付费") { send(question.action, confirming: question.plan) }
-                Button("不付费", role: .cancel) {}
+                Button("确认继续") { send(question.action, confirming: question.plan) }
+                Button("先不用", role: .cancel) {}
             } message: { question in
                 Text(question.plan.map { RemoteWording.paidSummary(steps: $0.steps, service: $0.service) }
                      ?? "确认后 Mac 才会继续处理这个视频。")
@@ -540,7 +573,7 @@ private struct TaskActionHandling: ViewModifier {
                 Button("取消处理", role: .destructive) { send(.cancel) }
                 Button("继续处理", role: .cancel) {}
             } message: {
-                Text("已经下载的部分会丢失")
+                Text("之后可以重新处理")
             }
             .alert(failure ?? "", isPresented: alertShown) {
                 Button("好", role: .cancel) {}
@@ -614,8 +647,8 @@ private struct TaskActionHandling: ViewModifier {
     }
 
     private var paidTitle: String {
-        guard let action = paidQuestion?.action else { return "这一步会用到付费服务" }
-        return "“\(Self.name(action))”会用到付费服务"
+        guard let action = paidQuestion?.action else { return "这一步可能产生费用" }
+        return "“\(Self.name(action))”可能产生费用"
     }
 
     private static func name(_ action: RemoteTask.Action) -> String {
@@ -624,7 +657,7 @@ private struct TaskActionHandling: ViewModifier {
         case .resume: return "继续"
         case .cancel: return "取消"
         case .retry: return "重试"
-        case .confirmPaid: return "确认付费"
+        case .confirmPaid: return "确认继续"
         case .usePlatformSubtitles: return "用视频自带的字幕"
         case .useGeneratedSubtitles: return "用 AI 翻译"
         case .remove: return "移除"
@@ -635,99 +668,212 @@ private struct TaskActionHandling: ViewModifier {
 // MARK: - Task bar
 
 extension View {
-    /// The live task bar above the tab bar: the task that matters most; tap
-    /// for the full list. Only while something is open. iOS 26.0 cannot
-    /// hide an idle accessory, so the bar shows from 26.1.
-    func activityAccessory() -> some View {
-        modifier(ActivityAccessory())
+    /// The bar above the tab bar: the video put away with 收起, playing on.
+    /// Only while there is one. iOS 26.0 cannot hide an idle accessory, so
+    /// the bar shows from 26.1 (before that 收起 stops the video).
+    func nowPlayingAccessory() -> some View {
+        modifier(NowPlayingAccessory())
     }
 }
 
-private struct ActivityAccessory: ViewModifier {
-    @Environment(AppModel.self) private var model
-    @State private var showingActivity = false
+private struct NowPlayingAccessory: ViewModifier {
+    @State private var presenter = PlayerPresenter.shared
 
     func body(content: Content) -> some View {
-        Group {
-            if #available(iOS 26.1, *) {
-                content.tabViewBottomAccessory(isEnabled: model.leadTask != nil) {
-                    ActivityBar { showingActivity = true }
+        if #available(iOS 26.1, *) {
+            content.tabViewBottomAccessory(isEnabled: presenter.inBar != nil) {
+                if let video = presenter.inBar {
+                    NowPlayingBar(controller: video)
                 }
-            } else {
-                content
             }
+        } else {
+            content
         }
-        .sheet(isPresented: $showingActivity) { ActivityView() }
     }
 }
 
-private struct ActivityBar: View {
+/// The Mac's work in progress, in the toolbar: a ring for the task that
+/// matters most (orange or red with "!" when it needs the person); tap for
+/// the full list.
+struct ActivityButton: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    let task: RemoteTask?
     let open: () -> Void
 
     var body: some View {
-        if let task = model.leadTask {
-            Button(action: open) {
-                if placement == .inline {
-                    inline(task)
+        Button(action: open) {
+            // A Mac task that needs the person comes first; otherwise a copy
+            // to this phone shows, arrow and all.
+            if let task, TaskWording.needsPerson(task) || !model.saver.isCopying {
+                ProgressRing(task: task, size: 20)
+            } else if model.saver.isCopying {
+                CopyRing(fraction: model.saver.fraction ?? 0, size: 20)
+            } else if SpeechJobs.shared.busy {
+                if let fraction = SpeechJobs.shared.fraction {
+                    CopyRing(fraction: fraction, size: 20, action: SpeechJobs.shared.icon)
                 } else {
-                    expanded(task)
+                    Image(systemName: "waveform")
                 }
+            } else {
+                Image(systemName: SpeechJobs.shared.failed ? "exclamationmark.circle" : "checkmark.circle")
             }
-            .buttonStyle(.plain)
-            // The bar's height is the system's and does not grow: past this
-            // size the two lines were cut off top and bottom. The full text
-            // is one tap away, in the sheet, at any size.
-            .dynamicTypeSize(...DynamicTypeSize.xLarge)
-            .accessibilityLabel(task.title)
-            .accessibilityValue(status(task))
-            .accessibilityHint("查看正在处理的视频")
         }
+        .accessibilityLabel("任务")
+        .accessibilityValue(status)
     }
 
-    private func expanded(_ task: RemoteTask) -> some View {
-        HStack(spacing: 10) {
-            // 16:9 at 28 pt high.
-            TaskThumbnail(task: task, width: 50, radius: 6)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(task.title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Text(status(task))
-                    .font(.footnote)
-                    .monospacedDigit()
-                    .foregroundStyle(TaskWording.tone(task))
-                    .lineLimit(1)
+    /// "存到手机 45% · 3 个视频 · 下载中 45%".
+    private var status: String {
+        var parts: [String] = []
+        if SpeechJobs.shared.visible { parts.append(SpeechJobs.shared.title + " · " + SpeechJobs.shared.status) }
+        if model.saver.isCopying { parts.append("存至本机 \(Int((model.saver.fraction ?? 0) * 100))%") }
+        if let task {
+            let count = model.openTasks.count
+            let words = TaskWording.status(task)
+            parts.append(count > 1 ? "\(count) 个视频 · \(words)" : words)
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// A copy to this phone: the ring of the Mac's work with an arrow down in
+/// it, so the two are never mistaken.
+struct CopyRing: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    let fraction: Double
+    var size: CGFloat = 22
+    /// The row's stop button puts its symbol in the middle.
+    var action: String? = nil
+
+    var body: some View {
+        let line = max(2, size / 10)
+        ZStack {
+            Circle().stroke(Color.primary.opacity(contrast == .increased ? 0.3 : 0.12), lineWidth: line)
+            Circle()
+                .trim(from: 0, to: min(max(fraction, 0), 1))
+                .stroke(Color.primary, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Image(systemName: action ?? "arrow.down")
+                .font(.system(size: size * 0.36, weight: .bold))
+                .foregroundStyle(Color.primary)
+        }
+        .frame(width: size, height: size)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.4), value: fraction)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct SpeechJobRow: View {
+    @Environment(AppModel.self) private var model
+    private var jobs: SpeechJobs { .shared }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if jobs.itemID == nil {
+                Image(systemName: "waveform").frame(width: 52, height: 44)
+                    .background(.quaternary, in: .rect(cornerRadius: 8))
+                    .overlay(alignment: .bottomTrailing) { TaskDeviceMark(device: UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone", small: true) }
             }
-            Spacer(minLength: 8)
-            ProgressRing(task: task, size: 24)
+            TransferLabel(title: jobs.title, status: jobs.status, itemID: jobs.itemID)
+                .accessibilityValue("本机")
+            if jobs.busy {
+                StopTransfer(fraction: jobs.fraction, label: jobs.downloading == nil ? "停止转写" : "停止下载") {
+                    jobs.cancel()
+                }
+            } else if jobs.canRetry {
+                Button("重试", systemImage: "arrow.clockwise") { jobs.retry(in: model.downloads) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .frame(width: ControlMetrics.height, height: ControlMetrics.height)
+            } else {
+                Image(systemName: jobs.failed ? "exclamationmark.circle" : "checkmark.circle")
+                    .font(.title2).foregroundStyle(.secondary)
+                    .frame(width: ControlMetrics.height)
+                    .accessibilityHidden(true)
+            }
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.vertical, 4)
+        .swipeActions {
+            if !jobs.busy {
+                Button("清除", systemImage: "xmark") { jobs.dismissResult() }
+            }
+        }
+    }
+}
+
+private struct TransferLabel: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let title: String
+    let status: String
+    let itemID: String?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if typeSize.isAccessibilitySize && itemID != nil {
+                Image(systemName:UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone").accessibilityHidden(true)
+            } else if let itemID, let item = model.item(itemID) {
+                Color.clear
+                    .aspectRatio(Theme.cardAspect, contentMode: .fit)
+                    .frame(width: 96)
+                    .overlay { CoverImage(item: item, points: 96) }
+                    .clipShape(.rect(cornerRadius: 8))
+                    .overlay(alignment: .bottomTrailing) { TaskDeviceMark(device: UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone") }
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+                Text(status).font(.footnote).monospacedDigit().foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
         .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct StopTransfer: View {
+    let fraction: Double?
+    let label: String
+    var size: CGFloat = 30
+    let stop: () -> Void
+
+    var body: some View {
+        Button(action: stop) {
+            CopyRing(fraction: fraction ?? 1, size: size, action: "stop.fill")
+                .frame(width: ControlMetrics.height, height: ControlMetrics.height)
+                .contentShape(.rect)
+        }
+        .buttonStyle(RingButtonStyle())
+        .accessibilityLabel(label)
+        .accessibilityValue(fraction.map { $0.formatted(.percent) } ?? "")
+    }
+}
+
+/// The copy to this phone as a row of 正在进行: what, how far, how fast;
+/// the ring stops it. Tapping the row opens its sheet.
+private struct CopyRow: View {
+    @Environment(AppModel.self) private var model
+    let open: () -> Void
+
+    var body: some View {
+        let saver = model.saver
+        HStack(alignment: .center, spacing: 12) {
+            Button(action: open) {
+                TransferLabel(title: saver.title, status: line, itemID: saver.itemID)
+                    .accessibilityValue("本机")
+            }.buttonStyle(.plain)
+            StopTransfer(fraction: saver.fraction ?? 0, label: "停止拷贝") { saver.discard() }
+        }
+        .padding(.vertical, 4)
     }
 
-    private func inline(_ task: RemoteTask) -> some View {
-        HStack(spacing: 8) {
-            ProgressRing(task: task, size: 18)
-            Text(TaskWording.status(task))
-                .font(.footnote.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(TaskWording.needsPerson(task) ? TaskWording.tone(task) : AnyShapeStyle(.primary))
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(.rect)
-    }
-
-    /// "3 个视频 · 下载中 45%" when several are open.
-    private func status(_ task: RemoteTask) -> String {
-        let count = model.openTasks.count
-        let words = TaskWording.status(task)
-        return count > 1 ? "\(count) 个视频 · \(words)" : words
+    /// "36 MB / 1.28 GB · 2.3 MB/s · 约 10 分钟".
+    private var line: String {
+        guard case let .saving(received, size) = model.saver.state else { return "正在准备" }
+        let pace = model.saver.pace(received: received, size: size)
+        let done = "\(received.formatted(.byteCount(style: .file))) / \(size.formatted(.byteCount(style: .file)))"
+        return pace.isEmpty ? done : "\(done) · \(pace)"
     }
 }
 
@@ -735,8 +881,9 @@ private struct ActivityBar: View {
 /// the task waits for the person, red with "!" when it failed, so the state
 /// never rests on colour alone. `action` puts the row button's symbol in the
 /// middle (pause, continue, retry).
-private struct ProgressRing: View {
+struct ProgressRing: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     let task: RemoteTask
     var size: CGFloat = 22
     var action: String? = nil
@@ -750,7 +897,9 @@ private struct ProgressRing: View {
                     .controlSize(.small)
                     .tint(.primary)
             } else {
-                Circle().stroke(Color.primary.opacity(0.2), lineWidth: line)
+                // Faint, so the share done stands out from it: a brighter
+                // track at this size read as a ring nearly full.
+                Circle().stroke(Color.primary.opacity(contrast == .increased ? 0.3 : 0.12), lineWidth: line)
                 Circle()
                     .trim(from: 0, to: fraction)
                     .stroke(tint, style: StrokeStyle(lineWidth: line, lineCap: .round))
@@ -806,6 +955,7 @@ private struct TaskThumbnail: View {
                 }
             }
             .clipShape(.rect(cornerRadius: radius))
+            .overlay(alignment: .bottomTrailing) { TaskDeviceMark(device: "laptopcomputer") }
             .accessibilityHidden(true)
     }
 }

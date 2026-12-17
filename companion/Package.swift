@@ -8,6 +8,7 @@ let package = Package(
     name: "MoongateCompanion",
     platforms: [.macOS("14.5"), .iOS("26.0")],
     products: [
+        .library(name: "MoongateStream", targets: ["MoongateStream"]),
         .library(name: "MoongateRemoteCore", targets: ["MoongateRemoteCore"]),
         .library(name: "MoongateRemoteKit", targets: ["MoongateRemoteKit"]),
         .executable(name: "moongate-remote-host", targets: ["moongate-remote-host"]),
@@ -16,6 +17,8 @@ let package = Package(
         .package(url: "https://github.com/n0-computer/iroh-ffi", exact: "1.2.0"),
     ],
     targets: [
+        .target(name: "MoongateStream"),
+        .testTarget(name: "MoongateStreamTests", dependencies: ["MoongateStream"]),
         // Foundation only: messages, framing, pairing, playback and resume
         // rules, and the request handler. Everything here is unit-tested
         // without a network.

@@ -430,6 +430,75 @@ final class ConfiguredTranslatorFallbackTests: XCTestCase {
         }
     }
 
+    func testResegmentKeepsSentencesWhenTheModelDropsAStutterOrJoinsAName() async throws {
+        // YouTube's automatic captions, cut by time: "going to | help us", "open | AI".
+        // The model wrote "OpenAI" and dropped "I I"'s repeat: before, the whole chunk
+        // kept the cut-by-time lines and the next sentence's head hung on the line before.
+        let parts = [
+            "I was just trying to say what",
+            "can I do to make the most progress on",
+            "this research that's ultimately going to",
+            "help us do well on biology as I",
+            "worked at existing companies like open",
+            "AI for a while I I think I just",
+            "eventually came to the realization that"
+        ]
+        let input = parts.enumerated().map { i, text in
+            SubtitleCue(index: i + 1, start: secondsToSRTTime(Double(i) * 1.2),
+                        end: secondsToSRTTime(Double(i + 1) * 1.2), text: text)
+        }
+        let first = "I was just trying to say what can I do to make the most progress on this research that's ultimately going to help us do well on biology."
+        let second = "As I worked at existing companies like OpenAI for a while, I think I just eventually came to the realization that."
+        let translator = ConfiguredTranslator(
+            settings: cloudSettings(),
+            appleTranslationExecutor: DefaultAppleTranslationExecutor(),
+            modelSender: { _, _, _, _, _ in
+                ModelReply(text: "1|\(first)\n2|\(second)", reachedOutputLimit: false)
+            }
+        )
+        let output = try await translator.resegmentForReadability(
+            input, context: TranslationContext(sourceLanguage: "en", targetLanguage: "zh-Hans"))
+        XCTAssertEqual(output.map(\.text), [first, second])
+        XCTAssertEqual(output[0].start, "00:00:00,000")
+        XCTAssertEqual(output.last?.end, secondsToSRTTime(8.4))
+        // The second sentence starts inside the fourth line, at "as", not at a line's edge.
+        let secondStart = try XCTUnwrap(srtTimeToSeconds(output[1].start))
+        XCTAssertGreaterThan(secondStart, 3.6)
+        XCTAssertLessThan(secondStart, 4.8)
+    }
+
+    func testALongEnglishSentenceIsCutAtAClauseEdgeNotAfterGoingTo() {
+        let words = "I was just trying to say what can I do to make the most progress on this research that's ultimately going to help us do well on biology, and at the same time reduce those risks".split(separator: " ").map(String.init)
+        // A comma near the middle wins over the exact middle.
+        let short = "we tried many things over the years, and none of them worked the way we hoped they would".split(separator: " ").map(String.init)
+        let cuts = ConfiguredTranslator.wordSplitCuts(short, parts: 2)
+        XCTAssertEqual(cuts.count, 3)
+        let firstLine = short[0..<cuts[1]].joined(separator: " ")
+        XCTAssertTrue(firstLine.hasSuffix("years,"), firstLine)
+        // Never a line ending on a word that leans on the next.
+        for parts in 2...4 {
+            let cuts = ConfiguredTranslator.wordSplitCuts(words, parts: parts)
+            for cut in cuts.dropFirst().dropLast() {
+                XCTAssertFalse(["to", "the", "going", "on", "of"].contains(words[cut - 1]), "\(parts): ends on \(words[cut - 1])")
+            }
+        }
+    }
+
+    func testResegmentStillFallsBackWhenTheModelChangesTooMuch() async throws {
+        let input = asrCues()
+        let translator = ConfiguredTranslator(
+            settings: cloudSettings(),
+            appleTranslationExecutor: DefaultAppleTranslationExecutor(),
+            modelSender: { _, _, _, _, _ in
+                // Half the words are gone: the cuts cannot be placed safely.
+                ModelReply(text: "1|we know it what is the vision.", reachedOutputLimit: false)
+            }
+        )
+        let output = try await translator.resegmentForReadability(
+            input, context: TranslationContext(sourceLanguage: "en", targetLanguage: "zh-Hans"))
+        XCTAssertEqual(output.map(\.text), input.map(\.text))
+    }
+
     func testResegmentReturnsOriginalWhenAlignmentFails() async throws {
         // 模型返回完全不同的词 → 对齐失败 → 原样返回输入，绝不产出错位时间轴。
         let input = asrCues()

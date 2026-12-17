@@ -48,6 +48,7 @@ final class FakeBridge: RemoteAppBridge {
     var acceptsAdds = true
     var performResult = true
     private(set) var submitted: [[String]] = []
+    private(set) var submittedChoices: [HostAddChoice] = []
     private(set) var performed: [(HostQueueAction, HostTaskRef)] = []
     private(set) var handler: (@MainActor (HostChange) -> Void)?
 
@@ -61,15 +62,42 @@ final class FakeBridge: RemoteAppBridge {
     func addPlan(for choice: HostAddChoice) -> HostAddPlan? { plan }
     func cachedCover(itemID: UUID) async -> Data? { nil }
 
+    /// Runs before subtitles are read for the phone; counts the calls.
+    var subtitleCheck: @MainActor (UUID) async -> Void = { _ in }
+    private(set) var subtitleChecks = 0
+    func prepareSubtitlesForPhone(itemID: UUID) async {
+        subtitleChecks += 1
+        await subtitleCheck(itemID)
+    }
+
     func submitAdd(links: [String], choice: HostAddChoice) -> Bool {
         guard acceptsAdds else { return false }
         submitted.append(links)
+        submittedChoices.append(choice)
         return true
     }
 
     func perform(_ action: HostQueueAction, on task: HostTaskRef) -> Bool {
         performed.append((action, task))
         return performResult
+    }
+
+    // Processing again: `reprocessCost` is what the pass would pay for when
+    // it starts, `reprocessRefusal` a refusal before that.
+    var reprocessDefaultsByItem: [UUID: HostReprocessDefaults] = [:]
+    var reprocessRefusal: HostReprocessRefusal?
+    var reprocessCost = PaidStepPlanner.Plan.free
+    private(set) var reprocessed: [(UUID, HostReprocessChoice)] = []
+
+    func reprocessDefaults(itemID: UUID) -> HostReprocessDefaults? { reprocessDefaultsByItem[itemID] }
+
+    func submitReprocess(
+        itemID: UUID, choice: HostReprocessChoice, approve: @Sendable (PaidStepPlanner.Plan) throws -> Void
+    ) async throws -> HostReprocessOutcome {
+        if let reprocessRefusal { return .refused(reprocessRefusal) }
+        try approve(reprocessCost)
+        reprocessed.append((itemID, choice))
+        return .started(reprocessCost)
     }
 }
 

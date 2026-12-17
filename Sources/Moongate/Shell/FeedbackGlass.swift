@@ -33,9 +33,10 @@ enum DropHint: Equatable {
 /// container, so one turns into the other. The buttons over pictures (home,
 /// a video's page, the player) use the system's glass button style instead.
 struct FeedbackGlass: View {
-    /// Above the bottom edge of the library; below the toolbar on a video's
-    /// page and in the player, whose main buttons and playback bar are at
-    /// the bottom, so a message never sits on them.
+    /// Above the bottom edge of the library; at the top on a video's page
+    /// (below the toolbar) and in the player window (below its buttons),
+    /// whose main buttons and playback bar are at the bottom, so a message
+    /// never sits on them.
     static func alignment(on page: BrowsePage) -> Alignment { page == .library ? .bottom : .top }
 
     @ObservedObject var workspace: LibraryWorkspaceModel

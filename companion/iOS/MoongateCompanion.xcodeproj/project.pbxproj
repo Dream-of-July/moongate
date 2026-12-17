@@ -9,14 +9,36 @@
 /* Begin PBXBuildFile section */
 		7E3A0C1D9C30000000000011 /* MoongateRemoteKit in Frameworks */ = {isa = PBXBuildFile; productRef = 7E3A0C1D9C30000000000012 /* MoongateRemoteKit */; };
 		7E3A0C1D9C30000000000013 /* MoongateRemoteCore in Frameworks */ = {isa = PBXBuildFile; productRef = 7E3A0C1D9C30000000000014 /* MoongateRemoteCore */; };
+		7E3A0C1D9C30000000000015 /* MoongateStream in Frameworks */ = {isa = PBXBuildFile; productRef = 7E3A0C1D9C30000000000016 /* MoongateStream */; };
+		7E3A0C1D9C30000000000017 /* PhoneWhisper in Frameworks */ = {isa = PBXBuildFile; productRef = 7E3A0C1D9C30000000000018 /* PhoneWhisper */; };
+		B10000000000000000000001 /* DownloadWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B10000000000000000000002; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		B10000000000000000000003 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (B10000000000000000000001, );
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		B10000000000000000000004 = {isa = PBXTargetDependency; target = B10000000000000000000007; };
+/* End PBXTargetDependency section */
 
 /* Begin PBXFileReference section */
 		7E3A0C1D9C3000000000000C /* MoongateCompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MoongateCompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B10000000000000000000002 /* DownloadWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = DownloadWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		7E3A0C1D9C30000000000006 /* MoongateCompanion */ = {isa = PBXFileSystemSynchronizedRootGroup; path = MoongateCompanion; sourceTree = "<group>"; };
+		B10000000000000000000005 /* ActivityShared */ = {isa = PBXFileSystemSynchronizedRootGroup; path = ActivityShared; sourceTree = "<group>"; };
+		B10000000000000000000006 /* DownloadWidget */ = {isa = PBXFileSystemSynchronizedRootGroup; path = DownloadWidget; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -26,6 +48,8 @@
 			files = (
 				7E3A0C1D9C30000000000011 /* MoongateRemoteKit in Frameworks */,
 				7E3A0C1D9C30000000000013 /* MoongateRemoteCore in Frameworks */,
+				7E3A0C1D9C30000000000015 /* MoongateStream in Frameworks */,
+				7E3A0C1D9C30000000000017 /* PhoneWhisper in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -36,6 +60,8 @@
 			isa = PBXGroup;
 			children = (
 				7E3A0C1D9C30000000000006 /* MoongateCompanion */,
+				B10000000000000000000005 /* ActivityShared */,
+				B10000000000000000000006 /* DownloadWidget */,
 				7E3A0C1D9C3000000000000B /* Products */,
 			);
 			sourceTree = "<group>";
@@ -43,6 +69,7 @@
 		7E3A0C1D9C3000000000000B /* Products */ = {
 			isa = PBXGroup;
 			children = (
+				B10000000000000000000002 /* DownloadWidget.appex */,
 				7E3A0C1D9C3000000000000C /* MoongateCompanion.app */,
 			);
 			name = Products;
@@ -58,22 +85,39 @@
 				7E3A0C1D9C30000000000002 /* Sources */,
 				7E3A0C1D9C30000000000009 /* Frameworks */,
 				7E3A0C1D9C30000000000004 /* Resources */,
+				B10000000000000000000003 /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				B10000000000000000000004,
 			);
 			fileSystemSynchronizedGroups = (
 				7E3A0C1D9C30000000000006 /* MoongateCompanion */,
+				B10000000000000000000005 /* ActivityShared */,
 			);
 			name = MoongateCompanion;
 			packageProductDependencies = (
 				7E3A0C1D9C30000000000012 /* MoongateRemoteKit */,
 				7E3A0C1D9C30000000000014 /* MoongateRemoteCore */,
+				7E3A0C1D9C30000000000016 /* MoongateStream */,
+				7E3A0C1D9C30000000000018 /* PhoneWhisper */,
 			);
 			productName = MoongateCompanion;
 			productReference = 7E3A0C1D9C3000000000000C /* MoongateCompanion.app */;
 			productType = "com.apple.product-type.application";
+		};
+		B10000000000000000000007 /* DownloadWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B10000000000000000000008;
+			buildPhases = (B10000000000000000000009, );
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (B10000000000000000000005, B10000000000000000000006, );
+			name = DownloadWidget;
+			productName = DownloadWidget;
+			productReference = B10000000000000000000002;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -96,6 +140,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				7E3A0C1D9C30000000000005 /* XCLocalSwiftPackageReference ".." */,
+				7E3A0C1D9C30000000000019 /* XCLocalSwiftPackageReference "WhisperRuntime" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 7E3A0C1D9C3000000000000B /* Products */;
@@ -103,6 +148,7 @@
 			projectRoot = "";
 			targets = (
 				7E3A0C1D9C3000000000000A /* MoongateCompanion */,
+				B10000000000000000000007 /* DownloadWidget */,
 			);
 		};
 /* End PBXProject section */
@@ -125,12 +171,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B10000000000000000000009 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
 		7E3A0C1D9C3000000000000D /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				DEVELOPMENT_TEAM = "";
+				MOONGATE_APP_ID = "com.moongate.companion.qy7";
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
@@ -148,6 +197,8 @@
 		7E3A0C1D9C30000000000010 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				DEVELOPMENT_TEAM = "";
+				MOONGATE_APP_ID = "com.moongate.companion.qy7";
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
@@ -163,14 +214,14 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 9900;
-				DEVELOPMENT_TEAM = "";
+				CURRENT_PROJECT_VERSION = 9915;
 				ENABLE_PREVIEWS = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "月之门";
 				INFOPLIST_KEY_NSCameraUsageDescription = "扫描 Mac 上的配对二维码";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "在同一 Wi-Fi 下直接连接你的 Mac，播放更快";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "把从 Mac 存下的视频放进你的照片";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -182,10 +233,10 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = "";
 				INFOPLIST_KEY_UIStatusBarStyle = UIStatusBarStyleDefault;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.moongate.companion.qy7";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MOONGATE_APP_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 1;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};
@@ -193,14 +244,14 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 9900;
-				DEVELOPMENT_TEAM = "";
+				CURRENT_PROJECT_VERSION = 9915;
 				ENABLE_PREVIEWS = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "月之门";
 				INFOPLIST_KEY_NSCameraUsageDescription = "扫描 Mac 上的配对二维码";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "在同一 Wi-Fi 下直接连接你的 Mac，播放更快";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "把从 Mac 存下的视频放进你的照片";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -212,10 +263,46 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = "";
 				INFOPLIST_KEY_UIStatusBarStyle = UIStatusBarStyleDefault;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.moongate.companion.qy7";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MOONGATE_APP_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = 1;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		B1000000000000000000000A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 9915;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = DownloadWidget.plist;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MOONGATE_APP_ID).download";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		B1000000000000000000000B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 9915;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = DownloadWidget.plist;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MOONGATE_APP_ID).download";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
@@ -240,12 +327,22 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		B10000000000000000000008 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (B1000000000000000000000A, B1000000000000000000000B, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
 		7E3A0C1D9C30000000000005 /* XCLocalSwiftPackageReference ".." */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = ..;
+		};
+		7E3A0C1D9C30000000000019 /* XCLocalSwiftPackageReference "WhisperRuntime" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = WhisperRuntime;
 		};
 /* End XCLocalSwiftPackageReference section */
 
@@ -257,6 +354,14 @@
 		7E3A0C1D9C30000000000014 /* MoongateRemoteCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = MoongateRemoteCore;
+		};
+		7E3A0C1D9C30000000000016 /* MoongateStream */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = MoongateStream;
+		};
+		7E3A0C1D9C30000000000018 /* PhoneWhisper */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PhoneWhisper;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
