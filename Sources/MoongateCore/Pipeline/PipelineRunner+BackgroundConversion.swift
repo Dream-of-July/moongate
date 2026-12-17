@@ -103,7 +103,8 @@ extension PipelineRunner {
         let shape = await playbackShape(videoFile)
         guard PlaybackConversion.needsConversion(
             outputFormat: request.outputFormat, formatID: request.formatID,
-            codec: shape.codec, width: shape.width, height: shape.height
+            codec: shape.codec, width: shape.width, height: shape.height,
+            hardwareDecodes: playbackHardwareDecodes
         ) else {
             if item(id)?.isConversionPending == true {
                 update(id, generation: generation) { $0.isConversionPending = false }

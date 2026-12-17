@@ -642,20 +642,35 @@ final class SoftwareDecodeSupportTests: XCTestCase {
 // MARK: - The app
 
 final class SoftwarePlaybackChoiceTests: XCTestCase {
+    func testSystemDecodingTakesPrecedenceOverTheSoftwareDecoder() async throws {
+        let url = try AV1Clips.url(.plain)
+        let system = await EmbeddedPlayback.examine(url, systemDecodes: true) { _, _ in
+            XCTFail("The system already decodes this track")
+            return true
+        }
+        XCTAssertEqual(system, .supported)
+
+        let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let decodable = try await track.load(.isDecodable)
+        let actual = await EmbeddedPlayback.examine(url, softwareDecodes: { _, _ in true })
+        XCTAssertEqual(actual, decodable ? .supported : .softwareDecodable(codec: "AV1"))
+    }
+
     func testAnAV1FileTheAppDrawsIsSaidSoAndOtherwiseStaysUndecodable() async throws {
         let url = try AV1Clips.url(.plain)
-        let drawn = await EmbeddedPlayback.examine(url, softwareDecodes: { _, _ in true })
+        let drawn = await EmbeddedPlayback.examine(url, systemDecodes: false, softwareDecodes: { _, _ in true })
         XCTAssertEqual(drawn, .softwareDecodable(codec: "AV1"))
         XCTAssertTrue(drawn.playsHere)
         XCTAssertTrue(drawn.decodesInSoftware)
-        let notDrawn = await EmbeddedPlayback.examine(url, softwareDecodes: { _, _ in false })
+        let notDrawn = await EmbeddedPlayback.examine(url, systemDecodes: false, softwareDecodes: { _, _ in false })
         XCTAssertEqual(notDrawn, .undecodable(codec: "AV1"))
         XCTAssertFalse(notDrawn.playsHere)
     }
 
     func testTheRealGateTakesTheClipsWhenLibdav1dIsThere() async throws {
-        let plain = await EmbeddedPlayback.examine(try AV1Clips.url(.plain))
-        let cut = await EmbeddedPlayback.examine(try AV1Clips.url(.cut))
+        let plain = await EmbeddedPlayback.examine(try AV1Clips.url(.plain), systemDecodes: false)
+        let cut = await EmbeddedPlayback.examine(try AV1Clips.url(.cut), systemDecodes: false)
         if Dav1dLibrary.isAvailable {
             XCTAssertEqual(plain, .softwareDecodable(codec: "AV1"))
             XCTAssertEqual(cut, .softwareDecodable(codec: "AV1"), "one plain stretch of media")

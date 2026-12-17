@@ -94,13 +94,11 @@ final class QueueManagerLifecycleTests: XCTestCase {
         XCTAssertFalse(queue.start(id: id))
         let item = try XCTUnwrap(queue.items.first { $0.id == id })
         XCTAssertTrue(item.isDeferredDraft)
-        XCTAssertTrue(item.statusText?.contains("本机识别还没启用") == true)
-        XCTAssertTrue(item.statusText?.contains("视频自带的字幕") == true)
-        XCTAssertTrue(item.statusText?.contains("字幕与翻译") == true)
-        XCTAssertFalse(item.statusText?.contains("准备中心") == true)
-        XCTAssertFalse(item.statusText?.lowercased().contains("whisper") == true)
-        XCTAssertFalse(item.statusText?.lowercased().contains("runtime") == true)
-        XCTAssertFalse(item.statusText?.contains("模型") == true)
+        XCTAssertEqual(item.statusText, CoreL10n.text(
+            en: "Recognition on this Mac isn’t on. Turn it on in Settings › Subtitles & Translation, or use the video’s own subtitles.",
+            zhHans: "本机识别还没启用。可以在设置 › 字幕与翻译里启用，或改用视频自带的字幕。",
+            zhHant: "本機辨識尚未開啟。可以在「設定 › 字幕與翻譯」開啟，或改用影片自帶的字幕。"
+        ))
         let downloadCallCount = await engine.downloadCallCount
         XCTAssertEqual(downloadCallCount, 0)
     }

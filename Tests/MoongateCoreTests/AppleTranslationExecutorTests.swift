@@ -99,7 +99,11 @@ final class AppleTranslationExecutorTests: XCTestCase {
             ) { _ in }
             XCTFail("Expected missing Apple Translation responses to fail.")
         } catch MoongateError.translateFailed(let message) {
-            XCTAssertTrue(message.contains("缺失译文行"))
+            XCTAssertEqual(message, CoreL10n.text(
+                en: "The model response format is invalid: missing translated lines",
+                zhHans: "模型返回格式异常，缺失译文行",
+                zhHant: "模型回傳格式異常，缺少譯文行"
+            ))
         }
     }
 
@@ -132,7 +136,11 @@ final class AppleTranslationExecutorTests: XCTestCase {
             ) { _ in }
             XCTFail("Expected OpenAI-compatible path to keep using existing cloud validation.")
         } catch MoongateError.translateFailed(let message) {
-            XCTAssertTrue(message.contains("尚未配置模型"))
+            XCTAssertEqual(message, CoreL10n.text(
+                en: "No model is configured. Enter a model name in Settings.",
+                zhHans: "尚未配置模型，请在设置里填写模型名称。",
+                zhHant: "尚未設定模型，請在設定裡填寫模型名稱。"
+            ))
         }
 
         let requests = await executor.recordedRequests()
@@ -151,7 +159,7 @@ final class AppleTranslationExecutorTests: XCTestCase {
             _ = try await executor.translate(request)
             XCTFail("Expected missing source language to fail before runtime execution.")
         } catch MoongateError.translateFailed(let message) {
-            XCTAssertTrue(message.contains("原文语言"))
+            XCTAssertEqual(message, CoreL10n.t(L.Core.appleTranslationNeedsSourceLanguage))
         }
     }
 

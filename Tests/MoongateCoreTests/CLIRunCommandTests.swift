@@ -575,9 +575,9 @@ final class CLIRunCommandTests: XCTestCase {
     // MARK: - Real runs
 
     func testEndToEndRunOfAGeneratedLocalVideo() async throws {
-        let ffmpeg = try XCTUnwrap(
-            FFmpegBurner.locateAnyFFmpeg() ?? { throw XCTSkip("needs ffmpeg (Homebrew) to generate a test video") }()
-        )
+        guard let ffmpeg = FFmpegBurner.locateAnyFFmpeg() else {
+            throw XCTSkip("needs ffmpeg (Homebrew) to generate a test video")
+        }
         let video = root.appendingPathComponent("Generated clip.mp4")
         try await generateVideo(with: ffmpeg, to: video)
         let original = try Data(contentsOf: video)
@@ -612,9 +612,9 @@ final class CLIRunCommandTests: XCTestCase {
     }
 
     func testEndToEndRunOfALinkThroughAFakeEngine() async throws {
-        let ffmpeg = try XCTUnwrap(
-            FFmpegBurner.locateAnyFFmpeg() ?? { throw XCTSkip("needs ffmpeg (Homebrew) to generate a test video") }()
-        )
+        guard let ffmpeg = FFmpegBurner.locateAnyFFmpeg() else {
+            throw XCTSkip("needs ffmpeg (Homebrew) to generate a test video")
+        }
         let source = root.appendingPathComponent("source.mp4")
         try await generateVideo(with: ffmpeg, to: source)
         let engine = FileEngine(video: source)
@@ -654,9 +654,9 @@ final class CLIRunCommandTests: XCTestCase {
     }
 
     func testAnAutomatic4KLinkRunWithoutASizeDownloadsUnchecked() async throws {
-        let ffmpeg = try XCTUnwrap(
-            FFmpegBurner.locateAnyFFmpeg() ?? { throw XCTSkip("needs ffmpeg (Homebrew) to generate a test video") }()
-        )
+        guard let ffmpeg = FFmpegBurner.locateAnyFFmpeg() else {
+            throw XCTSkip("needs ffmpeg (Homebrew) to generate a test video")
+        }
         let source = root.appendingPathComponent("source.mp4")
         try await generateVideo(with: ffmpeg, to: source)
         let tier = YtDlpEngine.videoTierFormatSelector(height: 2160)

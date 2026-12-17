@@ -477,6 +477,9 @@ public final class PipelineRunner {
     var playbackShape: (URL) async -> (codec: String?, width: Int?, height: Int?) = {
         await FFmpegBurner.probeVideoShape(file: $0)
     }
+    /// Playback policy depends on the Mac that will play the file. Tests can model
+    /// either capability without changing the decoder used by the transcoder.
+    var playbackHardwareDecodes: (String) -> Bool = PlaybackConversion.hardwareDecodes
     /// Converts a downloaded video to H.265 with the normal conversion path and returns
     /// the new file; the original is replaced only after success. `sourceIsHDRFallback`
     /// is what counts when ffprobe cannot tell (the request's HDR wish), as in
@@ -2253,7 +2256,8 @@ public final class PipelineRunner {
         let shape = await playbackShape(videoFile)
         guard PlaybackConversion.needsConversion(
             outputFormat: request.outputFormat, formatID: request.formatID,
-            codec: shape.codec, width: shape.width, height: shape.height
+            codec: shape.codec, width: shape.width, height: shape.height,
+            hardwareDecodes: playbackHardwareDecodes
         ) else {
             if item(id)?.isConversionPending == true {
                 update(id, generation: generation) { $0.isConversionPending = false }

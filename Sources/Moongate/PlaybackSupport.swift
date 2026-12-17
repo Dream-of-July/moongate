@@ -38,11 +38,14 @@ enum EmbeddedPlayback: Equatable, Sendable {
     /// Other containers (WebM, MKV, …) are opened only when the file itself
     /// says the system can play it; otherwise they go to the default app.
     ///
+    /// - systemDecodes: by default, use each track's AVFoundation capability.
+    ///   Tests can exercise either path with the same real track and formats.
     /// - softwareDecodes: whether the app draws a track the system cannot
     ///   decode (in an MP4 or MOV, where AVFoundation still reads it). Tests
     ///   pass their own; the app's asks libdav1d's gate.
     static func examine(
         _ url: URL,
+        systemDecodes: Bool? = nil,
         softwareDecodes: @Sendable (AVAssetTrack, CMFormatDescription) async -> Bool = softwareDecodes
     ) async -> EmbeddedPlayback {
         let asset = AVURLAsset(url: url)
@@ -57,7 +60,7 @@ enum EmbeddedPlayback: Equatable, Sendable {
             guard let (isDecodable, formats) = try? await track.load(.isDecodable, .formatDescriptions) else {
                 continue
             }
-            if !isDecodable {
+            if !(systemDecodes ?? isDecodable) {
                 let codec = formats.first.flatMap { codecName($0.mediaSubType.rawValue) }
                 // One picture track only: the app draws one.
                 if known, tracks.count == 1, let codec, let format = formats.first, formats.count == 1,
