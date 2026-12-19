@@ -226,6 +226,76 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertTrue(replacement.subviews.isEmpty)
     }
 
+
+    func testNativeControlsRejectUnprovedPictureHits() {
+        let player = NSView(frame: .zero)
+        let overlay = NSView(frame: .zero)
+        let picture = NSView(frame: .zero)
+        let slider = NSSlider(frame: .zero)
+        let unknown = NSView(frame: .zero)
+        player.addSubview(overlay)
+        overlay.addSubview(picture)
+        player.addSubview(slider)
+        player.addSubview(unknown)
+        XCTAssertTrue(PlayerVideoView.isPlainPictureHit(picture, player: player, surface: picture, overlay: overlay))
+        XCTAssertFalse(PlayerVideoView.isPlainPictureHit(slider, player: player, surface: picture, overlay: overlay))
+        XCTAssertFalse(PlayerVideoView.isPlainPictureHit(unknown, player: player, surface: picture, overlay: overlay, insideVideo: true))
+        XCTAssertFalse(PlayerVideoView.isPlainPictureHit(nil, player: player, surface: picture, overlay: overlay))
+    }
+
+    func testNativeChromePreservesMenuScrubKeyboardAndVoiceOverOwnership() {
+        let chrome = PlayerChrome()
+        let t = Date(timeIntervalSinceReferenceDate: 10)
+        let p = CGPoint(x: 50, y: 50)
+        chrome.samplePointer(at: p, isPlaying: true, now: t)
+        chrome.samplePointer(at: p, isPlaying: true, now: t.addingTimeInterval(6))
+        XCTAssertFalse(chrome.controlsShown(isPlaying: true))
+
+        let menu = NSMenu()
+        let submenu = NSMenu()
+        let unrelated = NSMenu()
+        chrome.menuTrackingChanged(menu, tracking: true, now: t.addingTimeInterval(6))
+        chrome.menuTrackingChanged(submenu, tracking: true, now: t.addingTimeInterval(6))
+        chrome.menuTrackingChanged(unrelated, tracking: false, now: t.addingTimeInterval(7))
+        chrome.menuTrackingChanged(submenu, tracking: false, now: t.addingTimeInterval(7))
+        XCTAssertTrue(chrome.menuIsOpen)
+        chrome.menuTrackingChanged(menu, tracking: false, now: t.addingTimeInterval(8))
+        XCTAssertFalse(chrome.menuIsOpen)
+        XCTAssertTrue(chrome.controlsShown(isPlaying: true))
+
+        chrome.noteTransport(hovered: false, held: true, now: t.addingTimeInterval(10))
+        chrome.samplePointer(at: p, isPlaying: true, now: t.addingTimeInterval(14))
+        XCTAssertTrue(chrome.controlsShown(isPlaying: true))
+        chrome.noteTransport(hovered: false, held: false, now: t.addingTimeInterval(15))
+        chrome.samplePointer(at: p, isPlaying: true, now: t.addingTimeInterval(19))
+        XCTAssertFalse(chrome.controlsShown(isPlaying: true))
+
+        chrome.toggleControls(at: p, isPlaying: true, now: t.addingTimeInterval(19), wasShown: true)
+        XCTAssertTrue(chrome.pictureControlsHidden)
+        chrome.wakeFromKeyboard(at: t.addingTimeInterval(20))
+        XCTAssertTrue(chrome.keyboardControls)
+        XCTAssertFalse(chrome.pictureControlsHidden)
+        chrome.noteVoiceOver(true)
+        chrome.toggleControls(at: p, isPlaying: true, now: t.addingTimeInterval(21), wasShown: true)
+        XCTAssertFalse(chrome.pictureControlsHidden)
+        XCTAssertTrue(chrome.controlsShown(isPlaying: true))
+    }
+
+    func testNativeGreenRemainsEligibleForFirstClickWithoutOpeningAWindow() throws {
+        let window = NSWindow(contentRect: NSRect(x: 20, y: 20, width: 640, height: 360),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
+        let green = try XCTUnwrap(window.standardWindowButton(.zoomButton))
+        let oldAction = green.action
+        let point = green.convert(NSPoint(x: green.bounds.midX, y: green.bounds.midY), to: nil)
+        green.alphaValue = 0
+        XCTAssertFalse(PlayerWindowButtons.prepareClick(at: point, in: window),
+                       "Pass the same click through to AppKit after revealing green")
+        XCTAssertEqual(green.alphaValue, 1)
+        XCTAssertEqual(green.action, oldAction)
+    }
+
+
     func testPictureClickAndPointerShareOneVisibilityState() {
         let origin = CGPoint(x: 100, y: 80)
         let start = Date(timeIntervalSinceReferenceDate: 1)

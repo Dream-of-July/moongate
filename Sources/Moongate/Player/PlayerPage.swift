@@ -70,7 +70,9 @@ struct PlayerPage<Info: View>: View {
                     startSeconds: playbackRequest?.startSeconds,
                     onPlaybackRequestHandled: { requestID in
                         DispatchQueue.main.async { workspace.consumePlaybackRequest(id: requestID) }
-                    }
+                    },
+                    onFullScreenToggle: { [playerWindow] window in playerWindow.requestFullScreenToggle(in: window) },
+                    isWindowTransitioning: { [playerWindow] window in playerWindow.idleTransportTransition(in: window) }
                 )
                 // Edge to edge, under the title bar's band too.
                 .ignoresSafeArea()
@@ -152,7 +154,8 @@ struct PlayerPage<Info: View>: View {
     private func leaveOnEscape() {
         let window = playerWindow.window ?? NSApp.keyWindow
         switch PlayerEscape.decide(isFullScreen: window?.styleMask.contains(.fullScreen) == true) {
-        case .exitFullScreen: window?.toggleFullScreen(nil)
+        case .exitFullScreen:
+            if let window { playerWindow.requestFullScreenToggle(in: window) }
         case .closeWindow: playerWindow.close()
         }
     }

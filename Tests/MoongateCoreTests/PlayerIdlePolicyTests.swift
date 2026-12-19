@@ -1,0 +1,66 @@
+
+import XCTest
+@testable import Moongate
+
+final class PlayerIdlePolicyTests: XCTestCase {
+    func testNativeBarRequiresFiveSecondsOnCertifiedPictureAndWakesOnMovement() {
+        var policy = IdleTransportPolicy<Int>()
+        func sample(_ point: Int, _ t: Double, hidden: Bool = false, protected: Bool = false,
+                    picture: Bool = true, shown: Bool = false, keyboard: Bool = false)
+            -> IdleTransportPolicy<Int>.Change
+        {
+            policy.sample(at: point, now: t, restSeconds: NativeTransportIdleDelay.seconds, isHidden: hidden,
+                          protected: protected, keyboardWake: keyboard,
+                          canCertifyPicture: picture, chromeShown: shown)
+        }
+        XCTAssertEqual(sample(5, 10), .unchanged)
+        XCTAssertEqual(sample(5, 14.999), .unchanged)
+        XCTAssertEqual(sample(5, 15), .hide)
+        XCTAssertEqual(sample(5, 18, hidden: true), .unchanged)
+        XCTAssertEqual(sample(6, 19, hidden: true), .show)
+        XCTAssertEqual(sample(6, 25, picture: false), .unchanged)
+        XCTAssertEqual(sample(6, 25, shown: true), .unchanged)
+        XCTAssertEqual(sample(6, 25, hidden: true, keyboard: true), .show)
+    }
+
+    func testInteractionRestartsClockButDoesNotOwnStockStyle() {
+        var policy = IdleTransportPolicy<Int>()
+        func sample(_ t: Double, hidden: Bool = false, protected: Bool = false)
+            -> IdleTransportPolicy<Int>.Change
+        {
+            policy.sample(at: 5, now: t, restSeconds: NativeTransportIdleDelay.seconds, isHidden: hidden,
+                          protected: protected, keyboardWake: false, canCertifyPicture: true, chromeShown: false)
+        }
+        XCTAssertEqual(sample(10), .unchanged)
+        XCTAssertEqual(sample(15, protected: true), .unchanged)
+        XCTAssertEqual(sample(19.999), .unchanged)
+        XCTAssertEqual(sample(20), .hide)
+        policy.suspend()
+        XCTAssertEqual(sample(30), .unchanged)
+        XCTAssertEqual(policy.resumeStock(isHidden: true), .show)
+        XCTAssertEqual(policy.resumeStock(isHidden: false), .unchanged)
+    }
+
+    func testOnlyVisibleOwnerCanCertifyNativeFullscreenTransition() {
+        XCTAssertEqual(NativeWindowTransportOwnership.transition(owner: 1, requesting: 1,
+                       visible: true, changingFullScreen: false), false)
+        XCTAssertEqual(NativeWindowTransportOwnership.transition(owner: 1, requesting: 1,
+                       visible: true, changingFullScreen: true), true)
+        XCTAssertNil(NativeWindowTransportOwnership.transition(owner: 2, requesting: 1,
+                       visible: true, changingFullScreen: false))
+        XCTAssertNil(NativeWindowTransportOwnership.transition(owner: 1, requesting: 1,
+                       visible: false, changingFullScreen: false))
+
+        var transition = PlayerFullScreenTransition()
+        transition.requested(at: 10)
+        XCTAssertTrue(transition.isActive(at: 10.2))
+        XCTAssertFalse(transition.isActive(at: 10.4), "A refused native request must not lose later clicks")
+        transition.observedWillChange(at: 10.25)
+        XCTAssertTrue(transition.isActive(at: 14))
+        XCTAssertNil(transition.idleStatus(at: 23),
+                     "An expired native watchdog cannot certify an idle-style write without Did")
+        transition.finish()
+        XCTAssertFalse(transition.isActive(at: 14))
+        XCTAssertEqual(transition.idleStatus(at: 23), false)
+    }
+}

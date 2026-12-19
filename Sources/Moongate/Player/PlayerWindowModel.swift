@@ -73,6 +73,7 @@ final class PlayerWindowModel {
     /// Counts the `show` calls, so a slow size read never opens the window
     /// for a video that was replaced meanwhile.
     @ObservationIgnored private var showGeneration = 0
+    @ObservationIgnored private var fullScreenTransition = PlayerFullScreenTransition()
     @ObservationIgnored let defaults: UserDefaults
 
     static let showsInspectorKey = "playerWindow.showsInspector"
@@ -166,7 +167,39 @@ final class PlayerWindowModel {
     // MARK: The window's life
 
     func attach(_ window: NSWindow) {
+        if self.window !== window { fullScreenTransition.finish() }
         self.window = window
+    }
+
+    var isChangingFullScreen: Bool { fullScreenTransition.isActive(at: ProcessInfo.processInfo.systemUptime) }
+
+    /// A different or departed window does not own this player's style.
+    func idleTransportTransition(in source: NSWindow) -> Bool? {
+        NativeWindowTransportOwnership.transition(owner: window.map(ObjectIdentifier.init),
+                                                  requesting: ObjectIdentifier(source),
+                                                  visible: source.isVisible,
+                                                  changingFullScreen: fullScreenTransition.idleStatus(
+                                                    at: ProcessInfo.processInfo.systemUptime
+                                                  ))
+    }
+
+    func windowWillChangeFullScreen(_ source: NSWindow) {
+        guard source === window else { return }
+        fullScreenTransition.observedWillChange(at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    func windowDidChangeFullScreen(_ source: NSWindow) {
+        guard source === window else { return }
+        fullScreenTransition.finish()
+    }
+
+    func requestFullScreenToggle(in source: NSWindow) {
+        guard source === window, source.attachedSheet == nil, source.isVisible,
+              !source.isMiniaturized, !isChangingFullScreen else { return }
+        PlayerWindowAccessor.AccessorView.enableFullScreen(in: source)
+        PlayerWindowButtons.reveal(in: source)
+        fullScreenTransition.requested(at: ProcessInfo.processInfo.systemUptime)
+        source.toggleFullScreen(nil)
     }
 
     func windowDidAppear() {
@@ -176,6 +209,7 @@ final class PlayerWindowModel {
     /// Closed: playback has stopped and its place is saved (the page's
     /// `onDisappear`); nothing is shown until the next video.
     func windowDidClose() {
+        fullScreenTransition.finish()
         isOpen = false
         itemID = nil
         pageID = UUID()
@@ -366,4 +400,40 @@ enum PlayerWindowFrame {
             return first
         }
     }
+}
+
+
+// Native green/keyboard entry and our picture gesture share transition gating.
+// Finish normally from AppKit notifications. A refused native request must not
+// leave the player stuck if AppKit sends no corresponding completion.
+struct PlayerFullScreenTransition {
+    private enum Phase {
+        case awaitingWill(until: TimeInterval)
+        case nativeAnimation(until: TimeInterval)
+    }
+    private var phase: Phase?
+
+    func isActive(at now: TimeInterval) -> Bool {
+        switch phase {
+        case .awaitingWill(let until), .nativeAnimation(let until): now < until
+        case nil: false
+        }
+    }
+
+    /// Fullscreen's own native callback, not a timer, certifies that AVKit
+    /// can safely change its transport. An incomplete animation goes unknown.
+    func idleStatus(at now: TimeInterval) -> Bool? {
+        if case .nativeAnimation(let until) = phase, now >= until { return nil }
+        return isActive(at: now)
+    }
+
+    // Keep queued duplicate events out for the dispatch interval, but a
+    // refused request which emits no will must not eat the next real click.
+    mutating func requested(at now: TimeInterval) { phase = .awaitingWill(until: now + 0.30) }
+
+    // Spaces/display transitions have their own lifecycle once AppKit starts.
+    // Normally cleared by did; a lost notification still cannot wedge forever.
+    mutating func observedWillChange(at now: TimeInterval) { phase = .nativeAnimation(until: now + 12) }
+
+    mutating func finish() { phase = nil }
 }
