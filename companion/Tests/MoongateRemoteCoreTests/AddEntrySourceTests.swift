@@ -1,0 +1,45 @@
+import Foundation
+import XCTest
+
+/// Fast wiring checks; the dismissal animation still needs an iPhone run.
+final class AddEntrySourceTests: XCTestCase {
+    func testBrowseAndTasksShareOneAddSheetWithoutLosingTheirActions() throws {
+        let tabs = try viewSource("MainTabs")
+        let activity = try viewSource("Activity")
+        XCTAssertEqual(tabs.components(separatedBy: "AddLinkSheet()").count - 1, 1)
+        XCTAssertFalse(activity.contains("AddLinkSheet"))
+        XCTAssertTrue(tabs.contains(".sheet(isPresented: $showingAdd) { AddLinkSheet() }"))
+        XCTAssertTrue(tabs.contains("Button(\"添加视频\", systemImage: \"plus\") { showingAdd = true }"))
+        XCTAssertEqual(tabs.components(separatedBy: "LibraryPlaceholder { showingAdd = true }").count - 1, 2)
+        XCTAssertTrue(activity.contains("if model.can(.add)"))
+        XCTAssertTrue(activity.contains(".itemActionSheet($copyShown)"))
+        XCTAssertTrue(activity.contains("ForEach(tasks) { TaskRow(task: $0) }"))
+    }
+
+    func testTasksQueuesAddBeforeDismissAndOnlyOpensItAfterDismissal() throws {
+        let tabs = try viewSource("MainTabs")
+        let activity = try viewSource("Activity")
+
+        let action = try XCTUnwrap(activity.range(of: "Button(\"添加视频\", systemImage: \"plus\") {"))
+        let actionTail = activity[action.upperBound...]
+        let actionEnd = try XCTUnwrap(actionTail.firstIndex(of: "}"))
+        let calls = actionTail[..<actionEnd].split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        XCTAssertEqual(calls, ["onAdd()", "dismiss()"])
+
+        XCTAssertTrue(tabs.contains(".sheet(isPresented: $showingActivity, onDismiss: openAddAfterActivity)"))
+        XCTAssertTrue(tabs.contains("ActivityView(onAdd: { addAfterActivity = true })"))
+        let handoff = try XCTUnwrap(tabs.range(of: "private func openAddAfterActivity() {"))
+        let afterHandoff = tabs[handoff.upperBound...]
+        let open = try XCTUnwrap(afterHandoff.range(of: "showingAdd = true"))
+        XCTAssertTrue(afterHandoff[..<open.lowerBound].contains("guard addAfterActivity else { return }"))
+        XCTAssertTrue(afterHandoff[..<open.lowerBound].contains("addAfterActivity = false"))
+    }
+
+    private func viewSource(_ name: String) throws -> String {
+        let companion = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: companion.appendingPathComponent("iOS/MoongateCompanion/Views/\(name).swift"), encoding: .utf8)
+    }
+}

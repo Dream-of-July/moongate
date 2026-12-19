@@ -159,6 +159,7 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
     let offlineNotice: Bool
     let lead: Lead
     @State private var showingActivity = false
+    @State private var addAfterActivity = false
 
     func body(content: Content) -> some View {
         content
@@ -187,7 +188,16 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
                 MacToolbar()
             }
             .sheet(isPresented: $showingAdd) { AddLinkSheet() }
-            .sheet(isPresented: $showingActivity) { ActivityView() }
+            .sheet(isPresented: $showingActivity, onDismiss: openAddAfterActivity) {
+                ActivityView(onAdd: { addAfterActivity = true })
+            }
+    }
+
+    /// Tasks asks to reopen the same Add flow, never a sheet over Tasks.
+    private func openAddAfterActivity() {
+        guard addAfterActivity else { return }
+        addAfterActivity = false
+        showingAdd = true
     }
 }
 

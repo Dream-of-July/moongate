@@ -6,7 +6,7 @@ struct ActivityView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var showingAdd = false
+    let onAdd: () -> Void
     @State private var showedLocal = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -30,7 +30,6 @@ struct ActivityView: View {
         .presentationDetents(compact ? [.height(224), .large] : [.medium, .large])
         .presentationDragIndicator(.visible)
         // The system's Liquid Glass sheet: no painted ground over it.
-        .sheet(isPresented: $showingAdd) { AddLinkSheet() }
         .itemActionSheet($copyShown)
         .onChange(of: SpeechJobs.shared.visible || model.saver.isCopying, initial: true) { _, active in
             if active { showedLocal = true }
@@ -86,7 +85,10 @@ struct ActivityView: View {
                     Label("都处理完了", systemImage: "checkmark.circle")
                 } actions: {
                     if model.can(.add) {
-                        Button("添加视频", systemImage: "plus") { showingAdd = true }
+                        Button("添加视频", systemImage: "plus") {
+                            onAdd()
+                            dismiss()
+                        }
                             .buttonStyle(ActionCapsuleStyle(kind: .plain))
                             .padding(.top, 8)
                     }
