@@ -385,7 +385,7 @@ public struct FFmpegBurner: SubtitleBurner {
         var stderrTail = ""
         outer: for selection in candidates {
             let videoFilter = selection.filterPrefix + filter + selection.filterSuffix
-            let head = ["-y", "-i", video.path, "-vf", videoFilter]
+            let head = Self.burnInputArgs(videoPath: video.path, videoFilter: videoFilter, videoIndex: probe.mappedVideoIndex)
             func tail(audio: [String]) -> [String] {
                 audio + selection.colorArgs + ["-movflags", "+faststart", "-nostats", "-progress", "pipe:1", "out.mp4"]
             }
@@ -439,9 +439,42 @@ public struct FFmpegBurner: SubtitleBurner {
         return destination
     }
 
+    /// Only make the stream maps explicit when the moving picture is known.
+    /// The optional audio map keeps both multi-language and silent videos.
+    static func burnInputArgs(videoPath: String, videoFilter: String, videoIndex: Int?) -> [String] {
+        let args = ["-y", "-i", videoPath, "-vf", videoFilter]
+        guard let videoIndex, videoIndex >= 0 else { return args }
+        return args + ["-map", "0:\(videoIndex)", "-map", "0:a?"]
+    }
+
     // MARK: ffprobe
 
+    /// FFmpeg auto-selection ranks more than resolution; ffprobe doesn't
+    /// expose the packet-presence scoring flag. Keep the existing auto path
+    /// for multiple picture choices, ambiguous video metadata, or cover only.
+    static func unambiguousVideoStream(in streams: [[String: Any]]) -> [String: Any]? {
+        var selection: [String: Any]?
+        for stream in streams {
+            guard let type = stream["codec_type"] as? String else { return nil }
+            guard type == "video" else { continue }
+            guard let disposition = stream["disposition"] as? [String: Int],
+                  let attached = disposition["attached_pic"], attached == 0 || attached == 1 else {
+                return nil
+            }
+            if attached == 1 { continue }
+            guard disposition["timed_thumbnails"] == 0, selection == nil,
+                  let index = stream["index"] as? Int, index >= 0,
+                  let width = int(stream["width"]), width > 0,
+                  let height = int(stream["height"]), height > 0 else {
+                return nil
+            }
+            selection = stream
+        }
+        return selection
+    }
+
     private struct ProbeResult {
+        var mappedVideoIndex: Int?
         var duration: Double?
         var bitRateBPS: Double?
         var width: Int?
@@ -504,16 +537,19 @@ public struct FFmpegBurner: SubtitleBurner {
             result.duration = double(format["duration"])
             result.bitRateBPS = double(format["bit_rate"])
         }
-        if let streams = dict["streams"] as? [[String: Any]],
-           let videoStream = streams.first(where: { ($0["codec_type"] as? String) == "video" }) {
-            result.width = int(videoStream["width"])
-            result.height = int(videoStream["height"])
-            result.codecName = videoStream["codec_name"] as? String
-            result.colorTransfer = videoStream["color_transfer"] as? String
-            result.colorPrimaries = videoStream["color_primaries"] as? String
-            result.colorSpace = videoStream["color_space"] as? String
-            if result.bitRateBPS == nil {
-                result.bitRateBPS = double(videoStream["bit_rate"])
+        if let streams = dict["streams"] as? [[String: Any]] {
+            let mapped = unambiguousVideoStream(in: streams)
+            result.mappedVideoIndex = mapped?["index"] as? Int
+            if let videoStream = mapped ?? streams.first(where: { ($0["codec_type"] as? String) == "video" }) {
+                result.width = int(videoStream["width"])
+                result.height = int(videoStream["height"])
+                result.codecName = videoStream["codec_name"] as? String
+                result.colorTransfer = videoStream["color_transfer"] as? String
+                result.colorPrimaries = videoStream["color_primaries"] as? String
+                result.colorSpace = videoStream["color_space"] as? String
+                if result.bitRateBPS == nil {
+                    result.bitRateBPS = double(videoStream["bit_rate"])
+                }
             }
         }
         return result

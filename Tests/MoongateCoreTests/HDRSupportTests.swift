@@ -11,6 +11,34 @@ final class HDRSupportTests: XCTestCase {
         XCTAssertFalse(plan.dropsHDR)
     }
 
+    func testBurnKeepsOptionalAudioOnlyWithAnUnambiguousVideoIndex() {
+        let old = ["-y", "-i", "my video.mkv", "-vf", "subtitles=subs.ass"]
+        XCTAssertEqual(FFmpegBurner.burnInputArgs(videoPath: "my video.mkv", videoFilter: "subtitles=subs.ass", videoIndex: 2),
+                       old + ["-map", "0:2", "-map", "0:a?"])
+        XCTAssertEqual(FFmpegBurner.burnInputArgs(videoPath: "my video.mkv", videoFilter: "subtitles=subs.ass", videoIndex: nil), old)
+    }
+
+    func testBurnProbeKeepsTheKnownPictureButDoesNotOverrideAmbiguousAutomaticSelection() throws {
+        let cover: [String: Any] = ["codec_type": "video", "index": 0, "codec_name": "mjpeg", "disposition": ["attached_pic": 1]]
+        let audio: [String: Any] = ["codec_type": "audio", "index": 1]
+        let motion: [String: Any] = ["codec_type": "video", "index": 2, "codec_name": "hevc",
+                                     "width": 1920, "height": 1080, "color_transfer": "smpte2084",
+                                     "disposition": ["attached_pic": 0, "timed_thumbnails": 0]]
+        let another: [String: Any] = ["codec_type": "video", "index": 3, "codec_name": "h264",
+                                      "width": 1280, "height": 720,
+                                      "disposition": ["attached_pic": 0, "timed_thumbnails": 0, "default": 1]]
+        let timedPreview: [String: Any] = ["codec_type": "video", "index": 3, "width": 160, "height": 90,
+                                           "disposition": ["attached_pic": 0, "timed_thumbnails": 1]]
+        let partial: [String: Any] = ["codec_type": "video", "index": 3, "height": 720]
+        let chosen = try XCTUnwrap(FFmpegBurner.unambiguousVideoStream(in: [cover, audio, motion]))
+        XCTAssertEqual(chosen["index"] as? Int, 2)
+        XCTAssertEqual(chosen["color_transfer"] as? String, "smpte2084")
+        XCTAssertNil(FFmpegBurner.unambiguousVideoStream(in: [cover, audio]))
+        XCTAssertNil(FFmpegBurner.unambiguousVideoStream(in: [cover, audio, partial]))
+        XCTAssertNil(FFmpegBurner.unambiguousVideoStream(in: [cover, motion, timedPreview]))
+        XCTAssertNil(FFmpegBurner.unambiguousVideoStream(in: [cover, motion, another]))
+    }
+
     // MARK: DynamicRange 解析
 
     func testDynamicRangeParsing() {
