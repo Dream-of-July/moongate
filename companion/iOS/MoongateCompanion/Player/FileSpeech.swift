@@ -2,11 +2,27 @@ import AVFoundation
 import MoongateRemoteCore
 import PhoneWhisper
 
-/// Decode only the saved audio track, in bounded windows. No intermediate
-/// video or audio file is created. Long quiet gaps keep their source time.
+/// Decode only the saved audio track, in bounded windows. Long quiet gaps
+/// keep their source time. A selected kept source enters only by its owned snapshot.
 enum FileSpeech {
-    static func decode(_ url: URL, model: SpeechModel, weights: URL, language: String,
+    static func decode(_ source: KeptSpeechSource, model: SpeechModel, weights: URL, language: String,
+                       stillSelected: @escaping @MainActor @Sendable () -> Bool,
                        progress: @escaping @Sendable (Double) -> Void) async throws -> [RemoteCue] {
+        try await source.withSnapshot { url in
+            guard await stillSelected() else { throw KeptSpeechSource.Failure.changed }
+            return try await decodeURL(url, model: model, weights: weights, language: language, progress: progress)
+        }
+    }
+
+    // For existing playback copies and an admitted kept source on a volume
+    // without descriptor clones. This returns ordinary cues, not custody.
+    static func decodeUnprovenLocalFile(_ url: URL, model: SpeechModel, weights: URL, language: String,
+                                   progress: @escaping @Sendable (Double) -> Void) async throws -> [RemoteCue] {
+        try await decodeURL(url, model: model, weights: weights, language: language, progress: progress)
+    }
+
+    private static func decodeURL(_ url: URL, model: SpeechModel, weights: URL, language: String,
+                                  progress: @escaping @Sendable (Double) -> Void) async throws -> [RemoteCue] {
         guard url.isFileURL else { throw RecognitionFailure.audio }
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else { throw RecognitionFailure.audio }
