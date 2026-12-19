@@ -263,7 +263,7 @@ struct DetailPage: View {
                     Divider()
                 }
                 if canShowSaved {
-                    Button(SavedSummarySheet.label(localizer.resolved), systemImage: "text.document") {
+                    Button(localizer.t(L.Summary.savedTitle), systemImage: "text.document") {
                         savedSummaryRequest = savedSummarySelection
                     }
                     if otherActions { Divider() }

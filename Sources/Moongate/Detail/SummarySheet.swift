@@ -162,11 +162,7 @@ struct SummarySheet: View {
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let folder = panel.url else { return }
         do {
-            let cueLabel: String = switch localizer.resolved {
-            case .en: "Subtitle cue"
-            case .zhHans: "字幕位置"
-            case .zhHant: "字幕位置"
-            }
+            let cueLabel = localizer.t(L.Summary.subtitleCue)
             try book.export(to: folder, title: title, sourceNote: localizer.t(L.Summary.source, document.cues.count),
                             document: document, subtitleCueLabel: cueLabel) { localizer.t($0.labelKey) }
             NSWorkspace.shared.activateFileViewerSelecting([folder.appendingPathComponent("summary.md")])
@@ -193,26 +189,10 @@ struct SavedSummarySheet: View {
 
     private var current: Bool { currentRequest() == request }
 
-    static func label(_ language: ResolvedLanguage) -> String {
-        switch language {
-        case .en: "Saved Summary"
-        case .zhHans: "已保存的总结"
-        case .zhHant: "已儲存的總結"
-        }
-    }
-
-    private func unavailable(_ language: ResolvedLanguage) -> String {
-        switch language {
-        case .en: "No readable saved summary for these subtitles."
-        case .zhHans: "当前字幕没有可读的已保存总结。"
-        case .zhHant: "目前的字幕沒有可讀的已儲存總結。"
-        }
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(Self.label(localizer.resolved)).font(.headline)
+                Text(localizer.t(L.Summary.savedTitle)).font(.headline)
                 Spacer()
                 Button(localizer.t(L.Common.close)) { dismiss() }.keyboardShortcut(.cancelAction)
             }
@@ -223,7 +203,7 @@ struct SavedSummarySheet: View {
             } else if current && loading {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Text(unavailable(localizer.resolved)).foregroundStyle(.secondary)
+                Text(localizer.t(L.Summary.savedUnavailable)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity).padding()
             }
         }

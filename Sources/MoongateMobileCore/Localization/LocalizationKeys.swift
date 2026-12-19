@@ -259,6 +259,9 @@ public enum L {
 
     public enum Summary {
         public static let title = "L.Summary.Title"
+        public static let savedTitle = "L.Summary.SavedTitle"
+        public static let savedUnavailable = "L.Summary.SavedUnavailable"
+        public static let subtitleCue = "L.Summary.SubtitleCue"
         public static let generate = "L.Summary.Generate"
         public static let consent = "L.Summary.Consent"
         public static let serviceChanged = "L.Summary.ServiceChanged"
