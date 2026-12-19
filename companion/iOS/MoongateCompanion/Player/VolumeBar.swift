@@ -2,8 +2,8 @@ import AVFoundation
 import MediaPlayer
 import SwiftUI
 
-/// Each layout reserves a slot. The actual system control belongs to PlayerPage,
-/// so an idle toolbar or a rotation never replaces the active volume view.
+/// Each layout keeps its existing slot. The player owns the native control
+/// only while that slot is visible.
 struct VolumeSlot: View {
     var visible = true
     let activity: ControlsActivity
@@ -43,8 +43,8 @@ extension View {
     }
 }
 
-/// The same volume view provides the feedback for hardware buttons. While the
-/// toolbar is resting, reveal only its volume slot, without moving the picture.
+/// Keep the app volume rail in its existing slot. When the controls rest,
+/// leave hardware volume feedback to iOS; never reveal a separate rail.
 private struct VolumeBar: View {
     let compact: Bool
     let placed: Bool
@@ -56,12 +56,9 @@ private struct VolumeBar: View {
     @Environment(\.scenePhase) private var scene
     @State private var pressed = false
     @State private var holdingControls = false
-    @State private var feedback = false
-    @State private var endFeedback: Task<Void, Never>?
+    private var shown: Bool { placed && controlsVisible && scene == .active }
 
-    private var shown: Bool { placed && (controlsVisible || feedback || pressed) }
-
-    private var backdropVisible: Bool { shown && (compact || !controlsVisible) }
+    private var backdropVisible: Bool { shown && compact }
 
     var body: some View {
         HStack(spacing: compact ? 10 : 12) {
@@ -83,10 +80,9 @@ private struct VolumeBar: View {
         }
         .accessibilityHidden(!shown)
         .allowsHitTesting(shown)
-        .onChange(of: placed) { if !placed { clearFeedback() } }
-        .onChange(of: scene) { if scene != .active { clearFeedback() } }
-        .onChange(of: compact) { clearFeedback() }
-        .onDisappear { clearFeedback() }
+        .onChange(of: shown) { if !shown { clearTouch() } }
+        .onChange(of: compact) { clearTouch() }
+        .onDisappear { clearTouch() }
     }
 
     private var fade: Animation? { reduceMotion ? nil : .easeOut(duration: shown ? 0.12 : 0.22) }
@@ -110,26 +106,15 @@ private struct VolumeBar: View {
         guard pressed != down else { return }
         pressed = down
         if down {
-            endFeedback?.cancel()
-            holdingControls = controlsVisible
-            if holdingControls { activity.menu(true) }
-        } else if holdingControls {
-            holdingControls = false
-            feedback = false
-            activity.menu(false)
-        } else if cancelled || controlsVisible {
-            feedback = false
+            guard shown else { pressed = false; return }
+            holdingControls = true
+            activity.menu(true)
         } else {
-            // The user grabbed the transient rail. Keep the rest of the
-            // toolbar asleep and start the timeout when the drag ends.
-            outputChanged()
+            clearTouch()
         }
     }
 
-    private func clearFeedback() {
-        endFeedback?.cancel()
-        endFeedback = nil
-        feedback = false
+    private func clearTouch() {
         pressed = false
         if holdingControls {
             holdingControls = false
@@ -138,20 +123,8 @@ private struct VolumeBar: View {
     }
 
     private func outputChanged() {
-        guard placed, !pressed, scene == .active else { return }
-        endFeedback?.cancel()
-        if controlsVisible {
-            feedback = false
-            activity.interacted()
-            return
-        }
-        feedback = true
-        endFeedback = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(1400))
-            guard !Task.isCancelled else { return }
-            feedback = false
-            endFeedback = nil
-        }
+        guard shown, !pressed else { return }
+        activity.interacted()
     }
 }
 
@@ -176,9 +149,10 @@ private struct VolumeControl: UIViewRepresentable {
     }
 
     final class Host: UIView {
-        private let volume = MPVolumeView()
+        private var volume: MPVolumeView?
         private weak var slider: UISlider?
         private var observation: NSKeyValueObservation?
+        private var railID: UUID?
         private var trackingTouch = false
         private var shown = false
         private var active = false
@@ -191,15 +165,7 @@ private struct VolumeControl: UIViewRepresentable {
         override init(frame: CGRect) {
             super.init(frame: frame)
             setContentHuggingPriority(.defaultLow, for: .horizontal)
-            // Set the image *before* mounting. A route change can create a
-            // replacement slider before the next layout of this wrapper.
-            let blank = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 7)).image { _ in }
-            for state: UIControl.State in [.normal, .highlighted, .disabled, .focused] {
-                volume.setVolumeThumbImage(blank, for: state)
-            }
-            volume.tintColor = .white
-            volume.showsVolumeSlider = true
-            // Fade the drawing, never the MPVolumeView or its ancestors.
+            // Fade the visible drawing without moving the reserved slot.
             reveal.backgroundColor = UIColor.white.cgColor
             accessibilityElementsHidden = true
             reveal.opacity = 0
@@ -213,8 +179,6 @@ private struct VolumeControl: UIViewRepresentable {
             hint.textColor = .secondaryLabel
             hint.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             addSubview(hint)
-            #else
-            addSubview(volume)
             #endif
             NotificationCenter.default.addObserver(self, selector: #selector(routeChanged),
                                                     name: AVAudioSession.routeChangeNotification, object: nil)
@@ -224,26 +188,62 @@ private struct VolumeControl: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            observation = nil
-            recheck?.cancel()
-            guard window != nil else {
-                interruptTouch()
+            updateVolumeOwnership()
+        }
+
+        private static func ownsRail(shown: Bool, active: Bool, attached: Bool) -> Bool {
+            shown && active && attached
+        }
+
+        private func updateVolumeOwnership() {
+            let wantsRail = Self.ownsRail(shown: shown, active: active, attached: window != nil)
+            #if !targetEnvironment(simulator)
+            if wantsRail {
+                guard volume == nil else { return }
+                let volume = MPVolumeView()
+                // Set the image before mounting, including after a wake.
+                let blank = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 7)).image { _ in }
+                for state: UIControl.State in [.normal, .highlighted, .disabled, .focused] {
+                    volume.setVolumeThumbImage(blank, for: state)
+                }
+                volume.tintColor = .white
+                volume.showsVolumeSlider = true
+                self.volume = volume
+                addSubview(volume)
+                let id = UUID()
+                railID = id
+                refreshLayout()
+                observation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.old, .new]) { [weak self] _, change in
+                    guard change.oldValue != change.newValue else { return }
+                    Task { @MainActor [weak self] in
+                        guard let self, self.railID == id, !self.trackingTouch,
+                              Self.ownsRail(shown: self.shown, active: self.active, attached: self.window != nil)
+                        else { return }
+                        // Visible controls may stay awake; never wake hidden controls.
+                        self.outputChanged()
+                    }
+                }
                 return
             }
-            refreshLayout()
-            observation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.old, .new]) { [weak self] _, change in
-                guard change.oldValue != change.newValue else { return }
-                Task { @MainActor [weak self] in
-                    guard let self, self.window != nil, self.active, !self.trackingTouch else { return }
-                    // Feedback only. The system slider already owns the reading.
-                    self.outputChanged()
-                }
-            }
+            #endif
+            discardVolumeRail()
+        }
+
+        private func discardVolumeRail() {
+            railID = nil
+            observation = nil
+            recheck?.cancel()
+            recheck = nil
+            interruptTouch()
+            slider?.removeTarget(self, action: nil, for: .allEvents)
+            slider = nil
+            volume?.removeFromSuperview()
+            volume = nil
         }
 
         @objc nonisolated private func routeChanged() {
             Task { @MainActor [weak self] in
-                guard let self, self.window != nil else { return }
+                guard let self, self.railID != nil else { return }
                 self.interruptTouch()
                 self.refreshLayout()
             }
@@ -254,10 +254,11 @@ private struct VolumeControl: UIViewRepresentable {
             // A route transition can replace the slider after didMoveToWindow.
             // Recheck briefly, without polling while the player is idle.
             recheck?.cancel()
+            guard let id = railID else { return }
             recheck = Task { @MainActor [weak self] in
                 for delay in [16, 64, 240, 680] {
                     try? await Task.sleep(for: .milliseconds(delay))
-                    guard !Task.isCancelled, let self, self.window != nil else { return }
+                    guard !Task.isCancelled, let self, self.railID == id, self.window != nil else { return }
                     self.setNeedsLayout()
                     self.layoutIfNeeded()
                 }
@@ -265,15 +266,14 @@ private struct VolumeControl: UIViewRepresentable {
         }
 
         func configure(shown: Bool, compact: Bool, active: Bool, reduced: Bool) {
-            if compact != self.compact || !shown { interruptTouch() }
+            if compact != self.compact { interruptTouch() }
+            let animates = self.shown != shown
             self.compact = compact
-            accessibilityElementsHidden = !shown || !active
-            if self.active != active {
-                self.active = active
-                if active { refreshLayout() } else { interruptTouch() }
-            }
-            guard self.shown != shown else { return }
             self.shown = shown
+            self.active = active
+            accessibilityElementsHidden = !shown || !active
+            updateVolumeOwnership()
+            guard animates else { return }
             let from = reveal.presentation()?.opacity ?? reveal.opacity
             let to: Float = shown ? 1 : 0
             reveal.removeAnimation(forKey: "visibility")
@@ -297,6 +297,7 @@ private struct VolumeControl: UIViewRepresentable {
             CATransaction.setDisableActions(true)
             defer { CATransaction.commit() }
             reveal.frame = bounds.insetBy(dx: -8, dy: 0)
+            guard let volume else { return }
             volume.bounds = CGRect(origin: .zero, size: bounds.size)
             volume.center = CGPoint(x: bounds.midX, y: bounds.midY)
             volume.layoutIfNeeded()
@@ -329,7 +330,7 @@ private struct VolumeControl: UIViewRepresentable {
 
         override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
             guard active, shown, bounds.contains(point), isUserInteractionEnabled else { return nil }
-            guard let slider, slider.isDescendant(of: volume), slider.isEnabled else { return nil }
+            guard let volume, let slider, slider.isDescendant(of: volume), slider.isEnabled else { return nil }
             var node: UIView? = slider
             while let view = node, view !== self {
                 guard !view.isHidden, view.isUserInteractionEnabled, view.alpha > 0.01 else { return nil }
@@ -339,7 +340,7 @@ private struct VolumeControl: UIViewRepresentable {
         }
 
         @objc private func began() {
-            guard !trackingTouch else { return }
+            guard railID != nil, !trackingTouch else { return }
             trackingTouch = true
             touch(true, false)
         }
