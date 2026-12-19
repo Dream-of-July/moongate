@@ -294,10 +294,10 @@ struct SummaryReader: View {
         let sections = summary.sections.filter { $0.chapter != nil }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
-                Text(title).font(.largeTitle.bold())
+                Text(title).font(.largeTitle.bold()).accessibilityHeading(.h1)
                 Text(localizer.t(L.Summary.source, document.cues.count)).foregroundStyle(.secondary)
                 Text(summary.overview).font(.title3).textSelection(.enabled)
-                Text(localizer.t(L.Summary.map)).font(.title2.bold())
+                Text(localizer.t(L.Summary.map)).font(.title2.bold()).accessibilityHeading(.h2)
                 SummaryDiagram(diagram: summary.diagram)
                 ForEach(sections, id: \.first) { section in
                     if let chapter = section.chapter {
@@ -313,7 +313,7 @@ struct SummaryReader: View {
                 ForEach(sections.indices, id: \.self) { index in
                     if let chapter = sections[index].chapter {
                         Divider()
-                        Text(chapter.title).font(.title2.bold())
+                        Text(chapter.title).font(.title2.bold()).accessibilityHeading(.h2)
                         if frames.indices.contains(index), let image = NSImage(data: frames[index]) {
                             Button { seek(chapter.frameCue) } label: {
                                 Image(nsImage: image).resizable().scaledToFit()
