@@ -27,10 +27,15 @@ uid="$(/usr/bin/id -u)"
 automation="$(command -v automationmodetool)" || hold 'no provider automation status tool'
 "$automation" 2>/dev/null | /usr/bin/grep -F 'DOES NOT REQUIRE' >/dev/null ||
   hold 'existing provider UI automation authorization was not verified'
-# Compare the complete documented line; the marker preserves every trailing newline.
+# Keep the exact admission check; only expose fixed diagnostic labels.
 sip="$(/usr/bin/csrutil status 2>/dev/null && printf x)" || hold 'could not read System Integrity Protection status'
-[[ "$sip" == $'System Integrity Protection status: enabled.\nx' ]] ||
-  hold 'stock System Integrity Protection was not verified'
+case "$sip" in
+  $'System Integrity Protection status: enabled.\nx') ;;
+  $'System Integrity Protection status: disabled.\n'*) hold 'runner reported System Integrity Protection disabled' ;;
+  $'System Integrity Protection status: unknown.'*|$'System Integrity Protection status: unknown ('*) hold 'runner reported unknown System Integrity Protection configuration' ;;
+  $'System Integrity Protection status: enabled.\n'*) hold 'runner reported System Integrity Protection enabled with unexpected output format' ;;
+  *) hold 'runner returned unrecognized System Integrity Protection status' ;;
+esac
 gatekeeper="$(/usr/sbin/spctl --status 2>/dev/null && printf x)" || hold 'could not read Gatekeeper status'
 [[ "$gatekeeper" == $'assessments enabled\nx' ]] ||
   hold 'stock Gatekeeper assessment was not verified'
