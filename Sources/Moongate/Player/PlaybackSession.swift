@@ -405,6 +405,7 @@ final class PlaybackSession {
         viewIsAttached = true
         addTimeObserver()
         startSoftwarePictureIfReady()
+        if decodesInSoftware, pendingStart == nil { beginPlaybackIfAsked() }
     }
 
     /// The picture left the screen: stop and stop following.
@@ -486,10 +487,12 @@ final class PlaybackSession {
             playsAfterStart = true
             // An interrupted seek is retried only by another Play request.
             if itemIsReady { seekToPendingStart() }
-        } else if holdsPlaybackForPicture {
+        } else if decodesInSoftware {
+            // A live picture hold already owns this play request.
+            guard heldSeekTarget == nil else { return }
             playsAfterStart = true
-        } else if heldSeekTarget == nil {
-            // A seek held for the picture plays on by itself.
+            beginPlaybackIfAsked()
+        } else {
             player.play()
         }
     }
@@ -571,13 +574,13 @@ final class PlaybackSession {
 
     /// `start`: where playback starts, when a seek there may still be under way.
     private func beginPlaybackIfAsked(at start: Double? = nil) {
-        guard playsAfterStart, !holdsPlaybackForPicture else { return }
+        guard playsAfterStart, !holdsPlaybackForPicture, let player, heldSeekTarget == nil else { return }
+        if decodesInSoftware, !viewIsAttached || !itemIsReady { return }
         playsAfterStart = false
-        guard let player, heldSeekTarget == nil else { return }
         // A picture the app draws is decoded from the keyframe before the
-        // start: the sound waits for it, as for a seek while playing.
+        // start: the sound waits for evidence that a picture was queued.
         let start = start ?? currentTime
-        if decodesInSoftware, viewIsAttached,
+        if decodesInSoftware,
            !(shownPicture.map { Self.pictureShows(start, from: $0.start, to: $0.end) } ?? false) {
             holdForPicture(at: start, player: player)
         } else {
@@ -1364,8 +1367,9 @@ extension PlaybackSession {
 
     // MARK: Seeking while playing
 
-    /// Holds the player at rate 0 for the seek to `target`; it plays on once
-    /// the new picture is up, or after `heldSeekTimeout`.
+    /// Holds the player at rate 0 for the seek to `target`. Keep the ordinary
+    /// timeout recovery for a running renderer, but never start with no queued
+    /// picture at all after the software fallback has already admitted the file.
     private func holdForPicture(at target: Double, player: AVPlayer) {
         heldSeekGeneration += 1
         heldSeekTarget = target
@@ -1374,11 +1378,24 @@ extension PlaybackSession {
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.heldSeekTimeout))
             guard let self, generation == self.heldSeekGeneration else { return }
-            self.releaseHeldSeek(playing: true)
+            if Self.softwarePictureTimeoutRequiresFallback(
+                decodesInSoftware: self.decodesInSoftware, viewIsAttached: self.viewIsAttached,
+                hasQueuedPicture: self.shownPicture != nil
+            ) {
+                self.softwarePlaybackFailed("no software frame queued before the playback deadline")
+            } else {
+                self.releaseHeldSeek(playing: true)
+            }
         }
     }
 
-    /// The renderer shows the picture that starts at `start` and ends at `end`.
+    static func softwarePictureTimeoutRequiresFallback(
+        decodesInSoftware: Bool, viewIsAttached: Bool, hasQueuedPicture: Bool
+    ) -> Bool {
+        decodesInSoftware && viewIsAttached && !hasQueuedPicture
+    }
+
+    /// The renderer has reported queue evidence for the interval.
     func pictureIsCurrent(from start: Double, to end: Double) {
         shownPicture = (start, end)
         guard let heldSeekTarget, Self.pictureShows(heldSeekTarget, from: start, to: end) else { return }
