@@ -21,6 +21,28 @@ When running the module from the repository root, set:
 PYTHONPATH=tools/subtitle_timing_eval
 ```
 
+### Source clock smoke (no download or ASR)
+
+```bash
+PYTHONPATH=tools/subtitle_timing_eval python3 -m subtitle_timing_eval.source_clock_fixture
+PYTHONPATH=tools/subtitle_timing_eval python3 -m subtitle_timing_eval.source_clock_fixture --require-stock-clock
+```
+
+Requires `ffmpeg` and `ffprobe`. The in-memory fixture independently probes a
+tiny video and two stereo 48 kHz tracks with distinct channel markers, then
+measures the 16 kHz mono output of the stock extraction arguments. It covers
+zero and positive relative audio PTS, a nonzero container origin, and a gap
+within an audio stream. It reports signed start/end errors, median/P90/P95 and
+counts within 2, 250, 500, and 1000 ms against known marker identities. The
+zero-offset route and the explicitly mapped timestamp-aware comparison are
+controls. The latter is **not** a proposed production filter.
+
+Ordinary invocation checks the fixture controls. `--require-stock-clock`
+fails if the stock profile is not within 2 ms for every marker. The current
+stock profile loses the 200 ms leading audio offset and the later 400 ms gap
+on the first track. The tool does not prove which track the native player
+audibly selects, recognition/word accuracy, or subtitle-render timing.
+
 ## Workflow
 
 Generate a manifest-driven runbook first:
