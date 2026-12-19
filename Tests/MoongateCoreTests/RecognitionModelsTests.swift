@@ -18,6 +18,81 @@ final class RecognitionModelsTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    func testReviewedSwitchPersistsOnlySelectionAndKeepsOldModelAndOtherPreferences() throws {
+        let preferences = directory.appendingPathComponent("settings.json")
+        let oldModel = directory.appendingPathComponent("old.bin")
+        let newModel = directory.appendingPathComponent("new.bin")
+        try Data([0]).write(to: oldModel)
+        try Data([1]).write(to: newModel)
+        var current = AppSettings()
+        current.localASRModelID = "old"
+        current.localASRModelPath = oldModel.path
+        current.localASREnabled = true
+        current.translationModel = "keep-existing"
+        try current.saveExcludingCredentials(supportDirectory: directory, settingsFileURL: preferences)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: preferences)) as? [String: Any])
+        json["futurePreference"] = "preserved"
+        try JSONSerialization.data(withJSONObject: json).write(to: preferences)
+
+        current.aiAuthToken = "memory-only synthetic test token"
+        let changed = try current.committingReviewedASRSelection(
+            modelID: "new", modelPath: newModel.path, supportDirectory: directory, settingsFileURL: preferences
+        )
+
+        let written = try Data(contentsOf: preferences)
+        let persisted = try JSONDecoder().decode(AppSettings.self, from: written)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: written) as? [String: Any])
+        XCTAssertEqual(persisted.localASRModelID, "new")
+        XCTAssertEqual(persisted.localASRModelPath, newModel.path)
+        XCTAssertEqual(persisted.translationModel, "keep-existing")
+        XCTAssertEqual(object["futurePreference"] as? String, "preserved")
+        XCTAssertEqual(changed.aiAuthToken, current.aiAuthToken)
+        XCTAssertTrue(persisted.credentialValues.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: oldModel), Data([0]))
+    }
+
+    func testReviewedSwitchDoesNotCommitMissingStaleLegacyOrRejectedWrites() throws {
+        let preferences = directory.appendingPathComponent("settings.json")
+        var current = AppSettings()
+        current.localASRModelID = "old"
+        current.localASRModelPath = "/fixture/old.bin"
+        current.localASREnabled = true
+        XCTAssertThrowsError(try current.committingReviewedASRSelection(
+            modelID: "new", modelPath: "/fixture/new.bin", supportDirectory: directory, settingsFileURL: preferences
+        ))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: preferences.path))
+        var platform = current
+        platform.subtitleRecognitionMode = .platformOnly
+        XCTAssertEqual(try platform.committingReviewedASRSelection(
+            modelID: "new", modelPath: "/fixture/new.bin", supportDirectory: directory, settingsFileURL: preferences
+        ), platform)
+
+        try current.saveExcludingCredentials(supportDirectory: directory, settingsFileURL: preferences)
+        let safe = try Data(contentsOf: preferences)
+        XCTAssertThrowsError(try current.committingReviewedASRSelection(
+            modelID: "new", modelPath: "/fixture/new.bin", supportDirectory: directory, settingsFileURL: preferences,
+            write: { _, _, _ in throw CocoaError(.fileWriteNoPermission) }
+        ))
+        XCTAssertEqual(try Data(contentsOf: preferences), safe)
+        XCTAssertEqual(current.localASRModelID, "old")
+
+        var stale = current
+        stale.localASRModelID = "other selection"
+        XCTAssertThrowsError(try stale.committingReviewedASRSelection(
+            modelID: "new", modelPath: "/fixture/new.bin", supportDirectory: directory, settingsFileURL: preferences
+        ))
+        XCTAssertEqual(try Data(contentsOf: preferences), safe)
+
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: safe) as? [String: Any])
+        legacy["aiAuthToken"] = "legacy synthetic fixture"
+        let legacyBytes = try JSONSerialization.data(withJSONObject: legacy)
+        try legacyBytes.write(to: preferences)
+        XCTAssertThrowsError(try current.committingReviewedASRSelection(
+            modelID: "new", modelPath: "/fixture/new.bin", supportDirectory: directory, settingsFileURL: preferences
+        ))
+        XCTAssertEqual(try Data(contentsOf: preferences), legacyBytes)
+    }
+
     // MARK: - The merged list
 
     func testAnIdListedTwiceKeepsItsFirstEntryInsteadOfStoppingTheApp() throws {
