@@ -72,7 +72,7 @@ struct ControlsActivity {
 @Observable @MainActor final class PlayerReading {
     enum Page: Identifiable {
         case transcript(RemoteSubtitles)
-        case summary(RemoteSubtitles?)
+        case summary(RemoteSubtitles?, PlayerSummaryCaptionRoute?)
 
         var id: String {
             switch self {
@@ -84,6 +84,11 @@ struct ControlsActivity {
 
     var page: Page?
 
+    func showSummary(on controller: PlayerController) {
+        let track = controller.hasFullTranscript ? controller.subtitles : nil
+        page = .summary(track, PlayerSummaryCaptionRoute(controller, track: track))
+    }
+
     static func jump(to seconds: Double, on controller: PlayerController) {
         guard seconds.isFinite, seconds >= 0 else { return }
         // play() can reset a finished video to zero. Seek after that reset.
@@ -92,12 +97,79 @@ struct ControlsActivity {
     }
 }
 
+/// A caption jump within this already playing item, not a witness that
+/// a summary image came from this recording or that .original is raw media.
+@MainActor
+final class PlayerSummaryCaptionRoute {
+    enum Owner { case screen, docked }
+
+    private weak var controller: PlayerController?
+    private weak var item: AVPlayerItem?
+    private let identity: SummaryCaptionPlaybackIdentity
+    private let owner: Owner
+
+    init?(_ controller: PlayerController, track: RemoteSubtitles?, owner: Owner = .screen) {
+        guard let track, let edition = controller.transcript, edition.subtitles == track,
+              let item = Self.readyLocalItem(controller, owner: owner) else { return nil }
+        self.controller = controller
+        self.item = item
+        self.owner = owner
+        identity = .init(controller: ObjectIdentifier(controller), playerItem: ObjectIdentifier(item), edition: edition.id)
+    }
+
+    func selectedTrack(on controller: PlayerController) -> RemoteSubtitles? {
+        verifiedSelection(on: controller)?.track
+    }
+
+    private func verifiedSelection(on controller: PlayerController)
+        -> (item: AVPlayerItem, track: RemoteSubtitles, identity: SummaryCaptionPlaybackIdentity)? {
+        guard self.controller === controller, let item,
+              Self.readyLocalItem(controller, owner: owner) === item, let edition = controller.transcript else { return nil }
+        let current = SummaryCaptionPlaybackIdentity(
+            controller: ObjectIdentifier(controller), playerItem: ObjectIdentifier(item), edition: edition.id
+        )
+        guard current == identity else { return nil }
+        return (item, edition.subtitles, current)
+    }
+
+    func destination(_ cue: RemoteSummary.CueReference, on controller: PlayerController) -> Double? {
+        guard let (item, track, current) = verifiedSelection(on: controller),
+              controller.duration.isFinite, controller.duration > 0,
+              controller.intendsToPlay || controller.currentTime < controller.duration - 1 else { return nil }
+        // The existing seek clips the last half-second. Don't promise a cue
+        // destination that would hit that clamp or the native item's endpoint.
+        let nativeEnd = item.duration.seconds
+        guard nativeEnd.isFinite, cue.start < nativeEnd else { return nil }
+        return identity.destination(for: cue, current: current, track: track,
+                                    lastSeekableTime: max(0, controller.duration - 0.5))
+    }
+
+    private static func readyLocalItem(_ controller: PlayerController, owner: Owner) -> AVPlayerItem? {
+        let presenter = PlayerPresenter.shared
+        switch owner {
+        case .screen:
+            guard presenter.controller === controller else { return nil }
+        case .docked:
+            guard presenter.controller == nil, presenter.docked === controller,
+                  !controller.isPictureInPictureActive else { return nil }
+        }
+        guard controller.stream == nil,
+              controller.file.role == .original, !controller.isPreparing, controller.failure == nil,
+              controller.hasFullTranscript, let item = controller.player.currentItem, item.status == .readyToPlay,
+              let url = (item.asset as? AVURLAsset)?.url, url.isFileURL,
+              url == controller.summaryMedia else { return nil }
+        return item
+    }
+}
+
 private struct PlayerPage: View {
     @State private var reading = PlayerReading()
+    @State private var summaryOwnerMounted = false
     @Bindable var controller: PlayerController
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.verticalSizeClass) private var heightClass
     @State private var controlsVisible = true
@@ -114,6 +186,7 @@ private struct PlayerPage: View {
     /// (false). Rotation goes back to the phone once the screen has turned
     /// and the phone is held the same way, so it never flips straight back.
     @State private var lockedLandscape: Bool?
+    @State private var rotationRequest: UUID?
     /// The first tap of a possible double tap and whether the controls
     /// showed before it, so a double tap leaves them as they were.
     @State private var lastTap: (date: Date, controlsWereVisible: Bool)?
@@ -215,8 +288,21 @@ private struct PlayerPage: View {
                 releaseLockIfSettled(landscape: landscape)
             }
         }
-        .onAppear { showControls() }
-        .onDisappear { hideTask?.cancel() }
+        .onAppear {
+            summaryOwnerMounted = true
+            showControls()
+        }
+        .onDisappear {
+            summaryOwnerMounted = false
+            pauseControlClock()
+            rotationRequest = nil
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, controlSurfaceActive { showControls() } else { pauseControlClock() }
+        }
+        .onChange(of: controller.isPictureInPictureActive) {
+            if controlSurfaceActive { showControls() } else { pauseControlClock() }
+        }
         .onChange(of: controller.intendsToPlay) { _, playing in
             if playing { scheduleHide() } else { showControls(autoHide: false) }
         }
@@ -245,9 +331,31 @@ private struct PlayerPage: View {
                     }
             }
             .presentationBackground(Color.black)
-        case let .summary(subtitles):
-            PhoneSummaryPage(item: controller.item, subtitles: subtitles, media: controller.summaryMedia, play: jump)
+        case let .summary(subtitles, route):
+            PhoneSummaryPage(item: controller.item, subtitles: subtitles, media: controller.summaryMedia,
+                             currentExportTrack: { controller.hasFullTranscript ? controller.subtitles : nil }, play: jump,
+                             pictureCaptionControl: route.map { route in
+                SummaryPictureCaptionControl(
+                    canJump: { pictureCaptionDestination($0, route: route) != nil },
+                    jump: { cue in
+                        guard let seconds = pictureCaptionDestination(cue, route: route) else { return }
+                        jump(seconds)
+                    }
+                )
+            }, currentReadingTrack: {
+                guard summaryOwnerMounted, PlayerPresenter.shared.controller === controller,
+                      controller.hasFullTranscript else { return nil }
+                return controller.subtitles
+            })
         }
+    }
+
+    private func pictureCaptionDestination(
+        _ cue: RemoteSummary.CueReference, route: PlayerSummaryCaptionRoute
+    ) -> Double? {
+        guard summaryOwnerMounted, case let .summary(_, activeRoute)? = reading.page,
+              activeRoute === route else { return nil }
+        return route.destination(cue, on: controller)
     }
 
     private func jump(_ seconds: Double) {
@@ -306,23 +414,7 @@ private struct PlayerPage: View {
                     }
                     if !controller.isPreparing, controller.failure == nil, !controller.isPictureInPictureActive {
                         ForEach(Array(controller.screenLabels.enumerated()), id: \.offset) { _, label in
-                            let center = CGPoint(x: picture.minX + (label.x + label.width / 2) * picture.width,
-                                                 y: picture.minY + (label.y + label.height / 2) * picture.height)
-                            if shown.contains(center) {
-                                let w = min(shown.width, max(48, picture.width * label.width + 10))
-                                let h = min(shown.height, max(19, picture.height * label.height + 5))
-                                Text(verbatim: label.text)
-                                    .font(.system(size: max(11, picture.height * label.height * (label.text.contains("\n") ? 0.4 : 0.76)), weight: .semibold))
-                                    .lineLimit(2).minimumScaleFactor(0.7)
-                                    .multilineTextAlignment(.center)
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 4)
-                                    .frame(width: w, height: h)
-                                    .background(.black.opacity(0.8), in: .rect(cornerRadius: 4))
-                                    .position(x: min(shown.maxX - w/2, max(shown.minX + w/2, center.x)),
-                                              y: min(shown.maxY - h/2, max(shown.minY + h/2, center.y)))
-                                    .allowsHitTesting(false)
-                            }
+                            screenLabel(label, picture: picture, shown: shown)
                         }
                     }
                     SubtitleLayer(
@@ -401,6 +493,33 @@ private struct PlayerPage: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stageWidth = $0 }
     }
 
+    @ViewBuilder
+    private func screenLabel(_ label: RemoteScreenLabel, picture: CGRect, shown: CGRect) -> some View {
+        let centerX = picture.minX + CGFloat(label.x + label.width / 2) * picture.width
+        let centerY = picture.minY + CGFloat(label.y + label.height / 2) * picture.height
+        let center = CGPoint(x: centerX, y: centerY)
+        if shown.contains(center) {
+            let labelHeight = picture.height * CGFloat(label.height)
+            let width = min(shown.width, max(48, picture.width * CGFloat(label.width) + 10))
+            let height = min(shown.height, max(19, labelHeight + 5))
+            let scale: CGFloat = label.text.contains("\n") ? 0.4 : 0.76
+            let pointSize = max(11, labelHeight * scale)
+            let x = min(shown.maxX - width / 2, max(shown.minX + width / 2, center.x))
+            let y = min(shown.maxY - height / 2, max(shown.minY + height / 2, center.y))
+            Text(verbatim: label.text)
+                .font(.system(size: pointSize, weight: .semibold))
+                .lineLimit(2)
+                .minimumScaleFactor(0.7)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 4)
+                .frame(width: width, height: height)
+                .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 4))
+                .position(x: x, y: y)
+                .allowsHitTesting(false)
+        }
+    }
+
     /// The lowest the last subtitle line may sit: the Mac's 5 % margin, at
     /// least 16 pt above the home indicator, and sideways above the
     /// timeline while the controls show (upright no control sits on the
@@ -417,6 +536,7 @@ private struct PlayerPage: View {
     /// double tap puts them back as they were before the first, so
     /// skipping never flips them.
     private func tapped() {
+        guard controlSurfaceActive else { return }
         // A tap reaching the picture means no menu is open (closing one
         // takes the tap), whatever the last word from the menus was.
         isMenuOpen = false
@@ -431,6 +551,7 @@ private struct PlayerPage: View {
     }
 
     private func skipFromDoubleTap(at location: CGPoint) {
+        guard controlSurfaceActive else { return }
         let forward = location.x > stageWidth / 2
         controller.skip(by: forward ? 10 : -10)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -444,6 +565,18 @@ private struct PlayerPage: View {
 
     // MARK: Controls visibility
 
+    private var controlSurfaceActive: Bool {
+        scenePhase == .active && !controller.isPictureInPictureActive &&
+            PlayerPresenter.shared.controller === controller
+    }
+
+    private func pauseControlClock() {
+        hideTask?.cancel()
+        hideTask = nil
+        isMenuOpen = false
+        lastTap = nil
+    }
+
     private func toggleControls() {
         if controlsVisible && controller.intendsToPlay && !voiceOver {
             hideControls()
@@ -454,11 +587,12 @@ private struct PlayerPage: View {
 
     private func hideControls() {
         hideTask?.cancel()
-        guard !voiceOver else { return }
+        guard controlSurfaceActive, !voiceOver else { return }
         withAnimation(fade) { controlsVisible = false }
     }
 
     private func showControls(autoHide: Bool = true) {
+        guard controlSurfaceActive else { return }
         if !controlsVisible { withAnimation(fade) { controlsVisible = true } }
         if autoHide { scheduleHide() } else { hideTask?.cancel() }
     }
@@ -475,10 +609,11 @@ private struct PlayerPage: View {
     /// VoiceOver is on (it needs them where it found them).
     private func scheduleHide() {
         hideTask?.cancel()
-        guard !voiceOver, !isMenuOpen else { return }
+        guard controlSurfaceActive, !voiceOver, !isMenuOpen else { return }
         hideTask = Task {
             try? await Task.sleep(for: Self.hideDelay)
-            guard !Task.isCancelled, controller.intendsToPlay, controller.scrubTime == nil,
+            guard !Task.isCancelled, controlSurfaceActive, !voiceOver,
+                  controller.intendsToPlay, controller.scrubTime == nil,
                   controller.failure == nil, !isMenuOpen else { return }
             withAnimation(fade) { controlsVisible = false }
         }
@@ -516,12 +651,22 @@ private struct PlayerPage: View {
     /// with the phone held the other way or rotation locked, then asks for
     /// the turn. When the system refuses, rotation goes back to the phone.
     private func rotate(to mask: UIInterfaceOrientationMask) {
-        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+        guard controlSurfaceActive, PlayerPresenter.shared.controller === controller,
+              let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive && $0.windows.contains(where: \.isKeyWindow) })
+        else { return }
+        let request = UUID()
+        rotationRequest = request
         lockedLandscape = mask.contains(.landscapeLeft) || mask.contains(.landscapeRight)
         OrientationLock.set(mask)
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
             Logger.player.error("Turning the player failed: \(error.localizedDescription, privacy: .public)")
-            Task { @MainActor in PlayerPage.releaseLock() }
+            Task { @MainActor in
+                guard rotationRequest == request, PlayerPresenter.shared.controller === controller else { return }
+                rotationRequest = nil
+                lockedLandscape = nil
+                PlayerPage.releaseLock()
+            }
         }
     }
 
@@ -529,10 +674,12 @@ private struct PlayerPage: View {
     /// and the phone agrees (or lies flat): turning the phone then works
     /// both ways again.
     private func releaseLockIfSettled(landscape: Bool) {
-        guard let locked = lockedLandscape, locked == landscape else { return }
+        guard controlSurfaceActive, PlayerPresenter.shared.controller === controller,
+              let locked = lockedLandscape, locked == landscape else { return }
         let device = UIDevice.current.orientation
         let agrees = device.isLandscape ? landscape : (device.isPortrait ? !landscape : true)
         guard agrees else { return }
+        rotationRequest = nil
         lockedLandscape = nil
         Self.releaseLock()
     }

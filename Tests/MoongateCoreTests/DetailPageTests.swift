@@ -383,10 +383,30 @@ final class DetailPageTests: XCTestCase {
         // TV3b: both carry the row they came from, for the player's Up Next.
         // A home card plays when it can and otherwise opens the video's page (D1); the rule
         // itself is BrowseModel.activate's (HomeFocusTests).
-        XCTAssertTrue(shell.contains("browse.activate(id, upNext: layout.upNextOrder(containing: id))"),
+        func section(_ source: String, after opening: String, before closing: String) throws -> Substring {
+            let start = try XCTUnwrap(source.range(of: opening))
+            let end = try XCTUnwrap(source.range(of: closing, range: start.upperBound..<source.endIndex))
+            return source[start.upperBound..<end.lowerBound]
+        }
+        let content = try section(shell, after: "private func content(_ browse: BrowseModel) -> some View {",
+                                  before: "\n    }")
+        let homeCall = try section(String(content), after: "if showsHome {", before: "\n        } else {")
+        let homeArguments = try section(String(homeCall), after: "HomeView(", before: "\n            )")
+        let click = try section(String(homeArguments), after: "open: { id in", before: "\n                },")
+        let openClear = try XCTUnwrap(click.range(of: "browse.invalidateHomeKeyboardReturn()"))
+        let pendingOpen = try XCTUnwrap(click.range(of: "if let entry = adds.entry(id) {"))
+        let existingOpen = try XCTUnwrap(click.range(of: "} else {", range: pendingOpen.upperBound..<click.endIndex))
+        XCTAssertLessThan(openClear.lowerBound, pendingOpen.lowerBound)
+        XCTAssertTrue(click[pendingOpen.upperBound..<existingOpen.lowerBound].contains("openPendingAdd(entry)"),
+                      "Pointer activation of a pending add opens its existing pending UI")
+        XCTAssertTrue(click[existingOpen.upperBound...].contains("browse.activate(id, upNext: layout.upNextOrder(containing: id))"),
                       "A home card goes through the one play-or-page rule (D1)")
-        XCTAssertTrue(shell.contains("play: { browse.open($0, upNext: layout.upNextOrder(containing: $0)) }"),
-                      "The picture's Play plays at once")
+
+        let clickPlay = try section(String(homeArguments), after: "play: { id in", before: "\n                },")
+        let clearBeforePlay = try XCTUnwrap(clickPlay.range(of: "browse.invalidateHomeKeyboardReturn()"))
+        let openPlayer = try XCTUnwrap(clickPlay.range(of: "browse.open(id, upNext: layout.upNextOrder(containing: id))"))
+        XCTAssertLessThan(clearBeforePlay.lowerBound, openPlayer.lowerBound,
+                          "The picture's Play clears stale return focus then opens the player with its row")
         XCTAssertTrue(shell.contains(".navigationDestination(for: BrowseRoute.self)"))
         let detail = try XCTUnwrap(shell.range(of: "private func detailPage(").map { String(shell[$0.upperBound...].prefix(900)) })
         XCTAssertTrue(detail.contains("taskTools(browse)\n            ToolbarSpacer(.fixed)\n            itemTools(on: .detail)"),
@@ -407,8 +427,32 @@ final class DetailPageTests: XCTestCase {
         XCTAssertFalse(page.contains(".glassProminent"), "The main button is white, not the accent colour")
 
         let home = try source("Home/HomeView.swift")
-        XCTAssertTrue(home.contains("if focus.section == .hero { play(focus.id) } else { open(focus.id) }"),
-                      "Return plays the picture and does what a click does on a card")
+        let homeView = try section(home, after: "struct HomeView: View {", before: "\n}")
+        let homeBody = try section(String(homeView), after: "var body: some View {", before: "\n    }")
+        let returnKey = try section(String(homeBody), after: ".onKeyPress(.return) {", before: "\n            }")
+        let requireFocus = try XCTUnwrap(returnKey.range(of: "guard let focus = map.keyboardTarget(focus, ownsKeyboard: hasKeyboard) else { return .ignored }"))
+        let dispatchFocus = try XCTUnwrap(returnKey.range(of: "keyboardOpen(focus)"))
+        let handled = try XCTUnwrap(returnKey.range(of: "return .handled"))
+        XCTAssertLessThan(requireFocus.lowerBound, dispatchFocus.lowerBound, "Without focus Return is ignored")
+        XCTAssertLessThan(dispatchFocus.lowerBound, handled.lowerBound, "A focused Return dispatches before being consumed")
+        XCTAssertTrue(homeArguments.contains("keyboardOpen: { openFromHomeKeyboard($0, layout: layout, browse: browse) }"))
+
+        let keyboardRoute = try section(shell, after: "private func openFromHomeKeyboard(", before: "\n    }")
+        let ownership = try XCTUnwrap(keyboardRoute.range(of: "guard showsHome, browse.path.isEmpty, !workspace.searchPresented else { return }"))
+        let clear = try XCTUnwrap(keyboardRoute.range(of: "browse.invalidateHomeKeyboardReturn()"))
+        let row = try XCTUnwrap(keyboardRoute.range(of: "let row = layout.upNextOrder(containing: id)"))
+        let heroCheck = try XCTUnwrap(keyboardRoute.range(of: "if target.section == .hero {"))
+        XCTAssertLessThan(ownership.lowerBound, clear.lowerBound, "Only active Home can consume Return")
+        XCTAssertLessThan(clear.lowerBound, heroCheck.lowerBound, "Every Home Return must clear stale focus before picking a route")
+        XCTAssertLessThan(row.lowerBound, heroCheck.lowerBound, "Every route uses the originating row")
+        let pendingCheck = try XCTUnwrap(keyboardRoute.range(of: "} else if let entry = adds.entry(id) {", range: heroCheck.upperBound..<keyboardRoute.endIndex))
+        let shelfCheck = try XCTUnwrap(keyboardRoute.range(of: "} else {", range: pendingCheck.upperBound..<keyboardRoute.endIndex))
+        XCTAssertTrue(keyboardRoute[heroCheck.upperBound..<pendingCheck.lowerBound].contains("browse.open(id, upNext: row)"),
+                      "Return plays the hero directly with its Up Next row")
+        XCTAssertTrue(keyboardRoute[pendingCheck.upperBound..<shelfCheck.lowerBound].contains("openPendingAdd(entry)"),
+                      "Return on a pending add uses the same pending UI as a click")
+        XCTAssertTrue(keyboardRoute[shelfCheck.upperBound...].contains("browse.activate(id, upNext: row, keyboardHomeTarget: target)"),
+                      "Return uses the same play-or-details policy as a card click and records the focus return")
         XCTAssertTrue(home.contains("ResumeButton(card: card, localizer: localizer) { play(card.id) }"),
                       "The picture's Play plays at once")
 

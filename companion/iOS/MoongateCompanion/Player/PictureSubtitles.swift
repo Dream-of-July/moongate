@@ -54,7 +54,8 @@ final class PictureSubtitles: @unchecked Sendable {
     func draw(over picture: CIImage, at seconds: Double) -> CIImage {
         let extent = picture.extent
         guard extent.width > 0, extent.height > 0, extent.width.isFinite, extent.height.isFinite else { return picture }
-        let (content, cached) = lock.withLock { (content, drawn) }
+        let state: (Content, Drawn?) = lock.withLock { (self.content, self.drawn) }
+        let (content, cached) = state
         guard let subtitles = content.subtitles else { return picture }
         var picture = picture
         if content.showsScreenText, let labels = subtitles.screenLabels {
@@ -71,9 +72,16 @@ final class PictureSubtitles: @unchecked Sendable {
                         labelImages[label] = image
                     }
                 }
-                let scale = min(extent.width * label.width / image.extent.width, extent.height * label.height / image.extent.height)
-                let x = extent.minX + extent.width * (label.x + label.width / 2) - image.extent.width * scale / 2
-                let y = extent.maxY - extent.height * (label.y + label.height / 2) - image.extent.height * scale / 2
+                let imageSize = image.extent.size
+                let labelWidth = CGFloat(label.width)
+                let labelHeight = CGFloat(label.height)
+                let widthScale = extent.width * labelWidth / imageSize.width
+                let heightScale = extent.height * labelHeight / imageSize.height
+                let scale = min(widthScale, heightScale)
+                let centerX = CGFloat(label.x) + labelWidth / 2
+                let centerY = CGFloat(label.y) + labelHeight / 2
+                let x = extent.minX + extent.width * centerX - imageSize.width * scale / 2
+                let y = extent.maxY - extent.height * centerY - imageSize.height * scale / 2
                 picture = image.transformed(by: CGAffineTransform(translationX: x, y: y).scaledBy(x: scale, y: scale))
                     .composited(over: picture).cropped(to: extent)
             }
@@ -86,10 +94,10 @@ final class PictureSubtitles: @unchecked Sendable {
             overlay = cached.image
         } else {
             let cue = subtitles.cues[index]
-            let lines = content.mode.lines(for: cue).map { line in
+            let lines: [Line] = content.mode.lines(for: cue).map { (line: SubtitleLine) -> Line in
                 Line(
                     text: line.text,
-                    isSecondary: line.role != .main,
+                    isSecondary: line.role != SubtitleLine.Role.main,
                     language: line.text == cue.displayOriginal ? content.originalLanguage : content.translationLanguage
                 )
             }

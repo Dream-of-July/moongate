@@ -20,17 +20,26 @@ final class AppModel {
         case offline(String)
     }
 
+    enum TaskFeed: Equatable {
+        case unavailable, syncing, current, needsReconnect
+    }
+
     private(set) var link: Link
+    private(set) var taskFeed: TaskFeed = .unavailable
     /// A background attempt to reach the Mac is running. `link` stays
     /// `.offline` meanwhile, so the screens do not blink on every retry.
     private(set) var isRetrying = false
     private(set) var pairing: StoredPairing?
+    @ObservationIgnored private var savePairingEpoch = UUID()
     private(set) var host: HelloReply?
     private(set) var library: LibrarySnapshot?
     private let downloadActivity = DownloadActivity()
     private(set) var tasks: [RemoteTask] = [] {
         didSet { downloadActivity.sync(tasks) }
     }
+    @ObservationIgnored private var controlFlights = RemoteControlFlights()
+    /// A visible task snapshot can outlive the connection that sent it.
+    @ObservationIgnored private weak var taskSnapshotClient: RemoteClient?
     private(set) var route: RemoteRoute?
     /// Video bytes go straight over the local network (`RemoteClient.joinLan`).
     private(set) var isOnLan = false
@@ -67,6 +76,7 @@ final class AppModel {
     @ObservationIgnored private(set) var client: RemoteClient?
     @ObservationIgnored private var connectTask: Task<Void, Never>?
     @ObservationIgnored private var eventsTask: Task<Void, Never>?
+    @ObservationIgnored private var taskGreetingDeadline: Task<Void, Never>?
     @ObservationIgnored private var routeTask: Task<Void, Never>?
     @ObservationIgnored private var libraryTask: Task<Void, Never>?
     /// A refetch after the Mac said the library changed. It runs beside the
@@ -84,6 +94,7 @@ final class AppModel {
 
     private static let firstRetry: Double = 2
     private static let longestRetry: Double = 30
+    private static let taskGreetingWait: Duration = .seconds(8)
 
     /// The few sentences about the link that may reach the screen.
     private enum Words {
@@ -143,7 +154,8 @@ final class AppModel {
     private static let enabledCapabilities = BetaFeatures.capabilities
 
     func can(_ capability: HostCapability) -> Bool {
-        isOnline && Self.enabledCapabilities.contains(capability) && host?.capabilities.contains(capability) == true
+        if capability == .control, taskFeed != .current { return false }
+        return isOnline && Self.enabledCapabilities.contains(capability) && host?.capabilities.contains(capability) == true
     }
 
     func item(_ id: String) -> RemoteItem? { items.first { $0.id == id } }
@@ -265,6 +277,10 @@ final class AppModel {
                     client.close()
                     throw error
                 }
+                guard attemptInFlight == id, !Task.isCancelled else {
+                    client.close()
+                    return
+                }
                 guard hello.paired else {
                     client.close()
                     forgetLocally(becauseMacForgot: true)
@@ -278,16 +294,24 @@ final class AppModel {
                 }
                 adopt(client, hello: hello)
             } catch is CancellationError {
-            } catch let failure as RemoteFailure where failure.code == .notPaired {
-                forgetLocally(becauseMacForgot: true)
             } catch {
-                dropConnection(reason: Self.describe(error))
+                guard attemptInFlight == id, !Task.isCancelled else { return }
+                if let failure = error as? RemoteFailure, failure.code == .notPaired {
+                    forgetLocally(becauseMacForgot: true)
+                } else {
+                    dropConnection(reason: Self.describe(error))
+                }
             }
         }
     }
 
     private func adopt(_ client: RemoteClient, hello: HelloReply) {
-        if self.client !== client { self.client?.close() }
+        if self.client !== client {
+            let changedHost = self.client.map { $0.hostID != client.hostID } ?? false
+            self.client?.close()
+            taskSnapshotClient = nil
+            if changedHost { tasks = [] }
+        }
         self.client = client
         host = hello
         link = .online
@@ -330,7 +354,7 @@ final class AppModel {
         isOnLan = false
         bridge.update(client: nil)
         connectTask?.cancel()
-        eventsTask?.cancel()
+        stopEvents()
         routeTask?.cancel()
         libraryTask?.cancel()
         cancelRefresh()
@@ -356,29 +380,67 @@ final class AppModel {
         }
     }
 
-    private func startEvents(_ client: RemoteClient) {
+    private func stopEvents() {
         eventsTask?.cancel()
+        eventsTask = nil
+        taskGreetingDeadline?.cancel()
+        taskGreetingDeadline = nil
+        taskSnapshotClient = nil
+        taskFeed = .unavailable
+    }
+
+    private func startEvents(_ client: RemoteClient, retryingGreeting: Bool = false) {
+        stopEvents()
         guard host?.capabilities.contains(.events) == true else { return }
+        taskFeed = .syncing
         eventsTask = Task {
             do {
                 for try await event in client.events() {
+                    // An event can already have resumed this loop when a
+                    // reconnect cancels it. Only the active link owns UI state.
+                    guard !Task.isCancelled, self.client === client else { return }
                     switch event {
                     case let .library(revision):
                         if revision != library?.revision { refreshSoon() }
                     case let .tasks(list):
+                        taskSnapshotClient = client
+                        taskFeed = .current
+                        taskGreetingDeadline?.cancel()
+                        taskGreetingDeadline = nil
                         tasks = list
                     case .closing:
                         // The Mac's own wording stays off the screen.
-                        if self.client === client { dropConnection(reason: Words.lost) }
+                        dropConnection(reason: Words.lost)
                         return
                     }
                 }
-                if self.client === client { dropConnection(reason: Words.lost) }
+                if !Task.isCancelled, self.client === client { dropConnection(reason: Words.lost) }
             } catch is CancellationError {
             } catch {
-                if self.client === client { dropConnection(reason: Self.describe(error)) }
+                if !Task.isCancelled, self.client === client { dropConnection(reason: Self.describe(error)) }
             }
         }
+        taskGreetingDeadline = Task {
+            try? await Task.sleep(for: Self.taskGreetingWait)
+            guard !Task.isCancelled, self.client === client, taskFeed == .syncing else { return }
+            taskGreetingDeadline = nil
+            if retryingGreeting {
+                // Other requests (especially playback) may still be healthy.
+                // Do not restart the entire route or replay any task action.
+                stopEvents()
+                taskFeed = .needsReconnect
+            } else {
+                // The Mac greets each read-only subscription with a full list,
+                // including an empty one. Retry the subscription exactly once.
+                startEvents(client, retryingGreeting: true)
+            }
+        }
+    }
+
+    func reconnectTaskFeed() {
+        guard taskFeed == .needsReconnect else { return }
+        taskFeed = .syncing
+        connect()
     }
 
     private func startRouteWatch(_ client: RemoteClient) {
@@ -527,6 +589,7 @@ final class AppModel {
                     clearMacData()
                 }
                 StoredPairing.previousHostID = nil
+                savePairingEpoch = UUID()
                 pairing = stored
                 wasForgotten = false
                 connectTask?.cancel()
@@ -560,7 +623,7 @@ final class AppModel {
 
     private func forgetLocally(becauseMacForgot: Bool) {
         connectTask?.cancel()
-        eventsTask?.cancel()
+        stopEvents()
         routeTask?.cancel()
         libraryTask?.cancel()
         cancelRefresh()
@@ -584,6 +647,7 @@ final class AppModel {
             clearMacData()
         }
         StoredPairing.clear()
+        savePairingEpoch = UUID()
         pairing = nil
         host = nil
         tasks = []
@@ -656,6 +720,13 @@ final class AppModel {
         return client
     }
 
+    /// A reconnect or LAN/relay move does not replace the person's pairing.
+    /// Explicit re-pair or local forgetting does, even to the same Mac.
+    func savePairingGeneration(for hostID: String) -> SaveToPhone.PairingGeneration? {
+        guard !isForgetting, pairing?.hostID == hostID else { return nil }
+        return .init(savePairingEpoch)
+    }
+
     /// Sends one control. The task list updates from the Mac's next event.
     /// `paidStepsConfirmed` only after the person said yes to an action in
     /// `task.paidActions`.
@@ -663,7 +734,19 @@ final class AppModel {
     /// to the Mac as is, so the Mac can refuse a plan that changed since.
     /// `confirmPaid` is itself the yes and is always sent as one.
     func control(_ task: RemoteTask, _ action: RemoteTask.Action, confirming plan: RemoteTask.PaidPlan? = nil) async throws {
-        guard let client else { throw NotConnected() }
+        guard let client, pairing?.hostID == client.hostID else { throw NotConnected() }
+        guard taskSnapshotClient === client else {
+            let message = taskFeed == .needsReconnect ? "任务同步中断，请重新连接 Mac" : "任务正在同步，请稍后再试"
+            throw RemoteFailure(.refused, message)
+        }
+        guard let latest = tasks.first(where: { $0.id == task.id }),
+              latest.itemID == task.itemID, latest.actions.contains(action) else {
+            throw RemoteFailure(.refused, "任务状态已变，请刷新后再试")
+        }
+        guard controlFlights.begin(host: client.hostID, task: task.id) else {
+            throw RemoteFailure(.refused, "正在处理上一个操作")
+        }
+        defer { controlFlights.end(host: client.hostID, task: task.id) }
         let request: ControlRequest
         if let plan, plan.action == action {
             request = ControlRequest(taskID: task.id, confirming: plan)

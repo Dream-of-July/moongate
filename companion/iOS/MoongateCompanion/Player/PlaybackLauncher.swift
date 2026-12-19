@@ -35,7 +35,9 @@ final class PlaybackLauncher {
             return
         }
         if let entry = model.streams.entries.first(where: { $0.id == item.id }) {
-            if entry.translation != .original, let videoID = StreamLink.youtubeID(entry.url),
+            // System Translation and original captions belong to this phone session.
+            // Only an explicitly chosen provider mode may reuse an already translated Mac track.
+            if entry.translation.isCloud, let videoID = StreamLink.youtubeID(entry.url),
                let source = model.items.first(where: { other in
                    !other.isStream && !other.subtitleTracks.isEmpty && other.sourceURL.flatMap(StreamLink.youtubeID) == videoID
                }) {

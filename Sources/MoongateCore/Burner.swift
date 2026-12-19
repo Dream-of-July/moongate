@@ -303,9 +303,6 @@ public struct FFmpegBurner: SubtitleBurner {
         defer { try? fm.removeItem(at: tempDir) }
 
         // 3. 滤镜与参数
-        let copyAudio = ["-c:a", "copy"]
-        let aacAudio = ["-c:a", "aac", "-b:a", "192k"]
-
         // 编码器选择：按 后端 / 源编码 / HDR / 是否强制 H.264 决定用硬件还是软件、何种编码。
         // 硬件（VideoToolbox）通常更快、更省电；兼容路径同体积画质更稳但更慢。
         // 候选链：主选（按后端）+ 同编码的软件回退。硬件编码失败时退到软件**同一种编码**，
@@ -385,12 +382,16 @@ public struct FFmpegBurner: SubtitleBurner {
         var stderrTail = ""
         outer: for selection in candidates {
             let videoFilter = selection.filterPrefix + filter + selection.filterSuffix
-            let head = ["-y", "-i", video.path, "-vf", videoFilter]
+            let head = Self.burnInputArgs(videoPath: video.path, videoFilter: videoFilter, videoIndex: probe.mappedVideoIndex)
             func tail(audio: [String]) -> [String] {
                 audio + selection.colorArgs + ["-movflags", "+faststart", "-nostats", "-progress", "pipe:1", "out.mp4"]
             }
 
-            for audio in [copyAudio, aacAudio] {
+            for attempt in BurnAudioAttempt.allCases {
+                if control?.isCancelled == true { throw MoongateError.cancelled }
+                try Task.checkCancellation()
+                guard let audio = Self.burnAudioArgs(attempt, aacCopyOrdinals: probe.aacCopyOrdinals,
+                                                     priorError: stderrTail) else { continue }
                 try? fm.removeItem(at: tempDir.appendingPathComponent("out.mp4"))
                 (status, stderrTail) = try await run(head + selection.encoderArgs + tail(audio: audio))
                 control?.setActivePID(0)
@@ -422,26 +423,110 @@ public struct FFmpegBurner: SubtitleBurner {
             ))
         }
         progress(1)
+        return try Self.publishCompletedVideo(
+            produced, beside: video, tag: outputTag ?? CoreL10n.t(L.Queue.subtitleVersionTag), control: control
+        )
+    }
 
-        // 6. 移到视频同目录："<原名>（字幕版）.mp4"，重名时加 " 2"、" 3"…
+    /// Publish only this attempt's private completed output. This cannot undo
+    /// a concurrent Stop that arrives after the final synchronous checkpoint.
+    static func publishCompletedVideo(_ produced: URL, beside video: URL, tag: String, control: TaskControlToken?) throws -> URL {
+        // Move beside the video; retain the existing space-separated collision suffix.
         let stem = video.deletingPathExtension().lastPathComponent
         let directory = video.deletingLastPathComponent()
-        let tag = outputTag ?? CoreL10n.t(L.Queue.subtitleVersionTag)
-        // 空格分隔以保留「<原名>（字幕版） 2.mp4」的既有观感（与 -<n> 的 sidecar 命名有意不同）。
         let destination = UniqueFilename.url(
             in: directory, stem: "\(stem)\(tag)", ext: "mp4", separator: " "
         )
+        // An encoder can exit successfully even after the queue has stopped.
+        // Keep its bytes in the private temporary directory in that case.
+        if control?.isCancelled == true { throw MoongateError.cancelled }
+        try Task.checkCancellation()
         do {
-            try fm.moveItem(at: produced, to: destination)
+            try FileManager.default.moveItem(at: produced, to: destination)
         } catch {
             throw MoongateError.burnFailed("\(CoreL10n.text(en: "Couldn’t move the finished video", zhHans: "没能移动生成的视频", zhHant: "沒能移動產生的影片"))：\(error.localizedDescription)")
         }
         return destination
     }
 
+    /// Only make the stream maps explicit when the moving picture is known.
+    /// The optional audio map keeps both multi-language and silent videos.
+    static func burnInputArgs(videoPath: String, videoFilter: String, videoIndex: Int?) -> [String] {
+        let args = ["-y", "-i", videoPath, "-vf", videoFilter]
+        guard let videoIndex, videoIndex >= 0 else { return args }
+        return args + ["-map", "0:\(videoIndex)", "-map", "0:a?"]
+    }
+
+    enum BurnAudioAttempt: CaseIterable {
+        case copy, preserveAACOnContainerFailure, convertAll
+    }
+
+    static func burnAudioArgs(_ attempt: BurnAudioAttempt, aacCopyOrdinals: [Int], priorError: String) -> [String]? {
+        let convert = ["-c:a", "aac", "-b:a", "192k"]
+        switch attempt {
+        case .copy:
+            return ["-c:a", "copy"]
+        case .convertAll:
+            return convert
+        case .preserveAACOnContainerFailure:
+            // Video is already encoded to an MP4-compatible codec in this
+            // path. Only an explicit muxer copy rejection merits a third try.
+            guard !aacCopyOrdinals.isEmpty,
+                  priorError.lowercased().split(whereSeparator: \.isNewline).contains(where: {
+                      $0.contains("could not find tag for codec ")
+                          && $0.contains("codec not currently supported in container")
+                  }) else { return nil }
+            return convert + aacCopyOrdinals.flatMap { ["-c:a:\($0)", "copy"] }
+        }
+    }
+
     // MARK: ffprobe
 
+    /// With '-map 0:a?' the output's audio ordinals are the input audio
+    /// streams' index order, even when a video or subtitle is interleaved.
+    /// Only retain already compatible AAC from a fully identified mixed list.
+    static func aacCopyOrdinals(in streams: [[String: Any]]) -> [Int] {
+        let audio = streams.filter { ($0["codec_type"] as? String) == "audio" }
+        guard audio.count > 1 else { return [] }
+        var indexed: [(index: Int, codec: String)] = []
+        for stream in audio {
+            guard let index = stream["index"] as? Int, index >= 0,
+                  let codec = stream["codec_name"] as? String, !codec.isEmpty else { return [] }
+            indexed.append((index, codec))
+        }
+        guard Set(indexed.map(\.index)).count == indexed.count else { return [] }
+        indexed.sort { $0.index < $1.index }
+        let aac = indexed.enumerated().compactMap { $0.element.codec == "aac" ? $0.offset : nil }
+        return aac.count < indexed.count ? aac : []
+    }
+
+    /// FFmpeg auto-selection ranks more than resolution; ffprobe doesn't
+    /// expose the packet-presence scoring flag. Keep the existing auto path
+    /// for multiple picture choices, ambiguous video metadata, or cover only.
+    static func unambiguousVideoStream(in streams: [[String: Any]]) -> [String: Any]? {
+        var selection: [String: Any]?
+        for stream in streams {
+            guard let type = stream["codec_type"] as? String else { return nil }
+            guard type == "video" else { continue }
+            guard let disposition = stream["disposition"] as? [String: Int],
+                  let attached = disposition["attached_pic"], attached == 0 || attached == 1 else {
+                return nil
+            }
+            if attached == 1 { continue }
+            guard disposition["timed_thumbnails"] == 0, selection == nil,
+                  let index = stream["index"] as? Int, index >= 0,
+                  let width = int(stream["width"]), width > 0,
+                  let height = int(stream["height"]), height > 0 else {
+                return nil
+            }
+            selection = stream
+        }
+        return selection
+    }
+
     private struct ProbeResult {
+        var mappedVideoIndex: Int?
+        var aacCopyOrdinals: [Int] = []
         var duration: Double?
         var bitRateBPS: Double?
         var width: Int?
@@ -504,16 +589,22 @@ public struct FFmpegBurner: SubtitleBurner {
             result.duration = double(format["duration"])
             result.bitRateBPS = double(format["bit_rate"])
         }
-        if let streams = dict["streams"] as? [[String: Any]],
-           let videoStream = streams.first(where: { ($0["codec_type"] as? String) == "video" }) {
-            result.width = int(videoStream["width"])
-            result.height = int(videoStream["height"])
-            result.codecName = videoStream["codec_name"] as? String
-            result.colorTransfer = videoStream["color_transfer"] as? String
-            result.colorPrimaries = videoStream["color_primaries"] as? String
-            result.colorSpace = videoStream["color_space"] as? String
-            if result.bitRateBPS == nil {
-                result.bitRateBPS = double(videoStream["bit_rate"])
+        if let streams = dict["streams"] as? [[String: Any]] {
+            let mapped = unambiguousVideoStream(in: streams)
+            result.mappedVideoIndex = mapped?["index"] as? Int
+            if result.mappedVideoIndex != nil {
+                result.aacCopyOrdinals = aacCopyOrdinals(in: streams)
+            }
+            if let videoStream = mapped ?? streams.first(where: { ($0["codec_type"] as? String) == "video" }) {
+                result.width = int(videoStream["width"])
+                result.height = int(videoStream["height"])
+                result.codecName = videoStream["codec_name"] as? String
+                result.colorTransfer = videoStream["color_transfer"] as? String
+                result.colorPrimaries = videoStream["color_primaries"] as? String
+                result.colorSpace = videoStream["color_space"] as? String
+                if result.bitRateBPS == nil {
+                    result.bitRateBPS = double(videoStream["bit_rate"])
+                }
             }
         }
         return result

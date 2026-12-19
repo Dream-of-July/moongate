@@ -45,12 +45,12 @@ struct BrowseShell: View {
     private var adds: AddQueue { workspace.adds }
 
     var body: some View {
-        @Bindable var browse = browseHolder
+        let browse = browseHolder
         NavigationSplitView {
             LibrarySidebar(workspace: workspace, showsHome: homeEnabled)
                 .navigationSplitViewColumnWidth(min: 170, ideal: 200, max: 280)
         } detail: {
-            NavigationStack(path: $browse.path) {
+            NavigationStack(path: Binding(get: { browse.path }, set: { browse.updateNavigationStack($0) })) {
                 library(browse)
                     .inspector(isPresented: inspectorIsPresented) { inspectorContent }
                     .navigationDestination(for: BrowseRoute.self) { route in
@@ -87,11 +87,14 @@ struct BrowseShell: View {
         .onPasteCommand(of: [.url, .utf8PlainText, .plainText]) { _ in pasteLinks() }
         .modifier(AddRequests(model: model, adds: adds, workspace: workspace, present: presentAdd(with:)))
         .onChange(of: workspace.sidebarDestination) {
-            browse.path = []
+            browse.closeBrowsePage()
             clearSelectionOnHome(browse)
         }
+        .onChange(of: workspace.searchPresented) { _, open in
+            if open { browse.invalidateHomeKeyboardReturn() }
+        }
         .onChange(of: workspace.searchText) {
-            browse.path = []
+            browse.closeBrowsePage()
             // Clearing a search made from the home page brings the page back.
             clearSelectionOnHome(browse)
         }
@@ -345,6 +348,36 @@ struct BrowseShell: View {
         )
     }
 
+    /// Reproject the current Home when detail actually returns. A late SwiftUI
+    /// render from an old shelf is not the collection the keyboard sees now.
+    private func takeHomeKeyboardReturn(
+        _ receiptID: UUID, rendered: HomeFocusTarget?, shownHero: UUID?, browse: BrowseModel
+    ) -> HomeFocusTarget? {
+        let currentHome: HomeFocusMap?
+        if showsHome, browse.path.isEmpty, !workspace.searchPresented {
+            // Grid column count affects placement, never membership of the exact target.
+            currentHome = HomeFocusMap(layout: homeLayout(browse), heroID: shownHero, gridColumns: 1)
+        } else {
+            currentHome = nil
+        }
+        return browse.takeHomeKeyboardReturn(id: receiptID, renderedTarget: rendered, currentHome: currentHome)
+    }
+
+    private func openFromHomeKeyboard(_ target: HomeFocusTarget, layout: HomeLayout, browse: BrowseModel) {
+        guard showsHome, browse.path.isEmpty, !workspace.searchPresented else { return }
+        browse.invalidateHomeKeyboardReturn()
+        let id = target.id
+        let row = layout.upNextOrder(containing: id)
+        if target.section == .hero {
+            // Keep the public hero's direct player route, without a detail Back receipt.
+            browse.open(id, upNext: row)
+        } else if let entry = adds.entry(id) {
+            openPendingAdd(entry)
+        } else {
+            browse.activate(id, upNext: row, keyboardHomeTarget: target)
+        }
+    }
+
     @ViewBuilder
     private func content(_ browse: BrowseModel) -> some View {
         @Bindable var browse = browse
@@ -356,19 +389,33 @@ struct BrowseShell: View {
                 // does (D1); anything else opens the video's page, as 查看详情
                 // does. Up Next follows the row.
                 open: { id in
+                    browse.invalidateHomeKeyboardReturn()
                     if let entry = adds.entry(id) {
                         openPendingAdd(entry)
                     } else {
                         browse.activate(id, upNext: layout.upNextOrder(containing: id))
                     }
                 },
-                play: { browse.open($0, upNext: layout.upNextOrder(containing: $0)) },
-                playFromBeginning: { browse.open($0, fromBeginning: true, upNext: layout.upNextOrder(containing: $0)) },
+                play: { id in
+                    browse.invalidateHomeKeyboardReturn()
+                    browse.open(id, upNext: layout.upNextOrder(containing: id))
+                },
+                playFromBeginning: { id in
+                    browse.invalidateHomeKeyboardReturn()
+                    browse.open(id, fromBeginning: true, upNext: layout.upNextOrder(containing: id))
+                },
                 showDetail: { browse.showDetail($0, upNext: layout.upNextOrder(containing: $0)) },
                 menu: { AnyView(menu(for: [$0], browse)) },
                 subtitles: { workspace.item(for: $0).flatMap { DetailWording.subtitles($0, localizer: localizer) } },
-                showDestination: { workspace.sidebarDestination = $0 },
-                selectedID: browse.selection.count == 1 ? browse.selection.first : nil,
+                showDestination: { destination in
+                    browse.invalidateHomeKeyboardReturn()
+                    workspace.sidebarDestination = destination
+                },
+                keyboardOpen: { openFromHomeKeyboard($0, layout: layout, browse: browse) },
+                keyboardReturn: browse.readyHomeKeyboardReturn,
+                takeKeyboardReturn: { receiptID, rendered, shownHero in
+                    takeHomeKeyboardReturn(receiptID, rendered: rendered, shownHero: shownHero, browse: browse)
+                },
                 focusChanged: { selectOnHome($0, browse) }
             )
         } else {

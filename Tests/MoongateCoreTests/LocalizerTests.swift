@@ -12,6 +12,25 @@ final class LocalizerTests: XCTestCase {
         XCTAssertFalse(en.isEmpty)
     }
 
+    func testRetiredLibraryAndSettingsCopyIsNotShipped() {
+        let retired = [
+            "L.Library.ArtifactPending",
+            "L.Library.ReprocessNoOverwrite",
+            "L.Library.ReprocessNoPlan",
+            "L.Settings.NotificationsSection",
+            "L.Settings.LanguageSection",
+            "L.Settings.DownloadDefaultsFooter",
+            "L.Settings.LoginSection",
+        ]
+        for (language, table) in [("en", LocalizationTables.en),
+                                  ("zh-Hans", LocalizationTables.zhHans),
+                                  ("zh-Hant", LocalizationTables.zhHant)] {
+            for key in retired {
+                XCTAssertNil(table[key], "\(language): \(key)")
+            }
+        }
+    }
+
     func testNoTableValueIsEmpty() {
         for (lang, table) in [("en", LocalizationTables.en),
                               ("zh-Hans", LocalizationTables.zhHans),
@@ -125,7 +144,6 @@ final class LocalizerTests: XCTestCase {
             L.Library.queued,
             L.Library.transcribing,
             L.Library.interrupted,
-            L.Library.reprocessNoOverwrite,
             L.Library.locateFileTitle,
             L.Library.updateFailed,
             L.Library.findOnDiskMenu,
@@ -193,9 +211,6 @@ final class LocalizerTests: XCTestCase {
     }
 
     func testSettingsPrimaryConfigurationStringsAreLocalized() {
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.languageSection, language: .en), "Language")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.languageSection, language: .zhHans), "语言")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.languageSection, language: .zhHant), "語言")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.followSystem, language: .en), "Follow system")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.langHans, language: .zhHant), "简体中文")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.langHant, language: .en), "繁體中文")
@@ -316,7 +331,6 @@ final class LocalizerTests: XCTestCase {
 
     func testSettingsSecondarySectionsAreLocalized() {
         XCTAssertEqual(LocalizedStrings.string(L.Settings.paneGeneral, language: .en), "General")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.notificationsSection, language: .zhHans), "完成提醒")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.completionSound, language: .zhHant), "全部完成時播放提示音")
         // Named like the picker inside it.
         XCTAssertEqual(LocalizedStrings.string(L.Settings.localASRSection, language: .en), "Subtitle Source")
@@ -340,7 +354,6 @@ final class LocalizerTests: XCTestCase {
         XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyle, language: .en), "Burned-in subtitles")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyleBilingual, language: .zhHant), "雙語")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.subtitleStyleChineseOnly, language: .zhHans), "只有译文")
-        XCTAssertEqual(LocalizedStrings.string(L.Settings.loginSection, language: .zhHant), "網站登入")
         // The confirmation button repeats the row it confirms, without the ellipsis.
         XCTAssertEqual(LocalizedStrings.string(L.Settings.clearLoginAction, language: .en), "Clear All Sign-Ins")
         XCTAssertEqual(LocalizedStrings.string(L.Settings.clearLoginAction, language: .zhHans), "清除所有登录")

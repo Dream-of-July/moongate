@@ -334,6 +334,89 @@ final class VADFallbackTests: XCTestCase {
         }
     }
 
+    func testActivityCancellationDoesNotPublishSourceSubtitle() async throws {
+        for (outcome, hadSource) in [
+            (PublicationActivityDetector.Outcome.queueCancellation, true),
+            (.stopThenReturn, false)
+        ] {
+            let env = try GeneratorEnvironment(videoName: "Synthetic Song (Official Music Video).mp4")
+            defer { env.cleanUp() }
+            let transcript = richSongTranscript()
+            XCTAssertEqual(ASRTranscriptMapper.detectedTimingProfile(
+                of: transcript, fileName: env.video.lastPathComponent), .japaneseLyrics)
+            let recognizer = VADAwareRecognizer(vadOn: transcript, vadOff: transcript)
+            let generator = env.generator(
+                recognizer: recognizer, audioActivityDetector: PublicationActivityDetector(outcome: outcome))
+            let control = TaskControlToken()
+            let source = ASRTranscriptMapper.localASRSourceSRTURL(videoURL: env.video, languageCode: "ja")
+            let original = Data("1\n00:00:01,000 --> 00:00:02,000\n以前の字幕\n".utf8)
+            if hadSource { try original.write(to: source) }
+
+            do {
+                _ = try await generator.generateSourceSubtitle(
+                    videoFile: env.video, languageCode: "ja", control: control) { _ in }
+                XCTFail("expected queue cancellation")
+            } catch MoongateError.cancelled {
+                // Propagated from the detector, or observed before publication.
+            } catch {
+                XCTFail("expected MoongateError.cancelled, got \(error)")
+            }
+
+            XCTAssertEqual(control.isCancelled, !hadSource)
+            XCTAssertEqual(recognizer.requests.count, 1)
+            let visibleSources = try FileManager.default.contentsOfDirectory(at: env.directory, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "srt" }
+                .map(\.lastPathComponent)
+            XCTAssertEqual(visibleSources, hadSource ? [source.lastPathComponent] : [])
+            if hadSource { XCTAssertEqual(try Data(contentsOf: source), original) }
+        }
+    }
+
+    func testCancelledSwiftTaskDoesNotPublishAfterActivityReturns() async throws {
+        let env = try GeneratorEnvironment(videoName: "Synthetic Song (Official Music Video).mp4")
+        defer { env.cleanUp() }
+        let transcript = richSongTranscript()
+        let recognizer = VADAwareRecognizer(vadOn: transcript, vadOff: transcript)
+        let generator = env.generator(
+            recognizer: recognizer,
+            audioActivityDetector: PublicationActivityDetector(outcome: .cancelSwiftTaskThenReturn))
+        let input = env.video
+        let job = Task {
+            try await generator.generateSourceSubtitle(videoFile: input, languageCode: "ja", control: nil) { _ in }
+        }
+        do {
+            _ = try await job.value
+            XCTFail("expected Swift task cancellation")
+        } catch is CancellationError {
+            // Some detectors can return a result despite being cancelled.
+        } catch {
+            XCTFail("expected CancellationError, got \(error)")
+        }
+
+        XCTAssertEqual(recognizer.requests.count, 1)
+        let visibleSources = try FileManager.default.contentsOfDirectory(
+            at: env.directory, includingPropertiesForKeys: nil
+        ).filter { $0.pathExtension == "srt" }
+        XCTAssertTrue(visibleSources.isEmpty)
+    }
+
+    func testOrdinaryActivityFailureStillPublishesSourceSubtitle() async throws {
+        let env = try GeneratorEnvironment(videoName: "Synthetic Song (Official Music Video).mp4")
+        defer { env.cleanUp() }
+        let transcript = richSongTranscript()
+        let recognizer = VADAwareRecognizer(vadOn: transcript, vadOff: transcript)
+        let output = try await env.generator(recognizer: recognizer).generateSourceSubtitle(
+            videoFile: env.video, languageCode: "ja", control: TaskControlToken()) { _ in }
+        let expected = ASRTranscriptMapper.sourceCues(from: transcript, fileName: env.video.lastPathComponent)
+
+        XCTAssertEqual(recognizer.requests.count, 1)
+        XCTAssertFalse(expected.isEmpty)
+        let language = ASRTranscriptMapper.scriptCorrectedLanguageCode(
+            candidate: transcript.languageCode, subtitleText: expected.map(\.text).joined(separator: "\n"))
+        XCTAssertEqual(output.url, ASRTranscriptMapper.localASRSourceSRTURL(videoURL: env.video, languageCode: language))
+        XCTAssertEqual(try Data(contentsOf: output.url), Data(serializeSRT(expected).utf8))
+    }
+
     func testGeneratorKeepsVADResultWhenVADOffPassFails() async throws {
         let env = try GeneratorEnvironment()
         defer { env.cleanUp() }
@@ -609,14 +692,17 @@ private struct GeneratorEnvironment {
         try Data("vad fixture".utf8).write(to: vadModel)
     }
 
-    func generator(recognizer: any SpeechRecognizer) -> WhisperCppLocalASRSubtitleGenerator {
+    func generator(
+        recognizer: any SpeechRecognizer,
+        audioActivityDetector: any ASRAudioActivityDetector = FailingAudioActivityDetector()
+    ) -> WhisperCppLocalASRSubtitleGenerator {
         WhisperCppLocalASRSubtitleGenerator(
             ffmpegURL: ffmpeg,
             workDirectoryURL: workDirectory,
             recognizer: recognizer,
             modelID: "whisper.cpp:test",
             vadModelURL: vadModel,
-            audioActivityDetector: FailingAudioActivityDetector(),
+            audioActivityDetector: audioActivityDetector,
             audioExtractor: WAVWritingExtractor(seconds: seconds)
         )
     }
@@ -659,6 +745,26 @@ private struct FailingAudioActivityDetector: ASRAudioActivityDetector {
     struct Unavailable: Error {}
     func detectActivity(audioURL: URL, ffmpegURL: URL, control: TaskControlToken?) async throws -> ASRAudioActivity {
         throw Unavailable()
+    }
+}
+
+private struct PublicationActivityDetector: ASRAudioActivityDetector {
+    enum Outcome: Sendable {
+        case queueCancellation, stopThenReturn, cancelSwiftTaskThenReturn
+    }
+
+    let outcome: Outcome
+
+    func detectActivity(audioURL: URL, ffmpegURL: URL, control: TaskControlToken?) async throws -> ASRAudioActivity {
+        switch outcome {
+        case .queueCancellation:
+            throw MoongateError.cancelled
+        case .stopThenReturn:
+            control?.cancel()
+        case .cancelSwiftTaskThenReturn:
+            withUnsafeCurrentTask { task -> Void in task?.cancel() }
+        }
+        return ASRAudioActivity(silenceRanges: [])
     }
 }
 

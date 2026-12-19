@@ -37,8 +37,12 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
     @ObservationIgnored private var checkpointKey: String?
     @ObservationIgnored private var captionEndpoint: SubtitleEndpoint?
     @ObservationIgnored private var initialOffer: (() -> Void)?
+    /// Visible captions can still be from the previous choice while a
+    /// replacement is being prepared (or has failed and can be resumed).
+    private var replacingFullTrack = false
+    @ObservationIgnored private var replacementHasPrefix = false
     public var translationComplete: Bool {
-        fullTrack && !cues.isEmpty && cues.last?.translation != nil
+        !replacingFullTrack && fullTrack && !cues.isEmpty && cues.last?.translation != nil
     }
 
     /// Restore an exact match before asking to send anything. A saved
@@ -72,7 +76,8 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
     @ObservationIgnored public var sourceChanged: (() -> Void)?
 
     public func resumesTranslation(with endpoint: SubtitleEndpoint) -> Bool {
-        captionEndpoint == endpoint && fullTrack && cues.first?.translation != nil && !translationComplete
+        guard captionEndpoint == endpoint, fullTrack, !translationComplete else { return false }
+        return replacingFullTrack ? replacementHasPrefix : cues.first?.translation != nil
     }
 
     private func invalidateSource() {
@@ -82,6 +87,8 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
         probeCount = 0
         lastProbe = .distantPast
         checkpointKey = nil
+        replacingFullTrack = false
+        replacementHasPrefix = false
         stopCloud()
         sourceChanged?()
     }
@@ -110,7 +117,10 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
         initialOffer = nil
         let switching = endpoint != nil && captionEndpoint != endpoint
         if let endpoint { captionEndpoint = endpoint }
-        if switching { checkpointKey = nil }
+        if switching {
+            checkpointKey = nil
+            replacementHasPrefix = false
+        }
         if fullTrack {
             guard !translationComplete || switching else { return }
             cloudEnabled = true
@@ -163,6 +173,8 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
             config.websiteDataStore = .nonPersistent()
             #if os(iOS)
             config.allowsInlineMediaPlayback = true
+            // Online video is part of the same phone player: keep its picture here too.
+            config.allowsPictureInPictureMediaPlayback = false
             #endif
             web = WKWebView(frame: .zero, configuration: config)
         }
@@ -582,59 +594,86 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
     }
 
     private func prepareTrack(reload: Bool = false) {
+        let reloadPrefix = reload || replacingFullTrack
+        let replacing = CaptionTrack.shouldKeepVisible(cues, reloading: reload, alreadyStaged: replacingFullTrack)
         guard fullTrack, !stopped, preparing == nil, onOriginalPage, !disabled,
               (entry.translation == .local || cloudEnabled),
-              reload || !translationComplete else { return }
+              reloadPrefix || !translationComplete else { return }
         let id = UUID()
+        let source = sourceID
+        let endpoint = captionEndpoint
         preparationID = id
+        if replacing { replacingFullTrack = true }
         preparing = Task { [weak self] in
             guard let self else { return }
-            defer { if preparationID == id { preparing = nil } }
+            defer {
+                if preparationID == id {
+                    preparing = nil
+                    if captionEndpoint != endpoint { cloudEnabled = false }
+                }
+            }
+            @MainActor func ownsPreparation() -> Bool {
+                self.preparationID == id && self.sourceID == source && self.captionEndpoint == endpoint
+                    && self.fullTrack && !self.stopped && self.onOriginalPage
+            }
+            var staged: [LiveCue]?
+            @MainActor func rows() -> [LiveCue] { staged ?? self.cues }
             do {
-                // A newly configured service gets its own prefix. Do this only
-                // after approval, keeping the previous display intact on cancel.
-                if reload {
-                    let (entry, language, rows, endpoint) = (self.entry, self.language, cues, captionEndpoint)
+                // The approved replacement gets only its own checkpoint and
+                // context. The previous display is not the working track.
+                if reloadPrefix {
+                    let (entry, language, original) = (self.entry, self.language, cues)
                     let key = await Task.detached {
-                        CaptionCheckpoint.key(entry: entry, language: language, rows: rows, endpoint: endpoint)
+                        CaptionCheckpoint.key(entry: entry, language: language, rows: original, endpoint: endpoint)
                     }.value
                     var prefix: [String] = []
-                    if let key, let checkpoint { prefix = await checkpoint.resume(key: key, count: rows.count) }
+                    if let key, let checkpoint { prefix = await checkpoint.resume(key: key, count: original.count) }
                     try Task.checkCancellation()
-                    guard preparationID == id, !stopped, onOriginalPage else { return }
+                    guard ownsPreparation() else { return }
+                    guard let candidate = CaptionTrack.replacementRows(original, prefix: prefix) else {
+                        throw SubtitleEndpoint.Problem.format
+                    }
                     checkpointKey = key
-                    for i in cues.indices { cues[i].translation = i < prefix.count ? prefix[i] : nil }
-                    changed?()
+                    if replacing {
+                        staged = candidate
+                        replacementHasPrefix = !prefix.isEmpty
+                    } else {
+                        // An initial translation with no previous result can
+                        // still appear progressively, as it always has.
+                        cues = candidate
+                        changed?()
+                    }
                 }
                 var start = 0
-                while start < cues.count {
+                while start < rows().count {
                     try Task.checkCancellation()
-                    guard onOriginalPage, !stopped, preparationID == id else { return }
-                    if cues[start].translation != nil { start += 1; continue }
+                    guard ownsPreparation() else { return }
+                    if rows()[start].translation != nil { start += 1; continue }
                     var upper = start, chars = 0
-                    while upper < cues.count, upper-start < 32, chars < 2800, cues[upper].translation == nil {
-                        chars += cues[upper].original.count
+                    while upper < rows().count, upper - start < 32, chars < 2800, rows()[upper].translation == nil {
+                        chars += rows()[upper].original.count
                         upper += 1
                     }
                     let range = start..<upper
-                    message = "准备字幕 · \(100*start/cues.count)%"
+                    message = "准备字幕 · \(100*start/rows().count)%"
                     let values: [String]
                     if entry.translation.isCloud {
                         guard cloudEnabled, let translateTrack, requests < 600 else { throw SubtitleEndpoint.Problem.format }
-                        let input = try CaptionTrack.prompt(cues,range:range)
+                        let input = try CaptionTrack.prompt(rows(), range: range)
                         requests += 1
                         let output = try await translateTrack(input)
                         values = try CaptionTrack.decode(output,range:range)
                     } else if #available(macOS 26, iOS 26, *) {
-                        let sample = cues[range].map(\.original).joined(separator:" ")
+                        let sample = rows()[range].map(\.original).joined(separator:" ")
                         guard let code = language?.isEmpty == false ? language : NLLanguageRecognizer.dominantLanguage(for: sample)?.rawValue else { return }
                         let from = Locale.Language(identifier: code), to = Locale.Language(identifier:"zh-Hans")
                         if from.languageCode == to.languageCode { message = ""; return }
                         let available = await LanguageAvailability().status(from:from,to:to)
                         try Task.checkCancellation()
+                        guard ownsPreparation() else { return }
                         guard available == .installed else { message = "请先下载翻译语言包"; return }
                         let translator = TranslationSession(installedSource:from,target:to)
-                        let batch = range.map { TranslationSession.Request(sourceText:self.cues[$0].original,clientIdentifier:String($0)) }
+                        let batch = range.map { TranslationSession.Request(sourceText:rows()[$0].original,clientIdentifier:String($0)) }
                         let responses = try await translator.translations(from:batch)
                         values = try range.map { index in
                             guard let result = responses.first(where: { $0.clientIdentifier == String(index) }) else { throw SubtitleEndpoint.Problem.format }
@@ -642,20 +681,36 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
                         }
                     } else { message = "系统翻译需要 macOS 26"; return }
                     try Task.checkCancellation()
-                    guard !stopped, preparationID == id, onOriginalPage, upper <= cues.count else { return }
-                    for (i,text) in zip(range,values) { cues[i].translation = text }
-                    changed?()
+                    guard ownsPreparation(), upper <= rows().count else { return }
+                    if replacing {
+                        for (i, text) in zip(range, values) { staged?[i].translation = text }
+                        replacementHasPrefix = true
+                    } else {
+                        for (i, text) in zip(range, values) { cues[i].translation = text }
+                        changed?()
+                    }
                     if let checkpointKey, let checkpoint {
-                        await checkpoint.save(cues.prefix(upper).compactMap(\.translation), key: checkpointKey)
+                        await checkpoint.save(rows().prefix(upper).compactMap(\.translation), key: checkpointKey)
                         try Task.checkCancellation()
-                        guard preparationID == id else { return }
+                        guard ownsPreparation() else { return }
                     }
                     start = upper
+                }
+                if replacing {
+                    try Task.checkCancellation()
+                    guard ownsPreparation() else { return }
+                    guard let staged, let finished = CaptionTrack.completeReplacement(
+                        staged, visible: cues, issuedFor: source, current: sourceID
+                    ) else { throw SubtitleEndpoint.Problem.format }
+                    cues = finished
+                    replacingFullTrack = false
+                    replacementHasPrefix = false
+                    changed?()
                 }
                 message = ""
                 cloudEnabled = false
             } catch {
-                if !Task.isCancelled, preparationID == id {
+                if !Task.isCancelled, ownsPreparation() {
                     message = entry.translation.isCloud
                         ? (error as? SubtitleEndpoint.Problem)?.errorDescription ?? "翻译中断，可在「…」中继续"
                         : "系统翻译中断，请重新打开视频"

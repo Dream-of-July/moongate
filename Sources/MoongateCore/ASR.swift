@@ -1207,7 +1207,8 @@ public enum ASRTranscriptMapper {
     static func writePlannedLocalASRSourceSRT(
         transcript: ASRTranscript,
         videoURL: URL,
-        audioActivity: ASRAudioActivity? = nil
+        audioActivity: ASRAudioActivity? = nil,
+        beforeWrite: () throws -> Void = {}
     ) throws -> (url: URL, profile: SubtitleTimingProfile) {
         let (cues, profile) = plannedSourceCues(from: transcript, fileName: videoURL.lastPathComponent, audioActivity: audioActivity)
         guard !cues.isEmpty else { throw WhisperCppRecognizerError.emptyTranscript }
@@ -1216,7 +1217,9 @@ public enum ASRTranscriptMapper {
         let cueText = cues.map(\.text).joined(separator: "\n")
         let correctedLanguage = scriptCorrectedLanguageCode(candidate: transcript.languageCode, subtitleText: cueText)
         let outputURL = localASRSourceSRTURL(videoURL: videoURL, languageCode: correctedLanguage)
-        try serializeSRT(cues).write(to: outputURL, atomically: true, encoding: .utf8)
+        let srt = serializeSRT(cues)
+        try beforeWrite()
+        try srt.write(to: outputURL, atomically: true, encoding: .utf8)
         return (outputURL, profile)
     }
 
@@ -5470,7 +5473,12 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
             transcript: transcript,
             videoURL: videoFile,
             audioActivity: audioActivity
-        )
+        ) {
+            // Activity work can finish after Stop. Check again after SRT planning,
+            // without another suspension before starting the existing write.
+            try Task.checkCancellation()
+            if control?.isCancelled == true { throw MoongateError.cancelled }
+        }
         if let planStore, let cacheKey = request.cacheKey {
             // Best effort: without a record the subtitle is just never re-planned automatically,
             // and translation detects its profile from the cues.
@@ -5734,6 +5742,8 @@ public struct WhisperCppLocalASRSubtitleGenerator: LocalASRSubtitleGenerator {
             )
         } catch is CancellationError {
             throw CancellationError()
+        } catch MoongateError.cancelled {
+            throw MoongateError.cancelled
         } catch {
             return nil
         }

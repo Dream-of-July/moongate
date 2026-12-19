@@ -79,9 +79,10 @@ public struct Transcoder: Sendable {
                 isRemux: true, dropsHDR: false
             )
         case .mkv:
-            // 只换封装，编码不动 → 保 HDR。
+            // A same-container remux can replace the source, so it must retain every stream.
+            let streamMapping = URL(fileURLWithPath: inputPath).pathExtension.lowercased() == "mkv" ? ["-map", "0"] : []
             return Plan(
-                ffmpegArgs: ["-y", "-i", inputPath, "-c", "copy", outputPath],
+                ffmpegArgs: ["-y", "-i", inputPath] + streamMapping + ["-c", "copy", outputPath],
                 outputExtension: "mkv",
                 isRemux: true, dropsHDR: false
             )

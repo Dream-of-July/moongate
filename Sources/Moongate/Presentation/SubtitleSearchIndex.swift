@@ -52,10 +52,27 @@ struct SubtitleSource: Sendable, Equatable {
             .joined(separator: "|")
     }
 
+    /// Cue positions alone cannot distinguish these subtitle editions.
+    var transcriptReadIntent: TranscriptFileReads.Intent {
+        let artifacts = version.artifacts.filter { Self.subtitleRoles.contains($0.role) }.map {
+            TranscriptFileReads.Edition.Artifact(id: $0.id, role: $0.role.rawValue, path: $0.relativePath)
+        }
+        let subtitleFiles = artifacts.filter { $0.role != LibraryArtifactRole.subtitleDocument.rawValue }
+        let edition = TranscriptFileReads.Edition(
+            itemID: itemID, versionID: version.id, root: root.standardizedFileURL,
+            targetLanguage: version.processing.configuration.targetLanguage,
+            artifacts: subtitleFiles.isEmpty ? artifacts : subtitleFiles
+        )
+        return TranscriptFileReads.Intent(edition: edition, key: key, artifacts: artifacts)
+    }
+
     /// Reads the files; call it off the main thread.
-    func load() -> SubtitleDocument? {
+    func load() -> SubtitleDocument? { loadResolved()?.document }
+
+    /// Also retain which fallback really supplied the text shown to the editor.
+    func loadResolved() -> LoadedSubtitleDocument? {
         let root = root
-        return SubtitleRevisionFiles.load(for: version, resolve: { LibraryFileLocation.url(for: $0, root: root) })?.document
+        return SubtitleRevisionFiles.load(for: version, resolve: { LibraryFileLocation.url(for: $0, root: root) })
     }
 
     /// Reads the screen text file; call it off the main thread. nil when

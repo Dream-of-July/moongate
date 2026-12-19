@@ -47,9 +47,14 @@ struct TranscriptEditing {
     /// Why it cannot be corrected now, when waiting would help: said at the
     /// top of the context menu, whose items are greyed out.
     var lockHelp: String? = nil
+    var draftScope: TranscriptFileReads.DraftScope? = nil
+    var keepsDraftWhileReading = false
+    var ownsRead: @MainActor () -> Bool = { false }
     var save: (SubtitleRevisionChange) -> Void
 
-    static let readOnly = TranscriptEditing(canEdit: false) { _ in }
+    @MainActor var canAct: Bool { canEdit && ownsRead() }
+
+    static let readOnly = TranscriptEditing(canEdit: false, save: { _ in })
 
     /// `lockHelp` as a string table key: what is worth waiting for. The clock
     /// repair holds corrections for as long as it takes, so it says so too.
@@ -148,6 +153,7 @@ struct TranscriptList: View {
     @State private var follow = TranscriptFollow()
     @State private var selection: Set<Int> = []
     @State private var confirmingRestoreAll = false
+    @State private var restoreAllEditing: TranscriptEditing?
     /// The rows the list has on screen, to point "Back to Current Line" the
     /// right way. Not observed: it changes at every scroll.
     @State private var shownRows = TranscriptShownRows()
@@ -235,7 +241,11 @@ struct TranscriptList: View {
                     Button(localizer.t(L.Lyrics.restorePreCorrection)) { if let single { restorePreCorrection(single.id) } }
                         .disabled(!editing.canEdit)
                 }
-                Button(localizer.t(L.Revisions.restoreAll)) { confirmingRestoreAll = true }
+                Button(localizer.t(L.Revisions.restoreAll)) {
+                    guard editing.canAct else { return }
+                    restoreAllEditing = editing
+                    confirmingRestoreAll = true
+                }
                     .disabled(session.document?.hasRevisions != true || !editing.canEdit)
                 Divider()
                 Button(localizer.t(L.Subtitles.copyCue)) { copy(visible.filter { ids.contains($0.id) }) }
@@ -262,8 +272,14 @@ struct TranscriptList: View {
                 if ids.count == 1, let id = ids.first { play(id) }
             }
             .onChange(of: editing.canEdit) { _, canEdit in
-                // A task started on this video: its files are in use.
-                if !canEdit { draft = nil }
+                // A task started on this video: its files are in use. A
+                // same-edition reread only suspends the editor.
+                if !canEdit && !editing.keepsDraftWhileReading { draft = nil }
+            }
+            .onChange(of: editing.draftScope) { _, scope in
+                if draft?.scope != scope { draft = nil }
+                confirmingRestoreAll = false
+                restoreAllEditing = nil
             }
             .onChange(of: current) { _, index in
                 updateReturnDirection(current: index)
@@ -302,9 +318,12 @@ struct TranscriptList: View {
                 localizer.t(L.Revisions.restoreAllTitle, String(revisionCount)),
                 isPresented: $confirmingRestoreAll
             ) {
-                Button(localizer.t(L.Revisions.restoreAllConfirm), role: .destructive) { save(.restoreAll) }
+                Button(localizer.t(L.Revisions.restoreAllConfirm), role: .destructive) {
+                    if let opened = restoreAllEditing, opened.canAct { opened.save(.restoreAll) }
+                    restoreAllEditing = nil
+                }
                 // Named, so it is in the app's language rather than the system's.
-                Button(localizer.t(L.Common.cancel), role: .cancel) {}
+                Button(localizer.t(L.Common.cancel), role: .cancel) { restoreAllEditing = nil }
             } message: {
                 Text(localizer.t(L.Revisions.restoreAllMessage))
             }
@@ -350,16 +369,20 @@ struct TranscriptList: View {
 
     @ViewBuilder
     private func rowContent(_ row: TranscriptRow, isCurrent: Bool) -> some View {
-        if let current = draft, current.row == row.id {
+        if let current = draft, current.row == row.id, current.isCurrent(in: session.document, scope: editing.draftScope) {
             TranscriptRowEditor(
-                draft: Binding(get: { draft ?? current }, set: { draft = $0 }),
+                draft: Binding(
+                    get: { draft.flatMap { $0.id == current.id ? $0 : nil } ?? current },
+                    set: { if draft?.id == current.id && editing.canAct { draft = $0 } }
+                ),
                 time: row.time,
-                onSave: { endEditing(.submit) },
-                // Only this row's editor: a late call from a row just
-                // closed must not end the one opened after it.
-                onLeave: { endEditing(.leave, row: row.id) },
-                onCancel: { draft = nil }
+                onSave: { endEditing(.submit, editor: current.id) },
+                // An editor from an earlier rendition of the same row is
+                // not the editor that is on screen now.
+                onLeave: { endEditing(.leave, editor: current.id) },
+                onCancel: { if draft?.id == current.id { draft = nil } }
             )
+            .disabled(!editing.canEdit)
         } else {
             TranscriptRowView(
                 row: row,
@@ -372,8 +395,8 @@ struct TranscriptList: View {
     }
 
     private func beginEditing(_ index: Int) {
-        guard editing.canEdit else { return }
-        let opened = TranscriptEditorEnd.opening(row: index, in: session.document, over: draft)
+        guard editing.canAct else { return }
+        let opened = TranscriptEditorEnd.opening(row: index, in: session.document, over: draft, scope: editing.draftScope)
         if case .save(let change) = opened.ended { saveCorrection(change) }
         draft = opened.draft
     }
@@ -381,6 +404,7 @@ struct TranscriptList: View {
     /// A line corrected in its editor; Undo (⌘Z) puts back what it read
     /// before, as a rename in Finder can be undone.
     private func saveCorrection(_ change: SubtitleRevisionChange) {
+        guard editing.canAct else { return }
         let undo = Transcript.undoing(change, in: session.document)
         save(change)
         guard let undo else { return }
@@ -389,8 +413,9 @@ struct TranscriptList: View {
         undoManager?.setActionName(localizer.t(L.Revisions.undoEditName))
     }
 
-    private func endEditing(_ end: TranscriptEditorEnd, row: Int? = nil) {
-        guard let current = draft, row == nil || current.row == row else { return }
+    private func endEditing(_ end: TranscriptEditorEnd, editor: UUID? = nil) {
+        guard editing.canAct, let current = draft, current.isCurrent(in: session.document, scope: editing.draftScope),
+              editor == nil || current.id == editor else { return }
         switch end.outcome(for: current) {
         case .save(let change):
             draft = nil
@@ -407,7 +432,7 @@ struct TranscriptList: View {
     /// Undo (⌘Z) goes back to the lyric text. The translation stays the one made
     /// from the lyric text: translating again without lyrics is the inspector's.
     private func restorePreCorrection(_ index: Int) {
-        guard let document = session.document, let key = document.key(at: index) else { return }
+        guard editing.canAct, let document = session.document, let key = document.key(at: index) else { return }
         let cue = document.cues[index]
         guard let recognized = cue.recognized, cue.isFromLyrics else { return }
         let previous = cue.revision
@@ -425,7 +450,7 @@ struct TranscriptList: View {
 
     /// Reverts one line; Undo (⌘Z) puts the correction back.
     private func restore(_ index: Int) {
-        guard let document = session.document, let key = document.key(at: index),
+        guard editing.canAct, let document = session.document, let key = document.key(at: index),
               let revision = document.cues[index].revision else { return }
         save(.restore(key))
         let save = editing.save
@@ -436,7 +461,7 @@ struct TranscriptList: View {
     }
 
     private func save(_ change: SubtitleRevisionChange) {
-        guard editing.canEdit else { return }
+        guard editing.canAct else { return }
         editing.save(change)
     }
 

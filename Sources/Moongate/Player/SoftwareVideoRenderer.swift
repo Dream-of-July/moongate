@@ -73,7 +73,25 @@ final class SoftwareVideoRenderer: @unchecked Sendable {
         }
     }
 
-    /// Why the picture stopped for good. The sound plays on; the app falls
+    /// `enqueue` has no result. Do not count a submission as queued while
+    /// the renderer already reports failure or requires a flush.
+    struct EnqueueAdmission {
+        enum Action: Equatable { case queued, noLongerCurrent, flushAndRetry, fail }
+        private var retried = false
+
+        mutating func action(current: Bool, rendererFailed: Bool, requiresFlush: Bool) -> Action {
+            guard current else { return .noLongerCurrent }
+            if rendererFailed || requiresFlush {
+                guard !retried else { return .fail }
+                retried = true
+                return .flushAndRetry
+            }
+            retried = false
+            return .queued
+        }
+    }
+
+    /// Why the picture stopped for good. The app falls
     /// back to conversion (or reloads the file if it was replaced).
     enum Failure: Equatable, CustomStringConvertible {
         /// libdav1d is missing, too old, or refused to open.
@@ -111,12 +129,10 @@ final class SoftwareVideoRenderer: @unchecked Sendable {
     /// Called once, on the decode thread, when the picture cannot continue
     /// at all (see `Failure`). Nothing more is decoded afterwards.
     var onFailure: ((Failure) -> Void)?
-    /// The layer holds the picture for the clock's position (again): called
-    /// when the first frame after a restart (the start, or a jump that
-    /// needed decoding again) goes up, with the time it starts and ends, and
-    /// at once for a jump the queued frames already cover, with the jump's
-    /// target twice. On the decode thread. A session that pauses the player
-    /// for a seek resumes it here, so playback never runs ahead of the picture.
+    /// An apparently accepted sample enters the layer's queue after a restart,
+    /// or the tracked queue already covers a jump (the target twice). This is
+    /// queue evidence, not confirmation that the compositor drew the frame.
+    /// On the decode thread.
     var onPictureCurrent: ((_ start: CMTime, _ end: CMTime) -> Void)?
 
     private let asset: AVAsset
@@ -273,6 +289,7 @@ final class SoftwareVideoRenderer: @unchecked Sendable {
         // nothing has been shown since the restart: what a seek to the very
         // end of the track shows.
         var lastPreroll: (picture: DecodedPicture, duration: CMTime)?
+        var enqueueAdmission = EnqueueAdmission()
 
         var watchdog = KeepUpWatchdog(rule: configuration.keepUp, frameDuration: frameDuration)
         /// Counts decode work towards the fallback rule.
@@ -299,9 +316,31 @@ final class SoftwareVideoRenderer: @unchecked Sendable {
             held = nil
             onFailure?(failure)
         }
-        func restart(at target: CMTime, from key: CMTime) {
-            renderer.flush()        // keeps the image on screen until the new one
+        func generationIsCurrent() -> Bool {
+            condition.lock()
+            defer { condition.unlock() }
+            return running && generation == currentGeneration
+        }
+
+        func offer(_ sample: CMSampleBuffer) -> EnqueueAdmission.Action {
+            guard generationIsCurrent() else { return .noLongerCurrent }
+            renderer.enqueue(sample)
+            return enqueueAdmission.action(
+                current: generationIsCurrent(), rendererFailed: renderer.status == .failed,
+                requiresFlush: renderer.requiresFlushToResumeDecoding
+            )
+        }
+
+        func clearQueuedFrames() {
+            // Do not flush while holding the condition lock.
+            renderer.flush()
             ahead.removeAll()
+        }
+
+        func restart(at target: CMTime, from key: CMTime) {
+            // Keeps the image on screen until the new one.
+            clearQueuedFrames()
+            enqueueAdmission = EnqueueAdmission()
             held = nil
             lastPreroll = nil
             idleAtEnd = false
@@ -421,12 +460,22 @@ final class SoftwareVideoRenderer: @unchecked Sendable {
                         attempts += 1
                         do {
                             if let sample = try converter!.makeSampleBuffer(last.picture, tags: tags!, duration: last.duration) {
-                                renderer.enqueue(sample)
-                                lastEnqueue = now()
-                                shownSinceRestart = true
-                                onTimeSinceRestart = true
-                                onPictureCurrent?(last.picture.presentationTime, last.picture.presentationTime + last.duration)
-                                break
+                                switch offer(sample) {
+                                case .queued:
+                                    lastEnqueue = now()
+                                    shownSinceRestart = true
+                                    onTimeSinceRestart = true
+                                    onPictureCurrent?(last.picture.presentationTime, last.picture.presentationTime + last.duration)
+                                case .flushAndRetry:
+                                    clearQueuedFrames()
+                                case .noLongerCurrent:
+                                    clearQueuedFrames()
+                                    continue outer
+                                case .fail:
+                                    fail(.displayStalled)
+                                    continue outer
+                                }
+                                if shownSinceRestart { break }
                             }
                         } catch {
                             fail(.unsupportedPicture("\(error)"))
@@ -565,7 +614,17 @@ final class SoftwareVideoRenderer: @unchecked Sendable {
                 continue
             }
             let copy = converter!.lastCopyDuration
-            renderer.enqueue(sample!)
+            switch offer(sample!) {
+            case .queued:
+                break
+            case .flushAndRetry, .noLongerCurrent:
+                clearQueuedFrames()
+                held = picture
+                continue outer
+            case .fail:
+                fail(.displayStalled)
+                continue outer
+            }
             lastEnqueue = now()
             ahead.append((pts, end))
             clock = CMTimebaseGetTime(timebase)

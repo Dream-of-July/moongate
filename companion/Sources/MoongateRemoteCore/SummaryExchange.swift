@@ -43,8 +43,9 @@ extension RemoteSummary {
     public var textOnly: Self {
         .init(cueCount: cueCount, overview: overview, relations: relations, chapters: chapters.map {
             .init(title: $0.title, lead: $0.lead, seconds: $0.seconds, jpeg: Data(),
-                  frameSeconds: $0.frameSeconds, paragraphs: $0.paragraphs, relations: $0.relations)
-        })
+                  frameSeconds: $0.frameSeconds, paragraphs: $0.paragraphs, relations: $0.relations,
+                  evidence: $0.evidence, pictureCue: $0.pictureCue)
+        }, sourceRevision: sourceRevision)
     }
 }
 

@@ -117,6 +117,11 @@ public enum NetscapeCookieFile {
     /// 读取 Netscape 格式 cookies 文件，跳过注释、空行与字段不足的行。
     public static func read(from url: URL) throws -> [Record] {
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        return try readExisting(from: url)
+    }
+
+    /// Reads an enumerated jar without treating inability to open it as an empty jar.
+    public static func readExisting(from url: URL) throws -> [Record] {
         let content = try String(contentsOf: url, encoding: .utf8)
         return content.components(separatedBy: "\n").compactMap(parseRecord)
     }

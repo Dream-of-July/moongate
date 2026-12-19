@@ -3,6 +3,75 @@ import XCTest
 
 final class HDRSupportTests: XCTestCase {
 
+    func testReplacingMKVMapsAllAudioSubtitleAndAttachmentStreams() {
+        let plan = Transcoder.plan(format: .mkv, inputPath: "movie.MKV", outputPath: "staged.mkv",
+                                   sourceVCodec: "hevc", sourceIsHDR: true, x265Available: false)
+        XCTAssertEqual(plan.ffmpegArgs, ["-y", "-i", "movie.MKV", "-map", "0", "-c", "copy", "staged.mkv"])
+        XCTAssertTrue(plan.isRemux)
+        XCTAssertFalse(plan.dropsHDR)
+    }
+
+    func testBurnKeepsOptionalAudioOnlyWithAnUnambiguousVideoIndex() {
+        let old = ["-y", "-i", "my video.mkv", "-vf", "subtitles=subs.ass"]
+        XCTAssertEqual(FFmpegBurner.burnInputArgs(videoPath: "my video.mkv", videoFilter: "subtitles=subs.ass", videoIndex: 2),
+                       old + ["-map", "0:2", "-map", "0:a?"])
+        XCTAssertEqual(FFmpegBurner.burnInputArgs(videoPath: "my video.mkv", videoFilter: "subtitles=subs.ass", videoIndex: nil), old)
+    }
+
+    func testBurnProbeKeepsTheKnownPictureButDoesNotOverrideAmbiguousAutomaticSelection() throws {
+        let cover: [String: Any] = ["codec_type": "video", "index": 0, "codec_name": "mjpeg", "disposition": ["attached_pic": 1]]
+        let audio: [String: Any] = ["codec_type": "audio", "index": 1]
+        let motion: [String: Any] = ["codec_type": "video", "index": 2, "codec_name": "hevc",
+                                     "width": 1920, "height": 1080, "color_transfer": "smpte2084",
+                                     "disposition": ["attached_pic": 0, "timed_thumbnails": 0]]
+        let another: [String: Any] = ["codec_type": "video", "index": 3, "codec_name": "h264",
+                                      "width": 1280, "height": 720,
+                                      "disposition": ["attached_pic": 0, "timed_thumbnails": 0, "default": 1]]
+        let timedPreview: [String: Any] = ["codec_type": "video", "index": 3, "width": 160, "height": 90,
+                                           "disposition": ["attached_pic": 0, "timed_thumbnails": 1]]
+        let partial: [String: Any] = ["codec_type": "video", "index": 3, "height": 720]
+        let chosen = try XCTUnwrap(FFmpegBurner.unambiguousVideoStream(in: [cover, audio, motion]))
+        XCTAssertEqual(chosen["index"] as? Int, 2)
+        XCTAssertEqual(chosen["color_transfer"] as? String, "smpte2084")
+        XCTAssertNil(FFmpegBurner.unambiguousVideoStream(in: [cover, audio]))
+        XCTAssertNil(FFmpegBurner.unambiguousVideoStream(in: [cover, audio, partial]))
+        XCTAssertNil(FFmpegBurner.unambiguousVideoStream(in: [cover, motion, timedPreview]))
+        XCTAssertNil(FFmpegBurner.unambiguousVideoStream(in: [cover, motion, another]))
+    }
+
+    func testBurnAACFallbackPreservesKnownCompatibleAudioOnlyForAMuxerRejection() throws {
+        let streams: [[String: Any]] = [
+            ["codec_type": "audio", "index": 5, "codec_name": "aac"],
+            ["codec_type": "video", "index": 1, "codec_name": "h264"],
+            ["codec_type": "audio", "index": 4, "codec_name": "wmav2"],
+            ["codec_type": "audio", "index": 0, "codec_name": "aac"],
+        ]
+        let known = FFmpegBurner.aacCopyOrdinals(in: streams)
+        XCTAssertEqual(known, [0, 2], "Use mapped audio position, not absolute or enumeration-order index")
+        let rejection = "[mp4] Could not find tag for codec wmav2 in stream #2, codec not currently supported in container"
+        let fallback = ["-c:a", "aac", "-b:a", "192k"]
+        XCTAssertEqual(FFmpegBurner.burnAudioArgs(.copy, aacCopyOrdinals: known, priorError: ""), ["-c:a", "copy"])
+        XCTAssertEqual(FFmpegBurner.burnAudioArgs(.preserveAACOnContainerFailure, aacCopyOrdinals: known, priorError: rejection),
+                       fallback + ["-c:a:0", "copy", "-c:a:2", "copy"])
+        XCTAssertNil(FFmpegBurner.burnAudioArgs(.preserveAACOnContainerFailure, aacCopyOrdinals: [], priorError: rejection))
+        for unrelated in ["No such filter: subtitles", "Error while opening video encoder",
+                          "Permission denied", "Invalid data found when processing input", ""] {
+            XCTAssertNil(FFmpegBurner.burnAudioArgs(.preserveAACOnContainerFailure, aacCopyOrdinals: known, priorError: unrelated))
+        }
+        XCTAssertEqual(FFmpegBurner.burnAudioArgs(.convertAll, aacCopyOrdinals: known, priorError: rejection), fallback)
+    }
+
+    func testBurnDoesNotGuessAACOrdinalsWithMissingOrDuplicateMetadata() {
+        let aac: [String: Any] = ["codec_type": "audio", "index": 2, "codec_name": "aac"]
+        let unknown: [String: Any] = ["codec_type": "audio", "index": 3]
+        let duplicate: [String: Any] = ["codec_type": "audio", "index": 2, "codec_name": "wmav2"]
+        let anotherAAC: [String: Any] = ["codec_type": "audio", "index": 4, "codec_name": "aac"]
+        XCTAssertEqual(FFmpegBurner.aacCopyOrdinals(in: [aac]), [])
+        XCTAssertEqual(FFmpegBurner.aacCopyOrdinals(in: [aac, unknown]), [])
+        XCTAssertEqual(FFmpegBurner.aacCopyOrdinals(in: [aac, duplicate]), [])
+        XCTAssertEqual(FFmpegBurner.aacCopyOrdinals(in: [aac, anotherAAC]), [])
+    }
+
     // MARK: DynamicRange 解析
 
     func testDynamicRangeParsing() {

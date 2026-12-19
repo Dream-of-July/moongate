@@ -171,6 +171,31 @@ final class PlayerWindowTests: XCTestCase {
         XCTAssertTrue(tiny.contains(PlayerWindowFrame.initial(videoSize: nil, visibleFrame: tiny)), "Never larger than the screen")
     }
 
+    func testFirstFrameMeasuresAllPictureCornersAfterRotation() throws {
+        let wide = CGSize(width: 1920, height: 1080)
+        XCTAssertEqual(PlayerWindowFrame.transformedPictureSize(wide, by: .identity), wide)
+        XCTAssertEqual(
+            PlayerWindowFrame.transformedPictureSize(wide, by: .init(a: 0, b: 1, c: -1, d: 0, tx: 1080, ty: 0)),
+            CGSize(width: 1080, height: 1920)
+        )
+
+        // A size vector's x components cancel at 45 degrees; the rectangle
+        // really has positive, equal horizontal and vertical extents.
+        let angle = CGAffineTransform(rotationAngle: .pi / 4)
+        let square = try XCTUnwrap(PlayerWindowFrame.transformedPictureSize(.init(width: 600, height: 600), by: angle))
+        XCTAssertEqual(square, CGSize(width: 849, height: 849))
+        let visible = CGRect(x: 0, y: 0, width: 1512, height: 944)
+        XCTAssertEqual(PlayerWindowFrame.initial(videoSize: square, visibleFrame: visible).size, .init(width: 708, height: 708))
+
+        XCTAssertNil(PlayerWindowFrame.transformedPictureSize(.zero, by: .identity))
+        let invalid = CGAffineTransform(a: .infinity, b: 0, c: 0, d: 1, tx: 0, ty: 0)
+        XCTAssertNil(PlayerWindowFrame.transformedPictureSize(wide, by: invalid))
+        XCTAssertEqual(
+            PlayerWindowFrame.initial(videoSize: .init(width: CGFloat.infinity, height: 720), visibleFrame: visible),
+            PlayerWindowFrame.initial(videoSize: nil, visibleFrame: visible)
+        )
+    }
+
     func testTheWindowOpensWhereItWasLeftIfThatIsStillOnAScreen() {
         XCTAssertNil(PlayerWindowFrame.saved(in: defaults))
         let left = CGRect(x: 200, y: 150, width: 1000, height: 562)
@@ -199,7 +224,20 @@ final class PlayerWindowTests: XCTestCase {
         XCTAssertTrue(window.contains("NSWindow.didEndLiveResizeNotification"))
         XCTAssertTrue(window.contains("NSWindow.willCloseNotification"))
         XCTAssertTrue(window.contains("!window.styleMask.contains(.fullScreen)"), "Not the screen it filled in full screen")
-        XCTAssertTrue(window.contains("window.collectionBehavior.insert(.fullScreenPrimary)"))
+        XCTAssertTrue(window.contains("Self.enableFullScreen(in: window)"), "Window attachment must install the policy")
+        let probe = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+                             styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+        let conflicts: [NSWindow.CollectionBehavior] = [.fullScreenNone, .fullScreenAuxiliary]
+        for conflicting in conflicts {
+            probe.collectionBehavior = [conflicting, .ignoresCycle]
+            PlayerWindowAccessor.AccessorView.enableFullScreen(in: probe)
+            let configured = probe.collectionBehavior
+            XCTAssertTrue(configured.contains(.fullScreenPrimary))
+            XCTAssertFalse(configured.contains(conflicting))
+            XCTAssertTrue(configured.contains(.ignoresCycle), "Keep unrelated window behavior")
+            PlayerWindowAccessor.AccessorView.enableFullScreen(in: probe)
+            XCTAssertEqual(probe.collectionBehavior, configured, "Reattaching is idempotent")
+        }
         XCTAssertTrue(window.contains("window.backgroundColor = .black"))
         let app = try source("App.swift")
         XCTAssertTrue(app.contains(".defaultWindowPlacement { _, context in"))

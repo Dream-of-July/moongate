@@ -57,6 +57,15 @@ struct AddLinkSheet: View {
     @State private var sending: Origin?
     @State private var message: String?
     @State private var detent = PresentationDetent.medium
+    private var availableDetents: Set<PresentationDetent> {
+        typeSize.isAccessibilitySize ? [.large] : [.medium, .large]
+    }
+    private var selectedDetent: Binding<PresentationDetent> {
+        Binding(
+            get: { typeSize.isAccessibilitySize ? .large : detent },
+            set: { if !typeSize.isAccessibilitySize { detent = $0 } }
+        )
+    }
 
     var body: some View {
         NavigationStack {
@@ -81,7 +90,7 @@ struct AddLinkSheet: View {
         // The cursor, the confirm button and the menus in white, never the
         // system blue.
         .tint(.primary)
-        .presentationDetents([.medium, .large], selection: $detent)
+        .presentationDetents(availableDetents, selection: selectedDetent)
         .presentationDragIndicator(.visible)
         .sheet(isPresented: $settings, onDismiss: { savedEndpoint = PhoneKey.saved(translation) }) {
             NavigationStack {
@@ -220,16 +229,20 @@ struct AddLinkSheet: View {
         }
     }
 
-    /// One field, as a search field is: a link symbol before it, and at its
-    /// end the system's paste button while the clipboard holds a link (it
-    /// pastes without the "allow paste" question), else Clear once typed.
+    /// Keep the same field/focus when switching layout. At accessibility
+    /// sizes the paste button sits below, leaving the full width for the link.
     private var field: some View {
-        HStack(alignment: .center, spacing: Self.iconGap) {
-            Image(systemName: "link")
-                .font(.body.weight(.medium))
-                .foregroundStyle(.secondary)
-                .frame(width: Self.iconWidth)
-                .accessibilityHidden(true)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: Self.iconGap))
+        return layout {
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: "link")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: Self.iconWidth)
+                    .accessibilityHidden(true)
+            }
             TextField("粘贴或输入视频链接", text: $text, axis: .vertical)
                 .lineLimit(1...5)
                 .keyboardType(.URL)
@@ -238,17 +251,23 @@ struct AddLinkSheet: View {
                 .autocorrectionDisabled()
                 .focused($editing)
             if !text.isEmpty {
-                Button("清空", systemImage: "xmark.circle.fill") { text = "" }
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(.tertiary)
-                    .buttonStyle(.borderless)
+                Button {
+                    text = ""
+                } label: {
+                    Label("清空", systemImage: "xmark.circle.fill")
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: ControlMetrics.height, minHeight: ControlMetrics.height)
+                        .contentShape(.rect)
+                }
+                .foregroundStyle(.tertiary)
+                .buttonStyle(.borderless)
             } else if clipboardHasLink {
                 PasteControl { strings in paste(strings) }
                     .frame(width: pasteHeight, height: pasteHeight)
                     .accessibilityLabel("粘贴链接")
             }
         }
-        .frame(minHeight: pasteHeight)
+        .frame(maxWidth: .infinity, minHeight: pasteHeight, alignment: .leading)
     }
 
     /// The field's symbol column, which the recognised site under it

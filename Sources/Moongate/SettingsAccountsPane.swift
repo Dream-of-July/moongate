@@ -170,9 +170,9 @@ extension SettingsView {
         savedSiteKeys = keys
         var states: [String: CookieSites.AccountStatus] = [:]
         for site in CookieSites.accountSites(savedKeys: keys) where keys.contains(site.key) {
-            let records: [NetscapeCookieFile.Record] =
-                (try? NetscapeCookieFile.read(from: AppSettings.siteCookieFileURL(site.key))) ?? []
-            states[site.key] = CookieSites.accountStatus(site, records: records)
+            states[site.key] = CookieSites.accountStatus(site, reading: {
+                try NetscapeCookieFile.readExisting(from: AppSettings.siteCookieFileURL(site.key))
+            })
         }
         siteLoginStates = states
         hasAnySavedLogin = !keys.isEmpty

@@ -31,7 +31,10 @@ struct SpeechModelPicker: View {
                 .accessibilityAddTraits(engine.isEmpty ? .isSelected : [])
             }
             Section {
-                ForEach(SpeechModel.allCases.filter { expanded || $0.primary || jobs.installed.contains($0) || jobs.downloading == $0 }, id: \.self) { model in
+                ForEach(SpeechModel.allCases.filter {
+                    expanded || $0.primary || jobs.installed.contains($0) || jobs.downloading == $0
+                        || jobs.modelError(for: $0) != nil
+                }, id: \.self) { model in
                     row(model)
                 }
                 Button {
@@ -46,8 +49,6 @@ struct SpeechModelPicker: View {
                 }
             } header: {
                 Text("Whisper · Hugging Face")
-            } footer: {
-                if let error = jobs.modelError { Text(error) }
             }
         }
         .navigationTitle(forVideo ? "选择模型并转写" : "识别模型")
@@ -68,6 +69,7 @@ struct SpeechModelPicker: View {
         let selected = model.rawValue == engine
         let unsupported = model == .english && !language.hasPrefix("en")
         let loading = jobs.downloading == model
+        let issue = jobs.modelError(for: model)
         let size = ByteCountFormatter.string(fromByteCount: model.bytes, countStyle: .file)
         return Button {
             guard !loading else { return }
@@ -95,6 +97,7 @@ struct SpeechModelPicker: View {
                         Label(size, systemImage: "internaldrive").monospacedDigit()
                     }
                     .font(.caption).foregroundStyle(.secondary)
+                    if let issue { Text(issue).font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer(minLength: 0)
                 if loading {
@@ -109,7 +112,7 @@ struct SpeechModelPicker: View {
             .contentShape(.rect)
         }
         .accessibilityLabel("\(model.name)，速度 \(model.speed) 级，\(size)")
-        .accessibilityValue(loading ? (jobs.fraction ?? 0).formatted(.percent) : installed ? "已下载" : "未下载")
+        .accessibilityValue(issue ?? (loading ? (jobs.fraction ?? 0).formatted(.percent) : installed ? "已下载" : "未下载"))
         .accessibilityHint(loading ? "正在下载" : forVideo ? (installed ? "开始转写" : "下载后转写") : (installed ? "选择模型" : "下载并选用"))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .disabled((jobs.busy && !loading) || unsupported)

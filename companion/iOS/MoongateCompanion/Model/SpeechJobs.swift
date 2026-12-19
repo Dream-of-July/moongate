@@ -26,15 +26,35 @@ final class SpeechJobs {
     private struct Transcription {
         let videoID: String
         let savedAt: Date
+        let file: RemoteFile
+        let sourceHost: String?
+        let fileName: String
+        let fileURL: URL
+        let keptSource: KeptSpeechSource?
         let model: SpeechModel
         let language: String
 
         @MainActor init?(_ id: String, model: SpeechModel, in store: DownloadStore) {
-            guard store.canTranscribe(id), let saved = store.download(id) else { return nil }
+            guard store.canTranscribe(id), let saved = store.download(id), let url = store.videoURL(id) else { return nil }
             videoID = id
             savedAt = saved.savedAt
+            file = saved.file
+            sourceHost = saved.sourceHost
+            fileName = saved.fileName
+            fileURL = url
+            if saved.file.role == .original {
+                keptSource = try? KeptSpeechSource(url: url, directoryName: DownloadStore.folderName(id),
+                                                  fileName: saved.fileName, declaredSize: saved.file.size)
+            } else {
+                keptSource = nil
+            }
             self.model = model
             language = UserDefaults.standard.string(forKey: "speechLocale") ?? "en-US"
+        }
+
+        func matches(_ current: DownloadStore.Download, at url: URL?) -> Bool {
+            current.item.id == videoID && current.savedAt == savedAt && current.file == file
+                && current.sourceHost == sourceHost && current.fileName == fileName && url == fileURL
         }
     }
     private var retryModel: SpeechModel?
@@ -54,10 +74,13 @@ final class SpeechJobs {
 
     func retry(in store: DownloadStore) {
         guard failed, !busy else { return }
-        if let pendingVideo, store.download(pendingVideo.videoID)?.savedAt != pendingVideo.savedAt
-            || !store.canTranscribe(pendingVideo.videoID) {
-            dismissResult()
-            return
+        if let pendingVideo {
+            let id = pendingVideo.videoID
+            guard let current = store.download(id), pendingVideo.matches(current, at: store.videoURL(id)),
+                  store.canTranscribe(id) else {
+                dismissResult()
+                return
+            }
         }
         if let retryModel { install(retryModel, request: pendingVideo, in: store) }
         else if let pendingVideo { transcribe(pendingVideo, in: store) }
@@ -68,7 +91,15 @@ final class SpeechJobs {
         guard let model = Self.selected else { return false }
         return installed.contains(model)
     }
-    private(set) var modelError: String?
+    private struct ModelIssue {
+        let model: SpeechModel
+        let message: String
+    }
+    private var modelIssue: ModelIssue?
+
+    func modelError(for model: SpeechModel) -> String? {
+        modelIssue?.model == model ? modelIssue?.message : nil
+    }
     private(set) var title = ""
     private(set) var fraction: Double?
     private(set) var result: String?
@@ -144,11 +175,15 @@ final class SpeechJobs {
     }
 
     private func install(_ model: SpeechModel, request: Transcription?, in store: DownloadStore?) {
-        guard model.hasMemory else { modelError = "内存不足，请选较小的模型。"; return }
+        guard !busy else { return }
+        guard model.hasMemory else {
+            modelIssue = ModelIssue(model: model, message: "内存不足，请选较小的模型。")
+            return
+        }
         guard let token = begin(model.name) else { return }
         pendingVideo = request
         downloading = model
-        modelError = nil
+        modelIssue = nil
         fraction = 0
         changed?()
         worker = Task {
@@ -165,8 +200,9 @@ final class SpeechJobs {
             } catch {
                 guard job == token else { return }
                 retryModel = model
-                modelError = error is RecognitionFailure ? "校验失败，请重试。" : "下载失败，请检查网络和空间。"
-                finish(token, message: modelError, error: true)
+                let message = error is RecognitionFailure ? "校验失败，请重试。" : "下载失败，请检查网络和空间。"
+                modelIssue = ModelIssue(model: model, message: message)
+                finish(token, message: message, error: true)
             }
         }
     }
@@ -176,8 +212,11 @@ final class SpeechJobs {
         do {
             try FileManager.default.removeItem(at: Self.file(model))
             installed.remove(model)
+            if modelIssue?.model == model { modelIssue = nil }
             if pendingVideo?.model == model || !failed { dismissResult() }
-        } catch { modelError = "移除失败，请重试。" }
+        } catch {
+            modelIssue = ModelIssue(model: model, message: "移除失败，请重试。")
+        }
     }
 
     func transcribe(_ id: String, in store: DownloadStore) {
@@ -189,7 +228,7 @@ final class SpeechJobs {
         let id = request.videoID
         let model = request.model
         guard installed.contains(model), store.canTranscribe(id),
-              let saved = store.download(id), saved.savedAt == request.savedAt, let video = store.videoURL(id),
+              let saved = store.download(id), let video = store.videoURL(id), request.matches(saved, at: video),
               let token = begin(saved.item.title) else { return }
         pendingVideo = request
         itemID = id
@@ -199,12 +238,37 @@ final class SpeechJobs {
         changed?()
         worker = Task {
             do {
-                let cues = try await FileSpeech.decode(video, model: model, weights: weights, language: language) { value in
+                let progress: @Sendable (Double) -> Void = { value in
                     Task { @MainActor in self.advance(token, value) }
                 }
+                let cues: [RemoteCue]
+                switch saved.file.role {
+                case .original:
+                    guard let keptSource = request.keptSource else { throw KeptSpeechSource.Failure.changed }
+                    let stillSelected: @MainActor @Sendable () -> Bool = {
+                        guard self.job == token, let current = store.download(id), store.canTranscribe(id) else { return false }
+                        return request.matches(current, at: store.videoURL(id))
+                    }
+                    do {
+                        cues = try await FileSpeech.decode(keptSource, model: model, weights: weights, language: language,
+                                                           stillSelected: stillSelected, progress: progress)
+                    } catch KeptSpeechSource.Failure.unsupportedVolume {
+                        // Preserve ordinary transcription if cloning really
+                        // is unavailable. This does not attest source custody.
+                        try Task.checkCancellation()
+                        guard stillSelected(), keptSource.matches(video) else { throw KeptSpeechSource.Failure.changed }
+                        cues = try await FileSpeech.decodeUnprovenLocalFile(video, model: model, weights: weights,
+                                                                          language: language, progress: progress)
+                    }
+                case .playbackCopy:
+                    cues = try await FileSpeech.decodeUnprovenLocalFile(video, model: model, weights: weights,
+                                                                      language: language, progress: progress)
+                case .burned:
+                    throw RecognitionFailure.audio
+                }
                 try Task.checkCancellation()
-                guard job == token, let current = store.download(id), current.savedAt == saved.savedAt,
-                      current.file == saved.file, current.subtitles?.cues.isEmpty != false else {
+                guard job == token, let current = store.download(id), request.matches(current, at: store.videoURL(id)),
+                      request.keptSource?.matches(video) != false, current.subtitles?.cues.isEmpty != false else {
                     finish(token, message: "视频或字幕已更改，已保留现有内容。")
                     return
                 }
@@ -212,11 +276,10 @@ final class SpeechJobs {
                                            cues: cues, screenLabels: current.subtitles?.screenLabels)
                 store.refreshSubtitles(subs, for: id, local: true)
                 guard store.download(id)?.subtitles == subs else { throw RecognitionFailure.audio }
-                let presenter = PlayerPresenter.shared
-                if let player = presenter.controller ?? presenter.docked, player.item.id == id, player.file == current.file {
-                    player.loadSubtitles { subs }
-                }
-                finish(token, message: "已转写 · \(cues.count) 句")
+                // The ready player's current decoder may still be serving
+                // another edition or a remote file. Read these saved cues on
+                // the next kept-source open; don't inject them into that player.
+                finish(token, message: "字幕已保存 · \(cues.count) 句")
             } catch {
                 finish(token, message: Self.describe(error), error: true)
             }
@@ -225,6 +288,8 @@ final class SpeechJobs {
 
     static func describe(_ error: Error) -> String {
         switch error {
+        case KeptSpeechSource.Failure.changed: "视频或字幕已更改，已保留现有内容。"
+        case KeptSpeechSource.Failure.snapshotUnavailable: "暂时无法读取本机视频，请重试。"
         case RecognitionFailure.integrity: "模型校验失败，请移除后重新下载。"
         case RecognitionFailure.silence: "没有识别出语音，请检查视频语言。"
         case RecognitionFailure.memory: "内存不足，请选较小的模型。"

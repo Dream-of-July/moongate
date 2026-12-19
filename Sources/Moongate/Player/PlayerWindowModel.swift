@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Foundation
+import MoongateCore
 import Observation
 
 /// The player window: one at a time, for every video the app plays.
@@ -73,6 +74,7 @@ final class PlayerWindowModel {
     /// Counts the `show` calls, so a slow size read never opens the window
     /// for a video that was replaced meanwhile.
     @ObservationIgnored private var showGeneration = 0
+    @ObservationIgnored private var fullScreenTransition = PlayerFullScreenTransition()
     @ObservationIgnored let defaults: UserDefaults
 
     static let showsInspectorKey = "playerWindow.showsInspector"
@@ -166,7 +168,39 @@ final class PlayerWindowModel {
     // MARK: The window's life
 
     func attach(_ window: NSWindow) {
+        if self.window !== window { fullScreenTransition.finish() }
         self.window = window
+    }
+
+    var isChangingFullScreen: Bool { fullScreenTransition.isActive(at: ProcessInfo.processInfo.systemUptime) }
+
+    /// A different or departed window does not own this player's style.
+    func idleTransportTransition(in source: NSWindow) -> Bool? {
+        NativeWindowTransportOwnership.transition(owner: window.map(ObjectIdentifier.init),
+                                                  requesting: ObjectIdentifier(source),
+                                                  visible: source.isVisible,
+                                                  changingFullScreen: fullScreenTransition.idleStatus(
+                                                    at: ProcessInfo.processInfo.systemUptime
+                                                  ))
+    }
+
+    func windowWillChangeFullScreen(_ source: NSWindow) {
+        guard source === window else { return }
+        fullScreenTransition.observedWillChange(at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    func windowDidChangeFullScreen(_ source: NSWindow) {
+        guard source === window else { return }
+        fullScreenTransition.finish()
+    }
+
+    func requestFullScreenToggle(in source: NSWindow) {
+        guard source === window, source.attachedSheet == nil, source.isVisible,
+              !source.isMiniaturized, !isChangingFullScreen else { return }
+        PlayerWindowAccessor.AccessorView.enableFullScreen(in: source)
+        PlayerWindowButtons.reveal(in: source)
+        fullScreenTransition.requested(at: ProcessInfo.processInfo.systemUptime)
+        source.toggleFullScreen(nil)
     }
 
     func windowDidAppear() {
@@ -176,6 +210,7 @@ final class PlayerWindowModel {
     /// Closed: playback has stopped and its place is saved (the page's
     /// `onDisappear`); nothing is shown until the next video.
     func windowDidClose() {
+        fullScreenTransition.finish()
         isOpen = false
         itemID = nil
         pageID = UUID()
@@ -298,7 +333,7 @@ enum PlayerWindowFrame {
     /// frame (and no wider than `maximumWidth`), centred in it. Symmetric
     /// about the middle, so it holds in AppKit's and SwiftUI's coordinates.
     static func initial(videoSize: CGSize?, visibleFrame: CGRect) -> CGRect {
-        let aspect = videoSize.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil } ?? fallbackAspect
+        let aspect = videoSize.flatMap { usableAspect($0) ? $0 : nil } ?? fallbackAspect
         let ratio = aspect.width / aspect.height
         let bound = CGSize(
             width: min(visibleFrame.width * screenShare, maximumWidth),
@@ -345,6 +380,21 @@ enum PlayerWindowFrame {
         return reachable ? saved : nil
     }
 
+    private static func usableAspect(_ size: CGSize) -> Bool {
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return false }
+        let ratio = size.width / size.height
+        return ratio.isFinite && ratio > 0
+    }
+
+    /// Fit the bounds of the actual picture, not the transformed size vector.
+    /// The offset in a track's display matrix does not affect its dimensions.
+    static func transformedPictureSize(_ natural: CGSize, by transform: CGAffineTransform) -> CGSize? {
+        guard usableAspect(natural), [transform.a, transform.b, transform.c, transform.d].allSatisfy(\.isFinite) else { return nil }
+        let orientation = CGAffineTransform(a: transform.a, b: transform.b, c: transform.c, d: transform.d, tx: 0, ty: 0)
+        let shown = VideoGeometry(naturalSize: natural, preferredTransform: orientation).displaySize
+        return usableAspect(shown) ? shown : nil
+    }
+
     /// The picture's size as it is shown (rotation applied), or nil when it
     /// cannot be read quickly: the window then opens at sixteen by nine.
     static func videoSize(of url: URL, timeout: Duration = .milliseconds(400)) async -> CGSize? {
@@ -354,8 +404,7 @@ enum PlayerWindowFrame {
                 guard let track = try? await asset.loadTracks(withMediaType: .video).first,
                       let (natural, transform) = try? await track.load(.naturalSize, .preferredTransform)
                 else { return nil }
-                let shown = natural.applying(transform)
-                return CGSize(width: abs(shown.width), height: abs(shown.height))
+                return transformedPictureSize(natural, by: transform)
             }
             group.addTask {
                 try? await Task.sleep(for: timeout)
@@ -366,4 +415,40 @@ enum PlayerWindowFrame {
             return first
         }
     }
+}
+
+
+// Native green/keyboard entry and our picture gesture share transition gating.
+// Finish normally from AppKit notifications. A refused native request must not
+// leave the player stuck if AppKit sends no corresponding completion.
+struct PlayerFullScreenTransition {
+    private enum Phase {
+        case awaitingWill(until: TimeInterval)
+        case nativeAnimation(until: TimeInterval)
+    }
+    private var phase: Phase?
+
+    func isActive(at now: TimeInterval) -> Bool {
+        switch phase {
+        case .awaitingWill(let until), .nativeAnimation(let until): now < until
+        case nil: false
+        }
+    }
+
+    /// Fullscreen's own native callback, not a timer, certifies that AVKit
+    /// can safely change its transport. An incomplete animation goes unknown.
+    func idleStatus(at now: TimeInterval) -> Bool? {
+        if case .nativeAnimation(let until) = phase, now >= until { return nil }
+        return isActive(at: now)
+    }
+
+    // Keep queued duplicate events out for the dispatch interval, but a
+    // refused request which emits no will must not eat the next real click.
+    mutating func requested(at now: TimeInterval) { phase = .awaitingWill(until: now + 0.30) }
+
+    // Spaces/display transitions have their own lifecycle once AppKit starts.
+    // Normally cleared by did; a lost notification still cannot wedge forever.
+    mutating func observedWillChange(at now: TimeInterval) { phase = .nativeAnimation(until: now + 12) }
+
+    mutating func finish() { phase = nil }
 }

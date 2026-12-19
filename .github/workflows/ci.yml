@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - master
+      - beta3/integration
 
 permissions:
   contents: read
@@ -16,6 +17,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Show Swift version
         run: swift --version
@@ -36,6 +39,12 @@ jobs:
 
       - name: Build Swift package
         run: swift build
+
+      - name: Stage and exercise the stock Mac app
+        if: ${{ github.repository == 'Dream-of-July/moongate' && github.event_name == 'push' && github.ref == 'refs/heads/beta3/integration' }}
+        timeout-minutes: 35
+        shell: bash
+        run: bash qa/macos-startup-smoke/run-hosted-startup.sh
 
   windows-dotnet:
     name: Windows .NET

@@ -89,7 +89,9 @@ final class LanServer: @unchecked Sendable {
                 try await conn.send(try session.seal(try RemoteJSON.encoder.encode(ReplyHeader.failed(failure))))
                 return
             }
-            try await conn.send(try session.seal(try RemoteJSON.encoder.encode(ReplyHeader(ok: true, byteCount: length, totalSize: file.size))))
+            let header = ReplyHeader(ok: true, byteCount: length, totalSize: file.size,
+                                     fileRange: .init(fileID: request.fileID, offset: offset))
+            try await conn.send(try session.seal(try RemoteJSON.encoder.encode(header)))
             let began = Date()
             let sent = try await stream(file, offset: offset, length: length, to: conn, session: &session, peer: ticket.peer)
             ticket.tally.add(bytes: sent, seconds: Date().timeIntervalSince(began), whole: sent >= length)
@@ -164,31 +166,69 @@ public final class LanLink: Sendable {
 
     /// Streams a byte range as `RemoteClient.read` does. Returns the file's size.
     func read(fileID: String, offset: Int64, length: Int64, sink: (Data) async -> Bool) async throws -> Int64 {
-        guard let port = NWEndpoint.Port(rawValue: ticket.port) else { throw RemoteTransportError.closedEarly }
+        guard let port = NWEndpoint.Port(rawValue: ticket.port) else { throw RemoteTransportError.badReply }
         let conn = NWConnection(host: NWEndpoint.Host(host), port: port, using: Self.parameters)
         conn.start(queue: DispatchQueue(label: "moongate.lan.read"))
         defer { conn.cancel() }
-        return try await withTaskCancellationHandler {
-            try await conn.ready(within: 3)
-            let salt = LanSession.salt()
-            var session = LanSession(ticketKey: ticket.key, salt: salt, isPhone: true)
-            try await conn.send(LanSession.opening(ticketID: ticket.id, salt: salt))
-            try await conn.send(try session.seal(try RemoteJSON.encoder.encode(LanRead(fileID: fileID, offset: offset, length: length))))
-            let header = try RemoteJSON.decoder.decode(ReplyHeader.self, from: try await conn.receiveFrame(&session, within: 10))
-            guard header.ok else { throw header.failure ?? RemoteFailure(.hostError, "Mac 端出错") }
-            let want = header.byteCount ?? length
-            var delivered: Int64 = 0
-            while delivered < want {
-                let chunk = try await conn.receiveFrame(&session, within: nil)
-                delivered += Int64(chunk.count)
-                if !(await sink(chunk)) { break }
+        var progress: RemoteReadProgress?
+        do {
+            return try await withTaskCancellationHandler {
+                try await conn.ready(within: 3)
+                let salt = LanSession.salt()
+                var session = LanSession(ticketKey: ticket.key, salt: salt, isPhone: true)
+                try await conn.send(LanSession.opening(ticketID: ticket.id, salt: salt))
+                try await conn.send(try session.seal(try RemoteJSON.encoder.encode(LanRead(fileID: fileID, offset: offset, length: length))))
+                let headerData = try await conn.receiveFrame(&session, within: 10)
+                try Task.checkCancellation()
+                guard let header = try? RemoteJSON.decoder.decode(ReplyHeader.self, from: headerData) else {
+                    throw RemoteTransportError.badReply
+                }
+                guard header.ok else { throw header.failure ?? RemoteFailure(.hostError, "Mac 端出错") }
+                guard var read = try? RemoteReadProgress(fileID: fileID, offset: offset, length: length, header: header) else {
+                    throw RemoteTransportError.badReply
+                }
+                progress = read
+                while read.remaining > 0 {
+                    try Task.checkCancellation()
+                    let chunk = try await conn.receiveFrame(&session, within: nil)
+                    try Task.checkCancellation()
+                    do { try read.accept(chunk.count) } catch { throw RemoteTransportError.badReply }
+                    progress = read
+                    if !(await sink(chunk)) { return read.totalSize }
+                }
+                return read.totalSize
+            } onCancel: {
+                conn.cancel()
             }
-            if delivered < want, delivered == 0 { throw RemoteTransportError.closedEarly }
-            return header.totalSize ?? 0
-        } onCancel: {
-            conn.cancel()
+        } catch {
+            try Task.checkCancellation()
+            guard Self.canFallback(after: error) else { throw error }
+            throw LanReadInterruption(cause: error, progress: progress)
         }
     }
+
+    private static func canFallback(after error: Error) -> Bool {
+        if let error = error as? RemoteTransportError {
+            switch error {
+            case .closedEarly, .timeout: return true
+            default: return false
+            }
+        }
+        guard let netError = error as? NWError, case let .posix(code) = netError else { return false }
+        switch code {
+        case .ECONNABORTED, .ECONNREFUSED, .ECONNRESET, .EHOSTDOWN, .EHOSTUNREACH,
+             .ENETDOWN, .ENETUNREACH, .ENOTCONN, .EPIPE, .ETIMEDOUT:
+            return true
+        default: return false
+        }
+    }
+}
+
+/// Created only for a transient LAN failure, never cancellation, a refusal
+/// from the Mac, or a malformed or unauthenticated reply.
+struct LanReadInterruption: Error {
+    let cause: Error
+    let progress: RemoteReadProgress?
 }
 
 // MARK: - Async NWConnection

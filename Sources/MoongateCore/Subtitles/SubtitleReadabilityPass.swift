@@ -137,6 +137,7 @@ public enum SubtitleReadabilityPass {
     private struct Item {
         var cue: Cue
         var origins: [Int]
+        var fixedSourceWindow = false
         /// How far the end has already moved by extension / by borrowing, so the
         /// caps hold for the whole run and not per round.
         var extended = 0
@@ -149,9 +150,12 @@ public enum SubtitleReadabilityPass {
         _ cues: [Cue],
         targetLanguage: String?,
         keepsLineStructure: Bool,
-        constants: Constants
+        constants: Constants,
+        fixedOriginalPositions: Set<Int> = []
     ) -> [TrackedCue] {
-        var items = cues.enumerated().map { Item(cue: $1, origins: [$0]) }
+        var items = cues.enumerated().map {
+            Item(cue: $1, origins: [$0], fixedSourceWindow: fixedOriginalPositions.contains($0))
+        }
         let minimumGap = milliseconds(constants.minimumGapSeconds)
         let maximumExtension = milliseconds(constants.maximumExtensionSeconds)
         let borrowMaximumGap = milliseconds(constants.borrowMaximumGapSeconds)
@@ -173,11 +177,11 @@ public enum SubtitleReadabilityPass {
             var index = 0
             while index < items.count {
                 let item = items[index]
-                guard isPunctuationOnly(item.cue) else {
+                guard !item.fixedSourceWindow, isPunctuationOnly(item.cue) else {
                     index += 1
                     continue
                 }
-                if index > 0, !isPunctuationOnly(items[index - 1].cue) {
+                if index > 0, !items[index - 1].fixedSourceWindow, !isPunctuationOnly(items[index - 1].cue) {
                     let previous = items[index - 1]
                     // Cover the folded cue's time, without running into the cue after it.
                     var end = max(previous.cue.endMilliseconds, item.cue.endMilliseconds)
@@ -201,7 +205,8 @@ public enum SubtitleReadabilityPass {
                         continue
                     }
                 }
-                if index + 1 < items.count, !isPunctuationOnly(items[index + 1].cue),
+                if index + 1 < items.count, !items[index + 1].fixedSourceWindow,
+                   !isPunctuationOnly(items[index + 1].cue),
                    items[index + 1].cue.startMilliseconds - item.cue.endMilliseconds <= mergeMaximumGap {
                     // The next cue keeps its start; only the text moves.
                     items[index + 1].cue.source = item.cue.source + items[index + 1].cue.source
@@ -223,6 +228,7 @@ public enum SubtitleReadabilityPass {
             var changed = false
             for index in items.indices {
                 let item = items[index]
+                guard !item.fixedSourceWindow else { continue }
                 let need = required(item)
                 guard item.duration < need else { continue }
                 var limit = min(
@@ -247,6 +253,7 @@ public enum SubtitleReadabilityPass {
             for index in 0..<(items.count - 1) {
                 let item = items[index]
                 let next = items[index + 1]
+                guard !item.fixedSourceWindow, !next.fixedSourceWindow else { continue }
                 let deficit = required(item) - item.duration
                 guard deficit > 0 else { continue }
                 let gap = next.cue.startMilliseconds - item.cue.endMilliseconds
@@ -268,6 +275,7 @@ public enum SubtitleReadabilityPass {
         }
 
         func merged(_ left: Item, _ right: Item) -> Item? {
+            guard !left.fixedSourceWindow, !right.fixedSourceWindow else { return nil }
             // A cue that fell back to its source is not mixed with a translated
             // one: the merged translation line would repeat the source text.
             guard (left.cue.translation == nil) == (right.cue.translation == nil) else { return nil }
@@ -452,12 +460,58 @@ extension SubtitleReadabilityPass {
         return (result.cues, result.translatedLines)
     }
 
+    private struct ShortReplyWindow: Hashable {
+        let start: String
+        let end: String
+        let text: String
+    }
+
+    /// A narrow display guard, not speech timing or a speaker assignment.
+    /// Only reuse an unchanged question-shaped acknowledgement from the source.
+    private static func shortReplyWindows(in cues: [SubtitleCue]) -> [Int: ShortReplyWindow] {
+        let replies: Set<String> = ["네", "예", "응", "아니요", "嗯", "はい", "yes", "yeah", "no", "huh", "hm", "hmm"]
+        var times: [(start: Double, end: Double)] = []
+        times.reserveCapacity(cues.count)
+        for cue in cues {
+            guard let start = srtTimeToSeconds(cue.start), let end = srtTimeToSeconds(cue.end),
+                  start.isFinite, end.isFinite, start >= 0, start < end,
+                  start >= (times.last?.start ?? 0) else { return [:] }
+            times.append((start, end))
+        }
+
+        var windows: [Int: ShortReplyWindow] = [:]
+        var previousEnd = 0.0
+        for i in cues.indices {
+            let cue = cues[i]
+            let time = times[i]
+            defer { previousEnd = max(previousEnd, time.end) }
+            let line = cue.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard time.start >= previousEnd, time.end - time.start <= 0.75,
+                  i + 1 == times.count || time.end <= times[i + 1].start,
+                  let mark = line.last, "?？".contains(mark),
+                  replies.contains(String(line.dropLast())) else { continue }
+            windows[i] = ShortReplyWindow(start: cue.start, end: cue.end, text: cue.text)
+        }
+        return windows
+    }
+
+    /// A reply is eligible only if it retained the exact source words and
+    /// nonoverlapping timing through the earlier steps. This is not a voice ID.
+    static func unchangedShortReplyPositions(in cues: [SubtitleCue], source: [SubtitleCue]) -> Set<Int> {
+        let original = Set(shortReplyWindows(in: source).values)
+        guard !original.isEmpty else { return [] }
+        return Set(shortReplyWindows(in: cues).compactMap { original.contains($0.value) ? $0.key : nil })
+    }
+
     /// `apply`, plus for every output cue the input cues it came from, in order.
     static func applyTrackingOrigins(
         cues: [SubtitleCue],
         translatedLines: [(text: String, usedSourceFallback: Bool)],
         targetLanguage: String?,
         keepsLineStructure: Bool,
+        sourceForShortReplies: [SubtitleCue] = [],
+        fixedSemanticFallbacks: Set<Int> = [],
+        fixedRecordedWindows: Set<Int> = [],
         constants: Constants = .standard
     ) -> (cues: [SubtitleCue], translatedLines: [(text: String, usedSourceFallback: Bool)], origins: [[Int]]) {
         let unchanged = (cues, translatedLines, cues.indices.map { [$0] })
@@ -475,11 +529,18 @@ extension SubtitleReadabilityPass {
                 translation: line.usedSourceFallback ? nil : line.text
             ))
         }
+        // Meaning-contradicting translations already fell back to the exact
+        // source. Do not borrow their time or merge their original words into a neighbor.
+        var fixed = fixedSemanticFallbacks.union(fixedRecordedWindows)
+        if !keepsLineStructure, !sourceForShortReplies.isEmpty {
+            fixed.formUnion(unchangedShortReplyPositions(in: cues, source: sourceForShortReplies))
+        }
         let result = applyTracked(
             input,
             targetLanguage: targetLanguage,
             keepsLineStructure: keepsLineStructure,
-            constants: constants
+            constants: constants,
+            fixedOriginalPositions: fixed
         )
         let renumber = result.count != cues.count
         var outputCues: [SubtitleCue] = []

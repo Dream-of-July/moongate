@@ -770,6 +770,73 @@ public struct AppSettings: Codable, Sendable, Equatable {
         try Self.writePersistedJSON(self, supportDirectory: dir, settingsFileURL: url)
     }
 
+    /// Saves only an explicitly requested reviewed local-model switch. No
+    /// credential store visit, no unrelated draft commit, no default fallback.
+    public enum ReviewedASRSelectionFailure: Error {
+        case unavailable, changed
+    }
+
+    public func committingReviewedASRSelection(modelID: String, modelPath: String) throws -> AppSettings {
+        try committingReviewedASRSelection(
+            modelID: modelID, modelPath: modelPath,
+            supportDirectory: Self.supportDirectory, settingsFileURL: Self.settingsFileURL
+        )
+    }
+
+    func committingReviewedASRSelection(
+        modelID: String,
+        modelPath: String,
+        supportDirectory dir: URL,
+        settingsFileURL url: URL,
+        write: (Data, URL, URL) throws -> Void = {
+            try AppSettings.writePersistedJSONData(
+                $0, supportDirectory: $1, settingsFileURL: $2, publishStagedMetadata: true
+            )
+        }
+    ) throws -> AppSettings {
+        guard subtitleRecognitionMode != .platformOnly else { return self }
+        let id = Self.normalizedSingleLineField(modelID)
+        let path = Self.normalizedSingleLineField(modelPath)
+        guard !id.isEmpty, !path.isEmpty, id == modelID, path == modelPath else {
+            throw ReviewedASRSelectionFailure.unavailable
+        }
+        if localASRModelID == id && localASRModelPath == path && localASREnabled { return self }
+
+        // This is the existing app preferences file, not a migration lookup.
+        // Missing, unreadable or malformed baselines abort, rather than
+        // overwriting settings with defaults or touching the legacy store.
+        let bytes = try Data(contentsOf: url)
+        guard var object = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
+            throw ReviewedASRSelectionFailure.changed
+        }
+        let credentialFields: [CodingKeys] = [.translationAuthToken, .aiAuthToken, .summaryAuthToken, .cloudASRAuthToken]
+        guard credentialFields.allSatisfy({ key in
+            guard let value = object[key.rawValue] else { return true }
+            return value is NSNull || (value as? String) == ""
+        }) else { throw ReviewedASRSelectionFailure.changed }
+        let stored = try JSONDecoder().decode(AppSettings.self, from: bytes)
+        guard stored.localASRModelID == localASRModelID,
+              stored.localASRModelPath == localASRModelPath,
+              stored.localASREnabled == localASREnabled,
+              stored.subtitleRecognitionMode == subtitleRecognitionMode else {
+            throw ReviewedASRSelectionFailure.changed
+        }
+
+        // Keep all unrelated JSON fields, including keys newer builds added.
+        object[CodingKeys.localASRModelID.rawValue] = id
+        object[CodingKeys.localASRModelPath.rawValue] = path
+        object[CodingKeys.localASREnabled.rawValue] = true
+        let next = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+        guard try Data(contentsOf: url) == bytes else { throw ReviewedASRSelectionFailure.changed }
+        try write(next, dir, url)
+
+        var updated = self
+        updated.localASRModelID = id
+        updated.localASRModelPath = path
+        updated.localASREnabled = true
+        return updated
+    }
+
     func save(supportDirectory dir: URL, settingsFileURL url: URL) throws {
         // 凭证（SEC-CRED-001）：先写入安全存储，成功后才写不含明文 Token 的 JSON。
         // store 写失败直接抛出、不动 settings.json，旧值不丢。
@@ -779,10 +846,17 @@ public struct AppSettings: Codable, Sendable, Equatable {
 
     /// 原子写不含明文 Token 的 settings.json（不触碰安全存储）。
     static func writePersistedJSON(_ settings: AppSettings, supportDirectory dir: URL, settingsFileURL url: URL) throws {
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(settings.withClearedTokens())
+        try writePersistedJSONData(data, supportDirectory: dir, settingsFileURL: url)
+    }
+
+    /// Shared existing atomic file publication; callers supply validated JSON.
+    private static func writePersistedJSONData(
+        _ data: Data, supportDirectory dir: URL, settingsFileURL url: URL, publishStagedMetadata: Bool = false
+    ) throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         // 先写临时文件再原子替换：写失败时旧配置原样保留。临时文件一步创建即 0600。
         let temp = dir.appendingPathComponent("settings.json.tmp-\(UUID().uuidString)")
         #if os(Windows)
@@ -798,13 +872,25 @@ public struct AppSettings: Codable, Sendable, Equatable {
             throw CocoaError(.fileWriteUnknown)
         }
         do {
+            #if !os(Windows)
+            if publishStagedMetadata {
+                let attributes = try FileManager.default.attributesOfItem(atPath: temp.path)
+                guard let mode = attributes[.posixPermissions] as? NSNumber,
+                      mode.intValue & 0o777 == 0o600 else { throw CocoaError(.fileWriteNoPermission) }
+            }
+            #endif
             if FileManager.default.fileExists(atPath: url.path) {
-                _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
+                let options: FileManager.ItemReplacementOptions = publishStagedMetadata ? .usingNewMetadataOnly : []
+                _ = try FileManager.default.replaceItemAt(url, withItemAt: temp, options: options)
             } else {
                 try FileManager.default.moveItem(at: temp, to: url)
             }
             #if !os(Windows)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            // The reviewed transaction carries the checked staging mode into
+            // publication. A subsequent chmod could report failure after commit.
+            if !publishStagedMetadata {
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            }
             #endif
         } catch {
             try? FileManager.default.removeItem(at: temp)

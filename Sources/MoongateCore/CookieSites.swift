@@ -131,6 +131,19 @@ public enum CookieSites {
         return dynamic ? .uncertain : .signedOut
     }
 
+    /// Account UI must not misreport an unreadable saved jar as signed out.
+    public static func accountStatus(
+        _ site: CookieSite, reading load: () throws -> [NetscapeCookieFile.Record], now: Date = Date()
+    ) -> AccountStatus {
+        do {
+            return accountStatus(site, records: try load(), now: now)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return accountStatus(site, records: [], now: now)
+        } catch {
+            return .uncertain
+        }
+    }
+
     /// A shared parent domain may also serve other accounts. Remove only
     /// parent cookies that this login actually saved, never a sibling's jar.
     public static func belongsToLogin(_ cookie: HTTPCookie, site: CookieSite, saved: [NetscapeCookieFile.Record]) -> Bool {

@@ -136,16 +136,24 @@ final class BrowseModel: ObservableObject {
     /// player window (`playerWindow`).
     var navigation = BrowseNavigation() {
         didSet {
-            guard navigation != oldValue else { return }
+            guard navigation.path != oldValue.path || navigation.detailItemID != oldValue.detailItemID else { return }
             workspace.page = navigation.page
             dropHiddenSelection()
             shareSelection()
         }
     }
     /// The navigation stack's path; emptied, it is back in the library.
-    var path: [BrowseRoute] {
-        get { navigation.path }
-        set { navigation.path = newValue }
+    var path: [BrowseRoute] { navigation.path }
+    var readyHomeKeyboardReturn: HomeKeyboardReturnReceipt? { navigation.readyHomeKeyboardReturn }
+
+    func updateNavigationStack(_ path: [BrowseRoute]) { navigation.updateStackPath(path) }
+    func closeBrowsePage() { navigation.close() }
+    func invalidateHomeKeyboardReturn() { navigation.invalidateHomeKeyboardReturn() }
+
+    func takeHomeKeyboardReturn(
+        id: UUID, renderedTarget: HomeFocusTarget?, currentHome: HomeFocusMap?
+    ) -> HomeFocusTarget? {
+        navigation.takeHomeKeyboardReturn(id: id, renderedTarget: renderedTarget, currentHome: currentHome)
     }
     /// The row or list the open video's page came from, in its order: what
     /// the player's Up Next card picks from when the video is played there.
@@ -417,12 +425,12 @@ final class BrowseModel: ObservableObject {
             pageIsOpen: !path.isEmpty
         ) {
         case .select:
-            path = []
+            closeBrowsePage()
             selection = [id]
         case .closePage:
             // The page would otherwise stay on its video while the window's
             // selection, and the information beside it, name another.
-            path = []
+            closeBrowsePage()
             selection = []
         case .ignore:
             // Left in place, File > Share would act on this video while the
@@ -469,9 +477,9 @@ final class BrowseModel: ObservableObject {
     /// A video's own page: its picture, Play and what it needs. A click on a
     /// card plays (12-16 D1), so the item menus' 查看详情 opens it. `upNext`:
     /// the row it was opened from; otherwise the library's order as filtered now.
-    func showDetail(_ id: UUID, upNext: [UUID]? = nil) {
+    func showDetail(_ id: UUID, upNext: [UUID]? = nil, keyboardHomeTarget: HomeFocusTarget? = nil) {
         upNextOrder = upNext ?? cards.map(\.id)
-        navigation.showDetail(id)
+        navigation.showDetail(id, keyboardHomeTarget: keyboardHomeTarget)
         // Going back finds it selected.
         selection = [id]
         shareSelection()
@@ -489,14 +497,14 @@ final class BrowseModel: ObservableObject {
     /// Home's cards follow, for every way into a video: a run cancelled
     /// during its conversion keeps the original it downloaded, which played
     /// as a frozen picture with only its sound.
-    func activate(_ id: UUID, upNext: [UUID]? = nil) {
+    func activate(_ id: UUID, upNext: [UUID]? = nil, keyboardHomeTarget: HomeFocusTarget? = nil) {
         if HomeCardClick.playsAtOnce(
             primary: workspace.primaryAction(for: id),
             playback: workspace.fileStatus(for: id).embeddedPlayback
         ) {
             open(id, upNext: upNext)
         } else {
-            showDetail(id, upNext: upNext)
+            showDetail(id, upNext: upNext, keyboardHomeTarget: keyboardHomeTarget)
         }
     }
 

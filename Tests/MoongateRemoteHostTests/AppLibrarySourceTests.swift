@@ -392,6 +392,179 @@ final class AppLibrarySourceTests: XCTestCase {
 
     // MARK: Events
 
+    func testPairedReprocessCancelAndRetryPublishTheLatestQueueStates() async throws {
+        // Exercise the real request handler, Host source/ControlGate, task
+        // projection and subscriber feed using only neutral wire payloads.
+        // The fake is the workspace/queue engine boundary, not an Iroh client.
+        let phone = PairedDevice(id: "synthetic-c4-phone", name: "Test phone", model: "Test", pairedAt: Date(timeIntervalSince1970: 42))
+        let gate = PairingGate(store: MemoryDeviceStore([phone]), now: { Date(timeIntervalSince1970: 42) })
+        let host = try XCTUnwrap(source)
+        let workspace = try XCTUnwrap(bridge)
+        let handler = RemoteRequestHandler(source: host, gate: gate)
+        func call(_ value: RemoteRequest) async throws -> RemoteReply {
+            let wire = try RemoteJSON.decoder.decode(RemoteRequest.self, from: RemoteJSON.encoder.encode(value))
+            return await handler.handle(wire, from: phone.id)
+        }
+        func reply<Value: Decodable>(_ value: RemoteReply, as type: Value.Type) throws -> Value {
+            if case .failure(let failure) = value { throw failure }
+            guard case .json(let data) = value else { throw C4FixtureFailure.missingReply }
+            return try RemoteJSON.decoder.decode(type, from: data)
+        }
+        func refused(_ value: RemoteReply) -> RemoteFailure.Code? {
+            guard case .failure(let error) = value else { return nil }
+            return error.code
+        }
+        guard case .events(let events) = try await call(.subscribe) else { return XCTFail("paired subscription") }
+        var snapshots: [[RemoteTask]] = []
+        let listener = Task { @MainActor in
+            do {
+                for await event in events {
+                    let wire = try RemoteJSON.decoder.decode(RemoteEvent.self, from: RemoteJSON.encoder.encode(event))
+                    if case .tasks(let tasks) = wire { snapshots.append(tasks) }
+                }
+            } catch { XCTFail("event serialization: \(error)") }
+        }
+        defer {
+            listener.cancel()
+            host.close(reason: "Fixture ended")
+        }
+        func waitForSnapshot(_ matches: @MainActor ([RemoteTask]) -> Bool) async throws -> [RemoteTask] {
+            // Observe real deferred Host changes, without guessing a sleep
+            // or letting a missing event block the test.
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while ContinuousClock.now < deadline {
+                if let current = snapshots.last, matches(current) { return current }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            throw C4FixtureFailure.missingSnapshot
+        }
+        func task(_ id: UUID, matching matches: @MainActor (RemoteTask) -> Bool) async throws -> RemoteTask {
+            let wireID = HostTaskRef.queue(id).id
+            let current = try await waitForSnapshot { list in list.contains { $0.id == wireID && matches($0) } }
+            return try XCTUnwrap(current.first { $0.id == wireID })
+        }
+        func setStage(_ id: UUID, _ stage: TaskFacts.Stage, phase: QueueProgressPhase? = nil,
+                      retryPlan: PaidStepPlanner.Plan = .free) throws {
+            let index = try XCTUnwrap(workspace.facts.firstIndex { $0.id == id })
+            workspace.facts[index].stage = stage
+            workspace.facts[index].phase = phase
+            workspace.facts[index].retryPlan = retryPlan
+            workspace.handler?(.tasks)
+        }
+
+        let cancelItem = UUID(), retryItem = UUID(), cancelID = UUID(), retryID = UUID()
+        let jobs = [cancelItem: cancelID, retryItem: retryID]
+        workspace.onReprocess = { [weak workspace] item, _ in
+            guard let workspace, let id = jobs[item] else { return }
+            workspace.facts.append(.init(id: id, libraryItemID: item, title: "Neutral clip", stage: .queued))
+            workspace.handler?(.tasks)
+        }
+        workspace.onPerform = { [weak workspace] action, target in
+            guard let workspace, case .queue(let id) = target,
+                  let index = workspace.facts.firstIndex(where: { $0.id == id }) else { return }
+            switch (id, action) {
+            case (cancelID, .cancel):
+                workspace.facts[index].stage = .cancelling
+                workspace.facts[index].phase = nil
+            case (retryID, .retry):
+                workspace.facts[index].stage = .translating
+                workspace.facts[index].phase = .speechRecognition
+            default:
+                XCTFail("Unexpected side effect on a different task")
+            }
+            workspace.handler?(.tasks)
+        }
+        let first = try await waitForSnapshot { $0.isEmpty }
+        XCTAssertTrue(first.isEmpty)
+        let defaults = HostReprocessDefaults(choice: .init(output: .videoOnly, targetLanguage: nil),
+                                            languages: [], keepsCurrentQuality: true, offersUntranslatedFile: true)
+        for item in [cancelItem, retryItem] {
+            workspace.reprocessDefaultsByItem[item] = defaults
+            let offered = try reply(try await call(.reprocessOptions(itemID: item.uuidString)), as: RemoteReprocessOptions.self)
+            XCTAssertEqual(offered.current.itemID, item.uuidString)
+            XCTAssertEqual(offered.current.output, .videoOnly)
+            let request = RemoteReprocessRequest(itemID: item.uuidString, output: .subtitleFile,
+                                                 targetLanguage: nil, recognition: .local)
+            let accepted = try reply(try await call(.reprocess(request)), as: ReprocessReply.self)
+            XCTAssertEqual(accepted.itemID, item.uuidString)
+            let queued = try await task(try XCTUnwrap(jobs[item])) { $0.state == .queued }
+            XCTAssertEqual(queued.itemID, item.uuidString)
+            XCTAssertTrue(queued.actions.contains(.cancel))
+        }
+        XCTAssertEqual(workspace.reprocessed.map(\.0), [cancelItem, retryItem])
+        XCTAssertEqual(workspace.reprocessed.map { $0.1.recognition }, [.local, .local])
+
+        try setStage(cancelID, .translating, phase: .speechRecognition)
+        let recognizing = try await task(cancelID) { $0.state == .running && $0.stage == .recognizing }
+        let cancel = RemoteRequest.control(ControlRequest(taskID: recognizing.id, action: .cancel))
+        let cancelAck = try reply(try await call(cancel), as: RemoteTask.self)
+        XCTAssertEqual(cancelAck.state, .running, "Control acknowledgement is the pre-action snapshot, not a terminal update.")
+        _ = try await task(cancelID) { $0.state == .cancelled && $0.actions.isEmpty }
+        let duplicateCancel = try await call(cancel)
+        XCTAssertEqual(refused(duplicateCancel), .refused)
+        try setStage(cancelID, .cancelled)
+        let terminalCancel = try await task(cancelID) { $0.state == .cancelled && $0.actions.contains(.retry) }
+        XCTAssertEqual(terminalCancel.actions, [.retry, .remove], "The host advertises terminal controls even though the current iPhone hides cancelled rows.")
+
+        let oldPlan = PaidStepPlanner.Plan(steps: [.translation], service: "Synthetic previous service")
+        let currentPlan = PaidStepPlanner.Plan(steps: [.translation], service: "Synthetic current service")
+        try setStage(retryID, .failed("Synthetic retryable failure"), retryPlan: oldPlan)
+        let failed = try await task(retryID) { $0.state == .failed && $0.paidPlan(for: .retry)?.service == oldPlan.service }
+        let oldOffer = try XCTUnwrap(failed.paidPlan(for: .retry))
+        try setStage(retryID, .failed("Synthetic retryable failure"), retryPlan: currentPlan)
+        let badRetry = try await call(.control(.init(taskID: failed.id, confirming: oldOffer)))
+        XCTAssertEqual(refused(badRetry), .needsPaidConfirmation)
+        XCTAssertEqual(workspace.performed.map(\.0), [.cancel], "Neither duplicate cancel nor stale retry pays or starts work.")
+        let latest = try await task(retryID) { $0.state == .failed && $0.paidPlan(for: .retry)?.service == currentPlan.service }
+        let request = RemoteRequest.control(.init(taskID: latest.id, confirming: try XCTUnwrap(latest.paidPlan(for: .retry))))
+        let retryAck = try reply(try await call(request), as: RemoteTask.self)
+        XCTAssertEqual(retryAck.state, .failed)
+        _ = try await task(retryID) { $0.state == .running && $0.stage == .recognizing }
+        let duplicateRetry = try await call(request)
+        XCTAssertEqual(refused(duplicateRetry), .refused)
+        try setStage(retryID, .done)
+        let finished = try await task(retryID) { $0.state == .done }
+        XCTAssertEqual(finished.actions, [])
+        XCTAssertEqual(finished.progress, 1)
+        XCTAssertEqual(finished.itemID, retryItem.uuidString)
+        XCTAssertEqual(snapshots.last?.first { $0.id == HostTaskRef.queue(cancelID).id }, terminalCancel,
+                       "Completing the retried job must not resurrect or remove the other job.")
+        XCTAssertEqual(workspace.performed.map(\.0), [.cancel, .retry])
+        XCTAssertEqual(workspace.performed.map(\.1), [.queue(cancelID), .queue(retryID)])
+        func history(_ id: UUID) -> [RemoteTask.State] {
+            let wireID = HostTaskRef.queue(id).id
+            return snapshots.compactMap { $0.first(where: { $0.id == wireID })?.state }.reduce(into: []) { states, next in
+                if states.last != next { states.append(next) }
+            }
+        }
+        XCTAssertEqual(history(cancelID), [.queued, .running, .cancelled])
+        XCTAssertEqual(history(retryID), [.queued, .failed, .running, .done])
+    }
+
+    private enum C4FixtureFailure: Error { case missingReply, missingSnapshot }
+
+    func testEachTaskSubscriberIsGreetedEvenWhenTheTaskListIsUnchanged() async throws {
+        let hub = EventHub()
+        let feed = ChangeFeed(box: source.box, hub: hub)
+        let (first, firstContinuation) = AsyncStream<RemoteEvent>.makeStream()
+        let firstID = try XCTUnwrap(hub.add(firstContinuation))
+        feed.greet(firstID)
+
+        let (second, secondContinuation) = AsyncStream<RemoteEvent>.makeStream()
+        let secondID = try XCTUnwrap(hub.add(secondContinuation))
+        feed.greet(secondID)
+        hub.finishAll()
+
+        var firstEvents: [RemoteEvent] = []
+        var secondEvents: [RemoteEvent] = []
+        for await event in first { firstEvents.append(event) }
+        for await event in second { secondEvents.append(event) }
+        XCTAssertEqual(firstEvents, secondEvents)
+        XCTAssertEqual(secondEvents.count, 2)
+        XCTAssertEqual(secondEvents.first, .tasks([]))
+        XCTAssertEqual(secondEvents.last, .library(revision: source.box.revision()))
+    }
+
     func testTheLibraryEventIsSentOnlyWhenTheRevisionChanges() async throws {
         let hub = EventHub()
         let feed = ChangeFeed(box: source.box, hub: hub)

@@ -136,14 +136,69 @@ final class HomeFocusTests: XCTestCase {
         XCTAssertEqual(map.move(from: nil, .down), map.first, "After a click, the first arrow starts at the top")
     }
 
-    func testOnlyAKeyboardOpenTakesTheKeyboardBackOnReturn() {
-        let card = shelf(.recentlyAdded, 4)
-        XCTAssertTrue(HomeFocusMap.returnsKeyboard(focus: card, selectedID: id(4)), "Back to the card it opened")
-        XCTAssertFalse(HomeFocusMap.returnsKeyboard(focus: nil, selectedID: id(4)),
-                       "A page made anew from the sidebar or a cleared search leaves the keyboard where it is")
-        XCTAssertFalse(HomeFocusMap.returnsKeyboard(focus: card, selectedID: id(5)), "Opened another way: no ring")
-        XCTAssertFalse(HomeFocusMap.returnsKeyboard(focus: card, selectedID: nil))
+
+    func testHomeKeyboardReturnIsOneUseAndBelongsToExactShelf() throws {
+        let target = shelf(.recentlyAdded, 4)
+        let original = HomeFocusMap(layout: layout(), heroID: nil, gridColumns: 4)
+        var navigation = BrowseNavigation()
+        navigation.showDetail(target.id, keyboardHomeTarget: target)
+        XCTAssertNil(navigation.readyHomeKeyboardReturn, "Detail still owns the keyboard")
+        navigation.goBack()
+        let receipt = try XCTUnwrap(navigation.readyHomeKeyboardReturn)
+        XCTAssertEqual(navigation.takeHomeKeyboardReturn(id: receipt.id, renderedTarget: target, currentHome: original), target)
+        XCTAssertNil(navigation.takeHomeKeyboardReturn(id: receipt.id, renderedTarget: target, currentHome: original))
+
+        navigation.showDetail(target.id, keyboardHomeTarget: target)
+        navigation.updateStackPath([])
+        let movedReceipt = try XCTUnwrap(navigation.readyHomeKeyboardReturn)
+        var moved = layout()
+        moved.shelves = [HomeShelf(kind: .tag("Music"), cards: [card(4)])]
+        let live = HomeFocusMap(layout: moved, heroID: nil, gridColumns: 4)
+        XCTAssertNil(navigation.takeHomeKeyboardReturn(id: movedReceipt.id, renderedTarget: target, currentHome: live),
+                     "The same video on a different shelf is not the card that opened")
+        XCTAssertNil(navigation.readyHomeKeyboardReturn, "A failed exact restoration is still consumed")
     }
+
+    func testPointerCloseSearchAndStaleReceiptCannotTakeTheKeyboard() throws {
+        let target = shelf(.recentlyAdded, 4)
+        let current = HomeFocusMap(layout: layout(), heroID: nil, gridColumns: 4)
+        var navigation = BrowseNavigation()
+        navigation.showDetail(target.id)
+        navigation.goBack()
+        XCTAssertNil(navigation.readyHomeKeyboardReturn, "Pointer and VoiceOver use normal activation")
+        navigation.showDetail(target.id, keyboardHomeTarget: target)
+        navigation.goBack()
+        let stale = try XCTUnwrap(navigation.readyHomeKeyboardReturn)
+        navigation.close()
+        navigation.showDetail(target.id, keyboardHomeTarget: target)
+        navigation.goBack()
+        let fresh = try XCTUnwrap(navigation.readyHomeKeyboardReturn)
+        XCTAssertNotEqual(stale.id, fresh.id)
+        XCTAssertNil(navigation.takeHomeKeyboardReturn(id: stale.id, renderedTarget: target, currentHome: current))
+        XCTAssertEqual(navigation.readyHomeKeyboardReturn?.id, fresh.id, "Old callback cannot spend the newer receipt")
+        XCTAssertNil(navigation.takeHomeKeyboardReturn(id: fresh.id, renderedTarget: target, currentHome: nil),
+                     "Search or another destination does not provide an active Home")
+        XCTAssertNil(navigation.readyHomeKeyboardReturn)
+    }
+
+    func testInactiveEmptyAndOtherFocusRejectReturnButGridReflowDoesNot() {
+        var grid = HomeLayout()
+        grid.grid = [card(4), card(5)]
+        let compact = HomeFocusMap(layout: grid, heroID: nil, gridColumns: 1)
+        let wide = HomeFocusMap(layout: grid, heroID: nil, gridColumns: 5)
+        let target = HomeFocusTarget(section: .grid, id: id(4))
+        let other = HomeFocusTarget(section: .grid, id: id(5))
+        XCTAssertEqual(wide.keyboardTarget(target, ownsKeyboard: true), compact.keyboardTarget(target, ownsKeyboard: true))
+        XCTAssertNil(wide.keyboardReturnTarget(target, windowIsActive: false, ownsKeyboard: false, focus: nil))
+        XCTAssertNil(wide.keyboardReturnTarget(target, windowIsActive: true, ownsKeyboard: true, focus: other))
+        XCTAssertNil(wide.keyboardReturnTarget(target, windowIsActive: true, ownsKeyboard: true, focus: nil))
+        XCTAssertEqual(wide.keyboardReturnTarget(target, windowIsActive: true, ownsKeyboard: false, focus: nil), target)
+        let empty = HomeFocusMap(layout: HomeLayout(), heroID: nil, gridColumns: 1)
+        XCTAssertFalse(empty.acceptsCollectionKeyboard)
+        XCTAssertNil(empty.keyboardTarget(target, ownsKeyboard: true))
+    }
+
+
 
     // MARK: Click (D1, 12-16)
 
@@ -186,14 +241,15 @@ final class HomeFocusTests: XCTestCase {
         XCTAssertTrue(shell.contains("browse.activate(id, upNext: layout.upNextOrder(containing: id))"), "Up Next is the row")
         XCTAssertTrue(model.contains("if HomeCardClick.playsAtOnce("), "Ready videos play at once")
         XCTAssertTrue(model.contains("open(id, upNext: upNext)"))
-        XCTAssertTrue(model.contains("showDetail(id, upNext: upNext)"), "Anything else opens its page")
+        XCTAssertTrue(model.contains("showDetail(id, upNext: upNext, keyboardHomeTarget: keyboardHomeTarget)"),
+                      "Anything else opens its page; only a real keyboard origin can supply the receipt")
         XCTAssertTrue(shell.contains("openPendingAdd(entry)"), "A link being added still opens its fix")
         XCTAssertFalse(shell.contains("showNeedsAttention:"), "No Needs Attention button on the page")
         XCTAssertTrue(view.contains("Button(localizer.t(L.Library.viewDetails)) { showDetail(card.id) }"),
                       "VoiceOver reaches the page a click no longer opens")
         XCTAssertTrue(view.contains(".onTapGesture { open(card.id) }"))
-        XCTAssertTrue(view.contains("if focus.section == .hero { play(focus.id) } else { open(focus.id) }"),
-                      "Return does what a click does")
+        XCTAssertTrue(view.contains("keyboardOpen(focus)"), "The collection Return supplies exactly its focus")
+        XCTAssertTrue(shell.contains("browse.open(id, upNext: row)"), "The hero keeps its ordinary direct playback")
     }
 
     /// What is wired in the views, which unit tests cannot press.
@@ -202,8 +258,20 @@ final class HomeFocusTests: XCTestCase {
             .deletingLastPathComponent()
         let view = try String(contentsOf: root.appendingPathComponent("Sources/Moongate/Home/HomeView.swift"), encoding: .utf8)
         let shell = try String(contentsOf: root.appendingPathComponent("Sources/Moongate/Shell/BrowseShell.swift"), encoding: .utf8)
-        XCTAssertTrue(view.contains(".focusable()\n            .focused($hasKeyboard)"), "The page is one Tab stop")
-        XCTAssertTrue(view.contains(".onMoveCommand { move($0, in: map) }"))
+        XCTAssertTrue(view.contains(".focusable(map.acceptsCollectionKeyboard)"), "Only a non-empty collection is a Tab stop")
+        let structStart = try XCTUnwrap(view.range(of: "struct HomeView: View {"))
+        let structEnd = try XCTUnwrap(view.range(of: "\n}", range: structStart.upperBound..<view.endIndex))
+        let home = view[structStart.upperBound..<structEnd.lowerBound]
+        let bodyStart = try XCTUnwrap(home.range(of: "var body: some View {"))
+        let bodyEnd = try XCTUnwrap(home.range(of: "\n    }", range: bodyStart.upperBound..<home.endIndex))
+        let body = home[bodyStart.upperBound..<bodyEnd.lowerBound]
+        XCTAssertTrue(body.contains(".onMoveCommand(perform: map.acceptsCollectionKeyboard ? { move($0, in: map) } : nil)"),
+                      "An empty Home passes arrows through instead of consuming them")
+        let moveStart = try XCTUnwrap(home.range(of: "private func move(_ command: MoveCommandDirection, in map: HomeFocusMap) {"))
+        let moveEnd = try XCTUnwrap(home.range(of: "\n    }", range: moveStart.upperBound..<home.endIndex))
+        let move = home[moveStart.upperBound..<moveEnd.lowerBound]
+        XCTAssertTrue(move.contains("guard hasKeyboard, map.acceptsCollectionKeyboard else { return }"),
+                      "The handler must ignore arrows if Home loses keyboard focus before delivery")
         XCTAssertTrue(view.contains(".onKeyPress(.return)"), "Return acts on the focused card as a click does")
         XCTAssertFalse(view.contains("Button { open(card.id) } label: {\n            CoverCell"),
                        "Cards are not buttons, or Tab would stop on every one")
@@ -215,8 +283,10 @@ final class HomeFocusTests: XCTestCase {
                                     "Row titles are headings, for the rotor")
         XCTAssertTrue(view.contains("map.entry(keeping: focus, byClick: Self.isClick(NSApp.currentEvent))"),
                       "A click does not move focus to the picture")
-        XCTAssertTrue(view.contains("HomeFocusMap.returnsKeyboard(focus: focus, selectedID: selectedID)"),
-                      "Appearing takes the keyboard only back from a keyboard-opened page")
+        XCTAssertTrue(view.contains("takeKeyboardReturn(receipt.id, renderedTarget, heroID)"),
+                      "Returning requires the one-use receipt and exact rendered target")
+        XCTAssertTrue(shell.contains("currentHome = HomeFocusMap(layout: homeLayout(browse)"),
+                      "The live Home’s membership is checked before returning focus")
         XCTAssertTrue(shell.contains("focusChanged: { selectOnHome($0, browse) }"))
         XCTAssertTrue(shell.contains("guard showsHome, browse.path.isEmpty else { return }"),
                       "A video's page opening over Home keeps the video it opened")

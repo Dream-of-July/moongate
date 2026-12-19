@@ -338,7 +338,17 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
 
         XCTAssertTrue(source.contains("ForEach(accountSites, id: \\.key)"))
         XCTAssertTrue(source.contains("CookieSites.accountSites(savedKeys: savedSiteKeys)"))
-        XCTAssertTrue(source.contains("CookieSites.accountStatus(site, records: records)"))
+        let refreshStart = try XCTUnwrap(source.range(of: "func refreshLoginStatus() {"))
+        let refreshEnd = try XCTUnwrap(source.range(of: "\n    }", range: refreshStart.upperBound..<source.endIndex))
+        let refresh = source[refreshStart.upperBound..<refreshEnd.lowerBound]
+        XCTAssertTrue(refresh.contains("states[site.key] = CookieSites.accountStatus(site, reading: {\n                try NetscapeCookieFile.readExisting(from: AppSettings.siteCookieFileURL(site.key))\n            })"),
+                      "A per-site read error must reach the status decision, not collapse into absent cookies")
+        XCTAssertTrue(refresh.contains("siteLoginStates = states"))
+        let rowStart = try XCTUnwrap(source.range(of: "private func siteLoginRow(_ site: CookieSite) -> some View {"))
+        let rowEnd = try XCTUnwrap(source.range(of: "\n    }", range: rowStart.upperBound..<source.endIndex))
+        let row = source[rowStart.upperBound..<rowEnd.lowerBound]
+        XCTAssertTrue(row.contains("let status = siteLoginStates[site.key] ?? .signedOut"))
+        XCTAssertTrue(row.contains("Text(statusText(status))"), "The view records no raw account data")
         XCTAssertTrue(source.contains("L.Settings.loginExpired"))
         XCTAssertTrue(source.contains("L.Settings.loginUncertain"))
         XCTAssertTrue(source.contains("CookieSites.loginURL(otherLoginAddress)"))

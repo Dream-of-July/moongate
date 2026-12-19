@@ -790,7 +790,7 @@ final class SoftwarePlaybackSessionTests: XCTestCase {
         var time = 0.0
         var seeks: [Double] = []
         session.playerTime = { _ in time }
-        session.startSeeker = { _, seconds, done in seeks.append(seconds); time = seconds; done() }
+        session.startSeeker = { _, seconds, done in seeks.append(seconds); time = seconds; done(true) }
         session.softwarePlaybackCheck = { _, _ in nil }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("replaced-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -948,19 +948,43 @@ final class SoftwarePlaybackYieldTests: XCTestCase {
     /// all when it went on within that moment (a pause, a skip).
     func testConversionsAreRestoredOnlyAMomentAfterPlaybackStops() async throws {
         let queue = QueueManager(engine: BGScriptedEngine(folder: FileManager.default.temporaryDirectory))
-        queue.softwarePlaybackLinger = .milliseconds(50)
+        let clock = ContinuousClock()
+        let linger: Duration = .milliseconds(50)
+        queue.softwarePlaybackLinger = linger
         queue.softwarePlaybackChanged(true)
         XCTAssertTrue(queue.runner.softwarePlaybackActive)
 
         queue.softwarePlaybackChanged(false)
+        let interrupted = try XCTUnwrap(queue.softwarePlaybackLingerObservation)
         XCTAssertTrue(queue.runner.softwarePlaybackActive, "still lowered right after a pause")
         queue.softwarePlaybackChanged(true)
-        try await Task.sleep(for: .milliseconds(150))
-        XCTAssertTrue(queue.runner.softwarePlaybackActive, "it went on: never restored")
+        XCTAssertTrue(interrupted.isCancelled(), "Resuming invalidates the outstanding restore")
+        XCTAssertNil(queue.softwarePlaybackLingerObservation)
+        try await awaitLinger(interrupted)
+        XCTAssertTrue(queue.runner.softwarePlaybackActive, "A cancelled restore never raises priorities")
 
+        let pauseTime = clock.now
         queue.softwarePlaybackChanged(false)
-        try await Task.sleep(for: .milliseconds(150))
-        XCTAssertFalse(queue.runner.softwarePlaybackActive)
+        let finalRestore = try XCTUnwrap(queue.softwarePlaybackLingerObservation)
+        XCTAssertTrue(queue.runner.softwarePlaybackActive, "A completed pause still starts a linger")
+        try await awaitLinger(finalRestore)
+        XCTAssertFalse(finalRestore.isCancelled(), "A completed pause restores without cancellation")
+        XCTAssertGreaterThanOrEqual(pauseTime.duration(to: clock.now), linger,
+                                    "Background conversions must not be restored before the linger")
+        XCTAssertFalse(queue.runner.softwarePlaybackActive, "The owned task restores priorities before it completes")
+        XCTAssertNil(queue.softwarePlaybackLingerObservation)
+    }
+
+    private func awaitLinger(_ observation: QueueManager.SoftwarePlaybackLingerObservation) async throws {
+        let complete = XCTestExpectation(description: "Software playback linger task terminated")
+        let witness = Task { @MainActor in
+            await observation.waitForCompletion()
+            guard !Task.isCancelled else { return }
+            complete.fulfill()
+        }
+        defer { witness.cancel() } // Stop only the test's witness, never the production timer.
+        let result = await XCTWaiter.fulfillment(of: [complete], timeout: 2)
+        _ = try XCTUnwrap(result == .completed ? () : nil, "Timed out observing the owned linger task")
     }
 }
 

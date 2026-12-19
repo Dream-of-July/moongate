@@ -878,8 +878,13 @@ final class ComponentWiringTests: XCTestCase {
         let service = ComponentService(manager: manager)
         defer { service.cancelDailyCheck() }
         var idle = true
+        var allowOneFinalCheck = false
 
-        let first = service.scheduleDailyCheck(after: .zero, pollInterval: .milliseconds(5), repeatEvery: .milliseconds(40)) { idle }
+        let first = service.scheduleDailyCheck(after: .zero, pollInterval: .milliseconds(5), repeatEvery: .milliseconds(40)) {
+            guard idle else { return false }
+            if allowOneFinalCheck { idle = false }
+            return true
+        }
         let ran = await first.value
         XCTAssertTrue(ran)
         try await waitUntil { manager.updateIfDueCount >= 2 }
@@ -890,9 +895,12 @@ final class ComponentWiringTests: XCTestCase {
         try await Task.sleep(nanoseconds: 150_000_000)
         XCTAssertEqual(manager.updateIfDueCount, whileBusy, "Never while a task runs")
 
+        allowOneFinalCheck = true
         idle = true
-        try await waitUntil { manager.updateIfDueCount > whileBusy }
-        XCTAssertEqual(service.dailyCheckRuns, manager.updateIfDueCount)
+        // The manager counts entry; the service counts completion after the await.
+        try await waitUntil { service.dailyCheckRuns >= whileBusy + 1 }
+        XCTAssertEqual(manager.updateIfDueCount, whileBusy + 1)
+        XCTAssertEqual(service.dailyCheckRuns, whileBusy + 1)
     }
 
     // MARK: Helpers
