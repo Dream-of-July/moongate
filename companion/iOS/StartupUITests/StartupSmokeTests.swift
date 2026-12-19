@@ -66,9 +66,9 @@ final class StartupSmokeTests: XCTestCase {
 
         let collapse = app.buttons["收起"]
         let title = app.staticTexts[clip]
-        let pause = app.buttons["暂停"], play = app.buttons["播放"]
-        let forward = app.buttons["前进 10 秒"], back = app.buttons["后退 10 秒"]
-        let clock = app.descendants(matching: .any).matching(identifier: "播放进度").firstMatch
+        let clock = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@", argumentArray: ["播放进度"])
+        ).firstMatch
         let spinner = app.descendants(matching: .any).matching(identifier: "正在加载").firstMatch
         let failure = app.staticTexts.matching(NSPredicate(
             format: "label IN %@", argumentArray: [Self.stockPlayerErrors]
@@ -76,80 +76,88 @@ final class StartupSmokeTests: XCTestCase {
         guard collapse.wait(for: \.isHittable, toEqual: true, timeout: 6),
               title.waitForExistence(timeout: 3) else {
             XCTFail("Stock player cover not proven. " + Self.playerRouteReceipt(
-                app, collapse: collapse, title: title, pause: pause, play: play, clock: clock, failure: failure))
+                app, collapse: collapse, title: title, clock: clock, failure: failure, rowY: nil))
             return
         }
         print("MOONGATE-XCUI: real player cover and seeded title witnessed.")
 
-        var initial: String?
-        var playVisibleSince: TimeInterval?
-        let toggles = app.buttons.matching(NSPredicate(
-            format: "label IN %@", argumentArray: [["暂停", "播放"]]
-        ))
-        guard Self.eventually(for: 8, {
-            guard !failure.exists else { return false }
-            let visible = toggles.allElementsBoundByIndex.filter(\.isHittable)
-            guard visible.count == 1, let button = visible.first else {
-                playVisibleSince = nil
-                return false
-            }
-            if button.label == "暂停" {
-                initial = "autoplay"
-                return true
-            }
-            guard button.label == "播放", !spinner.exists else {
-                playVisibleSince = nil
-                return false
-            }
-            let now = ProcessInfo.processInfo.systemUptime
-            if playVisibleSince == nil { playVisibleSince = now }
-            guard now - (playVisibleSince ?? now) >= 0.8 else { return false }
-            initial = "manual"
-            return true
-        }) else {
-            XCTFail("Stock player has no usable initial transport. " + Self.playerRouteReceipt(
-                app, collapse: collapse, title: title, pause: pause, play: play, clock: clock, failure: failure))
+        // The zoom source may leave a second Play/Pause and Forward in the
+        // accessibility tree underneath. Only the full row has Back.
+        let back = Self.fullRowButton("后退 10 秒", in: app, rowY: nil)
+        let clockReady = clock.exists
+        let knownFailure = failure.exists
+        guard let back, clockReady, !knownFailure else {
+            XCTFail("Full player row did not expose its Back control and clock. " + Self.playerRouteReceipt(
+                app, collapse: collapse, title: title, clock: clock, failure: failure, rowY: nil))
             return
         }
-        if initial == "manual" {
-            // The normal card currently requests autoplay. A stable visible
-            // Play control exercises manual playback but does not verify that
-            // the card's autoplay worked. Never use Retry to mask a real error.
-            guard !failure.exists, play.isHittable else {
-                XCTFail("The stock Play affordance changed before the manual tap.")
+        let rowY = back.frame.midY
+        let play = { Self.fullRowButton("播放", in: app, rowY: rowY) }
+        let pause = { Self.fullRowButton("暂停", in: app, rowY: rowY) }
+        let forward = { Self.fullRowButton("前进 10 秒", in: app, rowY: rowY) }
+        let forwardReady = forward() != nil
+        guard forwardReady else {
+            XCTFail("Full player row did not expose its Forward control. " + Self.playerRouteReceipt(
+                app, collapse: collapse, title: title, clock: clock, failure: failure, rowY: rowY))
+            return
+        }
+
+        // Probe the real clock before any test tap other than opening the
+        // Library card. The initial pause icon can also mean it is preparing.
+        let autoplay = Self.clockAdvances(clock, in: app, within: 6)
+        var pauseTarget = pause()
+        if autoplay {
+            print("MOONGATE-XCUI: automatic advancing clock confirmed before manual Play.")
+        } else {
+            print("MOONGATE-XCUI: card autoplay not demonstrated; only a successful manual path can be reported.")
+        }
+        if !autoplay || pauseTarget == nil {
+            // A slow automation host can arrive after the short movie ends.
+            // Manual activation is allowed only with the genuine visible Play
+            // control, and never by pressing the real application's Retry.
+            guard !failure.exists, !spinner.exists, let startButton = play() else {
+                XCTFail("No qualified user Play control after the observed start. " + Self.playerRouteReceipt(
+                    app, collapse: collapse, title: title, clock: clock, failure: failure, rowY: rowY))
                 return
             }
-            play.tap()
-            print("MOONGATE-XCUI: manual Play tapped; stock card autoplay not demonstrated.")
-            XCTAssertTrue(pause.wait(for: \.isHittable, toEqual: true, timeout: 8),
-                          "Visible manual Play did not reach the stock Pause affordance.")
+            startButton.tap()
+            print("MOONGATE-XCUI: explicitly tapped the full player’s manual Play.")
+            XCTAssertTrue(Self.clockAdvances(clock, in: app, within: 6),
+                          "The real clock did not advance after manual Play.")
+            pauseTarget = pause()
         }
-        XCTAssertFalse(failure.exists)
-        XCTAssertTrue(pause.isHittable && forward.isHittable && back.isHittable && clock.exists)
-
-        let first = try XCTUnwrap(Self.heardSecond(clock))
-        guard Self.eventually(for: 6, {
-            guard let seconds = Self.heardSecond(clock) else { return false }
-            return seconds >= first + 2 && seconds <= 8
-        }) else {
-            XCTFail("The actual player timeline did not advance in the first color phase.")
+        guard !failure.exists, let pauseTarget else {
+            XCTFail("No hittable exact full-player Pause after actual clock movement. " + Self.playerRouteReceipt(
+                app, collapse: collapse, title: title, clock: clock, failure: failure, rowY: rowY))
             return
         }
-        if initial == "autoplay" {
-            print("MOONGATE-XCUI: stock card autoplay and an advancing real clock demonstrated.")
-        } else {
-            print("MOONGATE-XCUI: an advancing real clock demonstrated after manual Play (not autoplay).")
+        pauseTarget.tap()
+        XCTAssertTrue(Self.eventually(for: 6) { play() != nil }, "Pause did not reveal Play.")
+        var held = try XCTUnwrap(Self.heardSecond(clock))
+        if !(2...9).contains(held) {
+            // The stock scrubber seeks by relative drag, not by absolute tap.
+            // A displayed second is rounded; aim for 5s, centered in the
+            // fixture's safe 2–9s window, and verify it after the gesture.
+            let shift = CGFloat(Double(5 - held) / 36)
+            let startX: CGFloat = shift < 0 ? 0.94 : 0.12
+            let endX = startX + shift
+            XCTAssertTrue(clock.isHittable && clock.frame.width >= 100 && (0.05...0.95).contains(endX),
+                          "No safe native timeline drag to the first fixture phase.")
+            let from = clock.coordinate(withNormalizedOffset: CGVector(dx: startX, dy: 0.35))
+            let to = clock.coordinate(withNormalizedOffset: CGVector(dx: endX, dy: 0.35))
+            from.press(forDuration: 0.12, thenDragTo: to)
+            XCTAssertTrue(Self.eventually(for: 5) {
+                guard play() != nil, let observed = Self.heardSecond(clock) else { return false }
+                return (4...6).contains(observed)
+            }, "A real scrub to the first phase did not settle near five seconds.")
+            held = try XCTUnwrap(Self.heardSecond(clock))
         }
-
-        pause.tap()
-        XCTAssertTrue(play.wait(for: \.isHittable, toEqual: true, timeout: 6))
-        let held = try XCTUnwrap(Self.heardSecond(clock))
-        XCTAssertTrue((2...9).contains(held), "The reference clock must stay away from the first palette cut.")
-        XCTAssertTrue(Self.staysPaused(clock: clock, play: play, near: held),
+        XCTAssertTrue((2...9).contains(held))
+        XCTAssertTrue(Self.staysPaused(clock: clock, playVisible: { play() != nil }, near: held),
                       "At least 2.2 seconds of sampled clock readings while Play is enabled must stay within one integer second.")
         var firstBand: Int?
         XCTAssertTrue(Self.eventually(for: 5) {
-            guard play.isHittable, let observed = Self.heardSecond(clock), abs(observed - held) <= 1 else { return false }
+            guard play() != nil, let observed = Self.heardSecond(clock), abs(observed - held) <= 1 else { return false }
             firstBand = Self.barBand([0, 1, 2])
             return firstBand != nil
         }, "Expected rendered red-green-blue video bars while paused, not a black layer or static controls.")
@@ -159,23 +167,25 @@ final class StartupSmokeTests: XCTestCase {
         // Each press has a separate native decoded phase. An optimistic
         // clock change cannot stand in for either actual seek.
         for (index, colors) in [[2, 0, 1], [1, 2, 0]].enumerated() {
-            XCTAssertTrue(forward.isHittable && play.isHittable)
-            forward.tap()
+            XCTAssertTrue(play() != nil)
+            let forwardButton = try XCTUnwrap(forward(), "The full player's Forward is not hittable.")
+            forwardButton.tap()
             let start = seekFrom
             let expected = (start + 8)...(start + 12)
             XCTAssertTrue(Self.eventually(for: 7) {
-                guard play.isHittable, let seconds = Self.heardSecond(clock), expected.contains(seconds) else { return false }
+                guard play() != nil, let seconds = Self.heardSecond(clock), expected.contains(seconds) else { return false }
                 return Self.barBand(colors, near: pictureBand) != nil
             }, "Forward press \(index + 1) never presented its own decoded palette near the ten-second target.")
             seekFrom = try XCTUnwrap(Self.heardSecond(clock))
             XCTAssertTrue(expected.contains(seekFrom))
-            XCTAssertTrue(Self.staysPaused(clock: clock, play: play, near: seekFrom),
+            XCTAssertTrue(Self.staysPaused(clock: clock, playVisible: { play() != nil }, near: seekFrom),
                           "Forward press \(index + 1) moved out of its paused rendered phase.")
         }
         XCTAssertGreaterThanOrEqual(seekFrom, 19)
 
-        play.tap()
-        XCTAssertTrue(pause.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        let resume = try XCTUnwrap(play(), "The paused full player has no hittable Play.")
+        resume.tap()
+        XCTAssertTrue(Self.eventually(for: 5) { pause() != nil })
         XCTAssertTrue(Self.eventually(for: 5) {
             guard let seconds = Self.heardSecond(clock) else { return false }
             return seconds >= seekFrom + 2 && seconds <= 35
@@ -189,24 +199,46 @@ final class StartupSmokeTests: XCTestCase {
     ]
 
     @MainActor
+    private static func fullRowButton(_ label: String, in app: XCUIApplication, rowY: CGFloat?) -> XCUIElement? {
+        let matches = app.buttons.matching(
+            NSPredicate(format: "label == %@", argumentArray: [label])
+        ).allElementsBoundByAccessibilityElement
+        let hittable = matches.filter { element in
+            element.isHittable && (rowY.map { abs(element.frame.midY - $0) <= 18 } ?? true)
+        }
+        return hittable.count == 1 ? hittable[0] : nil
+    }
+
+    @MainActor
+    private static func clockAdvances(_ clock: XCUIElement, in app: XCUIApplication, within timeout: TimeInterval) -> Bool {
+        guard app.state == .runningForeground, let first = heardSecond(clock) else { return false }
+        let advanced = eventually(for: timeout) {
+            guard let next = heardSecond(clock) else { return false }
+            return next >= first + 2
+        }
+        return advanced && app.state == .runningForeground
+    }
+
+    @MainActor
     private static func playerRouteReceipt(
         _ app: XCUIApplication, collapse: XCUIElement, title: XCUIElement,
-        pause: XCUIElement, play: XCUIElement, clock: XCUIElement, failure: XCUIElement
+        clock: XCUIElement, failure: XCUIElement, rowY: CGFloat?
     ) -> String {
-        // Only this synthetic flow's fixed probes are allowed in public CI
-        // output. Never dump a hierarchy, attach an image, or print raw views.
-        let library = app.navigationBars["资料库"]
-        let playerButton = collapse.exists && collapse.isHittable
-        let pauseButton = pause.exists && pause.isHittable
-        let playButton = play.exists && play.isHittable
-        let kinds = ["offline", "slow", "unsupported", "load-failed"]
-        let failureKind = failure.exists
-            ? stockPlayerErrors.firstIndex(of: failure.label).map { kinds[$0] } ?? "unclassified"
-            : "none"
-        return "library=\(library.exists && library.isHittable), "
-            + "collapse=\(collapse.exists)/\(playerButton), title=\(title.exists), "
-            + "pause=\(pause.exists)/\(pauseButton), play=\(play.exists)/\(playButton), "
-            + "clock=\(clock.exists), alert=\(app.alerts.firstMatch.exists), knownFailure=\(failureKind)."
+        // Each probe is evaluated independently, unlike a short-circuit
+        // assertion. The receipt contains only fixed names and state.
+        let library = app.navigationBars["资料库"].exists
+        let cover = collapse.exists
+        let titleFound = title.exists
+        let clockFound = clock.exists
+        let pauseFound = fullRowButton("暂停", in: app, rowY: rowY) != nil
+        let playFound = fullRowButton("播放", in: app, rowY: rowY) != nil
+        let forwardFound = fullRowButton("前进 10 秒", in: app, rowY: rowY) != nil
+        let backFound = fullRowButton("后退 10 秒", in: app, rowY: rowY) != nil
+        let alert = app.alerts.firstMatch.exists
+        let knownFailure = failure.exists
+        return "library=\(library), cover=\(cover), title=\(titleFound), clock=\(clockFound), "
+            + "pauseHit=\(pauseFound), playHit=\(playFound), forwardHit=\(forwardFound), backHit=\(backFound), "
+            + "alert=\(alert), knownFailure=\(knownFailure)."
     }
 
     @MainActor
@@ -219,16 +251,19 @@ final class StartupSmokeTests: XCTestCase {
     }
 
     @MainActor
-    private static func staysPaused(clock: XCUIElement, play: XCUIElement, near target: Int) -> Bool {
+    private static func staysPaused(clock: XCUIElement, playVisible: () -> Bool, near target: Int) -> Bool {
+        guard playVisible(), let first = heardSecond(clock), abs(first - target) <= 1 else { return false }
+        var minimum = min(target, first), maximum = max(target, first)
+        // Start after a real sample. A single AX lookup may itself take
+        // longer than the dwell on a slow hosted machine.
         let began = ProcessInfo.processInfo.systemUptime
-        var minimum = target, maximum = target
         repeat {
-            guard play.isHittable, let sample = heardSecond(clock) else { return false }
+            Thread.sleep(forTimeInterval: 0.18)
+            guard playVisible(), let sample = heardSecond(clock) else { return false }
             minimum = min(minimum, sample)
             maximum = max(maximum, sample)
             if maximum - minimum > 1 { return false }
             if ProcessInfo.processInfo.systemUptime - began >= 2.2 { return true }
-            Thread.sleep(forTimeInterval: 0.18)
         } while true
     }
 
