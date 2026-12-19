@@ -495,6 +495,14 @@ extension SubtitleReadabilityPass {
         return windows
     }
 
+    /// A reply is eligible only if it retained the exact source words and
+    /// nonoverlapping timing through the earlier steps. This is not a voice ID.
+    static func unchangedShortReplyPositions(in cues: [SubtitleCue], source: [SubtitleCue]) -> Set<Int> {
+        let original = Set(shortReplyWindows(in: source).values)
+        guard !original.isEmpty else { return [] }
+        return Set(shortReplyWindows(in: cues).compactMap { original.contains($0.value) ? $0.key : nil })
+    }
+
     /// `apply`, plus for every output cue the input cues it came from, in order.
     static func applyTrackingOrigins(
         cues: [SubtitleCue],
@@ -524,8 +532,7 @@ extension SubtitleReadabilityPass {
         // source. Do not borrow their time or merge their original words into a neighbor.
         var fixed = fixedSemanticFallbacks
         if !keepsLineStructure, !sourceForShortReplies.isEmpty {
-            let original = Set(shortReplyWindows(in: sourceForShortReplies).values)
-            fixed.formUnion(shortReplyWindows(in: cues).compactMap { original.contains($0.value) ? $0.key : nil })
+            fixed.formUnion(unchangedShortReplyPositions(in: cues, source: sourceForShortReplies))
         }
         let result = applyTracked(
             input,

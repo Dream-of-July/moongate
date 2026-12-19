@@ -3397,7 +3397,12 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
            lyrics == nil,
            !Self.isCJKHeavy(cues),
            !(isLocalASRSource && Self.looksLikeLocalASRLyrics(fileName: srtFile.lastPathComponent, cues: cues, context: context)) {
-            cues = StrandedWords.merge(cues)
+            // A source-timed standalone reply is not a clause fragment. Once
+            // joined here, the later readability pass cannot recover its onset.
+            let replies = settings.translationEngine.canGenerateText
+                ? SubtitleReadabilityPass.unchangedShortReplyPositions(in: cues, source: parsed)
+                : []
+            cues = StrandedWords.merge(cues, preserving: replies)
         }
 
         // Reference lyrics: a cue that reads almost the same as a lyric line takes its

@@ -24,7 +24,7 @@ enum StrandedWords {
     /// A merged line is never longer than a line is read in.
     static let maxMergedSeconds = SubtitleTimingPlanner.normalReadableCueSeconds
 
-    static func merge(_ cues: [SubtitleCue]) -> [SubtitleCue] {
+    static func merge(_ cues: [SubtitleCue], preserving preservedPositions: Set<Int> = []) -> [SubtitleCue] {
         guard cues.count >= 2 else { return cues }
         struct Line {
             var start: String
@@ -34,16 +34,18 @@ enum StrandedWords {
             var text: String
             var fragments: [SubtitleCueSourceFragment]
             var merged: Bool
+            var preservesWindow: Bool
         }
         var lines: [Line] = []
         lines.reserveCapacity(cues.count)
-        for cue in cues {
+        for (position, cue) in cues.enumerated() {
             guard let start = srtTimeToSeconds(cue.start), let end = srtTimeToSeconds(cue.end) else {
                 return cues
             }
             lines.append(Line(
                 start: cue.start, end: cue.end, startSeconds: start, endSeconds: end,
-                text: cue.text, fragments: cue.sourceFragments, merged: false
+                text: cue.text, fragments: cue.sourceFragments, merged: false,
+                preservesWindow: preservedPositions.contains(position)
             ))
         }
 
@@ -58,10 +60,12 @@ enum StrandedWords {
                 // Word times are kept only when both parts have them.
                 fragments: first.fragments.isEmpty || second.fragments.isEmpty
                     ? [] : first.fragments + second.fragments,
-                merged: true
+                merged: true,
+                preservesWindow: false
             )
         }
         func fits(_ first: Line, _ second: Line) -> Bool {
+            guard !first.preservesWindow, !second.preservesWindow else { return false }
             let gap = second.startSeconds - first.endSeconds
             return gap >= -0.001
                 && gap <= maxGapSeconds
