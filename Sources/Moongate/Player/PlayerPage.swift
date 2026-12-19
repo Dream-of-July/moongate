@@ -355,7 +355,7 @@ struct PlayerPage<Info: View>: View {
         let session = session
         return ScreenTextEditing(lock: workspace.screenTextEditLock(itemID: itemID)) { [workspace, itemID] edit in
             let origin = session.screenTextOrigin
-            return session.editScreenText(edit) { document in
+            _ = session.editScreenText(edit) { document in
                 await workspace.saveScreenText(document, itemID: itemID, origin: origin)
             }
         }
