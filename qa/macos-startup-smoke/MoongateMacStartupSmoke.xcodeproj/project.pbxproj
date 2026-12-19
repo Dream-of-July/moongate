@@ -1,0 +1,76 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 56;
+    objects = {
+        D02F00000000000000000001 = {isa = PBXBuildFile; fileRef = D02F00000000000000000002; };
+        D02F00000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacStockLibraryStartupTests.swift; sourceTree = "<group>"; };
+        D02F00000000000000000003 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = MacStockStartupUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+        D02F00000000000000000004 = {isa = PBXGroup; children = (D02F00000000000000000002, D02F00000000000000000005); sourceTree = "<group>"; };
+        D02F00000000000000000005 = {isa = PBXGroup; children = (D02F00000000000000000003); name = Products; sourceTree = "<group>"; };
+        D02F00000000000000000006 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (D02F00000000000000000001); runOnlyForDeploymentPostprocessing = 0; };
+        D02F00000000000000000007 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+        D02F00000000000000000008 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+        D02F00000000000000000009 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = D02F0000000000000000000A;
+            buildPhases = (D02F00000000000000000006, D02F00000000000000000007, D02F00000000000000000008);
+            buildRules = ();
+            dependencies = ();
+            name = MacStockStartupUITests;
+            productName = MacStockStartupUITests;
+            productReference = D02F00000000000000000003;
+            productType = "com.apple.product-type.bundle.ui-testing";
+        };
+        D02F0000000000000000000A = {
+            isa = XCConfigurationList;
+            buildConfigurations = (D02F0000000000000000000B);
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Debug;
+        };
+        D02F0000000000000000000B = {
+            isa = XCBuildConfiguration;
+            name = Debug;
+            buildSettings = {
+                CODE_SIGN_IDENTITY = "-";
+                CODE_SIGN_STYLE = Manual;
+                GENERATE_INFOPLIST_FILE = YES;
+                LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", "@loader_path/../Frameworks");
+                PRODUCT_BUNDLE_IDENTIFIER = org.moongate.qa.MacStockStartupUITests;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SKIP_INSTALL = YES;
+                SWIFT_VERSION = 5.0;
+            };
+        };
+        D02F0000000000000000000C = {
+            isa = XCConfigurationList;
+            buildConfigurations = (D02F0000000000000000000D);
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Debug;
+        };
+        D02F0000000000000000000D = {
+            isa = XCBuildConfiguration;
+            name = Debug;
+            buildSettings = {
+                MACOSX_DEPLOYMENT_TARGET = 26.0;
+                SDKROOT = macosx;
+                SUPPORTED_PLATFORMS = macosx;
+            };
+        };
+        D02F0000000000000000000E = {
+            isa = PBXProject;
+            buildConfigurationList = D02F0000000000000000000C;
+            compatibilityVersion = "Xcode 14.0";
+            developmentRegion = en;
+            hasScannedForEncodings = 0;
+            knownRegions = (en, Base);
+            mainGroup = D02F00000000000000000004;
+            productRefGroup = D02F00000000000000000005;
+            projectDirPath = "";
+            projectRoot = "";
+            targets = (D02F00000000000000000009);
+        };
+    };
+    rootObject = D02F0000000000000000000E;
+}
