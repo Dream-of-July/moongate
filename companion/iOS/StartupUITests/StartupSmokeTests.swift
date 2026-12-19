@@ -241,8 +241,12 @@ final class StartupSmokeTests: XCTestCase {
         let failure = app.staticTexts.matching(NSPredicate(
             format: "label IN %@", argumentArray: [Self.stockPlayerErrors]
         )).firstMatch
-        func read(_ sideways: Bool, paused: Bool? = nil) -> RotationReading? {
-            guard !failure.exists, let reading = Self.rotationReading(in: app, sideways: sideways),
+        func read(
+            _ sideways: Bool, paused: Bool? = nil, afterPortraitReturn: Bool = false,
+            report: ((RotationCheckpoint) -> Void)? = nil
+        ) -> RotationReading? {
+            guard !failure.exists, let reading = Self.rotationReading(in: app, sideways: sideways,
+                                                                       afterPortraitReturn: afterPortraitReturn, report: report),
                   paused.map({ reading.paused == $0 }) ?? true else { return nil }
             return reading
         }
@@ -293,25 +297,40 @@ final class StartupSmokeTests: XCTestCase {
                       "The landscape player did not stay paused at the same clock.")
         try Self.chooseRotation("回到竖屏", in: app, sideways: true)
 
-        XCTAssertTrue(Self.eventually(for: 6) {
-            guard let sample = read(false, paused: true), abs(sample.second - held) <= 1 else { return false }
-            return Self.barBand([1, 2, 0], near: band) != nil
-        }, "回到竖屏 did not restore a portrait app viewport, retained clock, and decoded frame.")
-        XCTAssertTrue(Self.rotationRemainsPaused(near: held) { read(false, paused: true) })
-        let returned = try XCTUnwrap(read(false, paused: true))
+        func readReturned(paused: Bool, report: ((RotationCheckpoint) -> Void)? = nil) -> RotationReading? {
+            read(false, paused: paused, afterPortraitReturn: true, report: report)
+        }
+        var sawViewport = false, sawRow = false, sawLiveClock = false, sawHeldClock = false, sawRaster = false
+        let restored = Self.eventually(for: 6) {
+            let sample = readReturned(paused: true) { checkpoint in
+                switch checkpoint {
+                case .viewport: sawViewport = true
+                case .liveRow: sawRow = true
+                case .clock: sawLiveClock = true
+                }
+            }
+            guard let sample, abs(sample.second - held) <= 1 else { return false }
+            sawHeldClock = true
+            sawRaster = Self.barBand([1, 2, 0], near: band) != nil
+            return sawRaster
+        }
+        XCTAssertTrue(restored, "回到竖屏 failed: portrait viewport=\(sawViewport), unique live stock row=\(sawRow), "
+                      + "readable clock=\(sawLiveClock), retained clock=\(sawHeldClock), decoded portrait frame=\(sawRaster).")
+        XCTAssertTrue(Self.rotationRemainsPaused(near: held) { readReturned(paused: true) })
+        let returned = try XCTUnwrap(readReturned(paused: true))
         XCTAssertLessThanOrEqual(abs(returned.second - held), 1,
                                  "The final paused read no longer matched the retained position.")
         returned.transport.tap()
         let nearReturned = (returned.second - 1)...(returned.second + 3)
         var runningBaseline: Int?
         XCTAssertTrue(Self.eventually(for: 5) {
-            guard let sample = read(false, paused: false), nearReturned.contains(sample.second) else { return false }
+            guard let sample = readReturned(paused: false), nearReturned.contains(sample.second) else { return false }
             runningBaseline = sample.second
             return true
         }, "Resume did not expose enabled Pause near the actual returned position.")
         let firstRunning = try XCTUnwrap(runningBaseline)
         XCTAssertTrue(Self.eventually(for: 5) {
-            guard let sample = read(false, paused: false) else { return false }
+            guard let sample = readReturned(paused: false) else { return false }
             return sample.second >= firstRunning + 2 && sample.second <= 35
         }, "The real clock did not advance between two fresh observations with Pause enabled.")
         XCTAssertEqual(app.state, .runningForeground)
@@ -395,9 +414,21 @@ final class StartupSmokeTests: XCTestCase {
         let paused: Bool
     }
 
+    private struct RotationSurface {
+        let viewport: RotationViewport
+        let clock: RotationCandidate
+        let back: RotationCandidate
+        let toggle: RotationCandidate
+    }
+
+    private enum RotationCheckpoint { case viewport, liveRow, clock }
+
     @MainActor
-    private static func rotationViewport(in app: XCUIApplication, sideways: Bool) -> RotationViewport? {
-        guard app.state == .runningForeground else { return nil }
+    private static func rotationReading(
+        in app: XCUIApplication, sideways: Bool, afterPortraitReturn: Bool = false,
+        report: ((RotationCheckpoint) -> Void)? = nil
+    ) -> RotationReading? {
+        guard app.state == .runningForeground, !afterPortraitReturn || !sideways else { return nil }
         let viewports = app.windows.allElementsBoundByAccessibilityElement.compactMap { window -> RotationViewport? in
             guard window.exists else { return nil }
             let f = window.frame
@@ -405,33 +436,50 @@ final class StartupSmokeTests: XCTestCase {
                   f.minX.isFinite, f.minY.isFinite else { return nil }
             return (window, f)
         }
-        // The real foreground app's window, not the requested orientation.
-        guard viewports.count == 1, let viewport = viewports.first else { return nil }
-        let f = viewport.frame
-        guard (sideways ? f.width > f.height : f.height > f.width) else { return nil }
-        return viewport
+        // Only after the proven native Return action can UIKit leave a
+        // second window behind. In that phase qualify the actual portrait
+        // player owner by its own stock clock/Back/transport, not its index
+        // or a global app query that could combine separate windows.
+        guard afterPortraitReturn || viewports.count == 1 else { return nil }
+        let oriented = viewports.filter { viewport in
+            let f = viewport.frame
+            return sideways ? f.width > f.height : f.height > f.width
+        }
+        guard !oriented.isEmpty else { return nil }
+        report?(.viewport)
+        let surfaces = oriented.compactMap { viewport -> RotationSurface? in
+            let scope: XCUIElement = afterPortraitReturn ? viewport.window : app
+            return rotationSurface(in: scope, viewport: viewport, sideways: sideways)
+        }
+        guard surfaces.count == 1, let surface = surfaces.first,
+              let toggle = liveRotationElement([surface.toggle]),
+              liveRotationElement([surface.clock]) != nil, liveRotationElement([surface.back]) != nil else { return nil }
+        let label = toggle.label
+        guard label == "播放" || label == "暂停" else { return nil }
+        report?(.liveRow)
+        guard let second = heardSecond(surface.clock.element), app.state == .runningForeground else { return nil }
+        report?(.clock)
+        return RotationReading(viewport: surface.viewport, clock: surface.clock.element,
+                               timeline: surface.clock.frame, second: second, rowY: surface.back.frame.midY,
+                               transport: toggle, paused: label == "播放")
     }
 
     @MainActor
-    private static func rotationReading(in app: XCUIApplication, sideways: Bool) -> RotationReading? {
-        guard let viewport = rotationViewport(in: app, sideways: sideways) else { return nil }
-
+    private static func rotationSurface(
+        in scope: XCUIElement, viewport: RotationViewport, sideways: Bool
+    ) -> RotationSurface? {
         // Resolve fresh geometry for the exact visible clock and full Back.
         // SwiftUI remounts these while transitioning.
-        let clocks = rotationCandidates(["播放进度"], from: app.descendants(matching: .any), in: viewport.frame)
-        let backs = rotationCandidates(["后退 10 秒"], from: app.buttons, in: viewport.frame)
+        let clocks = rotationCandidates(["播放进度"], from: scope.descendants(matching: .any), in: viewport.frame)
+        let backs = rotationCandidates(["后退 10 秒"], from: scope.buttons, in: viewport.frame)
         guard clocks.count == 1, backs.count == 1, let clock = clocks.first, let back = backs.first else { return nil }
         let timeline = clock.frame
         let rowY = back.frame.midY
         guard timeline.width >= 100, (sideways ? timeline.midY > rowY + 16 : timeline.midY < rowY - 16) else { return nil }
-        let toggles = rotationCandidates(["播放", "暂停"], from: app.buttons, in: viewport.frame)
+        let toggles = rotationCandidates(["播放", "暂停"], from: scope.buttons, in: viewport.frame)
             .filter { abs($0.frame.midY - rowY) <= 18 }
-        guard let toggle = liveRotationElement(toggles), liveRotationElement(clocks) != nil,
-              liveRotationElement(backs) != nil, let second = heardSecond(clock.element) else { return nil }
-        let label = toggle.label
-        guard label == "播放" || label == "暂停", app.state == .runningForeground else { return nil }
-        return RotationReading(viewport: viewport, clock: clock.element, timeline: timeline, second: second,
-                               rowY: rowY, transport: toggle, paused: label == "播放")
+        guard toggles.count == 1, let toggle = toggles.first else { return nil }
+        return RotationSurface(viewport: viewport, clock: clock, back: back, toggle: toggle)
     }
 
     @MainActor
