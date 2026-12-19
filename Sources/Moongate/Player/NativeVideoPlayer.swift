@@ -22,7 +22,7 @@ struct NativeVideoPlayer: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> AVPlayerView {
-        let playerView = AVPlayerView()
+        let playerView = OwnedPicturePlayerView(frame: .zero)
         Self.configure(playerView)
         playerView.player = player
 
@@ -31,23 +31,22 @@ struct NativeVideoPlayer: NSViewRepresentable {
             playerView: playerView, session: session, appearance: appearance, chrome: chrome,
             videoSize: { [weak session] in session?.videoSize }
         )
-        // The picture the app draws itself (TV4), under the subtitles.
-        let picture = SoftwareVideoView(frame: playerView.contentOverlayView?.bounds ?? .zero)
-        if let overlay = playerView.contentOverlayView {
-            let surface = PictureSurface(frame: overlay.bounds)
-            host.frame = surface.bounds
-            surface.addSubview(picture)
-            surface.addSubview(host)
-            overlay.addSubview(surface)
-            surface.onClick = { [weak host] point, wasShown in host?.toggleControls(at: point, wasShown: wasShown) }
-            surface.isShowingControls = { [weak session, weak chrome] in
-                chrome?.controlsShown(isPlaying: session?.isPlaying ?? false)
-            }
-            host.setPictureControlsHidden = { [weak playerView, weak surface] hidden in
-                guard let playerView, let surface else { return }
-                surface.showControls(!hidden, on: playerView)
-            }
+        // AVKit may not have an overlay until layout. Our picture, captions
+        // and their click recognizers belong to the outer player meanwhile.
+        let surface = PictureSurface(frame: .zero)
+        let picture = SoftwareVideoView(frame: surface.bounds)
+        host.frame = surface.bounds
+        surface.addSubview(picture)
+        surface.addSubview(host)
+        surface.onClick = { [weak host] point, wasShown in host?.toggleControls(at: point, wasShown: wasShown) }
+        surface.isShowingControls = { [weak session, weak chrome] in
+            chrome?.controlsShown(isPlaying: session?.isPlaying ?? false)
         }
+        host.setPictureControlsHidden = { [weak playerView, weak surface] hidden in
+            guard let playerView, let surface else { return }
+            surface.showControls(!hidden, on: playerView)
+        }
+        playerView.installPictureSurface(surface)
         session.onVideoSizeChange = { [weak host] in host?.needsLayout = true }
         session.onSoftwareRendererChange = { [weak session, weak picture] in
             guard let session else { return }
@@ -71,6 +70,7 @@ struct NativeVideoPlayer: NSViewRepresentable {
             playerView.player = player
             session.attachView()
         }
+        (playerView as? OwnedPicturePlayerView)?.reconcilePictureSurface()
         Self.configureSoftwarePicture(playerView, coordinator: context.coordinator, session: session)
         if let overlay = context.coordinator.overlay, overlay.rootView.appearance != appearance {
             overlay.rootView = SubtitleOverlayView(session: session, appearance: appearance, chrome: overlay.chrome)
@@ -114,6 +114,7 @@ struct NativeVideoPlayer: NSViewRepresentable {
         coordinator.session?.onVideoSizeChange = nil
         coordinator.session?.onSoftwareRendererChange = nil
         coordinator.picture?.show(nil, covers: false)
+        (playerView as? OwnedPicturePlayerView)?.removePictureSurface()
         playerView.player = nil
         coordinator.session = nil
         coordinator.overlay = nil
@@ -208,6 +209,56 @@ struct NativeVideoPlayer: NSViewRepresentable {
     }
 }
 
+/// Keep one content surface even if AVKit does not yet have an overlay.
+@MainActor
+final class PlayerPictureSurfaceOwner {
+    private var surface: NSView?
+
+    func install(_ newSurface: NSView, in overlay: NSView?) {
+        if surface !== newSurface { remove() }
+        surface = newSurface
+        reconcile(in: overlay)
+    }
+
+    func reconcile(in overlay: NSView?) {
+        guard let surface, let overlay, surface.superview !== overlay else { return }
+        surface.frame = overlay.bounds
+        overlay.addSubview(surface)
+    }
+
+    func remove() {
+        let previous = surface
+        surface = nil
+        previous?.removeFromSuperview()
+    }
+}
+
+private final class OwnedPicturePlayerView: AVPlayerView {
+    private let pictureOwner = PlayerPictureSurfaceOwner()
+
+    func installPictureSurface(_ surface: NSView) {
+        pictureOwner.install(surface, in: contentOverlayView)
+    }
+
+    func reconcilePictureSurface() {
+        pictureOwner.reconcile(in: contentOverlayView)
+    }
+
+    func removePictureSurface() {
+        pictureOwner.remove()
+    }
+
+    override func layout() {
+        super.layout()
+        reconcilePictureSurface()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        reconcilePictureSurface()
+    }
+}
+
 /// The content overlay is below AVKit's controls. AppKit routes clicks on
 /// those controls and on the window's SwiftUI buttons to them directly.
 private final class PictureSurface: NSView, NSGestureRecognizerDelegate {
@@ -281,9 +332,6 @@ private final class PictureSurface: NSView, NSGestureRecognizerDelegate {
             playerView.controlsStyle = .floating
             if window?.isKeyWindow == true { NSCursor.setHiddenUntilMouseMoves(false) }
         }
-        if let overlay = playerView.contentOverlayView, superview !== overlay {
-            frame = overlay.bounds
-            overlay.addSubview(self)
-        }
+        (playerView as? OwnedPicturePlayerView)?.reconcilePictureSurface()
     }
 }

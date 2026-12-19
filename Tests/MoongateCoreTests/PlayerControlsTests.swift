@@ -191,6 +191,41 @@ final class PlayerControlsTests: XCTestCase {
                       "The window goes full screen, with its own controls")
     }
 
+    func testPictureSurfaceSurvivesMissingAndReplacedNativeOverlay() throws {
+        let ownership = PlayerPictureSurfaceOwner()
+        var initial: NSView? = NSView(frame: .zero)
+        weak var retained = initial
+        let doubleClick = NSClickGestureRecognizer()
+        doubleClick.numberOfClicksRequired = 2
+        try XCTUnwrap(initial).addGestureRecognizer(doubleClick)
+
+        ownership.install(try XCTUnwrap(initial), in: nil)
+        initial = nil
+        let surface = try XCTUnwrap(retained, "The outer player, not AVKit's optional overlay, owns the surface")
+        XCTAssertNil(surface.superview)
+
+        let firstOverlay = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
+        ownership.reconcile(in: firstOverlay)
+        ownership.reconcile(in: firstOverlay)
+        XCTAssertTrue(surface.superview === firstOverlay)
+        XCTAssertEqual(firstOverlay.subviews.count, 1)
+        XCTAssertEqual(surface.frame, firstOverlay.bounds)
+
+        let replacement = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 450))
+        ownership.reconcile(in: nil)
+        ownership.reconcile(in: replacement)
+        XCTAssertTrue(firstOverlay.subviews.isEmpty)
+        XCTAssertTrue(surface.superview === replacement)
+        XCTAssertEqual(surface.frame, replacement.bounds)
+        XCTAssertEqual(surface.gestureRecognizers.count, 1)
+        XCTAssertTrue(surface.gestureRecognizers.first === doubleClick)
+
+        ownership.remove()
+        ownership.reconcile(in: replacement)
+        XCTAssertNil(surface.superview)
+        XCTAssertTrue(replacement.subviews.isEmpty)
+    }
+
     func testPictureClickAndPointerShareOneVisibilityState() {
         let origin = CGPoint(x: 100, y: 80)
         let start = Date(timeIntervalSinceReferenceDate: 1)
