@@ -69,7 +69,8 @@ enum TranslationAgreementGuard {
             if (a == .listener) != (b == .listener)
                 || (a == .her && b == .him) || (a == .him && b == .her) { return true }
         }
-        // Dropping the explicit second side of this contrast changes its meaning.
-        return source.contrastedWith != nil && source.contrastedWith != target.contrastedWith
+        // An explicit exclusion is part of this cue's speech, not a place
+        // to borrow a contrast from the surrounding conversation.
+        return source.contrastedWith != target.contrastedWith
     }
 }

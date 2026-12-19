@@ -13,6 +13,39 @@ final class TranscriptPresentationTests: XCTestCase {
         RemoteSubtitles(originalLanguage: "en", targetLanguage: "zh-Hans", cues: cues)
     }
 
+    func testOriginalFallbackAndNearbyMandarinReplyStayInTheirOwnLanesAndWindows() throws {
+        // The Mac sends an exact original and no translation after rejecting
+        // an invented contrast. The next independently labeled reply is valid.
+        let first = line(36, 36.4, 3, "I agree with her.")
+        var reply = line(36.55, 36.95, 0, "Huh?")
+        reply.translation = "嗯？"
+        let unknown = line(37, 37.6, nil, "Unassigned")
+        let original = packet([first, reply, unknown])
+        let reopened = try RemoteJSON.decoder.decode(RemoteSubtitles.self, from: RemoteJSON.encoder.encode(original))
+        let portrait = TranscriptPresentation(subtitles: reopened, usesTrackSpeakerRoles: true)
+        let borrowed = TranscriptPresentation(subtitles: reopened, usesTrackSpeakerRoles: false)
+
+        for mode in [SubtitleMode.bilingual, .translation, .original] {
+            XCTAssertEqual(mode.lines(for: first), [.init(role: .main, text: "I agree with her.")])
+        }
+        XCTAssertEqual(SubtitleMode.bilingual.lines(for: reply), [
+            .init(role: .main, text: "嗯？"), .init(role: .secondary, text: "Huh?"),
+        ])
+        XCTAssertEqual(SubtitleMode.translation.lines(for: reply), [.init(role: .main, text: "嗯？")])
+        XCTAssertEqual(SubtitleMode.original.lines(for: reply), [.init(role: .main, text: "Huh?")])
+        XCTAssertNil(reopened.index(at: 36.4))
+        XCTAssertNil(reopened.index(at: 36.549))
+        XCTAssertEqual(reopened.index(at: 36.55), 1)
+        XCTAssertEqual(reopened.index(at: 36.949), 1)
+        XCTAssertNil(reopened.index(at: 36.95))
+        XCTAssertEqual(portrait.row(at: 1)?.lane, .second, "Reopen/scroll may encounter the reply first.")
+        XCTAssertEqual(portrait.row(at: 0)?.lane, .first)
+        XCTAssertEqual(portrait.row(at: 2)?.lane, .unassigned)
+        XCTAssertEqual(portrait.row(at: 1)?.cue.translation, "嗯？")
+        XCTAssertNil(portrait.row(at: 0)?.cue.translation)
+        XCTAssertEqual(borrowed.row(at: 1)?.lane, .unassigned)
+    }
+
     func testFirstTwoAppearanceSidesStayStableAcrossReadingOrderAndReopen() throws {
         let track = packet([
             line(0, 0.5, nil, "Unassigned"),
