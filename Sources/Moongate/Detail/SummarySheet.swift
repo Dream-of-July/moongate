@@ -169,6 +169,87 @@ struct SummarySheet: View {
     }
 }
 
+struct SavedSummaryRequest: Identifiable, Equatable, Sendable {
+    var id: UUID { version.id }
+    let itemID: UUID
+    let version: LibraryVersion
+    let root: URL
+    let title: String
+}
+
+@MainActor
+struct SavedSummarySheet: View {
+    let request: SavedSummaryRequest
+    let currentRequest: @MainActor () -> SavedSummaryRequest?
+    @EnvironmentObject private var localizer: Localizer
+    @Environment(\.dismiss) private var dismiss
+    @State private var saved: SavedVideoSummary?
+    @State private var loading = true
+
+    private var current: Bool { currentRequest() == request }
+
+    static func label(_ language: ResolvedLanguage) -> String {
+        switch language {
+        case .en: "Saved Summary"
+        case .zhHans: "已保存的总结"
+        case .zhHant: "已儲存的總結"
+        }
+    }
+
+    private func unavailable(_ language: ResolvedLanguage) -> String {
+        switch language {
+        case .en: "No readable saved summary for these subtitles."
+        case .zhHans: "当前字幕没有可读的已保存总结。"
+        case .zhHant: "目前的字幕沒有可讀的已儲存總結。"
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(Self.label(localizer.resolved)).font(.headline)
+                Spacer()
+                Button(localizer.t(L.Common.close)) { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            .padding()
+            Divider()
+            if current, let saved {
+                SummaryReader(saved: saved, title: request.title)
+            } else if current && loading {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Text(unavailable(localizer.resolved)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).padding()
+            }
+        }
+        .frame(minWidth: 540, idealWidth: 680, minHeight: 380, idealHeight: 620)
+        .onChange(of: current) { _, active in if !active { saved = nil; dismiss() } }
+        .task(id: request) { await read() }
+    }
+
+    private func read() async {
+        guard current, !Task.isCancelled else { return }
+        let request = request
+        let job = Task.detached(priority: .userInitiated) {
+            SavedVideoSummary.open(request.version, root: request.root)
+        }
+        let found = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
+        guard current, !Task.isCancelled else { return }
+        saved = found
+        loading = false
+        guard let found else { return }
+        // Watch only while this reader is actually open; never adopt another edition.
+        while current && !Task.isCancelled {
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            guard current, !Task.isCancelled else { return }
+            let probe = Task.detached(priority: .utility) { found.isCurrent() }
+            let intact = await withTaskCancellationHandler { await probe.value } onCancel: { probe.cancel() }
+            guard current, !Task.isCancelled else { return }
+            if !intact { saved = nil; return }
+        }
+    }
+}
+
 private extension VideoSummary.Paragraph.Kind {
     var labelKey: String {
         switch self {
@@ -181,21 +262,38 @@ private extension VideoSummary.Paragraph.Kind {
 }
 
 struct SummaryReader: View {
-    let result: IllustratedSummary
+    let summary: VideoSummary
+    let frames: [Data]
     let document: SubtitleDocument
     let title: String
-    let play: (Double) -> Void
+    let play: ((Double) -> Void)?
     @EnvironmentObject private var localizer: Localizer
 
+    init(result: IllustratedSummary, document: SubtitleDocument, title: String, play: @escaping (Double) -> Void) {
+        summary = result.summary
+        frames = result.frames
+        self.document = document
+        self.title = title
+        self.play = play
+    }
+
+    init(saved: SavedVideoSummary, title: String) {
+        summary = saved.summary
+        frames = []
+        document = saved.document
+        self.title = title
+        play = nil
+    }
+
     var body: some View {
-        let sections = result.summary.sections.filter { $0.chapter != nil }
+        let sections = summary.sections.filter { $0.chapter != nil }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
                 Text(title).font(.largeTitle.bold())
                 Text(localizer.t(L.Summary.source, document.cues.count)).foregroundStyle(.secondary)
-                Text(result.summary.overview).font(.title3).textSelection(.enabled)
+                Text(summary.overview).font(.title3).textSelection(.enabled)
                 Text(localizer.t(L.Summary.map)).font(.title2.bold())
-                SummaryDiagram(diagram: result.summary.diagram)
+                SummaryDiagram(diagram: summary.diagram)
                 ForEach(sections, id: \.first) { section in
                     if let chapter = section.chapter {
                         HStack(alignment: .firstTextBaseline) {
@@ -211,7 +309,7 @@ struct SummaryReader: View {
                     if let chapter = sections[index].chapter {
                         Divider()
                         Text(chapter.title).font(.title2.bold())
-                        if let image = NSImage(data: result.frames[index]) {
+                        if frames.indices.contains(index), let image = NSImage(data: frames[index]) {
                             Button { seek(chapter.frameCue) } label: {
                                 Image(nsImage: image).resizable().scaledToFit()
                                     .frame(maxHeight: 360).clipShape(.rect(cornerRadius: 10))
@@ -241,13 +339,17 @@ struct SummaryReader: View {
     @ViewBuilder private func jump(_ number: Int) -> some View {
         if let seconds = VideoSummary.timestamp(for: number, in: document), seconds < Double(Int.max) {
             let t = Int(seconds)
-            Button(String(format: "%02ld:%02ld:%02ld", t / 3600, t / 60 % 60, t % 60)) { play(seconds) }
-                .buttonStyle(.link).monospacedDigit()
+            let label = String(format: "%02ld:%02ld:%02ld", t / 3600, t / 60 % 60, t % 60)
+            if let play {
+                Button(label) { play(seconds) }.buttonStyle(.link).monospacedDigit()
+            } else {
+                Text(verbatim: label).monospacedDigit().foregroundStyle(.secondary)
+            }
         }
     }
 
     private func seek(_ number: Int) {
-        if let seconds = VideoSummary.timestamp(for: number, in: document) { play(seconds) }
+        if let seconds = VideoSummary.timestamp(for: number, in: document) { play?(seconds) }
     }
 }
 
