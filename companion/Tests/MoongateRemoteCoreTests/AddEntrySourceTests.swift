@@ -3,6 +3,23 @@ import XCTest
 
 /// Fast wiring checks; the dismissal animation still needs an iPhone run.
 final class AddEntrySourceTests: XCTestCase {
+    func testPhoneWebVideoDisablesPictureInPictureBeforeCreatingTheView() throws {
+        let companion = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let session = try String(contentsOf: companion.appendingPathComponent(
+            "Sources/MoongateStream/StreamSession.swift"), encoding: .utf8)
+        let config = try XCTUnwrap(session.range(of: "let config = WKWebViewConfiguration()"))
+        let afterConfig = session[config.upperBound...]
+        let creation = try XCTUnwrap(afterConfig.range(of: "WKWebView(frame: .zero, configuration: config)"))
+        let setup = afterConfig[..<creation.lowerBound]
+        let ios = try XCTUnwrap(setup.range(of: "#if os(iOS)"))
+        let afterIOS = setup[ios.upperBound...]
+        let endIOS = try XCTUnwrap(afterIOS.range(of: "#endif"))
+        let iosSetup = afterIOS[..<endIOS.lowerBound]
+        XCTAssertTrue(iosSetup.contains("config.allowsInlineMediaPlayback = true"))
+        XCTAssertTrue(iosSetup.contains("config.allowsPictureInPictureMediaPlayback = false"))
+    }
+
     func testBrowseAndTasksShareOneAddSheetWithoutLosingTheirActions() throws {
         let tabs = try viewSource("MainTabs")
         let activity = try viewSource("Activity")

@@ -173,6 +173,8 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
             config.websiteDataStore = .nonPersistent()
             #if os(iOS)
             config.allowsInlineMediaPlayback = true
+            // Online video is part of the same phone player: keep its picture here too.
+            config.allowsPictureInPictureMediaPlayback = false
             #endif
             web = WKWebView(frame: .zero, configuration: config)
         }
