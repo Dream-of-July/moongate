@@ -3536,7 +3536,8 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
             cues: cues,
             translatedLines: translatedLines,
             targetLanguage: context.targetLanguage,
-            keepsLineStructure: keepsLineStructure
+            keepsLineStructure: keepsLineStructure,
+            sourceForShortReplies: settings.translationEngine.canGenerateText && lyrics == nil ? parsed : []
         )
         // Which shown cues came from lyric text, followed through folds and merges.
         let lyricsCorrections = lyricsContext?.provenance(output: readable.cues, origins: readable.origins, input: cues) ?? [:]
