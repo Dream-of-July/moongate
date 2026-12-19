@@ -44,6 +44,10 @@ struct PhoneSettings: View {
     private var installing: Bool { speechInstall.ticket != nil }
     private var usesSystemSpeech: Bool { SpeechModel(rawValue: engine) == nil }
     private var speechProbe: SpeechProbe { .init(language: language, engine: engine) }
+    private var speechModelName: String {
+        if let selected = SpeechModel(rawValue: engine) { return selected.name }
+        return status == .unsupported ? "选择 Whisper" : "系统识别"
+    }
 
     var body: some View {
         NavigationStack {
@@ -59,11 +63,15 @@ struct PhoneSettings: View {
                     SpeechLanguagePicker(language: $language)
                         .disabled(installing || engine == SpeechModel.english.rawValue)
                     NavigationLink { SpeechModelPicker() } label: {
-                        LabeledContent("识别模型", value: SpeechModel(rawValue: engine)?.name ?? "系统识别")
+                        LabeledContent("识别模型", value: speechModelName)
                     }
                     .disabled(installing)
                     if let model = SpeechModel(rawValue: engine) {
-                        if SpeechJobs.shared.installed.contains(model) {
+                        if SpeechJobs.shared.downloading == model {
+                            HStack { Text("正在下载 \(model.name)"); Spacer(); ProgressView() }
+                                .accessibilityElement(children: .combine)
+                                .accessibilityValue((SpeechJobs.shared.fraction ?? 0).formatted(.percent))
+                        } else if SpeechJobs.shared.installed.contains(model) {
                             Toggle("直链无字幕时自动识别", isOn: $enabled)
                                 .tint(.green)
                         } else {
@@ -97,6 +105,8 @@ struct PhoneSettings: View {
                     }
                 } header: { Text("本机字幕") } footer: {
                     if let speechMessage { Text(speechMessage) }
+                    if let selected = SpeechModel(rawValue: engine),
+                       let error = SpeechJobs.shared.modelError(for: selected) { Text(error) }
                     if let message { Text(message) }
                 }
                 .task(id: SpeechProbeTask(selection: speechProbe, installing: installing)) { [probe = speechProbe] in

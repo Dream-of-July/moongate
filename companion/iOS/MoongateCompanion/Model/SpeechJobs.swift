@@ -68,7 +68,15 @@ final class SpeechJobs {
         guard let model = Self.selected else { return false }
         return installed.contains(model)
     }
-    private(set) var modelError: String?
+    private struct ModelIssue {
+        let model: SpeechModel
+        let message: String
+    }
+    private var modelIssue: ModelIssue?
+
+    func modelError(for model: SpeechModel) -> String? {
+        modelIssue?.model == model ? modelIssue?.message : nil
+    }
     private(set) var title = ""
     private(set) var fraction: Double?
     private(set) var result: String?
@@ -144,11 +152,15 @@ final class SpeechJobs {
     }
 
     private func install(_ model: SpeechModel, request: Transcription?, in store: DownloadStore?) {
-        guard model.hasMemory else { modelError = "内存不足，请选较小的模型。"; return }
+        guard !busy else { return }
+        guard model.hasMemory else {
+            modelIssue = ModelIssue(model: model, message: "内存不足，请选较小的模型。")
+            return
+        }
         guard let token = begin(model.name) else { return }
         pendingVideo = request
         downloading = model
-        modelError = nil
+        modelIssue = nil
         fraction = 0
         changed?()
         worker = Task {
@@ -165,8 +177,9 @@ final class SpeechJobs {
             } catch {
                 guard job == token else { return }
                 retryModel = model
-                modelError = error is RecognitionFailure ? "校验失败，请重试。" : "下载失败，请检查网络和空间。"
-                finish(token, message: modelError, error: true)
+                let message = error is RecognitionFailure ? "校验失败，请重试。" : "下载失败，请检查网络和空间。"
+                modelIssue = ModelIssue(model: model, message: message)
+                finish(token, message: message, error: true)
             }
         }
     }
@@ -176,8 +189,11 @@ final class SpeechJobs {
         do {
             try FileManager.default.removeItem(at: Self.file(model))
             installed.remove(model)
+            if modelIssue?.model == model { modelIssue = nil }
             if pendingVideo?.model == model || !failed { dismissResult() }
-        } catch { modelError = "移除失败，请重试。" }
+        } catch {
+            modelIssue = ModelIssue(model: model, message: "移除失败，请重试。")
+        }
     }
 
     func transcribe(_ id: String, in store: DownloadStore) {
