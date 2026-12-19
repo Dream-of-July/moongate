@@ -224,7 +224,20 @@ final class PlayerWindowTests: XCTestCase {
         XCTAssertTrue(window.contains("NSWindow.didEndLiveResizeNotification"))
         XCTAssertTrue(window.contains("NSWindow.willCloseNotification"))
         XCTAssertTrue(window.contains("!window.styleMask.contains(.fullScreen)"), "Not the screen it filled in full screen")
-        XCTAssertTrue(window.contains("window.collectionBehavior.insert(.fullScreenPrimary)"))
+        XCTAssertTrue(window.contains("Self.enableFullScreen(in: window)"), "Window attachment must install the policy")
+        let probe = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+                             styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+        let conflicts: [NSWindow.CollectionBehavior] = [.fullScreenNone, .fullScreenAuxiliary]
+        for conflicting in conflicts {
+            probe.collectionBehavior = [conflicting, .ignoresCycle]
+            PlayerWindowAccessor.AccessorView.enableFullScreen(in: probe)
+            let configured = probe.collectionBehavior
+            XCTAssertTrue(configured.contains(.fullScreenPrimary))
+            XCTAssertFalse(configured.contains(conflicting))
+            XCTAssertTrue(configured.contains(.ignoresCycle), "Keep unrelated window behavior")
+            PlayerWindowAccessor.AccessorView.enableFullScreen(in: probe)
+            XCTAssertEqual(probe.collectionBehavior, configured, "Reattaching is idempotent")
+        }
         XCTAssertTrue(window.contains("window.backgroundColor = .black"))
         let app = try source("App.swift")
         XCTAssertTrue(app.contains(".defaultWindowPlacement { _, context in"))

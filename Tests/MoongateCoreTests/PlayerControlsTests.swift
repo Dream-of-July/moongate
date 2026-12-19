@@ -156,9 +156,15 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertTrue(page.contains(".onExitCommand(perform: leaveOnEscape)"))
         let leave = try XCTUnwrap(page.range(of: "private func leaveOnEscape()").map { String(page[$0.upperBound...].prefix(400)) })
         XCTAssertTrue(leave.contains("case .closeWindow: playerWindow.close()"), "Closes the window, as ⌘W does")
-        XCTAssertTrue(leave.contains("window?.toggleFullScreen(nil)"))
+        XCTAssertTrue(leave.contains("playerWindow.requestFullScreenToggle(in: window)"),
+                      "Escape must use the same guarded native transition as the double click")
         XCTAssertFalse(page.contains("browse.goBack()"), "The main window stays on its page")
         let model = try source("Player/PlayerWindowModel.swift")
+        let start = try XCTUnwrap(model.range(of: "func requestFullScreenToggle(in source: NSWindow) {"))
+        let toggle = String(model[start.upperBound...]).components(separatedBy: "\n    }")[0]
+        XCTAssertTrue(toggle.contains("source === window"), "Only the bound player window may transition")
+        XCTAssertTrue(toggle.contains("!isChangingFullScreen"), "A second Escape cannot start an overlapping transition")
+        XCTAssertTrue(toggle.contains("source.toggleFullScreen(nil)"), "The approved path must toggle the native window")
         XCTAssertTrue(model.contains("window.performClose(nil)"), "Closing goes the way of the close button")
     }
 
