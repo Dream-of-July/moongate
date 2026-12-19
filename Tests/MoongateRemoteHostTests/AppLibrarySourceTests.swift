@@ -392,6 +392,28 @@ final class AppLibrarySourceTests: XCTestCase {
 
     // MARK: Events
 
+    func testEachTaskSubscriberIsGreetedEvenWhenTheTaskListIsUnchanged() async throws {
+        let hub = EventHub()
+        let feed = ChangeFeed(box: source.box, hub: hub)
+        let (first, firstContinuation) = AsyncStream<RemoteEvent>.makeStream()
+        let firstID = try XCTUnwrap(hub.add(firstContinuation))
+        feed.greet(firstID)
+
+        let (second, secondContinuation) = AsyncStream<RemoteEvent>.makeStream()
+        let secondID = try XCTUnwrap(hub.add(secondContinuation))
+        feed.greet(secondID)
+        hub.finishAll()
+
+        var firstEvents: [RemoteEvent] = []
+        var secondEvents: [RemoteEvent] = []
+        for await event in first { firstEvents.append(event) }
+        for await event in second { secondEvents.append(event) }
+        XCTAssertEqual(firstEvents, secondEvents)
+        XCTAssertEqual(secondEvents.count, 2)
+        XCTAssertEqual(secondEvents.first, .tasks([]))
+        XCTAssertEqual(secondEvents.last, .library(revision: source.box.revision()))
+    }
+
     func testTheLibraryEventIsSentOnlyWhenTheRevisionChanges() async throws {
         let hub = EventHub()
         let feed = ChangeFeed(box: source.box, hub: hub)

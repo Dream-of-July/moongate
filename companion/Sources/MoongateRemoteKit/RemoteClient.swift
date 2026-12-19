@@ -229,11 +229,19 @@ public final class RemoteClient: @unchecked Sendable {
             let task = Task {
                 do {
                     let reader = try await self.open(.subscribe)
-                    _ = try await reader.header()
-                    while let frame = try await reader.nextFrame() {
-                        if let event = try? RemoteJSON.decoder.decode(RemoteEvent.self, from: frame) {
-                            continuation.yield(event)
+                    try await withTaskCancellationHandler {
+                        try Task.checkCancellation()
+                        _ = try await reader.header()
+                        while let frame = try await reader.nextFrame() {
+                            try Task.checkCancellation()
+                            if let event = try? RemoteJSON.decoder.decode(RemoteEvent.self, from: frame) {
+                                continuation.yield(event)
+                            }
                         }
+                    } onCancel: {
+                        // Release only this subscription's stream. A stalled
+                        // event read must not keep the previous feed alive.
+                        Task { await reader.stop() }
                     }
                     continuation.finish()
                 } catch {

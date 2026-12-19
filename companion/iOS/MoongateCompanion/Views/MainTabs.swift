@@ -168,9 +168,10 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
                 if offlineNotice, !model.items.isEmpty { OfflineNotice() }
             }
             .toolbar {
-                // What the Mac is working on, and a copy to this phone, on
-                // its own: only while there is one.
-                if model.leadTask != nil || model.saver.isCopying || SpeechJobs.shared.visible {
+                // Also expose recovery when the missing task list cannot
+                // give the toolbar a task to show.
+                if model.leadTask != nil || model.saver.isCopying || SpeechJobs.shared.visible ||
+                    model.taskFeed == .needsReconnect {
                     ToolbarItem(placement: .topBarTrailing) {
                         ActivityButton(task: model.leadTask) { showingActivity = true }
                     }
