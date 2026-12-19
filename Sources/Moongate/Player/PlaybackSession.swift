@@ -77,8 +77,10 @@ final class PlaybackSession {
 
     // MARK: Screen text and glosses
 
-    /// The on-screen translations and term glosses read for this video.
-    private(set) var screenText: ScreenTextDocument?
+    /// Screen text belongs to the file source, not to a replacement online clock.
+    private var fileScreenText: ScreenTextDocument?
+    private var showsFileScreenText = true
+    var screenText: ScreenTextDocument? { showsFileScreenText ? fileScreenText : nil }
     /// The translations of on-screen text to draw now. Changes only when a
     /// label comes or goes, or when the labels were planned again.
     private(set) var activeScreenLabels: [ScreenTextTimeline.Entry] = []
@@ -155,6 +157,15 @@ final class PlaybackSession {
     @ObservationIgnored private var presentationObservation: NSKeyValueObservation?
     @ObservationIgnored private var subtitleKey: String?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
+
+    /// An exact binding, not just a URL: loading the same URL again still
+    /// creates another stream and cannot revive the previous callbacks.
+    struct CaptionLifetime: Equatable {
+        fileprivate let id = UUID()
+        fileprivate let streamURL: URL?
+    }
+
+    @ObservationIgnored private(set) var captionLifetime = CaptionLifetime(streamURL: nil)
     /// Called when the picture's size becomes known, so the overlay can lay out.
     @ObservationIgnored var onVideoSizeChange: (() -> Void)?
     @ObservationIgnored private var peekGeneration = 0
@@ -422,9 +433,12 @@ final class PlaybackSession {
     func close() {
         // Any unfinished read, including a reload while an older document is
         // still shown, is forgotten so the next appearance starts it again.
-        if loadTask != nil { subtitleKey = nil }
-        loadTask?.cancel()
-        loadTask = nil
+        if captionLifetime.streamURL != nil {
+            useFileCaptions()
+        } else {
+            captionLifetime = CaptionLifetime(streamURL: nil)
+            cancelSubtitleRead()
+        }
         invalidateStartSeek()
         attachWebsite(nil)
         detachView()
@@ -966,23 +980,75 @@ final class PlaybackSession {
 
     // MARK: Subtitle
 
+    func useStreamCaptions(at url: URL) -> CaptionLifetime {
+        replaceCaptionLifetime(CaptionLifetime(streamURL: url))
+        return captionLifetime
+    }
+
+    func useFileCaptions() {
+        guard captionLifetime.streamURL != nil else { return }
+        replaceCaptionLifetime(CaptionLifetime(streamURL: nil))
+    }
+
+    func ownsStreamCaptions(_ lifetime: CaptionLifetime) -> Bool {
+        lifetime.streamURL != nil && lifetime == captionLifetime
+    }
+
+    func ownsFileCaptions(_ lifetime: CaptionLifetime) -> Bool {
+        lifetime.streamURL == nil && lifetime == captionLifetime
+    }
+
+    func publishStreamCaptions(_ document: SubtitleDocument?, from lifetime: CaptionLifetime) {
+        guard ownsStreamCaptions(lifetime) else { return }
+        applyDocument(document)
+        planLayers(glosses: true)
+    }
+
+    func followStreamWebsite(from lifetime: CaptionLifetime, seconds: Double, total: Double, playing: Bool) {
+        guard ownsStreamCaptions(lifetime) else { return }
+        followWebsite(seconds: seconds, total: total, playing: playing)
+    }
+
+    private func replaceCaptionLifetime(_ lifetime: CaptionLifetime) {
+        captionLifetime = lifetime
+        cancelSubtitleRead()
+        subtitleKey = nil
+        showsFileScreenText = false
+        endPeek()
+        applyDocument(nil)
+        planLayers(screen: true, glosses: true)
+    }
+
+    private func cancelSubtitleRead() {
+        if loadTask != nil { subtitleKey = nil }
+        loadTask?.cancel()
+        loadTask = nil
+    }
+
     /// Reads the subtitle, and the screen text beside it, off the main thread
     /// when `key` (the version, its subtitle files and its screen text file)
     /// changed. Neither closure may touch the main actor.
+    @discardableResult
     func loadSubtitle(
         key: String,
         screenTextOrigin origin: ScreenTextOrigin? = nil,
         screenText loadScreenText: @escaping @Sendable () -> ScreenTextDocument? = { nil },
         _ load: @escaping @Sendable () -> SubtitleDocument?
-    ) {
-        guard key != subtitleKey else { return }
+    ) -> Task<Void, Never>? {
+        let lifetime = captionLifetime
+        guard ownsFileCaptions(lifetime), key != subtitleKey else { return nil }
         subtitleKey = key
         loadTask?.cancel()
         if document == nil { subtitleState = .loading }
-        loadTask = Task { [weak self] in
-            let loaded = await Task.detached(priority: .userInitiated) { (load(), loadScreenText()) }.value
+        let returningFromStream = !showsFileScreenText
+        let task = Task<Void, Never> { [weak self] in
+            // Let old, already authorised file edits finish before admitting a
+            // fresh file read; they are never shown on the online clock.
+            if returningFromStream { await self?.settleScreenTextEdits() }
             guard !Task.isCancelled else { return }
-            guard let self else { return }
+            let loaded = await Task.detached(priority: .userInitiated) { (load(), loadScreenText()) }.value
+            guard !Task.isCancelled, let self, self.ownsFileCaptions(lifetime),
+                  self.subtitleKey == key else { return }
             self.loadTask = nil
             // An edit on its way to the file is newer than what was read; the
             // read is what a failed save goes back to.
@@ -993,15 +1059,19 @@ final class PlaybackSession {
                     self.savedScreenTextOrigin = origin
                 }
             } else {
-                self.screenText = loaded.1
+                self.fileScreenText = loaded.1
                 self.screenTextOrigin = origin
             }
+            self.showsFileScreenText = true
             self.applyDocument(loaded.0)
             self.planLayers(screen: !editing, glosses: true)
         }
+        loadTask = task
+        return task
     }
 
     func setDocument(_ document: SubtitleDocument?) {
+        guard ownsFileCaptions(captionLifetime) else { return }
         applyDocument(document)
         // A corrected cue may gain or lose its gloss; the labels only move
         // when the subtitle lines they keep clear of changed.
@@ -1023,7 +1093,7 @@ final class PlaybackSession {
 
     /// The screen text of the open video; nil when it has none.
     func setScreenText(_ screenText: ScreenTextDocument?) {
-        self.screenText = screenText
+        self.fileScreenText = screenText
         planLayers(screen: true, glosses: true)
     }
 
@@ -1148,7 +1218,7 @@ final class PlaybackSession {
 
     private func saveScreenTextIfNeeded() {
         guard screenTextSaveTask == nil, screenTextNeedsSave,
-              let document = screenText, let save = screenTextSaver else { return }
+              let document = fileScreenText, let save = screenTextSaver else { return }
         screenTextNeedsSave = false
         screenTextSaveTask = Task { [weak self] in
             let saved = await save(document)

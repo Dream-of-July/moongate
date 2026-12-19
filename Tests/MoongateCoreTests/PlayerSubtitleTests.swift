@@ -1,4 +1,5 @@
 import AVFoundation
+import Dispatch
 import Foundation
 import MoongateCore
 import XCTest
@@ -179,6 +180,74 @@ final class PlayerSubtitleTests: XCTestCase {
         session.loadSubtitle(key: "v2") { second }
         await waitUntil { session.document == second }
         XCTAssertEqual(session.document, second, "the interrupted reload is started again")
+    }
+
+    func testLateFileReadCannotReplaceStreamCaptionsAndTheSameFileReloadsOnReturn() async throws {
+        let session = PlaybackSession(defaults: defaults)
+        let file = originalOnly
+        let online = bilingual
+        let started = Counter()
+        let release = DispatchSemaphore(value: 0)
+        let oldRead = try XCTUnwrap(session.loadSubtitle(key: "v1") {
+            started.increment()
+            _ = release.wait(timeout: .now() + 3)
+            return file
+        })
+        await waitUntil { started.value == 1 }
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/video"))
+        let lifetime = session.useStreamCaptions(at: url)
+        session.publishStreamCaptions(online, from: lifetime)
+
+        release.signal()
+        await oldRead.value
+        XCTAssertEqual(session.document, online, "The finished local read cannot publish to the online clock")
+        XCTAssertNil(session.loadSubtitle(key: "v1") { file }, "An online owner does not start file reads")
+
+        session.useFileCaptions()
+        XCTAssertNil(session.document, "Old online cues must not stand in while the file is reloaded")
+        let reopened = try XCTUnwrap(session.loadSubtitle(key: "v1") { file })
+        await reopened.value
+        XCTAssertEqual(session.document, file)
+    }
+
+    @MainActor
+    private final class WebsiteClock: WebsitePlayback {
+        var seeks: [Double] = []
+        func seek(_ value: Double) { seeks.append(value) }
+        func play() {}
+        func pause() {}
+        func speed(_ value: Float) {}
+    }
+
+    func testSameURLReplacedStreamCannotPublishOrUseItsOldClock() throws {
+        let session = PlaybackSession(defaults: defaults)
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/video"))
+        let first = WebsiteClock()
+        let old = session.useStreamCaptions(at: url)
+        session.attachWebsite(first)
+        session.publishStreamCaptions(originalOnly, from: old)
+
+        session.useFileCaptions()
+        session.attachWebsite(nil)
+        let current = session.useStreamCaptions(at: url)
+        let second = WebsiteClock()
+        session.attachWebsite(second)
+        session.publishStreamCaptions(bilingual, from: current)
+        session.seek(to: 50)
+
+        XCTAssertNotEqual(old, current)
+        session.publishStreamCaptions(originalOnly, from: old)
+        session.followStreamWebsite(from: old, seconds: 0, total: 100, playing: true)
+        XCTAssertEqual(session.document, bilingual)
+        XCTAssertTrue(second.seeks.isEmpty, "The old page cannot satisfy current seek metadata")
+        XCTAssertNil(session.duration)
+        session.followStreamWebsite(from: current, seconds: 0, total: 200, playing: false)
+        XCTAssertEqual(second.seeks, [50])
+        XCTAssertEqual(session.duration, 200)
+
+        session.close()
+        session.publishStreamCaptions(originalOnly, from: current)
+        XCTAssertNil(session.document, "A replayed callback cannot write through after closing the page")
     }
 
     func testSubtitleSwitchNeedsAPictureOnScreen() {
