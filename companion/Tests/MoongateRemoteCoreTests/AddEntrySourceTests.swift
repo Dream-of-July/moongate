@@ -37,6 +37,24 @@ final class AddEntrySourceTests: XCTestCase {
         XCTAssertTrue(afterHandoff[..<open.lowerBound].contains("addAfterActivity = false"))
     }
 
+    func testPhoneOnlyPlaybackDoesNotInspectPairedCaptions() throws {
+        let companion = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let launcher = try String(contentsOf: companion.appendingPathComponent(
+            "iOS/MoongateCompanion/Player/PlaybackLauncher.swift"), encoding: .utf8)
+        let stream = try XCTUnwrap(launcher.range(of: "if let entry = model.streams.entries.first"))
+        let afterStream = launcher[stream.upperBound...]
+        let kept = try XCTUnwrap(afterStream.range(of: "\n        if let kept ="))
+        let branch = afterStream[..<kept.lowerBound]
+        let pairedGate = try XCTUnwrap(branch.range(of: "if entry.translation.isCloud,"))
+        let pairedLookup = try XCTUnwrap(branch.range(of: "await model.subtitles(for: source)"))
+        let immediate = try XCTUnwrap(branch.range(of:
+            "            } else {\n                openStream(entry, item: item, model: model, from: start, prepared: nil)"))
+        XCTAssertLessThan(pairedGate.lowerBound, pairedLookup.lowerBound)
+        XCTAssertLessThan(pairedLookup.lowerBound, immediate.lowerBound)
+        XCTAssertEqual(branch.components(separatedBy: "model.subtitles(for:").count - 1, 1)
+    }
+
     private func viewSource(_ name: String) throws -> String {
         let companion = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
