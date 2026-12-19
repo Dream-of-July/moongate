@@ -502,6 +502,7 @@ extension SubtitleReadabilityPass {
         targetLanguage: String?,
         keepsLineStructure: Bool,
         sourceForShortReplies: [SubtitleCue] = [],
+        fixedSemanticFallbacks: Set<Int> = [],
         constants: Constants = .standard
     ) -> (cues: [SubtitleCue], translatedLines: [(text: String, usedSourceFallback: Bool)], origins: [[Int]]) {
         let unchanged = (cues, translatedLines, cues.indices.map { [$0] })
@@ -519,12 +520,12 @@ extension SubtitleReadabilityPass {
                 translation: line.usedSourceFallback ? nil : line.text
             ))
         }
-        let fixed: Set<Int>
-        if keepsLineStructure || sourceForShortReplies.isEmpty {
-            fixed = []
-        } else {
+        // Meaning-contradicting translations already fell back to the exact
+        // source. Do not borrow their time or merge their original words into a neighbor.
+        var fixed = fixedSemanticFallbacks
+        if !keepsLineStructure, !sourceForShortReplies.isEmpty {
             let original = Set(shortReplyWindows(in: sourceForShortReplies).values)
-            fixed = Set(shortReplyWindows(in: cues).compactMap { original.contains($0.value) ? $0.key : nil })
+            fixed.formUnion(shortReplyWindows(in: cues).compactMap { original.contains($0.value) ? $0.key : nil })
         }
         let result = applyTracked(
             input,

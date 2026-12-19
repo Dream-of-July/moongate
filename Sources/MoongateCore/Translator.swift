@@ -3406,7 +3406,8 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         if let lyricsContext { cues = lyricsContext.alignment.cues }
 
         func translateAllCues(advice passAdvice: TranslationPromptAdvice?) async throws
-            -> (lines: [(text: String, usedSourceFallback: Bool)], voicedReplies: [Int: HintedTranslation]) {
+            -> (lines: [(text: String, usedSourceFallback: Bool)],
+                voicedReplies: [Int: HintedTranslation], rawReplies: [Int: String]) {
             // 分块并行请求（最多 3 个在途）：编号用全局序号（1 起），回贴与完成顺序无关。
             // 每调度一个新块前过一次 gate（暂停挂起 / 取消抛出）；在途块自然跑完。
             var chunkRanges: [Range<Int>] = []
@@ -3485,7 +3486,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                 guard let reply = merged.text[number] else { return nil }
                 return (number, HintedTranslation(group: group, reply: reply))
             })
-            return (translatedLines, voicedReplies)
+            return (translatedLines, voicedReplies, merged.text)
         }
 
         var translated = try await translateAllCues(advice: advice)
@@ -3507,24 +3508,40 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         let keepsLineStructure = advice?.preset == .songLyrics
             || (isLocalASRSource && Self.looksLikeLocalASRLyrics(fileName: srtFile.lastPathComponent, cues: cues, context: context))
         var translatedLines = translated.lines
-        if lyrics == nil, !keepsLineStructure, !translated.voicedReplies.isEmpty,
+        let checksAgreement = settings.translationEngine.canGenerateText && TranslationAgreementGuard.supports(
+            sourceLanguage: context.sourceLanguage, targetLanguage: context.targetLanguage
+        )
+        var fixedSemanticFallbacks: Set<Int> = []
+        if lyrics == nil, !keepsLineStructure, checksAgreement || !translated.voicedReplies.isEmpty,
            srtFile.pathExtension.lowercased() == "srt" {
-            // Clean only the selected reply, after the existing quality/retry decision.
-            // This cannot cause a new provider request, including for metadata-only replies.
+            // Use only the selected reply, after the existing quality/retry decision.
+            // Neither guard can cause a new provider request.
             let originalsByStart = Dictionary(grouping: parsed, by: \.start)
             for cueIndex in cues.indices {
                 let cue = cues[cueIndex]
-                guard let hinted = translated.voicedReplies[cueIndex + 1],
-                      !translatedLines[cueIndex].usedSourceFallback,
+                let number = cueIndex + 1
+                guard !translatedLines[cueIndex].usedSourceFallback,
                       let originals = originalsByStart[cue.start], originals.count == 1,
-                      let original = originals.first, original.end == cue.end, original.text == cue.text,
-                      let speech = Self.spokenTextWithoutEchoedVoiceHint(
-                        hinted.reply, group: hinted.group, original: original.text
-                      ) else { continue }
-                let sanitized = Self.sanitizeTranslation(speech)
-                translatedLines[cueIndex] = sanitized.isEmpty
-                    ? (text: cue.text, usedSourceFallback: true)
-                    : (text: sanitized, usedSourceFallback: false)
+                      let original = originals.first, original.end == cue.end, original.text == cue.text
+                else { continue }
+                var rawReply = translated.rawReplies[number]
+                if let hinted = translated.voicedReplies[number],
+                   let speech = Self.spokenTextWithoutEchoedVoiceHint(
+                     hinted.reply, group: hinted.group, original: original.text
+                   ) {
+                    let sanitized = Self.sanitizeTranslation(speech)
+                    translatedLines[cueIndex] = sanitized.isEmpty
+                        ? (text: cue.text, usedSourceFallback: true)
+                        : (text: sanitized, usedSourceFallback: false)
+                    rawReply = speech
+                }
+                if checksAgreement, !translatedLines[cueIndex].usedSourceFallback,
+                   let rawReply, TranslationAgreementGuard.losesMeaning(original: original.text, translation: rawReply),
+                   let start = srtTimeToSeconds(original.start), let end = srtTimeToSeconds(original.end),
+                   start.isFinite, end.isFinite, start >= 0, end > start {
+                    translatedLines[cueIndex] = (text: original.text, usedSourceFallback: true)
+                    fixedSemanticFallbacks.insert(cueIndex)
+                }
             }
         }
 
@@ -3535,6 +3552,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
             for cueIndex in cues.indices {
                 // A line that took its text from reference lyrics keeps the lyrics' words.
                 if lyricsContext?.alignment.corrections[cueIndex] != nil { continue }
+                if fixedSemanticFallbacks.contains(cueIndex) { continue }
                 let line = translatedLines[cueIndex]
                 // The translation first: the recognized line follows the names it then uses.
                 let translation = line.usedSourceFallback
@@ -3565,7 +3583,8 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
             translatedLines: translatedLines,
             targetLanguage: context.targetLanguage,
             keepsLineStructure: keepsLineStructure,
-            sourceForShortReplies: settings.translationEngine.canGenerateText && lyrics == nil ? parsed : []
+            sourceForShortReplies: settings.translationEngine.canGenerateText && lyrics == nil ? parsed : [],
+            fixedSemanticFallbacks: fixedSemanticFallbacks
         )
         // Which shown cues came from lyric text, followed through folds and merges.
         let lyricsCorrections = lyricsContext?.provenance(output: readable.cues, origins: readable.origins, input: cues) ?? [:]
