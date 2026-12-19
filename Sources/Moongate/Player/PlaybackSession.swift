@@ -258,8 +258,9 @@ final class PlaybackSession {
     /// Playback was asked for while the start was being set; it begins after.
     /// Observed: the Controls menu already says Pause then.
     private var playsAfterStart = false
-    /// Tells a finished seek whether it is still the one that counts.
+    /// Only the current player's current startup seek can complete the resume.
     @ObservationIgnored private var startGeneration = 0
+    @ObservationIgnored private var isSeekingStart = false
     @ObservationIgnored private var itemIsReady = false
     /// The open file's length, once AVFoundation knows it.
     @ObservationIgnored private(set) var duration: Double?
@@ -290,13 +291,13 @@ final class PlaybackSession {
     /// never moves and never finishes seeking.
     @ObservationIgnored var now: () -> Date = Date.init
     @ObservationIgnored var playerTime: (AVPlayer) -> Double = { $0.currentTime().seconds }
-    @ObservationIgnored var startSeeker: (AVPlayer, Double, @escaping @MainActor () -> Void) -> Void = { player, seconds, done in
+    @ObservationIgnored var startSeeker: (AVPlayer, Double, @escaping @MainActor (Bool) -> Void) -> Void = { player, seconds, done in
         player.seek(
             to: CMTime(seconds: seconds, preferredTimescale: 600),
             toleranceBefore: .zero,
             toleranceAfter: .zero
-        ) { _ in
-            Task { @MainActor in done() }
+        ) { finished in
+            Task { @MainActor in done(finished) }
         }
     }
 
@@ -351,7 +352,7 @@ final class PlaybackSession {
         isNearEnd = false
         endedAt = nil
         itemIsReady = false
-        startGeneration += 1
+        invalidateStartSeek()
         resumeNotice = nil
         guard let url else {
             player = nil
@@ -423,6 +424,7 @@ final class PlaybackSession {
         if loadTask != nil { subtitleKey = nil }
         loadTask?.cancel()
         loadTask = nil
+        invalidateStartSeek()
         attachWebsite(nil)
         detachView()
         // The page is gone: coming back starts from the remembered place,
@@ -480,7 +482,11 @@ final class PlaybackSession {
             return
         }
         guard let player else { return }
-        if pendingStart != nil || holdsPlaybackForPicture {
+        if pendingStart != nil {
+            playsAfterStart = true
+            // An interrupted seek is retried only by another Play request.
+            if itemIsReady { seekToPendingStart() }
+        } else if holdsPlaybackForPicture {
             playsAfterStart = true
         } else if heldSeekTarget == nil {
             // A seek held for the picture plays on by itself.
@@ -527,22 +533,40 @@ final class PlaybackSession {
         itemIsReady = true
         self.duration = duration
         startSoftwarePictureIfReady()
+        seekToPendingStart()
+    }
+
+    private func seekToPendingStart() {
+        guard !isSeekingStart, !failedToOpen else { return }
         // Nothing to go to: a play that waited for the picture's check may begin.
         guard let pending = pendingStart, let player else { return beginPlaybackIfAsked() }
-        let target = startTarget(for: pending, duration: duration)
-        guard let target else {
+        guard let target = startTarget(for: pending, duration: duration) else {
             pendingStart = nil
             return beginPlaybackIfAsked()
         }
+        startGeneration += 1
         let generation = startGeneration
-        updateTime(target)
-        startSeeker(player, target) { [weak self] in
-            guard let self, generation == self.startGeneration else { return }
+        isSeekingStart = true
+        startSeeker(player, target) { [weak self, weak player] finished in
+            guard let self, let player, self.player === player,
+                  self.isSeekingStart, generation == self.startGeneration else { return }
+            self.isSeekingStart = false
+            guard finished else {
+                // Keep the pending position so pause/close cannot replace it with zero.
+                // Neither the resume notice nor queued autoplay has been earned.
+                self.playsAfterStart = false
+                return
+            }
+            self.updateTime(target)
             self.pendingStart = nil
-            self.lastTime = target
             if case .stored = pending.origin { self.resumeNotice = ResumeNotice(seconds: target) }
-            self.beginPlaybackIfAsked()
+            self.beginPlaybackIfAsked(at: target)
         }
+    }
+
+    private func invalidateStartSeek() {
+        startGeneration += 1
+        isSeekingStart = false
     }
 
     /// `start`: where playback starts, when a seek there may still be under way.
@@ -676,6 +700,7 @@ final class PlaybackSession {
     func itemFailedToOpen() {
         guard !failedToOpen else { return }
         failedToOpen = true
+        invalidateStartSeek()
         // No path or query in the log.
         let reason = LinkFailureClassifier.sanitizedReason(player?.currentItem?.error?.localizedDescription ?? "")
         DiagnosticLog.shared.error("player could not open the video: \(reason)", category: "player")
@@ -738,7 +763,7 @@ final class PlaybackSession {
         // A place the person picked wins over the one playback would start at.
         if pendingStart != nil {
             pendingStart = nil
-            startGeneration += 1
+            invalidateStartSeek()
             beginPlaybackIfAsked()
         }
         // Between two files: the next one starts at the picked place.
@@ -776,6 +801,7 @@ final class PlaybackSession {
     func attachWebsite(_ next: (any WebsitePlayback)?) {
         guard website !== next else { return }
         if website != nil { savePosition(commits: true) }
+        invalidateStartSeek()
         website = next
         websiteRequestID = nil
         websiteSeekSentAt = nil

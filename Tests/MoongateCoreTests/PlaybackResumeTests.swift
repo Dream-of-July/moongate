@@ -198,7 +198,7 @@ final class PlaybackResumeSessionTests: XCTestCase {
         session.startSeeker = { _, seconds, done in
             clock.seeks.append(seconds)
             clock.time = seconds
-            done()
+            done(true)
         }
         session.trackPositions(of: itemID, in: store)
         return (session, clock)
@@ -305,6 +305,107 @@ final class PlaybackResumeSessionTests: XCTestCase {
         XCTAssertEqual(clock.seeks, [90])
         XCTAssertEqual(player.rate, 1, "Plays once it is there")
         XCTAssertEqual(session.resumeNotice?.seconds, 90, "Says so on the picture")
+    }
+
+    func testInterruptedStartupSeekDoesNotClaimResumeOrOverwriteTheSavedPlace() throws {
+        leftAt(90)
+        let (session, clock) = makeSession()
+        var attempts: [@MainActor (Bool) -> Void] = []
+        session.startSeeker = { _, seconds, finished in
+            clock.seeks.append(seconds)
+            attempts.append(finished)
+        }
+        session.setVideo(url, hasBurnedSubtitles: false)
+        let player = try XCTUnwrap(session.player)
+        session.setDocument(SubtitleDocument(targetLanguage: nil, style: .originalOnly, cues: [
+            .init(start: 88, end: 96, original: "Remembered line")
+        ]))
+        session.startPlayback()
+        session.itemBecameReady(duration: 600)
+
+        let first = try XCTUnwrap(attempts.first)
+        first(false)
+
+        XCTAssertNil(session.resumeNotice)
+        XCTAssertNil(session.currentCue, "Do not show a cue from a seek that never happened")
+        XCTAssertFalse(session.togglePauses, "The interrupted startup must not leave queued autoplay")
+        XCTAssertEqual(player.rate, 0)
+        session.playbackPaused()
+        session.close()
+        XCTAssertEqual(clock.seeks, [90], "Do not retry without a new request")
+        XCTAssertEqual(store.position(for: itemID)?.seconds, 90)
+        XCTAssertEqual(PlaybackPositionStore(defaults: defaults).position(for: itemID)?.seconds, 90)
+    }
+
+    func testPlayRetriesInterruptedResumeAndOnlyTheCurrentSeekCanCompleteIt() throws {
+        leftAt(90)
+        let (session, clock) = makeSession()
+        var attempts: [@MainActor (Bool) -> Void] = []
+        session.startSeeker = { _, seconds, finished in
+            clock.seeks.append(seconds)
+            attempts.append(finished)
+        }
+        session.setVideo(url, hasBurnedSubtitles: false)
+        let player = try XCTUnwrap(session.player)
+        session.startPlayback()
+        session.itemBecameReady(duration: 600)
+        let first = try XCTUnwrap(attempts.first)
+        first(false)
+
+        session.startPlayback()
+        session.startPlayback()
+        XCTAssertEqual(clock.seeks, [90, 90], "Only one new seek may be in progress")
+        first(true)
+        XCTAssertNil(session.resumeNotice)
+        XCTAssertEqual(player.rate, 0)
+        clock.time = 90
+        let second = try XCTUnwrap(attempts.last)
+        second(true)
+        XCTAssertEqual(session.resumeNotice?.seconds, 90)
+        XCTAssertEqual(player.rate, 1)
+    }
+
+    func testClosedOrReplacedPlayerCannotPublishLateResume() throws {
+        leftAt(90)
+        let (session, clock) = makeSession()
+        var attempts: [@MainActor (Bool) -> Void] = []
+        session.startSeeker = { _, seconds, finished in
+            clock.seeks.append(seconds)
+            attempts.append(finished)
+        }
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.startPlayback()
+        session.itemBecameReady(duration: 600)
+        let first = try XCTUnwrap(attempts.first)
+
+        session.setVideo(URL(fileURLWithPath: "/nonexistent-later-resume.mp4"), hasBurnedSubtitles: false)
+        session.itemBecameReady(duration: 600)
+        let second = try XCTUnwrap(attempts.last)
+        XCTAssertEqual(clock.seeks, [90, 90])
+        first(true)
+        XCTAssertNil(session.resumeNotice, "A replaced player cannot acknowledge the new seek")
+        session.close()
+        second(true)
+        XCTAssertNil(session.resumeNotice, "A closed page cannot announce a resume")
+        session.savePosition(commits: true)
+        XCTAssertEqual(store.position(for: itemID)?.seconds, 90)
+    }
+
+    func testPlayFromBeginningWinsOverAnOutstandingStartupSeek() throws {
+        leftAt(90)
+        let (session, _) = makeSession()
+        var attempt: (@MainActor (Bool) -> Void)?
+        session.startSeeker = { _, _, finished in attempt = finished }
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.startPlayback()
+        session.itemBecameReady(duration: 600)
+
+        session.restartFromBeginning()
+        let finish = try XCTUnwrap(attempt)
+        finish(true)
+        XCTAssertNil(session.resumeNotice)
+        XCTAssertNil(store.position(for: itemID))
+        XCTAssertEqual(try XCTUnwrap(session.player).rate, 1)
     }
 
     func testASkipBeforeTheResumePointIsReachedGoesFromThere() throws {

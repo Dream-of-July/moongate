@@ -790,7 +790,7 @@ final class SoftwarePlaybackSessionTests: XCTestCase {
         var time = 0.0
         var seeks: [Double] = []
         session.playerTime = { _ in time }
-        session.startSeeker = { _, seconds, done in seeks.append(seconds); time = seconds; done() }
+        session.startSeeker = { _, seconds, done in seeks.append(seconds); time = seconds; done(true) }
         session.softwarePlaybackCheck = { _, _ in nil }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("replaced-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
