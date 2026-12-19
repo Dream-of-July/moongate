@@ -129,14 +129,7 @@ public enum Conversation {
                 for i in counts.indices.sorted(by: { counts[$0] > counts[$1] }) where counts[i] >= 32 {
                     ids[i] = tracker.assign((0..<256).map { vectors[i*256+$0].floatValue }, excluding:Set(ids.values))
                 }
-                for (f, local) in labels.enumerated() {
-                    guard let id = ids[local] else { continue }
-                    let t = offset + Double(f)*10/589
-                    let end = min(offset+duration,t+10/589)
-                    if let last = turns.last, last.voice == id, t-last.end < 0.12 {
-                        turns[turns.count-1].end = end
-                    } else { turns.append(Turn(start:t,end:end,voice:id)) }
-                }
+                appendObservedTurns(labels.map { ids[$0] }, offset: offset, duration: duration, into: &turns)
             }
             offset += duration
         }
@@ -150,6 +143,30 @@ public enum Conversation {
 #if os(macOS)
 extension Conversation {
     @TaskLocal static var current = [Turn]()
+
+    /// Coalesce adjacent cells, never across a cell that the segmenter left
+    /// silent/overlapping or whose anonymous role could not be established.
+    /// Keep the same model grid and end clamp as the extraction loop.
+    static func appendObservedTurns(_ roles: [Int?], offset: Double, duration: Double, into turns: inout [Turn]) {
+        var mayContinue = true
+        for (frame, role) in roles.enumerated() {
+            let start = offset + Double(frame) * 10 / 589
+            let end = min(offset + duration, start + 10.0 / 589)
+            guard let role, role >= 0, end > start else {
+                mayContinue = false
+                continue
+            }
+            // Across blocks, only floating-point rounding of a shared
+            // boundary is allowed; a missing model cell is about 17 ms.
+            if mayContinue, let last = turns.last, last.voice == role,
+               abs(start - last.end) <= 1e-9 {
+                turns[turns.count - 1].end = end
+            } else {
+                turns.append(Turn(start: start, end: end, voice: role))
+            }
+            mayContinue = true
+        }
+    }
 
     /// Only label a cue when one speaker dominates. Never guess overlaps.
     static func speaker(_ turns: [Turn], from start: Double, to end: Double) -> Int? {
