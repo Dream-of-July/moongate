@@ -33,6 +33,11 @@ final class RecognitionModelsTests: XCTestCase {
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: preferences)) as? [String: Any])
         json["futurePreference"] = "preserved"
         try JSONSerialization.data(withJSONObject: json).write(to: preferences)
+        #if !os(Windows)
+        // The reviewed switch must install the staging mode, not inherit a
+        // legacy file's broader mode and then depend on a post-commit chmod.
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: preferences.path)
+        #endif
 
         current.aiAuthToken = "memory-only synthetic test token"
         let changed = try current.committingReviewedASRSelection(
@@ -49,6 +54,11 @@ final class RecognitionModelsTests: XCTestCase {
         XCTAssertEqual(changed.aiAuthToken, current.aiAuthToken)
         XCTAssertTrue(persisted.credentialValues.isEmpty)
         XCTAssertEqual(try Data(contentsOf: oldModel), Data([0]))
+        #if !os(Windows)
+        let attributes = try FileManager.default.attributesOfItem(atPath: preferences.path)
+        let mode = try XCTUnwrap(attributes[.posixPermissions] as? NSNumber)
+        XCTAssertEqual(mode.intValue & 0o777, 0o600)
+        #endif
     }
 
     func testReviewedSwitchDoesNotCommitMissingStaleLegacyOrRejectedWrites() throws {

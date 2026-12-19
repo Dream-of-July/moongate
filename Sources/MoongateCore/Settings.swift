@@ -789,7 +789,9 @@ public struct AppSettings: Codable, Sendable, Equatable {
         supportDirectory dir: URL,
         settingsFileURL url: URL,
         write: (Data, URL, URL) throws -> Void = {
-            try AppSettings.writePersistedJSONData($0, supportDirectory: $1, settingsFileURL: $2)
+            try AppSettings.writePersistedJSONData(
+                $0, supportDirectory: $1, settingsFileURL: $2, publishStagedMetadata: true
+            )
         }
     ) throws -> AppSettings {
         guard subtitleRecognitionMode != .platformOnly else { return self }
@@ -851,7 +853,9 @@ public struct AppSettings: Codable, Sendable, Equatable {
     }
 
     /// Shared existing atomic file publication; callers supply validated JSON.
-    private static func writePersistedJSONData(_ data: Data, supportDirectory dir: URL, settingsFileURL url: URL) throws {
+    private static func writePersistedJSONData(
+        _ data: Data, supportDirectory dir: URL, settingsFileURL url: URL, publishStagedMetadata: Bool = false
+    ) throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         // 先写临时文件再原子替换：写失败时旧配置原样保留。临时文件一步创建即 0600。
         let temp = dir.appendingPathComponent("settings.json.tmp-\(UUID().uuidString)")
@@ -868,13 +872,25 @@ public struct AppSettings: Codable, Sendable, Equatable {
             throw CocoaError(.fileWriteUnknown)
         }
         do {
+            #if !os(Windows)
+            if publishStagedMetadata {
+                let attributes = try FileManager.default.attributesOfItem(atPath: temp.path)
+                guard let mode = attributes[.posixPermissions] as? NSNumber,
+                      mode.intValue & 0o777 == 0o600 else { throw CocoaError(.fileWriteNoPermission) }
+            }
+            #endif
             if FileManager.default.fileExists(atPath: url.path) {
-                _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
+                let options: FileManager.ItemReplacementOptions = publishStagedMetadata ? .usingNewMetadataOnly : []
+                _ = try FileManager.default.replaceItemAt(url, withItemAt: temp, options: options)
             } else {
                 try FileManager.default.moveItem(at: temp, to: url)
             }
             #if !os(Windows)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            // The reviewed transaction carries the checked staging mode into
+            // publication. A subsequent chmod could report failure after commit.
+            if !publishStagedMetadata {
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            }
             #endif
         } catch {
             try? FileManager.default.removeItem(at: temp)
