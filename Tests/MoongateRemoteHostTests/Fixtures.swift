@@ -47,6 +47,7 @@ final class FakeBridge: RemoteAppBridge {
     )
     var acceptsAdds = true
     var performResult = true
+    var onPerform: (@MainActor (HostQueueAction, HostTaskRef) -> Void)?
     private(set) var submitted: [[String]] = []
     private(set) var submittedChoices: [HostAddChoice] = []
     private(set) var performed: [(HostQueueAction, HostTaskRef)] = []
@@ -79,6 +80,7 @@ final class FakeBridge: RemoteAppBridge {
 
     func perform(_ action: HostQueueAction, on task: HostTaskRef) -> Bool {
         performed.append((action, task))
+        if performResult { onPerform?(action, task) }
         return performResult
     }
 
@@ -88,6 +90,7 @@ final class FakeBridge: RemoteAppBridge {
     var reprocessRefusal: HostReprocessRefusal?
     var reprocessCost = PaidStepPlanner.Plan.free
     private(set) var reprocessed: [(UUID, HostReprocessChoice)] = []
+    var onReprocess: (@MainActor (UUID, HostReprocessChoice) -> Void)?
 
     func reprocessDefaults(itemID: UUID) -> HostReprocessDefaults? { reprocessDefaultsByItem[itemID] }
 
@@ -97,6 +100,7 @@ final class FakeBridge: RemoteAppBridge {
         if let reprocessRefusal { return .refused(reprocessRefusal) }
         try approve(reprocessCost)
         reprocessed.append((itemID, choice))
+        onReprocess?(itemID, choice)
         return .started(reprocessCost)
     }
 }
