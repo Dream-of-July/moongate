@@ -3,6 +3,14 @@ import XCTest
 
 final class HDRSupportTests: XCTestCase {
 
+    func testReplacingMKVMapsAllAudioSubtitleAndAttachmentStreams() {
+        let plan = Transcoder.plan(format: .mkv, inputPath: "movie.MKV", outputPath: "staged.mkv",
+                                   sourceVCodec: "hevc", sourceIsHDR: true, x265Available: false)
+        XCTAssertEqual(plan.ffmpegArgs, ["-y", "-i", "movie.MKV", "-map", "0", "-c", "copy", "staged.mkv"])
+        XCTAssertTrue(plan.isRemux)
+        XCTAssertFalse(plan.dropsHDR)
+    }
+
     // MARK: DynamicRange 解析
 
     func testDynamicRangeParsing() {
