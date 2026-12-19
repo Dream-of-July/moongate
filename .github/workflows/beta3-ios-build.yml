@@ -1,0 +1,47 @@
+name: Beta 3 iPhone build
+
+on:
+  pull_request:
+    branches:
+      - beta3/integration
+    paths:
+      - 'companion/**'
+      - '.github/workflows/beta3-ios-build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  iphone-simulator-build:
+    name: iPhone Simulator compile (App + Widget)
+    runs-on: macos-26
+    timeout-minutes: 22
+    steps:
+      - name: Checkout public source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Compile normal companion without signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+          project=companion/iOS/MoongateCompanion.xcodeproj
+          derived="$(mktemp -d "$RUNNER_TEMP/moongate-ios.XXXXXX")"
+          if ! xcodebuild -project "$project" -scheme MoongateCompanion \
+            -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO build; then
+            echo 'Available project schemes and targets, if Xcode can resolve them:'
+            xcodebuild -list -project "$project" || true
+            exit 1
+          fi
+          app="$derived/Build/Products/Debug-iphonesimulator/MoongateCompanion.app"
+          for bundle in "$app" "$app/PlugIns/DownloadWidget.appex"; do
+            executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Info.plist")"
+            test -x "$bundle/$executable"
+            echo "Verified compiled bundle: $(basename "$bundle")"
+          done
+          echo 'Compile-only: no simulator launch, device install, or release.'
