@@ -320,19 +320,23 @@ final class StartupSmokeTests: XCTestCase {
         let returned = try XCTUnwrap(readReturned(paused: true))
         XCTAssertLessThanOrEqual(abs(returned.second - held), 1,
                                  "The final paused read no longer matched the retained position.")
+        let tapBegan = ProcessInfo.processInfo.systemUptime
         returned.transport.tap()
-        let nearReturned = (returned.second - 1)...(returned.second + 3)
-        var runningBaseline: Int?
+        var runningBaseline: ResumeClockReading?
         XCTAssertTrue(Self.eventually(for: 5) {
-            guard let sample = readReturned(paused: false), nearReturned.contains(sample.second) else { return false }
-            runningBaseline = sample.second
+            guard let sample = Self.resumedClock(in: app, from: returned),
+                  sample.second + 2 < Self.rotationFixtureDuration,
+                  Self.resumeClockAdvanced(from: returned.second, noEarlierThan: tapBegan, to: sample)
+            else { return false }
+            runningBaseline = sample
             return true
-        }, "Resume did not expose enabled Pause near the actual returned position.")
+        }, "The first enabled Pause-state clock did not advance plausibly from the retained position.")
         let firstRunning = try XCTUnwrap(runningBaseline)
         XCTAssertTrue(Self.eventually(for: 5) {
-            guard let sample = readReturned(paused: false) else { return false }
-            return sample.second >= firstRunning + 2 && sample.second <= 35
-        }, "The real clock did not advance between two fresh observations with Pause enabled.")
+            guard let sample = Self.resumedClock(in: app, from: returned),
+                  sample.clockReadBegan >= firstRunning.clockReadEnded else { return false }
+            return Self.resumeClockAdvanced(from: firstRunning.second, noEarlierThan: firstRunning.clockReadBegan, to: sample)
+        }, "The second distinct enabled Pause-state clock did not advance plausibly again.")
         XCTAssertEqual(app.state, .runningForeground)
         print("MOONGATE-XCUI: stock fullscreen round trip held the clock, restored the decoded frame, and resumed.")
     }
@@ -403,6 +407,7 @@ final class StartupSmokeTests: XCTestCase {
 
     private typealias RotationCandidate = (element: XCUIElement, frame: CGRect)
     private typealias RotationViewport = (window: XCUIElement, frame: CGRect)
+    private static let rotationFixtureDuration = 36
 
     private struct RotationReading {
         let viewport: RotationViewport
@@ -411,7 +416,14 @@ final class StartupSmokeTests: XCTestCase {
         let second: Int
         let rowY: CGFloat
         let transport: XCUIElement
+        let transportFrame: CGRect
         let paused: Bool
+    }
+
+    private struct ResumeClockReading {
+        let second: Int
+        let clockReadBegan: TimeInterval
+        let clockReadEnded: TimeInterval
     }
 
     private struct RotationSurface {
@@ -461,7 +473,48 @@ final class StartupSmokeTests: XCTestCase {
         report?(.clock)
         return RotationReading(viewport: surface.viewport, clock: surface.clock.element,
                                timeline: surface.clock.frame, second: second, rowY: surface.back.frame.midY,
-                               transport: toggle, paused: label == "播放")
+                               transport: toggle, transportFrame: surface.toggle.frame, paused: label == "播放")
+    }
+
+    @MainActor
+    private static func resumedClock(in app: XCUIApplication, from held: RotationReading) -> ResumeClockReading? {
+        // The last paused reading already proved the only visible portrait
+        // player owner and exact full row. Bound identity, not a window index,
+        // is reused; sample fresh controls in that window on both reads.
+        let viewport = held.viewport
+        let owner = viewport.window
+        guard app.state == .runningForeground, owner.exists, owner.frame == viewport.frame else { return nil }
+        let clocks = rotationCandidates(["播放进度"], from: owner.otherElements, in: viewport.frame)
+        guard clocks.count == 1, let clock = clocks.first, sameResumeFrame(clock.frame, held.timeline) else { return nil }
+        let clockReadBegan = ProcessInfo.processInfo.systemUptime
+        guard let second = heardSecond(clock.element) else { return nil }
+        let clockReadEnded = ProcessInfo.processInfo.systemUptime
+
+        // Capture the actual clock before the transport hit-point lookups.
+        // A reading still counts only when the same row has one live Pause.
+        let toggles = rotationCandidates(["播放", "暂停"], from: owner.buttons, in: viewport.frame)
+            .filter { abs($0.frame.midY - held.rowY) <= 18 }
+        guard toggles.count == 1, let toggle = toggles.first, sameResumeFrame(toggle.frame, held.transportFrame),
+              let pause = liveRotationElement(toggles), pause.label == "暂停",
+              liveRotationElement(clocks) != nil, app.state == .runningForeground else { return nil }
+        return ResumeClockReading(second: second, clockReadBegan: clockReadBegan, clockReadEnded: clockReadEnded)
+    }
+
+    private static func sameResumeFrame(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) <= 1 && abs(a.minY - b.minY) <= 1
+            && abs(a.maxX - b.maxX) <= 1 && abs(a.maxY - b.maxY) <= 1
+    }
+
+    private static func resumeClockAdvanced(
+        from prior: Int, noEarlierThan earliest: TimeInterval, to sample: ResumeClockReading
+    ) -> Bool {
+        guard sample.clockReadBegan >= earliest, sample.clockReadEnded >= sample.clockReadBegan,
+              sample.second < rotationFixtureDuration else { return false }
+        let elapsed = sample.clockReadEnded - earliest
+        let advancement = sample.second - prior
+        // The fixture plays at stock 1x. The clock rounds to whole seconds;
+        // its integer difference cannot exceed ceil(live elapsed time).
+        return elapsed.isFinite && advancement >= 2 && Double(advancement) <= elapsed.rounded(.up)
     }
 
     @MainActor
