@@ -7,6 +7,12 @@ on:
     paths:
       - 'companion/**'
       - '.github/workflows/beta3-ios-build.yml'
+  push:
+    branches:
+      - beta3/integration
+    paths:
+      - 'companion/**'
+      - '.github/workflows/beta3-ios-build.yml'
 
 permissions:
   contents: read
