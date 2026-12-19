@@ -54,21 +54,92 @@ final class StartupSmokeTests: XCTestCase {
         library.tap()
         XCTAssertTrue(library.wait(for: \.isSelected, toEqual: true, timeout: 8))
         XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 8))
-        let card = app.buttons["Moongate CI Local Clip"]
+        let clip = "Moongate CI Local Clip"
+        let card = app.buttons[clip]
         XCTAssertTrue(card.wait(for: \.isHittable, toEqual: true, timeout: 10),
                       "The existing kept-record decoder did not present the seeded Library card.")
-        card.tap()
+        XCTAssertTrue(card.frame.width >= 60 && card.frame.height >= 60,
+                      "The seeded Library card does not expose a normal-sized picture.")
+        // Hit the real picture area, away from the overflowing trailing menu
+        // on the title; this is still the stock Library card, not a test route.
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.25)).tap()
 
+        let collapse = app.buttons["收起"]
+        let title = app.staticTexts[clip]
         let pause = app.buttons["暂停"], play = app.buttons["播放"]
         let forward = app.buttons["前进 10 秒"], back = app.buttons["后退 10 秒"]
         let clock = app.descendants(matching: .any).matching(identifier: "播放进度").firstMatch
-        XCTAssertTrue(pause.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        XCTAssertTrue(forward.isHittable && back.isHittable && clock.exists)
+        let spinner = app.descendants(matching: .any).matching(identifier: "正在加载").firstMatch
+        let failure = app.staticTexts.matching(NSPredicate(
+            format: "label IN %@", argumentArray: [Self.stockPlayerErrors]
+        )).firstMatch
+        guard collapse.wait(for: \.isHittable, toEqual: true, timeout: 6),
+              title.waitForExistence(timeout: 3) else {
+            XCTFail("Stock player cover not proven. " + Self.playerRouteReceipt(
+                app, collapse: collapse, title: title, pause: pause, play: play, clock: clock, failure: failure))
+            return
+        }
+        print("MOONGATE-XCUI: real player cover and seeded title witnessed.")
+
+        var initial: String?
+        var playVisibleSince: TimeInterval?
+        let toggles = app.buttons.matching(NSPredicate(
+            format: "label IN %@", argumentArray: [["暂停", "播放"]]
+        ))
+        guard Self.eventually(for: 8, {
+            guard !failure.exists else { return false }
+            let visible = toggles.allElementsBoundByIndex.filter(\.isHittable)
+            guard visible.count == 1, let button = visible.first else {
+                playVisibleSince = nil
+                return false
+            }
+            if button.label == "暂停" {
+                initial = "autoplay"
+                return true
+            }
+            guard button.label == "播放", !spinner.exists else {
+                playVisibleSince = nil
+                return false
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            if playVisibleSince == nil { playVisibleSince = now }
+            guard now - (playVisibleSince ?? now) >= 0.8 else { return false }
+            initial = "manual"
+            return true
+        }) else {
+            XCTFail("Stock player has no usable initial transport. " + Self.playerRouteReceipt(
+                app, collapse: collapse, title: title, pause: pause, play: play, clock: clock, failure: failure))
+            return
+        }
+        if initial == "manual" {
+            // The normal card currently requests autoplay. A stable visible
+            // Play control exercises manual playback but does not verify that
+            // the card's autoplay worked. Never use Retry to mask a real error.
+            guard !failure.exists, play.isHittable else {
+                XCTFail("The stock Play affordance changed before the manual tap.")
+                return
+            }
+            play.tap()
+            print("MOONGATE-XCUI: manual Play tapped; stock card autoplay not demonstrated.")
+            XCTAssertTrue(pause.wait(for: \.isHittable, toEqual: true, timeout: 8),
+                          "Visible manual Play did not reach the stock Pause affordance.")
+        }
+        XCTAssertFalse(failure.exists)
+        XCTAssertTrue(pause.isHittable && forward.isHittable && back.isHittable && clock.exists)
+
         let first = try XCTUnwrap(Self.heardSecond(clock))
-        XCTAssertTrue(Self.eventually(for: 6) {
+        guard Self.eventually(for: 6, {
             guard let seconds = Self.heardSecond(clock) else { return false }
             return seconds >= first + 2 && seconds <= 8
-        }, "The actual player timeline did not advance in the first color phase.")
+        }) else {
+            XCTFail("The actual player timeline did not advance in the first color phase.")
+            return
+        }
+        if initial == "autoplay" {
+            print("MOONGATE-XCUI: stock card autoplay and an advancing real clock demonstrated.")
+        } else {
+            print("MOONGATE-XCUI: an advancing real clock demonstrated after manual Play (not autoplay).")
+        }
 
         pause.tap()
         XCTAssertTrue(play.wait(for: \.isHittable, toEqual: true, timeout: 6))
@@ -110,6 +181,32 @@ final class StartupSmokeTests: XCTestCase {
             return seconds >= seekFrom + 2 && seconds <= 35
         }, "Playing again did not advance from the new position.")
         XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    private static let stockPlayerErrors = [
+        "连不上 Mac，视频没有加载出来", "连接太慢，视频没有加载出来",
+        "这个视频暂时不能在手机上播放", "视频没有加载出来",
+    ]
+
+    @MainActor
+    private static func playerRouteReceipt(
+        _ app: XCUIApplication, collapse: XCUIElement, title: XCUIElement,
+        pause: XCUIElement, play: XCUIElement, clock: XCUIElement, failure: XCUIElement
+    ) -> String {
+        // Only this synthetic flow's fixed probes are allowed in public CI
+        // output. Never dump a hierarchy, attach an image, or print raw views.
+        let library = app.navigationBars["资料库"]
+        let playerButton = collapse.exists && collapse.isHittable
+        let pauseButton = pause.exists && pause.isHittable
+        let playButton = play.exists && play.isHittable
+        let kinds = ["offline", "slow", "unsupported", "load-failed"]
+        let failureKind = failure.exists
+            ? stockPlayerErrors.firstIndex(of: failure.label).map { kinds[$0] } ?? "unclassified"
+            : "none"
+        return "library=\(library.exists && library.isHittable), "
+            + "collapse=\(collapse.exists)/\(playerButton), title=\(title.exists), "
+            + "pause=\(pause.exists)/\(pauseButton), play=\(play.exists)/\(playButton), "
+            + "clock=\(clock.exists), alert=\(app.alerts.firstMatch.exists), knownFailure=\(failureKind)."
     }
 
     @MainActor
