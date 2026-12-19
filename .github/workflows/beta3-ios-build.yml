@@ -21,7 +21,7 @@ jobs:
   iphone-simulator-build:
     name: iPhone Simulator compile (App + Widget)
     runs-on: macos-26
-    timeout-minutes: 50
+    timeout-minutes: 60
     steps:
       - name: Checkout public source
         uses: actions/checkout@v4
@@ -164,3 +164,111 @@ jobs:
           [[ "$sim" =~ $uuid_re ]]
           xcrun simctl shutdown "$sim" || true
           xcrun simctl delete "$sim"
+
+      - name: Assert normal kept-video playback on a second fresh simulator
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          state="$(mktemp -d "$RUNNER_TEMP/moongate-ios-kept.XXXXXX")"
+          printf 'MOONGATE_IOS_KEPT_STATE=%s\n' "$state" >> "$GITHUB_ENV"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          developer="${DEVELOPER_DIR:-$(/usr/bin/xcode-select -p)}"
+          apple() {
+            /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \
+              DEVELOPER_DIR="$developer" "$@"
+          }
+          custody=companion/iOS/StartupUITests/kept_playback_ci.py
+          apple /usr/bin/xcrun swift companion/iOS/StartupUITests/MakeKeptPlaybackFixture.swift "$state"
+
+          runtime="$(apple /usr/bin/xcrun simctl list runtimes -j | python3 -c '
+          import json, sys
+          prefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
+          candidates = [(tuple(map(int, r["version"].split("."))), r["identifier"])
+                        for r in json.load(sys.stdin)["runtimes"]
+                        if r["isAvailable"] and r["identifier"].startswith(prefix)]
+          if not candidates or max(candidates)[0] < (26, 0):
+              raise SystemExit("No existing iOS 26+ Simulator runtime; not downloading one.")
+          print(max(candidates)[1])
+          ')"
+          name="Moongate-Kept-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(/usr/bin/uuidgen)"
+          apple /usr/bin/xcrun simctl list devices -j > "$state/before.json"
+          printf '%s\n%s\n' "$runtime" "$name" > "$state/device-intent"
+          apple /usr/bin/xcrun simctl create "$name" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime" \
+            > "$state/owned-simulator"
+          sim="$(apple /usr/bin/xcrun simctl list devices -j | python3 "$custody" identify "$state")"
+          test -n "$sim"
+          IFS= read -r empty_sim < "$MOONGATE_IOS_SMOKE_STATE/owned-simulator"
+          [[ "$sim" != "$empty_sim" ]]
+
+          derived="$MOONGATE_IOS_SMOKE_DERIVED"
+          [[ "$derived" == "$RUNNER_TEMP"/moongate-ios.* && ! -L "$derived" ]]
+          product="$derived/Build/Products/Debug-iphonesimulator/MoongateCompanion.app"
+          bundle="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$product/Info.plist")"
+          test "$bundle" = com.moongate.companion.qy7
+          shopt -s nullglob
+          plans=("$derived/Build/Products"/MoongateStartupSmoke_*.xctestrun)
+          [[ ${#plans[@]} -eq 1 && -f "${plans[0]}" ]]
+
+          apple /usr/bin/xcrun simctl bootstatus "$sim" -b
+          apple /usr/bin/xcrun simctl install "$sim" "$product"
+          check_fixture() {
+            local data installed
+            data="$(apple /usr/bin/xcrun simctl get_app_container "$sim" "$bundle" data)" || return 1
+            installed="$(apple /usr/bin/xcrun simctl get_app_container "$sim" "$bundle" app)" || return 1
+            python3 "$custody" "$1" "$state" "$sim" "$data" "$installed" "$product" "$HOME"
+          }
+          check_fixture seed
+
+          result="$state/KeptPlayback.xcresult"
+          status=0
+          apple /usr/bin/xcodebuild test-without-building \
+            -xctestrun "${plans[0]}" -destination "platform=iOS Simulator,id=$sim" -parallel-testing-enabled NO \
+            -only-testing:MoongateStartupUITests/StartupSmokeTests/testSavedLocalClipActuallyPlays \
+            -resultBundlePath "$result" || status=$?
+          if ! check_fixture verify; then
+            echo 'The exact simulator app and seed did not survive the ordinary XCUI installation.' >&2
+            exit 1
+          fi
+          if [[ "$status" -ne 0 ]]; then exit "$status"; fi
+
+          apple /usr/bin/xcrun xcresulttool get test-results summary --path "$result" | python3 -c '
+          import json, sys
+          counts = json.load(sys.stdin)
+          fields = ("totalTestCount", "passedTests", "failedTests", "skippedTests")
+          if tuple(counts.get(key) for key in fields) != (1, 1, 0, 0):
+              raise SystemExit("Expected one executed kept-playback test, with no skip or failure.")
+          '
+          apple /usr/bin/xcrun xcresulttool get test-results tests --path "$result" | python3 -c '
+          import json, sys
+          nodes = json.load(sys.stdin)["testNodes"]
+          expected = "StartupSmokeTests/testSavedLocalClipActuallyPlays"
+          matches = []
+          while nodes:
+              node = nodes.pop()
+              identifier = (node.get("nodeIdentifier") or "").removesuffix("()")
+              if identifier == expected or identifier.endswith("/" + expected):
+                  matches.append(node.get("result", "").lower())
+              nodes.extend(node.get("children", []))
+          if matches != ["passed"]:
+              raise SystemExit("The expected kept-playback case did not give distinct passed result evidence.")
+          print("Verified normal Simulator Library playback: real clock, pause, three rendered phases, two seeks and resume.")
+          '
+
+      - name: Delete only the separate kept-playback simulator
+        if: ${{ always() }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          state="${MOONGATE_IOS_KEPT_STATE:-}"
+          [[ -n "$state" && "$state" == "$RUNNER_TEMP"/moongate-ios-kept.* && ! -L "$state" ]] || exit 0
+          developer="${DEVELOPER_DIR:-$(/usr/bin/xcode-select -p)}"
+          simctl() {
+            /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \
+              DEVELOPER_DIR="$developer" /usr/bin/xcrun simctl "$@"
+          }
+          sim="$(simctl list devices -j | python3 companion/iOS/StartupUITests/kept_playback_ci.py cleanup "$state")"
+          [[ -n "$sim" ]] || exit 0
+          simctl shutdown "$sim" || true
+          simctl delete "$sim"
