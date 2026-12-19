@@ -395,8 +395,12 @@ final class PlaybackSession {
             checkSoftwarePlayback(of: player)
         } else {
             presentationObservation = player.currentItem?.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
-                let size = item.presentationSize
-                Task { @MainActor [weak self] in self?.updateVideoSize(size) }
+                Task { @MainActor [weak self, weak item] in
+                    guard let self, let item, let size = PresentationSizeSample.read(
+                        from: item, current: self.player?.currentItem, { item.presentationSize }
+                    ) else { return }
+                    self.updateVideoSize(size)
+                }
             }
         }
         addTimeObserver()

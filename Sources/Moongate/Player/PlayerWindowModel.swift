@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Foundation
+import MoongateCore
 import Observation
 
 /// The player window: one at a time, for every video the app plays.
@@ -332,7 +333,7 @@ enum PlayerWindowFrame {
     /// frame (and no wider than `maximumWidth`), centred in it. Symmetric
     /// about the middle, so it holds in AppKit's and SwiftUI's coordinates.
     static func initial(videoSize: CGSize?, visibleFrame: CGRect) -> CGRect {
-        let aspect = videoSize.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil } ?? fallbackAspect
+        let aspect = videoSize.flatMap { usableAspect($0) ? $0 : nil } ?? fallbackAspect
         let ratio = aspect.width / aspect.height
         let bound = CGSize(
             width: min(visibleFrame.width * screenShare, maximumWidth),
@@ -379,6 +380,21 @@ enum PlayerWindowFrame {
         return reachable ? saved : nil
     }
 
+    private static func usableAspect(_ size: CGSize) -> Bool {
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return false }
+        let ratio = size.width / size.height
+        return ratio.isFinite && ratio > 0
+    }
+
+    /// Fit the bounds of the actual picture, not the transformed size vector.
+    /// The offset in a track's display matrix does not affect its dimensions.
+    static func transformedPictureSize(_ natural: CGSize, by transform: CGAffineTransform) -> CGSize? {
+        guard usableAspect(natural), [transform.a, transform.b, transform.c, transform.d].allSatisfy(\.isFinite) else { return nil }
+        let orientation = CGAffineTransform(a: transform.a, b: transform.b, c: transform.c, d: transform.d, tx: 0, ty: 0)
+        let shown = VideoGeometry(naturalSize: natural, preferredTransform: orientation).displaySize
+        return usableAspect(shown) ? shown : nil
+    }
+
     /// The picture's size as it is shown (rotation applied), or nil when it
     /// cannot be read quickly: the window then opens at sixteen by nine.
     static func videoSize(of url: URL, timeout: Duration = .milliseconds(400)) async -> CGSize? {
@@ -388,8 +404,7 @@ enum PlayerWindowFrame {
                 guard let track = try? await asset.loadTracks(withMediaType: .video).first,
                       let (natural, transform) = try? await track.load(.naturalSize, .preferredTransform)
                 else { return nil }
-                let shown = natural.applying(transform)
-                return CGSize(width: abs(shown.width), height: abs(shown.height))
+                return transformedPictureSize(natural, by: transform)
             }
             group.addTask {
                 try? await Task.sleep(for: timeout)

@@ -713,12 +713,6 @@ final class PlayerController: NSObject {
                 let unsupported = status == .failed && Self.isUnsupported(item.error)
                 onMain { self?.statusChanged(status, duration: seconds, cause: cause, unsupported: unsupported) }
             },
-            playerItem.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
-                let size = item.presentationSize
-                onMain {
-                    if size.width > 0, size.height > 0, self?.presentationSize != size { self?.presentationSize = size }
-                }
-            },
         ]
         let center = NotificationCenter.default
         itemTokens = [
@@ -735,6 +729,16 @@ final class PlayerController: NSObject {
         itemStarted = Date()
         loggedReady = false
         player.replaceCurrentItem(with: playerItem)
+        // The initial notification may be synchronous. Bind it only after
+        // the item owns the player, and read its newest size on delivery.
+        itemObservations.append(playerItem.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
+            onMain { [weak self, weak item] in
+                guard let self, !self.ended, let item, let size = PresentationSizeSample.read(
+                    from: item, current: self.player.currentItem, { item.presentationSize }
+                ), size != self.presentationSize else { return }
+                self.presentationSize = size
+            }
+        })
         if let stream {
             speech.stop()
             stream.noTrack = { [weak self, weak playerItem, weak stream] in
