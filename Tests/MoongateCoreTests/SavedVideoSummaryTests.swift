@@ -27,23 +27,26 @@ final class SavedVideoSummaryTests: XCTestCase {
         return bytes as Data
     }
 
-    private func note(_ track: URL, _ doc: SubtitleDocument) throws -> VideoSummary {
-        let diagram = VideoSummary.Diagram(nodes: ["Observation", "Choice"], edges: [.init(from: 1, to: 2, label: "supports")])
+    private func note(_ track: URL, _ doc: SubtitleDocument, topCue: Int? = nil, chapterCue: Int? = nil) throws -> VideoSummary {
+        let diagram = VideoSummary.Diagram(nodes: ["Observation", "Choice"],
+            edges: [.init(from: 1, to: 2, label: "supports", cue: topCue)])
+        let chapterDiagram = VideoSummary.Diagram(nodes: ["Observation", "Choice"],
+            edges: [.init(from: 1, to: 2, label: "explains", cue: chapterCue)])
         let chapter = VideoSummary.Chapter(title: "Example", lead: "An anchored point", frameCue: 1,
-            paragraphs: [.init(kind: .example, text: "Evidence at the first cue.", cue: 1)], diagram: diagram)
+            paragraphs: [.init(kind: .example, text: "Evidence at the first cue.", cue: 1)], diagram: chapterDiagram)
         let summary = try VideoSummary(sourceDigest: VideoSummary.digest(doc), overview: "Saved text",
-            diagram: diagram, sections: [.init(first: 1, last: 1, disposition: .chapter, chapter: chapter)])
+            diagram: diagram, sections: [.init(first: 1, last: doc.cues.count, disposition: .chapter, chapter: chapter)])
         try IllustratedSummary(summary: summary, frames: [jpeg()]).save(beside: track, document: doc)
         return summary
     }
 
-    private func edition(_ root: URL, language: String, time: TimeInterval) throws
+    private func edition(_ root: URL, language: String, time: TimeInterval, cues: [SubtitleDocument.Cue]? = nil) throws
       -> (track: URL, document: SubtitleDocument, artifacts: [LibraryArtifact]) {
         let srt = root.appendingPathComponent("Talk.en.\(language).srt")
         try Data("1\n00:00:02,000 --> 00:00:03,000\nExample\n".utf8).write(to: srt)
         let track = SubtitleDocument.sidecarURL(forTranslatedSubtitle: srt)
         let doc = SubtitleDocument(targetLanguage: language, style: .bilingual,
-                                   cues: [.init(start: 2, end: 3, original: "Example", translation: "Example \(language)")])
+                                   cues: cues ?? [.init(start: 2, end: 3, original: "Example", translation: "Example \(language)")])
         try doc.encodedData().write(to: track)
         let date = Date(timeIntervalSince1970: time)
         for file in [srt, track] {
@@ -64,8 +67,10 @@ final class SavedVideoSummaryTests: XCTestCase {
         try withRoot { root in
             let e = try edition(root, language: "zh-Hans", time: 1_700_000_000)
             let v = version(e.artifacts)
-            let summary = try note(e.track, e.document)
+            let summary = try note(e.track, e.document, topCue: 1)
             let opened = try XCTUnwrap(SavedVideoSummary.open(v, root: root))
+            let edge = try XCTUnwrap(summary.diagram.edges.first)
+            let prepared = try XCTUnwrap(opened.prepareRelationshipEvidence(for: edge))
             XCTAssertEqual(opened.summary, summary)
             XCTAssertEqual(opened.document, e.document)
             XCTAssertTrue(opened.isCurrent())
@@ -74,6 +79,82 @@ final class SavedVideoSummaryTests: XCTestCase {
             try FileManager.default.moveItem(at: saved, to: root.appendingPathComponent("retired"))
             try contents.write(to: saved)
             XCTAssertFalse(opened.isCurrent())
+            XCTAssertFalse(prepared.publishIfCurrent { _ in XCTFail("Replaced archive reached the reader") })
+        }
+    }
+
+    private func published(_ value: SavedVideoSummary.PreparedRelationshipEvidence?) -> SavedVideoSummary.RelationshipEvidence? {
+        var quote: SavedVideoSummary.RelationshipEvidence?
+        value?.publishIfCurrent { quote = $0 }
+        return quote
+    }
+
+    func testSavedRelationshipDisclosesOnlyTheExactCurrentCue() throws {
+        try withRoot { root in
+            let e = try edition(root, language: "zh-Hans", time: 1_700_000_000, cues: [
+                .init(start: 2.123, end: 3, original: "Neighbor", translation: "邻句"),
+                .init(start: 2.123, end: 4, original: "Exact cited line", translation: "准确原句")
+            ])
+            let summary = try note(e.track, e.document, topCue: 2, chapterCue: 1)
+            let opened = try XCTUnwrap(SavedVideoSummary.open(version(e.artifacts), root: root))
+            let top = try XCTUnwrap(summary.diagram.edges.first)
+            let chapter = try XCTUnwrap(summary.sections.first?.chapter?.diagram?.edges.first)
+            XCTAssertEqual(published(opened.prepareRelationshipEvidence(for: top)),
+                           .init(start: 2.123, original: "Exact cited line", translation: "准确原句"))
+            XCTAssertEqual(published(opened.prepareRelationshipEvidence(for: chapter))?.original, "Neighbor")
+            XCTAssertTrue(opened.offersRelationshipEvidence(for: top))
+            XCTAssertNil(opened.prepareRelationshipEvidence(for: .init(from: 1, to: 2, label: "other diagram", cue: 2)))
+            XCTAssertNil(opened.prepareRelationshipEvidence(for: .init(from: 1, to: 2, label: "supports", cue: 99)))
+            XCTAssertNil(opened.prepareRelationshipEvidence(for: .init(from: 1, to: 2, label: "supports")))
+
+            // Deterministically place replacement after the worker returned
+            // but before the same mounted reader applies its pending quote.
+            let prepared = try XCTUnwrap(opened.prepareRelationshipEvidence(for: top))
+            let bytes = try Data(contentsOf: e.track)
+            try FileManager.default.moveItem(at: e.track, to: root.appendingPathComponent("retired-track"))
+            try bytes.write(to: e.track)
+            XCTAssertFalse(prepared.publishIfCurrent { _ in XCTFail("Stale supplied quote reached the reader") })
+            XCTAssertNil(opened.prepareRelationshipEvidence(for: top), "Equal contents cannot revive the replaced selected source.")
+        }
+    }
+
+    func testSavedRelationshipDoesNotTreatUntimedTextOrADuplicateTranslationAsEvidence() throws {
+        try withRoot { root in
+            let e = try edition(root, language: "zh-Hans", time: 1_700_000_000, cues: [
+                .init(start: 2, end: 2, original: "Untimed", translation: "无时长"),
+                .init(start: 3, end: 4, original: "Alice", translation: "Alice")
+            ])
+            let summary = try note(e.track, e.document, topCue: 1, chapterCue: 2)
+            let opened = try XCTUnwrap(SavedVideoSummary.open(version(e.artifacts), root: root))
+            let top = try XCTUnwrap(summary.diagram.edges.first)
+            let chapter = try XCTUnwrap(summary.sections.first?.chapter?.diagram?.edges.first)
+            XCTAssertNil(opened.prepareRelationshipEvidence(for: top))
+            XCTAssertFalse(opened.offersRelationshipEvidence(for: top))
+            let valid = try XCTUnwrap(published(opened.prepareRelationshipEvidence(for: chapter)))
+            XCTAssertEqual(valid.original, "Alice")
+            XCTAssertNil(valid.translation)
+        }
+    }
+
+    func testSavedRelationshipBoundsRawCombiningTextBeforeItOffersOrPreparesEvidence() throws {
+        try withRoot { root in
+            // One huge extended grapheme if counted as characters. The raw
+            // bound must reject it before running caption text utilities.
+            let cluster = "e" + String(repeating: "\u{0301}", count: 1_100_000)
+            XCTAssertEqual(cluster.utf8.prefix(4_801).count, 4_801)
+            let e = try edition(root, language: "zh-Hans", time: 1_700_000_000, cues: [
+                .init(start: 2, end: 3, original: cluster, translation: "Not by itself"),
+                .init(start: 3, end: 4, original: "The safe original", translation: cluster)
+            ])
+            let summary = try note(e.track, e.document, topCue: 1, chapterCue: 2)
+            let opened = try XCTUnwrap(SavedVideoSummary.open(version(e.artifacts), root: root))
+            let top = try XCTUnwrap(summary.diagram.edges.first)
+            let chapter = try XCTUnwrap(summary.sections.first?.chapter?.diagram?.edges.first)
+            XCTAssertFalse(opened.offersRelationshipEvidence(for: top))
+            XCTAssertNil(opened.prepareRelationshipEvidence(for: top))
+            let valid = try XCTUnwrap(published(opened.prepareRelationshipEvidence(for: chapter)))
+            XCTAssertEqual(valid.original, "The safe original")
+            XCTAssertNil(valid.translation)
         }
     }
 

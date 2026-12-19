@@ -9,6 +9,22 @@ public struct SavedVideoSummary: Sendable {
     public let document: SubtitleDocument
     private let root: Root
     private let evidence: [Parts: Observation]
+    private let relationshipEdges: Set<RelationshipKey>
+
+    private struct RelationshipKey: Hashable, Sendable {
+        let from: Int
+        let to: Int
+        let label: String
+        let cue: Int
+
+        init?(_ edge: VideoSummary.Diagram.Edge) {
+            guard let cue = edge.cue, edge.label.utf8.prefix(321).count <= 320 else { return nil }
+            self.cue = cue
+            from = edge.from
+            to = edge.to
+            label = edge.label
+        }
+    }
 
     public static func canOffer(_ version: LibraryVersion) -> Bool {
         version.processing.state == .completed && version.processing.stage == .complete &&
@@ -70,9 +86,91 @@ public struct SavedVideoSummary: Sendable {
         guard let entry = try? JSONDecoder().decode(TextOnly.self, from: raw),
               let text = try? JSONEncoder().encode(entry.summary),
               let summary = try? VideoSummary.validated(text, against: selected.document) else { return nil }
+        var checkedCues: [Int: Bool] = [:]
+        var relationshipEdges = Set<RelationshipKey>()
+        func register(_ edges: [VideoSummary.Diagram.Edge]) {
+            for edge in edges {
+                guard let key = RelationshipKey(edge) else { continue }
+                let admissible = checkedCues[key.cue] ?? (Self.admittedEvidence(key.cue, in: selected.document) != nil)
+                checkedCues[key.cue] = admissible
+                if admissible { relationshipEdges.insert(key) }
+            }
+        }
+        register(summary.diagram.edges)
+        for section in summary.sections {
+            guard !Task.isCancelled else { return nil }
+            if let edges = section.chapter?.diagram?.edges { register(edges) }
+        }
         evidence[output] = summaryEntry
-        let reading = Self(summary: summary, document: selected.document, root: root, evidence: evidence)
+        let reading = Self(summary: summary, document: selected.document, root: root, evidence: evidence,
+                           relationshipEdges: relationshipEdges)
         return reading.isCurrent() ? reading : nil
+    }
+
+    public struct RelationshipEvidence: Equatable, Sendable {
+        public let start: Double
+        public let original: String
+        public let translation: String?
+    }
+
+    /// An in-memory quote from the selected saved edition. Do not expose its
+    /// text until the final synchronous metadata check has accepted it.
+    public struct PreparedRelationshipEvidence: Sendable {
+        private let saved: SavedVideoSummary
+        private let candidate: RelationshipEvidence
+
+        fileprivate init(saved: SavedVideoSummary, candidate: RelationshipEvidence) {
+            self.saved = saved
+            self.candidate = candidate
+        }
+
+        /// Call in the same turn as attaching the quote. No document bytes
+        /// are read here. An external change after the check can still occur.
+        @discardableResult
+        public func publishIfCurrent(_ publish: (RelationshipEvidence) -> Void) -> Bool {
+            guard saved.isCurrent() else { return false }
+            publish(candidate)
+            return true
+        }
+    }
+
+    /// Cheap UI hint from the off-main open. This neither reads caption text
+    /// on the main actor nor confers authority to display it.
+    public func offersRelationshipEvidence(for edge: VideoSummary.Diagram.Edge) -> Bool {
+        guard let key = RelationshipKey(edge) else { return false }
+        return relationshipEdges.contains(key)
+    }
+
+    /// Prepare an edge on the worker using only this exact already-opened
+    /// book. The caller must separately publish it at the final UI boundary.
+    public func prepareRelationshipEvidence(for edge: VideoSummary.Diagram.Edge) -> PreparedRelationshipEvidence? {
+        guard offersRelationshipEvidence(for: edge), let number = edge.cue,
+              let candidate = Self.admittedEvidence(number, in: document), isCurrent() else { return nil }
+        return .init(saved: self, candidate: candidate)
+    }
+
+    private static func admittedEvidence(_ number: Int, in document: SubtitleDocument) -> RelationshipEvidence? {
+        guard let start = VideoSummary.timestamp(for: number, in: document), start < 3_155_760_000 else { return nil }
+        let cue = document.cues[number - 1]
+        let rawOriginal = cue.revision?.original ?? cue.original
+        guard cue.end.isFinite, cue.end > start, withinByteBudget(rawOriginal),
+              let original = evidenceLine(cue.shownOriginal) else { return nil }
+        let rawTranslation = cue.revision?.translation ?? cue.translation
+        let translation = rawTranslation.map(withinByteBudget) == true
+            ? cue.shownTranslation.flatMap(evidenceLine) : nil
+        return .init(start: start, original: original, translation: translation == original ? nil : translation)
+    }
+
+    private static func withinByteBudget(_ value: String) -> Bool {
+        // Check raw bytes before caption cleanup, whitespace, or grapheme
+        // processing: a single combining cluster can contain megabytes.
+        value.utf8.prefix(4_801).count <= 4_800
+    }
+
+    private static func evidenceLine(_ value: String) -> String? {
+        guard value.count <= 1_200 else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : value
     }
 
     /// Bounded metadata check for the currently open reader; no lookup of a

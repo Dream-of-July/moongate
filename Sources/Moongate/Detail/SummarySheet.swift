@@ -185,6 +185,7 @@ struct SavedSummarySheet: View {
     @EnvironmentObject private var localizer: Localizer
     @Environment(\.dismiss) private var dismiss
     @State private var saved: SavedVideoSummary?
+    @State private var readerID = UUID()
     @State private var loading = true
 
     private var current: Bool { currentRequest() == request }
@@ -199,7 +200,8 @@ struct SavedSummarySheet: View {
             .padding()
             Divider()
             if current, let saved {
-                SummaryReader(saved: saved, title: request.title)
+                SummaryReader(saved: saved, title: request.title, savedEvidence: revealRelationshipEvidence)
+                    .id(readerID)
             } else if current && loading {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -220,6 +222,7 @@ struct SavedSummarySheet: View {
         }
         let found = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
         guard current, !Task.isCancelled else { return }
+        readerID = UUID()
         saved = found
         loading = false
         guard let found else { return }
@@ -232,6 +235,17 @@ struct SavedSummarySheet: View {
             guard current, !Task.isCancelled else { return }
             if !intact { saved = nil; return }
         }
+    }
+
+    private func revealRelationshipEvidence(_ edge: VideoSummary.Diagram.Edge) async -> SavedRelationshipPublication? {
+        guard current, let saved, !Task.isCancelled else { return nil }
+        let capturedReader = readerID
+        let probe = Task.detached(priority: .utility) { saved.prepareRelationshipEvidence(for: edge) }
+        let result = await withTaskCancellationHandler { await probe.value } onCancel: { probe.cancel() }
+        guard let result, current, capturedReader == readerID, self.saved != nil, !Task.isCancelled else { return nil }
+        return .init(prepared: result, readerIsCurrent: {
+            current && capturedReader == readerID && self.saved != nil
+        })
     }
 }
 
@@ -246,12 +260,30 @@ private extension VideoSummary.Paragraph.Kind {
     }
 }
 
+fileprivate struct SavedRelationshipPublication {
+    let prepared: SavedVideoSummary.PreparedRelationshipEvidence
+    let readerIsCurrent: @MainActor () -> Bool
+
+    @MainActor
+    func publishIfCurrent(_ publish: (SavedVideoSummary.RelationshipEvidence) -> Void) {
+        guard readerIsCurrent(), !Task.isCancelled else { return }
+        // Its final metadata check and this UI state write are synchronous.
+        prepared.publishIfCurrent(publish)
+    }
+}
+
+private struct SavedRelationshipAccess {
+    let offers: (VideoSummary.Diagram.Edge) -> Bool
+    let load: @MainActor (VideoSummary.Diagram.Edge) async -> SavedRelationshipPublication?
+}
+
 struct SummaryReader: View {
     let summary: VideoSummary
     let frames: [Data]
     let document: SubtitleDocument
     let title: String
     let play: ((Double) -> Void)?
+    private let savedEvidence: SavedRelationshipAccess?
     @EnvironmentObject private var localizer: Localizer
 
     init(result: IllustratedSummary, document: SubtitleDocument, title: String, play: @escaping (Double) -> Void) {
@@ -260,14 +292,17 @@ struct SummaryReader: View {
         self.document = document
         self.title = title
         self.play = play
+        savedEvidence = nil
     }
 
-    init(saved: SavedVideoSummary, title: String) {
+    fileprivate init(saved: SavedVideoSummary, title: String,
+                     savedEvidence: @escaping @MainActor (VideoSummary.Diagram.Edge) async -> SavedRelationshipPublication?) {
         summary = saved.summary
         frames = []
         document = saved.document
         self.title = title
         play = nil
+        self.savedEvidence = .init(offers: saved.offersRelationshipEvidence(for:), load: savedEvidence)
     }
 
     var body: some View {
@@ -280,7 +315,7 @@ struct SummaryReader: View {
                     Text(summary.overview).font(.title3).textSelection(.enabled)
                 }
                 Text(localizer.t(L.Summary.map)).font(.title2.bold()).accessibilityHeading(.h2)
-                SummaryDiagram(diagram: summary.diagram)
+                SummaryDiagram(diagram: summary.diagram, savedEvidence: savedEvidence)
                 ForEach(sections, id: \.first) { section in
                     if let chapter = section.chapter {
                         HStack(alignment: .firstTextBaseline) {
@@ -314,7 +349,7 @@ struct SummaryReader: View {
                                 Text(paragraph.text).textSelection(.enabled).lineSpacing(4)
                             }
                         }
-                        if let graph = chapter.diagram { SummaryDiagram(diagram: graph) }
+                        if let graph = chapter.diagram { SummaryDiagram(diagram: graph, savedEvidence: savedEvidence) }
                     }
                 }
             }
@@ -343,6 +378,7 @@ struct SummaryReader: View {
 /// Each directed edge has a spoken label and remains legible at any zoom.
 private struct SummaryDiagram: View {
     let diagram: VideoSummary.Diagram
+    let savedEvidence: SavedRelationshipAccess?
     @EnvironmentObject private var localizer: Localizer
     @State private var scale = 1.0
 
@@ -360,6 +396,13 @@ private struct SummaryDiagram: View {
                             }
                             node(edge.to)
                         }
+                        if let savedEvidence, let number = edge.cue, savedEvidence.offers(edge) {
+                            GridRow {
+                                SummaryRelationshipDisclosure(number: number, relation: edge.label) { await savedEvidence.load(edge) }
+                                    .gridCellColumns(3)
+                                    .gridCellUnsizedAxes(.horizontal)
+                            }
+                        }
                     }
                 }
                 .font(.system(size: 13 * scale))
@@ -374,5 +417,59 @@ private struct SummaryDiagram: View {
         Text(diagram.nodes[number - 1]).multilineTextAlignment(.center)
             .frame(width: 140 * scale).padding(8)
             .background(.quaternary, in: .rect(cornerRadius: 8))
+    }
+}
+
+private struct SummaryRelationshipDisclosure: View {
+    let number: Int
+    let relation: String
+    let load: @MainActor () async -> SavedRelationshipPublication?
+    @EnvironmentObject private var localizer: Localizer
+    @State private var expansion: UUID?
+    @State private var evidence: SavedVideoSummary.RelationshipEvidence?
+    @State private var loading = false
+
+    private var expanded: Binding<Bool> {
+        Binding(
+            get: { expansion != nil },
+            set: { next in
+                guard next != (expansion != nil) else { return }
+                evidence = nil
+                loading = next
+                expansion = next ? UUID() : nil
+            }
+        )
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: expanded) {
+            if let evidence {
+                let ms = Int64((evidence.start * 1_000).rounded())
+                let s = ms / 1_000
+                let clock = String(format: "%02lld:%02lld:%02lld.%03lld", s / 3600, s / 60 % 60, s % 60, ms % 1_000)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: clock).monospacedDigit().foregroundStyle(.secondary)
+                    Text(verbatim: evidence.original).textSelection(.enabled)
+                    if let translation = evidence.translation {
+                        Text(verbatim: translation).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                }
+            } else if loading {
+                ProgressView().controlSize(.small)
+            } else {
+                Text(localizer.t(L.Summary.savedUnavailable)).foregroundStyle(.secondary)
+            }
+        } label: {
+            let label = "\(localizer.t(L.Summary.subtitleCue)) #\(number)"
+            Text(verbatim: label).font(.caption)
+                .accessibilityLabel(Text(verbatim: "\(relation) · \(label)"))
+        }
+        .task(id: expansion) {
+            guard let attempt = expansion, !Task.isCancelled else { return }
+            let result = await load()
+            guard expansion == attempt, !Task.isCancelled else { return }
+            result?.publishIfCurrent { evidence = $0 }
+            loading = false
+        }
     }
 }
