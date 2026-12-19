@@ -259,7 +259,19 @@ final class HomeFocusTests: XCTestCase {
         let view = try String(contentsOf: root.appendingPathComponent("Sources/Moongate/Home/HomeView.swift"), encoding: .utf8)
         let shell = try String(contentsOf: root.appendingPathComponent("Sources/Moongate/Shell/BrowseShell.swift"), encoding: .utf8)
         XCTAssertTrue(view.contains(".focusable(map.acceptsCollectionKeyboard)"), "Only a non-empty collection is a Tab stop")
-        XCTAssertTrue(view.contains(".onMoveCommand { move($0, in: map) }"))
+        let structStart = try XCTUnwrap(view.range(of: "struct HomeView: View {"))
+        let structEnd = try XCTUnwrap(view.range(of: "\n}", range: structStart.upperBound..<view.endIndex))
+        let home = view[structStart.upperBound..<structEnd.lowerBound]
+        let bodyStart = try XCTUnwrap(home.range(of: "var body: some View {"))
+        let bodyEnd = try XCTUnwrap(home.range(of: "\n    }", range: bodyStart.upperBound..<home.endIndex))
+        let body = home[bodyStart.upperBound..<bodyEnd.lowerBound]
+        XCTAssertTrue(body.contains(".onMoveCommand(perform: map.acceptsCollectionKeyboard ? { move($0, in: map) } : nil)"),
+                      "An empty Home passes arrows through instead of consuming them")
+        let moveStart = try XCTUnwrap(home.range(of: "private func move(_ command: MoveCommandDirection, in map: HomeFocusMap) {"))
+        let moveEnd = try XCTUnwrap(home.range(of: "\n    }", range: moveStart.upperBound..<home.endIndex))
+        let move = home[moveStart.upperBound..<moveEnd.lowerBound]
+        XCTAssertTrue(move.contains("guard hasKeyboard, map.acceptsCollectionKeyboard else { return }"),
+                      "The handler must ignore arrows if Home loses keyboard focus before delivery")
         XCTAssertTrue(view.contains(".onKeyPress(.return)"), "Return acts on the focused card as a click does")
         XCTAssertFalse(view.contains("Button { open(card.id) } label: {\n            CoverCell"),
                        "Cards are not buttons, or Tab would stop on every one")
