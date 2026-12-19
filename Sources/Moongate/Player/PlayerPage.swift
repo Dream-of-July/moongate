@@ -131,7 +131,7 @@ struct PlayerPage<Info: View>: View {
         }
         .onChange(of: files) { syncSession() }
         .onChange(of: playbackRequestID) { handleWebsitePlayback() }
-        .onChange(of: subtitleKey) { syncSession() }
+        .onChange(of: subtitleReadIntent) { syncSession() }
         .onChange(of: appearance) { session.setAppearance(appearance) }
         .onChange(of: session.player) { followNowPlaying() }
         .onChange(of: item?.title) { followNowPlaying() }
@@ -216,7 +216,9 @@ struct PlayerPage<Info: View>: View {
         }
     }
 
-    private var subtitleKey: String? { workspace.subtitleSource(for: itemID)?.key }
+    private var subtitleReadIntent: TranscriptFileReads.Intent? {
+        workspace.subtitleSource(for: itemID)?.transcriptReadIntent
+    }
 
     private func handleWebsitePlayback() {
         guard let request = playbackRequest, session.playWebsite(request) else { return }
@@ -290,10 +292,15 @@ struct PlayerPage<Info: View>: View {
         }
         // Old local subtitles on whisper's shortened VAD clock are repaired once, in the background.
         workspace.repairSubtitleClockIfNeeded(itemID: itemID)
+        readFileSubtitles()
+    }
+
+    private func readFileSubtitles() {
         if let source = workspace.subtitleSource(for: itemID) {
             session.loadSubtitle(
-                key: source.key, screenTextOrigin: ScreenTextOrigin(source), screenText: { source.loadScreenText() }
-            ) { source.load() }
+                transcript: source.transcriptReadIntent, screenTextOrigin: ScreenTextOrigin(source),
+                screenText: { source.loadScreenText() }
+            ) { source.loadResolved() }
         } else {
             session.loadSubtitle(key: "") { nil }
         }
@@ -304,19 +311,40 @@ struct PlayerPage<Info: View>: View {
     private var transcriptEditing: TranscriptEditing {
         let session = session
         let lifetime = session.captionLifetime
-        let sourceKey = workspace.subtitleSource(for: itemID)?.key
-        let canEdit = session.ownsFileCaptions(lifetime) && sourceKey != nil && workspace.canEditSubtitles(itemID: itemID)
+        let intent = subtitleReadIntent
+        let read = session.transcriptFileReads.current(matching: intent)
+        let edition = session.transcriptFileReads.presentedEdition
+        let player = session.player
+        let hadPlayer = player != nil
+        let workspaceCanEdit = workspace.canEditSubtitles(itemID: itemID)
+        let canEdit = session.ownsFileCaptions(lifetime) && read != nil && workspaceCanEdit
+        let ownsRead: @MainActor () -> Bool = { [workspace, itemID, weak session, weak player] in
+            guard let session, let read, session.ownsFileCaptions(lifetime),
+                  (!hadPlayer || player != nil), session.player === player else { return false }
+            let current = workspace.subtitleSource(for: itemID)?.transcriptReadIntent
+            return session.transcriptFileReads.current(matching: current)?.read == read.read
+        }
         // Only a running task or the clock repair is worth waiting for; the
         // other cases have their own notice in the window.
         let lockHelp = TranscriptEditing.lockHelpKey(
             canEdit: canEdit, lock: workspace.screenTextEditLock(itemID: itemID)
         ).map { localizer.t($0) }
-        return TranscriptEditing(canEdit: canEdit, lockHelp: lockHelp) { [workspace, itemID] change in
-            guard canEdit, session.ownsFileCaptions(lifetime), workspace.subtitleSource(for: itemID)?.key == sourceKey else { return }
-            workspace.reviseSubtitles(change, itemID: itemID) { document in
-                guard let document, session.ownsFileCaptions(lifetime),
-                      workspace.subtitleSource(for: itemID)?.key == sourceKey else { return }
-                session.setDocument(document)
+        return TranscriptEditing(
+            canEdit: canEdit, lockHelp: lockHelp, draftScope: session.transcriptFileReads.presentedDraftScope,
+            keepsDraftWhileReading: workspaceCanEdit && edition != nil && edition == intent?.edition,
+            ownsRead: ownsRead
+        ) { [workspace, itemID] change in
+            guard canEdit, let read, ownsRead() else { return }
+            workspace.reviseSubtitles(change, itemID: itemID, presented: read.loaded) { result in
+                guard ownsRead() else { return }
+                switch result {
+                case .unchanged: break
+                case .saved(let loaded):
+                    session.acceptTranscriptCorrection(loaded, after: read.read)
+                case .reread:
+                    session.recheckTranscriptRead(after: read.read)
+                    readFileSubtitles()
+                }
             }
         }
     }

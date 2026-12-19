@@ -39,6 +39,7 @@ final class PlaybackSession {
     private(set) var url: URL?
     private(set) var document: SubtitleDocument?
     private(set) var subtitleState: SubtitleState = .loading
+    private(set) var transcriptFileReads = TranscriptFileReads()
     private(set) var availability = SubtitleDisplayMode.Availability.none
     private(set) var currentCueIndex: Int?
     private(set) var mode: SubtitleDisplayMode = .off
@@ -156,6 +157,7 @@ final class PlaybackSession {
     @ObservationIgnored private weak var observedPlayer: AVPlayer?
     @ObservationIgnored private var presentationObservation: NSKeyValueObservation?
     @ObservationIgnored private var subtitleKey: String?
+    @ObservationIgnored private var subtitleReadIntent: TranscriptFileReads.Intent?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
 
     /// An exact binding, not just a URL: loading the same URL again still
@@ -1024,9 +1026,11 @@ final class PlaybackSession {
     }
 
     private func cancelSubtitleRead() {
-        if loadTask != nil { subtitleKey = nil }
+        if loadTask != nil || transcriptFileReads.presentedEdition != nil { subtitleKey = nil }
         loadTask?.cancel()
         loadTask = nil
+        subtitleReadIntent = nil
+        transcriptFileReads = TranscriptFileReads()
     }
 
     /// Reads the subtitle, and the screen text beside it, off the main thread
@@ -1039,9 +1043,32 @@ final class PlaybackSession {
         screenText loadScreenText: @escaping @Sendable () -> ScreenTextDocument? = { nil },
         _ load: @escaping @Sendable () -> SubtitleDocument?
     ) -> Task<Void, Never>? {
+        loadSubtitle(key: key, intent: nil, origin: origin, screenText: loadScreenText) { (load(), nil) }
+    }
+
+    @discardableResult
+    func loadSubtitle(
+        transcript intent: TranscriptFileReads.Intent,
+        screenTextOrigin origin: ScreenTextOrigin? = nil,
+        screenText loadScreenText: @escaping @Sendable () -> ScreenTextDocument? = { nil },
+        _ load: @escaping @Sendable () -> LoadedSubtitleDocument?
+    ) -> Task<Void, Never>? {
+        loadSubtitle(key: intent.key, intent: intent, origin: origin, screenText: loadScreenText) {
+            let resolved = load()
+            return (resolved?.document, resolved)
+        }
+    }
+
+    private func loadSubtitle(
+        key: String, intent: TranscriptFileReads.Intent?, origin: ScreenTextOrigin?,
+        screenText loadScreenText: @escaping @Sendable () -> ScreenTextDocument?,
+        _ load: @escaping @Sendable () -> (SubtitleDocument?, LoadedSubtitleDocument?)
+    ) -> Task<Void, Never>? {
         let lifetime = captionLifetime
-        guard ownsFileCaptions(lifetime), key != subtitleKey else { return nil }
+        guard ownsFileCaptions(lifetime), key != subtitleKey || intent != subtitleReadIntent else { return nil }
         subtitleKey = key
+        subtitleReadIntent = intent
+        let read = transcriptFileReads.begin(intent)
         loadTask?.cancel()
         if document == nil { subtitleState = .loading }
         let returningFromStream = !showsFileScreenText
@@ -1052,7 +1079,7 @@ final class PlaybackSession {
             guard !Task.isCancelled else { return }
             let loaded = await Task.detached(priority: .userInitiated) { (load(), loadScreenText()) }.value
             guard !Task.isCancelled, let self, self.ownsFileCaptions(lifetime),
-                  self.subtitleKey == key else { return }
+                  self.subtitleKey == key, self.subtitleReadIntent == intent else { return }
             self.loadTask = nil
             // An edit on its way to the file is newer than what was read; the
             // read is what a failed save goes back to.
@@ -1067,11 +1094,27 @@ final class PlaybackSession {
                 self.screenTextOrigin = origin
             }
             self.showsFileScreenText = true
-            self.applyDocument(loaded.0)
+            self.applyDocument(loaded.0.0)
+            self.transcriptFileReads.finish(read, loaded: loaded.0.1)
             self.planLayers(screen: !editing, glosses: true)
         }
         loadTask = task
         return task
+    }
+
+    /// A successful write may replace the underlying resolver receipt without
+    /// changing the selected track, such as the first adopted correction sidecar.
+    func acceptTranscriptCorrection(_ loaded: LoadedSubtitleDocument, after read: TranscriptFileReads.Read) {
+        guard transcriptFileReads.adopt(loaded, after: read) else { return }
+        setDocument(loaded.document)
+    }
+
+    /// The resolver no longer selects what was on screen. Retire the action
+    /// immediately; the normal source path will reread, never reapply the edit.
+    func recheckTranscriptRead(after read: TranscriptFileReads.Read) {
+        guard transcriptFileReads.current(matching: read.intent)?.read == read else { return }
+        subtitleKey = nil
+        _ = transcriptFileReads.begin(read.intent)
     }
 
     func setDocument(_ document: SubtitleDocument?) {

@@ -126,6 +126,11 @@ public enum SubtitleRevisionFiles {
         public let rewroteSubtitle: Bool
     }
 
+    public enum WriteFailure: Error, Equatable {
+        /// The SRT paired with the selected sidecar no longer describes it.
+        case pairedSubtitleChanged
+    }
+
     /// Writes the subtitle file (for the `changed` cues), then the document.
     /// The document goes last, so it is never older than its file (the loader
     /// ignores a sidecar older than its SRT). When the document cannot be
@@ -140,21 +145,28 @@ public enum SubtitleRevisionFiles {
         modificationDate: (URL) -> Date? = SubtitleDocument.modificationDate,
         setModificationDate: (Date, URL) throws -> Void = { date, url in
             try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
-        }
+        },
+        requirePairedSRTToDescribe displayedSidecar: SubtitleDocument? = nil
     ) throws -> Outcome {
         var previous: (url: URL, data: Data, date: Date?)?
         var carries = false
-        if let subtitle = paths.subtitle,
-           subtitle.pathExtension.lowercased() == "srt",
-           !changed.isEmpty,
-           let data = read(subtitle),
-           let raw = String(data: data, encoding: .utf8),
-           let patched = patchedSRT(raw, document: document, changed: changed, kind: paths.kind) {
-            carries = true
-            if patched != raw {
-                let date = modificationDate(subtitle)
-                try write(Data(patched.utf8), subtitle)
-                previous = (subtitle, data, date)
+        if let subtitle = paths.subtitle, subtitle.pathExtension.lowercased() == "srt", !changed.isEmpty {
+            let data = read(subtitle)
+            let raw = data.flatMap { String(data: $0, encoding: .utf8) }
+            // A still-readable sidecar may outlive a different SRT with the
+            // same cue positions. Check the exact bytes we would rewrite,
+            // before modifying either file, not just the resolver or mtime.
+            if let displayedSidecar {
+                guard let raw, describes(displayedSidecar, file: raw, fileName: subtitle.lastPathComponent, kind: paths.kind)
+                else { throw WriteFailure.pairedSubtitleChanged }
+            }
+            if let data, let raw, let patched = patchedSRT(raw, document: document, changed: changed, kind: paths.kind) {
+                carries = true
+                if patched != raw {
+                    let date = modificationDate(subtitle)
+                    try write(Data(patched.utf8), subtitle)
+                    previous = (subtitle, data, date)
+                }
             }
         }
         do {

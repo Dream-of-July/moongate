@@ -19,11 +19,19 @@ enum SubtitleRevisionSave {
         /// The cue the person edited is not where it was (the subtitle
         /// changed meanwhile).
         case cueMoved
+        /// The live resolver no longer picks the exact displayed subtitle.
+        case sourceChanged
         /// Nothing to save.
         case unchanged
         /// A field was emptied. Blank is never a correction, and it must not
         /// quietly undo an earlier one either: going back is 还原's job.
         case blank
+    }
+
+    enum DisplayResult {
+        case unchanged
+        case saved(LoadedSubtitleDocument)
+        case reread
     }
 
     /// What was written, to record and to show.
@@ -38,6 +46,8 @@ enum SubtitleRevisionSave {
         /// the person, if they carry such edits: a burned video made before
         /// then lacks them, whatever this save does to the cues.
         var screenTextEditedAt: Date? = nil
+        /// Minted only by rereading the exact file this correction wrote.
+        var nextDisplayed: LoadedSubtitleDocument? = nil
     }
 
     /// Whether the transcript may be edited now: no task or export runs on
@@ -82,13 +92,17 @@ enum SubtitleRevisionSave {
         _ change: SubtitleRevisionChange,
         item: MoongateCore.LibraryItem,
         root: URL,
-        now: Date = Date()
+        now: Date = Date(),
+        expectedDisplayed: LoadedSubtitleDocument? = nil
     ) throws -> Written {
         guard let version = item.latestVersion else { throw Failure.unavailable }
         // `root` is the default folder; the version's own folder wins.
         let root = version.root(default: root)
         let resolve = { LibraryFileLocation.url(for: $0, root: root) }
-        guard let loaded = SubtitleRevisionFiles.load(for: version, resolve: resolve) else { throw Failure.unavailable }
+        func pick() -> LoadedSubtitleDocument? { SubtitleRevisionFiles.load(for: version, resolve: resolve) }
+        let selected = pick()
+        if let expectedDisplayed, !sameRead(expectedDisplayed, selected) { throw Failure.sourceChanged }
+        guard let loaded = selected else { throw Failure.unavailable }
         let earliest = loaded.document.earliestRevision
         let (document, changed) = try apply(change, to: loaded.document, at: now)
         func urls(_ role: LibraryArtifactRole) -> [URL] {
@@ -103,15 +117,39 @@ enum SubtitleRevisionSave {
         guard LibraryArtifactRelinker.managedRelativePath(for: paths.sidecar, within: root) != nil else {
             throw Failure.unavailable
         }
-        let outcome = try SubtitleRevisionFiles.write(document, changed: changed, to: paths)
+        // Recheck at the synchronous write boundary; the paths below belong
+        // to the matched receipt, never to a newly selected fallback.
+        if let expectedDisplayed, !sameRead(expectedDisplayed, pick()) { throw Failure.sourceChanged }
+        let outcome: SubtitleRevisionFiles.Outcome
+        do {
+            outcome = try SubtitleRevisionFiles.write(
+                document, changed: changed, to: paths,
+                requirePairedSRTToDescribe: expectedDisplayed?.origin == .sidecar ? expectedDisplayed?.document : nil
+            )
+        } catch SubtitleRevisionFiles.WriteFailure.pairedSubtitleChanged {
+            throw Failure.sourceChanged
+        }
+        let next: LoadedSubtitleDocument?
+        if expectedDisplayed != nil, let reread = pick(), reread.origin == .sidecar,
+           reread.url.standardizedFileURL == outcome.paths.sidecar.standardizedFileURL, reread.document == document {
+            next = reread
+        } else {
+            next = nil
+        }
         // Read here, off the main thread, for `record`.
         let screenTextEditedAt = SubtitleSource.screenTextURL(for: version, root: root).flatMap {
             ScreenTextEditSave.outstandingEditDate(at: $0, load: SubtitleSource.loadScreenText(from:))
         }
         return Written(
             versionID: version.id, document: document, outcome: outcome, earliestBefore: earliest, savedAt: now,
-            screenTextEditedAt: screenTextEditedAt
+            screenTextEditedAt: screenTextEditedAt, nextDisplayed: next
         )
+    }
+
+    private static func sameRead(_ displayed: LoadedSubtitleDocument, _ current: LoadedSubtitleDocument?) -> Bool {
+        guard let current else { return false }
+        return displayed.origin == current.origin && displayed.url.standardizedFileURL == current.url.standardizedFileURL
+            && displayed.document == current.document
     }
 
     /// The item with the save recorded: the new subtitle document listed
