@@ -215,6 +215,109 @@ final class StartupSmokeTests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    /// Separately selectable on a new, normally seeded simulator.
+    /// This case doesn't exercise the mini-player or depend on any other case.
+    @MainActor
+    func testSavedLocalClipSurvivesNativeFullscreenRoundTrip() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = []
+        app.launchEnvironment = [:]
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+
+        let library = app.tabBars.buttons["资料库"]
+        XCTAssertTrue(library.wait(for: \.isHittable, toEqual: true, timeout: 12))
+        XCTAssertFalse(app.staticTexts["欢迎使用月之门"].isHittable, "The normal kept clip seed is required.")
+        library.tap()
+        XCTAssertTrue(library.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 8))
+        let card = app.buttons["Moongate CI Local Clip"]
+        XCTAssertTrue(card.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(card.frame.width >= 60 && card.frame.height >= 60)
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.25)).tap()
+
+        let failure = app.staticTexts.matching(NSPredicate(
+            format: "label IN %@", argumentArray: [Self.stockPlayerErrors]
+        )).firstMatch
+        func read(_ sideways: Bool, paused: Bool? = nil) -> RotationReading? {
+            guard !failure.exists, let reading = Self.rotationReading(in: app, sideways: sideways),
+                  paused.map({ reading.paused == $0 }) ?? true else { return nil }
+            return reading
+        }
+        var first: RotationReading?
+        XCTAssertTrue(Self.eventually(for: 6) {
+            first = read(false)
+            return first != nil
+        }, "No stable portrait viewport and enabled full-player transport after opening the seeded clip.")
+        let opened = try XCTUnwrap(first)
+        if !opened.paused { opened.transport.tap() }
+
+        var baseline: RotationReading?
+        XCTAssertTrue(Self.eventually(for: 6) {
+            baseline = read(false, paused: true)
+            return baseline != nil
+        }, "No enabled Play on the actual paused portrait row.")
+        let paused = try XCTUnwrap(baseline)
+        // Reach phase three using the real relative scrub, not a test hook.
+        if !(22...26).contains(paused.second) {
+            let shift = CGFloat(Double(24 - paused.second) / 36)
+            let startX: CGFloat = shift < 0 ? 0.94 : 0.12
+            let endX = startX + shift
+            XCTAssertTrue((0.05...0.95).contains(endX))
+            let from = paused.clock.coordinate(withNormalizedOffset: CGVector(dx: startX, dy: 0.35))
+            let to = paused.clock.coordinate(withNormalizedOffset: CGVector(dx: endX, dy: 0.35))
+            from.press(forDuration: 0.12, thenDragTo: to)
+        }
+        var picture: Int?
+        var position: Int?
+        XCTAssertTrue(Self.eventually(for: 6) {
+            guard let sample = read(false, paused: true), (22...26).contains(sample.second),
+                  let frameBand = Self.barBand([1, 2, 0]) else { return false }
+            picture = frameBand
+            position = sample.second
+            return true
+        }, "The paused decoded rotation baseline was not established.")
+        let band = try XCTUnwrap(picture)
+        let held = try XCTUnwrap(position)
+        XCTAssertTrue(Self.rotationRemainsPaused(near: held) { read(false, paused: true) })
+
+        // Both commands belong to the actual player menus. Never change the
+        // simulated device orientation or the app's orientation state here.
+        try Self.chooseRotation("全屏", in: app, sideways: false)
+        XCTAssertTrue(Self.eventually(for: 6) {
+            read(true, paused: true).map { abs($0.second - held) <= 1 } ?? false
+        }, "全屏 did not produce a landscape app viewport and stable full-player transport.")
+        XCTAssertTrue(Self.rotationRemainsPaused(near: held) { read(true, paused: true) },
+                      "The landscape player did not stay paused at the same clock.")
+        try Self.chooseRotation("回到竖屏", in: app, sideways: true)
+
+        XCTAssertTrue(Self.eventually(for: 6) {
+            guard let sample = read(false, paused: true), abs(sample.second - held) <= 1 else { return false }
+            return Self.barBand([1, 2, 0], near: band) != nil
+        }, "回到竖屏 did not restore a portrait app viewport, retained clock, and decoded frame.")
+        XCTAssertTrue(Self.rotationRemainsPaused(near: held) { read(false, paused: true) })
+        let returned = try XCTUnwrap(read(false, paused: true))
+        XCTAssertLessThanOrEqual(abs(returned.second - held), 1,
+                                 "The final paused read no longer matched the retained position.")
+        returned.transport.tap()
+        let nearReturned = (returned.second - 1)...(returned.second + 3)
+        var runningBaseline: Int?
+        XCTAssertTrue(Self.eventually(for: 5) {
+            guard let sample = read(false, paused: false), nearReturned.contains(sample.second) else { return false }
+            runningBaseline = sample.second
+            return true
+        }, "Resume did not expose enabled Pause near the actual returned position.")
+        let firstRunning = try XCTUnwrap(runningBaseline)
+        XCTAssertTrue(Self.eventually(for: 5) {
+            guard let sample = read(false, paused: false) else { return false }
+            return sample.second >= firstRunning + 2 && sample.second <= 35
+        }, "The real clock did not advance between two fresh observations with Pause enabled.")
+        XCTAssertEqual(app.state, .runningForeground)
+        print("MOONGATE-XCUI: stock fullscreen round trip held the clock, restored the decoded frame, and resumed.")
+    }
+
     private static let stockPlayerErrors = [
         "连不上 Mac，视频没有加载出来", "连接太慢，视频没有加载出来",
         "这个视频暂时不能在手机上播放", "视频没有加载出来",
@@ -277,6 +380,141 @@ final class StartupSmokeTests: XCTestCase {
                 && fullRowButton("暂停", in: app, rowY: frame.midY) == nil
         }
         return matches.count == 1 ? matches[0] : nil
+    }
+
+    private typealias RotationCandidate = (element: XCUIElement, frame: CGRect)
+
+    private struct RotationReading {
+        let viewport: CGRect
+        let clock: XCUIElement
+        let timeline: CGRect
+        let second: Int
+        let rowY: CGFloat
+        let transport: XCUIElement
+        let paused: Bool
+    }
+
+    @MainActor
+    private static func rotationViewport(in app: XCUIApplication, sideways: Bool) -> CGRect? {
+        guard app.state == .runningForeground else { return nil }
+        let frames = app.windows.allElementsBoundByAccessibilityElement.compactMap { window -> CGRect? in
+            guard window.exists else { return nil }
+            let f = window.frame
+            guard f.width > 2, f.height > 2, f.width.isFinite, f.height.isFinite,
+                  f.minX.isFinite, f.minY.isFinite else { return nil }
+            return f
+        }
+        // The real foreground app's window, not the requested orientation.
+        guard frames.count == 1, let viewport = frames.first,
+              (sideways ? viewport.width > viewport.height : viewport.height > viewport.width) else { return nil }
+        return viewport
+    }
+
+    @MainActor
+    private static func rotationReading(in app: XCUIApplication, sideways: Bool) -> RotationReading? {
+        guard let viewport = rotationViewport(in: app, sideways: sideways) else { return nil }
+
+        // Resolve fresh geometry for the exact visible clock and full Back.
+        // SwiftUI remounts these while transitioning.
+        let clocks = rotationCandidates(["播放进度"], from: app.descendants(matching: .any), in: viewport)
+        let backs = rotationCandidates(["后退 10 秒"], from: app.buttons, in: viewport)
+        guard clocks.count == 1, backs.count == 1, let clock = clocks.first, let back = backs.first else { return nil }
+        let timeline = clock.frame
+        let rowY = back.frame.midY
+        guard timeline.width >= 100, (sideways ? timeline.midY > rowY + 16 : timeline.midY < rowY - 16) else { return nil }
+        let toggles = rotationCandidates(["播放", "暂停"], from: app.buttons, in: viewport)
+            .filter { abs($0.frame.midY - rowY) <= 18 }
+        guard let toggle = liveRotationElement(toggles), liveRotationElement(clocks) != nil,
+              liveRotationElement(backs) != nil, let second = heardSecond(clock.element) else { return nil }
+        let label = toggle.label
+        guard label == "播放" || label == "暂停", app.state == .runningForeground else { return nil }
+        return RotationReading(viewport: viewport, clock: clock.element, timeline: timeline, second: second,
+                               rowY: rowY, transport: toggle, paused: label == "播放")
+    }
+
+    @MainActor
+    private static func rotationCandidates(
+        _ labels: [String], from query: XCUIElementQuery, in viewport: CGRect
+    ) -> [RotationCandidate] {
+        let visible = viewport.insetBy(dx: 1, dy: 1)
+        return query.matching(NSPredicate(format: "label IN %@", argumentArray: [labels]))
+            .allElementsBoundByAccessibilityElement.compactMap { element -> RotationCandidate? in
+                let f = element.frame
+                guard f.width > 0, f.height > 0, f.width.isFinite, f.height.isFinite,
+                      f.minX.isFinite, f.minY.isFinite, visible.contains(f) else { return nil }
+                return (element, f)
+            }
+    }
+
+    @MainActor
+    private static func liveRotationElement(_ candidates: [RotationCandidate]) -> XCUIElement? {
+        // AX may throw on an offscreen or disappearing duplicate. Never
+        // request a hit point before geometry, row and uniqueness agree.
+        guard candidates.count == 1, let sole = candidates.first,
+              sole.element.isEnabled, sole.element.isHittable else { return nil }
+        return sole.element
+    }
+
+    @MainActor
+    private static func rotationRemainsPaused(near target: Int, sample: () -> RotationReading?) -> Bool {
+        guard let first = sample(), first.paused, abs(first.second - target) <= 1 else { return false }
+        var low = min(target, first.second), high = max(target, first.second)
+        // Demand distinct fresh observations at least 2.2 s apart; slow AX
+        // calls or a stale clock/Play node do not establish paused playback.
+        let began = ProcessInfo.processInfo.systemUptime
+        repeat {
+            Thread.sleep(forTimeInterval: 0.18)
+            guard let latest = sample(), latest.paused else { return false }
+            low = min(low, latest.second)
+            high = max(high, latest.second)
+            if high - low > 1 { return false }
+            if ProcessInfo.processInfo.systemUptime - began >= 2.2 { return true }
+        } while true
+    }
+
+    @MainActor
+    private static func rotationMore(in app: XCUIApplication, sideways: Bool) -> XCUIElement? {
+        guard let state = rotationReading(in: app, sideways: sideways), state.paused else { return nil }
+        let timeline = state.timeline
+        let closeFrame: CGRect?
+        if sideways {
+            let close = rotationCandidates(["收起"], from: app.buttons, in: state.viewport)
+            guard close.count == 1, let frame = close.first?.frame else { return nil }
+            closeFrame = frame
+        } else {
+            // The upright handle is full width, not the landscape row anchor.
+            closeFrame = nil
+        }
+        let controls = rotationCandidates(["更多"], from: app.buttons, in: state.viewport).filter {
+            let f = $0.frame
+            guard f.midX > timeline.midX else { return false }
+            if let closeFrame {
+                return abs(f.midY - closeFrame.midY) <= 18 && closeFrame.midX < timeline.midX
+                    && f.midY < state.rowY - 16
+            }
+            return f.midY < timeline.midY - 8 && f.midY >= timeline.midY - 136
+        }
+        return liveRotationElement(controls)
+    }
+
+    @MainActor
+    private static func chooseRotation(_ title: String, in app: XCUIApplication, sideways: Bool) throws {
+        var more: XCUIElement?
+        XCTAssertTrue(eventually(for: 6) {
+            more = rotationMore(in: app, sideways: sideways)
+            return more != nil
+        }, "The current player viewport did not expose its enabled More control.")
+        let menu = try XCTUnwrap(more)
+        menu.tap()
+        var action: XCUIElement?
+        XCTAssertTrue(eventually(for: 5) {
+            guard let viewport = rotationViewport(in: app, sideways: sideways) else { return false }
+            let options = rotationCandidates([title], from: app.descendants(matching: .any), in: viewport)
+                .filter { $0.element.elementType == .button || $0.element.elementType == .menuItem }
+            action = liveRotationElement(options)
+            return action != nil
+        }, "The exact native rotation menu action was not hittable.")
+        try XCTUnwrap(action).tap()
     }
 
     @MainActor
