@@ -81,13 +81,15 @@ final class StartupSmokeTests: XCTestCase {
         }
         print("MOONGATE-XCUI: real player cover and seeded title witnessed.")
 
-        // The zoom source may leave a second Play/Pause and Forward in the
-        // accessibility tree underneath. Only the full row has Back.
-        let back = Self.fullRowButton("后退 10 秒", in: app, rowY: nil)
-        let clockReady = clock.exists
-        let knownFailure = failure.exists
-        guard let back, clockReady, !knownFailure else {
-            XCTFail("Full player row did not expose its Back control and clock. " + Self.playerRouteReceipt(
+        // Observe the real clock before additional transport queries use up
+        // the short clip's playing time. A Pause icon alone is not autoplay.
+        let autoplay = Self.clockAdvances(clock, in: app, within: 6)
+
+        // The mini-player can leave duplicate Play/Pause and Forward nodes.
+        // Only the full transport has Back. Reuse its measured frame; the
+        // two actual checked Forward presses below prove that control.
+        guard let back = Self.fullRowControl("后退 10 秒", in: app, rowY: nil) else {
+            XCTFail("The live full-player Back control was not available after the clock observation. " + Self.playerRouteReceipt(
                 app, collapse: collapse, title: title, clock: clock, failure: failure, rowY: nil))
             return
         }
@@ -95,16 +97,6 @@ final class StartupSmokeTests: XCTestCase {
         let play = { Self.fullRowButton("播放", in: app, rowY: rowY) }
         let pause = { Self.fullRowButton("暂停", in: app, rowY: rowY) }
         let forward = { Self.fullRowButton("前进 10 秒", in: app, rowY: rowY) }
-        let forwardReady = forward() != nil
-        guard forwardReady else {
-            XCTFail("Full player row did not expose its Forward control. " + Self.playerRouteReceipt(
-                app, collapse: collapse, title: title, clock: clock, failure: failure, rowY: rowY))
-            return
-        }
-
-        // Probe the real clock before any test tap other than opening the
-        // Library card. The initial pause icon can also mean it is preparing.
-        let autoplay = Self.clockAdvances(clock, in: app, within: 6)
         var pauseTarget = pause()
         if autoplay {
             print("MOONGATE-XCUI: automatic advancing clock confirmed before manual Play.")
@@ -230,13 +222,38 @@ final class StartupSmokeTests: XCTestCase {
 
     @MainActor
     private static func fullRowButton(_ label: String, in app: XCUIApplication, rowY: CGFloat?) -> XCUIElement? {
+        fullRowControl(label, in: app, rowY: rowY)?.element
+    }
+
+    @MainActor
+    private static func fullRowControl(
+        _ label: String, in app: XCUIApplication, rowY: CGFloat?
+    ) -> (element: XCUIElement, frame: CGRect)? {
         let matches = app.buttons.matching(
             NSPredicate(format: "label == %@", argumentArray: [label])
         ).allElementsBoundByAccessibilityElement
-        let hittable = matches.filter { element in
-            element.isHittable && (rowY.map { abs(element.frame.midY - $0) <= 18 } ?? true)
+        // Query AX hittability only after a single, nonempty frame matches
+        // this row; a disappearing/off-row zoom-source node can otherwise
+        // invalidate activation before the intended full-player node is read.
+        let rowMatches = matches.compactMap { element -> (element: XCUIElement, frame: CGRect)? in
+            let frame = element.frame
+            guard frame.width > 0, frame.height > 0, frame.width.isFinite, frame.height.isFinite,
+                  frame.midX.isFinite, frame.midY.isFinite,
+                  rowY.map({ abs(frame.midY - $0) <= 18 }) ?? true else { return nil }
+            return (element, frame)
         }
-        return hittable.count == 1 ? hittable[0] : nil
+        guard rowMatches.count == 1, let control = rowMatches.first, app.state == .runningForeground else { return nil }
+        let usableWindows = app.windows.allElementsBoundByAccessibilityElement.compactMap { window -> CGRect? in
+            let frame = window.frame
+            guard frame.width > 2, frame.height > 2, frame.width.isFinite, frame.height.isFinite,
+                  frame.minX.isFinite, frame.minY.isFinite else { return nil }
+            return frame.insetBy(dx: 1, dy: 1)
+        }
+        // Use the current app window for Back and the intended tap target,
+        // not the screen or the hidden zoom source. Ambiguity fails closed.
+        guard usableWindows.count == 1, usableWindows[0].contains(control.frame),
+              control.element.isEnabled, control.element.isHittable else { return nil }
+        return control
     }
 
     @MainActor
@@ -264,12 +281,22 @@ final class StartupSmokeTests: XCTestCase {
 
     @MainActor
     private static func clockAdvances(_ clock: XCUIElement, in app: XCUIApplication, within timeout: TimeInterval) -> Bool {
-        guard app.state == .runningForeground, let first = heardSecond(clock) else { return false }
-        let advanced = eventually(for: timeout) {
-            guard let next = heardSecond(clock) else { return false }
-            return next >= first + 2
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        var first: Int?
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            guard app.state == .runningForeground else { return false }
+            if let second = heardSecond(clock) {
+                if let first, second >= first + 2 {
+                    return app.state == .runningForeground && ProcessInfo.processInfo.systemUptime <= deadline
+                }
+                if first == nil { first = second }
+            }
+            // The just-mounted clock can be missing its duration briefly.
+            // Finding its first valid sample never renews the same budget.
+            let left = deadline - ProcessInfo.processInfo.systemUptime
+            if left > 0 { Thread.sleep(forTimeInterval: min(0.15, left)) }
         }
-        return advanced && app.state == .runningForeground
+        return false
     }
 
     @MainActor
