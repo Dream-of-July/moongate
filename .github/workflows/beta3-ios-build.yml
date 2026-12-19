@@ -21,7 +21,7 @@ jobs:
   iphone-simulator-build:
     name: iPhone Simulator compile (App + Widget)
     runs-on: macos-26
-    timeout-minutes: 36
+    timeout-minutes: 50
     steps:
       - name: Checkout public source
         uses: actions/checkout@v4
@@ -51,7 +51,8 @@ jobs:
             test -x "$bundle/$executable"
             echo "Verified compiled bundle: $(basename "$bundle")"
           done
-          echo 'App and Widget compiled; no simulator launch, device install, or release.'
+          echo 'App and Widget compiled; no simulator launch in this step.'
+          printf 'MOONGATE_IOS_SMOKE_DERIVED=%s\n' "$derived" >> "$GITHUB_ENV"
 
       - name: Run companion core and speech-asset XCTest regressions
         timeout-minutes: 12
@@ -81,3 +82,85 @@ jobs:
               raise SystemExit("No executed XCTest case for: " + ", ".join(missing))
           print(", ".join(f"{s}: {counts[s]}" for s in sorted(counts)))
           PY
+
+      - name: Assert normal companion first-run accessibility on a fresh simulator
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          state="$(mktemp -d "$RUNNER_TEMP/moongate-ios-smoke.XXXXXX")"
+          printf 'MOONGATE_IOS_SMOKE_STATE=%s\n' "$state" >> "$GITHUB_ENV"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'Checking startup at %s\n' "$GITHUB_SHA"
+          runtime="$(xcrun simctl list runtimes -j | python3 -c '
+          import json, sys
+          prefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
+          available = []
+          for row in json.load(sys.stdin)["runtimes"]:
+              identifier = row["identifier"]
+              if row["isAvailable"] and identifier.startswith(prefix):
+                  version = tuple(int(part) for part in row["version"].split("."))
+                  if version >= (26, 0):
+                      available.append((version, identifier))
+          if not available:
+              raise SystemExit("No existing iOS 26+ simulator runtime; not downloading one.")
+          print(max(available)[1])
+          ')"
+          type='com.apple.CoreSimulator.SimDeviceType.iPhone-17'
+          name="Moongate-Startup-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          uuid_re='^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$'
+          sim="$(xcrun simctl create "$name" "$type" "$runtime")"
+          [[ "$sim" =~ $uuid_re ]]
+          printf '%s\n' "$sim" > "$state/owned-simulator"
+
+          project=companion/iOS/MoongateCompanion.xcodeproj
+          derived="$MOONGATE_IOS_SMOKE_DERIVED"
+          destination="platform=iOS Simulator,id=$sim"
+          xcodebuild -project "$project" -scheme MoongateStartupSmoke \
+            -configuration Debug -sdk iphonesimulator -destination "$destination" \
+            -derivedDataPath "$derived" -disableAutomaticPackageResolution -skipPackageUpdates \
+            CODE_SIGNING_ALLOWED=NO build-for-testing
+          app="$derived/Build/Products/Debug-iphonesimulator/MoongateCompanion.app"
+          for bundle in "$app" "$app/PlugIns/DownloadWidget.appex"; do
+            executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Info.plist")"
+            test -x "$bundle/$executable"
+          done
+          shopt -s nullglob
+          plans=("$derived/Build/Products"/MoongateStartupSmoke_*.xctestrun)
+          if [[ ${#plans[@]} != 1 || ! -f "${plans[0]}" ]]; then
+            echo 'Expected exactly one freshly built StartupSmoke test configuration.' >&2
+            exit 1
+          fi
+          plan="${plans[0]}"
+          result="$state/Startup.xcresult"
+          developer="${DEVELOPER_DIR:-$(/usr/bin/xcode-select -p)}"
+          env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \
+            DEVELOPER_DIR="$developer" /usr/bin/xcodebuild test-without-building \
+            -xctestrun "$plan" -destination "$destination" -parallel-testing-enabled NO \
+            -only-testing:MoongateStartupUITests/StartupSmokeTests/testFreshInstallShowsWelcomeAndEmptyLibrary \
+            -resultBundlePath "$result"
+          xcrun xcresulttool get test-results summary --path "$result" | python3 -c '
+          import json, sys
+          result = json.load(sys.stdin)
+          fields = ("totalTestCount", "passedTests", "failedTests", "skippedTests")
+          counts = tuple(result.get(key) for key in fields)
+          if counts != (1, 1, 0, 0):
+              raise SystemExit("Expected one executed and passed startup test, with no skip or failure: " + repr(counts))
+          print("One normal-app XCUI first-run test passed; no device or network-isolation claim.")
+          '
+
+      - name: Delete only the simulator created by the startup smoke
+        if: ${{ always() }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          state="${MOONGATE_IOS_SMOKE_STATE:-}"
+          [[ -n "$state" && "$state" == "$RUNNER_TEMP"/moongate-ios-smoke.* && ! -L "$state" ]] || exit 0
+          receipt="$state/owned-simulator"
+          [[ -f "$receipt" && ! -L "$receipt" ]] || exit 0
+          IFS= read -r sim < "$receipt"
+          uuid_re='^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$'
+          [[ "$sim" =~ $uuid_re ]]
+          xcrun simctl shutdown "$sim" || true
+          xcrun simctl delete "$sim"
