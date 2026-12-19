@@ -304,6 +304,7 @@ final class PhoneSaver {
     @ObservationIgnored private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var activity: TransferActivity?
     @ObservationIgnored private var linkWatch: Task<Void, Never>?
+    @ObservationIgnored private var linkWatchID: UUID?
 
     func start(_ item: RemoteItem, model: AppModel) {
         discard()
@@ -490,25 +491,23 @@ final class PhoneSaver {
     }
 
     private func finish(_ state: State) {
+        stopWatchingLink()
         activity?.finish(success: state == .idle)
         activity = nil
         holdScreenAwake(false)
         holdBackgroundTime(false)
-        linkWatch?.cancel()
-        linkWatch = nil
         work = nil
         self.state = state
     }
 
     private func cancelWork() {
+        stopWatchingLink()
         activity?.finish(success: false)
         activity = nil
         work?.cancel()
         work = nil
         writer?.close()
         writer = nil
-        linkWatch?.cancel()
-        linkWatch = nil
         holdScreenAwake(false)
         holdBackgroundTime(false)
     }
@@ -528,14 +527,23 @@ final class PhoneSaver {
 
     /// The link went down: the copy cannot finish, so it says so at once.
     private func watchLink(_ model: AppModel) {
-        linkWatch?.cancel()
+        stopWatchingLink()
+        let owner = UUID()
+        linkWatchID = owner
         linkWatch = Task { [weak self, weak model] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(500))
-                guard let model else { return }
-                if !model.isOnline { self?.stop(Words.lost); return }
-            }
+            await SaveToPhone.watchLink(
+                waitForPoll: { try await Task.sleep(for: .milliseconds(500)) },
+                ownsWatch: { self?.linkWatchID == owner },
+                isOnline: { model?.isOnline },
+                onLost: { self?.stop(Words.lost) }
+            )
         }
+    }
+
+    private func stopWatchingLink() {
+        linkWatchID = nil
+        linkWatch?.cancel()
+        linkWatch = nil
     }
 
     /// The screen stays on while copying: a locked phone would stop it.

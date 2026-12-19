@@ -14,6 +14,22 @@ public enum SaveToPhone {
     /// fills it to the last byte.
     public static let spareBytes: Int64 = 200 * 1024 * 1024
 
+    /// Retiring a save also retires its polling task. A wait may finish just
+    /// as a newer save starts; never let that stale result stop its successor.
+    @MainActor
+    public static func watchLink(
+        waitForPoll: @MainActor () async throws -> Void,
+        ownsWatch: @MainActor () -> Bool,
+        isOnline: @MainActor () -> Bool?,
+        onLost: @MainActor () -> Void
+    ) async {
+        while !Task.isCancelled && ownsWatch() {
+            do { try await waitForPoll() } catch { return }
+            guard !Task.isCancelled, ownsWatch(), let online = isOnline() else { return }
+            guard online else { onLost(); return }
+        }
+    }
+
     /// The version to keep: the one the player would pick (the clean
     /// original, else the Mac's playback copy, else the burned copy), so
     /// the kept video plays as it does from the Mac, its subtitles drawn

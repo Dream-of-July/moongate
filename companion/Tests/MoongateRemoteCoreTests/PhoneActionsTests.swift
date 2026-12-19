@@ -214,6 +214,136 @@ final class ReprocessHandlerTests: XCTestCase {
 }
 
 final class SaveToPhoneTests: XCTestCase {
+    @MainActor
+    func testRetiredSaveLinkWatcherCannotFailTheNextSamePairSave() async throws {
+        // Cancellation during the wait, normal completion after cancellation,
+        // and a late callback whose owner was retired before its Task ended.
+        for (cancelTask, waitThrows) in [(true, true), (true, false), (false, false)] {
+            let polls = ControlledLinkPoll(), link = LinkObservation()
+            let owner = link.watchID
+            let watcher = Task { @MainActor in
+                defer { polls.done = true }
+                await SaveToPhone.watchLink(waitForPoll: polls.wait, ownsWatch: { link.isCurrent(owner) },
+                                            isOnline: link.isOnline, onLost: link.stop)
+            }
+            defer { watcher.cancel(); polls.release(.failure(CancellationError())) }
+            try await polls.waitUntilArmed()
+            let previousOwnerReads = link.ownerReads
+            if cancelTask { watcher.cancel() }
+            link.watchID = UUID()
+            link.currentSave = "replacement on the same pair"
+            link.online = false  // Transient route disruption, not the old watcher's decision.
+            polls.release(waitThrows ? .failure(CancellationError()) : .success(()))
+            try await polls.waitUntilDone()
+            await watcher.value
+            XCTAssertEqual(link.ownerReads - previousOwnerReads, cancelTask ? 0 : 1)
+            XCTAssertEqual(link.statusReads, 0, "A retired watcher must not sample the replacement's link.")
+            XCTAssertEqual(link.stopped, [], "Do not stop or clean up a newer attempt.")
+        }
+    }
+
+    @MainActor
+    func testCurrentSaveWatchSurvivesAnOnlineRouteSwitchAndReportsRealLossOnce() async throws {
+        let polls = ControlledLinkPoll(), link = LinkObservation()
+        let owner = link.watchID
+        let watcher = Task { @MainActor in
+            defer { polls.done = true }
+            await SaveToPhone.watchLink(waitForPoll: polls.wait, ownsWatch: { link.isCurrent(owner) },
+                                        isOnline: link.isOnline, onLost: link.stop)
+        }
+        defer { watcher.cancel(); polls.release(.failure(CancellationError())) }
+        try await polls.waitUntilArmed()
+        link.currentRoute = "Iroh"
+        polls.release(.success(()))
+        try await polls.waitUntilArmed()
+        XCTAssertEqual(link.observedRoutes, ["Iroh"])
+        XCTAssertTrue(link.stopped.isEmpty)
+        link.online = false
+        polls.release(.success(()))
+        try await polls.waitUntilDone()
+        await watcher.value
+        XCTAssertEqual(link.statusReads, 2)
+        XCTAssertEqual(link.stopped, ["first save"])
+    }
+
+    func testStockSaveLinksWatcherLifetimeToCancellationBeforeItCanStopTheCopy() throws {
+        let companion = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: companion.appendingPathComponent("iOS/MoongateCompanion/Views/SaveToPhoneSheet.swift"), encoding: .utf8)
+        let cancel = try XCTUnwrap(source.range(of: "private func cancelWork()"))
+        let following = try XCTUnwrap(source[cancel.upperBound...].range(of: "private func stop("))
+        XCTAssertTrue(source[cancel.upperBound..<following.lowerBound].contains("stopWatchingLink()"))
+        let finish = try XCTUnwrap(source.range(of: "private func finish(_ state: State)"))
+        XCTAssertTrue(source[finish.upperBound..<cancel.lowerBound].contains("stopWatchingLink()"))
+        let retire = try XCTUnwrap(source.range(of: "private func stopWatchingLink()"))
+        let invalidate = try XCTUnwrap(source[retire.upperBound...].range(of: "linkWatchID = nil"))
+        let abort = try XCTUnwrap(source[invalidate.upperBound...].range(of: "linkWatch?.cancel()"))
+        XCTAssertLessThan(invalidate.lowerBound, abort.lowerBound)
+        let watch = try XCTUnwrap(source.range(of: "private func watchLink(_ model: AppModel)"))
+        let next = try XCTUnwrap(source[watch.upperBound...].range(of: "private func holdScreenAwake"))
+        let route = source[watch.upperBound..<next.lowerBound]
+        XCTAssertTrue(route.contains("await SaveToPhone.watchLink("))
+        XCTAssertTrue(route.contains("ownsWatch: { self?.linkWatchID == owner }"))
+        XCTAssertTrue(route.contains("isOnline: { model?.isOnline }"))
+        XCTAssertTrue(route.contains("onLost: { self?.stop(Words.lost) }"))
+        XCTAssertFalse(route.contains("try? await Task.sleep"))
+    }
+
+    @MainActor
+    private final class LinkObservation {
+        var watchID = UUID()
+        var currentSave = "first save"
+        var currentRoute = "LAN"
+        var online = true
+        private(set) var ownerReads = 0
+        private(set) var observedRoutes: [String] = []
+        private(set) var stopped: [String] = []
+        var statusReads: Int { observedRoutes.count }
+
+        func isCurrent(_ owner: UUID) -> Bool {
+            ownerReads += 1
+            return owner == watchID
+        }
+
+        func isOnline() -> Bool? {
+            observedRoutes.append(currentRoute)
+            return online
+        }
+
+        func stop() { stopped.append(currentSave) }
+    }
+
+    @MainActor
+    private final class ControlledLinkPoll {
+        private var pending: CheckedContinuation<Void, Error>?
+        var done = false
+
+        func wait() async throws {
+            // Unlike Task.sleep this synthetic transport can still finish
+            // normally after the caller cancels. No clock or network needed.
+            try await withCheckedThrowingContinuation { pending = $0 }
+        }
+
+        func waitUntilArmed() async throws { try await waitUntil { pending != nil } }
+        func waitUntilDone() async throws { try await waitUntil { done } }
+
+        private func waitUntil(_ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+            while !condition() {
+                guard ContinuousClock.now < deadline else { throw LinkFixtureFailure.timedOut }
+                try await Task.sleep(for: .milliseconds(1))
+            }
+        }
+
+        private enum LinkFixtureFailure: Error { case timedOut }
+
+        func release(_ result: Result<Void, Error>) {
+            let continuation = pending
+            pending = nil
+            continuation?.resume(with: result)
+        }
+    }
+
     func testCompletedCopyCannotReplaceKeptBytesAfterPairingRetirement() throws {
         let started = SaveToPhone.PairingGeneration(UUID())
         let rePairedSameMac = SaveToPhone.PairingGeneration(UUID())
