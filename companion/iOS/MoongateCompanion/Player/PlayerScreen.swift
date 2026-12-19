@@ -98,6 +98,7 @@ private struct PlayerPage: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.verticalSizeClass) private var heightClass
     @State private var controlsVisible = true
@@ -114,6 +115,7 @@ private struct PlayerPage: View {
     /// (false). Rotation goes back to the phone once the screen has turned
     /// and the phone is held the same way, so it never flips straight back.
     @State private var lockedLandscape: Bool?
+    @State private var rotationRequest: UUID?
     /// The first tap of a possible double tap and whether the controls
     /// showed before it, so a double tap leaves them as they were.
     @State private var lastTap: (date: Date, controlsWereVisible: Bool)?
@@ -216,7 +218,16 @@ private struct PlayerPage: View {
             }
         }
         .onAppear { showControls() }
-        .onDisappear { hideTask?.cancel() }
+        .onDisappear {
+            pauseControlClock()
+            rotationRequest = nil
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, controlSurfaceActive { showControls() } else { pauseControlClock() }
+        }
+        .onChange(of: controller.isPictureInPictureActive) {
+            if controlSurfaceActive { showControls() } else { pauseControlClock() }
+        }
         .onChange(of: controller.intendsToPlay) { _, playing in
             if playing { scheduleHide() } else { showControls(autoHide: false) }
         }
@@ -428,6 +439,7 @@ private struct PlayerPage: View {
     /// double tap puts them back as they were before the first, so
     /// skipping never flips them.
     private func tapped() {
+        guard controlSurfaceActive else { return }
         // A tap reaching the picture means no menu is open (closing one
         // takes the tap), whatever the last word from the menus was.
         isMenuOpen = false
@@ -442,6 +454,7 @@ private struct PlayerPage: View {
     }
 
     private func skipFromDoubleTap(at location: CGPoint) {
+        guard controlSurfaceActive else { return }
         let forward = location.x > stageWidth / 2
         controller.skip(by: forward ? 10 : -10)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -455,6 +468,18 @@ private struct PlayerPage: View {
 
     // MARK: Controls visibility
 
+    private var controlSurfaceActive: Bool {
+        scenePhase == .active && !controller.isPictureInPictureActive &&
+            PlayerPresenter.shared.controller === controller
+    }
+
+    private func pauseControlClock() {
+        hideTask?.cancel()
+        hideTask = nil
+        isMenuOpen = false
+        lastTap = nil
+    }
+
     private func toggleControls() {
         if controlsVisible && controller.intendsToPlay && !voiceOver {
             hideControls()
@@ -465,11 +490,12 @@ private struct PlayerPage: View {
 
     private func hideControls() {
         hideTask?.cancel()
-        guard !voiceOver else { return }
+        guard controlSurfaceActive, !voiceOver else { return }
         withAnimation(fade) { controlsVisible = false }
     }
 
     private func showControls(autoHide: Bool = true) {
+        guard controlSurfaceActive else { return }
         if !controlsVisible { withAnimation(fade) { controlsVisible = true } }
         if autoHide { scheduleHide() } else { hideTask?.cancel() }
     }
@@ -486,10 +512,11 @@ private struct PlayerPage: View {
     /// VoiceOver is on (it needs them where it found them).
     private func scheduleHide() {
         hideTask?.cancel()
-        guard !voiceOver, !isMenuOpen else { return }
+        guard controlSurfaceActive, !voiceOver, !isMenuOpen else { return }
         hideTask = Task {
             try? await Task.sleep(for: Self.hideDelay)
-            guard !Task.isCancelled, controller.intendsToPlay, controller.scrubTime == nil,
+            guard !Task.isCancelled, controlSurfaceActive, !voiceOver,
+                  controller.intendsToPlay, controller.scrubTime == nil,
                   controller.failure == nil, !isMenuOpen else { return }
             withAnimation(fade) { controlsVisible = false }
         }
@@ -527,12 +554,22 @@ private struct PlayerPage: View {
     /// with the phone held the other way or rotation locked, then asks for
     /// the turn. When the system refuses, rotation goes back to the phone.
     private func rotate(to mask: UIInterfaceOrientationMask) {
-        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+        guard controlSurfaceActive, PlayerPresenter.shared.controller === controller,
+              let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive && $0.windows.contains(where: \.isKeyWindow) })
+        else { return }
+        let request = UUID()
+        rotationRequest = request
         lockedLandscape = mask.contains(.landscapeLeft) || mask.contains(.landscapeRight)
         OrientationLock.set(mask)
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
             Logger.player.error("Turning the player failed: \(error.localizedDescription, privacy: .public)")
-            Task { @MainActor in PlayerPage.releaseLock() }
+            Task { @MainActor in
+                guard rotationRequest == request, PlayerPresenter.shared.controller === controller else { return }
+                rotationRequest = nil
+                lockedLandscape = nil
+                PlayerPage.releaseLock()
+            }
         }
     }
 
@@ -540,10 +577,12 @@ private struct PlayerPage: View {
     /// and the phone agrees (or lies flat): turning the phone then works
     /// both ways again.
     private func releaseLockIfSettled(landscape: Bool) {
-        guard let locked = lockedLandscape, locked == landscape else { return }
+        guard controlSurfaceActive, PlayerPresenter.shared.controller === controller,
+              let locked = lockedLandscape, locked == landscape else { return }
         let device = UIDevice.current.orientation
         let agrees = device.isLandscape ? landscape : (device.isPortrait ? !landscape : true)
         guard agrees else { return }
+        rotationRequest = nil
         lockedLandscape = nil
         Self.releaseLock()
     }

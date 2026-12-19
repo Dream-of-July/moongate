@@ -645,7 +645,7 @@ final class PlayerController: NSObject {
     /// One Picture in Picture controller for the whole video; a screen shown
     /// again after a rotation or a restore hands it its new layer.
     func attach(_ layer: AVPlayerLayer) {
-        guard Self.offersPictureInPicture else { return }
+        guard !ended, Self.offersPictureInPicture else { return }
         guard AVPictureInPictureController.isPictureInPictureSupported() else {
             return PlaybackLog.note("画中画：这台设备不支持")
         }
@@ -665,16 +665,23 @@ final class PlayerController: NSObject {
         pip = controller
         pipObservation = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] c, _ in
             let possible = c.isPictureInPicturePossible
-            onMain {
-                if self?.isPictureInPicturePossible != possible { PlaybackLog.note("画中画：\(possible ? "可以开" : "不能开")") }
-                self?.isPictureInPicturePossible = possible
+            let identity = ObjectIdentifier(c)
+            onMain { [weak self] in
+                guard let self, self.ownsPictureInPicture(identity) else { return }
+                if self.isPictureInPicturePossible != possible { PlaybackLog.note("画中画：\(possible ? "可以开" : "不能开")") }
+                self.isPictureInPicturePossible = possible
             }
         }
     }
 
     func togglePictureInPicture() {
-        guard let pip else { return }
+        guard !ended, let pip else { return }
         pip.isPictureInPictureActive ? pip.stopPictureInPicture() : pip.startPictureInPicture()
+    }
+
+    private func ownsPictureInPicture(_ identity: ObjectIdentifier) -> Bool {
+        guard !ended, let pip else { return false }
+        return ObjectIdentifier(pip) == identity
     }
 
     // MARK: Items
@@ -1078,38 +1085,57 @@ final class PlayerController: NSObject {
 
 extension PlayerController: AVPictureInPictureControllerDelegate {
     nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
-        onMain { [weak self] in self?.showSubtitlesInPicture(true) }
+        let identity = ObjectIdentifier(controller)
+        onMain { [weak self] in
+            guard let self, self.ownsPictureInPicture(identity) else { return }
+            self.showSubtitlesInPicture(true)
+        }
     }
 
     nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
-        onMain { [weak self] in self?.showSubtitlesInPicture(false) }
+        let identity = ObjectIdentifier(controller)
+        onMain { [weak self] in
+            guard let self, self.ownsPictureInPicture(identity) else { return }
+            self.showSubtitlesInPicture(false)
+        }
     }
 
     nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
-        onMain { [weak self] in self?.isPictureInPictureActive = true }
+        let identity = ObjectIdentifier(controller)
+        onMain { [weak self] in
+            guard let self, self.ownsPictureInPicture(identity) else { return }
+            self.isPictureInPictureActive = true
+        }
     }
 
     nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        let identity = ObjectIdentifier(controller)
         onMain { [weak self] in
-            guard let self else { return }
+            guard let self, self.ownsPictureInPicture(identity) else { return }
             self.isPictureInPictureActive = false
             self.showSubtitlesInPicture(false)
             if let layer = self.pendingLayer {
                 self.pendingLayer = nil
                 self.pip?.contentSource = .init(playerLayer: layer)
             }
-            // Closed from the small window with the full player gone: done.
-            if PlayerPresenter.shared.controller !== self {
+            // If collapse raced with PiP startup, the mini player still
+            // owns this video. Stopping the small window does not stop it.
+            let presenter = PlayerPresenter.shared
+            if presenter.controller !== self, presenter.docked !== self {
                 self.end()
-                PlayerPresenter.shared.ended(self)
+                presenter.ended(self)
             }
         }
     }
 
     nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        let identity = ObjectIdentifier(controller)
         onMain { [weak self] in
-            if let self { PlayerPresenter.shared.restore(self) }
-            completionHandler(true)
+            guard let self, self.ownsPictureInPicture(identity) else {
+                completionHandler(false)
+                return
+            }
+            completionHandler(PlayerPresenter.shared.restore(self))
         }
     }
 }

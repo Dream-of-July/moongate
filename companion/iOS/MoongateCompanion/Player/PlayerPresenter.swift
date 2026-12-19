@@ -46,6 +46,7 @@ final class PlayerPresenter {
     /// The bar's zoom source.
     static let barZoomID = "now-playing-bar"
     @ObservationIgnored private var background: PlayerController?
+    @ObservationIgnored private var pendingCover: Task<Void, Never>?
     /// When the player screen last began to come up.
     @ObservationIgnored private var openedAt: Date?
     /// The player is still growing over the page: a second tap that lands
@@ -72,26 +73,34 @@ final class PlayerPresenter {
         if controller == nil {
             openedAt = Date()
             intoBarOnceCovered(next)
+        } else if controller !== next && !coversPage {
+            coverOnceUp(next)
         }
+        leaving = nil
         controller = next
     }
 
     private func intoBarOnceCovered(_ next: PlayerController) {
         openInBar = false
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.openingTime)
-            guard let self, self.controller === next else { return }
-            self.openInBar = true
-            self.coversPage = true
-        }
+        coversPage = false
+        coverOnceUp(next)
     }
 
     private func coverOnceUp(_ next: PlayerController) {
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.openingTime)
-            guard let self, self.controller === next else { return }
+        cancelCover()
+        let delay = UIAccessibility.isReduceMotionEnabled ? Duration.milliseconds(220) : Self.openingTime
+        pendingCover = Task { @MainActor [weak self, weak next] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, let next, self.controller === next else { return }
+            self.openInBar = true
             self.coversPage = true
+            self.pendingCover = nil
         }
+    }
+
+    private func cancelCover() {
+        pendingCover?.cancel()
+        pendingCover = nil
     }
 
     /// Long enough for the player to have grown over the page.
@@ -101,12 +110,14 @@ final class PlayerPresenter {
     /// (or in the small window, when that is up).
     func collapse() {
         guard let current = controller else { return }
+        cancelCover()
         leaving = current
         controller = nil
         if current.isPictureInPictureActive {
             background = current
         } else if #available(iOS 26.1, *) {
             docked = current
+            coversPage = false // the mini player now holds the tab bar
         } else {
             // No bar to keep it in.
             current.end()
@@ -116,6 +127,8 @@ final class PlayerPresenter {
 
     /// The player screen has gone.
     func screenDismissed() {
+        // An old dismissal cannot unlock the tabs under a replacement.
+        guard controller == nil else { return }
         leaving = nil
         coversPage = false
     }
@@ -127,6 +140,7 @@ final class PlayerPresenter {
         openedAt = Date()
         openInBar = true
         coverOnceUp(docked)
+        leaving = nil
         controller = docked
     }
 
@@ -150,6 +164,7 @@ final class PlayerPresenter {
     /// The player screen closed for good, at the end of the video.
     func close() {
         guard let current = controller else { return }
+        cancelCover()
         leaving = current
         controller = nil
         if current.isPictureInPictureActive {
@@ -161,13 +176,18 @@ final class PlayerPresenter {
     }
 
     /// Picture in Picture asked for the full player.
-    func restore(_ controller: PlayerController) {
-        guard self.controller == nil else { return }
-        // A late PiP restore must not resurrect a removed stream.
-        if controller.stream != nil, background !== controller, docked !== controller { return }
-        if background === controller { background = nil }
-        intoBarOnceCovered(controller)
-        self.controller = controller
+    func restore(_ candidate: PlayerController) -> Bool {
+        if controller === candidate { return true }
+        // Only the player we actually kept may reopen. This also covers
+        // local and paired files, not just removed online links.
+        guard controller == nil, background === candidate || docked === candidate else { return false }
+        if background === candidate { background = nil }
+        if docked === candidate { docked = nil }
+        leaving = nil
+        openedAt = Date()
+        intoBarOnceCovered(candidate)
+        controller = candidate
+        return true
     }
 
     /// The small window closed a video whose screen was already gone: let
