@@ -153,7 +153,7 @@ extension Conversation {
 
     /// Only label a cue when one speaker dominates. Never guess overlaps.
     static func speaker(_ turns: [Turn], from start: Double, to end: Double) -> Int? {
-        guard end > start else { return nil }
+        guard start.isFinite, end.isFinite, start >= 0, end > start else { return nil }
         var low = 0, high = turns.count
         while low < high {
             let mid = (low + high) / 2
@@ -162,11 +162,17 @@ extension Conversation {
         var scores = [Int:Double]()
         for turn in turns.dropFirst(low) {
             if turn.start >= end { break }
-            scores[turn.voice,default:0] += min(end,turn.end) - max(start,turn.start)
+            guard turn.voice >= 0, turn.start.isFinite, turn.end.isFinite, turn.end > turn.start else { continue }
+            let overlap = min(end, turn.end) - max(start, turn.start)
+            if overlap > 0 { scores[turn.voice, default: 0] += overlap }
         }
+        // Dominance among known fragments is not sufficient if those
+        // fragments cover only a sliver of the complete cue.
+        let duration = end - start
         guard let best = scores.max(by: { $0.value < $1.value }),
-              best.value >= min(0.22,(end-start)*0.5),
-              best.value >= scores.values.reduce(0,+)*0.7 else { return nil }
+              best.value >= min(0.22, duration * 0.5),
+              best.value >= duration * 0.25,
+              best.value >= scores.values.reduce(0, +) * 0.7 else { return nil }
         return best.key
     }
 
@@ -178,7 +184,7 @@ extension Conversation {
     }
 
     static func save(_ turns: [Turn], beside srt: URL) throws {
-        guard Set(turns.map(\.voice)).count > 1 else { return }
+        guard Set(turns.lazy.map(\.voice).filter { $0 >= 0 }).count > 1 else { return }
         let url = SubtitleDocument.sidecarURL(forTranslatedSubtitle:srt)
         let original = try Data(contentsOf:url)
         guard let doc = SubtitleDocument.decode(original) else { return }
