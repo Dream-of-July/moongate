@@ -266,6 +266,10 @@ final class AppModel {
                     client.close()
                     throw error
                 }
+                guard attemptInFlight == id, !Task.isCancelled else {
+                    client.close()
+                    return
+                }
                 guard hello.paired else {
                     client.close()
                     forgetLocally(becauseMacForgot: true)
@@ -279,10 +283,13 @@ final class AppModel {
                 }
                 adopt(client, hello: hello)
             } catch is CancellationError {
-            } catch let failure as RemoteFailure where failure.code == .notPaired {
-                forgetLocally(becauseMacForgot: true)
             } catch {
-                dropConnection(reason: Self.describe(error))
+                guard attemptInFlight == id, !Task.isCancelled else { return }
+                if let failure = error as? RemoteFailure, failure.code == .notPaired {
+                    forgetLocally(becauseMacForgot: true)
+                } else {
+                    dropConnection(reason: Self.describe(error))
+                }
             }
         }
     }

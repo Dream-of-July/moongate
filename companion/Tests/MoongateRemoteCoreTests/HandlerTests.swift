@@ -277,6 +277,28 @@ final class HandlerTests: XCTestCase {
         XCTAssertFalse(flights.begin(host: "B", task: "one"))
     }
 
+    func testRetiredPhoneConnectAttemptCannotDropOrForgetTheCurrentLink() throws {
+        let companion = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: companion.appendingPathComponent(
+            "iOS/MoongateCompanion/Model/AppModel.swift"
+        ), encoding: .utf8)
+        let attempt = try XCTUnwrap(source.range(of: "private func attempt(quietly: Bool)"))
+        let body = source[attempt.upperBound...]
+        let adopt = try XCTUnwrap(body.range(of: "private func adopt("))
+        let section = body[..<adopt.lowerBound]
+        let identity = "guard attemptInFlight == id, !Task.isCancelled else"
+        XCTAssertEqual(section.components(separatedBy: identity).count, 3)
+        let error = try XCTUnwrap(section.range(of: "} catch is CancellationError {"))
+        let errorPath = section[error.upperBound...]
+        let guardRange = try XCTUnwrap(errorPath.range(of: identity))
+        let forget = try XCTUnwrap(errorPath.range(of: "forgetLocally(becauseMacForgot: true)"))
+        let drop = try XCTUnwrap(errorPath.range(of: "dropConnection(reason: Self.describe(error))"))
+        XCTAssertLessThan(guardRange.lowerBound, forget.lowerBound)
+        XCTAssertLessThan(guardRange.lowerBound, drop.lowerBound)
+        XCTAssertTrue(errorPath.contains("failure.code == .notPaired"))
+    }
+
     func testOldControlJSONDecodesWithoutPaidFlag() throws {
         let data = Data(#"{"taskID":"t","action":"pause"}"#.utf8)
         let request = try RemoteJSON.decoder.decode(ControlRequest.self, from: data)
