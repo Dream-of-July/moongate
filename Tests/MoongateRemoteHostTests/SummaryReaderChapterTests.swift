@@ -7,13 +7,13 @@ final class SummaryReaderChapterTests: XCTestCase {
     func testMacLeadsBelongToEveryChapterBeforeOptionalFrames() throws {
         let source = try read("Sources/Moongate/Detail/SummarySheet.swift")
         let reader = try block(source, after: "struct SummaryReader: View {", before: "\n}\n")
-        let map = try block(reader, after: "ForEach(sections, id: \\.first)", before: "ForEach(sections.indices")
+        let map = try block(String(reader), after: "ForEach(sections, id: \\.first)", before: "ForEach(sections.indices")
         XCTAssertTrue(map.contains("Text(chapter.title).bold()"))
         XCTAssertTrue(map.contains("jump(section.first)"))
         XCTAssertFalse(map.contains("Text(chapter.lead)"))
         XCTAssertTrue(reader.contains(#"summary.overview != sections.compactMap(\.chapter).map(\.lead).joined(separator: "\n")"#))
 
-        let details = try block(reader, after: "ForEach(sections.indices", before: "@ViewBuilder private func jump")
+        let details = try block(String(reader), after: "ForEach(sections.indices", before: "@ViewBuilder private func jump")
         try checkLead(in: details, heading: ".accessibilityHeading(.h2)", optionalImage: "if frames.indices.contains(index)",
                       paragraphs: "ForEach(chapter.paragraphs.indices")
     }
@@ -28,7 +28,7 @@ final class SummaryReaderChapterTests: XCTestCase {
 
         let details = try block(source, after: "@ViewBuilder private func chapter(_ chapter: RemoteSummary.Chapter,",
                                 before: "private func label(")
-        try checkLead(in: details, heading: ".accessibilityAddTraits(.isHeader)", optionalImage: "if !chapter.jpeg.isEmpty",
+        try checkLead(in: details, heading: ".accessibilityAddTraits(.isHeader)", optionalImage: "if let picture = chapter.pictureReference(in: evidence), let image = UIImage(data: chapter.jpeg)",
                       paragraphs: "ForEach(chapter.paragraphs.indices")
         XCTAssertFalse(details.contains("summary.chapters.count == 1"))
     }

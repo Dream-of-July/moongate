@@ -91,7 +91,7 @@ final class StartupSmokeTests: XCTestCase {
                 app, collapse: collapse, title: title, clock: clock, failure: failure, rowY: nil))
             return
         }
-        let rowY = back.frame.midY
+        var rowY = back.frame.midY
         let play = { Self.fullRowButton("播放", in: app, rowY: rowY) }
         let pause = { Self.fullRowButton("暂停", in: app, rowY: rowY) }
         let forward = { Self.fullRowButton("前进 10 秒", in: app, rowY: rowY) }
@@ -183,6 +183,36 @@ final class StartupSmokeTests: XCTestCase {
         }
         XCTAssertGreaterThanOrEqual(seekFrom, 19)
 
+        // The movie is already paused at a proved, decoded seek destination.
+        // Go through the real tab accessory without risking the short clip
+        // reaching EOF while hosted accessibility queries settle.
+        XCTAssertTrue(collapse.isHittable)
+        collapse.tap()
+        XCTAssertTrue(collapse.waitForNonExistence(timeout: 6), "收起 did not dismiss the full player.")
+        var miniOpen: XCUIElement?
+        XCTAssertTrue(Self.eventually(for: 6) {
+            guard app.state == .runningForeground,
+                  library.isHittable, library.isSelected,
+                  app.navigationBars["资料库"].exists else { return false }
+            miniOpen = Self.pausedDockedTitle(clip, in: app, by: library)
+            return miniOpen != nil
+        }, "Library did not show the seeded clip in a paused mini-player.")
+        let openMiniPlayer = try XCTUnwrap(miniOpen)
+        openMiniPlayer.tap()
+        XCTAssertTrue(collapse.wait(for: \.isHittable, toEqual: true, timeout: 6),
+                      "Opening the mini-player did not present the full player.")
+        let reopenedBack = try XCTUnwrap(Self.fullRowButton("后退 10 秒", in: app, rowY: nil),
+                                        "The reopened player has no full transport row.")
+        rowY = reopenedBack.frame.midY
+        XCTAssertTrue(Self.eventually(for: 5) {
+            guard app.state == .runningForeground, !failure.exists, play() != nil,
+                  let seconds = Self.heardSecond(clock), abs(seconds - seekFrom) <= 1 else { return false }
+            return Self.barBand([1, 2, 0], near: pictureBand) != nil
+        }, "The reopened clip lost its paused position or previously decoded video phase.")
+        XCTAssertTrue(Self.staysPaused(clock: clock, playVisible: { play() != nil }, near: seekFrom),
+                      "The reopened clip did not stay paused.")
+        print("MOONGATE-XCUI: real paused clip docked and reopened at its decoded seek position.")
+
         let resume = try XCTUnwrap(play(), "The paused full player has no hittable Play.")
         resume.tap()
         XCTAssertTrue(Self.eventually(for: 5) { pause() != nil })
@@ -207,6 +237,29 @@ final class StartupSmokeTests: XCTestCase {
             element.isHittable && (rowY.map { abs(element.frame.midY - $0) <= 18 } ?? true)
         }
         return hittable.count == 1 ? hittable[0] : nil
+    }
+
+    @MainActor
+    private static func pausedDockedTitle(_ title: String, in app: XCUIApplication, by tab: XCUIElement) -> XCUIElement? {
+        // A Library card with the same title is not the mini-player.
+        // The real tab accessory is just over (or inline with) the tabs
+        // and has its own Play control to the right of the title.
+        let tabFrame = tab.frame
+        guard tabFrame.width >= 20, tabFrame.height >= 20 else { return nil }
+        let labels = app.buttons.matching(
+            NSPredicate(format: "label == %@", argumentArray: [title])
+        ).allElementsBoundByAccessibilityElement
+        let matches = labels.filter { element in
+            guard element.isHittable else { return false }
+            let frame = element.frame
+            guard frame.width >= 36, (22...76).contains(frame.height),
+                  frame.midY >= tabFrame.minY - 96, frame.midY <= tabFrame.maxY + 8,
+                  let play = fullRowButton("播放", in: app, rowY: frame.midY) else { return false }
+            let transport = play.frame
+            return transport.midX > frame.maxX - 8 && transport.minX < frame.maxX + 40
+                && fullRowButton("暂停", in: app, rowY: frame.midY) == nil
+        }
+        return matches.count == 1 ? matches[0] : nil
     }
 
     @MainActor
