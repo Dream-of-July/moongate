@@ -24,11 +24,26 @@ struct PhoneSettings: View {
     @AppStorage("localSpeech") private var enabled = false
     @AppStorage(SpeechJobs.preference) private var engine = ""
     @State private var status: AssetInventory.Status?
-    @State private var installing = false
+    @State private var speechInstall = SpeechAssetInstallGate()
+    @State private var speechMessage: String?
     @State private var message: String?
     @State private var install: TranslationSession.Configuration?
     @State private var guide = false
     @State private var translated = false
+
+    private struct SpeechProbe: Equatable {
+        let language: String
+        let engine: String
+    }
+
+    private struct SpeechProbeTask: Equatable {
+        let selection: SpeechProbe
+        let installing: Bool
+    }
+
+    private var installing: Bool { speechInstall.ticket != nil }
+    private var usesSystemSpeech: Bool { SpeechModel(rawValue: engine) == nil }
+    private var speechProbe: SpeechProbe { .init(language: language, engine: engine) }
 
     var body: some View {
         NavigationStack {
@@ -62,7 +77,7 @@ struct PhoneSettings: View {
                             .tint(.green)
                     } else if status == .supported {
                         Button("下载语音模型", systemImage: "arrow.down.circle") {
-                            Task { await check(download: true) }
+                            if speechInstall.begin(language: language) != nil { speechMessage = nil }
                         }
                     } else {
                         Text("系统识别不可用，可选 Whisper").foregroundStyle(.secondary)
@@ -81,14 +96,21 @@ struct PhoneSettings: View {
                         }
                     }
                 } header: { Text("本机字幕") } footer: {
+                    if let speechMessage { Text(speechMessage) }
                     if let message { Text(message) }
                 }
-                .task(id: language) {
+                .task(id: SpeechProbeTask(selection: speechProbe, installing: installing)) { [probe = speechProbe] in
+                    guard currentSpeechProbe(probe) else { return }
+                    status = nil
                     repeat {
-                        await check(download: false)
+                        await checkSpeechStatus(probe)
                         if status != .downloading { return }
                         try? await Task.sleep(for: .seconds(2))
                     } while !Task.isCancelled
+                }
+                .task(id: speechInstall.ticket?.id) { [ticket = speechInstall.ticket] in
+                    guard let ticket else { return }
+                    await installSpeechAsset(ticket)
                 }
                 .translationTask(install) { session in
                     do {
@@ -107,31 +129,67 @@ struct PhoneSettings: View {
             .sheet(isPresented: $guide) { WelcomeGuide(add: nil) }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(role: .close) { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button(role: .close) { close() } }
+            }
         }
         .tint(.primary)
-        .onChange(of: model.pairing != nil) { _, paired in if paired { dismiss() } }
+        .onChange(of: speechProbe) { _, next in
+            if !usesSystemSpeech || speechInstall.ticket?.language != next.language { speechInstall.revoke() }
+            speechMessage = nil
+        }
+        .onChange(of: model.pairing != nil) { _, paired in if paired { close() } }
+        .onDisappear { speechInstall.revoke() }
     }
 
-    private func check(download: Bool) async {
-        let id = language
-        message = nil
-        if download { installing = true } else { status = nil }
-        defer { if download { installing = false } }
-        guard SpeechTranscriber.isAvailable, let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: id)) else {
-            if id == language { status = .unsupported }
-            return
-        }
+    private func close() {
+        speechInstall.revoke()
+        dismiss()
+    }
+
+    private func currentSpeechProbe(_ probe: SpeechProbe) -> Bool {
+        !Task.isCancelled && usesSystemSpeech && !installing && speechProbe == probe
+    }
+
+    private func checkSpeechStatus(_ probe: SpeechProbe) async {
+        guard currentSpeechProbe(probe) else { return }
+        guard SpeechTranscriber.isAvailable else { status = .unsupported; return }
+        let locale = await SpeechTranscriber.supportedLocale(equivalentTo: .init(identifier: probe.language))
+        guard currentSpeechProbe(probe) else { return }
+        guard let locale else { status = .unsupported; return }
         let module = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
-        if download {
-            do {
-                let request = try await AssetInventory.assetInstallationRequest(supporting: [module])
-                try await request?.downloadAndInstall()
-            } catch { message = "语音模型下载未完成，请检查网络和储存空间。" }
+        let observed = await AssetInventory.status(forModules: [module])
+        guard currentSpeechProbe(probe) else { return }
+        status = observed
+    }
+
+    private func ownsSpeechInstall(_ ticket: SpeechAssetInstallGate.Ticket) -> Bool {
+        usesSystemSpeech && speechInstall.owns(ticket, language: language, cancelled: Task.isCancelled)
+    }
+
+    private func installSpeechAsset(_ ticket: SpeechAssetInstallGate.Ticket) async {
+        guard speechInstall.claim(ticket, language: language, cancelled: Task.isCancelled || !usesSystemSpeech) else { return }
+        defer { speechInstall.finish(ticket) }
+        guard SpeechTranscriber.isAvailable else { status = .unsupported; return }
+        let locale = await SpeechTranscriber.supportedLocale(equivalentTo: .init(identifier: ticket.language))
+        guard ownsSpeechInstall(ticket) else { return }
+        guard let locale else { status = .unsupported; return }
+        let module = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+        do {
+            let request = try await AssetInventory.assetInstallationRequest(supporting: [module])
+            guard ownsSpeechInstall(ticket) else { return }
+            try await request?.downloadAndInstall()
+        } catch {
+            guard ownsSpeechInstall(ticket) else { return }
+            speechMessage = "语音模型下载未完成，请检查网络和储存空间。"
         }
-        let current = await AssetInventory.status(forModules: [module])
-        guard id == language, !Task.isCancelled else { return }
-        status = current
-        if download && current == .installed { enabled = true }
+        guard ownsSpeechInstall(ticket) else { return }
+        let observed = await AssetInventory.status(forModules: [module])
+        guard ownsSpeechInstall(ticket) else { return }
+        status = observed
+        if observed == .installed {
+            speechMessage = nil
+            enabled = true
+        }
     }
 }
