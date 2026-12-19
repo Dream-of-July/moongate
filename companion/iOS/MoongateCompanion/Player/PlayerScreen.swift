@@ -306,23 +306,7 @@ private struct PlayerPage: View {
                     }
                     if !controller.isPreparing, controller.failure == nil, !controller.isPictureInPictureActive {
                         ForEach(Array(controller.screenLabels.enumerated()), id: \.offset) { _, label in
-                            let center = CGPoint(x: picture.minX + (label.x + label.width / 2) * picture.width,
-                                                 y: picture.minY + (label.y + label.height / 2) * picture.height)
-                            if shown.contains(center) {
-                                let w = min(shown.width, max(48, picture.width * label.width + 10))
-                                let h = min(shown.height, max(19, picture.height * label.height + 5))
-                                Text(verbatim: label.text)
-                                    .font(.system(size: max(11, picture.height * label.height * (label.text.contains("\n") ? 0.4 : 0.76)), weight: .semibold))
-                                    .lineLimit(2).minimumScaleFactor(0.7)
-                                    .multilineTextAlignment(.center)
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 4)
-                                    .frame(width: w, height: h)
-                                    .background(.black.opacity(0.8), in: .rect(cornerRadius: 4))
-                                    .position(x: min(shown.maxX - w/2, max(shown.minX + w/2, center.x)),
-                                              y: min(shown.maxY - h/2, max(shown.minY + h/2, center.y)))
-                                    .allowsHitTesting(false)
-                            }
+                            screenLabel(label, picture: picture, shown: shown)
                         }
                     }
                     SubtitleLayer(
@@ -399,6 +383,33 @@ private struct PlayerPage: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stageWidth = $0 }
+    }
+
+    @ViewBuilder
+    private func screenLabel(_ label: RemoteScreenLabel, picture: CGRect, shown: CGRect) -> some View {
+        let centerX = picture.minX + CGFloat(label.x + label.width / 2) * picture.width
+        let centerY = picture.minY + CGFloat(label.y + label.height / 2) * picture.height
+        let center = CGPoint(x: centerX, y: centerY)
+        if shown.contains(center) {
+            let labelHeight = picture.height * CGFloat(label.height)
+            let width = min(shown.width, max(48, picture.width * CGFloat(label.width) + 10))
+            let height = min(shown.height, max(19, labelHeight + 5))
+            let scale: CGFloat = label.text.contains("\n") ? 0.4 : 0.76
+            let pointSize = max(11, labelHeight * scale)
+            let x = min(shown.maxX - width / 2, max(shown.minX + width / 2, center.x))
+            let y = min(shown.maxY - height / 2, max(shown.minY + height / 2, center.y))
+            Text(verbatim: label.text)
+                .font(.system(size: pointSize, weight: .semibold))
+                .lineLimit(2)
+                .minimumScaleFactor(0.7)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 4)
+                .frame(width: width, height: height)
+                .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 4))
+                .position(x: x, y: y)
+                .allowsHitTesting(false)
+        }
     }
 
     /// The lowest the last subtitle line may sit: the Mac's 5 % margin, at
