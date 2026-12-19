@@ -188,22 +188,31 @@ jobs:
         shell: bash
         env:
           MOONGATE_IOS_SEEDED_CASE: playback
+          MOONGATE_IOS_SEEDED_PHASE: all
         run: &seeded_ui_run |
           set -euo pipefail
-          case "$MOONGATE_IOS_SEEDED_CASE" in
-            playback)
+          phase="${MOONGATE_IOS_SEEDED_PHASE:-all}"
+          case "$MOONGATE_IOS_SEEDED_CASE:$phase" in
+            playback:all)
               case_name=testSavedLocalClipActuallyPlays
               state_key=MOONGATE_IOS_KEPT_STATE
               ;;
-            rotation)
+            rotation:setup|rotation:xcui)
               case_name=testSavedLocalClipSurvivesNativeFullscreenRoundTrip
               state_key=MOONGATE_IOS_ROTATION_STATE
               ;;
             *) exit 2 ;;
           esac
-          state="$(mktemp -d "$RUNNER_TEMP/moongate-ios-kept.XXXXXX")"
-          printf '%s\n' "$MOONGATE_IOS_SEEDED_CASE" > "$state/test-kind"
-          printf '%s=%s\n' "$state_key" "$state" >> "$GITHUB_ENV"
+          if [[ "$phase" = xcui ]]; then
+            state="$MOONGATE_IOS_ROTATION_STATE"
+            [[ "$state" == "$RUNNER_TEMP"/moongate-ios-kept.* && ! -L "$state" ]]
+            [[ -f "$state/test-kind" && ! -L "$state/test-kind" && "$(cat "$state/test-kind")" = rotation ]]
+            [[ -f "$state/setup-ready" && ! -L "$state/setup-ready" ]]
+          else
+            state="$(mktemp -d "$RUNNER_TEMP/moongate-ios-kept.XXXXXX")"
+            printf '%s\n' "$MOONGATE_IOS_SEEDED_CASE" > "$state/test-kind"
+            printf '%s=%s\n' "$state_key" "$state" >> "$GITHUB_ENV"
+          fi
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           developer="${DEVELOPER_DIR:-$(/usr/bin/xcode-select -p)}"
           apple() {
@@ -211,9 +220,36 @@ jobs:
               DEVELOPER_DIR="$developer" "$@"
           }
           custody=companion/iOS/StartupUITests/kept_playback_ci.py
-          apple /usr/bin/xcrun swift companion/iOS/StartupUITests/MakeKeptPlaybackFixture.swift "$state"
+          timing_mark() {
+            [[ "$MOONGATE_IOS_SEEDED_CASE" = rotation ]] || return 0
+            python3 -I -c 'import sys, time; print("MOONGATE-ROTATION", sys.argv[1], "monotonic_ns=", time.monotonic_ns(), flush=True)' "$1"
+          }
+          rotation_budget() {
+            # 60-minute hosted job; pre-create and pre-test checks reserve
+            # best-effort cleanup time, never permission to run after an overrun.
+            python3 -I -c '
+          import sys, time
+          if sys.version_info < (3, 10):
+              raise SystemExit("Cross-process macOS monotonic clock is not available.")
+          elapsed = time.monotonic_ns() - int(sys.argv[1])
+          if not 0 <= elapsed < int(sys.argv[2]) * 60 * 1_000_000_000:
+              raise SystemExit("No monotonic reserve for the requested rotation phase.")
+          ' "${MOONGATE_IOS_JOB_BEGAN_NS:?No pre-checkout monotonic start.}" "$1"
+          }
+          setup_receipt() {
+            printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$sim"
+          }
+          if [[ "$phase" = xcui ]]; then
+            timing_mark xcui-phase-start
+            sim="$(apple /usr/bin/xcrun simctl list devices -j | python3 "$custody" identify "$state")"
+            test -n "$sim"
+            cmp -s "$state/setup-ready" <(setup_receipt)
+          else
+            timing_mark fixture-start
+            apple /usr/bin/xcrun swift companion/iOS/StartupUITests/MakeKeptPlaybackFixture.swift "$state"
+            timing_mark fixture-ready
 
-          runtime="$(apple /usr/bin/xcrun simctl list runtimes -j | python3 -c '
+            runtime="$(apple /usr/bin/xcrun simctl list runtimes -j | python3 -c '
           import json, sys
           prefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
           candidates = [(tuple(map(int, r["version"].split("."))), r["identifier"])
@@ -223,39 +259,31 @@ jobs:
               raise SystemExit("No existing iOS 26+ Simulator runtime; not downloading one.")
           print(max(candidates)[1])
           ')"
-          name="Moongate-Kept-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(/usr/bin/uuidgen)"
-          apple /usr/bin/xcrun simctl list devices -j > "$state/before.json"
-          if [[ "$MOONGATE_IOS_SEEDED_CASE" = rotation ]]; then
-            previous="$MOONGATE_IOS_KEPT_STATE"
-            [[ "$previous" == "$RUNNER_TEMP"/moongate-ios-kept.* && ! -L "$previous" ]]
-            [[ -f "$previous/test-kind" && ! -L "$previous/test-kind" && "$(cat "$previous/test-kind")" = playback ]]
-            [[ -f "$previous/owned-simulator" && ! -L "$previous/owned-simulator" ]]
-            IFS= read -r playback_sim < "$previous/owned-simulator"
-            uuid_re='^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$'
-            [[ "$playback_sim" =~ $uuid_re ]]
-            leftover="$(python3 "$custody" cleanup "$previous" < "$state/before.json")"
-            [[ -z "$leftover" ]]
-            # Reserve 18 minutes of the existing 60-minute job for an
-            # 8-minute test, 2-minute cleanup, and time outside user steps.
-            # This is best effort; abrupt runner termination cannot promise cleanup.
-            python3 -I -c '
-          import sys, time
-          if sys.version_info < (3, 10):
-              raise SystemExit("Cross-process macOS monotonic clock is not available.")
-          elapsed = time.monotonic_ns() - int(sys.argv[1])
-          if not 0 <= elapsed < 42 * 60 * 1_000_000_000:
-              raise SystemExit("No monotonic reserve for creating and cleaning the rotation simulator.")
-          ' "${MOONGATE_IOS_JOB_BEGAN_NS:?No pre-checkout monotonic start.}"
-          fi
-          printf '%s\n%s\n' "$runtime" "$name" > "$state/device-intent"
-          apple /usr/bin/xcrun simctl create "$name" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime" \
-            > "$state/owned-simulator"
-          sim="$(apple /usr/bin/xcrun simctl list devices -j | python3 "$custody" identify "$state")"
-          test -n "$sim"
-          IFS= read -r empty_sim < "$MOONGATE_IOS_SMOKE_STATE/owned-simulator"
-          [[ "$sim" != "$empty_sim" ]]
-          if [[ "$MOONGATE_IOS_SEEDED_CASE" = rotation ]]; then
-            [[ "$sim" != "$playback_sim" ]]
+            name="Moongate-Kept-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(/usr/bin/uuidgen)"
+            apple /usr/bin/xcrun simctl list devices -j > "$state/before.json"
+            if [[ "$MOONGATE_IOS_SEEDED_CASE" = rotation ]]; then
+              previous="$MOONGATE_IOS_KEPT_STATE"
+              [[ "$previous" == "$RUNNER_TEMP"/moongate-ios-kept.* && ! -L "$previous" ]]
+              [[ -f "$previous/test-kind" && ! -L "$previous/test-kind" && "$(cat "$previous/test-kind")" = playback ]]
+              [[ -f "$previous/owned-simulator" && ! -L "$previous/owned-simulator" ]]
+              IFS= read -r playback_sim < "$previous/owned-simulator"
+              uuid_re='^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$'
+              [[ "$playback_sim" =~ $uuid_re ]]
+              leftover="$(python3 "$custody" cleanup "$previous" < "$state/before.json")"
+              [[ -z "$leftover" ]]
+              rotation_budget 42
+            fi
+            printf '%s\n%s\n' "$runtime" "$name" > "$state/device-intent"
+            apple /usr/bin/xcrun simctl create "$name" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime" \
+              > "$state/owned-simulator"
+            sim="$(apple /usr/bin/xcrun simctl list devices -j | python3 "$custody" identify "$state")"
+            test -n "$sim"
+            IFS= read -r empty_sim < "$MOONGATE_IOS_SMOKE_STATE/owned-simulator"
+            [[ "$sim" != "$empty_sim" ]]
+            if [[ "$MOONGATE_IOS_SEEDED_CASE" = rotation ]]; then
+              [[ "$sim" != "$playback_sim" ]]
+            fi
+            timing_mark owned-simulator-ready
           fi
 
           derived="$MOONGATE_IOS_SMOKE_DERIVED"
@@ -267,26 +295,49 @@ jobs:
           plans=("$derived/Build/Products"/MoongateStartupSmoke_*.xctestrun)
           [[ ${#plans[@]} -eq 1 && -f "${plans[0]}" ]]
 
-          apple /usr/bin/xcrun simctl bootstatus "$sim" -b
-          apple /usr/bin/xcrun simctl install "$sim" "$product"
           check_fixture() {
             local data installed
             data="$(apple /usr/bin/xcrun simctl get_app_container "$sim" "$bundle" data)" || return 1
             installed="$(apple /usr/bin/xcrun simctl get_app_container "$sim" "$bundle" app)" || return 1
             python3 "$custody" "$1" "$state" "$sim" "$data" "$installed" "$product" "$HOME"
           }
-          check_fixture seed
+          if [[ "$phase" = xcui ]]; then
+            check_fixture verify
+            timing_mark pre-test-custody-verified
+          else
+            timing_mark simulator-boot-start
+            apple /usr/bin/xcrun simctl bootstatus "$sim" -b
+            timing_mark simulator-boot-ready
+            apple /usr/bin/xcrun simctl install "$sim" "$product"
+            timing_mark app-install-ready
+            check_fixture seed
+            timing_mark fixture-seed-ready
+            if [[ "$phase" = setup ]]; then
+              [[ ! -e "$state/setup-ready" && ! -L "$state/setup-ready" ]]
+              pending="$(mktemp "$state/.setup-ready.XXXXXX")"
+              setup_receipt > "$pending"
+              mv "$pending" "$state/setup-ready"
+              exit 0
+            fi
+          fi
 
           result="$state/$case_name.xcresult"
+          if [[ "$phase" = xcui ]]; then
+            [[ ! -e "$result" && ! -L "$result" ]]
+            rotation_budget 49
+          fi
           status=0
+          timing_mark xcodebuild-start
           apple /usr/bin/xcodebuild test-without-building \
             -xctestrun "${plans[0]}" -destination "platform=iOS Simulator,id=$sim" -parallel-testing-enabled NO \
             "-only-testing:MoongateStartupUITests/StartupSmokeTests/$case_name" \
             -resultBundlePath "$result" || status=$?
+          timing_mark xcodebuild-exit
           if ! check_fixture verify; then
             echo 'The exact simulator app and seed did not survive the ordinary XCUI installation.' >&2
             exit 1
           fi
+          timing_mark post-test-custody-verified
           if [[ "$status" -ne 0 ]]; then exit "$status"; fi
 
           apple /usr/bin/xcrun xcresulttool get test-results summary --path "$result" | python3 -c '
@@ -347,12 +398,23 @@ jobs:
           remaining="$(simctl list devices -j | python3 companion/iOS/StartupUITests/kept_playback_ci.py cleanup "$state")"
           [[ -z "$remaining" ]]
 
-      - name: Assert normal full-screen rotation on a third fresh simulator
+      - name: Prepare isolated simulator for normal full-screen rotation
+        id: rotation_setup
         if: ${{ !cancelled() && steps.startup.outcome == 'success' && steps.startup_cleanup.outcome == 'success' && steps.kept_cleanup.outcome == 'success' }}
-        timeout-minutes: 8
+        timeout-minutes: 6
         shell: bash
         env:
           MOONGATE_IOS_SEEDED_CASE: rotation
+          MOONGATE_IOS_SEEDED_PHASE: setup
+        run: *seeded_ui_run
+
+      - name: Assert normal full-screen rotation on the prepared simulator
+        if: ${{ !cancelled() && steps.rotation_setup.outcome == 'success' }}
+        timeout-minutes: 7
+        shell: bash
+        env:
+          MOONGATE_IOS_SEEDED_CASE: rotation
+          MOONGATE_IOS_SEEDED_PHASE: xcui
         run: *seeded_ui_run
 
       - name: Delete only the separate rotation simulator
