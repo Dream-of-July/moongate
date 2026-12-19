@@ -1,4 +1,5 @@
 
+import Foundation
 import XCTest
 @testable import Moongate
 
@@ -21,6 +22,17 @@ final class PlayerIdlePolicyTests: XCTestCase {
         XCTAssertEqual(sample(6, 25, picture: false), .unchanged)
         XCTAssertEqual(sample(6, 25, shown: true), .unchanged)
         XCTAssertEqual(sample(6, 25, hidden: true, keyboard: true), .show)
+    }
+
+    func testSoftwareIdleUsesOnlyTheReadyLayerPictureAndNotItsLetterbox() throws {
+        let view = CGRect(x: 0, y: 0, width: 800, height: 500)
+        let portrait = CGRect(x: 260, y: 0, width: 280, height: 500)
+        XCTAssertNil(SoftwareVideoView.transportRect(portrait, within: view, readyToDisplay: false))
+        let picture = try XCTUnwrap(SoftwareVideoView.transportRect(portrait, within: view, readyToDisplay: true))
+        XCTAssertTrue(picture.contains(CGPoint(x: 400, y: 240)))
+        XCTAssertFalse(picture.contains(CGPoint(x: 40, y: 240)), "The black pillar is not a software video hit")
+        XCTAssertNil(SoftwareVideoView.transportRect(.zero, within: view, readyToDisplay: true))
+        XCTAssertNil(SoftwareVideoView.transportRect(portrait.offsetBy(dx: 800, dy: 0), within: view, readyToDisplay: true))
     }
 
     func testInteractionRestartsClockButDoesNotOwnStockStyle() {

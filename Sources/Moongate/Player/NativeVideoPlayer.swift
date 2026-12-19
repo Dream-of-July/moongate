@@ -137,6 +137,9 @@ struct NativeVideoPlayer: NSViewRepresentable {
         private var inputMonitor: Any?
         private var idleTransportTimer: Timer?
         private var idleTransportPolicy = IdleTransportPolicy<NSPoint>()
+        /// This AVKit renderer lost its software overlay on a style change.
+        /// Do not keep trying to hide its controls and briefly blank the film.
+        private weak var softwareIdleRefused: SoftwareVideoRenderer?
         private var protectMouseDispatchUntil: TimeInterval = 0
 
         /// Only the stable player/coordinator owns auto-hide and wake. AVKit
@@ -183,15 +186,40 @@ struct NativeVideoPlayer: NSViewRepresentable {
             guard window.isKeyWindow, window.isVisible,
                   !window.isMiniaturized, window.attachedSheet == nil,
                   NSApplication.shared.isActive, !player.isHiddenOrHasHiddenAncestor,
-                  player.player === session.player, player.isReadyForDisplay, session.isPlaying,
-                  session.decodesInSoftware || player.player?.timeControlStatus == .playing else {
+                  let activePlayer = session.player, player.player === activePlayer, session.isPlaying else {
                 applyIdleTransport(idleTransportPolicy.resumeStock(isHidden: player.isIdleTransportHidden), to: player)
                 return
             }
 
+            let pictureInWindow: NSRect
+            let software: SoftwareVideoRenderer?
+            if session.decodesInSoftware {
+                // AVKit does not draw this track; neither its native picture
+                // rectangle nor its ready flag certifies the mounted image here.
+                guard !session.holdsPlaybackForPicture, session.heldSeekTarget == nil, activePlayer.rate > 0,
+                      let renderer = session.softwareRenderer, softwareIdleRefused !== renderer else {
+                    applyIdleTransport(idleTransportPolicy.resumeStock(isHidden: player.isIdleTransportHidden), to: player)
+                    return
+                }
+                guard let picture, picture.isDescendant(of: player),
+                      let rect = picture.transportPictureRect(for: renderer, in: window) else {
+                    if player.isIdleTransportHidden { softwareIdleRefused = renderer }
+                    applyIdleTransport(idleTransportPolicy.resumeStock(isHidden: player.isIdleTransportHidden), to: player)
+                    return
+                }
+                pictureInWindow = rect
+                software = renderer
+            } else {
+                guard player.isReadyForDisplay, activePlayer.timeControlStatus == .playing else {
+                    applyIdleTransport(idleTransportPolicy.resumeStock(isHidden: player.isIdleTransportHidden), to: player)
+                    return
+                }
+                pictureInWindow = player.convert(player.videoBounds, to: nil)
+                software = nil
+            }
+
             let at = window.mouseLocationOutsideOfEventStream
-            guard player.videoBounds.contains(player.convert(at, from: nil)),
-                  !PlayerWindowButtons.contains(at, in: window) else {
+            guard pictureInWindow.contains(at), !PlayerWindowButtons.contains(at, in: window) else {
                 applyIdleTransport(idleTransportPolicy.resumeStock(isHidden: player.isIdleTransportHidden), to: player)
                 return
             }
@@ -208,13 +236,27 @@ struct NativeVideoPlayer: NSViewRepresentable {
                 canCertifyPicture: player.canHideTransport(at: at),
                 chromeShown: chrome.controlsShown(isPlaying: true)
             )
-            applyIdleTransport(change, to: player)
+            applyIdleTransport(change, to: player, software: software)
         }
 
-        private func applyIdleTransport(_ change: IdleTransportPolicy<NSPoint>.Change, to player: PlayerVideoView) {
+        private func applyIdleTransport(_ change: IdleTransportPolicy<NSPoint>.Change, to player: PlayerVideoView,
+                                        software: SoftwareVideoRenderer? = nil) {
             switch change {
             case .unchanged: break
-            case .hide: player.setIdleTransportHidden(true)
+            case .hide:
+                player.setIdleTransportHidden(true)
+                // The public AVKit overlay can be replaced by a style change.
+                // If the owned display layer is no longer mounted, restore the
+                // native bar in this turn rather than leave a black picture.
+                if let software {
+                    guard let window = player.window, let picture, picture.isDescendant(of: player),
+                          picture.transportPictureRect(for: software, in: window) != nil else {
+                        softwareIdleRefused = software
+                        idleTransportPolicy.suspend()
+                        player.setIdleTransportHidden(false)
+                        return
+                    }
+                }
             case .show: player.setIdleTransportHidden(false)
             }
         }
@@ -308,6 +350,7 @@ struct NativeVideoPlayer: NSViewRepresentable {
             idleTransportTimer?.invalidate()
             idleTransportTimer = nil
             idleTransportPolicy.suspend()
+            softwareIdleRefused = nil
             protectMouseDispatchUntil = 0
         }
 
