@@ -472,6 +472,7 @@ final class PlayerController: NSObject {
         stream?.pause()
         player.pause()
         savePosition()
+        updateNowPlaying()
     }
 
     func togglePlay() { intendsToPlay ? pause() : play() }
@@ -1021,25 +1022,49 @@ final class PlayerController: NSObject {
         center.skipForwardCommand.preferredIntervals = [10]
         center.skipBackwardCommand.preferredIntervals = [10]
         commandTargets = [
-            center.playCommand.addTarget { [weak self] _ in self?.play(); return .success },
-            center.pauseCommand.addTarget { [weak self] _ in self?.pause(); return .success },
-            center.togglePlayPauseCommand.addTarget { [weak self] _ in self?.togglePlay(); return .success },
-            center.skipForwardCommand.addTarget { [weak self] _ in self?.skip(by: 10); return .success },
-            center.skipBackwardCommand.addTarget { [weak self] _ in self?.skip(by: -10); return .success },
-            center.changePlaybackPositionCommand.addTarget { [weak self] event in
-                guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-                self?.seek(to: event.positionTime)
-                return .success
-            },
+            bind(center.playCommand) { $0.play() },
+            bind(center.pauseCommand) { $0.pause() },
+            bind(center.togglePlayPauseCommand) { $0.togglePlay() },
+            bind(center.skipForwardCommand) { $0.skip(by: 10) },
+            bind(center.skipBackwardCommand) { $0.skip(by: -10) },
+            bind(center.changePlaybackPositionCommand),
         ]
+    }
+
+    nonisolated private func bind(
+        _ command: MPRemoteCommand,
+        action: (@MainActor (PlayerController) -> Void)? = nil
+    ) -> Any {
+        command.addTarget { [weak self] event in
+            guard let self else { return .noSuchContent }
+            if let action {
+                onMain { [weak self] in
+                    guard let self, !self.ended else { return }
+                    action(self)
+                }
+            } else {
+                guard let time = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime,
+                      time.isFinite, time >= 0 else { return .commandFailed }
+                onMain { [weak self] in
+                    guard let self, !self.ended else { return }
+                    self.seek(to: time)
+                }
+            }
+            return .success
+        }
     }
 
     private func updateNowPlaying() {
         guard !ended else { return }
+        let web = stream?.web != nil
+        let rawRate = Double(web ? rate : player.rate)
+        let advancing = wantsPlay && (web ? isPlaying : player.timeControlStatus == .playing)
+        let systemRate = advancing && !isPreparing && !isRecovering && pendingStart == nil
+            && rawRate.isFinite && rawRate > 0 ? rawRate : 0
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: item.title,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(stream?.web == nil ? player.rate : rate) : 0,
+            MPNowPlayingInfoPropertyPlaybackRate: systemRate,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
         ]
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
