@@ -47,6 +47,27 @@ struct HomeFocusMap: Equatable {
     /// The first stop: the picture's Play, or the first card.
     var first: HomeFocusTarget? { rows.first?.first }
 
+    /// An empty or attention-only collection has no Tab stop of its own.
+    /// Its native replacement buttons and accessibility group remain present.
+    var acceptsCollectionKeyboard: Bool { first != nil }
+
+    /// The current actionable selection. A pointer/keyboard transition or a
+    /// data update can outlive the old card until SwiftUI sends its callbacks.
+    func keyboardTarget(_ target: HomeFocusTarget?, ownsKeyboard: Bool) -> HomeFocusTarget? {
+        guard ownsKeyboard, let target, position(of: target) != nil else { return nil }
+        return target
+    }
+
+    /// A late Back must not take a newly used collection stop (or the
+    /// intentional blank pointer entry) or focus an inactive window.
+    func keyboardReturnTarget(
+        _ target: HomeFocusTarget, windowIsActive: Bool,
+        ownsKeyboard: Bool, focus: HomeFocusTarget?
+    ) -> HomeFocusTarget? {
+        guard windowIsActive, !ownsKeyboard || focus == target else { return nil }
+        return keyboardTarget(target, ownsKeyboard: true)
+    }
+
     func position(of target: HomeFocusTarget) -> (row: Int, column: Int)? {
         for (row, stops) in rows.enumerated() {
             if let column = stops.firstIndex(of: target) { return (row, column) }
@@ -91,15 +112,6 @@ struct HomeFocusMap: Equatable {
     func entry(keeping current: HomeFocusTarget?, byClick: Bool) -> HomeFocusTarget? {
         if let current, position(of: current) != nil { return current }
         return byClick ? nil : first
-    }
-
-    /// Back from a video's page: the keyboard comes back to the page only
-    /// when the page itself had it on the card that opened, never when the
-    /// page appears from the sidebar or a cleared search with a video
-    /// selected elsewhere, which would take the keyboard from them.
-    static func returnsKeyboard(focus: HomeFocusTarget?, selectedID: UUID?) -> Bool {
-        guard let focus, let selectedID else { return false }
-        return focus.id == selectedID
     }
 
     /// The row a video or link was on, for focus coming back to the page:
