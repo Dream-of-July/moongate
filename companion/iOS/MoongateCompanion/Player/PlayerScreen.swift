@@ -257,7 +257,8 @@ private struct PlayerPage: View {
             }
             .presentationBackground(Color.black)
         case let .summary(subtitles):
-            PhoneSummaryPage(item: controller.item, subtitles: subtitles, media: controller.summaryMedia, play: jump)
+            PhoneSummaryPage(item: controller.item, subtitles: subtitles, media: controller.summaryMedia,
+                             currentExportTrack: { controller.hasFullTranscript ? controller.subtitles : nil }, play: jump)
         }
     }
 

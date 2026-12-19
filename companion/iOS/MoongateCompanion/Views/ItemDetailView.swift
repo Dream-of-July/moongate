@@ -162,6 +162,7 @@ struct ItemDetailView: View {
             }
         }) {
             PhoneSummaryPage(item: item, subtitles: summaryTrack, media: model.downloads.videoURL(item.id) ?? docked?.summaryMedia,
+                             currentExportTrack: { summaryTrack },
                              play: model.canPlay(item) ? { seconds in
                 summarySeek = seconds
                 showingSummary = false

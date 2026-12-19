@@ -3,6 +3,7 @@ import MoongateRemoteKit
 import MoongateStream
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 extension AppModel {
     /// Mac may already have a summary even if its transcript hasn't arrived yet.
@@ -19,6 +20,8 @@ struct PhoneSummaryPage: View {
     /// remain readable in the transcript, never as a full-video summary.
     let subtitles: RemoteSubtitles?
     let media: URL?
+    /// Read the live selected track only when the reader is explicitly exported.
+    let currentExportTrack: @MainActor () -> RemoteSubtitles?
     let play: ((Double) -> Void)?
 
     @Environment(AppModel.self) private var model
@@ -35,6 +38,10 @@ struct PhoneSummaryPage: View {
     @State private var sourceHost: String?
     @State private var waiting = false
     @State private var offlineEdition = false
+    @State private var exportDocument: SummaryFileExport?
+    @State private var showingExporter = false
+    @State private var exportFailed = false
+    @State private var exportIssue = ""
 
     private var route: SummaryRoute { model.summaryRoute(item) }
 
@@ -97,15 +104,43 @@ struct PhoneSummaryPage: View {
             .navigationTitle("AI 总结")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if let result {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("存储总结", systemImage: "square.and.arrow.down") { prepareExport(result) }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(role: .close) { stop(); dismiss() }
                 }
             }
         }
+        .fileExporter(isPresented: $showingExporter, document: exportDocument, contentType: .zip,
+                      defaultFilename: "AI 总结") { outcome in
+            exportDocument = nil
+            if case .failure = outcome {
+                exportIssue = "未能写入文件，请重试。"
+                exportFailed = true
+            }
+        }
+        .alert("无法存储总结", isPresented: $exportFailed) {} message: {
+            Text(exportIssue)
+        }
         .task(id: attempt) { await readExisting() }
         .onChange(of: route) { if generation == nil && result == nil { attempt += 1 } }
         .onChange(of: model.pairing?.hostID) { if generation == nil && result == nil { attempt += 1 } }
         .onDisappear { stop() }
+    }
+
+    private func prepareExport(_ summary: RemoteSummary) {
+        do {
+            let snapshot = try SummaryMarkdown(title: item.title, summary: summary, selectedTrack: currentExportTrack())
+            exportDocument = SummaryFileExport(snapshot: snapshot)
+            showingExporter = true
+        } catch {
+            exportIssue = (error as? SummaryMarkdown.Failure) == .editionChanged
+                ? "字幕已更改，请重新打开总结。" : "总结过大，无法存储。"
+            exportFailed = true
+        }
     }
 
     private var editor: some View {
