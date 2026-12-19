@@ -11,6 +11,19 @@ enum NativeWindowTransportOwnership {
         guard visible, owner == window else { return nil }
         return changingFullScreen
     }
+
+    /// A Tab may wake after a resolved physical press even within the usual
+    /// pointer double-click window. It may not touch a pressed or transitioning view.
+    static func permitsStyleChange(pressedMouse: Bool, waitingForClick: Bool,
+                                   keyboardWake: Bool, windowTransition: Bool?) -> Bool {
+        !pressedMouse && (!waitingForClick || keyboardWake) && windowTransition == false
+    }
+
+    /// The key event itself still belongs to AppKit. This only permits a
+    /// synchronous reveal in the currently owned player.
+    static func permitsOwnerReveal(ownsVisibleWindow: Bool, ownsCurrentPlayer: Bool, menuOpen: Bool) -> Bool {
+        ownsVisibleWindow && ownsCurrentPlayer && !menuOpen
+    }
 }
 
 // Value-only idle ownership for the stable Mac AVKit coordinator.

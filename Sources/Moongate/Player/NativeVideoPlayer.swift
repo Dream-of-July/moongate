@@ -158,35 +158,46 @@ struct NativeVideoPlayer: NSViewRepresentable {
         private func syncIdleTransport(in player: PlayerVideoView, keyboardWake: Bool = false) {
             let now = ProcessInfo.processInfo.systemUptime
             guard let host = overlay, let session else {
-                player.setIdleTransportHidden(false)
+                if !keyboardWake { player.setIdleTransportHidden(false) }
                 return
             }
             let chrome = host.chrome
-            // Never replace AVKit's view nodes during a physical press, a click
-            // sequence AppKit is still resolving, or a native window transition.
-            guard let window = player.window, NSEvent.pressedMouseButtons == 0,
-                  now >= protectMouseDispatchUntil || keyboardWake,
-                  player.isWindowTransitioning?(window) == false else {
+            // A native control rebuild must pass this gate even for Tab;
+            // passing the unchanged key event through never needs permission.
+            guard let window = player.window,
+                  NativeWindowTransportOwnership.permitsStyleChange(
+                    pressedMouse: NSEvent.pressedMouseButtons != 0,
+                    waitingForClick: now < protectMouseDispatchUntil,
+                    keyboardWake: keyboardWake,
+                    windowTransition: player.isWindowTransitioning?(window)) else {
                 idleTransportPolicy.suspend()
                 return
             }
+            let ownsVisibleWindow = window.isKeyWindow && window.isVisible
+                && !window.isMiniaturized && window.attachedSheet == nil
+                && NSApplication.shared.isActive && !player.isHiddenOrHasHiddenAncestor
+            let activePlayer = session.player
+            let ownsCurrentPlayer = activePlayer != nil && player.player === activePlayer
+            let mayReveal = NativeWindowTransportOwnership.permitsOwnerReveal(
+                ownsVisibleWindow: ownsVisibleWindow, ownsCurrentPlayer: ownsCurrentPlayer,
+                menuOpen: chrome.menuIsOpen)
+            if keyboardWake {
+                // This may synchronously put AVKit's stock controls back for a
+                // manually hidden player. Do it before ordinary Tab traversal,
+                // but never before validating the current native owner above.
+                guard mayReveal else { return }
+                host.wakeForKeyboardNavigation()
+            }
             if chrome.pictureControlsHidden {
-                // Only accessibility can override manual hide here. The
-                // stable owner works even if AVKit detached the caption host.
+                // Only accessibility can override a remaining manual hide.
+                // The stable owner works even if AVKit detached the caption host.
                 idleTransportPolicy.suspend()
-                if window.isKeyWindow, window.isVisible,
-                   !window.isMiniaturized, window.attachedSheet == nil,
-                   NSApplication.shared.isActive, !player.isHiddenOrHasHiddenAncestor,
-                   let activePlayer = session.player, player.player === activePlayer, !chrome.menuIsOpen,
-                   NSWorkspace.shared.isVoiceOverEnabled {
+                if mayReveal, NSWorkspace.shared.isVoiceOverEnabled {
                     host.syncVoiceOver(true, restoreManualHidden: true)
                 }
                 return
             }
-            guard window.isKeyWindow, window.isVisible,
-                  !window.isMiniaturized, window.attachedSheet == nil,
-                  NSApplication.shared.isActive, !player.isHiddenOrHasHiddenAncestor,
-                  let activePlayer = session.player, player.player === activePlayer, session.isPlaying else {
+            guard ownsVisibleWindow, ownsCurrentPlayer, let activePlayer, session.isPlaying else {
                 applyIdleTransport(idleTransportPolicy.resumeStock(isHidden: player.isIdleTransportHidden), to: player)
                 return
             }
@@ -318,13 +329,9 @@ struct NativeVideoPlayer: NSViewRepresentable {
                 if keyCode == 48 && modifiers.intersection([.command, .control]).isEmpty && !isRepeat {
                     // Tab/Shift-Tab wakes the native controls without stealing focus traversal.
                     MainActor.assumeIsolated {
-                        guard let host = self?.overlay, let window = playerView?.window,
-                              eventWindow == ObjectIdentifier(window), window.isKeyWindow,
-                              window.attachedSheet == nil, !host.chrome.menuIsOpen else { return }
-                        host.wakeForKeyboardNavigation()
-                        if let stablePlayer = playerView as? PlayerVideoView {
-                            self?.syncIdleTransport(in: stablePlayer, keyboardWake: true)
-                        }
+                        guard let stablePlayer = playerView as? PlayerVideoView, let window = stablePlayer.window,
+                              eventWindow == ObjectIdentifier(window), window.isKeyWindow else { return }
+                        self?.syncIdleTransport(in: stablePlayer, keyboardWake: true)
                     }
                     return event
                 }

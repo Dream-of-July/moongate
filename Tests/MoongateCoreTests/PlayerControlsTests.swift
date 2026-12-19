@@ -249,6 +249,28 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertFalse(PlayerVideoView.isPlainPictureHit(nil, player: player, surface: picture, overlay: overlay))
     }
 
+    func testNativeTabRevealCannotBypassPressedPointerOrFullscreenOwner() {
+        let gate = NativeWindowTransportOwnership.self
+        // Tab/Shift-Tab may wake promptly once a press ended, without waiting
+        // out the pointer's re-click interval.
+        XCTAssertTrue(gate.permitsStyleChange(pressedMouse: false, waitingForClick: true,
+                                             keyboardWake: true, windowTransition: false))
+        XCTAssertFalse(gate.permitsStyleChange(pressedMouse: false, waitingForClick: true,
+                                              keyboardWake: false, windowTransition: false))
+        for transition in [nil, Optional(true), Optional(false)] {
+            XCTAssertFalse(gate.permitsStyleChange(pressedMouse: true, waitingForClick: false,
+                                                  keyboardWake: true, windowTransition: transition))
+        }
+        XCTAssertFalse(gate.permitsStyleChange(pressedMouse: false, waitingForClick: false,
+                                              keyboardWake: true, windowTransition: true))
+        XCTAssertFalse(gate.permitsStyleChange(pressedMouse: false, waitingForClick: false,
+                                              keyboardWake: true, windowTransition: nil))
+        XCTAssertTrue(gate.permitsOwnerReveal(ownsVisibleWindow: true, ownsCurrentPlayer: true, menuOpen: false))
+        XCTAssertFalse(gate.permitsOwnerReveal(ownsVisibleWindow: false, ownsCurrentPlayer: true, menuOpen: false))
+        XCTAssertFalse(gate.permitsOwnerReveal(ownsVisibleWindow: true, ownsCurrentPlayer: false, menuOpen: false))
+        XCTAssertFalse(gate.permitsOwnerReveal(ownsVisibleWindow: true, ownsCurrentPlayer: true, menuOpen: true))
+    }
+
     func testNativeChromePreservesMenuScrubKeyboardAndVoiceOverOwnership() {
         let chrome = PlayerChrome()
         let t = Date(timeIntervalSinceReferenceDate: 10)
