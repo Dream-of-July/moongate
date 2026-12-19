@@ -72,7 +72,7 @@ struct ControlsActivity {
 @Observable @MainActor final class PlayerReading {
     enum Page: Identifiable {
         case transcript(RemoteSubtitles)
-        case summary(RemoteSubtitles?)
+        case summary(RemoteSubtitles?, PlayerSummaryCaptionRoute?)
 
         var id: String {
             switch self {
@@ -84,6 +84,11 @@ struct ControlsActivity {
 
     var page: Page?
 
+    func showSummary(on controller: PlayerController) {
+        let track = controller.hasFullTranscript ? controller.subtitles : nil
+        page = .summary(track, PlayerSummaryCaptionRoute(controller, track: track))
+    }
+
     static func jump(to seconds: Double, on controller: PlayerController) {
         guard seconds.isFinite, seconds >= 0 else { return }
         // play() can reset a finished video to zero. Seek after that reset.
@@ -92,8 +97,48 @@ struct ControlsActivity {
     }
 }
 
+/// A caption jump within this already playing item, not a witness that
+/// the summary image came from this recording or that .original is raw media.
+@MainActor
+final class PlayerSummaryCaptionRoute {
+    private weak var item: AVPlayerItem?
+    private let identity: SummaryCaptionPlaybackIdentity
+
+    init?(_ controller: PlayerController, track: RemoteSubtitles?) {
+        guard let track, let edition = controller.transcript, edition.subtitles == track,
+              let item = Self.readyLocalItem(controller) else { return nil }
+        self.item = item
+        identity = .init(controller: ObjectIdentifier(controller), playerItem: ObjectIdentifier(item), edition: edition.id)
+    }
+
+    func destination(_ cue: RemoteSummary.CueReference, on controller: PlayerController) -> Double? {
+        guard let item, Self.readyLocalItem(controller) === item, let edition = controller.transcript,
+              controller.duration.isFinite, controller.duration > 0,
+              controller.intendsToPlay || controller.currentTime < controller.duration - 1 else { return nil }
+        let current = SummaryCaptionPlaybackIdentity(
+            controller: ObjectIdentifier(controller), playerItem: ObjectIdentifier(item), edition: edition.id
+        )
+        // The existing seek clips the last half-second. Don't promise a cue
+        // destination that would hit that clamp or the native item's endpoint.
+        let nativeEnd = item.duration.seconds
+        guard nativeEnd.isFinite, cue.start < nativeEnd else { return nil }
+        return identity.destination(for: cue, current: current, track: edition.subtitles,
+                                    lastSeekableTime: max(0, controller.duration - 0.5))
+    }
+
+    private static func readyLocalItem(_ controller: PlayerController) -> AVPlayerItem? {
+        guard PlayerPresenter.shared.controller === controller, controller.stream == nil,
+              controller.file.role == .original, !controller.isPreparing, controller.failure == nil,
+              controller.hasFullTranscript, let item = controller.player.currentItem, item.status == .readyToPlay,
+              let url = (item.asset as? AVURLAsset)?.url, url.isFileURL,
+              url == controller.summaryMedia else { return nil }
+        return item
+    }
+}
+
 private struct PlayerPage: View {
     @State private var reading = PlayerReading()
+    @State private var summaryOwnerMounted = false
     @Bindable var controller: PlayerController
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -217,8 +262,12 @@ private struct PlayerPage: View {
                 releaseLockIfSettled(landscape: landscape)
             }
         }
-        .onAppear { showControls() }
+        .onAppear {
+            summaryOwnerMounted = true
+            showControls()
+        }
         .onDisappear {
+            summaryOwnerMounted = false
             pauseControlClock()
             rotationRequest = nil
         }
@@ -256,10 +305,27 @@ private struct PlayerPage: View {
                     }
             }
             .presentationBackground(Color.black)
-        case let .summary(subtitles):
+        case let .summary(subtitles, route):
             PhoneSummaryPage(item: controller.item, subtitles: subtitles, media: controller.summaryMedia,
-                             currentExportTrack: { controller.hasFullTranscript ? controller.subtitles : nil }, play: jump)
+                             currentExportTrack: { controller.hasFullTranscript ? controller.subtitles : nil }, play: jump,
+                             pictureCaptionControl: route.map { route in
+                SummaryPictureCaptionControl(
+                    canJump: { pictureCaptionDestination($0, route: route) != nil },
+                    jump: { cue in
+                        guard let seconds = pictureCaptionDestination(cue, route: route) else { return }
+                        jump(seconds)
+                    }
+                )
+            })
         }
+    }
+
+    private func pictureCaptionDestination(
+        _ cue: RemoteSummary.CueReference, route: PlayerSummaryCaptionRoute
+    ) -> Double? {
+        guard summaryOwnerMounted, case let .summary(_, activeRoute)? = reading.page,
+              activeRoute === route else { return nil }
+        return route.destination(cue, on: controller)
     }
 
     private func jump(_ seconds: Double) {

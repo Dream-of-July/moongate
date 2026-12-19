@@ -53,6 +53,71 @@ final class SummaryEvidenceTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(RemoteSummary.self, from: JSONEncoder().encode(decoded)), decoded)
     }
 
+    func testPictureReferenceIsAProvenSubtitleHintNotTheArchivedClock() throws {
+        let active = track(cues)
+        let cue = try XCTUnwrap(RemoteSummary.CueReference(index: 1, cues: active.cues))
+        let note = try RemoteSummary(cueCount: 2, overview: "Notes", relations: [], chapters: [
+            .init(title: "Photo", lead: "Legacy note", seconds: 12.221, jpeg: Data([0xFF, 0xD8, 0xFF, 0xD9]),
+                  frameSeconds: 42.411, paragraphs: [], relations: [], pictureCue: cue),
+        ], sourceRevision: active.summaryRevision())
+        let chapter = try XCTUnwrap(note.chapters.first)
+        XCTAssertEqual(chapter.pictureReference(in: note.evidence(in: active)), .subtitleHint(cue))
+        XCTAssertNotEqual(chapter.frameSeconds, cue.start)
+
+        var changed = active
+        changed.cues[1].original = "Same clocks, different recording text"
+        XCTAssertEqual(chapter.pictureReference(in: note.evidence(in: changed)), .archive)
+        XCTAssertEqual(chapter.pictureReference(in: nil), .archive)
+        let textOnly = try XCTUnwrap(note.textOnly.chapters.first)
+        XCTAssertNil(textOnly.pictureReference(in: note.evidence(in: active)),
+                     "A requested cue without a picture grants no image action")
+        XCTAssertEqual(chapter.lead, "Legacy note")
+    }
+
+    func testCaptionActionIsExactForSameMountedRouteAndReplacedGenerationCannotBorrowIt() throws {
+        let active = track(cues)
+        let owner = NSObject(), otherOwner = NSObject(), native = NSObject(), replacement = NSObject()
+        let edition = UUID()
+        func identity(_ controller: NSObject, _ item: NSObject, _ revision: UUID? = nil) -> SummaryCaptionPlaybackIdentity {
+            .init(controller: ObjectIdentifier(controller), playerItem: ObjectIdentifier(item), edition: revision ?? edition)
+        }
+        let sealed = identity(owner, native)
+        let cue = try XCTUnwrap(RemoteSummary.CueReference(index: 1, cues: active.cues))
+        XCTAssertEqual(sealed.destination(for: cue, current: sealed, track: active, lastSeekableTime: 100), 12.221)
+        XCTAssertNil(sealed.destination(for: cue, current: nil, track: active, lastSeekableTime: 100))
+        XCTAssertNil(sealed.destination(for: cue, current: identity(owner, replacement), track: active, lastSeekableTime: 100))
+        XCTAssertNil(sealed.destination(for: cue, current: identity(otherOwner, native), track: active, lastSeekableTime: 100))
+        XCTAssertNil(sealed.destination(for: cue, current: identity(owner, native, UUID()), track: active, lastSeekableTime: 100))
+        XCTAssertNil(sealed.destination(for: cue, current: sealed, track: active, lastSeekableTime: 12.220))
+        XCTAssertNil(sealed.destination(for: cue, current: sealed, track: active, lastSeekableTime: .infinity))
+        var changed = active
+        changed.cues[1].end = 14.001
+        XCTAssertNil(sealed.destination(for: cue, current: sealed, track: changed, lastSeekableTime: 100))
+        let zero = track([.init(start: 1, end: 1, original: "Not a time span")])
+        let zeroCue = try XCTUnwrap(RemoteSummary.CueReference(index: 0, cues: zero.cues))
+        XCTAssertNil(sealed.destination(for: zeroCue, current: sealed, track: zero, lastSeekableTime: 100))
+    }
+
+    func testStockReaderDoesNotConvertSavedImageOrOCRClocksIntoPlaybackActions() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let ios = root.appendingPathComponent("iOS/MoongateCompanion")
+        let reader = try String(contentsOf: ios.appendingPathComponent("Views/PhoneSummaryPage.swift"), encoding: .utf8)
+        let player = try String(contentsOf: ios.appendingPathComponent("Player/PlayerScreen.swift"), encoding: .utf8)
+        let controls = try String(contentsOf: ios.appendingPathComponent("Player/PlayerControls.swift"), encoding: .utf8)
+        let stockChapter = try XCTUnwrap(reader.range(of: "private func chapter(_ chapter: RemoteSummary.Chapter,"))
+        let body = reader[stockChapter.upperBound...]
+        XCTAssertFalse(body.contains("chapter.frameSeconds"))
+        XCTAssertTrue(body.contains("chapter.pictureReference(in: evidence)"))
+        XCTAssertTrue(body.contains("jump(chapter.seconds)"))
+        XCTAssertTrue(body.contains(#"if paragraph.kind != "画面" { jump(paragraph.seconds) }"#))
+        XCTAssertTrue(reader.contains("guard summary.evidence(in: currentExportTrack())?.verified(ref) == ref else { return }"))
+        XCTAssertTrue(player.contains("Self.readyLocalItem(controller) === item"))
+        XCTAssertTrue(player.contains("summaryOwnerMounted, case let .summary(_, activeRoute)? = reading.page"))
+        XCTAssertTrue(player.contains("activeRoute === route"))
+        XCTAssertTrue(controls.contains("reading.showSummary(on: controller)"))
+    }
+
     func testWellShapedButWrongCueClockCannotBeClaimed() throws {
         let actual = track(cues)
         let note = try RemoteSummary(cueCount: 2, overview: "Example", relations: [], chapters: [],

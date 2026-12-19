@@ -12,6 +12,12 @@ extension AppModel {
     }
 }
 
+/// A separate subtitle action, never a jump to a frame's reported clock.
+struct SummaryPictureCaptionControl {
+    let canJump: @MainActor (RemoteSummary.CueReference) -> Bool
+    let jump: @MainActor (RemoteSummary.CueReference) -> Void
+}
+
 /// Opening the reader only looks up an existing edition. A model request
 /// starts exclusively from the confirmation button and never from a view task.
 struct PhoneSummaryPage: View {
@@ -23,6 +29,7 @@ struct PhoneSummaryPage: View {
     /// Read the live selected track only when the reader is explicitly exported.
     let currentExportTrack: @MainActor () -> RemoteSubtitles?
     let play: ((Double) -> Void)?
+    var pictureCaptionControl: SummaryPictureCaptionControl? = nil
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -49,7 +56,8 @@ struct PhoneSummaryPage: View {
         NavigationStack {
             Group {
                 if let result {
-                    SummaryReader(item: item, summary: result, subtitles: subtitles, play: play, offlineEdition: offlineEdition)
+                    SummaryReader(item: item, summary: result, subtitles: subtitles, play: play, offlineEdition: offlineEdition,
+                                  pictureCaptionControl: currentPictureCaptionControl(for: result))
                 } else if busyOnMac {
                     VStack(spacing: 12) {
                         ProgressView("Mac 正在生成总结…")
@@ -129,6 +137,18 @@ struct PhoneSummaryPage: View {
         .onChange(of: route) { if generation == nil && result == nil { attempt += 1 } }
         .onChange(of: model.pairing?.hostID) { if generation == nil && result == nil { attempt += 1 } }
         .onDisappear { stop() }
+    }
+
+    private func currentPictureCaptionControl(for summary: RemoteSummary) -> SummaryPictureCaptionControl? {
+        guard let control = pictureCaptionControl,
+              let active = summary.evidence(in: currentExportTrack()) else { return nil }
+        return SummaryPictureCaptionControl(
+            canJump: { ref in active.verified(ref) == ref && control.canJump(ref) },
+            jump: { ref in
+                guard summary.evidence(in: currentExportTrack())?.verified(ref) == ref else { return }
+                control.jump(ref)
+            }
+        )
     }
 
     private func prepareExport(_ summary: RemoteSummary) {
@@ -324,6 +344,7 @@ private struct SummaryReader: View {
     let subtitles: RemoteSubtitles?
     let play: ((Double) -> Void)?
     var offlineEdition = false
+    var pictureCaptionControl: SummaryPictureCaptionControl? = nil
     @Environment(AppModel.self) private var model
 
     @ViewBuilder private var syncNote: some View {
@@ -399,20 +420,39 @@ private struct SummaryReader: View {
         if !chapter.lead.isEmpty {
             Text(chapter.lead).font(.title3).textSelection(.enabled)
         }
-        if !chapter.jpeg.isEmpty, let image = UIImage(data: chapter.jpeg) {
+        if let picture = chapter.pictureReference(in: evidence), let image = UIImage(data: chapter.jpeg) {
             Image(uiImage: image).resizable().scaledToFit()
                 .clipShape(.rect(cornerRadius: 12))
                 .accessibilityLabel(chapter.title)
-                .overlay(alignment: .bottomTrailing) {
-                    jump(chapter.frameSeconds)
-                        .padding(.horizontal, 10).background(.regularMaterial, in: Capsule()).padding(10)
+
+            switch picture {
+            case .archive:
+                Text("存档截图，取帧时间未核实。").font(.caption).foregroundStyle(.secondary)
+            case .subtitleHint(let cue):
+                HStack(spacing: 8) {
+                    Text("截图参考：\(summaryCitationLabel(cue))（不是取帧时间）")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let pictureCaptionControl, pictureCaptionControl.canJump(cue) {
+                        Button {
+                            pictureCaptionControl.jump(cue)
+                        } label: {
+                            Image(systemName: "play.fill")
+                                .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("跳到字幕")
+                    }
                 }
+            }
         }
         ForEach(chapter.paragraphs.indices, id: \.self) { i in
             let paragraph = chapter.paragraphs[i]
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    jump(paragraph.seconds)
+                    // OCR prose stays readable, without claiming a playback
+                    // clock from an unproven screenshot.
+                    if paragraph.kind != "画面" { jump(paragraph.seconds) }
                     Text(label(paragraph.kind)).font(.subheadline).foregroundStyle(.secondary)
                 }
                 if let cue = evidence?.verified(paragraph.evidence, reportedStart: paragraph.seconds) {

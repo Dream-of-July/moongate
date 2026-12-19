@@ -40,3 +40,43 @@ extension RemoteSummary {
         return .init(cues: track.cues)
     }
 }
+
+extension RemoteSummary.Chapter {
+    /// Image presence and a subtitle hint are distinct from the time an image
+    /// was actually generated. Legacy and paired metadata cannot attest a frame clock.
+    public enum PictureReference: Equatable, Sendable {
+        case archive
+        case subtitleHint(RemoteSummary.CueReference)
+    }
+
+    public func pictureReference(in evidence: RemoteSummary.EvidenceContext?) -> PictureReference? {
+        guard !jpeg.isEmpty else { return nil }
+        guard let hint = evidence?.verified(pictureCue) else { return .archive }
+        return .subtitleHint(hint)
+    }
+}
+
+/// In-memory identity of an already mounted playback route, never archived
+/// or transferred. The UI must first establish that these native objects
+/// are still current and that the summary's selected subtitle digest agrees.
+public struct SummaryCaptionPlaybackIdentity: Equatable, Sendable {
+    private let controller: ObjectIdentifier
+    private let playerItem: ObjectIdentifier
+    private let edition: UUID
+
+    public init(controller: ObjectIdentifier, playerItem: ObjectIdentifier, edition: UUID) {
+        self.controller = controller
+        self.playerItem = playerItem
+        self.edition = edition
+    }
+
+    public func destination(
+        for cue: RemoteSummary.CueReference, current: Self?, track: RemoteSubtitles,
+        lastSeekableTime: Double
+    ) -> Double? {
+        guard current == self, lastSeekableTime.isFinite, cue.end > cue.start,
+              cue.start <= lastSeekableTime,
+              RemoteSummary.CueReference(index: cue.index, cues: track.cues) == cue else { return nil }
+        return cue.start
+    }
+}

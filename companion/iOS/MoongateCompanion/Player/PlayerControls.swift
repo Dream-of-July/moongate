@@ -131,7 +131,7 @@ struct MoreMenu: View {
         }
         if BetaFeatures.videoSummary, controller.hasFullTranscript || model.offersSummary(for: item) {
             documents.append(UIAction(title: "AI 总结", image: UIImage(systemName: "text.document")) { _ in
-                reading.page = .summary(controller.hasFullTranscript ? controller.subtitles : nil)
+                reading.showSummary(on: controller)
             })
         }
         if !documents.isEmpty { elements.append(UIMenu(options: .displayInline, children: documents)) }
