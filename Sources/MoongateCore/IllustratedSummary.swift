@@ -162,6 +162,7 @@ public struct IllustratedSummary: Codable, Equatable, Sendable {
     /// cannot supply a file path, an HTML tag or an image reference.
     public func export(
         to folder: URL, title: String, sourceNote: String, document: SubtitleDocument,
+        subtitleCueLabel: String = "Subtitle cue",
         label: (VideoSummary.Paragraph.Kind) -> String
     ) throws {
         try validate(document)
@@ -173,45 +174,103 @@ public struct IllustratedSummary: Codable, Equatable, Sendable {
         let images = staging.appendingPathComponent("images", isDirectory: true)
         try fm.createDirectory(at: images, withIntermediateDirectories: false)
         let chapters = summary.sections.filter { $0.chapter != nil }
-        var lines = ["# " + Self.plain(title), Self.plain(sourceNote), Self.plain(summary.overview)]
+        let cueLabel = Self.plain(subtitleCueLabel)
+        func cite(_ number: Int) -> String {
+            "\(cueLabel) #\(number) · \(clock(number, document))"
+        }
+        var lines = ["# " + Self.plain(title), Self.plain(sourceNote), Self.prose(summary.overview)]
         for section in chapters {
             guard let chapter = section.chapter else { continue }
-            lines.append("**\(clock(section.first, document))  \(Self.plain(chapter.title))**  \n\(Self.plain(chapter.lead))")
+            lines.append("**\(cite(section.first))  \(Self.plain(chapter.title))**\n\n\(Self.prose(chapter.lead))")
         }
-        lines.append(Self.relations(summary.diagram))
+        lines.append(Self.relations(summary.diagram, cite: cite))
         for (index, section) in chapters.enumerated() {
             guard let chapter = section.chapter else { continue }
             let name = "frame-\(index + 1).jpg"
             try frames[index].write(to: images.appendingPathComponent(name))
-            lines.append("## \(clock(section.first, document))  \(Self.plain(chapter.title))")
-            lines.append("![\(clock(chapter.frameCue, document))](images/\(name))")
+            lines.append("## \(cite(section.first))  \(Self.plain(chapter.title))")
+            // v1 stores the chosen cue but not the decoded presentation time.
+            // Keep the image and label its caption anchor, never a made-up PTS.
+            let frameAnchor = cite(chapter.frameCue)
+            lines.append("![\(frameAnchor)](images/\(name))\n\n_\(frameAnchor)_")
             for paragraph in chapter.paragraphs {
-                lines.append("**\(clock(paragraph.cue, document)) · \(Self.plain(label(paragraph.kind)))**  \n\(Self.plain(paragraph.text))")
+                lines.append("**\(cite(paragraph.cue)) · \(Self.plain(label(paragraph.kind)))**\n\n\(Self.prose(paragraph.text))")
             }
-            if let diagram = chapter.diagram { lines.append(Self.relations(diagram)) }
+            if let diagram = chapter.diagram { lines.append(Self.relations(diagram, cite: cite)) }
         }
         try lines.joined(separator: "\n\n").write(to: staging.appendingPathComponent("summary.md"), atomically: true, encoding: .utf8)
         try fm.moveItem(at: staging, to: folder)
     }
 
     private static func plain(_ value: String) -> String {
-        value.split(whereSeparator: \.isNewline).joined(separator: " ")
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: #"([\\\x60*_{}\[\]()#+.!|~-])"#, with: #"\\$1"#, options: .regularExpression)
+        escape(value.split(whereSeparator: \.isNewline).joined(separator: " "))
     }
 
-    private static func relations(_ diagram: VideoSummary.Diagram) -> String {
+    private static func escape(_ value: String) -> String {
+        value.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            // Keep meaningful URL/math text, not bare autolinks or TeX.
+            .replacingOccurrences(of: #"([\\\x60*_{}\[\]()#+.!|~$-])"#, with: #"\\$1"#, options: .regularExpression)
+            .replacingOccurrences(of: ":", with: "&#58;")
+    }
+
+    /// Preserve line breaks and balanced fenced code, without treating saved
+    /// prose as arbitrary Markdown. Math remains readable literal text.
+    private static func prose(_ value: String) -> String {
+        let input = value.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+        let tick = Character("\u{60}")
+        func marker(_ line: String) -> (length: Int, language: String) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let length = trimmed.prefix { $0 == tick }.count
+            return (length, String(trimmed.dropFirst(length)).trimmingCharacters(in: .whitespaces))
+        }
+        var output: [String] = []
+        var text: [String] = []
+        func flush() {
+            guard !text.isEmpty else { return }
+            output.append(text.map(escape).joined(separator: "  \n"))
+            text.removeAll(keepingCapacity: true)
+        }
+        var index = 0
+        while index < input.count {
+            let open = marker(input[index])
+            let cleanLanguage = open.language.utf8.count <= 24 && open.language.utf8.allSatisfy {
+                (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [43, 45, 95].contains($0)
+            }
+            guard open.length >= 3, cleanLanguage, let end = input.indices.dropFirst(index + 1).first(where: {
+                let shut = marker(input[$0]); return shut.length >= open.length && shut.language.isEmpty
+            }) else {
+                text.append(input[index]); index += 1; continue
+            }
+            flush()
+            let code = input[(index + 1)..<end].joined(separator: "\n")
+            var longest = 0
+            var run = 0
+            for char in code {
+                run = char == tick ? run + 1 : 0
+                longest = max(longest, run)
+            }
+            let fence = String(repeating: String(tick), count: max(3, longest + 1))
+            output.append(fence + open.language + "\n" + code + "\n" + fence)
+            index = end + 1
+        }
+        flush()
+        return output.joined(separator: "\n\n")
+    }
+
+    private static func relations(_ diagram: VideoSummary.Diagram, cite: (Int) -> String) -> String {
         diagram.edges.map { edge in
-            "- \(plain(diagram.nodes[edge.from - 1])) → \(plain(edge.label)) → \(plain(diagram.nodes[edge.to - 1]))"
+            let evidence = edge.cue.map { " (\(cite($0)))" } ?? ""
+            return "- \(plain(diagram.nodes[edge.from - 1])) → \(plain(edge.label)) → \(plain(diagram.nodes[edge.to - 1]))\(evidence)"
         }.joined(separator: "\n")
     }
 
     private func clock(_ number: Int, _ document: SubtitleDocument) -> String {
-        let seconds = document.cues[number - 1].start
-        guard seconds >= 0, seconds < Double(Int.max) else { return "–" }
-        let t = Int(seconds)
-        return String(format: "%02ld:%02ld:%02ld", t / 3600, t / 60 % 60, t % 60)
+        guard let seconds = VideoSummary.timestamp(for: number, in: document), seconds < 3_155_760_000
+        else { return "–" }
+        let ms = Int64((seconds * 1_000).rounded())
+        let t = ms / 1_000
+        return String(format: "%02lld:%02lld:%02lld.%03lld", t / 3600, t / 60 % 60, t % 60, ms % 1_000)
     }
 }

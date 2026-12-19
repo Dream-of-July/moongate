@@ -162,8 +162,13 @@ struct SummarySheet: View {
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let folder = panel.url else { return }
         do {
+            let cueLabel: String = switch localizer.resolved {
+            case .en: "Subtitle cue"
+            case .zhHans: "字幕位置"
+            case .zhHant: "字幕位置"
+            }
             try book.export(to: folder, title: title, sourceNote: localizer.t(L.Summary.source, document.cues.count),
-                            document: document) { localizer.t($0.labelKey) }
+                            document: document, subtitleCueLabel: cueLabel) { localizer.t($0.labelKey) }
             NSWorkspace.shared.activateFileViewerSelecting([folder.appendingPathComponent("summary.md")])
         } catch { exportFailed = true }
     }
