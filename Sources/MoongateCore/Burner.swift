@@ -423,17 +423,26 @@ public struct FFmpegBurner: SubtitleBurner {
             ))
         }
         progress(1)
+        return try Self.publishCompletedVideo(
+            produced, beside: video, tag: outputTag ?? CoreL10n.t(L.Queue.subtitleVersionTag), control: control
+        )
+    }
 
-        // 6. 移到视频同目录："<原名>（字幕版）.mp4"，重名时加 " 2"、" 3"…
+    /// Publish only this attempt's private completed output. This cannot undo
+    /// a concurrent Stop that arrives after the final synchronous checkpoint.
+    static func publishCompletedVideo(_ produced: URL, beside video: URL, tag: String, control: TaskControlToken?) throws -> URL {
+        // Move beside the video; retain the existing space-separated collision suffix.
         let stem = video.deletingPathExtension().lastPathComponent
         let directory = video.deletingLastPathComponent()
-        let tag = outputTag ?? CoreL10n.t(L.Queue.subtitleVersionTag)
-        // 空格分隔以保留「<原名>（字幕版） 2.mp4」的既有观感（与 -<n> 的 sidecar 命名有意不同）。
         let destination = UniqueFilename.url(
             in: directory, stem: "\(stem)\(tag)", ext: "mp4", separator: " "
         )
+        // An encoder can exit successfully even after the queue has stopped.
+        // Keep its bytes in the private temporary directory in that case.
+        if control?.isCancelled == true { throw MoongateError.cancelled }
+        try Task.checkCancellation()
         do {
-            try fm.moveItem(at: produced, to: destination)
+            try FileManager.default.moveItem(at: produced, to: destination)
         } catch {
             throw MoongateError.burnFailed("\(CoreL10n.text(en: "Couldn’t move the finished video", zhHans: "没能移动生成的视频", zhHant: "沒能移動產生的影片"))：\(error.localizedDescription)")
         }

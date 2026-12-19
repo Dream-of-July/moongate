@@ -91,6 +91,73 @@ final class QueuePipelineSeamTests: XCTestCase {
         XCTAssertFalse(finished.partialFailure)
     }
 
+    func testLateBurnCompletionAfterStopDoesNotPublishAndReleasesItsSlot() async throws {
+        let translator = FakeTranslator(fails: false)
+        let burner = FakeBurner(lateCompletion: .stockPublication)
+        defer { burner.releasePublication() }
+        let queue = makeQueue(translator: translator, burner: burner)
+        var oneBurn = AppSettings()
+        oneBurn.maxConcurrentBurns = 1
+        oneBurn.encodeBackend = .software
+        queue.syncConcurrency(from: oneBurn)
+
+        let (first, video) = try enqueue(in: queue, mode: .burnIn, name: "first")
+        let (second, _) = try enqueue(in: queue, mode: .burnIn, name: "second")
+        let original = Data("original video bytes".utf8)
+        let earlierBurn = Data("previous burn bytes".utf8)
+        let occupied = directory.appendingPathComponent("first.fixture-burn.mp4")
+        let candidate = directory.appendingPathComponent("first.fixture-burn 2.mp4")
+        try original.write(to: video)
+        try earlierBurn.write(to: occupied)
+
+        XCTAssertTrue(queue.start(id: first))
+        try await waitUntil { burner.waitingForPublication }
+        XCTAssertTrue(queue.start(id: second))
+        try await waitUntil { translator.callCount == 2 }
+        XCTAssertEqual(burner.callCount, 1, "The first finalization still owns the only burn slot")
+
+        queue.cancel(first)
+        XCTAssertEqual(queue.items.first { $0.id == first }?.stage, .cancelling)
+        burner.releasePublication()
+        let cancelled = try await waitFor(first, in: queue) { $0.stage == .cancelled }
+        let next = try await waitFor(second, in: queue) { $0.stage == .done }
+
+        XCTAssertFalse(cancelled.partialFailure, "Do not misreport Stop as a failed subtitle burn")
+        XCTAssertNil(cancelled.failure)
+        XCTAssertTrue(cancelled.resultFiles.contains(video))
+        XCTAssertFalse(cancelled.resultFiles.contains(candidate))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: candidate.path), "Cancelled private bytes never became a sibling")
+        XCTAssertEqual(try Data(contentsOf: video), original)
+        XCTAssertEqual(try Data(contentsOf: occupied), earlierBurn)
+        let source = directory.appendingPathComponent("first.local-asr.en.srt")
+        XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), englishSubtitle())
+        XCTAssertEqual(burner.callCount, 2)
+        XCTAssertFalse(next.partialFailure)
+        let published = try XCTUnwrap(next.resultFiles.first)
+        XCTAssertEqual(published.lastPathComponent, "second.fixture-burn.mp4")
+        XCTAssertEqual(try Data(contentsOf: published), Data("synthetic encoded video".utf8))
+    }
+
+    func testCancelledQueueDoesNotDeleteAnUnownedLateResultURL() async throws {
+        let unowned = directory.appendingPathComponent("unrelated.mp4")
+        let original = Data("unrelated existing bytes".utf8)
+        try original.write(to: unowned)
+        let burner = FakeBurner(lateCompletion: .returnUnowned(unowned))
+        defer { burner.releasePublication() }
+        let queue = makeQueue(translator: FakeTranslator(fails: false), burner: burner)
+        let (id, video) = try enqueue(in: queue, mode: .burnIn)
+
+        XCTAssertTrue(queue.start(id: id))
+        try await waitUntil { burner.waitingForPublication }
+        queue.cancel(id)
+        burner.releasePublication()
+        let item = try await waitFor(id, in: queue) { $0.stage == .cancelled }
+
+        XCTAssertTrue(item.resultFiles.contains(video))
+        XCTAssertFalse(item.resultFiles.contains(unowned))
+        XCTAssertEqual(try Data(contentsOf: unowned), original, "A bare result URL is not permission to unlink it")
+    }
+
     /// Retry of a version whose translation finished but whose burn failed (and any
     /// reprocess that only burns again): the track the reprocess path builds makes the
     /// pipeline burn the finished translation as it is. Translating it a second time
@@ -322,15 +389,49 @@ private final class FakeTranslator: SubtitleTranslator, @unchecked Sendable {
 }
 
 private final class FakeBurner: SubtitleBurner, @unchecked Sendable {
+    enum LateCompletion: Sendable {
+        case stockPublication
+        case returnUnowned(URL)
+    }
+
     private let suspendFirstCallUntilCancelled: Bool
+    private let lateCompletion: LateCompletion?
     private let lock = NSLock()
+    private var publicationReleased = false
+    private var publicationWaiter: CheckedContinuation<Void, Never>?
     private var calls = 0
     private var burnedVideos: [URL] = []
     private var burnedSubtitles: [URL] = []
     private var written: [URL] = []
 
-    init(suspendFirstCallUntilCancelled: Bool = false) {
+    init(suspendFirstCallUntilCancelled: Bool = false, lateCompletion: LateCompletion? = nil) {
         self.suspendFirstCallUntilCancelled = suspendFirstCallUntilCancelled
+        self.lateCompletion = lateCompletion
+    }
+
+    var waitingForPublication: Bool { lock.withLock { publicationWaiter != nil } }
+
+    func releasePublication() {
+        let waiter = lock.withLock {
+            publicationReleased = true
+            let waiter = publicationWaiter
+            publicationWaiter = nil
+            return waiter
+        }
+        waiter?.resume()
+    }
+
+    private func waitForLateCompletion() async {
+        // Fake the already successful encoder. It returns when the test
+        // lets it, even if Stop marked this task and token meanwhile.
+        await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+            let alreadyReleased = lock.withLock {
+                if publicationReleased { return true }
+                publicationWaiter = waiter
+                return false
+            }
+            if alreadyReleased { waiter.resume() }
+        }
     }
 
     var callCount: Int { lock.withLock { calls } }
@@ -362,6 +463,27 @@ private final class FakeBurner: SubtitleBurner, @unchecked Sendable {
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
             throw MoongateError.cancelled
+        }
+        if let lateCompletion {
+            switch lateCompletion {
+            case .stockPublication:
+                let stage = video.deletingLastPathComponent()
+                    .appendingPathComponent("fixture-stage-\(UUID().uuidString)", isDirectory: true)
+                try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false,
+                                                        attributes: [.posixPermissions: 0o700])
+                defer { try? FileManager.default.removeItem(at: stage) }
+                let staged = stage.appendingPathComponent("out.mp4")
+                try Data("synthetic encoded video".utf8).write(to: staged)
+                progress(1)
+                if call == 1 { await waitForLateCompletion() }
+                let output = try FFmpegBurner.publishCompletedVideo(staged, beside: video, tag: ".fixture-burn", control: control)
+                lock.withLock { written.append(output) }
+                return output
+            case let .returnUnowned(existing):
+                progress(1)
+                await waitForLateCompletion()
+                return existing
+            }
         }
         let output = video.deletingPathExtension().appendingPathExtension("burned.mp4")
         try Data().write(to: output)
