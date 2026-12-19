@@ -383,9 +383,10 @@ final class StartupSmokeTests: XCTestCase {
     }
 
     private typealias RotationCandidate = (element: XCUIElement, frame: CGRect)
+    private typealias RotationViewport = (window: XCUIElement, frame: CGRect)
 
     private struct RotationReading {
-        let viewport: CGRect
+        let viewport: RotationViewport
         let clock: XCUIElement
         let timeline: CGRect
         let second: Int
@@ -395,18 +396,19 @@ final class StartupSmokeTests: XCTestCase {
     }
 
     @MainActor
-    private static func rotationViewport(in app: XCUIApplication, sideways: Bool) -> CGRect? {
+    private static func rotationViewport(in app: XCUIApplication, sideways: Bool) -> RotationViewport? {
         guard app.state == .runningForeground else { return nil }
-        let frames = app.windows.allElementsBoundByAccessibilityElement.compactMap { window -> CGRect? in
+        let viewports = app.windows.allElementsBoundByAccessibilityElement.compactMap { window -> RotationViewport? in
             guard window.exists else { return nil }
             let f = window.frame
             guard f.width > 2, f.height > 2, f.width.isFinite, f.height.isFinite,
                   f.minX.isFinite, f.minY.isFinite else { return nil }
-            return f
+            return (window, f)
         }
         // The real foreground app's window, not the requested orientation.
-        guard frames.count == 1, let viewport = frames.first,
-              (sideways ? viewport.width > viewport.height : viewport.height > viewport.width) else { return nil }
+        guard viewports.count == 1, let viewport = viewports.first else { return nil }
+        let f = viewport.frame
+        guard (sideways ? f.width > f.height : f.height > f.width) else { return nil }
         return viewport
     }
 
@@ -416,13 +418,13 @@ final class StartupSmokeTests: XCTestCase {
 
         // Resolve fresh geometry for the exact visible clock and full Back.
         // SwiftUI remounts these while transitioning.
-        let clocks = rotationCandidates(["播放进度"], from: app.descendants(matching: .any), in: viewport)
-        let backs = rotationCandidates(["后退 10 秒"], from: app.buttons, in: viewport)
+        let clocks = rotationCandidates(["播放进度"], from: app.descendants(matching: .any), in: viewport.frame)
+        let backs = rotationCandidates(["后退 10 秒"], from: app.buttons, in: viewport.frame)
         guard clocks.count == 1, backs.count == 1, let clock = clocks.first, let back = backs.first else { return nil }
         let timeline = clock.frame
         let rowY = back.frame.midY
         guard timeline.width >= 100, (sideways ? timeline.midY > rowY + 16 : timeline.midY < rowY - 16) else { return nil }
-        let toggles = rotationCandidates(["播放", "暂停"], from: app.buttons, in: viewport)
+        let toggles = rotationCandidates(["播放", "暂停"], from: app.buttons, in: viewport.frame)
             .filter { abs($0.frame.midY - rowY) <= 18 }
         guard let toggle = liveRotationElement(toggles), liveRotationElement(clocks) != nil,
               liveRotationElement(backs) != nil, let second = heardSecond(clock.element) else { return nil }
@@ -473,19 +475,21 @@ final class StartupSmokeTests: XCTestCase {
     }
 
     @MainActor
-    private static func rotationMore(in app: XCUIApplication, sideways: Bool) -> XCUIElement? {
+    private static func rotationMore(
+        in app: XCUIApplication, sideways: Bool
+    ) -> (element: XCUIElement, viewport: RotationViewport)? {
         guard let state = rotationReading(in: app, sideways: sideways), state.paused else { return nil }
         let timeline = state.timeline
         let closeFrame: CGRect?
         if sideways {
-            let close = rotationCandidates(["收起"], from: app.buttons, in: state.viewport)
+            let close = rotationCandidates(["收起"], from: app.buttons, in: state.viewport.frame)
             guard close.count == 1, let frame = close.first?.frame else { return nil }
             closeFrame = frame
         } else {
             // The upright handle is full width, not the landscape row anchor.
             closeFrame = nil
         }
-        let controls = rotationCandidates(["更多"], from: app.buttons, in: state.viewport).filter {
+        let controls = rotationCandidates(["更多"], from: app.buttons, in: state.viewport.frame).filter {
             let f = $0.frame
             guard f.midX > timeline.midX else { return false }
             if let closeFrame {
@@ -494,27 +498,32 @@ final class StartupSmokeTests: XCTestCase {
             }
             return f.midY < timeline.midY - 8 && f.midY >= timeline.midY - 136
         }
-        return liveRotationElement(controls)
+        guard let more = liveRotationElement(controls) else { return nil }
+        return (more, state.viewport)
     }
 
     @MainActor
     private static func chooseRotation(_ title: String, in app: XCUIApplication, sideways: Bool) throws {
-        var more: XCUIElement?
+        var more: (element: XCUIElement, viewport: RotationViewport)?
         XCTAssertTrue(eventually(for: 6) {
             more = rotationMore(in: app, sideways: sideways)
             return more != nil
         }, "The current player viewport did not expose its enabled More control.")
         let menu = try XCTUnwrap(more)
-        menu.tap()
-        var action: XCUIElement?
+        menu.element.tap()
         XCTAssertTrue(eventually(for: 5) {
-            guard let viewport = rotationViewport(in: app, sideways: sideways) else { return false }
-            let options = rotationCandidates([title], from: app.descendants(matching: .any), in: viewport)
+            // UIKit may add a window for this popup. Revalidate the single
+            // original accessibility-bound player window and its live frame;
+            // never substitute the first/current popup for that identity.
+            let viewport = menu.viewport
+            guard app.state == .runningForeground, viewport.window.exists,
+                  viewport.window.frame == viewport.frame else { return false }
+            let options = rotationCandidates([title], from: app.descendants(matching: .any), in: viewport.frame)
                 .filter { $0.element.elementType == .button || $0.element.elementType == .menuItem }
-            action = liveRotationElement(options)
-            return action != nil
-        }, "The exact native rotation menu action was not hittable.")
-        try XCTUnwrap(action).tap()
+            guard let action = liveRotationElement(options) else { return false }
+            action.tap()
+            return true
+        }, "The exact native rotation menu action was not usable over the original player window.")
     }
 
     @MainActor
