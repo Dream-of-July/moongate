@@ -28,6 +28,33 @@ enum CaptionTrack {
         return rows
     }
 
+    static func shouldKeepVisible(_ visible: [LiveCue], reloading: Bool, alreadyStaged: Bool) -> Bool {
+        alreadyStaged || (reloading && visible.contains { $0.translation?.isEmpty == false })
+    }
+
+    /// Start a requested replacement from that service's own validated
+    /// prefix, never from the translations that are still visible.
+    static func replacementRows(_ original: [LiveCue], prefix: [String]) -> [LiveCue]? {
+        guard !original.isEmpty, prefix.count <= original.count,
+              prefix.allSatisfy({ !$0.isEmpty && $0.count <= 1200 }) else { return nil }
+        var rows = original
+        for index in rows.indices { rows[index].translation = index < prefix.count ? prefix[index] : nil }
+        return rows
+    }
+
+    /// A cancelled, partial, or foreign track cannot replace the display.
+    /// Check the actual source text and timing as well as its binding.
+    static func completeReplacement(_ staged: [LiveCue], visible: [LiveCue],
+                                    issuedFor source: UUID, current: UUID) -> [LiveCue]? {
+        guard source == current, !staged.isEmpty, staged.count == visible.count,
+              zip(staged, visible).allSatisfy({ pair in
+                  let (new, old) = pair
+                  return new.start == old.start && new.end == old.end && new.original == old.original
+                      && new.translation?.isEmpty == false
+              }) else { return nil }
+        return staged
+    }
+
     static func prompt(_ rows: [LiveCue], range: Range<Int>) throws -> String {
         let before = rows[max(0, range.lowerBound-4)..<range.lowerBound].map { [$0.original, $0.translation ?? ""] }
         let after = rows[range.upperBound...].prefix(3).map(\.original)
