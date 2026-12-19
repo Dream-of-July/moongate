@@ -284,6 +284,19 @@ final class SaveToPhoneTests: XCTestCase {
         XCTAssertFalse(SaveToPhone.matches(replaced, sourceHost: "A", host: "A", listing: item))
     }
 
+    func testCaptionedExportRequiresEveryAdvertisedComponent() {
+        let item = RemoteItem(id: "clip", title: "Clip", addedAt: .now, updatedAt: .now,
+                              subtitleTracks: [.init(originalLanguage: "en", targetLanguage: "zh")], hasScreenText: true)
+        let label = RemoteScreenLabel(start: 0, end: 1, x: 0, y: 0, width: 0.5, height: 0.5, text: "A")
+        var tracks = RemoteSubtitles(originalLanguage: "en", targetLanguage: "zh", cues: [], screenLabels: [label])
+        XCTAssertTrue(SaveToPhone.needsSubtitles(for: item, cached: tracks))
+        tracks.cues = [.init(start: 0, end: 1, original: "Hello")]
+        tracks.screenLabels = nil
+        XCTAssertTrue(SaveToPhone.needsSubtitles(for: item, cached: tracks))
+        tracks.screenLabels = []
+        XCTAssertFalse(SaveToPhone.needsSubtitles(for: item, cached: tracks))
+    }
+
     func testPiecesCoverTheFileOnce() {
         XCTAssertEqual(SaveToPhone.pieces(size: 0), [])
         XCTAssertEqual(SaveToPhone.pieces(size: 10, length: 4).map(\.offset), [0, 4, 8])

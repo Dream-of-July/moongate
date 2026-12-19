@@ -55,6 +55,7 @@ struct VideoShareSheet: View {
 
     private func prepare() async {
         message = nil
+        uncaptioned = nil
         progress = nil
         guard let kept = model.downloads.download(itemID),
               let source = model.downloads.videoURL(itemID),
@@ -66,12 +67,29 @@ struct VideoShareSheet: View {
             output = Output(url: source)
             return
         }
-        let item = model.item(itemID) ?? kept.item
+        let listed = model.library?.items.first { $0.id == itemID }
+        let sameSource = model.pairing.flatMap { pairing in
+            listed.map { SaveToPhone.matches(kept.file, sourceHost: kept.sourceHost, host: pairing.hostID, listing: $0) }
+        } == true
+        let item = sameSource ? (listed ?? kept.item) : kept.item
         var subtitles = kept.subtitles
-        if model.isOnline, let latest = await model.subtitles(for: item), !latest.cues.isEmpty || latest.screenLabels?.isEmpty == false {
+        if sameSource, model.isOnline, let latest = await model.subtitles(for: item), !latest.cues.isEmpty || latest.screenLabels?.isEmpty == false {
             subtitles = latest
         }
         guard !Task.isCancelled else { return }
+        func stillSameDownload() -> Bool {
+            guard let current = model.downloads.download(itemID) else { return false }
+            return current.savedAt == kept.savedAt && current.file == kept.file && current.sourceHost == kept.sourceHost
+        }
+        guard stillSameDownload() else {
+            message = "本机视频已更换，请重新分享"
+            return
+        }
+        guard !SaveToPhone.needsSubtitles(for: item, cached: subtitles),
+              !SaveToPhone.needsSubtitles(for: kept.item, cached: subtitles) else {
+            message = "字幕不完整，请连上原来的 Mac 后重试"
+            return
+        }
         guard let subtitles, !subtitles.cues.isEmpty || subtitles.screenLabels?.isEmpty == false else {
             if !item.hasScreenText && !kept.item.hasScreenText && item.subtitleTracks.isEmpty && kept.item.subtitleTracks.isEmpty {
                 uncaptioned = source
@@ -89,6 +107,11 @@ struct VideoShareSheet: View {
             progress = 0
             try await Self.export(source, to: url, subtitles: subtitles) { progress = $0 }
             try Task.checkCancellation()
+            guard stillSameDownload() else {
+                try? FileManager.default.removeItem(at: directory)
+                message = "本机视频已更换，请重新分享"
+                return
+            }
             folder = directory
             output = Output(url: url)
         } catch {
