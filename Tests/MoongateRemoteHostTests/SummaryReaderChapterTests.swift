@@ -64,7 +64,7 @@ final class SummaryReaderChapterTests: XCTestCase {
         let source = try read("companion/iOS/MoongateCompanion/Views/PhoneSummaryPage.swift")
         let map = try block(source, after: #"Text("章节地图")"#, before: "chapter(summary.chapters[index], evidence: evidence)")
         XCTAssertTrue(map.contains("Text(chapter.title).font(.headline)"))
-        XCTAssertTrue(map.contains("jump(chapter.seconds)"))
+        XCTAssertTrue(map.contains("jump(chapter.seconds, citing: chapter.evidence)"))
         XCTAssertFalse(map.contains("Text(chapter.lead)"))
         XCTAssertTrue(source.contains(#"summary.overview != summary.chapters.map(\.lead).joined(separator: "\n")"#))
 

@@ -21,6 +21,7 @@ extension RemoteSummary {
 
     public struct EvidenceContext: Sendable {
         fileprivate let cues: [RemoteCue]
+        fileprivate let revision: String
 
         /// No timestamp lookup, nearest match, floating-point tolerance, or
         /// remapping by text. Equal initial timestamps remain separate cues.
@@ -37,7 +38,44 @@ extension RemoteSummary {
     public func evidence(in track: RemoteSubtitles?) -> EvidenceContext? {
         guard let track, let sourceRevision, track.cues.count == cueCount,
               (try? track.summaryRevision()) == sourceRevision else { return nil }
-        return .init(cues: track.cues)
+        return .init(cues: track.cues, revision: sourceRevision)
+    }
+
+    /// A regular chapter/paragraph action. Unlinked legacy navigation is
+    /// distinct from a cited action that can only use the same subtitle edition.
+    public struct ReadingJump: Equatable, Sendable {
+        private struct Citation: Equatable, Sendable {
+            let cue: CueReference
+            let revision: String
+            let cueCount: Int
+        }
+
+        private let seconds: Double
+        private let citation: Citation?
+
+        public static func resolve(
+            _ seconds: Double, citing cue: CueReference?, evidence: EvidenceContext?
+        ) -> Self? {
+            guard seconds.isFinite, seconds >= 0, seconds < Double(Int.max) else { return nil }
+            guard let cue else { return .init(seconds: seconds, citation: nil) }
+            guard let evidence, cue.end > cue.start,
+                  evidence.verified(cue, reportedStart: seconds) == cue else { return nil }
+            return .init(seconds: seconds, citation: .init(cue: cue, revision: evidence.revision,
+                                                          cueCount: evidence.cues.count))
+        }
+
+        /// Unlinked legacy navigation cannot be obtained from a cited action.
+        public var unlinkedDestination: Double? { citation == nil ? seconds : nil }
+
+        /// Recheck the selected packet at each handoff, including after sheet
+        /// dismissal. A matching clock alone is not an edition match; the
+        /// caller must still validate the mounted player and its seek bounds.
+        public func verifiedCitation(in selectedTrack: RemoteSubtitles?) -> CueReference? {
+            guard let citation, let selectedTrack, selectedTrack.cues.count == citation.cueCount,
+                  (try? selectedTrack.summaryRevision()) == citation.revision,
+                  CueReference(index: citation.cue.index, cues: selectedTrack.cues) == citation.cue else { return nil }
+            return citation.cue
+        }
     }
 }
 

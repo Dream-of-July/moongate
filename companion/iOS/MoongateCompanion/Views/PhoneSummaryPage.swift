@@ -26,10 +26,15 @@ struct PhoneSummaryPage: View {
     /// remain readable in the transcript, never as a full-video summary.
     let subtitles: RemoteSubtitles?
     let media: URL?
-    /// Read the live selected track only when the reader is explicitly exported.
+    /// The active complete track is separate from the packet frozen for generation.
     let currentExportTrack: @MainActor () -> RemoteSubtitles?
     let play: ((Double) -> Void)?
     var pictureCaptionControl: SummaryPictureCaptionControl? = nil
+    var deferredJump: (@MainActor (RemoteSummary.ReadingJump) -> Void)? = nil
+    /// Item Details can read old summaries without presenting their cached
+    /// subtitle packet as the mounted player's current selection.
+    var currentReadingTrack: (@MainActor () -> RemoteSubtitles?)? = nil
+    var canSeekReadingCitation: (@MainActor (RemoteSummary.CueReference) -> Bool)? = nil
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -56,8 +61,11 @@ struct PhoneSummaryPage: View {
         NavigationStack {
             Group {
                 if let result {
-                    SummaryReader(item: item, summary: result, subtitles: subtitles, play: play, offlineEdition: offlineEdition,
-                                  pictureCaptionControl: currentPictureCaptionControl(for: result))
+                    let selected = readingTrack()
+                    let evidence = result.evidence(in: selected)
+                    SummaryReader(item: item, summary: result, evidence: evidence, hasSelectedTrack: selected != nil,
+                                  play: readerNavigation, canSeekCitation: canSeekCitation, offlineEdition: offlineEdition,
+                                  pictureCaptionControl: currentPictureCaptionControl(for: result, evidence: evidence))
                 } else if busyOnMac {
                     VStack(spacing: 12) {
                         ProgressView("Mac 正在生成总结…")
@@ -139,9 +147,32 @@ struct PhoneSummaryPage: View {
         .onDisappear { stop() }
     }
 
-    private func currentPictureCaptionControl(for summary: RemoteSummary) -> SummaryPictureCaptionControl? {
-        guard let control = pictureCaptionControl,
-              let active = summary.evidence(in: currentExportTrack()) else { return nil }
+    private func readingTrack() -> RemoteSubtitles? { currentReadingTrack?() }
+
+    private func canSeekCitation(_ cue: RemoteSummary.CueReference) -> Bool {
+        if let canSeekReadingCitation { return canSeekReadingCitation(cue) }
+        // The existing full-screen caption control already proves the
+        // mounted player, subtitle edition and exact seek bounds. This is
+        // caption evidence only and doesn't attest image capture time.
+        return pictureCaptionControl?.canJump(cue) ?? false
+    }
+
+    private var readerNavigation: (@MainActor (RemoteSummary.ReadingJump) -> Void)? {
+        guard play != nil || deferredJump != nil else { return nil }
+        return { anchor in
+            if let seconds = anchor.unlinkedDestination {
+                if let deferredJump { deferredJump(anchor) } else { play?(seconds) }
+                return
+            }
+            guard let cue = anchor.verifiedCitation(in: readingTrack()), canSeekCitation(cue) else { return }
+            if let deferredJump { deferredJump(anchor) } else { play?(cue.start) }
+        }
+    }
+
+    private func currentPictureCaptionControl(
+        for summary: RemoteSummary, evidence: RemoteSummary.EvidenceContext?
+    ) -> SummaryPictureCaptionControl? {
+        guard let control = pictureCaptionControl, let active = evidence else { return nil }
         return SummaryPictureCaptionControl(
             canJump: { ref in active.verified(ref) == ref && control.canJump(ref) },
             jump: { ref in
@@ -341,8 +372,10 @@ private extension SummaryState.Issue {
 private struct SummaryReader: View {
     let item: RemoteItem
     let summary: RemoteSummary
-    let subtitles: RemoteSubtitles?
-    let play: ((Double) -> Void)?
+    let evidence: RemoteSummary.EvidenceContext?
+    let hasSelectedTrack: Bool
+    let play: (@MainActor (RemoteSummary.ReadingJump) -> Void)?
+    let canSeekCitation: @MainActor (RemoteSummary.CueReference) -> Bool
     var offlineEdition = false
     var pictureCaptionControl: SummaryPictureCaptionControl? = nil
     @Environment(AppModel.self) private var model
@@ -373,7 +406,6 @@ private struct SummaryReader: View {
     }
 
     var body: some View {
-        let evidence = summary.evidence(in: subtitles)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
                 Text(item.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
@@ -392,7 +424,7 @@ private struct SummaryReader: View {
                     ForEach(summary.chapters.indices, id: \.self) { index in
                         let chapter = summary.chapters[index]
                         HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            jump(chapter.seconds)
+                            jump(chapter.seconds, citing: chapter.evidence)
                             Text(chapter.title).font(.headline)
                         }
                     }
@@ -412,7 +444,7 @@ private struct SummaryReader: View {
         HStack(alignment: .firstTextBaseline) {
             Text(chapter.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
-            jump(chapter.seconds)
+            jump(chapter.seconds, citing: chapter.evidence)
         }
         if let cue = evidence?.verified(chapter.evidence, reportedStart: chapter.seconds) {
             Text(summaryCitationLabel(cue)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -452,7 +484,7 @@ private struct SummaryReader: View {
                 HStack {
                     // OCR prose stays readable, without claiming a playback
                     // clock from an unproven screenshot.
-                    if paragraph.kind != "画面" { jump(paragraph.seconds) }
+                    if paragraph.kind != "画面" { jump(paragraph.seconds, citing: paragraph.evidence) }
                     Text(label(paragraph.kind)).font(.subheadline).foregroundStyle(.secondary)
                 }
                 if let cue = evidence?.verified(paragraph.evidence, reportedStart: paragraph.seconds) {
@@ -487,15 +519,20 @@ private struct SummaryReader: View {
         }
     }
 
-    @ViewBuilder private func jump(_ seconds: Double) -> some View {
+    @ViewBuilder private func jump(_ seconds: Double, citing cue: RemoteSummary.CueReference?) -> some View {
         if seconds.isFinite, seconds >= 0, seconds < Double(Int.max) {
+            let navigation = RemoteSummary.ReadingJump.resolve(seconds, citing: cue, evidence: evidence)
             let stamp = Text(Format.clock(seconds)).font(.subheadline.monospacedDigit()).fixedSize()
-            if let play {
-                Button { play(seconds) } label: {
+            if let navigation, let play, cue.map({ canSeekCitation($0) }) ?? true {
+                Button { play(navigation) } label: {
                     stamp.frame(minWidth: 44, minHeight: 44).contentShape(.rect)
                 }
                 .buttonStyle(.borderless)
                 .accessibilityHint("从这里播放")
+            } else if cue != nil, navigation == nil {
+                let unavailable = hasSelectedTrack && evidence == nil
+                    ? "存档 \(Format.clock(seconds))" : "字幕未核实"
+                Text(unavailable).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             } else {
                 stamp
             }

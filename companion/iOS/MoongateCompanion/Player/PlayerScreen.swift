@@ -98,36 +98,62 @@ struct ControlsActivity {
 }
 
 /// A caption jump within this already playing item, not a witness that
-/// the summary image came from this recording or that .original is raw media.
+/// a summary image came from this recording or that .original is raw media.
 @MainActor
 final class PlayerSummaryCaptionRoute {
+    enum Owner { case screen, docked }
+
+    private weak var controller: PlayerController?
     private weak var item: AVPlayerItem?
     private let identity: SummaryCaptionPlaybackIdentity
+    private let owner: Owner
 
-    init?(_ controller: PlayerController, track: RemoteSubtitles?) {
+    init?(_ controller: PlayerController, track: RemoteSubtitles?, owner: Owner = .screen) {
         guard let track, let edition = controller.transcript, edition.subtitles == track,
-              let item = Self.readyLocalItem(controller) else { return nil }
+              let item = Self.readyLocalItem(controller, owner: owner) else { return nil }
+        self.controller = controller
         self.item = item
+        self.owner = owner
         identity = .init(controller: ObjectIdentifier(controller), playerItem: ObjectIdentifier(item), edition: edition.id)
     }
 
-    func destination(_ cue: RemoteSummary.CueReference, on controller: PlayerController) -> Double? {
-        guard let item, Self.readyLocalItem(controller) === item, let edition = controller.transcript,
-              controller.duration.isFinite, controller.duration > 0,
-              controller.intendsToPlay || controller.currentTime < controller.duration - 1 else { return nil }
+    func selectedTrack(on controller: PlayerController) -> RemoteSubtitles? {
+        verifiedSelection(on: controller)?.track
+    }
+
+    private func verifiedSelection(on controller: PlayerController)
+        -> (item: AVPlayerItem, track: RemoteSubtitles, identity: SummaryCaptionPlaybackIdentity)? {
+        guard self.controller === controller, let item,
+              Self.readyLocalItem(controller, owner: owner) === item, let edition = controller.transcript else { return nil }
         let current = SummaryCaptionPlaybackIdentity(
             controller: ObjectIdentifier(controller), playerItem: ObjectIdentifier(item), edition: edition.id
         )
+        guard current == identity else { return nil }
+        return (item, edition.subtitles, current)
+    }
+
+    func destination(_ cue: RemoteSummary.CueReference, on controller: PlayerController) -> Double? {
+        guard let (item, track, current) = verifiedSelection(on: controller),
+              controller.duration.isFinite, controller.duration > 0,
+              controller.intendsToPlay || controller.currentTime < controller.duration - 1 else { return nil }
         // The existing seek clips the last half-second. Don't promise a cue
         // destination that would hit that clamp or the native item's endpoint.
         let nativeEnd = item.duration.seconds
         guard nativeEnd.isFinite, cue.start < nativeEnd else { return nil }
-        return identity.destination(for: cue, current: current, track: edition.subtitles,
+        return identity.destination(for: cue, current: current, track: track,
                                     lastSeekableTime: max(0, controller.duration - 0.5))
     }
 
-    private static func readyLocalItem(_ controller: PlayerController) -> AVPlayerItem? {
-        guard PlayerPresenter.shared.controller === controller, controller.stream == nil,
+    private static func readyLocalItem(_ controller: PlayerController, owner: Owner) -> AVPlayerItem? {
+        let presenter = PlayerPresenter.shared
+        switch owner {
+        case .screen:
+            guard presenter.controller === controller else { return nil }
+        case .docked:
+            guard presenter.controller == nil, presenter.docked === controller,
+                  !controller.isPictureInPictureActive else { return nil }
+        }
+        guard controller.stream == nil,
               controller.file.role == .original, !controller.isPreparing, controller.failure == nil,
               controller.hasFullTranscript, let item = controller.player.currentItem, item.status == .readyToPlay,
               let url = (item.asset as? AVURLAsset)?.url, url.isFileURL,
@@ -316,6 +342,10 @@ private struct PlayerPage: View {
                         jump(seconds)
                     }
                 )
+            }, currentReadingTrack: {
+                guard summaryOwnerMounted, PlayerPresenter.shared.controller === controller,
+                      controller.hasFullTranscript else { return nil }
+                return controller.subtitles
             })
         }
     }

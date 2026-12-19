@@ -109,13 +109,199 @@ final class SummaryEvidenceTests: XCTestCase {
         let body = reader[stockChapter.upperBound...]
         XCTAssertFalse(body.contains("chapter.frameSeconds"))
         XCTAssertTrue(body.contains("chapter.pictureReference(in: evidence)"))
-        XCTAssertTrue(body.contains("jump(chapter.seconds)"))
-        XCTAssertTrue(body.contains(#"if paragraph.kind != "画面" { jump(paragraph.seconds) }"#))
+        XCTAssertTrue(body.contains("jump(chapter.seconds, citing: chapter.evidence)"))
+        XCTAssertTrue(body.contains(#"if paragraph.kind != "画面" { jump(paragraph.seconds, citing: paragraph.evidence) }"#))
         XCTAssertTrue(reader.contains("guard summary.evidence(in: currentExportTrack())?.verified(ref) == ref else { return }"))
-        XCTAssertTrue(player.contains("Self.readyLocalItem(controller) === item"))
+        XCTAssertTrue(player.contains("Self.readyLocalItem(controller, owner: owner) === item"))
         XCTAssertTrue(player.contains("summaryOwnerMounted, case let .summary(_, activeRoute)? = reading.page"))
         XCTAssertTrue(player.contains("activeRoute === route"))
         XCTAssertTrue(controls.contains("reading.showSummary(on: controller)"))
+    }
+
+    func testReaderRetainsArchivedGraphAndProseButRejectsCitationsFromAChangedTrack() throws {
+        let selected = track(cues)
+        let cite = try XCTUnwrap(RemoteSummary.CueReference(index: 1, cues: selected.cues))
+        let neighbor = try XCTUnwrap(RemoteSummary.CueReference(index: 0, cues: selected.cues))
+        XCTAssertEqual(cite.start, neighbor.start)
+        XCTAssertNotEqual(cite, neighbor)
+        let relationship = RemoteSummary.Relation(from: "Question", label: "is answered", to: "Reply", evidence: cite)
+        let chapter = RemoteSummary.Chapter(title: "An answer", lead: "Keep this archived text", seconds: cite.start,
+            jpeg: Data([0xFF, 0xD8, 0xFF, 0xD9]), frameSeconds: 43.123, paragraphs: [
+                .init(kind: "example", text: "The archived explanation", seconds: cite.start, evidence: cite)
+            ], relations: [relationship], evidence: cite, pictureCue: cite)
+        let saved = try RemoteSummary(cueCount: selected.cues.count, overview: "Original relationship", relations: [relationship],
+                                      chapters: [chapter], sourceRevision: selected.summaryRevision())
+        let reopened = try RemoteJSON.decoder.decode(RemoteSummary.self, from: RemoteJSON.encoder.encode(saved))
+        let ready = try XCTUnwrap(reopened.evidence(in: selected))
+        XCTAssertEqual(ready.verified(reopened.relations.first?.evidence), cite)
+        XCTAssertEqual(ready.verified(reopened.chapters.first?.relations.first?.evidence), cite)
+        let clicked = try XCTUnwrap(RemoteSummary.ReadingJump.resolve(chapter.seconds, citing: chapter.evidence, evidence: ready))
+        XCTAssertEqual(clicked.verifiedCitation(in: selected), cite)
+        XCTAssertNil(clicked.unlinkedDestination, "A cited action cannot be sent through ordinary raw playback.")
+        XCTAssertNil(RemoteSummary.ReadingJump.resolve(12.222, citing: chapter.evidence, evidence: ready))
+        XCTAssertNil(RemoteSummary.ReadingJump.resolve(chapter.frameSeconds, citing: chapter.pictureCue, evidence: ready))
+
+        var replacement = selected
+        replacement.cues[1].original = "A different answer at the same time"
+        XCTAssertEqual(replacement.cues.map(\.start), selected.cues.map(\.start))
+        XCTAssertNil(reopened.evidence(in: replacement))
+        XCTAssertNil(RemoteSummary.ReadingJump.resolve(chapter.seconds, citing: chapter.evidence, evidence: reopened.evidence(in: replacement)))
+        XCTAssertNil(clicked.verifiedCitation(in: replacement), "A tap before the change cannot survive its later dismissal.")
+        let partial = track([replacement.cues[0]])
+        XCTAssertNil(reopened.evidence(in: partial), "A partial live packet cannot fall back to archived citations.")
+        XCTAssertNil(clicked.verifiedCitation(in: partial))
+        XCTAssertNil(reopened.evidence(in: nil))
+        XCTAssertNil(clicked.verifiedCitation(in: nil))
+        XCTAssertEqual(reopened.overview, "Original relationship")
+        XCTAssertEqual(reopened.chapters.first?.lead, "Keep this archived text")
+        XCTAssertEqual(reopened.chapters.first?.paragraphs.first?.text, "The archived explanation")
+        XCTAssertEqual(reopened.chapters.first?.jpeg, chapter.jpeg)
+        XCTAssertEqual(reopened.chapters.first?.pictureReference(in: reopened.evidence(in: replacement)), .archive)
+
+        let legacy = try XCTUnwrap(RemoteSummary.ReadingJump.resolve(5, citing: nil, evidence: nil))
+        XCTAssertEqual(legacy.unlinkedDestination, 5, "Unlinked legacy positions keep their existing action.")
+        XCTAssertNil(legacy.verifiedCitation(in: selected))
+    }
+
+    func testCitedReaderCannotRepinAnIdenticalTrackOnReplacementBeforeTap() throws {
+        let selected = track(cues)
+        let cue = try XCTUnwrap(RemoteSummary.CueReference(index: 1, cues: selected.cues))
+        let saved = try RemoteSummary(cueCount: selected.cues.count, overview: "Example", relations: [], chapters: [],
+                                      sourceRevision: selected.summaryRevision())
+        let firstController = NSObject(), secondController = NSObject()
+        let firstNative = NSObject(), secondNative = NSObject()
+        let edition = UUID()
+        let opened = SummaryCaptionPlaybackIdentity(controller: ObjectIdentifier(firstController),
+                                                     playerItem: ObjectIdentifier(firstNative), edition: edition)
+        let replacement = SummaryCaptionPlaybackIdentity(controller: ObjectIdentifier(secondController),
+                                                           playerItem: ObjectIdentifier(secondNative), edition: edition)
+
+        func visibleAction(openedWith opening: SummaryCaptionPlaybackIdentity?,
+                           current: SummaryCaptionPlaybackIdentity) -> RemoteSummary.ReadingJump? {
+            guard let opening, current == opening else { return nil }
+            return RemoteSummary.ReadingJump.resolve(cue.start, citing: cue, evidence: saved.evidence(in: selected))
+        }
+
+        XCTAssertNotNil(visibleAction(openedWith: opened, current: opened))
+        XCTAssertNil(visibleAction(openedWith: opened, current: replacement),
+                     "Same item ID, exact cue clocks and subtitle bytes do not let a replacement adopt an open reader.")
+        XCTAssertNil(visibleAction(openedWith: nil, current: replacement),
+                     "A reader opened without a route cannot gain one when a player arrives later.")
+        XCTAssertNotNil(visibleAction(openedWith: replacement, current: replacement),
+                        "Reopening on the new current player can establish a new route.")
+    }
+
+    @MainActor
+    func testCitedJumpAfterSecondDismissalCannotUseSupersededTrackOrMountedItem() async throws {
+        let oldTrack = track(cues)
+        let cue = try XCTUnwrap(RemoteSummary.CueReference(index: 1, cues: oldTrack.cues))
+        let note = try RemoteSummary(cueCount: oldTrack.cues.count, overview: "Example", relations: [], chapters: [],
+                                     sourceRevision: oldTrack.summaryRevision())
+        let tapped = try XCTUnwrap(RemoteSummary.ReadingJump.resolve(cue.start, citing: cue, evidence: note.evidence(in: oldTrack)))
+        let controller = NSObject(), nativeItem = NSObject(), replacementItem = NSObject()
+        let edition = UUID()
+        let pinned = SummaryCaptionPlaybackIdentity(controller: ObjectIdentifier(controller),
+                                                    playerItem: ObjectIdentifier(nativeItem), edition: edition)
+
+        func destination(_ track: RemoteSubtitles?, owner: SummaryCaptionPlaybackIdentity?, limit: Double) -> Double? {
+            guard let track, let accepted = tapped.verifiedCitation(in: track) else { return nil }
+            return pinned.destination(for: accepted, current: owner, track: track, lastSeekableTime: limit)
+        }
+
+        XCTAssertEqual(destination(oldTrack, owner: pinned, limit: 13), 12.221, "A passes the first sheet dismissal.")
+        var replacement = oldTrack
+        replacement.cues[1].original = "B: a new selected line with the same bounds"
+        let next = replacement
+        // The test selects B after the first validation, before the final
+        // dismissal returns. This core fixture doesn't claim an AV seek ran.
+        let selectedAfterDismissal = await Task { @MainActor in next }.value
+        XCTAssertEqual(selectedAfterDismissal.cues.map(\.start), oldTrack.cues.map(\.start))
+        XCTAssertEqual(selectedAfterDismissal.cues.map(\.end), oldTrack.cues.map(\.end))
+        XCTAssertNil(destination(selectedAfterDismissal, owner: pinned, limit: 13))
+        XCTAssertNil(destination(nil, owner: nil, limit: 13), "A's cached remote packet supplies no active owner.")
+        XCTAssertNil(destination(oldTrack, owner: nil, limit: 13), "Matching cached bytes cannot synthesize a mounted owner.")
+        let otherNative = SummaryCaptionPlaybackIdentity(controller: ObjectIdentifier(controller),
+                                                          playerItem: ObjectIdentifier(replacementItem), edition: edition)
+        XCTAssertNil(destination(oldTrack, owner: otherNative, limit: 13))
+        XCTAssertNil(destination(oldTrack, owner: pinned, limit: cue.start - 0.001))
+        XCTAssertEqual(destination(oldTrack, owner: pinned, limit: cue.start), 12.221,
+                       "An exact current cue at the real clamp boundary remains clickable.")
+        XCTAssertNil(tapped.unlinkedDestination)
+    }
+
+    func testStockReaderUsesTheSelectedTrackAtRenderingTapAndDeferredDismissal() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let app = root.appendingPathComponent("iOS/MoongateCompanion")
+        let reader = try String(contentsOf: app.appendingPathComponent("Views/PhoneSummaryPage.swift"), encoding: .utf8)
+        let detail = try String(contentsOf: app.appendingPathComponent("Views/ItemDetailView.swift"), encoding: .utf8)
+        let player = try String(contentsOf: app.appendingPathComponent("Player/PlayerScreen.swift"), encoding: .utf8)
+        func section(_ source: String, _ start: String, _ end: String) throws -> Substring {
+            let first = try XCTUnwrap(source.range(of: start))
+            let rest = source[first.upperBound...]
+            let last = try XCTUnwrap(rest.range(of: end))
+            return rest[..<last.lowerBound]
+        }
+
+        XCTAssertTrue(reader.contains("let selected = readingTrack()"))
+        XCTAssertTrue(reader.contains("func readingTrack() -> RemoteSubtitles? { currentReadingTrack?() }"))
+        XCTAssertTrue(player.contains("guard summaryOwnerMounted, PlayerPresenter.shared.controller === controller,"))
+        XCTAssertTrue(reader.contains("let evidence = result.evidence(in: selected)"))
+        XCTAssertTrue(reader.contains("hasSelectedTrack: selected != nil"))
+        XCTAssertFalse(reader.contains("let evidence = summary.evidence(in: subtitles)"))
+        XCTAssertTrue(reader.contains("SummaryRelations(edges: summary.relations, evidence: evidence)"))
+        XCTAssertTrue(reader.contains("SummaryRelations(edges: chapter.relations, evidence: evidence)"))
+        XCTAssertTrue(reader.contains("guard let cue = anchor.verifiedCitation(in: readingTrack()), canSeekCitation(cue)"))
+        XCTAssertTrue(reader.contains("if let navigation, let play, cue.map({ canSeekCitation($0) }) ?? true"))
+        XCTAssertTrue(reader.contains("else if cue != nil, navigation == nil"))
+        XCTAssertTrue(reader.contains("hasSelectedTrack && evidence == nil"))
+        XCTAssertTrue(reader.contains(#": "字幕未核实""#))
+        XCTAssertTrue(reader.contains("guard let control = pictureCaptionControl, let active = evidence"))
+
+        let readingSource = try section(detail, "private var summaryCitationSource:", "@State private var showingSummary")
+        XCTAssertTrue(readingSource.contains("let route = summaryCitationRoute, let docked, let track = route.selectedTrack(on: docked)"))
+        XCTAssertFalse(readingSource.contains("PlayerSummaryCaptionRoute("), "Display cannot pin a replacement route.")
+        let open = try section(detail, "private func openSummary()", "private func stageSummaryJump(")
+        let pin = try XCTUnwrap(open.range(of: "PlayerSummaryCaptionRoute(current, track: current.subtitles, owner: .docked)"))
+        let show = try XCTUnwrap(open.range(of: "showingSummary = true"))
+        XCTAssertLessThan(pin.lowerBound, show.lowerBound, "Pin the exact dock once, before the reader opens.")
+        XCTAssertTrue(detail.contains(#"Button("AI 总结", systemImage: "text.document") { openSummary() }"#))
+        XCTAssertEqual(detail.components(separatedBy: "PlayerSummaryCaptionRoute(").count, 2)
+        let stage = try section(detail, "private func stageSummaryJump(", "private func finishSummaryJump(")
+        XCTAssertTrue(stage.contains("let (current, track, route) = summaryCitationSource"))
+        XCTAssertFalse(stage.contains("PlayerSummaryCaptionRoute("), "Tapping cannot pin a replacement route.")
+        XCTAssertFalse(readingSource.contains("model.downloads"))
+        XCTAssertFalse(readingSource.contains("return subtitles"))
+        XCTAssertTrue(detail.contains("PlayerPresenter.shared.docked, current.item.id == itemID"))
+        XCTAssertTrue(detail.contains("currentExportTrack: { summaryTrack }, play: nil"))
+        XCTAssertTrue(detail.contains("currentReadingTrack: { summaryCitationSource?.1 }"))
+        let initial = try section(detail, ".sheet(isPresented: $showingSummary, onDismiss:", "PhoneSummaryPage(item: item")
+        XCTAssertTrue(initial.contains("summaryCitationRoute = nil"))
+        XCTAssertTrue(initial.contains("summarySeek = nil"))
+        XCTAssertTrue(initial.contains("finishSummaryJump(pending, item: item)"))
+
+        let finish = try section(detail, "private func finishSummaryJump(", "private func citedDestination(")
+        XCTAssertTrue(finish.contains("case let .unlinked(id, seconds):"))
+        XCTAssertTrue(finish.contains("play(item, from: seconds)"))
+        XCTAssertTrue(finish.contains("citedDestination(anchor, route: route, itemID: id) != nil"))
+        let delayed = try section(String(finish), "try await Task.sleep(for: .milliseconds(450))", "\n                }")
+        XCTAssertTrue(delayed.contains("guard !Task.isCancelled, opener.info == nil"))
+        XCTAssertTrue(delayed.contains("playSummaryCitation(anchor, route: route, itemID: id)"))
+        XCTAssertFalse(delayed.contains("opener.play"))
+        let commit = try section(detail, "private func playSummaryCitation(", "private func play(_ item:")
+        XCTAssertTrue(commit.contains("citedDestination(anchor, route: route, itemID: itemID)"))
+        XCTAssertTrue(commit.contains("PlayerReading.jump(to: seconds, on: current)"))
+        XCTAssertFalse(commit.contains("await "))
+        let checked = try section(detail, "private func citedDestination(", "private func playSummaryCitation(")
+        XCTAssertTrue(checked.contains("model.item(itemID) != nil, let current = docked"))
+        XCTAssertTrue(checked.contains("let track = route.selectedTrack(on: current), let cue = anchor.verifiedCitation(in: track)"))
+        XCTAssertTrue(checked.contains("route.destination(cue, on: current)"))
+        let verified = try section(player, "private func verifiedSelection(on controller:", "func destination(_ cue:")
+        XCTAssertTrue(verified.contains("self.controller === controller, let item"))
+        XCTAssertTrue(verified.contains("Self.readyLocalItem(controller, owner: owner) === item"))
+        XCTAssertTrue(verified.contains("guard current == identity"))
+        XCTAssertTrue(player.contains("presenter.controller == nil, presenter.docked === controller"))
+        XCTAssertTrue(player.contains("lastSeekableTime: max(0, controller.duration - 0.5)"))
     }
 
     func testWellShapedButWrongCueClockCannotBeClaimed() throws {

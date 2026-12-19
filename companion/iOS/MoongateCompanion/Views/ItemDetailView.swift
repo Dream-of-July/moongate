@@ -33,8 +33,20 @@ struct ItemDetailView: View {
         guard let docked, docked.hasFullTranscript else { return nil }
         return docked.subtitles
     }
+    /// Only the active, ready docked player's exact selected packet can
+    /// enable citations here. Cached Detail text is still available to
+    /// generation/export but cannot stand in for a mounted playback route.
+    private var summaryCitationSource: (PlayerController, RemoteSubtitles, PlayerSummaryCaptionRoute)? {
+        guard let route = summaryCitationRoute, let docked, let track = route.selectedTrack(on: docked) else { return nil }
+        return (docked, track, route)
+    }
     @State private var showingSummary = false
-    @State private var summarySeek: Double?
+    @State private var summaryCitationRoute: PlayerSummaryCaptionRoute?
+    private enum PendingSummaryJump {
+        case unlinked(itemID: String, seconds: Double)
+        case cited(itemID: String, anchor: RemoteSummary.ReadingJump, route: PlayerSummaryCaptionRoute)
+    }
+    @State private var summarySeek: PendingSummaryJump?
     @State private var showingTranscript = false
     /// Pause, continue or cancel picked in the "…" menu, answered by
     /// `taskActionConfirmations`.
@@ -156,17 +168,20 @@ struct ItemDetailView: View {
         // the height it opened at, and pushed there it stayed that low.
         .navigationDestination(isPresented: pushesTranscript) { transcriptPage(item) }
         .sheet(isPresented: $showingSummary, onDismiss: {
-            if let seconds = summarySeek {
+            summaryCitationRoute = nil
+            if let pending = summarySeek {
                 summarySeek = nil
-                play(item, from: seconds)
+                finishSummaryJump(pending, item: item)
             }
         }) {
             PhoneSummaryPage(item: item, subtitles: summaryTrack, media: model.downloads.videoURL(item.id) ?? docked?.summaryMedia,
-                             currentExportTrack: { summaryTrack },
-                             play: model.canPlay(item) ? { seconds in
-                summarySeek = seconds
-                showingSummary = false
-            } : nil)
+                             currentExportTrack: { summaryTrack }, play: nil,
+                             deferredJump: model.canPlay(item) ? { anchor in stageSummaryJump(anchor, itemID: item.id) } : nil,
+                             currentReadingTrack: { summaryCitationSource?.1 },
+                             canSeekReadingCitation: { cue in
+                guard let (current, _, route) = summaryCitationSource else { return false }
+                return route.destination(cue, on: current) != nil
+            })
             .presentationDetents([.large])
         }
         .sheet(isPresented: sheetsTranscript) {
@@ -181,6 +196,69 @@ struct ItemDetailView: View {
             .presentationDetents([.large])
             .presentationBackground(Color.black)
         }
+    }
+
+    private func openSummary() {
+        guard !showingSummary else { return }
+        // Pin the route once, before presenting the reader. Even matching
+        // captions on a replacement controller cannot adopt this open sheet.
+        summaryCitationRoute = docked.flatMap { current in
+            PlayerSummaryCaptionRoute(current, track: current.subtitles, owner: .docked)
+        }
+        showingSummary = true
+    }
+
+    private func stageSummaryJump(_ anchor: RemoteSummary.ReadingJump, itemID: String) {
+        guard itemID == self.itemID else { return }
+        if let seconds = anchor.unlinkedDestination {
+            summarySeek = .unlinked(itemID: itemID, seconds: seconds)
+        } else {
+            guard let (current, track, route) = summaryCitationSource,
+                  let cue = anchor.verifiedCitation(in: track), route.destination(cue, on: current) != nil else { return }
+            summarySeek = .cited(itemID: itemID, anchor: anchor, route: route)
+        }
+        showingSummary = false
+    }
+
+    private func finishSummaryJump(_ pending: PendingSummaryJump, item: RemoteItem) {
+        switch pending {
+        case let .unlinked(id, seconds):
+            guard id == itemID, id == item.id else { return }
+            play(item, from: seconds)
+        case let .cited(id, anchor, route):
+            guard id == itemID, id == item.id,
+                  citedDestination(anchor, route: route, itemID: id) != nil else { return }
+            if sheetSizing != nil, let opener, opener.info != nil {
+                showingTranscript = false
+                opener.info = nil
+                Task { @MainActor in
+                    do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+                    guard !Task.isCancelled, opener.info == nil else { return }
+                    playSummaryCitation(anchor, route: route, itemID: id)
+                }
+            } else {
+                playSummaryCitation(anchor, route: route, itemID: id)
+            }
+        }
+    }
+
+    private func citedDestination(
+        _ anchor: RemoteSummary.ReadingJump, route: PlayerSummaryCaptionRoute, itemID: String
+    ) -> (PlayerController, Double)? {
+        guard itemID == self.itemID, model.item(itemID) != nil, let current = docked,
+              let track = route.selectedTrack(on: current), let cue = anchor.verifiedCitation(in: track),
+              let seconds = route.destination(cue, on: current) else { return nil }
+        return (current, seconds)
+    }
+
+    private func playSummaryCitation(
+        _ anchor: RemoteSummary.ReadingJump, route: PlayerSummaryCaptionRoute, itemID: String
+    ) {
+        // Both selected-packet and native owner checks are after the last await
+        // and synchronous with the existing seek. No cold launcher fallback.
+        guard let (current, seconds) = citedDestination(anchor, route: route, itemID: itemID) else { return }
+        PlayerReading.jump(to: seconds, on: current)
+        PlayerPresenter.shared.expand()
     }
 
     /// In the info sheet, the sheet goes first and the video starts once it
@@ -371,7 +449,7 @@ struct ItemDetailView: View {
                         Button(RemoteWording.transcriptTitle, systemImage: "text.alignleft") { showingTranscript = true }
                     }
                     if showSummary {
-                        Button("AI 总结", systemImage: "text.document") { showingSummary = true }
+                        Button("AI 总结", systemImage: "text.document") { openSummary() }
                     }
                 }
             }
