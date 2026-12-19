@@ -42,7 +42,7 @@ struct PhoneSummaryPage: View {
         NavigationStack {
             Group {
                 if let result {
-                    SummaryReader(item: item, summary: result, play: play, offlineEdition: offlineEdition)
+                    SummaryReader(item: item, summary: result, subtitles: subtitles, play: play, offlineEdition: offlineEdition)
                 } else if busyOnMac {
                     VStack(spacing: 12) {
                         ProgressView("Mac 正在生成总结…")
@@ -286,6 +286,7 @@ private extension SummaryState.Issue {
 private struct SummaryReader: View {
     let item: RemoteItem
     let summary: RemoteSummary
+    let subtitles: RemoteSubtitles?
     let play: ((Double) -> Void)?
     var offlineEdition = false
     @Environment(AppModel.self) private var model
@@ -316,6 +317,7 @@ private struct SummaryReader: View {
     }
 
     var body: some View {
+        let evidence = summary.evidence(in: subtitles)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
                 Text(item.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
@@ -328,7 +330,7 @@ private struct SummaryReader: View {
                 if summary.overview != summary.chapters.map(\.lead).joined(separator: "\n") {
                     Text(summary.overview).font(.title3).textSelection(.enabled)
                 }
-                if !chapterMapOnly { SummaryRelations(edges: summary.relations) }
+                if !chapterMapOnly { SummaryRelations(edges: summary.relations, evidence: evidence) }
                 if summary.chapters.count > 1 {
                     Text("章节地图").font(.title3.bold()).accessibilityAddTraits(.isHeader)
                     ForEach(summary.chapters.indices, id: \.self) { index in
@@ -343,7 +345,7 @@ private struct SummaryReader: View {
                     }
                 }
                 ForEach(summary.chapters.indices, id: \.self) { index in
-                    chapter(summary.chapters[index])
+                    chapter(summary.chapters[index], evidence: evidence)
                 }
             }
             .frame(maxWidth: 680, alignment: .leading)
@@ -352,12 +354,15 @@ private struct SummaryReader: View {
         }
     }
 
-    @ViewBuilder private func chapter(_ chapter: RemoteSummary.Chapter) -> some View {
+    @ViewBuilder private func chapter(_ chapter: RemoteSummary.Chapter, evidence: RemoteSummary.EvidenceContext?) -> some View {
         Divider()
         HStack(alignment: .firstTextBaseline) {
             Text(chapter.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
             jump(chapter.seconds)
+        }
+        if let cue = evidence?.verified(chapter.evidence, reportedStart: chapter.seconds) {
+            Text(summaryCitationLabel(cue)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
         if summary.chapters.count == 1, !chapter.lead.isEmpty {
             Text(chapter.lead).font(.title3).textSelection(.enabled)
@@ -378,6 +383,9 @@ private struct SummaryReader: View {
                     jump(paragraph.seconds)
                     Text(label(paragraph.kind)).font(.subheadline).foregroundStyle(.secondary)
                 }
+                if let cue = evidence?.verified(paragraph.evidence, reportedStart: paragraph.seconds) {
+                    Text(summaryCitationLabel(cue)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
                 if paragraph.kind == "代码" || paragraph.kind == "code" {
                     ScrollView(.horizontal) {
                         Text(verbatim: paragraph.text)
@@ -392,7 +400,7 @@ private struct SummaryReader: View {
                 }
             }
         }
-        SummaryRelations(edges: chapter.relations)
+        SummaryRelations(edges: chapter.relations, evidence: evidence)
     }
 
     private func label(_ kind: String) -> String {
@@ -423,8 +431,17 @@ private struct SummaryReader: View {
     }
 }
 
+private func summaryCitationLabel(_ cue: RemoteSummary.CueReference) -> String {
+    // The existing timeline stays independent. This label describes the
+    // precise subtitle start (displayed to milliseconds), not a decoded frame.
+    let tick = Int64((cue.start * 1_000).rounded(.down))
+    let clock = Format.clock(Double(tick / 1_000)) + String(format: ".%03lld", tick % 1_000)
+    return "字幕 \(cue.index + 1) · \(clock)"
+}
+
 private struct SummaryRelations: View {
     let edges: [RemoteSummary.Relation]
+    let evidence: RemoteSummary.EvidenceContext?
     @State private var enlarged = false
 
     var body: some View {
@@ -459,6 +476,9 @@ private struct SummaryRelations: View {
                             .containerRelativeFrame(.horizontal) { width, _ in enlarged ? width * 1.55 : width }
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel("\(edge.from)，\(edge.label)，\(edge.to)")
+                            if let cue = evidence?.verified(edge.evidence) {
+                                Text(summaryCitationLabel(cue)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }

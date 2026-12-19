@@ -165,28 +165,49 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
               let book = try? IllustratedSummary.load(beside: loaded.url, document: loaded.document) else {
             throw RemoteFailure(.notFound, "请先在 Mac 上为当前版本生成总结")
         }
-        let cues = loaded.document.cues
+        let result = try Self.summaryProjection(book.summary, frames: book.frames, document: loaded.document)
+        return try Self.fitSummary(result)
+    }
+
+    /// Attach subtitle evidence from the exact selected saved document.
+    /// Caption references do not certify the legacy JPEG or its timestamp.
+    static func summaryProjection(_ summary: VideoSummary, frames: [Data], document: SubtitleDocument) throws -> RemoteSummary {
+        let checked = try VideoSummary.validated(JSONEncoder().encode(summary), against: document)
+        let cues = document.cues.map { cue in
+            var line = RemoteCue(start: cue.start, end: cue.end, original: cue.shownOriginal,
+                                 translation: Self.nonEmpty(cue.shownTranslation))
+            line.voice = cue.voice
+            return line
+        }
+        // Keep the exact selected document order, including duplicate starts.
+        var track = RemoteSubtitles(originalLanguage: nil, targetLanguage: document.targetLanguage, cues: [])
+        track.cues = cues
+        func reference(_ oneBased: Int) -> RemoteSummary.CueReference? {
+            guard oneBased > 0 else { return nil }
+            return .init(index: oneBased - 1, cues: cues)
+        }
         func relations(_ diagram: VideoSummary.Diagram?) -> [RemoteSummary.Relation] {
             guard let diagram else { return [] }
             return diagram.edges.map { edge in
-                .init(from: diagram.nodes[edge.from - 1], label: edge.label, to: diagram.nodes[edge.to - 1])
+                .init(from: diagram.nodes[edge.from - 1], label: edge.label, to: diagram.nodes[edge.to - 1],
+                      evidence: edge.cue.flatMap(reference))
             }
         }
-        // The sidecar loader verifies all cue and graph indices against this
-        // document before the image and section arrays can be paired.
-        let chapters = zip(book.summary.sections.filter { $0.chapter != nil }, book.frames).compactMap {
-            section, frame -> RemoteSummary.Chapter? in
+        let sections = checked.sections.filter { $0.chapter != nil }
+        guard frames.count == sections.count else { throw IllustratedSummary.Failure.invalidFile }
+        let chapters = zip(sections, frames).compactMap { section, frame -> RemoteSummary.Chapter? in
             guard let chapter = section.chapter else { return nil }
             let paragraphs = chapter.paragraphs.map {
-                RemoteSummary.Paragraph(kind: $0.kind.rawValue, text: $0.text, seconds: cues[$0.cue - 1].start)
+                RemoteSummary.Paragraph(kind: $0.kind.rawValue, text: $0.text,
+                                        seconds: cues[$0.cue - 1].start, evidence: reference($0.cue))
             }
             return .init(title: chapter.title, lead: chapter.lead, seconds: cues[section.first - 1].start,
                          jpeg: frame, frameSeconds: cues[chapter.frameCue - 1].start,
-                         paragraphs: paragraphs, relations: relations(chapter.diagram))
+                         paragraphs: paragraphs, relations: relations(chapter.diagram), evidence: reference(section.first),
+                         pictureCue: reference(chapter.frameCue))
         }
-        let result = RemoteSummary(cueCount: cues.count, overview: book.summary.overview,
-                                   relations: relations(book.summary.diagram), chapters: chapters)
-        return try Self.fitSummary(result)
+        return .init(cueCount: cues.count, overview: checked.overview, relations: relations(checked.diagram),
+                     chapters: chapters, sourceRevision: try track.summaryRevision())
     }
 
     static func fitSummary(_ summary: RemoteSummary, limit: Int = RemoteProtocol.maxFrameBytes) throws -> RemoteSummary {
@@ -196,10 +217,11 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
                 let resized = MediaProbe.summaryThumbnail(chapter.jpeg, width: width)
                 return .init(title: chapter.title, lead: chapter.lead, seconds: chapter.seconds,
                              jpeg: resized.flatMap { $0.count < chapter.jpeg.count ? $0 : nil } ?? chapter.jpeg,
-                             frameSeconds: chapter.frameSeconds, paragraphs: chapter.paragraphs, relations: chapter.relations)
+                             frameSeconds: chapter.frameSeconds, paragraphs: chapter.paragraphs, relations: chapter.relations,
+                             evidence: chapter.evidence, pictureCue: chapter.pictureCue)
             }
             let result = RemoteSummary(cueCount: summary.cueCount, overview: summary.overview,
-                                       relations: summary.relations, chapters: chapters)
+                                       relations: summary.relations, chapters: chapters, sourceRevision: summary.sourceRevision)
             if try RemoteJSON.encoder.encode(result).count <= limit { return result }
         }
         throw RemoteFailure(.outOfRange, "这份总结较大，请在 Mac 上查看")

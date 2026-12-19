@@ -955,10 +955,12 @@ public struct RemoteSummary: Codable, Equatable, Sendable {
         public let from: String
         public let label: String
         public let to: String
-        public init(from: String, label: String, to: String) {
+        public let evidence: CueReference?
+        public init(from: String, label: String, to: String, evidence: CueReference? = nil) {
             self.from = from
             self.label = label
             self.to = to
+            self.evidence = evidence
         }
     }
 
@@ -966,10 +968,12 @@ public struct RemoteSummary: Codable, Equatable, Sendable {
         public let kind: String
         public let text: String
         public let seconds: Double
-        public init(kind: String, text: String, seconds: Double) {
+        public let evidence: CueReference?
+        public init(kind: String, text: String, seconds: Double, evidence: CueReference? = nil) {
             self.kind = kind
             self.text = text
             self.seconds = seconds
+            self.evidence = evidence
         }
     }
 
@@ -981,8 +985,12 @@ public struct RemoteSummary: Codable, Equatable, Sendable {
         public let frameSeconds: Double
         public let paragraphs: [Paragraph]
         public let relations: [Relation]
+        public let evidence: CueReference?
+        /// A requested frame's subtitle cue, not proof that any picture exists.
+        public let pictureCue: CueReference?
         public init(title: String, lead: String, seconds: Double, jpeg: Data, frameSeconds: Double,
-                    paragraphs: [Paragraph], relations: [Relation]) {
+                    paragraphs: [Paragraph], relations: [Relation], evidence: CueReference? = nil,
+                    pictureCue: CueReference? = nil) {
             self.title = title
             self.lead = lead
             self.seconds = seconds
@@ -990,6 +998,8 @@ public struct RemoteSummary: Codable, Equatable, Sendable {
             self.frameSeconds = frameSeconds
             self.paragraphs = paragraphs
             self.relations = relations
+            self.evidence = evidence
+            self.pictureCue = pictureCue
         }
     }
 
@@ -997,11 +1007,15 @@ public struct RemoteSummary: Codable, Equatable, Sendable {
     public let overview: String
     public let relations: [Relation]
     public let chapters: [Chapter]
-    public init(cueCount: Int, overview: String, relations: [Relation], chapters: [Chapter]) {
+    /// Revision of the exact ordered existing subtitle edition used by citations.
+    /// Missing on legacy notes. This is never evidence of a video or capture.
+    public let sourceRevision: String?
+    public init(cueCount: Int, overview: String, relations: [Relation], chapters: [Chapter], sourceRevision: String? = nil) {
         self.cueCount = cueCount
         self.overview = overview
         self.relations = relations
         self.chapters = chapters
+        self.sourceRevision = sourceRevision
     }
 }
 
