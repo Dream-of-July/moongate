@@ -125,6 +125,7 @@ struct MoreMenu: View {
         var documents: [UIMenuElement] = []
         if let subtitles = controller.subtitles, !subtitles.cues.isEmpty {
             documents.append(UIAction(title: RemoteWording.transcriptTitle, image: UIImage(systemName: "text.alignleft")) { _ in
+                guard let subtitles = controller.subtitles, !subtitles.cues.isEmpty else { return }
                 reading.page = .transcript(subtitles)
             })
         }
