@@ -3379,13 +3379,17 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         let shouldResegment = isLocalASRSource
             ? sourceLooksLikeAutoCaption || Self.shouldResegmentLocalASR(fileName: srtFile.lastPathComponent, cues: cues, advice: advice, context: context)
             : settings.smartTranslationPromptsEnabled && (sourceLooksLikeAutoCaption || Self.looksLikeAutoCaption(cues))
+        var recordedConditionalWindows: Set<MandarinConditionalWindow> = []
         if shouldResegment {
-            let reseg = try await resegmentForReadability(
+            let reseg = try await resegmentCuesForReadability(
                 cues,
                 context: context,
-                preset: advice?.preset ?? .general
+                preset: advice?.preset ?? .general,
+                recordedConditionals: lyrics == nil && srtFile.pathExtension.lowercased() == "srt"
+                    ? Self.recordedMandarinConditionals(parsed, sourceLanguage: context.sourceLanguage) : []
             )
-            cues = reseg
+            cues = reseg.cues
+            recordedConditionalWindows = reseg.fixedConditionals
         }
         // A line of one or two words that a pause cut off ("in", then "weapons of mass
         // destruction, right?") is read with the line it belongs to before it is translated:
@@ -3589,7 +3593,10 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
             targetLanguage: context.targetLanguage,
             keepsLineStructure: keepsLineStructure,
             sourceForShortReplies: settings.translationEngine.canGenerateText && lyrics == nil ? parsed : [],
-            fixedSemanticFallbacks: fixedSemanticFallbacks
+            fixedSemanticFallbacks: fixedSemanticFallbacks,
+            fixedRecordedWindows: Set(cues.indices.filter {
+                recordedConditionalWindows.contains(MandarinConditionalWindow(cues[$0]))
+            })
         )
         // Which shown cues came from lyric text, followed through folds and merges.
         let lyricsCorrections = lyricsContext?.provenance(output: readable.cues, origins: readable.origins, input: cues) ?? [:]
@@ -4578,10 +4585,57 @@ extension ConfiguredTranslator {
         var tokenStart: Int   // 在 flat 序列中的起始索引（含）
         var tokenEnd: Int     // 结束索引（不含）
         var text: String
+        var fixedConditional: MandarinConditionalWindow?
         init(startSec: Double, endSec: Double, tokenStart: Int, tokenEnd: Int, text: String) {
             self.startSec = startSec; self.endSec = endSec
             self.tokenStart = tokenStart; self.tokenEnd = tokenEnd; self.text = text
         }
+    }
+
+    fileprivate struct MandarinConditionalWindow: Hashable {
+        let start: String
+        let end: String
+        let text: String
+
+        init(_ cue: SubtitleCue) {
+            start = cue.start
+            end = cue.end
+            text = cue.text
+        }
+    }
+
+    private static func bareMandarinConditional(_ text: String) -> String? {
+        var value = text.trimmingCharacters(in: .whitespaces)
+        if let mark = value.last, "，,".contains(mark) {
+            value = String(value.dropLast())
+        }
+        return value == "如果" || value == "假如" ? value : nil
+    }
+
+    static func admitsMandarinConditionalSourceLanguage(_ sourceLanguage: String?) -> Bool {
+        guard let language = sourceLanguage?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased().replacingOccurrences(of: "_", with: "-") else { return false }
+        // Match the app's exact generic Chinese and Mandarin identifiers. Broad
+        // normalization also folds explicit extlangs such as zh-yue into zh-Hans.
+        return ["zh", "cmn", "zh-hans", "zh-hant", "zh-cn", "zh-sg", "zh-tw", "zh-hk", "zh-mo"].contains(language)
+    }
+
+    private static func recordedMandarinConditionals(
+        _ parsed: [SubtitleCue], sourceLanguage: String?
+    ) -> Set<MandarinConditionalWindow> {
+        guard admitsMandarinConditionalSourceLanguage(sourceLanguage) else { return [] }
+        let times = parsed.compactMap { cue -> (Double, Double)? in
+            guard let start = srtTimeToSeconds(cue.start), let end = srtTimeToSeconds(cue.end),
+                  start.isFinite, end.isFinite, start >= 0, end > start else { return nil }
+            return (start, end)
+        }
+        // An overlapping or out-of-order SRT is not evidence for a separate recorded window.
+        guard times.count == parsed.count,
+              zip(times, times.dropFirst()).allSatisfy({ $0.0.1 <= $0.1.0 }) else { return [] }
+        return Set(parsed.compactMap { cue in
+            guard bareMandarinConditional(String(cue.text.prefix(2))) != nil else { return nil }
+            return MandarinConditionalWindow(cue)
+        })
     }
 
     /// ASR 字幕重分段：把逐字无标点的自动字幕重新断成完整句子，保留原始时间轴。
@@ -4591,7 +4645,19 @@ extension ConfiguredTranslator {
         context: TranslationContext,
         preset: TranslationPromptPreset = .general
     ) async throws -> [SubtitleCue] {
-        guard !cues.isEmpty else { return [] }
+        let result = try await resegmentCuesForReadability(
+            cues, context: context, preset: preset, recordedConditionals: []
+        )
+        return result.cues
+    }
+
+    private func resegmentCuesForReadability(
+        _ cues: [SubtitleCue],
+        context: TranslationContext,
+        preset: TranslationPromptPreset,
+        recordedConditionals: Set<MandarinConditionalWindow>
+    ) async throws -> (cues: [SubtitleCue], fixedConditionals: Set<MandarinConditionalWindow>) {
+        guard !cues.isEmpty else { return ([], []) }
 
         // 1) 在 cue 边界分块请求断句，拼出全部句子。最多 3 块在途并行（此前为串行，是
         //    Whisper/ASR 字幕翻译慢的主因——整段额外断句 LLM 往返一个接一个），结果按块序回拼。
@@ -4643,7 +4709,7 @@ extension ConfiguredTranslator {
         if preset == .songLyrics,
            Self.containsSuspiciousJapaneseLyricInternalDuplicateNoise(sentences.joined(separator: "、")) {
             Self.resegmentLog("歌词断句疑似包含 cue 内乱码重复，保留原 \(cues.count) 条字幕")
-            return cues
+            return (cues, [])
         }
 
         // 2) 逐块对齐：每块的句子只和这一块原 cue 的 token 比，对得上的块重分段，对不上的块
@@ -4654,22 +4720,25 @@ extension ConfiguredTranslator {
         //    只算一个 token，模型重新断句后必然对不上而整体回退。
         let cjk = Self.isCJKHeavy(cues)
         var result: [SubtitleCue] = []
+        var fixedConditionals: Set<MandarinConditionalWindow> = []
         var resegmentedChunks = 0
         for chunk in chunkRanges {
             let original = Array(cues[chunk.start..<(chunk.start + chunk.count)])
             guard let rebuilt = Self.alignedChunk(
                 cues, start: chunk.start, count: chunk.count,
-                sentences: chunkSentences[chunk.index] ?? [], cjk: cjk
+                sentences: chunkSentences[chunk.index] ?? [], cjk: cjk,
+                recordedConditionals: preset == .songLyrics ? [] : recordedConditionals
             ) else {
                 result += original
                 continue
             }
             resegmentedChunks += 1
-            result += rebuilt
+            result += rebuilt.cues
+            fixedConditionals.formUnion(rebuilt.fixedConditionals)
         }
         guard resegmentedChunks > 0 else {
             Self.resegmentLog("对齐失败（\(chunkRanges.count) 块都对不上），保留原 \(cues.count) 条字幕")
-            return cues
+            return (cues, [])
         }
         // 重排 index；块与块相接处时间保持单调（结束不晚于下一条开始）。
         for position in result.indices {
@@ -4689,7 +4758,7 @@ extension ConfiguredTranslator {
             )
         }
         Self.resegmentLog("生效：\(resegmentedChunks)/\(chunkRanges.count) 块，\(cues.count) 条 → \(result.count) 条整句")
-        return result
+        return (result, fixedConditionals)
     }
 
     /// One chunk's sentences, aligned token for token with the chunk's own cues and cut into
@@ -4699,8 +4768,9 @@ extension ConfiguredTranslator {
         start: Int,
         count: Int,
         sentences: [String],
-        cjk: Bool
-    ) -> [SubtitleCue]? {
+        cjk: Bool,
+        recordedConditionals: Set<MandarinConditionalWindow>
+    ) -> (cues: [SubtitleCue], fixedConditionals: Set<MandarinConditionalWindow>)? {
         let flat = flattenCueTokens(cues, start: start, count: count, cjk: cjk)
         var sentenceTokenCounts: [Int] = []
         var alignedNorms: [String] = []
@@ -4722,11 +4792,15 @@ extension ConfiguredTranslator {
             }
             resegmentLog("第 \(start + 1)–\(start + count) 条模型改了少量词，按容错对齐重分段")
             let segments = buildSegments(cues, flat: flat, sentences: sentences, counts: counts)
-            return finalizeSegments(cues, flat: flat, segments: segments)
+            return (finalizeSegments(cues, flat: flat, segments: segments), [])
         }
         // 3) 切段 → 4) 合并/拆分/重排。
-        let segments = buildSegments(cues, flat: flat, sentences: sentences, counts: sentenceTokenCounts)
-        return finalizeSegments(cues, flat: flat, segments: segments)
+        var segments = buildSegments(cues, flat: flat, sentences: sentences, counts: sentenceTokenCounts)
+        if cjk, !recordedConditionals.isEmpty {
+            segments = restoreRecordedMandarinConditionals(cues, flat: flat, segments: segments, recorded: recordedConditionals)
+        }
+        let fixed = Set(segments.compactMap(\.fixedConditional))
+        return (finalizeSegments(cues, flat: flat, segments: segments), fixed)
     }
 
     /// At most this share of a chunk's words may differ between the model's sentences and
@@ -4835,6 +4909,73 @@ extension ConfiguredTranslator {
         return segments
     }
 
+    /// Restore one exact on-disk SRT window, never join across two source cues or
+    /// reinterpret an explicit sentence/turn boundary. No timing is inferred from letters.
+    fileprivate static func restoreRecordedMandarinConditionals(
+        _ cues: [SubtitleCue], flat: [FlatToken], segments: [Segment],
+        recorded: Set<MandarinConditionalWindow>
+    ) -> [Segment] {
+        var result: [Segment] = []
+        var i = 0
+        while i < segments.count {
+            let segment = segments[i]
+            defer { i += 1 }
+            guard let head = bareMandarinConditional(segment.text),
+                  segment.tokenEnd - segment.tokenStart == 2 else {
+                result.append(segment)
+                continue
+            }
+            let first = flat[segment.tokenStart]
+            let cue = cues[first.cueIndex]
+            let recordedWindow = MandarinConditionalWindow(cue)
+            guard first.posInCue == 0, recorded.contains(recordedWindow),
+                  flat[segment.tokenEnd - 1].cueIndex == first.cueIndex else {
+                result.append(segment)
+                continue
+            }
+            if first.cueTokenCount == 2, bareMandarinConditional(cue.text) == head {
+                // The source itself isolates the word. Do not give it another
+                // speaker's time, even if there is not enough reading time.
+                segment.text = cue.text
+                segment.fixedConditional = recordedWindow
+            } else if i + 1 < segments.count,
+                      let tail = recordedConditionalTail(cue.text, after: head) {
+                let next = segments[i + 1]
+                let last = flat[next.tokenEnd - 1]
+                if next.tokenStart == segment.tokenEnd,
+                   last.cueIndex == first.cueIndex, last.posInCue == first.cueTokenCount - 1,
+                   next.text == tail,
+                   next.endSec - segment.startSec <= resegmentMaxSegmentSeconds {
+                    segment.endSec = next.endSec
+                    segment.tokenEnd = next.tokenEnd
+                    segment.text = cue.text
+                    segment.fixedConditional = recordedWindow
+                    i += 1
+                }
+            }
+            result.append(segment)
+        }
+        return result
+    }
+
+    static func recordedConditionalTail(_ text: String, after head: String) -> String? {
+        guard text.hasPrefix(head), !text.contains(where: \.isNewline) else { return nil }
+        var remainder = text.dropFirst(head.count).drop(while: \.isWhitespace)
+        if let mark = remainder.first, "，,".contains(mark) {
+            remainder = remainder.dropFirst().drop(while: \.isWhitespace)
+        }
+        // A broadcast caption can place a new speaker marker directly after
+        // punctuation, where the ordinary cleaner intentionally leaves it alone.
+        let hasInlineTurn = zip(remainder, remainder.dropFirst()).contains {
+            ">＞".contains($0.0) && ">＞".contains($0.1)
+        }
+        guard !hasInlineTurn, let first = remainder.first, first.isLetter, isCJKScalar(first),
+              !remainder.dropLast().contains(where: { "。！？.!?…—–-:：;；「」『』“”".contains($0) }),
+              let last = remainder.last,
+              last.isLetter || last.isNumber || "。！？.!?".contains(last) else { return nil }
+        return String(remainder)
+    }
+
     /// 合并碎句 → 按时长安全拆分过长段 → 单调钳制时间 → 重排 index → 转 SubtitleCue。
     fileprivate static func finalizeSegments(_ cues: [SubtitleCue], flat: [FlatToken],
                                              segments: [Segment]) -> [SubtitleCue] {
@@ -4846,8 +4987,9 @@ extension ConfiguredTranslator {
             let seg = segments[i]
             let tokenCount = seg.tokenEnd - seg.tokenStart
             let durationShort = seg.endSec - seg.startSec < resegmentMinSegmentSeconds
-            if durationShort && tokenCount < resegmentMinMergeTokens {
-                let prev = merged[merged.count - 1]
+            let prev = merged[merged.count - 1]
+            if durationShort && tokenCount < resegmentMinMergeTokens,
+               seg.fixedConditional == nil, prev.fixedConditional == nil {
                 prev.tokenEnd = seg.tokenEnd
                 prev.endSec = seg.endSec
                 prev.text = (prev.text + " " + seg.text).trimmingCharacters(in: .whitespaces)

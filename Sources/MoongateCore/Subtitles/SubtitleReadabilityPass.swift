@@ -511,6 +511,7 @@ extension SubtitleReadabilityPass {
         keepsLineStructure: Bool,
         sourceForShortReplies: [SubtitleCue] = [],
         fixedSemanticFallbacks: Set<Int> = [],
+        fixedRecordedWindows: Set<Int> = [],
         constants: Constants = .standard
     ) -> (cues: [SubtitleCue], translatedLines: [(text: String, usedSourceFallback: Bool)], origins: [[Int]]) {
         let unchanged = (cues, translatedLines, cues.indices.map { [$0] })
@@ -530,7 +531,7 @@ extension SubtitleReadabilityPass {
         }
         // Meaning-contradicting translations already fell back to the exact
         // source. Do not borrow their time or merge their original words into a neighbor.
-        var fixed = fixedSemanticFallbacks
+        var fixed = fixedSemanticFallbacks.union(fixedRecordedWindows)
         if !keepsLineStructure, !sourceForShortReplies.isEmpty {
             fixed.formUnion(unchangedShortReplyPositions(in: cues, source: sourceForShortReplies))
         }
