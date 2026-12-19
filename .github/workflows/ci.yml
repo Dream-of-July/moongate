@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - master
+      - beta3/integration
 
 permissions:
   contents: read
