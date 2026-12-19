@@ -2,7 +2,7 @@ import Foundation
 import MoongateMobileCore
 
 private let srtTimeLineRegex: NSRegularExpression? = try? NSRegularExpression(
-    pattern: #"(\d{1,2}:\d{2}:\d{2}[,\.]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,\.]\d{1,3})"#
+    pattern: #"^\s*(\d{1,2}:\d{2}:\d{2}[,\.]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,\.]\d{1,3})"#
 )
 
 private let vttTimeLineRegex: NSRegularExpression? = try? NSRegularExpression(
