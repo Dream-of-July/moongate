@@ -214,6 +214,89 @@ final class ReprocessHandlerTests: XCTestCase {
 }
 
 final class SaveToPhoneTests: XCTestCase {
+    func testCompletedCopyCannotReplaceKeptBytesAfterPairingRetirement() throws {
+        let started = SaveToPhone.PairingGeneration(UUID())
+        let rePairedSameMac = SaveToPhone.PairingGeneration(UUID())
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let kept = scratch.appendingPathComponent("kept.bin")
+        let pending = scratch.appendingPathComponent("pending.bin")
+        let previous = Data([1, 2, 3]), complete = Data([9, 8, 7])
+        try previous.write(to: kept)
+        try complete.write(to: pending)
+        var commits = 0
+        func keep() throws {
+            try Data(contentsOf: pending).write(to: kept, options: .atomic)
+            commits += 1
+        }
+
+        for retired in [nil, rePairedSameMac] as [SaveToPhone.PairingGeneration?] {
+            XCTAssertThrowsError(try started.commit(ifCurrent: retired, keep)) {
+                XCTAssertEqual($0 as? SaveToPhone.Problem, .pairingChanged)
+            }
+            XCTAssertEqual(try Data(contentsOf: kept), previous)
+            XCTAssertEqual(try Data(contentsOf: pending), complete)
+            XCTAssertEqual(commits, 0)
+        }
+
+        // Transport and a local display name are not part of the guard.
+        try started.commit(ifCurrent: started, keep)
+        XCTAssertEqual(try Data(contentsOf: kept), complete)
+        XCTAssertEqual(commits, 1)
+    }
+
+    func testStockSaveRechecksThePairingAfterSubtitlesBeforeItKeepsTheFile() throws {
+        let companion = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        func ios(_ path: String) throws -> String {
+            try String(contentsOf: companion.appendingPathComponent("iOS/MoongateCompanion").appendingPathComponent(path),
+                       encoding: .utf8)
+        }
+        let saver = try ios("Views/SaveToPhoneSheet.swift")
+        let start = try XCTUnwrap(saver.range(of: "func start(_ item: RemoteItem, model: AppModel)"))
+        let run = try XCTUnwrap(saver.range(of: "private func run(item: RemoteItem,"))
+        XCTAssertTrue(saver[start.upperBound..<run.lowerBound].contains("model.savePairingGeneration(for: client.hostID)"))
+        let completed = try XCTUnwrap(saver[run.upperBound...].range(of: "let subtitles = await subtitles.value"))
+        let publish = try XCTUnwrap(saver[completed.upperBound...].range(of: "try generation.commit(ifCurrent: currentGeneration()) {"))
+        let keep = try XCTUnwrap(saver[publish.upperBound...].range(of: "try store.keep("))
+        XCTAssertFalse(saver[completed.upperBound..<keep.lowerBound].contains("await "))
+        XCTAssertTrue(saver[completed.upperBound..<publish.lowerBound].contains("try Task.checkCancellation()"))
+        let catchCleanup = try XCTUnwrap(saver[keep.upperBound...].range(of: "} catch {"))
+        let removePartial = try XCTUnwrap(saver[catchCleanup.upperBound...].range(of: "removeCopy()"))
+        XCTAssertFalse(saver[catchCleanup.upperBound..<removePartial.lowerBound].contains("store."))
+
+        let model = try ios("Model/AppModel.swift")
+        let adopt = try XCTUnwrap(model.range(of: "private func adopt(_ client: RemoteClient,"))
+        let next = try XCTUnwrap(model[adopt.upperBound...].range(of: "private func joinLan("))
+        let takeover = model[adopt.upperBound..<next.lowerBound]
+        XCTAssertTrue(takeover.contains("self.client = client"))
+        XCTAssertTrue(takeover.contains("pairing = p"))
+        XCTAssertFalse(takeover.contains("savePairingEpoch"))
+
+        XCTAssertTrue(model.contains("private var savePairingEpoch = UUID()"))
+        let launch = try XCTUnwrap(model.range(of: "let stored = StoredPairing.load()"))
+        let restored = try XCTUnwrap(model[launch.upperBound...].range(of: "pairing = stored"))
+        XCTAssertFalse(model[launch.upperBound..<restored.lowerBound].contains("savePairingEpoch"))
+        XCTAssertEqual(model.components(separatedBy: "\n").map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }.filter { $0.hasPrefix("pairing = ") }, ["pairing = stored", "pairing = p", "pairing = stored", "pairing = nil"])
+        let freshPair = try XCTUnwrap(model.range(of: "let stored = StoredPairing(hostID: client.hostID,"))
+        let assignPair = try XCTUnwrap(model[freshPair.upperBound...].range(of: "pairing = stored"))
+        XCTAssertTrue(model[freshPair.upperBound..<assignPair.lowerBound].contains("savePairingEpoch = UUID()"))
+        let forget = try XCTUnwrap(model.range(of: "private func forgetLocally(becauseMacForgot: Bool)"))
+        let dropPair = try XCTUnwrap(model[forget.upperBound...].range(of: "pairing = nil"))
+        XCTAssertTrue(model[forget.upperBound..<dropPair.lowerBound].contains("savePairingEpoch = UUID()"))
+        let token = try XCTUnwrap(model.range(of: "func savePairingGeneration(for hostID: String)"))
+        let gate = try XCTUnwrap(model[token.upperBound...].range(of: "return .init(savePairingEpoch)"))
+        let admission = model[token.upperBound..<gate.lowerBound]
+        XCTAssertTrue(admission.contains("guard !isForgetting, pairing?.hostID == hostID"))
+        XCTAssertFalse(admission.contains("isOnline"))
+        XCTAssertFalse(admission.contains("client"))
+        XCTAssertFalse(admission.contains("pairedAt"))
+    }
+
     private func file(_ id: String, _ role: RemoteFile.Role, container: String = "mp4", codec: VideoCodec? = .h264) -> RemoteFile {
         RemoteFile(id: id, name: "\(id).\(container)", role: role, size: 10, container: container,
                    video: codec.map { VideoTrackInfo(codec: $0, width: 1920, height: 1080) })

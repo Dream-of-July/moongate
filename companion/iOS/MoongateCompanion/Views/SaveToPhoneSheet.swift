@@ -320,6 +320,10 @@ final class PhoneSaver {
             state = .failed(model.offlineTitle)
             return
         }
+        guard let generation = model.savePairingGeneration(for: client.hostID) else {
+            state = .failed(Words.lost)
+            return
+        }
         state = .preparing
         startedAt = .now
         holdScreenAwake(true)
@@ -340,8 +344,10 @@ final class PhoneSaver {
         // The subtitles come alongside, so the video reads the same with
         // the Mac away.
         let subtitles = Task { [weak model] in await model?.subtitles(for: item, copying: file) ?? nil }
-        work = Task { [weak self] in
-            await self?.run(item: item, file: file, name: name, client: client, route: route, store: store, subtitles: subtitles)
+        work = Task { [weak self, weak model] in
+            await self?.run(item: item, file: file, name: name, client: client, route: route, store: store,
+                            subtitles: subtitles, generation: generation,
+                            currentGeneration: { [weak model] in model?.savePairingGeneration(for: client.hostID) })
         }
     }
 
@@ -377,11 +383,15 @@ final class PhoneSaver {
     }
 
     private func run(item: RemoteItem, file: RemoteFile, name: String, client: RemoteClient, route: String,
-                     store: DownloadStore, subtitles: Task<RemoteSubtitles?, Never>) async {
+                     store: DownloadStore, subtitles: Task<RemoteSubtitles?, Never>,
+                     generation: SaveToPhone.PairingGeneration,
+                     currentGeneration: @MainActor () -> SaveToPhone.PairingGeneration?) async {
+        defer { subtitles.cancel() }
         do {
             // The Mac's size now; an id from an older listing fails here.
             let size = try await client.fileSize(fileID: file.id)
             try Task.checkCancellation()
+            guard generation == currentGeneration() else { throw SaveToPhone.Problem.pairingChanged }
             guard size > 0 else { throw SaveToPhone.Problem.fileChanged }
             // Copies a closed app left half done.
             store.clearPartials()
@@ -414,13 +424,19 @@ final class PhoneSaver {
                 copying.cancel()
             }
             try Task.checkCancellation()
+            guard generation == currentGeneration() else { throw SaveToPhone.Problem.pairingChanged }
             writer.close()
             self.writer = nil
             let subtitles = await subtitles.value
             try Task.checkCancellation()
             var kept = file
             kept.size = size
-            try store.keep(.init(item: item, file: kept, fileName: url.lastPathComponent, subtitles: subtitles, savedAt: .now, sourceHost: client.hostID), from: folder)
+            // Check pairing identity, not route or link state.
+            // The disk commit is synchronous.
+            try generation.commit(ifCurrent: currentGeneration()) {
+                try store.keep(.init(item: item, file: kept, fileName: url.lastPathComponent, subtitles: subtitles,
+                                     savedAt: .now, sourceHost: client.hostID), from: folder)
+            }
             self.folder = nil
             if let startedAt {
                 let seconds = Double((ContinuousClock.now - startedAt).components.seconds)

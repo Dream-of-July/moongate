@@ -30,6 +30,7 @@ final class AppModel {
     /// `.offline` meanwhile, so the screens do not blink on every retry.
     private(set) var isRetrying = false
     private(set) var pairing: StoredPairing?
+    @ObservationIgnored private var savePairingEpoch = UUID()
     private(set) var host: HelloReply?
     private(set) var library: LibrarySnapshot?
     private let downloadActivity = DownloadActivity()
@@ -588,6 +589,7 @@ final class AppModel {
                     clearMacData()
                 }
                 StoredPairing.previousHostID = nil
+                savePairingEpoch = UUID()
                 pairing = stored
                 wasForgotten = false
                 connectTask?.cancel()
@@ -645,6 +647,7 @@ final class AppModel {
             clearMacData()
         }
         StoredPairing.clear()
+        savePairingEpoch = UUID()
         pairing = nil
         host = nil
         tasks = []
@@ -715,6 +718,13 @@ final class AppModel {
     func connectedClient(for itemID: String) throws -> RemoteClient {
         guard library?.items.contains(where: { $0.id == itemID }) == true, let client else { throw NotConnected() }
         return client
+    }
+
+    /// A reconnect or LAN/relay move does not replace the person's pairing.
+    /// Explicit re-pair or local forgetting does, even to the same Mac.
+    func savePairingGeneration(for hostID: String) -> SaveToPhone.PairingGeneration? {
+        guard !isForgetting, pairing?.hostID == hostID else { return nil }
+        return .init(savePairingEpoch)
     }
 
     /// Sends one control. The task list updates from the Mac's next event.

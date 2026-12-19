@@ -89,7 +89,23 @@ public enum SaveToPhone {
         }
     }
 
+    /// One pairing admission on this launch, independent of the connection
+    /// used to receive each byte. Neither archived nor sent over the wire.
+    public struct PairingGeneration: Equatable, Sendable {
+        private let value: UUID
+
+        public init(_ value: UUID) { self.value = value }
+
+        /// Rejection must not invoke the disk commit or remove a kept copy.
+        public func commit(ifCurrent current: Self?, _ keep: () throws -> Void) throws {
+            guard self == current else { throw Problem.pairingChanged }
+            try keep()
+        }
+    }
+
     public enum Problem: Error, Equatable, Sendable {
+        /// The pairing that admitted these bytes ended before the copy was kept.
+        case pairingChanged
         /// The Mac's file is not the one the save started with.
         case fileChanged
         /// Fewer bytes came than were asked for: the connection ended.
