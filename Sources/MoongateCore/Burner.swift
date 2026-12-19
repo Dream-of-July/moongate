@@ -303,9 +303,6 @@ public struct FFmpegBurner: SubtitleBurner {
         defer { try? fm.removeItem(at: tempDir) }
 
         // 3. 滤镜与参数
-        let copyAudio = ["-c:a", "copy"]
-        let aacAudio = ["-c:a", "aac", "-b:a", "192k"]
-
         // 编码器选择：按 后端 / 源编码 / HDR / 是否强制 H.264 决定用硬件还是软件、何种编码。
         // 硬件（VideoToolbox）通常更快、更省电；兼容路径同体积画质更稳但更慢。
         // 候选链：主选（按后端）+ 同编码的软件回退。硬件编码失败时退到软件**同一种编码**，
@@ -390,7 +387,11 @@ public struct FFmpegBurner: SubtitleBurner {
                 audio + selection.colorArgs + ["-movflags", "+faststart", "-nostats", "-progress", "pipe:1", "out.mp4"]
             }
 
-            for audio in [copyAudio, aacAudio] {
+            for attempt in BurnAudioAttempt.allCases {
+                if control?.isCancelled == true { throw MoongateError.cancelled }
+                try Task.checkCancellation()
+                guard let audio = Self.burnAudioArgs(attempt, aacCopyOrdinals: probe.aacCopyOrdinals,
+                                                     priorError: stderrTail) else { continue }
                 try? fm.removeItem(at: tempDir.appendingPathComponent("out.mp4"))
                 (status, stderrTail) = try await run(head + selection.encoderArgs + tail(audio: audio))
                 control?.setActivePID(0)
@@ -447,7 +448,48 @@ public struct FFmpegBurner: SubtitleBurner {
         return args + ["-map", "0:\(videoIndex)", "-map", "0:a?"]
     }
 
+    enum BurnAudioAttempt: CaseIterable {
+        case copy, preserveAACOnContainerFailure, convertAll
+    }
+
+    static func burnAudioArgs(_ attempt: BurnAudioAttempt, aacCopyOrdinals: [Int], priorError: String) -> [String]? {
+        let convert = ["-c:a", "aac", "-b:a", "192k"]
+        switch attempt {
+        case .copy:
+            return ["-c:a", "copy"]
+        case .convertAll:
+            return convert
+        case .preserveAACOnContainerFailure:
+            // Video is already encoded to an MP4-compatible codec in this
+            // path. Only an explicit muxer copy rejection merits a third try.
+            guard !aacCopyOrdinals.isEmpty,
+                  priorError.lowercased().split(whereSeparator: \.isNewline).contains(where: {
+                      $0.contains("could not find tag for codec ")
+                          && $0.contains("codec not currently supported in container")
+                  }) else { return nil }
+            return convert + aacCopyOrdinals.flatMap { ["-c:a:\($0)", "copy"] }
+        }
+    }
+
     // MARK: ffprobe
+
+    /// With '-map 0:a?' the output's audio ordinals are the input audio
+    /// streams' index order, even when a video or subtitle is interleaved.
+    /// Only retain already compatible AAC from a fully identified mixed list.
+    static func aacCopyOrdinals(in streams: [[String: Any]]) -> [Int] {
+        let audio = streams.filter { ($0["codec_type"] as? String) == "audio" }
+        guard audio.count > 1 else { return [] }
+        var indexed: [(index: Int, codec: String)] = []
+        for stream in audio {
+            guard let index = stream["index"] as? Int, index >= 0,
+                  let codec = stream["codec_name"] as? String, !codec.isEmpty else { return [] }
+            indexed.append((index, codec))
+        }
+        guard Set(indexed.map(\.index)).count == indexed.count else { return [] }
+        indexed.sort { $0.index < $1.index }
+        let aac = indexed.enumerated().compactMap { $0.element.codec == "aac" ? $0.offset : nil }
+        return aac.count < indexed.count ? aac : []
+    }
 
     /// FFmpeg auto-selection ranks more than resolution; ffprobe doesn't
     /// expose the packet-presence scoring flag. Keep the existing auto path
@@ -475,6 +517,7 @@ public struct FFmpegBurner: SubtitleBurner {
 
     private struct ProbeResult {
         var mappedVideoIndex: Int?
+        var aacCopyOrdinals: [Int] = []
         var duration: Double?
         var bitRateBPS: Double?
         var width: Int?
@@ -540,6 +583,9 @@ public struct FFmpegBurner: SubtitleBurner {
         if let streams = dict["streams"] as? [[String: Any]] {
             let mapped = unambiguousVideoStream(in: streams)
             result.mappedVideoIndex = mapped?["index"] as? Int
+            if result.mappedVideoIndex != nil {
+                result.aacCopyOrdinals = aacCopyOrdinals(in: streams)
+            }
             if let videoStream = mapped ?? streams.first(where: { ($0["codec_type"] as? String) == "video" }) {
                 result.width = int(videoStream["width"])
                 result.height = int(videoStream["height"])

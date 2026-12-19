@@ -39,6 +39,39 @@ final class HDRSupportTests: XCTestCase {
         XCTAssertNil(FFmpegBurner.unambiguousVideoStream(in: [cover, motion, another]))
     }
 
+    func testBurnAACFallbackPreservesKnownCompatibleAudioOnlyForAMuxerRejection() throws {
+        let streams: [[String: Any]] = [
+            ["codec_type": "audio", "index": 5, "codec_name": "aac"],
+            ["codec_type": "video", "index": 1, "codec_name": "h264"],
+            ["codec_type": "audio", "index": 4, "codec_name": "wmav2"],
+            ["codec_type": "audio", "index": 0, "codec_name": "aac"],
+        ]
+        let known = FFmpegBurner.aacCopyOrdinals(in: streams)
+        XCTAssertEqual(known, [0, 2], "Use mapped audio position, not absolute or enumeration-order index")
+        let rejection = "[mp4] Could not find tag for codec wmav2 in stream #2, codec not currently supported in container"
+        let fallback = ["-c:a", "aac", "-b:a", "192k"]
+        XCTAssertEqual(FFmpegBurner.burnAudioArgs(.copy, aacCopyOrdinals: known, priorError: ""), ["-c:a", "copy"])
+        XCTAssertEqual(FFmpegBurner.burnAudioArgs(.preserveAACOnContainerFailure, aacCopyOrdinals: known, priorError: rejection),
+                       fallback + ["-c:a:0", "copy", "-c:a:2", "copy"])
+        XCTAssertNil(FFmpegBurner.burnAudioArgs(.preserveAACOnContainerFailure, aacCopyOrdinals: [], priorError: rejection))
+        for unrelated in ["No such filter: subtitles", "Error while opening video encoder",
+                          "Permission denied", "Invalid data found when processing input", ""] {
+            XCTAssertNil(FFmpegBurner.burnAudioArgs(.preserveAACOnContainerFailure, aacCopyOrdinals: known, priorError: unrelated))
+        }
+        XCTAssertEqual(FFmpegBurner.burnAudioArgs(.convertAll, aacCopyOrdinals: known, priorError: rejection), fallback)
+    }
+
+    func testBurnDoesNotGuessAACOrdinalsWithMissingOrDuplicateMetadata() {
+        let aac: [String: Any] = ["codec_type": "audio", "index": 2, "codec_name": "aac"]
+        let unknown: [String: Any] = ["codec_type": "audio", "index": 3]
+        let duplicate: [String: Any] = ["codec_type": "audio", "index": 2, "codec_name": "wmav2"]
+        let anotherAAC: [String: Any] = ["codec_type": "audio", "index": 4, "codec_name": "aac"]
+        XCTAssertEqual(FFmpegBurner.aacCopyOrdinals(in: [aac]), [])
+        XCTAssertEqual(FFmpegBurner.aacCopyOrdinals(in: [aac, unknown]), [])
+        XCTAssertEqual(FFmpegBurner.aacCopyOrdinals(in: [aac, duplicate]), [])
+        XCTAssertEqual(FFmpegBurner.aacCopyOrdinals(in: [aac, anotherAAC]), [])
+    }
+
     // MARK: DynamicRange 解析
 
     func testDynamicRangeParsing() {
