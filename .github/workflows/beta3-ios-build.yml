@@ -21,7 +21,7 @@ jobs:
   iphone-simulator-build:
     name: iPhone Simulator compile (App + Widget)
     runs-on: macos-26
-    timeout-minutes: 22
+    timeout-minutes: 34
     steps:
       - name: Checkout public source
         uses: actions/checkout@v4
@@ -50,4 +50,30 @@ jobs:
             test -x "$bundle/$executable"
             echo "Verified compiled bundle: $(basename "$bundle")"
           done
-          echo 'Compile-only: no simulator launch, device install, or release.'
+          echo 'App and Widget compiled; no simulator launch, device install, or release.'
+
+      - name: Run companion core and speech-asset XCTest regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/moongate-companion-tests.xml"
+          swift test --package-path companion --enable-xctest --disable-swift-testing \
+            --parallel --num-workers 2 --xunit-output "$result" \
+            --filter '(^|\.)(ReprocessProtocolTests|ReprocessHandlerTests|SaveToPhoneTests|HandlerTests|SpeechAssetInstallGateTests|AddEntrySourceTests|SummaryEvidenceTests)/'
+          python3 - "$result" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          required = {"ReprocessProtocolTests", "ReprocessHandlerTests", "SaveToPhoneTests",
+                      "HandlerTests", "SpeechAssetInstallGateTests", "AddEntrySourceTests", "SummaryEvidenceTests"}
+          cases = ET.parse(sys.argv[1]).findall(".//testcase")
+          counts = {suite: 0 for suite in required}
+          for case in cases:
+              suite = case.get("classname", "").rsplit(".", 1)[-1]
+              if suite in counts and case.find("skipped") is None:
+                  counts[suite] += 1
+          missing = sorted(s for s, n in counts.items() if n == 0)
+          if missing:
+              raise SystemExit("No executed XCTest case for: " + ", ".join(missing))
+          print(", ".join(f"{s}: {counts[s]}" for s in sorted(counts)))
+          PY
