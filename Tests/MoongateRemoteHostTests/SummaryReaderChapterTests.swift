@@ -1,0 +1,94 @@
+import Foundation
+import MoongateRemoteCore
+import XCTest
+
+/// These source-level tests verify reading order, not SwiftUI or VoiceOver delivery.
+final class SummaryReaderChapterTests: XCTestCase {
+    func testMacLeadsBelongToEveryChapterBeforeOptionalFrames() throws {
+        let source = try read("Sources/Moongate/Detail/SummarySheet.swift")
+        let reader = try block(source, after: "struct SummaryReader: View {", before: "\n}\n")
+        let map = try block(reader, after: "ForEach(sections, id: \\.first)", before: "ForEach(sections.indices")
+        XCTAssertTrue(map.contains("Text(chapter.title).bold()"))
+        XCTAssertTrue(map.contains("jump(section.first)"))
+        XCTAssertFalse(map.contains("Text(chapter.lead)"))
+        XCTAssertTrue(reader.contains(#"summary.overview != sections.compactMap(\.chapter).map(\.lead).joined(separator: "\n")"#))
+
+        let details = try block(reader, after: "ForEach(sections.indices", before: "@ViewBuilder private func jump")
+        try checkLead(in: details, heading: ".accessibilityHeading(.h2)", optionalImage: "if frames.indices.contains(index)",
+                      paragraphs: "ForEach(chapter.paragraphs.indices")
+    }
+
+    func testPhoneLeadsBelongToEveryChapterBeforeOptionalFrames() throws {
+        let source = try read("companion/iOS/MoongateCompanion/Views/PhoneSummaryPage.swift")
+        let map = try block(source, after: #"Text("章节地图")"#, before: "chapter(summary.chapters[index], evidence: evidence)")
+        XCTAssertTrue(map.contains("Text(chapter.title).font(.headline)"))
+        XCTAssertTrue(map.contains("jump(chapter.seconds)"))
+        XCTAssertFalse(map.contains("Text(chapter.lead)"))
+        XCTAssertTrue(source.contains(#"summary.overview != summary.chapters.map(\.lead).joined(separator: "\n")"#))
+
+        let details = try block(source, after: "@ViewBuilder private func chapter(_ chapter: RemoteSummary.Chapter,",
+                                before: "private func label(")
+        try checkLead(in: details, heading: ".accessibilityAddTraits(.isHeader)", optionalImage: "if !chapter.jpeg.isEmpty",
+                      paragraphs: "ForEach(chapter.paragraphs.indices")
+        XCTAssertFalse(details.contains("summary.chapters.count == 1"))
+    }
+
+    func testAudioOnlyArchiveKeepsEachLeadRelationAndCodeWithoutImageReferences() throws {
+        let track = RemoteSubtitles(originalLanguage: "en", targetLanguage: nil, cues: [
+            .init(start: 0, end: 2, original: "Define a map."),
+            .init(start: 2, end: 4, original: "Use an example."),
+        ])
+        let first = try XCTUnwrap(RemoteSummary.CueReference(index: 0, cues: track.cues))
+        let second = try XCTUnwrap(RemoteSummary.CueReference(index: 1, cues: track.cues))
+        let summary = RemoteSummary(cueCount: 2, overview: "A practical overview", relations: [
+            .init(from: "Map", label: "explained by", to: "Example", evidence: second),
+        ], chapters: [
+            .init(title: "Map", lead: "First chapter thesis", seconds: first.start,
+                  jpeg: Data(), frameSeconds: first.start,
+                  paragraphs: [.init(kind: "example", text: "Consider a graph", seconds: first.start, evidence: first)],
+                  relations: [], evidence: first, pictureCue: first),
+            .init(title: "Example", lead: "Second chapter thesis", seconds: second.start,
+                  jpeg: Data(), frameSeconds: second.start,
+                  paragraphs: [.init(kind: "code", text: "let x = 1", seconds: second.start, evidence: second)],
+                  relations: [], evidence: second, pictureCue: second),
+        ], sourceRevision: try track.summaryRevision())
+        let report = try SummaryMarkdown(title: "Audio sample", summary: summary, selectedTrack: track)
+        let map = try block(report.markdown, after: "## Map", before: "## Example")
+        XCTAssertTrue(map.contains("First chapter thesis"))
+        XCTAssertTrue(map.contains("Consider a graph"))
+        XCTAssertFalse(map.contains("Second chapter thesis"))
+        let example = try XCTUnwrap(report.markdown.range(of: "## Example"))
+        let contents = report.markdown[example.upperBound...]
+        XCTAssertTrue(contents.contains("Second chapter thesis"))
+        XCTAssertTrue(contents.contains("let x = 1"))
+        XCTAssertTrue(report.markdown.contains("Map explained by → Example"))
+        XCTAssertTrue(report.frames.isEmpty)
+        XCTAssertFalse(report.markdown.contains("images/"))
+        XCTAssertFalse(report.markdown.contains("截图参考"))
+    }
+
+    private func checkLead(in source: Substring, heading: String, optionalImage: String, paragraphs: String) throws {
+        let head = try XCTUnwrap(source.range(of: heading))
+        let lead = try XCTUnwrap(source.range(of: "if !chapter.lead.isEmpty {"))
+        let image = try XCTUnwrap(source.range(of: optionalImage))
+        let details = try XCTUnwrap(source.range(of: paragraphs))
+        XCTAssertLessThan(head.lowerBound, lead.lowerBound)
+        XCTAssertLessThan(lead.lowerBound, image.lowerBound)
+        XCTAssertLessThan(image.lowerBound, details.lowerBound)
+
+        let leadBody = try block(String(source), after: "if !chapter.lead.isEmpty {", before: "}")
+        XCTAssertTrue(leadBody.contains("Text(chapter.lead).font(.title3).textSelection(.enabled)"))
+    }
+
+    private func read(_ path: String) throws -> String {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+    }
+
+    private func block(_ source: String, after start: String, before end: String) throws -> Substring {
+        let from = try XCTUnwrap(source.range(of: start))
+        let to = try XCTUnwrap(source.range(of: end, range: from.upperBound..<source.endIndex))
+        return source[from.upperBound..<to.lowerBound]
+    }
+}

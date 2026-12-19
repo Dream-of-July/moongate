@@ -372,10 +372,7 @@ private struct SummaryReader: View {
                         let chapter = summary.chapters[index]
                         HStack(alignment: .firstTextBaseline, spacing: 12) {
                             jump(chapter.seconds)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(chapter.title).font(.headline)
-                                Text(chapter.lead).foregroundStyle(.secondary)
-                            }
+                            Text(chapter.title).font(.headline)
                         }
                     }
                 }
@@ -399,7 +396,7 @@ private struct SummaryReader: View {
         if let cue = evidence?.verified(chapter.evidence, reportedStart: chapter.seconds) {
             Text(summaryCitationLabel(cue)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
-        if summary.chapters.count == 1, !chapter.lead.isEmpty {
+        if !chapter.lead.isEmpty {
             Text(chapter.lead).font(.title3).textSelection(.enabled)
         }
         if !chapter.jpeg.isEmpty, let image = UIImage(data: chapter.jpeg) {

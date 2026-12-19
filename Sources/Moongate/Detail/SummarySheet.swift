@@ -276,17 +276,16 @@ struct SummaryReader: View {
             LazyVStack(alignment: .leading, spacing: 18) {
                 Text(title).font(.largeTitle.bold()).accessibilityHeading(.h1)
                 Text(localizer.t(L.Summary.source, document.cues.count)).foregroundStyle(.secondary)
-                Text(summary.overview).font(.title3).textSelection(.enabled)
+                if summary.overview != sections.compactMap(\.chapter).map(\.lead).joined(separator: "\n") {
+                    Text(summary.overview).font(.title3).textSelection(.enabled)
+                }
                 Text(localizer.t(L.Summary.map)).font(.title2.bold()).accessibilityHeading(.h2)
                 SummaryDiagram(diagram: summary.diagram)
                 ForEach(sections, id: \.first) { section in
                     if let chapter = section.chapter {
                         HStack(alignment: .firstTextBaseline) {
                             jump(section.first)
-                            VStack(alignment: .leading) {
-                                Text(chapter.title).bold()
-                                Text(chapter.lead).foregroundStyle(.secondary)
-                            }
+                            Text(chapter.title).bold()
                         }
                     }
                 }
@@ -294,6 +293,9 @@ struct SummaryReader: View {
                     if let chapter = sections[index].chapter {
                         Divider()
                         Text(chapter.title).font(.title2.bold()).accessibilityHeading(.h2)
+                        if !chapter.lead.isEmpty {
+                            Text(chapter.lead).font(.title3).textSelection(.enabled)
+                        }
                         if frames.indices.contains(index), let image = NSImage(data: frames[index]) {
                             Button { seek(chapter.frameCue) } label: {
                                 Image(nsImage: image).resizable().scaledToFit()
