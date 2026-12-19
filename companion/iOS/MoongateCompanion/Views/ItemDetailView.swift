@@ -99,7 +99,7 @@ struct ItemDetailView: View {
     private func content(_ item: RemoteItem) -> some View {
         let facts = ItemFacts(item)
         let task = model.task(forItem: item.id)
-        return ScrollView {
+        let scroll = ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 ArtworkHeader(item: item)
                 VStack(alignment: .leading, spacing: 18) {
@@ -122,6 +122,7 @@ struct ItemDetailView: View {
         }
         // A page that fits does not wobble; in the sheet the drag goes to
         // the sheet instead.
+        return scroll
         .scrollBounceBehavior(.basedOnSize)
         // The cover starts at the top edge, under the bar's buttons.
         .ignoresSafeArea(edges: .top)
@@ -174,15 +175,7 @@ struct ItemDetailView: View {
                 finishSummaryJump(pending, item: item)
             }
         }) {
-            PhoneSummaryPage(item: item, subtitles: summaryTrack, media: model.downloads.videoURL(item.id) ?? docked?.summaryMedia,
-                             currentExportTrack: { summaryTrack }, play: nil,
-                             deferredJump: model.canPlay(item) ? { anchor in stageSummaryJump(anchor, itemID: item.id) } : nil,
-                             currentReadingTrack: { summaryCitationSource?.1 },
-                             canSeekReadingCitation: { cue in
-                guard let (current, _, route) = summaryCitationSource else { return false }
-                return route.destination(cue, on: current) != nil
-            })
-            .presentationDetents([.large])
+            summarySheet(item)
         }
         .sheet(isPresented: sheetsTranscript) {
             NavigationStack {
@@ -196,6 +189,23 @@ struct ItemDetailView: View {
             .presentationDetents([.large])
             .presentationBackground(Color.black)
         }
+    }
+
+    private func summarySheet(_ item: RemoteItem) -> some View {
+        let jump: (@MainActor (RemoteSummary.ReadingJump) -> Void)?
+        if model.canPlay(item) {
+            jump = { anchor in stageSummaryJump(anchor, itemID: item.id) }
+        } else {
+            jump = nil
+        }
+        return PhoneSummaryPage(item: item, subtitles: summaryTrack, media: model.downloads.videoURL(item.id) ?? docked?.summaryMedia,
+                                currentExportTrack: { summaryTrack }, play: nil, deferredJump: jump,
+                                currentReadingTrack: { summaryCitationSource?.1 },
+                                canSeekReadingCitation: { cue in
+            guard let (current, _, route) = summaryCitationSource else { return false }
+            return route.destination(cue, on: current) != nil
+        })
+        .presentationDetents([.large])
     }
 
     private func openSummary() {
