@@ -396,13 +396,8 @@ public struct RemoteSubtitles: Codable, Equatable, Sendable {
     /// Sorted by start.
     public var cues: [RemoteCue]
 
-    /// Voice IDs are allocated by speech duration, not appearance. Keep sides
-    /// stable across seeks, ignoring unassigned cues and additional speakers.
-    public var secondVoice: Int? {
-        let voices = cues.lazy.compactMap(\.voice).filter { $0 >= 0 }
-        guard let first = voices.first else { return nil }
-        return voices.first { $0 != first }
-    }
+    /// The second unambiguous appearance in this whole track, not numeric ID order.
+    public var secondVoice: Int? { TranscriptSpeakerLanes(cues: cues).second }
 
     /// Nil for an older host/cache. An empty list means the Mac found no displayable labels.
     public var screenLabels: [RemoteScreenLabel]?

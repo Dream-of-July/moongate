@@ -118,11 +118,14 @@ final class PlayerController: NSObject {
     }
     private(set) var cloudOffer: TranslationOffer?
     private let speech = StreamSpeech()
+    /// The rolling reader uses one captured packet for text, roles, and taps.
+    private(set) var transcript: TranscriptPresentation?
     /// Nil until they arrive when they were not cached (see `loadSubtitles`).
-    private(set) var secondVoice: Int?
     private(set) var subtitles: RemoteSubtitles? {
         didSet {
-            secondVoice = subtitles?.secondVoice
+            if oldValue != subtitles {
+                transcript = subtitles.map { TranscriptPresentation(subtitles: $0, usesTrackSpeakerRoles: stream == nil) }
+            }
             availableModes = SubtitleMode.available(for: subtitles)
             syncPictureSubtitles()
         }
@@ -250,17 +253,22 @@ final class PlayerController: NSObject {
     /// One cue in the transcript, in the picture's order (translation above
     /// the original), as the Mac's transcript lists it. With subtitles off
     /// it still lists everything there is, as the Mac's does.
-    func transcriptLines(at index: Int) -> [ShownLine] {
-        guard let subtitles, subtitles.cues.indices.contains(index) else { return [] }
-        let cue = subtitles.cues[index]
-        return transcriptMode.lines(for: cue).map { tag($0, in: cue) }
+    func transcriptLines(for cue: RemoteCue, in edition: TranscriptPresentation) -> [ShownLine] {
+        transcriptMode.lines(for: cue).map { tag($0, in: cue, track: edition.subtitles) }
     }
 
     private var originalLanguage: String? { subtitles?.originalLanguage ?? item.subtitleTracks.first?.originalLanguage }
     private var translationLanguage: String? { subtitles?.targetLanguage ?? item.subtitleTracks.first?.targetLanguage }
 
-    private func tag(_ line: SubtitleLine, in cue: RemoteCue) -> ShownLine {
-        let code = line.text == cue.displayOriginal ? originalLanguage : translationLanguage
+    private func tag(_ line: SubtitleLine, in cue: RemoteCue, track: RemoteSubtitles? = nil) -> ShownLine {
+        let code: String?
+        if let track {
+            code = line.text == cue.displayOriginal
+                ? track.originalLanguage ?? item.subtitleTracks.first?.originalLanguage
+                : track.targetLanguage ?? item.subtitleTracks.first?.targetLanguage
+        } else {
+            code = line.text == cue.displayOriginal ? originalLanguage : translationLanguage
+        }
         return ShownLine(role: line.role, text: line.text, language: code.map { Locale.Language(identifier: $0) })
     }
 
@@ -322,7 +330,7 @@ final class PlayerController: NSObject {
         self.file = file
         self.url = url
         self.subtitles = subtitles
-        secondVoice = subtitles?.secondVoice
+        transcript = subtitles.map { TranscriptPresentation(subtitles: $0, usesTrackSpeakerRoles: stream == nil) }
         availableModes = SubtitleMode.available(for: subtitles)
         self.positions = positions
         self.artwork = artwork

@@ -231,7 +231,7 @@ struct TranscriptPanel: View {
     fileprivate enum Middle: Hashable { case transcript, loading, failed }
 
     fileprivate static func middle(_ controller: PlayerController) -> Middle? {
-        if controller.isTranscriptShown, controller.subtitles != nil { return .transcript }
+        if controller.isTranscriptShown, controller.transcript != nil { return .transcript }
         if controller.showsTranscript, controller.isLoadingSubtitles { return .loading }
         if controller.showsTranscript, controller.subtitlesFailed { return .failed }
         return nil
@@ -251,8 +251,8 @@ struct TranscriptPanel: View {
     }
 
     @ViewBuilder private var middleContent: some View {
-        if controller.isTranscriptShown, let subtitles = controller.subtitles {
-            TranscriptView(controller: controller, subtitles: subtitles, controlsResting: resting, interacted: wake)
+        if controller.isTranscriptShown, let edition = controller.transcript {
+            TranscriptView(controller: controller, edition: edition, controlsResting: resting, interacted: wake)
         } else if controller.showsTranscript, controller.isLoadingSubtitles {
             ProgressView()
                 .tint(.white)
@@ -275,7 +275,9 @@ struct TranscriptPanel: View {
 /// on the other lines and suspends follow until a seek or a return tap.
 private struct TranscriptView: View {
     let controller: PlayerController
-    let subtitles: RemoteSubtitles
+    let edition: TranscriptPresentation
+    private var subtitles: RemoteSubtitles { edition.subtitles }
+    private var isCurrentEdition: Bool { controller.transcript?.id == edition.id }
     var controlsResting = false
     var interacted: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -303,7 +305,7 @@ private struct TranscriptView: View {
     /// One clock drives both the focus transfer and the scroll, with no
     /// queued animation for the next cue.
     private var followDuration: Double {
-        guard let index = controller.transcriptIndex, subtitles.cues.indices.contains(index) else { return 0.48 }
+        guard isCurrentEdition, let index = controller.transcriptIndex, subtitles.cues.indices.contains(index) else { return 0.48 }
         let cues = subtitles.cues
         let end = index + 1 < cues.count ? cues[index + 1].start : cues[index].end
         let interval = (end - cues[index].start) / max(0.5, Double(controller.rate))
@@ -317,7 +319,7 @@ private struct TranscriptView: View {
     }
 
     private func transcript(in viewport: CGSize) -> some View {
-        let active = controller.transcriptIndex
+        let active = isCurrentEdition ? controller.transcriptIndex : nil
         let index = active ?? 0
         let height = heights[index] ?? 0
         let room = max(0, viewport.height - height)
@@ -325,20 +327,24 @@ private struct TranscriptView: View {
         let bottom = min(40, room - top + 4)
         let target = Target(index: index, height: height, top: top, following: following)
         let duration = followDuration
-        let inset: CGFloat = controller.secondVoice != nil && viewport.width >= 390
+        let laneInset: CGFloat = viewport.width >= 390
             && controller.subtitleSize != .large && typeSize <= .large ? 12 : 0
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     ForEach(subtitles.cues.indices, id: \.self) { index in
+                        let row = edition.row(at: index)
+                        let lane = row?.lane ?? .unassigned
                         TranscriptLine(
-                            lines: controller.transcriptLines(at: index),
-                            onRight: controller.secondVoice.map { subtitles.cues[index].voice == $0 } ?? false,
-                            inset: inset,
+                            lines: row.map { controller.transcriptLines(for: $0.cue, in: edition) } ?? [],
+                            onRight: lane == .second,
+                            inset: lane == .unassigned ? 0 : laneInset,
                             focus: .init(index: index, active: active, following: following && !voiceOver),
                             duration: duration,
                             size: controller.subtitleSize
                         ) {
+                            // A row from a replaced track may still be transitioning out.
+                            guard isCurrentEdition, let row else { return }
                             // A tap where the transport used to be only wakes it.
                             if controlsResting {
                                 interacted()
@@ -347,13 +353,14 @@ private struct TranscriptView: View {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             interacted()
                             withAnimation(.easeOut(duration: 0.18)) { following = true }
-                            controller.seek(to: subtitles.cues[index].start + 0.01)
+                            controller.seek(to: row.cue.start + 0.01)
                         }
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            guard isCurrentEdition else { return }
                             heights[index] = height
                         }
                         .onDisappear {
-                            if index != (controller.transcriptIndex ?? 0) { heights[index] = nil }
+                            if isCurrentEdition, index != (controller.transcriptIndex ?? 0) { heights[index] = nil }
                         }
                         .offset(y: entered || reduceMotion ? 0 : 14)
                         .opacity(entered || reduceMotion ? 1 : 0)
@@ -416,7 +423,7 @@ private struct TranscriptView: View {
     }
 
     private func align(_ proxy: ScrollViewProxy, _ target: Target, in viewport: CGFloat, duration: Double? = nil) {
-        guard target.following, !subtitles.cues.isEmpty else { return }
+        guard isCurrentEdition, target.following, !subtitles.cues.isEmpty else { return }
         let room = max(0, viewport - target.height)
         let top = min(normalTop, max(0, room - 6))
         let animation: Animation? = reduceMotion || target.height == 0 ? nil : duration.map { .smooth(duration: $0) }
