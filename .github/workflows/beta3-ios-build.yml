@@ -61,7 +61,7 @@ jobs:
           result="$RUNNER_TEMP/moongate-companion-tests.xml"
           swift test --package-path companion --enable-xctest --disable-swift-testing \
             --parallel --num-workers 2 --xunit-output "$result" \
-            --filter '(^|\.)(ReprocessProtocolTests|ReprocessHandlerTests|SaveToPhoneTests|HandlerTests|SpeechAssetInstallGateTests|AddEntrySourceTests|SummaryEvidenceTests|CaptionTrackTests|AddFormAccessibilitySourceTests|TranscriptPresentationTests|PresentationSizeSampleTests|SummaryMarkdownTests)/'
+            --filter '(^|\.)(ReprocessProtocolTests|ReprocessHandlerTests|SaveToPhoneTests|HandlerTests|SpeechAssetInstallGateTests|AddEntrySourceTests|SummaryEvidenceTests|CaptionTrackTests|AddFormAccessibilitySourceTests|TranscriptPresentationTests|PresentationSizeSampleTests|SummaryMarkdownTests|KeptSpeechSourceTests)/'
           python3 - "$result" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
@@ -69,7 +69,7 @@ jobs:
           required = {"ReprocessProtocolTests", "ReprocessHandlerTests", "SaveToPhoneTests",
                       "HandlerTests", "SpeechAssetInstallGateTests", "AddEntrySourceTests", "SummaryEvidenceTests",
                       "CaptionTrackTests", "AddFormAccessibilitySourceTests", "TranscriptPresentationTests",
-                      "PresentationSizeSampleTests", "SummaryMarkdownTests"}
+                      "PresentationSizeSampleTests", "SummaryMarkdownTests", "KeptSpeechSourceTests"}
           cases = ET.parse(sys.argv[1]).findall(".//testcase")
           counts = {suite: 0 for suite in required}
           for case in cases:
