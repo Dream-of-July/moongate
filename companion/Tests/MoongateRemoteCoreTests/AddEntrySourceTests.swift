@@ -55,6 +55,28 @@ final class AddEntrySourceTests: XCTestCase {
         XCTAssertEqual(branch.components(separatedBy: "model.subtitles(for:").count - 1, 1)
     }
 
+    func testPhoneVideoSurfaceCannotCreateOrAutoStartNativePictureInPicture() throws {
+        let companion = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let root = companion.appendingPathComponent("iOS/MoongateCompanion/Player")
+        let controller = try String(contentsOf: root.appendingPathComponent("PlayerController.swift"), encoding: .utf8)
+        let screen = try String(contentsOf: root.appendingPathComponent("PlayerScreen.swift"), encoding: .utf8)
+        XCTAssertTrue(screen.contains("controller.attach(view.playerLayer)"))
+        XCTAssertTrue(controller.contains("static let offersPictureInPicture = false"))
+        XCTAssertFalse(controller.contains("static let offersPictureInPicture = true"))
+
+        let attachment = try XCTUnwrap(controller.range(of: "func attach(_ layer: AVPlayerLayer)"))
+        let tail = controller[attachment.upperBound...]
+        let attachmentEnd = try XCTUnwrap(tail.range(of: "func togglePictureInPicture()"))
+        let body = tail[..<attachmentEnd.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        let creates = "AVPictureInPictureController(contentSource:"
+        XCTAssertTrue(body.hasPrefix("{\n        guard !ended, Self.offersPictureInPicture else { return }"))
+        XCTAssertEqual(controller.components(separatedBy: creates).count - 1, 1)
+        let creation = try XCTUnwrap(body.range(of: creates))
+        let automatic = try XCTUnwrap(body.range(of: "canStartPictureInPictureAutomaticallyFromInline = true"))
+        XCTAssertLessThan(creation.lowerBound, automatic.lowerBound)
+    }
+
     private func viewSource(_ name: String) throws -> String {
         let companion = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

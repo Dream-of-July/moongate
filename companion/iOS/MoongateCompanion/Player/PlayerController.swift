@@ -597,7 +597,8 @@ final class PlayerController: NSObject {
     /// the player renders, not the subtitle layer the app draws over it, so
     /// while it is up the subtitles are drawn into the picture itself
     /// (`PictureSubtitles`; docs/exec-plans/2026-12-15-pip-subtitles.md).
-    static let offersPictureInPicture = true
+    // Keep off until the phone's Picture in Picture subtitle behavior is accepted.
+    static let offersPictureInPicture = false
 
     /// 重新处理… or 存到手机, picked in the player's "…": its sheet shows over the player.
     var itemAction: ItemAction?
