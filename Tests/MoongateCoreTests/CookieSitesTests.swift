@@ -13,6 +13,31 @@ final class CookieSitesTests: XCTestCase {
         ])!
     }
 
+    func testAccountReadDistinguishesReadFailureFromAbsenceAndKnownStatus() {
+        let site = CookieSites.bilibili
+        let now = Date(timeIntervalSince1970: 100)
+        let ready = NetscapeCookieFile.Record(
+            domain: ".bilibili.com", path: "/", isSecure: true,
+            expiresEpochSeconds: 200, name: "SESSDATA", value: "fixture"
+        )
+        let expired = NetscapeCookieFile.Record(
+            domain: ".bilibili.com", path: "/", isSecure: true,
+            expiresEpochSeconds: 50, name: "SESSDATA", value: "fixture"
+        )
+        XCTAssertEqual(CookieSites.accountStatus(site, reading: { [] }, now: now), .signedOut)
+        XCTAssertEqual(CookieSites.accountStatus(site, reading: {
+            throw CocoaError(.fileReadNoSuchFile)
+        }, now: now), .signedOut)
+        XCTAssertEqual(CookieSites.accountStatus(site, reading: {
+            throw CocoaError(.fileReadNoPermission)
+        }, now: now), .uncertain)
+        XCTAssertEqual(CookieSites.accountStatus(site, reading: {
+            throw CocoaError(.fileReadInapplicableStringEncoding)
+        }, now: now), .uncertain)
+        XCTAssertEqual(CookieSites.accountStatus(site, reading: { [ready] }, now: now), .signedIn)
+        XCTAssertEqual(CookieSites.accountStatus(site, reading: { [expired] }, now: now), .expired)
+    }
+
     func testForHostMapsKnownHosts() {
         XCTAssertEqual(CookieSites.forHost("www.youtube.com")?.key, "youtube")
         XCTAssertEqual(CookieSites.forHost("youtu.be")?.key, "youtube")
