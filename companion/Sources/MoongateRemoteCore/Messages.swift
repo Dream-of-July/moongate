@@ -991,3 +991,18 @@ public struct RemoteSummary: Codable, Equatable, Sendable {
         self.chapters = chapters
     }
 }
+
+/// A phone may expose the same task from its list and detail screen.
+public struct RemoteControlFlights: Sendable {
+    private struct Key: Hashable, Sendable { let host: String; let task: String }
+    private var active: Set<Key> = []
+    public init() {}
+
+    public mutating func begin(host: String, task: String) -> Bool {
+        active.insert(Key(host: host, task: task)).inserted
+    }
+
+    public mutating func end(host: String, task: String) {
+        active.remove(Key(host: host, task: task))
+    }
+}

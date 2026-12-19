@@ -31,6 +31,7 @@ final class AppModel {
     private(set) var tasks: [RemoteTask] = [] {
         didSet { downloadActivity.sync(tasks) }
     }
+    @ObservationIgnored private var controlFlights = RemoteControlFlights()
     private(set) var route: RemoteRoute?
     /// Video bytes go straight over the local network (`RemoteClient.joinLan`).
     private(set) var isOnLan = false
@@ -663,7 +664,15 @@ final class AppModel {
     /// to the Mac as is, so the Mac can refuse a plan that changed since.
     /// `confirmPaid` is itself the yes and is always sent as one.
     func control(_ task: RemoteTask, _ action: RemoteTask.Action, confirming plan: RemoteTask.PaidPlan? = nil) async throws {
-        guard let client else { throw NotConnected() }
+        guard let client, pairing?.hostID == client.hostID else { throw NotConnected() }
+        guard let latest = tasks.first(where: { $0.id == task.id }),
+              latest.itemID == task.itemID, latest.actions.contains(action) else {
+            throw RemoteFailure(.refused, "任务状态已变，请刷新后再试")
+        }
+        guard controlFlights.begin(host: client.hostID, task: task.id) else {
+            throw RemoteFailure(.refused, "正在处理上一个操作")
+        }
+        defer { controlFlights.end(host: client.hostID, task: task.id) }
         let request: ControlRequest
         if let plan, plan.action == action {
             request = ControlRequest(taskID: task.id, confirming: plan)

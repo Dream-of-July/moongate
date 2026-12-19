@@ -266,6 +266,17 @@ final class HandlerTests: XCTestCase {
         XCTAssertEqual(refused, .needsPaidConfirmation)
     }
 
+    func testConcurrentControlsAreScopedToHostAndTask() {
+        var flights = RemoteControlFlights()
+        XCTAssertTrue(flights.begin(host: "A", task: "one"))
+        XCTAssertFalse(flights.begin(host: "A", task: "one"))
+        XCTAssertTrue(flights.begin(host: "A", task: "two"))
+        XCTAssertTrue(flights.begin(host: "B", task: "one"))
+        flights.end(host: "A", task: "one")
+        XCTAssertTrue(flights.begin(host: "A", task: "one"))
+        XCTAssertFalse(flights.begin(host: "B", task: "one"))
+    }
+
     func testOldControlJSONDecodesWithoutPaidFlag() throws {
         let data = Data(#"{"taskID":"t","action":"pause"}"#.utf8)
         let request = try RemoteJSON.decoder.decode(ControlRequest.self, from: data)
