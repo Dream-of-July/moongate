@@ -21,7 +21,7 @@ jobs:
   iphone-simulator-build:
     name: iPhone Simulator compile (App + Widget)
     runs-on: macos-26
-    timeout-minutes: 34
+    timeout-minutes: 36
     steps:
       - name: Checkout public source
         uses: actions/checkout@v4
@@ -29,6 +29,7 @@ jobs:
           persist-credentials: false
 
       - name: Compile normal companion without signing
+        timeout-minutes: 22
         shell: bash
         run: |
           set -euo pipefail
@@ -53,19 +54,22 @@ jobs:
           echo 'App and Widget compiled; no simulator launch, device install, or release.'
 
       - name: Run companion core and speech-asset XCTest regressions
+        timeout-minutes: 12
         shell: bash
         run: |
           set -euo pipefail
           result="$RUNNER_TEMP/moongate-companion-tests.xml"
           swift test --package-path companion --enable-xctest --disable-swift-testing \
             --parallel --num-workers 2 --xunit-output "$result" \
-            --filter '(^|\.)(ReprocessProtocolTests|ReprocessHandlerTests|SaveToPhoneTests|HandlerTests|SpeechAssetInstallGateTests|AddEntrySourceTests|SummaryEvidenceTests)/'
+            --filter '(^|\.)(ReprocessProtocolTests|ReprocessHandlerTests|SaveToPhoneTests|HandlerTests|SpeechAssetInstallGateTests|AddEntrySourceTests|SummaryEvidenceTests|CaptionTrackTests|AddFormAccessibilitySourceTests|TranscriptPresentationTests|PresentationSizeSampleTests)/'
           python3 - "$result" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
 
           required = {"ReprocessProtocolTests", "ReprocessHandlerTests", "SaveToPhoneTests",
-                      "HandlerTests", "SpeechAssetInstallGateTests", "AddEntrySourceTests", "SummaryEvidenceTests"}
+                      "HandlerTests", "SpeechAssetInstallGateTests", "AddEntrySourceTests", "SummaryEvidenceTests",
+                      "CaptionTrackTests", "AddFormAccessibilitySourceTests", "TranscriptPresentationTests",
+                      "PresentationSizeSampleTests"}
           cases = ET.parse(sys.argv[1]).findall(".//testcase")
           counts = {suite: 0 for suite in required}
           for case in cases:
