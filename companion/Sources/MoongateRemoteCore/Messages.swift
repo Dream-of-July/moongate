@@ -163,13 +163,26 @@ public struct ReplyHeader: Codable, Equatable, Sendable {
     /// For `read`: the whole file's size.
     public var totalSize: Int64?
     public var contentType: String?
+    /// The range the host actually opened. Older hosts omit it.
+    public var fileRange: FileRange?
 
-    public init(ok: Bool, failure: RemoteFailure? = nil, byteCount: Int64? = nil, totalSize: Int64? = nil, contentType: String? = nil) {
+    public struct FileRange: Codable, Equatable, Sendable {
+        public let fileID: String
+        public let offset: Int64
+
+        public init(fileID: String, offset: Int64) {
+            self.fileID = fileID
+            self.offset = offset
+        }
+    }
+
+    public init(ok: Bool, failure: RemoteFailure? = nil, byteCount: Int64? = nil, totalSize: Int64? = nil, contentType: String? = nil, fileRange: FileRange? = nil) {
         self.ok = ok
         self.failure = failure
         self.byteCount = byteCount
         self.totalSize = totalSize
         self.contentType = contentType
+        self.fileRange = fileRange
     }
 
     public static let success = ReplyHeader(ok: true)

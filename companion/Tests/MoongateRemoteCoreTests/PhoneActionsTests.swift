@@ -297,6 +297,80 @@ final class SaveToPhoneTests: XCTestCase {
         XCTAssertFalse(SaveToPhone.needsSubtitles(for: item, cached: tracks))
     }
 
+    func testInterruptedReadContinuesOnlyUndeliveredBytes() throws {
+        let first = ReplyHeader(ok: true, byteCount: 6, totalSize: 10, fileRange: .init(fileID: "file", offset: 4))
+        var lan = try RemoteReadProgress(fileID: "file", offset: 4, length: 100, header: first)
+        try lan.accept(2)
+        let suffix = try XCTUnwrap(lan.suffix)
+        XCTAssertEqual(suffix.offset, 6)
+        XCTAssertEqual(suffix.length, 4)
+        XCTAssertEqual(suffix.totalSize, 10)
+
+        let second = ReplyHeader(ok: true, byteCount: 4, totalSize: 10, fileRange: .init(fileID: "file", offset: 6))
+        var iroh = try RemoteReadProgress(fileID: "file", offset: suffix.offset, length: suffix.length, header: second, continuingTotal: suffix.totalSize)
+        try iroh.accept(1)
+        try iroh.accept(3)
+        XCTAssertEqual(lan.delivered + iroh.delivered, 6)
+        XCTAssertEqual(iroh.remaining, 0)
+        XCTAssertNil(iroh.suffix)
+    }
+
+    func testReadRejectsAnUnverifiedOrChangedContinuationBeforeBytes() throws {
+        let expectedRange = ReplyHeader.FileRange(fileID: "file", offset: 6)
+        for header in [
+            ReplyHeader(ok: true, byteCount: 4, totalSize: 10),
+            ReplyHeader(ok: true, byteCount: 4, totalSize: 11, fileRange: expectedRange),
+            ReplyHeader(ok: true, byteCount: 4, totalSize: 10, fileRange: .init(fileID: "other", offset: 6)),
+            ReplyHeader(ok: true, byteCount: 4, totalSize: 10, fileRange: .init(fileID: "file", offset: 5)),
+            ReplyHeader(ok: true, byteCount: 5, totalSize: 10, fileRange: expectedRange),
+            ReplyHeader(ok: true, byteCount: 3, totalSize: 10, fileRange: expectedRange),
+            ReplyHeader(ok: true, byteCount: 4, fileRange: expectedRange),
+            ReplyHeader(ok: true, totalSize: 10, fileRange: expectedRange),
+            ReplyHeader(ok: true, byteCount: 4, totalSize: 5, fileRange: expectedRange)
+        ] {
+            XCTAssertThrowsError(try RemoteReadProgress(fileID: "file", offset: 6, length: 4, header: header, continuingTotal: 10)) {
+                XCTAssertEqual($0 as? RemoteReadProgress.Problem, .invalidHeader)
+            }
+        }
+    }
+
+    func testLegacyReadRemainsUsableButCannotResumeAfterDelivery() throws {
+        let legacy = ReplyHeader(ok: true, byteCount: 4, totalSize: 10)
+        let header = try RemoteJSON.decoder.decode(ReplyHeader.self, from: RemoteJSON.encoder.encode(legacy))
+        XCTAssertNil(header.fileRange)
+        var read = try RemoteReadProgress(fileID: "file", offset: 6, length: 4, header: header)
+        try read.accept(2)
+        XCTAssertNil(read.suffix)
+        try read.accept(2)
+        XCTAssertEqual(read.remaining, 0)
+    }
+
+    func testZeroByteReadAndClippedReadAtEndRemainValid() throws {
+        let empty = ReplyHeader(ok: true, byteCount: 0, totalSize: 10, fileRange: .init(fileID: "file", offset: 10))
+        let end = try RemoteReadProgress(fileID: "file", offset: 10, length: Int64.max, header: empty)
+        XCTAssertEqual(end.remaining, 0)
+        XCTAssertNil(end.suffix)
+        let sizeOnly = try RemoteReadProgress(fileID: "file", offset: 0, length: 0, header: ReplyHeader(ok: true, byteCount: 0, totalSize: 10))
+        XCTAssertEqual(sizeOnly.totalSize, 10)
+        XCTAssertEqual(sizeOnly.remaining, 0)
+    }
+
+    func testReadRejectsAnOversizedOrEmptyChunkWithoutAdvancing() throws {
+        let header = ReplyHeader(ok: true, byteCount: 5, totalSize: Int64.max, fileRange: .init(fileID: "file", offset: Int64.max - 5))
+        var read = try RemoteReadProgress(fileID: "file", offset: Int64.max - 5, length: Int64.max, header: header)
+        XCTAssertNil(read.suffix)
+        try read.accept(4)
+        XCTAssertEqual(read.suffix?.offset, Int64.max - 1)
+        for invalidCount in [0, 2] {
+            XCTAssertThrowsError(try read.accept(invalidCount)) {
+                XCTAssertEqual($0 as? RemoteReadProgress.Problem, .invalidChunk)
+            }
+            XCTAssertEqual(read.delivered, 4)
+        }
+        try read.accept(1)
+        XCTAssertNil(read.suffix)
+    }
+
     func testPiecesCoverTheFileOnce() {
         XCTAssertEqual(SaveToPhone.pieces(size: 0), [])
         XCTAssertEqual(SaveToPhone.pieces(size: 10, length: 4).map(\.offset), [0, 4, 8])

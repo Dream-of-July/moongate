@@ -130,62 +130,69 @@ public final class RemoteClient: @unchecked Sendable {
     /// File reads go over the local network now.
     public var readsOverLan: Bool { lan.usable != nil }
 
-    /// Streams a byte range of a file. `sink` returns false to stop early
-    /// (the player moved on); the host then stops reading too. Returns the
-    /// file's total size. Over the local network when it answers; a read
-    /// that fails there before any byte is tried again over iroh at once,
-    /// and the local network is left alone for a while.
+    /// Streams a byte range, stopping promptly if the sink moves on.
+    /// A transient LAN failure falls back to iroh. After delivering bytes,
+    /// only a range confirmed by both transports can be continued.
     @discardableResult
     public func read(fileID: String, offset: Int64, length: Int64, sink: (Data) async -> Bool) async throws -> Int64 {
+        try Task.checkCancellation()
         if let link = lan.usable {
-            var delivered = 0
             do {
-                return try await link.read(fileID: fileID, offset: offset, length: length) { chunk in
-                    delivered += chunk.count
-                    return await sink(chunk)
-                }
-            } catch let failure as RemoteFailure {
-                // The Mac answered and said no: iroh would say the same.
-                throw failure
-            } catch {
-                if Task.isCancelled { throw error }
+                return try await link.read(fileID: fileID, offset: offset, length: length, sink: sink)
+            } catch let interruption as LanReadInterruption {
+                try Task.checkCancellation()
                 lan.markDown()
-                if delivered > 0 { throw error }
+                if let progress = interruption.progress, progress.delivered > 0 {
+                    guard let suffix = progress.suffix else { throw interruption.cause }
+                    return try await readOverIroh(fileID: fileID, offset: suffix.offset, length: suffix.length,
+                                                  continuingTotal: suffix.totalSize, sink: sink)
+                }
             }
         }
         return try await readOverIroh(fileID: fileID, offset: offset, length: length, sink: sink)
     }
 
-    private func readOverIroh(fileID: String, offset: Int64, length: Int64, sink: (Data) async -> Bool) async throws -> Int64 {
+    private func readOverIroh(fileID: String, offset: Int64, length: Int64, continuingTotal: Int64? = nil,
+                              sink: (Data) async -> Bool) async throws -> Int64 {
         let (reader, header) = try await withHardDeadline(20, "开始读取视频", discard: { late in
             // The header came after the deadline: stop the stream nobody reads.
             Task { await late.0.stop() }
         }) {
             let reader = try await self.open(.read(fileID: fileID, offset: offset, length: length))
-            return (reader, try await reader.header())
-        }
-        // The header came back before the deadline; the body streams at its
-        // own pace.
-        var delivered: Int64 = 0
-        let want = header.byteCount ?? length
-        while delivered < want {
-            let chunk = try await reader.nextRaw()
-            if chunk.isEmpty { break }
-            delivered += Int64(chunk.count)
-            if !(await sink(chunk)) {
+            do {
+                return (reader, try await reader.header())
+            } catch {
                 await reader.stop()
-                break
+                throw error
             }
         }
-        return header.totalSize ?? 0
+        do {
+            try Task.checkCancellation()
+            guard var read = try? RemoteReadProgress(fileID: fileID, offset: offset, length: length,
+                                                     header: header, continuingTotal: continuingTotal) else {
+                throw RemoteTransportError.badReply
+            }
+            while read.remaining > 0 {
+                try Task.checkCancellation()
+                let chunk = try await reader.nextRaw()
+                try Task.checkCancellation()
+                guard !chunk.isEmpty else { throw RemoteTransportError.closedEarly }
+                do { try read.accept(chunk.count) } catch { throw RemoteTransportError.badReply }
+                if !(await sink(chunk)) {
+                    await reader.stop()
+                    return read.totalSize
+                }
+            }
+            return read.totalSize
+        } catch {
+            await reader.stop()
+            throw error
+        }
     }
 
     /// A file's size, without reading any of it.
     public func fileSize(fileID: String) async throws -> Int64 {
-        try await withHardDeadline(20, "读取视频信息") {
-            let reader = try await self.open(.read(fileID: fileID, offset: 0, length: 0))
-            return try await reader.header().totalSize ?? 0
-        }
+        try await readOverIroh(fileID: fileID, offset: 0, length: 0) { _ in false }
     }
 
     public func addOptions() async throws -> AddOptions {
