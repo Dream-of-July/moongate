@@ -26,10 +26,13 @@ public struct VideoSummary: Codable, Equatable, Sendable {
             public let from: Int
             public let to: Int
             public let label: String
-            public init(from: Int, to: Int, label: String) {
+            /// An optional one-based subtitle cue, not an invented graph time.
+            public let cue: Int?
+            public init(from: Int, to: Int, label: String, cue: Int? = nil) {
                 self.from = from
                 self.to = to
                 self.label = label
+                self.cue = cue
             }
         }
 
@@ -40,14 +43,15 @@ public struct VideoSummary: Codable, Equatable, Sendable {
             self.edges = edges
         }
 
-        func validate() throws {
+        func validate(cites: (Int) -> Bool = { $0 > 0 }) throws {
             guard (2...16).contains(nodes.count), (1...32).contains(edges.count),
                   nodes.allSatisfy({ validText($0, limit: 100) }),
                   Set(nodes).count == nodes.count else { throw Failure.invalidResponse }
             var used = Set<Int>()
             for edge in edges {
                 guard (1...nodes.count).contains(edge.from), (1...nodes.count).contains(edge.to),
-                      edge.from != edge.to, validText(edge.label, limit: 80) else { throw Failure.invalidResponse }
+                      edge.from != edge.to, validText(edge.label, limit: 80), edge.cue.map(cites) ?? true
+                else { throw Failure.invalidResponse }
                 used.insert(edge.from)
                 used.insert(edge.to)
             }
@@ -97,7 +101,7 @@ public struct VideoSummary: Codable, Equatable, Sendable {
                           validText(chapter.lead, limit: 500), !chapter.paragraphs.isEmpty,
                           chapter.paragraphs.allSatisfy({ span.contains($0.cue) && validText($0.text) })
                     else { throw Failure.invalidResponse }
-                    try chapter.diagram?.validate()
+                    try chapter.diagram?.validate(cites: span.contains)
                 }
             }
             guard next == range.upperBound + 1 else { throw Failure.invalidResponse }
@@ -123,8 +127,9 @@ public struct VideoSummary: Codable, Equatable, Sendable {
         guard validText(summary.overview), summary.sections.contains(where: { $0.chapter != nil }) else {
             throw Failure.invalidResponse
         }
-        try summary.diagram.validate()
-        try Section.validate(summary.sections, in: 1...document.cues.count)
+        let span = 1...document.cues.count
+        try summary.diagram.validate(cites: span.contains)
+        try Section.validate(summary.sections, in: span)
         return summary
     }
 

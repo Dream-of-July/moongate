@@ -26,19 +26,30 @@ struct TranscriptRow: Identifiable, Equatable {
 
 /// The fields of one cue while it is being corrected.
 struct TranscriptEditDraft: Equatable {
+    let id = UUID()
     let row: Int
     let key: SubtitleDocument.CueKey
+    let scope: TranscriptFileReads.DraftScope?
+    private let baseline: SubtitleDocument.Cue
+
+    func isCurrent(in document: SubtitleDocument?, scope: TranscriptFileReads.DraftScope?) -> Bool {
+        guard self.scope == scope, let document, document.key(at: row) == key else { return false }
+        return document.cues[row] == baseline
+    }
+
     /// nil when the cue has no translation (the translator kept the original).
     var translation: String?
     /// nil when the cue has no original to show beside its translation.
     var original: String?
 
     /// The cue's text as shown now, corrections included.
-    init?(document: SubtitleDocument?, row: Int) {
+    init?(document: SubtitleDocument?, row: Int, scope: TranscriptFileReads.DraftScope? = nil) {
         guard let document, let key = document.key(at: row) else { return nil }
         let cue = document.cues[row]
         self.row = row
         self.key = key
+        self.scope = scope
+        baseline = cue
         translation = cue.shownTranslation
         original = cue.translation == nil || !cue.original.isEmpty ? cue.shownOriginal : nil
     }
@@ -91,10 +102,13 @@ enum TranscriptEditorEnd: Equatable {
     static func opening(
         row: Int,
         in document: SubtitleDocument?,
-        over existing: TranscriptEditDraft?
+        over existing: TranscriptEditDraft?,
+        scope: TranscriptFileReads.DraftScope? = nil
     ) -> (ended: Outcome?, draft: TranscriptEditDraft?) {
-        if let existing, existing.row == row { return (nil, existing) }
-        return (existing.map { TranscriptEditorEnd.leave.outcome(for: $0) }, TranscriptEditDraft(document: document, row: row))
+        let current = existing.flatMap { $0.isCurrent(in: document, scope: scope) ? $0 : nil }
+        if let current, current.row == row { return (nil, current) }
+        return (current.map { TranscriptEditorEnd.leave.outcome(for: $0) },
+                TranscriptEditDraft(document: document, row: row, scope: scope))
     }
 }
 

@@ -159,6 +159,7 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
     let offlineNotice: Bool
     let lead: Lead
     @State private var showingActivity = false
+    @State private var addAfterActivity = false
 
     func body(content: Content) -> some View {
         content
@@ -167,9 +168,10 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
                 if offlineNotice, !model.items.isEmpty { OfflineNotice() }
             }
             .toolbar {
-                // What the Mac is working on, and a copy to this phone, on
-                // its own: only while there is one.
-                if model.leadTask != nil || model.saver.isCopying || SpeechJobs.shared.visible {
+                // Also expose recovery when the missing task list cannot
+                // give the toolbar a task to show.
+                if model.leadTask != nil || model.saver.isCopying || SpeechJobs.shared.visible ||
+                    model.taskFeed == .needsReconnect {
                     ToolbarItem(placement: .topBarTrailing) {
                         ActivityButton(task: model.leadTask) { showingActivity = true }
                     }
@@ -187,7 +189,16 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
                 MacToolbar()
             }
             .sheet(isPresented: $showingAdd) { AddLinkSheet() }
-            .sheet(isPresented: $showingActivity) { ActivityView() }
+            .sheet(isPresented: $showingActivity, onDismiss: openAddAfterActivity) {
+                ActivityView(onAdd: { addAfterActivity = true })
+            }
+    }
+
+    /// Tasks asks to reopen the same Add flow, never a sheet over Tasks.
+    private func openAddAfterActivity() {
+        guard addAfterActivity else { return }
+        addAfterActivity = false
+        showingAdd = true
     }
 }
 

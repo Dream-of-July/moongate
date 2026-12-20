@@ -19,9 +19,9 @@ struct HomeView: View {
     /// The subtitles' language of a video on the picture, from its record.
     let subtitles: (UUID) -> String?
     let showDestination: (LibraryWorkspaceModel.SidebarDestination) -> Void
-    /// The video selected when the page comes back from its page: focus
-    /// goes back to it.
-    let selectedID: UUID?
+    let keyboardOpen: (HomeFocusTarget) -> Void
+    let keyboardReturn: HomeKeyboardReturnReceipt?
+    let takeKeyboardReturn: (UUID, HomeFocusTarget?, UUID?) -> HomeFocusTarget?
     /// The card with the keyboard is the page's selection, so the Video menu
     /// and ⌘↓ act on it; nil when the page does not have the keyboard.
     let focusChanged: (UUID?) -> Void
@@ -30,6 +30,7 @@ struct HomeView: View {
     @State private var focus: HomeFocusTarget?
     /// The page is one stop for Tab, like a collection; arrows move inside it.
     @FocusState private var hasKeyboard: Bool
+    @Environment(\.appearsActive) private var windowAppearsActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var localizer: Localizer
 
@@ -91,36 +92,50 @@ struct HomeView: View {
                     if layout.onlyNeedsAttention { attentionState }
                 }
                 .onChange(of: focus) { _, target in
-                    reveal(target, proxy)
-                    report()
+                    reveal(map.keyboardTarget(target, ownsKeyboard: hasKeyboard), proxy)
+                    report(in: map)
                 }
             }
-            .focusable()
+            // Without cards, the system buttons on the empty/attention view
+            // keep their own Tab stops and rings. There is no invisible card
+            // collection stop in front of them.
+            .focusable(map.acceptsCollectionKeyboard)
             .focused($hasKeyboard)
-            // Each card draws its own ring; the page around them does not.
-            .focusEffectDisabled()
-            .onMoveCommand { move($0, in: map) }
+            .focusEffectDisabled(map.acceptsCollectionKeyboard)
+            .onMoveCommand(perform: map.acceptsCollectionKeyboard ? { move($0, in: map) } : nil)
             .onKeyPress(.return) {
-                guard hasKeyboard, let focus else { return .ignored }
-                // The picture's one button is Play; a card does what a click does.
-                if focus.section == .hero { play(focus.id) } else { open(focus.id) }
+                guard let focus = map.keyboardTarget(focus, ownsKeyboard: hasKeyboard) else { return .ignored }
+                keyboardOpen(focus)
                 return .handled
             }
-            .onChange(of: map) { old, new in focus = new.resolve(focus, previous: old) }
+            .onChange(of: map) { old, new in
+                if !new.acceptsCollectionKeyboard {
+                    hasKeyboard = false
+                    focus = nil
+                    report(in: new)
+                } else {
+                    focus = new.resolve(focus, previous: old)
+                }
+            }
             .onChange(of: hasKeyboard) {
-                if hasKeyboard {
+                if hasKeyboard, map.acceptsCollectionKeyboard {
                     focus = map.entry(keeping: focus, byClick: Self.isClick(NSApp.currentEvent))
                 }
-                report()
+                report(in: map)
             }
-            .onAppear {
-                // Back from a video's page opened with the keyboard: on the
-                // card it was opened from. The page's focus outlives the pushed
-                // page; a page made anew (sidebar, search) has none.
-                guard HomeFocusMap.returnsKeyboard(focus: focus, selectedID: selectedID) else { return }
+            .onChange(of: keyboardReturn?.id, initial: true) {
+                guard let receipt = keyboardReturn else { return }
+                let renderedTarget = map.keyboardReturnTarget(
+                    receipt.target, windowIsActive: windowAppearsActive,
+                    ownsKeyboard: hasKeyboard, focus: focus
+                )
+                // Take and apply synchronously. The shell also checks its
+                // current projection, not this render's captured card map.
+                guard let restore = takeKeyboardReturn(receipt.id, renderedTarget, heroID) else { return }
+                focus = restore
                 hasKeyboard = true
             }
-            .task { report() }
+            .task { report(in: map) }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(localizer.t(L.Home.title))
         }
@@ -141,11 +156,13 @@ struct HomeView: View {
         return [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type)
     }
 
-    private func report() {
-        focusChanged(hasKeyboard ? focus?.id : nil)
+    private func report(in map: HomeFocusMap) {
+        focusChanged(map.keyboardTarget(focus, ownsKeyboard: hasKeyboard)?.id)
     }
 
     private func move(_ command: MoveCommandDirection, in map: HomeFocusMap) {
+        guard hasKeyboard, map.acceptsCollectionKeyboard else { return }
+        let active = map.keyboardTarget(focus, ownsKeyboard: hasKeyboard)
         let direction: HomeFocusMap.Direction
         switch command {
         case .left: direction = .left
@@ -155,14 +172,14 @@ struct HomeView: View {
         @unknown default: return
         }
         // On the picture, ← → turn it, as Next and the dots do.
-        if let focus, focus.section == .hero, direction == .left || direction == .right {
+        if let focus = active, focus.section == .hero, direction == .left || direction == .right {
             if let id = HomeHeroPaging.turn(layout.hero.map(\.id), from: focus.id, forward: direction == .right) {
                 heroID = id
                 self.focus = HomeFocusTarget(section: .hero, id: id)
             }
             return
         }
-        focus = map.move(from: focus, direction)
+        focus = map.move(from: active, direction)
     }
 
     /// Scrolls the page down or up to the focused row, as little as it takes;

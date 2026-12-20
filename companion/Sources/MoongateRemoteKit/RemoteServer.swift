@@ -134,7 +134,10 @@ public final class RemoteServer: @unchecked Sendable {
                 try await send.finish()
 
             case let .file(file, offset, length):
-                try await send.writeAll(buf: try Frame.encode(ReplyHeader(ok: true, byteCount: length, totalSize: file.size)))
+                guard case let .read(fileID, _, _) = request else { throw RemoteTransportError.badReply }
+                let header = ReplyHeader(ok: true, byteCount: length, totalSize: file.size,
+                                         fileRange: .init(fileID: fileID, offset: offset))
+                try await send.writeAll(buf: try Frame.encode(header))
                 let began = Date()
                 let sent: Int64
                 do {

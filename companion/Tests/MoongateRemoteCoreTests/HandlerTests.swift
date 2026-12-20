@@ -266,6 +266,110 @@ final class HandlerTests: XCTestCase {
         XCTAssertEqual(refused, .needsPaidConfirmation)
     }
 
+    func testConcurrentControlsAreScopedToHostAndTask() {
+        var flights = RemoteControlFlights()
+        XCTAssertTrue(flights.begin(host: "A", task: "one"))
+        XCTAssertFalse(flights.begin(host: "A", task: "one"))
+        XCTAssertTrue(flights.begin(host: "A", task: "two"))
+        XCTAssertTrue(flights.begin(host: "B", task: "one"))
+        flights.end(host: "A", task: "one")
+        XCTAssertTrue(flights.begin(host: "A", task: "one"))
+        XCTAssertFalse(flights.begin(host: "B", task: "one"))
+    }
+
+    func testRetiredPhoneConnectAttemptCannotDropOrForgetTheCurrentLink() throws {
+        let companion = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: companion.appendingPathComponent(
+            "iOS/MoongateCompanion/Model/AppModel.swift"
+        ), encoding: .utf8)
+        let attempt = try XCTUnwrap(source.range(of: "private func attempt(quietly: Bool)"))
+        let body = source[attempt.upperBound...]
+        let adopt = try XCTUnwrap(body.range(of: "private func adopt("))
+        let section = body[..<adopt.lowerBound]
+        let identity = "guard attemptInFlight == id, !Task.isCancelled else"
+        XCTAssertEqual(section.components(separatedBy: identity).count, 3)
+        let error = try XCTUnwrap(section.range(of: "} catch is CancellationError {"))
+        let errorPath = section[error.upperBound...]
+        let guardRange = try XCTUnwrap(errorPath.range(of: identity))
+        let forget = try XCTUnwrap(errorPath.range(of: "forgetLocally(becauseMacForgot: true)"))
+        let drop = try XCTUnwrap(errorPath.range(of: "dropConnection(reason: Self.describe(error))"))
+        XCTAssertLessThan(guardRange.lowerBound, forget.lowerBound)
+        XCTAssertLessThan(guardRange.lowerBound, drop.lowerBound)
+        XCTAssertTrue(errorPath.contains("failure.code == .notPaired"))
+    }
+
+    func testPhoneTasksCannotUseRetiredOrUnreadySubscriptions() throws {
+        let source = try siblingSwiftSource("iOS/MoongateCompanion/Model/AppModel.swift")
+        let openLoop = try XCTUnwrap(source.range(of: "for try await event in client.events() {"))
+        let eventLoop = source[openLoop.upperBound...]
+        let dispatch = try XCTUnwrap(eventLoop.range(of: "switch event"))
+        XCTAssertTrue(eventLoop[..<dispatch.lowerBound].contains(
+            "guard !Task.isCancelled, self.client === client else { return }"
+        ))
+        let greeting = try XCTUnwrap(eventLoop.range(of: "case let .tasks(list):"))
+        let closing = try XCTUnwrap(eventLoop.range(of: "case .closing:"))
+        let accepted = eventLoop[greeting.upperBound..<closing.lowerBound]
+        XCTAssertTrue(accepted.contains("taskSnapshotClient = client"))
+        XCTAssertTrue(accepted.contains("taskGreetingDeadline?.cancel()"))
+        XCTAssertTrue(accepted.contains("tasks = list"))
+
+        let action = try XCTUnwrap(source.range(of: "func control(_ task: RemoteTask,"))
+        let tail = source[action.upperBound...]
+        let flight = try XCTUnwrap(tail.range(of: "controlFlights.begin(host: client.hostID, task: task.id)"))
+        XCTAssertTrue(tail[..<flight.lowerBound].contains("guard taskSnapshotClient === client else"))
+        XCTAssertTrue(tail[flight.upperBound...].contains("defer { controlFlights.end(host: client.hostID, task: task.id) }"))
+    }
+
+    func testPhoneTaskGreetingRetriesTheReadOnlyFeedOnceAndOffersReconnect() throws {
+        let source = try siblingSwiftSource("iOS/MoongateCompanion/Model/AppModel.swift")
+        let wait = try XCTUnwrap(source.range(of: "taskGreetingDeadline = Task {"))
+        let rest = source[wait.upperBound...]
+        let manual = try XCTUnwrap(rest.range(of: "func reconnectTaskFeed()"))
+        let watchdog = rest[..<manual.lowerBound]
+        XCTAssertTrue(watchdog.contains("Task.sleep(for: Self.taskGreetingWait)"))
+        XCTAssertTrue(watchdog.contains("guard !Task.isCancelled, self.client === client, taskFeed == .syncing else { return }"))
+        XCTAssertTrue(watchdog.contains("if retryingGreeting {"))
+        XCTAssertTrue(watchdog.contains("taskFeed = .needsReconnect"))
+        XCTAssertEqual(watchdog.components(separatedBy: "startEvents(client, retryingGreeting: true)").count, 2)
+        XCTAssertFalse(watchdog.contains("dropConnection("))
+        XCTAssertFalse(watchdog.contains("client.control("))
+
+        let activity = try siblingSwiftSource("iOS/MoongateCompanion/Views/Activity.swift")
+        XCTAssertTrue(activity.contains("Button(\"重新连接 Mac\") { model.reconnectTaskFeed() }"))
+        XCTAssertTrue(activity.contains(".accessibilityValue(model.taskFeed == .needsReconnect ? taskFeedInterrupted : status)"))
+        let toolbar = try siblingSwiftSource("iOS/MoongateCompanion/Views/MainTabs.swift")
+        XCTAssertTrue(toolbar.contains(
+            "if model.leadTask != nil || model.saver.isCopying || SpeechJobs.shared.visible ||\n                    model.taskFeed == .needsReconnect {"
+        ), "only a terminal greeting failure may show Tasks without an existing local or Mac task")
+        let transport = try siblingSwiftSource("Sources/MoongateRemoteKit/RemoteClient.swift")
+        let open = try XCTUnwrap(transport.range(of: "let reader = try await self.open(.subscribe)"))
+        let subscription = transport[open.upperBound...]
+        let end = try XCTUnwrap(subscription.range(of: "continuation.onTermination"))
+        XCTAssertTrue(subscription[..<end.lowerBound].contains("withTaskCancellationHandler"))
+        XCTAssertTrue(subscription[..<end.lowerBound].contains("Task { await reader.stop() }"))
+    }
+
+    func testPhoneTasksRechecksLocalDismissalAfterDelayedEmptyGreeting() throws {
+        let activity = try siblingSwiftSource("iOS/MoongateCompanion/Views/Activity.swift")
+        XCTAssertTrue(activity.contains("LocalAndFeedState(localVisible: SpeechJobs.shared.visible || model.saver.isCopying,"))
+        XCTAssertTrue(activity.contains("feedStatusVisible: showsTaskFeedStatus"))
+        let observation = try XCTUnwrap(activity.range(of: ".onChange(of: localAndFeedState, initial: true)"))
+        let remainder = activity[observation.upperBound...]
+        let disappear = try XCTUnwrap(remainder.range(of: ".onDisappear"))
+        let callback = remainder[..<disappear.lowerBound]
+        XCTAssertTrue(callback.contains("if state.localVisible { showedLocal = true }"))
+        XCTAssertTrue(callback.contains(
+            "else if showedLocal, model.openTasks.isEmpty, !state.feedStatusVisible { dismiss() }"
+        ), "a delayed empty greeting may close only a sheet that showed local work")
+    }
+
+    private func siblingSwiftSource(_ path: String) throws -> String {
+        let companion = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: companion.appendingPathComponent(path), encoding: .utf8)
+    }
+
     func testOldControlJSONDecodesWithoutPaidFlag() throws {
         let data = Data(#"{"taskID":"t","action":"pause"}"#.utf8)
         let request = try RemoteJSON.decoder.decode(ControlRequest.self, from: data)

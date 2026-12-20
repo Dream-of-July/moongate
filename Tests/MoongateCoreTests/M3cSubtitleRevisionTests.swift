@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import XCTest
 @testable import Moongate
@@ -17,6 +18,101 @@ final class M3cSubtitleRevisionTests: XCTestCase {
 
     override func tearDownWithError() throws {
         try? FileManager.default.removeItem(at: directory)
+    }
+
+    func testTranscriptActionsBelongToTheActuallyPresentedFileRead() async throws {
+        let suite = "m3c-transcript-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = PlaybackSession(defaults: defaults)
+        let itemID = UUID()
+        func intent(versionID: UUID, key: String) -> TranscriptFileReads.Intent {
+            .init(edition: .init(itemID: itemID, versionID: versionID, root: URL(fileURLWithPath: "/fixture"),
+                                 targetLanguage: "zh-Hans", artifacts: []), key: key)
+        }
+        let versionA = UUID()
+        let a = intent(versionID: versionA, key: "vA")
+        let b = intent(versionID: UUID(), key: "vB")
+        let docA = SubtitleDocument(targetLanguage: "zh-Hans", style: .bilingual, cues: [
+            .init(start: 1, end: 2, original: "Hello", translation: "你好"),
+        ])
+        let docB = SubtitleDocument(targetLanguage: "zh-Hans", style: .bilingual, cues: [
+            .init(start: 1, end: 2, original: "Another line", translation: "另一句"),
+        ])
+        XCTAssertEqual(docA.key(at: 0), docB.key(at: 0), "ordinal and millisecond cannot separate editions")
+        let sourceA = LoadedSubtitleDocument(document: docA, origin: .sourceSubtitle, url: rootPath("a.srt"))
+        let sourceB = LoadedSubtitleDocument(document: docB, origin: .translatedSubtitle, url: rootPath("b.srt"))
+        let first = try XCTUnwrap(session.loadSubtitle(transcript: a) { sourceA })
+        await first.value
+        let firstRead = try XCTUnwrap(session.transcriptFileReads.current(matching: a))
+        XCTAssertEqual(firstRead.loaded, sourceA)
+
+        let release = DispatchSemaphore(value: 0)
+        let second = try XCTUnwrap(session.loadSubtitle(transcript: b) {
+            release.wait()
+            return sourceB
+        })
+        let oldDocWhileReading = session.document
+        let oldActionDuringRead = session.transcriptFileReads.current(matching: a)
+        let newActionDuringRead = session.transcriptFileReads.current(matching: b)
+        release.signal()
+        await second.value
+        XCTAssertEqual(oldDocWhileReading, docA, "the previous captions remain visible while the new edition is read")
+        XCTAssertNil(oldActionDuringRead, "an already drawn Restore must not save")
+        XCTAssertNil(newActionDuringRead, "the visible A cannot become the new B edit")
+        XCTAssertEqual(session.document, docB)
+        XCTAssertEqual(session.transcriptFileReads.current(matching: b)?.loaded, sourceB)
+        XCTAssertNil(session.transcriptFileReads.current(matching: a))
+
+        let back = try XCTUnwrap(session.loadSubtitle(transcript: a) { sourceA })
+        await back.value
+        XCTAssertNotEqual(session.transcriptFileReads.current(matching: a)?.read, firstRead.read)
+
+        let revisedA = intent(versionID: versionA, key: "vA-reread")
+        let reread = try XCTUnwrap(session.loadSubtitle(transcript: revisedA) { sourceA })
+        XCTAssertEqual(session.transcriptFileReads.presentedEdition, revisedA.edition, "same edition keeps the draft")
+        await reread.value
+        let beforeSave = try XCTUnwrap(session.transcriptFileReads.current(matching: revisedA))
+        XCTAssertNil(session.transcriptFileReads.current(matching: a), "old actions must still be recaptured")
+        let ownSidecar = LoadedSubtitleDocument(document: docA, origin: .sidecar, url: rootPath("a.subtitles.json"))
+        session.acceptTranscriptCorrection(ownSidecar, after: beforeSave.read)
+        let afterSave = try XCTUnwrap(session.transcriptFileReads.current(matching: revisedA))
+        XCTAssertNotEqual(afterSave.read, beforeSave.read, "a successful corrected receipt retires the previous action")
+        XCTAssertEqual(afterSave.loaded, ownSidecar)
+        XCTAssertEqual(session.transcriptFileReads.presentedEdition, revisedA.edition)
+        session.close()
+        XCTAssertNil(session.transcriptFileReads.current(matching: revisedA))
+    }
+
+    private func rootPath(_ name: String) -> URL {
+        URL(fileURLWithPath: "/fixture").appendingPathComponent(name)
+    }
+
+    func testTranscriptDraftCannotCrossSourcesEvenWhenTheCueKeyMatches() throws {
+        let bilingual = SubtitleDocument(targetLanguage: "zh-Hans", style: .bilingual, cues: [
+            .init(start: 1, end: 2, original: "Hello", translation: "你好"),
+        ])
+        let root = URL(fileURLWithPath: "/fixture")
+        func edition() -> TranscriptFileReads.Edition {
+            .init(itemID: UUID(), versionID: UUID(), root: root, targetLanguage: "zh-Hans", artifacts: [])
+        }
+        let firstEdition = edition()
+        let a = TranscriptFileReads.DraftScope(edition: firstEdition, source: root.appendingPathComponent("a.srt"))
+        let b = TranscriptFileReads.DraftScope(edition: firstEdition, source: root.appendingPathComponent("b.srt"))
+        var typed = try XCTUnwrap(TranscriptEditDraft(document: bilingual, row: 0, scope: a))
+        typed.translation = "Only the A edit"
+        let reparse = TranscriptEditorEnd.opening(row: 0, in: bilingual, over: typed, scope: a)
+        XCTAssertEqual(reparse.draft, typed)
+        let changed = TranscriptEditorEnd.opening(row: 0, in: bilingual, over: typed, scope: b)
+        XCTAssertNil(changed.ended, "leaving the old edition never saves its typed text")
+        XCTAssertEqual(changed.draft?.key, typed.key, "the matching cue key cannot admit the old editor")
+        XCTAssertNotEqual(changed.draft?.id, typed.id)
+        XCTAssertEqual(changed.draft?.translation, "你好")
+        var externallyUpdated = bilingual
+        XCTAssertTrue(externallyUpdated.revise(typed.key, original: nil, translation: "新的文本"))
+        let samePath = TranscriptEditorEnd.opening(row: 0, in: externallyUpdated, over: typed, scope: a)
+        XCTAssertNil(samePath.ended)
+        XCTAssertEqual(samePath.draft?.translation, "新的文本", "same URL cannot revive a draft over a changed cue")
     }
 
     // MARK: - The document
@@ -181,6 +277,93 @@ final class M3cSubtitleRevisionTests: XCTestCase {
         XCTAssertNil(SubtitleRevisionFiles.patchedSRT(
             "1\n00:00:05,000 --> 00:00:06,000\nx\n", document: document, changed: [1], kind: .translated
         ))
+    }
+
+    func testARecordedPreferredSubtitleBecomingReadableRefusesTheVisibleFallbackEdit() throws {
+        let a = "1\n00:00:01,000 --> 00:00:02,000\nVisible fallback\n"
+        let b = "1\n00:00:01,000 --> 00:00:02,000\n现在是首选\nPreferred track\n"
+        let item = try item(files: [("F/F.en.srt", .sourceSubtitle), ("F/F.en.zh-Hans.srt", .translatedSubtitle)],
+                            srtText: a)
+        let preferred = directory.appendingPathComponent("F/F.en.zh-Hans.srt")
+        let fallback = directory.appendingPathComponent("F/F.en.srt")
+        try FileManager.default.removeItem(at: preferred)
+        let selectedA = try XCTUnwrap(SubtitleSource(item: item, root: directory)?.loadResolved())
+        XCTAssertEqual(selectedA.origin, .sourceSubtitle)
+        try b.write(to: preferred, atomically: true, encoding: .utf8)
+        let selectedB = try XCTUnwrap(SubtitleSource(item: item, root: directory)?.loadResolved())
+        XCTAssertEqual(selectedB.origin, .translatedSubtitle)
+        XCTAssertEqual(selectedA.document.key(at: 0), selectedB.document.key(at: 0))
+        let key = try XCTUnwrap(selectedA.document.key(at: 0))
+        XCTAssertThrowsError(try SubtitleRevisionSave.write(
+            .edit(key, original: "An edit only meant for the visible fallback", translation: nil),
+            item: item, root: directory, expectedDisplayed: selectedA
+        )) { XCTAssertEqual($0 as? SubtitleRevisionSave.Failure, .sourceChanged) }
+        XCTAssertEqual(try String(contentsOf: fallback, encoding: .utf8), a)
+        XCTAssertEqual(try String(contentsOf: preferred, encoding: .utf8), b)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: SubtitleDocument.sidecarURL(forTranslatedSubtitle: preferred).path))
+    }
+
+    func testSelectedSidecarDoesNotAuthorizeRewritingAnIndependentlyChangedPairedSRT() throws {
+        let produced = "1\n00:00:01,000 --> 00:00:02,000\n初始译文\nOriginal\n"
+        let changed = "1\n00:00:01,000 --> 00:00:02,000\n别的内容\nUnrelated dialogue\n"
+        let item = try item(files: [("P/P.en.zh-Hans.srt", .translatedSubtitle)], srtText: produced)
+        let source = try XCTUnwrap(SubtitleSource(item: item, root: directory)?.loadResolved())
+        let key = try XCTUnwrap(source.document.key(at: 0))
+        let ownWrite = try SubtitleRevisionSave.write(
+            .edit(key, original: nil, translation: "我自己的修订"), item: item, root: directory, expectedDisplayed: source
+        )
+        let recorded = try XCTUnwrap(try SubtitleRevisionSave.record(ownWrite, in: item, root: directory))
+        let displayed = try XCTUnwrap(SubtitleSource(item: recorded, root: directory)?.loadResolved())
+        let srt = try XCTUnwrap(ownWrite.outcome.paths.subtitle)
+        let lastModified = try XCTUnwrap(SubtitleDocument.modificationDate(srt))
+        try changed.write(to: srt, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: lastModified], ofItemAtPath: srt.path)
+        XCTAssertEqual(SubtitleSource(item: recorded, root: directory)?.loadResolved(), displayed,
+                       "metadata and selected sidecar really are unchanged")
+        let oldSRT = try Data(contentsOf: srt)
+        let oldSidecar = try Data(contentsOf: displayed.url)
+
+        XCTAssertThrowsError(try SubtitleRevisionSave.write(
+            .restore(key), item: recorded, root: directory, expectedDisplayed: displayed
+        )) { XCTAssertEqual($0 as? SubtitleRevisionSave.Failure, .sourceChanged) }
+        XCTAssertEqual(try Data(contentsOf: srt), oldSRT)
+        XCTAssertEqual(try Data(contentsOf: displayed.url), oldSidecar)
+    }
+
+    func testAnOwnedSidecarSuccessorCanBeEditedButAChangedSidecarRefusesStaleRestore() throws {
+        let srtText = "1\n00:00:01,000 --> 00:00:02,000\n旧译\nOriginal\n"
+        let item = try item(files: [("S/S.en.zh-Hans.srt", .translatedSubtitle)], srtText: srtText)
+        let source = try XCTUnwrap(SubtitleSource(item: item, root: directory)?.loadResolved())
+        let key = try XCTUnwrap(source.document.key(at: 0))
+        let accepted = try SubtitleRevisionSave.write(
+            .edit(key, original: nil, translation: "我的改正"), item: item, root: directory,
+            expectedDisplayed: source
+        )
+        let successor = try XCTUnwrap(accepted.nextDisplayed)
+        XCTAssertEqual(successor.origin, .sidecar)
+        XCTAssertEqual(successor, SubtitleSource(item: item, root: directory)?.loadResolved(), "only the actually selected correction sidecar succeeds")
+        let recorded = try XCTUnwrap(try SubtitleRevisionSave.record(accepted, in: item, root: directory))
+        let sourceBefore = try XCTUnwrap(SubtitleSource(item: item, root: directory))
+        let sourceAfter = try XCTUnwrap(SubtitleSource(item: recorded, root: directory))
+        XCTAssertEqual(sourceBefore.transcriptReadIntent.edition, sourceAfter.transcriptReadIntent.edition)
+        XCTAssertNotEqual(sourceBefore.transcriptReadIntent, sourceAfter.transcriptReadIntent)
+        let restored = try SubtitleRevisionSave.write(
+            .restore(key), item: recorded, root: directory, expectedDisplayed: successor
+        )
+        XCTAssertEqual(restored.nextDisplayed?.document.cues[0].shownTranslation, "旧译")
+        let restoredReceipt = try XCTUnwrap(restored.nextDisplayed)
+        var overwritten = restoredReceipt.document
+        XCTAssertTrue(overwritten.revise(key, original: nil, translation: "另一条改正"))
+        try overwritten.encodedData().write(to: restoredReceipt.url, options: .atomic)
+        let now = try XCTUnwrap(SubtitleSource(item: recorded, root: directory)?.loadResolved())
+        XCTAssertEqual(now.origin, restoredReceipt.origin)
+        XCTAssertEqual(now.url, restoredReceipt.url)
+        XCTAssertNotEqual(now.document, restoredReceipt.document)
+        let sidecarBytes = try Data(contentsOf: now.url)
+        XCTAssertThrowsError(try SubtitleRevisionSave.write(
+            .restoreAll, item: recorded, root: directory, expectedDisplayed: restoredReceipt
+        )) { XCTAssertEqual($0 as? SubtitleRevisionSave.Failure, .sourceChanged) }
+        XCTAssertEqual(try Data(contentsOf: now.url), sidecarBytes)
     }
 
     func testALegacyItemWithOnlyAnSRTGetsASidecarOnTheFirstEdit() throws {

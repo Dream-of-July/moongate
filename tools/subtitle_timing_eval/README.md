@@ -21,6 +21,65 @@ When running the module from the repository root, set:
 PYTHONPATH=tools/subtitle_timing_eval
 ```
 
+### Source clock smoke (no download or ASR)
+
+```bash
+PYTHONPATH=tools/subtitle_timing_eval python3 -m subtitle_timing_eval.source_clock_fixture
+PYTHONPATH=tools/subtitle_timing_eval python3 -m subtitle_timing_eval.source_clock_fixture --require-stock-clock
+```
+
+Requires `ffmpeg` and `ffprobe`. The in-memory fixture independently probes a
+tiny video and two stereo 48 kHz tracks with distinct channel markers, then
+measures the 16 kHz mono output of the stock extraction arguments. It covers
+zero and positive relative audio PTS, a nonzero container origin, and a gap
+within an audio stream. It reports signed start/end errors, median/P90/P95 and
+counts within 2, 250, 500, and 1000 ms against known marker identities. The
+zero-offset route and the explicitly mapped timestamp-aware comparison are
+controls. The latter is **not** a proposed production filter.
+
+Ordinary invocation checks the fixture controls. `--require-stock-clock`
+fails if the stock profile is not within 2 ms for every marker. The current
+stock profile loses the 200 ms leading audio offset and the later 400 ms gap
+on the first track. The tool does not prove which track the native player
+audibly selects, recognition/word accuracy, or subtitle-render timing.
+
+### Source cue identity timing (opt-in, same language)
+
+Use this after an annotator has matched cue identities in two exact SRT files
+from the same spoken source and language, independently of timestamps. The
+existing `reference-metrics` uses clock overlap/nearest matches and remains
+available for the earlier and cross-language workflows. In a deliberate +2 s
+shift, that heuristic can match the *next speech* and report zero error, so
+it is not evidence of source-identity timing.
+
+```bash
+PYTHONPATH=tools/subtitle_timing_eval python3 -m subtitle_timing_eval.anchored_reference \
+  --candidate candidate.srt --reference reference.srt --anchor-map identities.json
+```
+
+The local map pins the literal delivered bytes; regenerate it only after
+verifying the new exact inputs and their same-source identities. Example shape:
+
+```json
+{
+  "kind": "same-language-cue-ids-v1",
+  "candidate_language": "en",
+  "reference_language": "en",
+  "candidate_sha256": "<64 lowercase hexadecimal digits for candidate.srt>",
+  "reference_sha256": "<64 lowercase hexadecimal digits for reference.srt>",
+  "anchors": [{"id": "utterance-01", "candidate_index": 8, "reference_index": 7}]
+}
+```
+
+The new evaluator uses those cue indices only, not text similarity or inferred
+speaker identity. It rejects missing, crossed, duplicate or stale annotations,
+shows per-cue signed start/end errors, median/P90/P95 absolute error and counts
+within 250/500/1000 ms. The default gate is 250 ms on both edges and requires
+every candidate cue to be annotated. Use `--allow-partial-candidate` to report
+only the annotated subset, and `--require-complete-reference` when the reference
+must also be fully matched. It does not recognize speech or verify a native
+player's selected media, and it does not revise or translate either SRT.
+
 ## Workflow
 
 Generate a manifest-driven runbook first:

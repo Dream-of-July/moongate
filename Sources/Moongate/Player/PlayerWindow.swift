@@ -137,10 +137,11 @@ struct PlayerWindowAccessor: NSViewRepresentable {
         /// Keep the system green button (including its tiling menu). SwiftUI
         /// can reapply scene defaults after attachment or when reopening.
         static func enableFullScreen(in window: NSWindow) {
-            guard !window.styleMask.contains(.fullScreen),
-                  !window.collectionBehavior.contains(.fullScreenPrimary) else { return }
-            window.collectionBehavior.subtract([.fullScreenNone, .fullScreenAuxiliary])
-            window.collectionBehavior.insert(.fullScreenPrimary)
+            guard !window.styleMask.contains(.fullScreen) else { return }
+            var behavior = window.collectionBehavior
+            behavior.subtract([.fullScreenNone, .fullScreenAuxiliary])
+            behavior.insert(.fullScreenPrimary)
+            if behavior != window.collectionBehavior { window.collectionBehavior = behavior }
         }
 
         /// Once SwiftUI has placed it: SwiftUI's own placement would
@@ -161,10 +162,24 @@ struct PlayerWindowAccessor: NSViewRepresentable {
         private func observe(_ window: NSWindow) {
             observers.forEach(NotificationCenter.default.removeObserver)
             let center = NotificationCenter.default
+            let beginFullScreen: @Sendable (Notification) -> Void = { [weak self] note in
+                MainActor.assumeIsolated {
+                    if let window = note.object as? NSWindow { self?.playerWindow.windowWillChangeFullScreen(window) }
+                }
+            }
+            let endFullScreen: @Sendable (Notification) -> Void = { [weak self] note in
+                MainActor.assumeIsolated {
+                    if let window = note.object as? NSWindow { self?.playerWindow.windowDidChangeFullScreen(window) }
+                }
+            }
             let save: @Sendable (Notification) -> Void = { [weak self] note in
                 MainActor.assumeIsolated { self?.saveFrame(of: note.object as? NSWindow) }
             }
             observers = [
+                center.addObserver(forName: NSWindow.willEnterFullScreenNotification, object: window, queue: .main, using: beginFullScreen),
+                center.addObserver(forName: NSWindow.willExitFullScreenNotification, object: window, queue: .main, using: beginFullScreen),
+                center.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main, using: endFullScreen),
+                center.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main, using: endFullScreen),
                 center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak window] _ in
                     MainActor.assumeIsolated {
                         if let window { Self.enableFullScreen(in: window) }
@@ -228,8 +243,19 @@ enum PlayerWindowButtons {
         button(at: point, in: window) != nil
     }
 
-    /// Without a preceding move, a click on an invisible button only
-    /// reveals it. The caller consumes that click to avoid closing the video.
+    /// Do not eat the first click on green when no mouse-move arrived first.
+    /// Re-enable the native button before AppKit dispatches the same event.
+    /// Red/yellow keep the reveal-only safeguard for an invisible target.
+    static func prepareClick(at point: CGPoint, in window: NSWindow) -> Bool {
+        guard let button = button(at: point, in: window) else { return false }
+        if button === window.standardWindowButton(.zoomButton) {
+            PlayerWindowAccessor.AccessorView.enableFullScreen(in: window)
+            reveal(in: window)
+            return false
+        }
+        return revealIfHidden(at: point, in: window)
+    }
+
     static func revealIfHidden(at point: CGPoint, in window: NSWindow) -> Bool {
         guard let button = button(at: point, in: window), button.alphaValue == 0 else { return false }
         reveal(in: window)
@@ -284,6 +310,7 @@ struct PlayerWindowControls: View {
     /// The step of the task still making the subtitles, said instead of "none".
     let inProgress: String?
     @State private var isHovered = false
+    @State private var cursorHiddenByPlayer = false
     @EnvironmentObject private var localizer: Localizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -298,12 +325,10 @@ struct PlayerWindowControls: View {
     }
 
     private var isShown: Bool {
-        PlayerOverlayVisibility.isShown(
-            hasPicture: hasPicture, pointerInside: chrome.pointerInside && !chrome.pictureControlsHidden,
-            movedRecently: chrome.pointerMovedRecently,
-            isPlaying: session.isPlaying, menuIsOpen: chrome.menuIsOpen,
-            isHovered: isHovered || chrome.pointerOverWindowButtons
-        )
+        !hasPicture || (!chrome.pictureControlsHidden && (
+            chrome.controlsShown(isPlaying: session.isPlaying)
+                || (chrome.pointerInside && isHovered) || chrome.pointerOverWindowButtons
+        ))
     }
 
     var body: some View {
@@ -313,7 +338,10 @@ struct PlayerWindowControls: View {
                     .transition(.opacity)
             }
         }
+        .allowsHitTesting(isShown)
+        .accessibilityHidden(!isShown)
         .animation(look.animation, value: isShown)
+        .onDisappear(perform: restorePointer)
         .onChange(of: isShown) { wasShown, shown in
             let window = playerWindow.window
             if PlayerOverlayVisibility.hidesPointer(
@@ -321,15 +349,29 @@ struct PlayerWindowControls: View {
                 pointerInside: chrome.pointerInside, windowIsKey: window?.isKeyWindow == true
             ) {
                 NSCursor.setHiddenUntilMouseMoves(true)
+                cursorHiddenByPlayer = true
+            } else if shown {
+                restorePointer()
             }
             if !shown { isHovered = false }
         }
         // Also when the window opens: the pointer is usually still over the
         // main window, so nothing would change to fade them.
-        .onChange(of: isShown, initial: true) { _, shown in fadeWindowButtons(shown: shown) }
+        .onChange(of: isShown, initial: true) { _, shown in
+            fadeWindowButtons(shown: shown)
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { note in
             guard note.object as? NSWindow === playerWindow.window else { return }
+            chrome.leaveWindow()
+            isHovered = false
+            restorePointer()
             fadeWindowButtons(shown: true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            guard note.object as? NSWindow === playerWindow.window else { return }
+            chrome.leaveWindow()
+            isHovered = false
+            restorePointer()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
             guard note.object as? NSWindow === playerWindow.window else { return }
@@ -340,11 +382,18 @@ struct PlayerWindowControls: View {
         .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { note in
             guard let menu = note.object as? NSMenu, !Self.isInMenuBar(menu),
                   playerWindow.window?.isKeyWindow == true else { return }
-            chrome.menuIsOpen = true
+            chrome.menuTrackingChanged(menu, tracking: true)
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
-            chrome.menuIsOpen = false
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { note in
+            guard let menu = note.object as? NSMenu else { return }
+            chrome.menuTrackingChanged(menu, tracking: false)
         }
+    }
+
+    private func restorePointer() {
+        guard cursorHiddenByPlayer else { return }
+        NSCursor.setHiddenUntilMouseMoves(false)
+        cursorHiddenByPlayer = false
     }
 
     private var buttons: some View {

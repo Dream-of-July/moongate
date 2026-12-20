@@ -18,11 +18,14 @@ struct NativeVideoPlayer: NSViewRepresentable {
     var playsFromBeginning = false
     var startSeconds: Double?
     let onPlaybackRequestHandled: (UUID) -> Void
+    var onFullScreenToggle: (NSWindow) -> Void = { _ in }
+    /// No auto-hide unless the owning window supplies its native transition state.
+    var isWindowTransitioning: ((NSWindow) -> Bool?)?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> AVPlayerView {
-        let playerView = AVPlayerView()
+        let playerView = PlayerVideoView(frame: .zero)
         Self.configure(playerView)
         playerView.player = player
 
@@ -32,21 +35,20 @@ struct NativeVideoPlayer: NSViewRepresentable {
             videoSize: { [weak session] in session?.videoSize }
         )
         // The picture the app draws itself (TV4), under the subtitles.
-        let picture = SoftwareVideoView(frame: playerView.contentOverlayView?.bounds ?? .zero)
-        if let overlay = playerView.contentOverlayView {
-            let surface = PictureSurface(frame: overlay.bounds)
-            host.frame = surface.bounds
-            surface.addSubview(picture)
-            surface.addSubview(host)
-            overlay.addSubview(surface)
-            surface.onClick = { [weak host] point, wasShown in host?.toggleControls(at: point, wasShown: wasShown) }
-            surface.isShowingControls = { [weak session, weak chrome] in
-                chrome?.controlsShown(isPlaying: session?.isPlaying ?? false)
-            }
-            host.setPictureControlsHidden = { [weak playerView, weak surface] hidden in
-                guard let playerView, let surface else { return }
-                surface.showControls(!hidden, on: playerView)
-            }
+        let picture = SoftwareVideoView(frame: .zero)
+        let surface = PictureSurface(frame: .zero)
+        picture.autoresizingMask = [.width, .height]
+        surface.addSubview(picture)
+        surface.addSubview(host)
+        playerView.install(surface)
+        playerView.onPictureClick = { [weak host] point, wasShown in host?.toggleControls(at: point, wasShown: wasShown) }
+        playerView.onFullScreenToggle = onFullScreenToggle
+        playerView.isWindowTransitioning = isWindowTransitioning
+        playerView.isShowingControls = { [weak session, weak chrome] in
+            chrome?.controlsShown(isPlaying: session?.isPlaying ?? false)
+        }
+        host.setPictureControlsHidden = { [weak playerView] hidden, refreshVisible in
+            playerView?.showFloatingControls(!hidden, refreshVisible: refreshVisible)
         }
         session.onVideoSizeChange = { [weak host] in host?.needsLayout = true }
         session.onSoftwareRendererChange = { [weak session, weak picture] in
@@ -72,6 +74,11 @@ struct NativeVideoPlayer: NSViewRepresentable {
             session.attachView()
         }
         Self.configureSoftwarePicture(playerView, coordinator: context.coordinator, session: session)
+        if let playerView = playerView as? PlayerVideoView {
+            playerView.onFullScreenToggle = onFullScreenToggle
+            playerView.isWindowTransitioning = isWindowTransitioning
+            playerView.reconcilePictureSurface()
+        }
         if let overlay = context.coordinator.overlay, overlay.rootView.appearance != appearance {
             overlay.rootView = SubtitleOverlayView(session: session, appearance: appearance, chrome: overlay.chrome)
         }
@@ -114,6 +121,7 @@ struct NativeVideoPlayer: NSViewRepresentable {
         coordinator.session?.onVideoSizeChange = nil
         coordinator.session?.onSoftwareRendererChange = nil
         coordinator.picture?.show(nil, covers: false)
+        (playerView as? PlayerVideoView)?.removePictureSurface()
         playerView.player = nil
         coordinator.session = nil
         coordinator.overlay = nil
@@ -127,28 +135,181 @@ struct NativeVideoPlayer: NSViewRepresentable {
         weak var picture: SoftwareVideoView?
         private var handledPlaybackRequestID: UUID?
         private var inputMonitor: Any?
+        private var idleTransportTimer: Timer?
+        private var idleTransportPolicy = IdleTransportPolicy<NSPoint>()
+        /// This AVKit renderer lost its software overlay on a style change.
+        /// Do not keep trying to hide its controls and briefly blank the film.
+        private weak var softwareIdleRefused: SoftwareVideoRenderer?
+        private var protectMouseDispatchUntil: TimeInterval = 0
+
+        /// Only the stable player/coordinator owns auto-hide and wake. AVKit
+        /// may detach our SubtitleOverlayHost while rebuilding stock chrome.
+        private func watchIdleTransport(in player: PlayerVideoView) {
+            let timer = Timer(timeInterval: ControlBarPointer.sampleSeconds, repeats: true) {
+                [weak self, weak player] _ in
+                MainActor.assumeIsolated {
+                    if let player { self?.syncIdleTransport(in: player) }
+                }
+            }
+            idleTransportTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+
+        private func syncIdleTransport(in player: PlayerVideoView, keyboardWake: Bool = false) {
+            let now = ProcessInfo.processInfo.systemUptime
+            guard let host = overlay, let session else {
+                if !keyboardWake { player.setIdleTransportHidden(false) }
+                return
+            }
+            let chrome = host.chrome
+            // A native control rebuild must pass this gate even for Tab;
+            // passing the unchanged key event through never needs permission.
+            guard let window = player.window,
+                  NativeWindowTransportOwnership.permitsStyleChange(
+                    pressedMouse: NSEvent.pressedMouseButtons != 0,
+                    waitingForClick: now < protectMouseDispatchUntil,
+                    keyboardWake: keyboardWake,
+                    windowTransition: player.isWindowTransitioning?(window)) else {
+                idleTransportPolicy.suspend()
+                return
+            }
+            let ownsVisibleWindow = window.isKeyWindow && window.isVisible
+                && !window.isMiniaturized && window.attachedSheet == nil
+                && NSApplication.shared.isActive && !player.isHiddenOrHasHiddenAncestor
+            let activePlayer = session.player
+            let ownsCurrentPlayer = activePlayer != nil && player.player === activePlayer
+            let mayReveal = NativeWindowTransportOwnership.permitsOwnerReveal(
+                ownsVisibleWindow: ownsVisibleWindow, ownsCurrentPlayer: ownsCurrentPlayer,
+                menuOpen: chrome.menuIsOpen)
+            if keyboardWake {
+                // This may synchronously put AVKit's stock controls back for a
+                // manually hidden player. Do it before ordinary Tab traversal,
+                // but never before validating the current native owner above.
+                guard mayReveal else { return }
+                host.wakeForKeyboardNavigation()
+            }
+            if chrome.pictureControlsHidden {
+                // Only accessibility can override a remaining manual hide.
+                // The stable owner works even if AVKit detached the caption host.
+                idleTransportPolicy.suspend()
+                if mayReveal, NSWorkspace.shared.isVoiceOverEnabled {
+                    host.syncVoiceOver(true, restoreManualHidden: true)
+                }
+                return
+            }
+            guard ownsVisibleWindow, ownsCurrentPlayer, let activePlayer, session.isPlaying else {
+                applyIdleTransport(idleTransportPolicy.resumeStock(isHidden: player.isIdleTransportHidden), to: player)
+                return
+            }
+
+            let pictureInWindow: NSRect
+            let software: SoftwareVideoRenderer?
+            if session.decodesInSoftware {
+                // AVKit does not draw this track; neither its native picture
+                // rectangle nor its ready flag certifies the mounted image here.
+                guard !session.holdsPlaybackForPicture, session.heldSeekTarget == nil, activePlayer.rate > 0,
+                      let renderer = session.softwareRenderer, softwareIdleRefused !== renderer else {
+                    applyIdleTransport(idleTransportPolicy.resumeStock(isHidden: player.isIdleTransportHidden), to: player)
+                    return
+                }
+                guard let picture, picture.isDescendant(of: player),
+                      let rect = picture.transportPictureRect(for: renderer, in: window) else {
+                    if player.isIdleTransportHidden { softwareIdleRefused = renderer }
+                    applyIdleTransport(idleTransportPolicy.resumeStock(isHidden: player.isIdleTransportHidden), to: player)
+                    return
+                }
+                pictureInWindow = rect
+                software = renderer
+            } else {
+                guard player.isReadyForDisplay, activePlayer.timeControlStatus == .playing else {
+                    applyIdleTransport(idleTransportPolicy.resumeStock(isHidden: player.isIdleTransportHidden), to: player)
+                    return
+                }
+                pictureInWindow = player.convert(player.videoBounds, to: nil)
+                software = nil
+            }
+
+            let at = window.mouseLocationOutsideOfEventStream
+            guard pictureInWindow.contains(at), !PlayerWindowButtons.contains(at, in: window) else {
+                applyIdleTransport(idleTransportPolicy.resumeStock(isHidden: player.isIdleTransportHidden), to: player)
+                return
+            }
+            let screenPoint = window.convertPoint(toScreen: at)
+            // If the stock bar itself owns focus, or its hit is not certified
+            // as picture, leave it alone. No AVKit private class/property.
+            let protected = keyboardWake || chrome.menuIsOpen || chrome.holdsTransport
+                || chrome.pointerOverTransport || chrome.pointerOverWindowButtons || chrome.keyboardControls
+                || chrome.accessibleControls || NSWorkspace.shared.isVoiceOverEnabled
+                || player.hasNativeControlFocus(in: window)
+            let change = idleTransportPolicy.sample(
+                at: screenPoint, now: now, restSeconds: NativeTransportIdleDelay.seconds,
+                isHidden: player.isIdleTransportHidden, protected: protected, keyboardWake: keyboardWake,
+                canCertifyPicture: player.canHideTransport(at: at),
+                chromeShown: chrome.controlsShown(isPlaying: true)
+            )
+            applyIdleTransport(change, to: player, software: software)
+        }
+
+        private func applyIdleTransport(_ change: IdleTransportPolicy<NSPoint>.Change, to player: PlayerVideoView,
+                                        software: SoftwareVideoRenderer? = nil) {
+            switch change {
+            case .unchanged: break
+            case .hide:
+                player.setIdleTransportHidden(true)
+                // The public AVKit overlay can be replaced by a style change.
+                // If the owned display layer is no longer mounted, restore the
+                // native bar in this turn rather than leave a black picture.
+                if let software {
+                    guard let window = player.window, let picture, picture.isDescendant(of: player),
+                          picture.transportPictureRect(for: software, in: window) != nil else {
+                        softwareIdleRefused = software
+                        idleTransportPolicy.suspend()
+                        player.setIdleTransportHidden(false)
+                        return
+                    }
+                }
+            case .show: player.setIdleTransportHidden(false)
+            }
+        }
 
         /// One window-scoped monitor. Movement wakes the controls before
         /// the next click; only Space and clicks on completely hidden window
         /// buttons may be consumed. Sheets and popovers have their own windows.
         func watchInput(in playerView: AVPlayerView) {
             stopWatchingInput()
-            let events: NSEvent.EventTypeMask = [.keyDown, .mouseMoved, .leftMouseDown]
+            if let stablePlayer = playerView as? PlayerVideoView { watchIdleTransport(in: stablePlayer) }
+            let events: NSEvent.EventTypeMask = [.keyDown, .mouseMoved, .leftMouseDown, .leftMouseUp]
             inputMonitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self, weak playerView] event in
                 let eventWindow = event.window.map(ObjectIdentifier.init)
                 let type = event.type
                 if type != .keyDown {
                     let point = event.locationInWindow
                     let consumed = MainActor.assumeIsolated { () -> Bool in
-                        guard let host = self?.overlay, let window = host.window,
+                        guard let host = self?.overlay, let playerView, let window = playerView.window,
                               eventWindow == ObjectIdentifier(window), window.attachedSheet == nil,
-                              window.isVisible, !host.isHiddenOrHasHiddenAncestor, !host.chrome.menuIsOpen
+                              window.isVisible, !playerView.isHiddenOrHasHiddenAncestor, !host.chrome.menuIsOpen
                         else { return false }
-                        if type == .leftMouseDown, !PlayerWindowButtons.revealIfHidden(at: point, in: window) {
-                            return false
+                        (playerView as? PlayerVideoView)?.reconcilePictureSurface()
+                        guard host.window === window, !host.isHiddenOrHasHiddenAncestor else { return false }
+                        if type == .leftMouseDown || type == .leftMouseUp {
+                            self?.protectMouseDispatchUntil =
+                                ProcessInfo.processInfo.systemUptime + NSEvent.doubleClickInterval
                         }
+                        if type == .leftMouseDown {
+                            let revealOnly = PlayerWindowButtons.prepareClick(at: point, in: window)
+                            if !revealOnly {
+                                (playerView as? PlayerVideoView)?.capturePicturePress(event)
+                                host.beginTransportPress(at: point)
+                            }
+                            host.samplePointer(at: point, in: window)
+                            return revealOnly
+                        }
+                        if type == .leftMouseUp { host.endTransportPress() }
                         host.samplePointer(at: point, in: window)
-                        return type == .leftMouseDown
+                        if type == .mouseMoved, let stablePlayer = playerView as? PlayerVideoView {
+                            self?.syncIdleTransport(in: stablePlayer)
+                        }
+                        return false
                     }
                     return consumed ? nil : event
                 }
@@ -165,6 +326,15 @@ struct NativeVideoPlayer: NSViewRepresentable {
                     return event
                 }
                 let keyCode = event.keyCode, modifiers = event.modifierFlags, isRepeat = event.isARepeat
+                if keyCode == 48 && modifiers.intersection([.command, .control]).isEmpty && !isRepeat {
+                    // Tab/Shift-Tab wakes the native controls without stealing focus traversal.
+                    MainActor.assumeIsolated {
+                        guard let stablePlayer = playerView as? PlayerVideoView, let window = stablePlayer.window,
+                              eventWindow == ObjectIdentifier(window), window.isKeyWindow else { return }
+                        self?.syncIdleTransport(in: stablePlayer, keyboardWake: true)
+                    }
+                    return event
+                }
                 let handled = MainActor.assumeIsolated { () -> Bool in
                     guard let self, let playerView, let window = playerView.window,
                           eventWindow == ObjectIdentifier(window), !playerView.isHiddenOrHasHiddenAncestor,
@@ -184,6 +354,11 @@ struct NativeVideoPlayer: NSViewRepresentable {
         func stopWatchingInput() {
             if let inputMonitor { NSEvent.removeMonitor(inputMonitor) }
             inputMonitor = nil
+            idleTransportTimer?.invalidate()
+            idleTransportTimer = nil
+            idleTransportPolicy.suspend()
+            softwareIdleRefused = nil
+            protectMouseDispatchUntil = 0
         }
 
         func handle(
@@ -208,10 +383,40 @@ struct NativeVideoPlayer: NSViewRepresentable {
     }
 }
 
-/// The content overlay is below AVKit's controls. AppKit routes clicks on
-/// those controls and on the window's SwiftUI buttons to them directly.
-private final class PictureSurface: NSView, NSGestureRecognizerDelegate {
-    var onClick: ((CGPoint, Bool?) -> Void)?
+/// Keep one content surface even if AVKit does not yet have an overlay.
+@MainActor
+final class PlayerPictureSurfaceOwner {
+    private var surface: NSView?
+
+    func install(_ newSurface: NSView, in overlay: NSView?) {
+        if surface !== newSurface { remove() }
+        surface = newSurface
+        reconcile(in: overlay)
+    }
+
+    func reconcile(in overlay: NSView?) {
+        guard let surface, let overlay, surface.superview !== overlay else { return }
+        surface.frame = overlay.bounds
+        overlay.addSubview(surface)
+    }
+
+    func remove() {
+        let previous = surface
+        surface = nil
+        previous?.removeFromSuperview()
+    }
+}
+
+/// AVKit owns and may replace its optional overlay during first layout,
+/// player attachment, and controls-style changes. Own our surface in the
+/// stable outer view, then mount it only in AVKit's public overlay.
+final class PlayerVideoView: AVPlayerView, NSGestureRecognizerDelegate {
+    private(set) weak var pictureSurface: PictureSurface?
+    private let pictureOwner = PlayerPictureSurfaceOwner()
+    var onPictureClick: ((CGPoint, Bool?) -> Void)?
+    var onFullScreenToggle: ((NSWindow) -> Void)?
+    var isWindowTransitioning: ((NSWindow) -> Bool?)?
+    private(set) var isIdleTransportHidden = false
     var isShowingControls: (() -> Bool?)?
     private var shownAtMouseDown: Bool?
     private let single = NSClickGestureRecognizer()
@@ -219,13 +424,15 @@ private final class PictureSurface: NSView, NSGestureRecognizerDelegate {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        autoresizingMask = [.width, .height]
         single.target = self
         single.action = #selector(toggleControls)
         single.delegate = self
+        single.delaysPrimaryMouseButtonEvents = true
         double.target = self
         double.action = #selector(toggleFullScreen)
+        double.delegate = self
         double.numberOfClicksRequired = 2
+        double.delaysPrimaryMouseButtonEvents = true
         addGestureRecognizer(single)
         addGestureRecognizer(double)
     }
@@ -235,34 +442,161 @@ private final class PictureSurface: NSView, NSGestureRecognizerDelegate {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    // The idle timer may expire while AppKit waits for a second click.
-    // Apply the user's choice to the controls they actually clicked on.
-    func gestureRecognizer(_ gestureRecognizer: NSGestureRecognizer, shouldAttemptToRecognizeWith event: NSEvent) -> Bool {
-        if gestureRecognizer === single, event.type == .leftMouseDown {
-            shownAtMouseDown = isShowingControls?()
+    /// Keep this route's identity stable even while AVKit rebuilds its own
+    /// overlay. An unclassified child is never a licence to take clicks
+    /// from a floating slider, popup, Live Text, or another native control.
+    static func isPlainPictureHit(_ hit: NSView?, player: NSView, surface: NSView?,
+                                  overlay: NSView?, insideVideo: Bool = false,
+                                  playing: AVPlayer? = nil) -> Bool {
+        guard let hit else { return false }
+        if let surface, let overlay, surface.superview === overlay,
+           hit === surface || hit.isDescendant(of: surface) { return true }
+        if hit === player { return true }
+        // Before AVKit exposes the overlay, allow an evidenced video-rendering
+        // descendant, not an arbitrary native child. Do not depend on internal
+        // class names or assume that every view in videoBounds is the picture.
+        guard (overlay == nil || surface?.superview !== overlay), insideVideo, let playing else { return false }
+        var node: NSView? = hit
+        var videoLayer = false
+        while let view = node, view !== player {
+            if view is NSControl || view is NSTextView { return false }
+            if let layer = view.layer as? AVPlayerLayer, layer.player === playing { videoLayer = true }
+            node = view.superview
         }
-        return true
+        return node === player && videoLayer
     }
 
-    // Honor the user's system double-click interval. A double click never
-    // fires the first click's action, even on the way out of full screen.
+    private func pictureAccepts(_ event: NSEvent) -> Bool {
+        guard let window, event.window === window, window.attachedSheet == nil,
+              let parent = superview else { return false }
+        let point = event.locationInWindow
+        guard !PlayerWindowButtons.contains(point, in: window) else { return false }
+        return Self.isPlainPictureHit(hitTest(parent.convert(point, from: nil)), player: self,
+                                     surface: pictureSurface, overlay: contentOverlayView,
+                                     insideVideo: videoBounds.contains(convert(point, from: nil)), playing: player)
+    }
+
+    // Capture before the same mouse-down wakes idle controls. AppKit may ask
+    // its delegate again on mouse-up, where it must be free to finish.
+    func capturePicturePress(_ event: NSEvent) {
+        guard event.type == .leftMouseDown, event.clickCount == 1 else { return }
+        shownAtMouseDown = pictureAccepts(event) ? isShowingControls?() : nil
+    }
+
+    func gestureRecognizer(_ recognizer: NSGestureRecognizer,
+                           shouldAttemptToRecognizeWith event: NSEvent) -> Bool {
+        guard event.type == .leftMouseDown || event.type == .leftMouseUp else { return false }
+        return pictureAccepts(event)
+    }
+
     func gestureRecognizer(_ recognizer: NSGestureRecognizer,
                            shouldRequireFailureOf other: NSGestureRecognizer) -> Bool {
         recognizer === single && other === double
     }
 
+    // While our picture double-click is eligible it gets first refusal;
+    // do not make controls wait for a recognizer which cannot begin on them.
+    func gestureRecognizer(_ recognizer: NSGestureRecognizer,
+                           shouldBeRequiredToFailBy other: NSGestureRecognizer) -> Bool {
+        guard recognizer === double, other !== single,
+              other is NSClickGestureRecognizer, let owner = other.view else { return false }
+        return owner === self || owner.isDescendant(of: self)
+    }
+
     @objc private func toggleFullScreen() {
-        window?.toggleFullScreen(nil)
+        guard let window else { return }
+        onFullScreenToggle?(window)
     }
 
     @objc private func toggleControls() {
         guard let window, window.isKeyWindow else { return }
         let point = window.convertPoint(toScreen: convert(single.location(in: self), to: nil))
-        // The pointer may already have left for another control while
-        // AppKit waited for the second click. Don't hide it under the hand.
         guard PlayerChrome.isAtClick(NSEvent.mouseLocation, point) else { return }
-        onClick?(point, shownAtMouseDown)
+        onPictureClick?(point, shownAtMouseDown)
     }
+
+    func install(_ surface: PictureSurface) {
+        pictureSurface = surface
+        pictureOwner.install(surface, in: contentOverlayView)
+    }
+
+    func reconcilePictureSurface() {
+        pictureOwner.reconcile(in: contentOverlayView)
+    }
+
+    override func layout() {
+        super.layout()
+        reconcilePictureSurface()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        reconcilePictureSurface()
+    }
+
+    func removePictureSurface() {
+        pictureSurface = nil
+        pictureOwner.remove()
+    }
+
+    /// Idempotent public AVKit style switch; existing stock buttons and
+    /// window gestures are not replaced. This flag tracks only automatic idle.
+    func setIdleTransportHidden(_ hidden: Bool) {
+        guard isIdleTransportHidden != hidden else { return }
+        isIdleTransportHidden = hidden
+        controlsStyle = hidden ? .none : .floating
+        reconcilePictureSurface()
+    }
+
+    func hasNativeControlFocus(in window: NSWindow) -> Bool {
+        guard let view = window.firstResponder as? NSView, view !== self,
+              view.isDescendant(of: self) else { return false }
+        return !Self.isPlainPictureHit(view, player: self, surface: pictureSurface,
+                                       overlay: contentOverlayView, playing: player)
+    }
+
+    func canHideTransport(at point: NSPoint) -> Bool {
+        guard let parent = superview else { return false }
+        return Self.isPlainPictureHit(hitTest(parent.convert(point, from: nil)), player: self,
+                                      surface: pictureSurface, overlay: contentOverlayView,
+                                      insideVideo: videoBounds.contains(convert(point, from: nil)),
+                                      playing: player)
+    }
+
+    func showFloatingControls(_ show: Bool, refreshVisible: Bool = true) {
+        // Accessibility can restore logical visibility without replacing
+        // native controls (or their first responder) that are already present.
+        isIdleTransportHidden = false
+        if show && !refreshVisible {
+            if controlsStyle != .floating {
+                controlsStyle = .floating
+                reconcilePictureSurface()
+            }
+            if window?.isKeyWindow == true { NSCursor.setHiddenUntilMouseMoves(false) }
+            return
+        }
+        // Ordinary manual/keyboard/pointer behavior deliberately refreshes.
+        if controlsStyle != .none { controlsStyle = .none }
+        if show {
+            controlsStyle = .floating
+            if window?.isKeyWindow == true { NSCursor.setHiddenUntilMouseMoves(false) }
+        }
+        reconcilePictureSurface()
+    }
+}
+
+/// The content overlay is below AVKit's controls. AppKit routes clicks on
+/// those controls and on the window's SwiftUI buttons to them directly.
+final class PictureSurface: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        autoresizingMask = [.width, .height]
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     // Click recognizers defer mouseDown until a drag rules out a click.
     // Hand that original event to AppKit so the picture still moves the window.
@@ -272,18 +606,4 @@ private final class PictureSurface: NSView, NSGestureRecognizerDelegate {
         window.performDrag(with: event)
     }
 
-    // AVKit handles normal hover and automatic fading. Change the style only
-    // for a deliberate click or to clear that override. A click on an already
-    // faded floating bar needs a fresh pane, without replacing the AVPlayer.
-    func showControls(_ show: Bool, on playerView: AVPlayerView) {
-        if playerView.controlsStyle != .none { playerView.controlsStyle = .none }
-        if show {
-            playerView.controlsStyle = .floating
-            if window?.isKeyWindow == true { NSCursor.setHiddenUntilMouseMoves(false) }
-        }
-        if let overlay = playerView.contentOverlayView, superview !== overlay {
-            frame = overlay.bounds
-            overlay.addSubview(self)
-        }
-    }
 }

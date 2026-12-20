@@ -39,6 +39,7 @@ final class PlaybackSession {
     private(set) var url: URL?
     private(set) var document: SubtitleDocument?
     private(set) var subtitleState: SubtitleState = .loading
+    private(set) var transcriptFileReads = TranscriptFileReads()
     private(set) var availability = SubtitleDisplayMode.Availability.none
     private(set) var currentCueIndex: Int?
     private(set) var mode: SubtitleDisplayMode = .off
@@ -77,8 +78,10 @@ final class PlaybackSession {
 
     // MARK: Screen text and glosses
 
-    /// The on-screen translations and term glosses read for this video.
-    private(set) var screenText: ScreenTextDocument?
+    /// Screen text belongs to the file source, not to a replacement online clock.
+    private var fileScreenText: ScreenTextDocument?
+    private var showsFileScreenText = true
+    var screenText: ScreenTextDocument? { showsFileScreenText ? fileScreenText : nil }
     /// The translations of on-screen text to draw now. Changes only when a
     /// label comes or goes, or when the labels were planned again.
     private(set) var activeScreenLabels: [ScreenTextTimeline.Entry] = []
@@ -154,7 +157,17 @@ final class PlaybackSession {
     @ObservationIgnored private weak var observedPlayer: AVPlayer?
     @ObservationIgnored private var presentationObservation: NSKeyValueObservation?
     @ObservationIgnored private var subtitleKey: String?
+    @ObservationIgnored private var subtitleReadIntent: TranscriptFileReads.Intent?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
+
+    /// An exact binding, not just a URL: loading the same URL again still
+    /// creates another stream and cannot revive the previous callbacks.
+    struct CaptionLifetime: Equatable {
+        fileprivate let id = UUID()
+        fileprivate let streamURL: URL?
+    }
+
+    @ObservationIgnored private(set) var captionLifetime = CaptionLifetime(streamURL: nil)
     /// Called when the picture's size becomes known, so the overlay can lay out.
     @ObservationIgnored var onVideoSizeChange: (() -> Void)?
     @ObservationIgnored private var peekGeneration = 0
@@ -258,8 +271,9 @@ final class PlaybackSession {
     /// Playback was asked for while the start was being set; it begins after.
     /// Observed: the Controls menu already says Pause then.
     private var playsAfterStart = false
-    /// Tells a finished seek whether it is still the one that counts.
+    /// Only the current player's current startup seek can complete the resume.
     @ObservationIgnored private var startGeneration = 0
+    @ObservationIgnored private var isSeekingStart = false
     @ObservationIgnored private var itemIsReady = false
     /// The open file's length, once AVFoundation knows it.
     @ObservationIgnored private(set) var duration: Double?
@@ -290,13 +304,13 @@ final class PlaybackSession {
     /// never moves and never finishes seeking.
     @ObservationIgnored var now: () -> Date = Date.init
     @ObservationIgnored var playerTime: (AVPlayer) -> Double = { $0.currentTime().seconds }
-    @ObservationIgnored var startSeeker: (AVPlayer, Double, @escaping @MainActor () -> Void) -> Void = { player, seconds, done in
+    @ObservationIgnored var startSeeker: (AVPlayer, Double, @escaping @MainActor (Bool) -> Void) -> Void = { player, seconds, done in
         player.seek(
             to: CMTime(seconds: seconds, preferredTimescale: 600),
             toleranceBefore: .zero,
             toleranceAfter: .zero
-        ) { _ in
-            Task { @MainActor in done() }
+        ) { finished in
+            Task { @MainActor in done(finished) }
         }
     }
 
@@ -351,7 +365,7 @@ final class PlaybackSession {
         isNearEnd = false
         endedAt = nil
         itemIsReady = false
-        startGeneration += 1
+        invalidateStartSeek()
         resumeNotice = nil
         guard let url else {
             player = nil
@@ -383,8 +397,12 @@ final class PlaybackSession {
             checkSoftwarePlayback(of: player)
         } else {
             presentationObservation = player.currentItem?.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
-                let size = item.presentationSize
-                Task { @MainActor [weak self] in self?.updateVideoSize(size) }
+                Task { @MainActor [weak self, weak item] in
+                    guard let self, let item, let size = PresentationSizeSample.read(
+                        from: item, current: self.player?.currentItem, { item.presentationSize }
+                    ) else { return }
+                    self.updateVideoSize(size)
+                }
             }
         }
         addTimeObserver()
@@ -404,6 +422,7 @@ final class PlaybackSession {
         viewIsAttached = true
         addTimeObserver()
         startSoftwarePictureIfReady()
+        if decodesInSoftware, pendingStart == nil { beginPlaybackIfAsked() }
     }
 
     /// The picture left the screen: stop and stop following.
@@ -420,9 +439,13 @@ final class PlaybackSession {
     func close() {
         // Any unfinished read, including a reload while an older document is
         // still shown, is forgotten so the next appearance starts it again.
-        if loadTask != nil { subtitleKey = nil }
-        loadTask?.cancel()
-        loadTask = nil
+        if captionLifetime.streamURL != nil {
+            useFileCaptions()
+        } else {
+            captionLifetime = CaptionLifetime(streamURL: nil)
+            cancelSubtitleRead()
+        }
+        invalidateStartSeek()
         attachWebsite(nil)
         detachView()
         // The page is gone: coming back starts from the remembered place,
@@ -480,10 +503,16 @@ final class PlaybackSession {
             return
         }
         guard let player else { return }
-        if pendingStart != nil || holdsPlaybackForPicture {
+        if pendingStart != nil {
             playsAfterStart = true
-        } else if heldSeekTarget == nil {
-            // A seek held for the picture plays on by itself.
+            // An interrupted seek is retried only by another Play request.
+            if itemIsReady { seekToPendingStart() }
+        } else if decodesInSoftware {
+            // A live picture hold already owns this play request.
+            guard heldSeekTarget == nil else { return }
+            playsAfterStart = true
+            beginPlaybackIfAsked()
+        } else {
             player.play()
         }
     }
@@ -527,33 +556,51 @@ final class PlaybackSession {
         itemIsReady = true
         self.duration = duration
         startSoftwarePictureIfReady()
+        seekToPendingStart()
+    }
+
+    private func seekToPendingStart() {
+        guard !isSeekingStart, !failedToOpen else { return }
         // Nothing to go to: a play that waited for the picture's check may begin.
         guard let pending = pendingStart, let player else { return beginPlaybackIfAsked() }
-        let target = startTarget(for: pending, duration: duration)
-        guard let target else {
+        guard let target = startTarget(for: pending, duration: duration) else {
             pendingStart = nil
             return beginPlaybackIfAsked()
         }
+        startGeneration += 1
         let generation = startGeneration
-        updateTime(target)
-        startSeeker(player, target) { [weak self] in
-            guard let self, generation == self.startGeneration else { return }
+        isSeekingStart = true
+        startSeeker(player, target) { [weak self, weak player] finished in
+            guard let self, let player, self.player === player,
+                  self.isSeekingStart, generation == self.startGeneration else { return }
+            self.isSeekingStart = false
+            guard finished else {
+                // Keep the pending position so pause/close cannot replace it with zero.
+                // Neither the resume notice nor queued autoplay has been earned.
+                self.playsAfterStart = false
+                return
+            }
+            self.updateTime(target)
             self.pendingStart = nil
-            self.lastTime = target
             if case .stored = pending.origin { self.resumeNotice = ResumeNotice(seconds: target) }
-            self.beginPlaybackIfAsked()
+            self.beginPlaybackIfAsked(at: target)
         }
+    }
+
+    private func invalidateStartSeek() {
+        startGeneration += 1
+        isSeekingStart = false
     }
 
     /// `start`: where playback starts, when a seek there may still be under way.
     private func beginPlaybackIfAsked(at start: Double? = nil) {
-        guard playsAfterStart, !holdsPlaybackForPicture else { return }
+        guard playsAfterStart, !holdsPlaybackForPicture, let player, heldSeekTarget == nil else { return }
+        if decodesInSoftware, !viewIsAttached || !itemIsReady { return }
         playsAfterStart = false
-        guard let player, heldSeekTarget == nil else { return }
         // A picture the app draws is decoded from the keyframe before the
-        // start: the sound waits for it, as for a seek while playing.
+        // start: the sound waits for evidence that a picture was queued.
         let start = start ?? currentTime
-        if decodesInSoftware, viewIsAttached,
+        if decodesInSoftware,
            !(shownPicture.map { Self.pictureShows(start, from: $0.start, to: $0.end) } ?? false) {
             holdForPicture(at: start, player: player)
         } else {
@@ -676,6 +723,7 @@ final class PlaybackSession {
     func itemFailedToOpen() {
         guard !failedToOpen else { return }
         failedToOpen = true
+        invalidateStartSeek()
         // No path or query in the log.
         let reason = LinkFailureClassifier.sanitizedReason(player?.currentItem?.error?.localizedDescription ?? "")
         DiagnosticLog.shared.error("player could not open the video: \(reason)", category: "player")
@@ -738,7 +786,7 @@ final class PlaybackSession {
         // A place the person picked wins over the one playback would start at.
         if pendingStart != nil {
             pendingStart = nil
-            startGeneration += 1
+            invalidateStartSeek()
             beginPlaybackIfAsked()
         }
         // Between two files: the next one starts at the picked place.
@@ -776,6 +824,7 @@ final class PlaybackSession {
     func attachWebsite(_ next: (any WebsitePlayback)?) {
         guard website !== next else { return }
         if website != nil { savePosition(commits: true) }
+        invalidateStartSeek()
         website = next
         websiteRequestID = nil
         websiteSeekSentAt = nil
@@ -937,23 +986,100 @@ final class PlaybackSession {
 
     // MARK: Subtitle
 
+    func useStreamCaptions(at url: URL) -> CaptionLifetime {
+        replaceCaptionLifetime(CaptionLifetime(streamURL: url))
+        return captionLifetime
+    }
+
+    func useFileCaptions() {
+        guard captionLifetime.streamURL != nil else { return }
+        replaceCaptionLifetime(CaptionLifetime(streamURL: nil))
+    }
+
+    func ownsStreamCaptions(_ lifetime: CaptionLifetime) -> Bool {
+        lifetime.streamURL != nil && lifetime == captionLifetime
+    }
+
+    func ownsFileCaptions(_ lifetime: CaptionLifetime) -> Bool {
+        lifetime.streamURL == nil && lifetime == captionLifetime
+    }
+
+    func publishStreamCaptions(_ document: SubtitleDocument?, from lifetime: CaptionLifetime) {
+        guard ownsStreamCaptions(lifetime) else { return }
+        applyDocument(document)
+        planLayers(glosses: true)
+    }
+
+    func followStreamWebsite(from lifetime: CaptionLifetime, seconds: Double, total: Double, playing: Bool) {
+        guard ownsStreamCaptions(lifetime) else { return }
+        followWebsite(seconds: seconds, total: total, playing: playing)
+    }
+
+    private func replaceCaptionLifetime(_ lifetime: CaptionLifetime) {
+        captionLifetime = lifetime
+        cancelSubtitleRead()
+        subtitleKey = nil
+        showsFileScreenText = false
+        endPeek()
+        applyDocument(nil)
+        planLayers(screen: true, glosses: true)
+    }
+
+    private func cancelSubtitleRead() {
+        if loadTask != nil || transcriptFileReads.presentedEdition != nil { subtitleKey = nil }
+        loadTask?.cancel()
+        loadTask = nil
+        subtitleReadIntent = nil
+        transcriptFileReads = TranscriptFileReads()
+    }
+
     /// Reads the subtitle, and the screen text beside it, off the main thread
     /// when `key` (the version, its subtitle files and its screen text file)
     /// changed. Neither closure may touch the main actor.
+    @discardableResult
     func loadSubtitle(
         key: String,
         screenTextOrigin origin: ScreenTextOrigin? = nil,
         screenText loadScreenText: @escaping @Sendable () -> ScreenTextDocument? = { nil },
         _ load: @escaping @Sendable () -> SubtitleDocument?
-    ) {
-        guard key != subtitleKey else { return }
+    ) -> Task<Void, Never>? {
+        loadSubtitle(key: key, intent: nil, origin: origin, screenText: loadScreenText) { (load(), nil) }
+    }
+
+    @discardableResult
+    func loadSubtitle(
+        transcript intent: TranscriptFileReads.Intent,
+        screenTextOrigin origin: ScreenTextOrigin? = nil,
+        screenText loadScreenText: @escaping @Sendable () -> ScreenTextDocument? = { nil },
+        _ load: @escaping @Sendable () -> LoadedSubtitleDocument?
+    ) -> Task<Void, Never>? {
+        loadSubtitle(key: intent.key, intent: intent, origin: origin, screenText: loadScreenText) {
+            let resolved = load()
+            return (resolved?.document, resolved)
+        }
+    }
+
+    private func loadSubtitle(
+        key: String, intent: TranscriptFileReads.Intent?, origin: ScreenTextOrigin?,
+        screenText loadScreenText: @escaping @Sendable () -> ScreenTextDocument?,
+        _ load: @escaping @Sendable () -> (SubtitleDocument?, LoadedSubtitleDocument?)
+    ) -> Task<Void, Never>? {
+        let lifetime = captionLifetime
+        guard ownsFileCaptions(lifetime), key != subtitleKey || intent != subtitleReadIntent else { return nil }
         subtitleKey = key
+        subtitleReadIntent = intent
+        let read = transcriptFileReads.begin(intent)
         loadTask?.cancel()
         if document == nil { subtitleState = .loading }
-        loadTask = Task { [weak self] in
-            let loaded = await Task.detached(priority: .userInitiated) { (load(), loadScreenText()) }.value
+        let returningFromStream = !showsFileScreenText
+        let task = Task<Void, Never> { [weak self] in
+            // Let old, already authorised file edits finish before admitting a
+            // fresh file read; they are never shown on the online clock.
+            if returningFromStream { await self?.settleScreenTextEdits() }
             guard !Task.isCancelled else { return }
-            guard let self else { return }
+            let loaded = await Task.detached(priority: .userInitiated) { (load(), loadScreenText()) }.value
+            guard !Task.isCancelled, let self, self.ownsFileCaptions(lifetime),
+                  self.subtitleKey == key, self.subtitleReadIntent == intent else { return }
             self.loadTask = nil
             // An edit on its way to the file is newer than what was read; the
             // read is what a failed save goes back to.
@@ -964,15 +1090,35 @@ final class PlaybackSession {
                     self.savedScreenTextOrigin = origin
                 }
             } else {
-                self.screenText = loaded.1
+                self.fileScreenText = loaded.1
                 self.screenTextOrigin = origin
             }
-            self.applyDocument(loaded.0)
+            self.showsFileScreenText = true
+            self.applyDocument(loaded.0.0)
+            self.transcriptFileReads.finish(read, loaded: loaded.0.1)
             self.planLayers(screen: !editing, glosses: true)
         }
+        loadTask = task
+        return task
+    }
+
+    /// A successful write may replace the underlying resolver receipt without
+    /// changing the selected track, such as the first adopted correction sidecar.
+    func acceptTranscriptCorrection(_ loaded: LoadedSubtitleDocument, after read: TranscriptFileReads.Read) {
+        guard transcriptFileReads.adopt(loaded, after: read) else { return }
+        setDocument(loaded.document)
+    }
+
+    /// The resolver no longer selects what was on screen. Retire the action
+    /// immediately; the normal source path will reread, never reapply the edit.
+    func recheckTranscriptRead(after read: TranscriptFileReads.Read) {
+        guard transcriptFileReads.current(matching: read.intent)?.read == read else { return }
+        subtitleKey = nil
+        _ = transcriptFileReads.begin(read.intent)
     }
 
     func setDocument(_ document: SubtitleDocument?) {
+        guard ownsFileCaptions(captionLifetime) else { return }
         applyDocument(document)
         // A corrected cue may gain or lose its gloss; the labels only move
         // when the subtitle lines they keep clear of changed.
@@ -994,7 +1140,7 @@ final class PlaybackSession {
 
     /// The screen text of the open video; nil when it has none.
     func setScreenText(_ screenText: ScreenTextDocument?) {
-        self.screenText = screenText
+        self.fileScreenText = screenText
         planLayers(screen: true, glosses: true)
     }
 
@@ -1119,7 +1265,7 @@ final class PlaybackSession {
 
     private func saveScreenTextIfNeeded() {
         guard screenTextSaveTask == nil, screenTextNeedsSave,
-              let document = screenText, let save = screenTextSaver else { return }
+              let document = fileScreenText, let save = screenTextSaver else { return }
         screenTextNeedsSave = false
         screenTextSaveTask = Task { [weak self] in
             let saved = await save(document)
@@ -1338,8 +1484,9 @@ extension PlaybackSession {
 
     // MARK: Seeking while playing
 
-    /// Holds the player at rate 0 for the seek to `target`; it plays on once
-    /// the new picture is up, or after `heldSeekTimeout`.
+    /// Holds the player at rate 0 for the seek to `target`. Keep the ordinary
+    /// timeout recovery for a running renderer, but never start with no queued
+    /// picture at all after the software fallback has already admitted the file.
     private func holdForPicture(at target: Double, player: AVPlayer) {
         heldSeekGeneration += 1
         heldSeekTarget = target
@@ -1348,11 +1495,24 @@ extension PlaybackSession {
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.heldSeekTimeout))
             guard let self, generation == self.heldSeekGeneration else { return }
-            self.releaseHeldSeek(playing: true)
+            if Self.softwarePictureTimeoutRequiresFallback(
+                decodesInSoftware: self.decodesInSoftware, viewIsAttached: self.viewIsAttached,
+                hasQueuedPicture: self.shownPicture != nil
+            ) {
+                self.softwarePlaybackFailed("no software frame queued before the playback deadline")
+            } else {
+                self.releaseHeldSeek(playing: true)
+            }
         }
     }
 
-    /// The renderer shows the picture that starts at `start` and ends at `end`.
+    static func softwarePictureTimeoutRequiresFallback(
+        decodesInSoftware: Bool, viewIsAttached: Bool, hasQueuedPicture: Bool
+    ) -> Bool {
+        decodesInSoftware && viewIsAttached && !hasQueuedPicture
+    }
+
+    /// The renderer has reported queue evidence for the interval.
     func pictureIsCurrent(from start: Double, to end: Double) {
         shownPicture = (start, end)
         guard let heldSeekTarget, Self.pictureShows(heldSeekTarget, from: start, to: end) else { return }

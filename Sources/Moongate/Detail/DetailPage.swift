@@ -16,6 +16,8 @@ struct DetailPage: View {
     @EnvironmentObject private var localizer: Localizer
 
     @State private var showingSummary = false
+    @State private var savedSummaryRequest: SavedSummaryRequest?
+    @Environment(\.scenePhase) private var scene
 
     private var item: MoongateCore.LibraryItem? { workspace.item(for: itemID) }
 
@@ -68,6 +70,10 @@ struct DetailPage: View {
                 Button(localizer.t(L.Common.close)) { showingSummary = false }.padding()
             }
         }
+        .sheet(item: $savedSummaryRequest) { request in
+            SavedSummarySheet(request: request, currentRequest: { self.savedSummarySelection })
+        }
+        .onDisappear { savedSummaryRequest = nil }
         // The title is on the picture, large; the toolbar does not say it again.
         .toolbar(removing: .title)
         // Esc and ⌘[ go back one page, to where the page was opened from.
@@ -75,6 +81,15 @@ struct DetailPage: View {
     }
 
     private var videoURL: URL? { item.flatMap { BrowseModel.coverVideoURL(for: $0, in: workspace) } }
+
+    private var savedSummarySelection: SavedSummaryRequest? {
+        guard !HostFeatures.videoSummary, scene == .active, browse.openItemID == itemID,
+              workspace.sidebarDestination != .home, workspace.accessProblem == nil, !workspace.isUnsaved(itemID),
+              let item, item.onlinePlayback != true, let version = item.latestVersion,
+              SavedVideoSummary.canOffer(version) else { return nil }
+        return .init(itemID: itemID, version: version, root: version.root(default: ViewModel.appDownloadsDirectory),
+                     title: item.title)
+    }
 
     /// The video as its card and the inspector see it.
     private func card(for item: MoongateCore.LibraryItem) -> ItemCard {
@@ -238,12 +253,20 @@ struct DetailPage: View {
     @ViewBuilder
     private func moreButton(main: DetailMainAction) -> some View {
         let menu = DetailMenu.actions(actions, main: main)
-        if !BrowseItemMenu.groups(menu).isEmpty {
+        let otherActions = !BrowseItemMenu.groups(menu).isEmpty
+        let canShowSaved = savedSummarySelection != nil
+        if otherActions || canShowSaved {
             MoreMenuButton(title: localizer.t(L.Models.moreActions), diameter: HeroButtonMetrics.capsuleHeight) {
                 if HostFeatures.videoSummary, videoURL != nil, let version = item?.latestVersion,
                    version.artifacts.contains(where: { SubtitleSource.subtitleRoles.contains($0.role) }) {
                     Button(localizer.t(L.Summary.title), systemImage: "text.document") { showingSummary = true }
                     Divider()
+                }
+                if canShowSaved {
+                    Button(localizer.t(L.Summary.savedTitle), systemImage: "text.document") {
+                        savedSummaryRequest = savedSummarySelection
+                    }
+                    if otherActions { Divider() }
                 }
                 BrowseItemMenu(
                     actions: menu,

@@ -32,7 +32,8 @@ struct PlayerPage<Info: View>: View {
     /// being checked: the open one stays on screen until the new one opens in
     /// its place, at the same time and speed.
     private var keepsOpenFileWhileChecking: Bool {
-        files.videoExists && files.embeddedPlayback == .checking && session.player != nil && !session.failedToOpen
+        files.videoExists && files.embeddedPlayback == .checking && session.url?.isFileURL == true
+            && session.player != nil && !session.failedToOpen
     }
 
     /// The website handles its own gestures. Only the AVKit branch installs
@@ -70,7 +71,9 @@ struct PlayerPage<Info: View>: View {
                     startSeconds: playbackRequest?.startSeconds,
                     onPlaybackRequestHandled: { requestID in
                         DispatchQueue.main.async { workspace.consumePlaybackRequest(id: requestID) }
-                    }
+                    },
+                    onFullScreenToggle: { [playerWindow] window in playerWindow.requestFullScreenToggle(in: window) },
+                    isWindowTransitioning: { [playerWindow] window in playerWindow.idleTransportTransition(in: window) }
                 )
                 // Edge to edge, under the title bar's band too.
                 .ignoresSafeArea()
@@ -128,7 +131,7 @@ struct PlayerPage<Info: View>: View {
         }
         .onChange(of: files) { syncSession() }
         .onChange(of: playbackRequestID) { handleWebsitePlayback() }
-        .onChange(of: subtitleKey) { syncSession() }
+        .onChange(of: subtitleReadIntent) { syncSession() }
         .onChange(of: appearance) { session.setAppearance(appearance) }
         .onChange(of: session.player) { followNowPlaying() }
         .onChange(of: item?.title) { followNowPlaying() }
@@ -139,11 +142,8 @@ struct PlayerPage<Info: View>: View {
             // A correction's Undo belongs to this page: off it, ⌘Z would
             // change a video no longer on screen.
             undoManager?.removeAllActions(withTarget: session)
+            stopStream()
             session.close()
-            stream?.webFailed = nil
-            stream?.webTime = nil
-            stream?.stop()
-            stream = nil
             nowPlaying.stop()
         }
     }
@@ -152,7 +152,8 @@ struct PlayerPage<Info: View>: View {
     private func leaveOnEscape() {
         let window = playerWindow.window ?? NSApp.keyWindow
         switch PlayerEscape.decide(isFullScreen: window?.styleMask.contains(.fullScreen) == true) {
-        case .exitFullScreen: window?.toggleFullScreen(nil)
+        case .exitFullScreen:
+            if let window { playerWindow.requestFullScreenToggle(in: window) }
         case .closeWindow: playerWindow.close()
         }
     }
@@ -215,11 +216,26 @@ struct PlayerPage<Info: View>: View {
         }
     }
 
-    private var subtitleKey: String? { workspace.subtitleSource(for: itemID)?.key }
+    private var subtitleReadIntent: TranscriptFileReads.Intent? {
+        workspace.subtitleSource(for: itemID)?.transcriptReadIntent
+    }
 
     private func handleWebsitePlayback() {
         guard let request = playbackRequest, session.playWebsite(request) else { return }
         DispatchQueue.main.async { workspace.consumePlaybackRequest(id: request.requestID) }
+    }
+
+    private func stopStream() {
+        guard let previous = stream else { return }
+        // Drop the binding before teardown, when WebKit or a stream callback
+        // may still report the previous page's time, captions or failure.
+        session.useFileCaptions()
+        session.attachWebsite(nil)
+        stream = nil
+        previous.changed = nil
+        previous.webFailed = nil
+        previous.webTime = nil
+        previous.stop()
     }
 
     private func syncSession() {
@@ -227,24 +243,30 @@ struct PlayerPage<Info: View>: View {
         session.trackPositions(of: itemID, in: browse.playbackPositions)
         if let item, item.onlinePlayback == true, let url = files.videoURL, !url.isFileURL {
             guard stream?.entry.url != url else { return }
-            session.attachWebsite(nil)
-            stream?.stop()
+            stopStream()
+            let lifetime = session.useStreamCaptions(at: url)
             let live = StreamSession(StreamEntry(id: item.id.uuidString, url: url, title: item.title,
                                                  added: item.createdAt, translation: .local))
             stream = live
-            session.setDocument(nil)
             live.changed = { [weak live, weak session] in
-                guard let live else { return }
-                session?.setDocument(SubtitleDocument(targetLanguage: "zh-Hans", style: .bilingual,
-                    cues: live.cues.map { .init(start: $0.start, end: $0.end, original: $0.original, translation: $0.translation) }))
+                guard let live, let session, session.ownsStreamCaptions(lifetime) else { return }
+                let cues = live.cues.map { cue in
+                    SubtitleDocument.Cue(start: cue.start, end: cue.end, original: cue.original,
+                                         translation: cue.translation)
+                }
+                let document = cues.isEmpty ? nil : SubtitleDocument(targetLanguage: "zh-Hans", style: .bilingual, cues: cues)
+                session.publishStreamCaptions(document, from: lifetime)
             }
             if live.web != nil {
                 session.setVideo(nil, hasBurnedSubtitles: false)
                 session.attachWebsite(live)
                 websiteFailed = false
-                live.webFailed = { [weak live] in if live != nil { websiteFailed = true } }
+                live.webFailed = { [weak session] in
+                    guard session?.ownsStreamCaptions(lifetime) == true else { return }
+                    websiteFailed = true
+                }
                 live.webTime = { [weak session] seconds, total, playing, _ in
-                    session?.followWebsite(seconds: seconds, total: total, playing: playing)
+                    session?.followStreamWebsite(from: lifetime, seconds: seconds, total: total, playing: playing)
                 }
                 handleWebsitePlayback()
                 live.startWeb(at: nil)
@@ -254,9 +276,7 @@ struct PlayerPage<Info: View>: View {
             }
             return
         }
-        session.attachWebsite(nil)
-        stream?.stop()
-        stream = nil
+        stopStream()
         if keepsOpenFileWhileChecking {
             session.setVideo(
                 session.url, hasBurnedSubtitles: files.videoHasBurnedSubtitles,
@@ -272,10 +292,15 @@ struct PlayerPage<Info: View>: View {
         }
         // Old local subtitles on whisper's shortened VAD clock are repaired once, in the background.
         workspace.repairSubtitleClockIfNeeded(itemID: itemID)
+        readFileSubtitles()
+    }
+
+    private func readFileSubtitles() {
         if let source = workspace.subtitleSource(for: itemID) {
             session.loadSubtitle(
-                key: source.key, screenTextOrigin: ScreenTextOrigin(source), screenText: { source.loadScreenText() }
-            ) { source.load() }
+                transcript: source.transcriptReadIntent, screenTextOrigin: ScreenTextOrigin(source),
+                screenText: { source.loadScreenText() }
+            ) { source.loadResolved() }
         } else {
             session.loadSubtitle(key: "") { nil }
         }
@@ -285,15 +310,41 @@ struct PlayerPage<Info: View>: View {
     /// once, on the picture and in the transcript.
     private var transcriptEditing: TranscriptEditing {
         let session = session
-        let canEdit = workspace.canEditSubtitles(itemID: itemID)
+        let lifetime = session.captionLifetime
+        let intent = subtitleReadIntent
+        let read = session.transcriptFileReads.current(matching: intent)
+        let edition = session.transcriptFileReads.presentedEdition
+        let player = session.player
+        let hadPlayer = player != nil
+        let workspaceCanEdit = workspace.canEditSubtitles(itemID: itemID)
+        let canEdit = session.ownsFileCaptions(lifetime) && read != nil && workspaceCanEdit
+        let ownsRead: @MainActor () -> Bool = { [workspace, itemID, weak session, weak player] in
+            guard let session, let read, session.ownsFileCaptions(lifetime),
+                  (!hadPlayer || player != nil), session.player === player else { return false }
+            let current = workspace.subtitleSource(for: itemID)?.transcriptReadIntent
+            return session.transcriptFileReads.current(matching: current)?.read == read.read
+        }
         // Only a running task or the clock repair is worth waiting for; the
         // other cases have their own notice in the window.
         let lockHelp = TranscriptEditing.lockHelpKey(
             canEdit: canEdit, lock: workspace.screenTextEditLock(itemID: itemID)
         ).map { localizer.t($0) }
-        return TranscriptEditing(canEdit: canEdit, lockHelp: lockHelp) { [workspace, itemID] change in
-            workspace.reviseSubtitles(change, itemID: itemID) { document in
-                if let document { session.setDocument(document) }
+        return TranscriptEditing(
+            canEdit: canEdit, lockHelp: lockHelp, draftScope: session.transcriptFileReads.presentedDraftScope,
+            keepsDraftWhileReading: workspaceCanEdit && edition != nil && edition == intent?.edition,
+            ownsRead: ownsRead
+        ) { [workspace, itemID] change in
+            guard canEdit, let read, ownsRead() else { return }
+            workspace.reviseSubtitles(change, itemID: itemID, presented: read.loaded) { result in
+                guard ownsRead() else { return }
+                switch result {
+                case .unchanged: break
+                case .saved(let loaded):
+                    session.acceptTranscriptCorrection(loaded, after: read.read)
+                case .reread:
+                    session.recheckTranscriptRead(after: read.read)
+                    readFileSubtitles()
+                }
             }
         }
     }
@@ -303,9 +354,9 @@ struct PlayerPage<Info: View>: View {
     private var screenTextEditing: ScreenTextEditing {
         let session = session
         return ScreenTextEditing(lock: workspace.screenTextEditLock(itemID: itemID)) { [workspace, itemID] edit in
-            session.editScreenText(edit) { document in
-                // Read as the save starts: the file this document came from.
-                await workspace.saveScreenText(document, itemID: itemID, origin: session.screenTextOrigin)
+            let origin = session.screenTextOrigin
+            _ = session.editScreenText(edit) { document in
+                await workspace.saveScreenText(document, itemID: itemID, origin: origin)
             }
         }
     }

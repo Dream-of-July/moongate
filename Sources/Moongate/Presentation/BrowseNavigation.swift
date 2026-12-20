@@ -7,6 +7,13 @@ enum BrowseRoute: Hashable {
     case detail
 }
 
+/// Ephemeral input provenance, never part of the window's saved state or
+/// NavigationStack route identity. Only Home's collection Return can issue it.
+struct HomeKeyboardReturnReceipt: Equatable {
+    let id: UUID
+    let target: HomeFocusTarget
+}
+
 /// Where the main window's navigation stands: the page pushed over the
 /// library, and the video it is about.
 ///
@@ -15,7 +22,8 @@ enum BrowseRoute: Hashable {
 /// page is open does not go back any more.
 struct BrowseNavigation: Equatable {
     /// Bound to the navigation stack, whose Back button shortens it.
-    var path: [BrowseRoute] = []
+    private(set) var path: [BrowseRoute] = []
+    private var homeKeyboardReturn: HomeKeyboardReturnReceipt?
     /// Kept after going back, so a leaving page does not go blank.
     private(set) var detailItemID: UUID?
 
@@ -38,28 +46,67 @@ struct BrowseNavigation: Equatable {
     /// The video's page in front, for the window to bring back.
     var openDetailItemID: UUID? { path.first == .detail ? detailItemID : nil }
 
-    /// A video's page from the library or the home page. On a video's page
-    /// already, that page shows the other video.
-    mutating func showDetail(_ id: UUID) {
+    /// A video's page from the library or Home. Replacing an existing page
+    /// keeps the native route alive but invalidates the old opening intent.
+    mutating func showDetail(_ id: UUID, keyboardHomeTarget: HomeFocusTarget? = nil) {
+        let opensFromRoot = path.isEmpty
         detailItemID = id
         if path != [.detail] { path = [.detail] }
+        if opensFromRoot, let keyboardHomeTarget, keyboardHomeTarget.id == id {
+            homeKeyboardReturn = HomeKeyboardReturnReceipt(id: UUID(), target: keyboardHomeTarget)
+        } else {
+            homeKeyboardReturn = nil
+        }
     }
 
-    /// One page back: the video's page to where it was opened from.
+    /// Native NavigationStack Back writes the path. Other path changes are
+    /// not the return of the exact detail page opened by the receipt.
+    mutating func updateStackPath(_ newValue: [BrowseRoute]) {
+        guard newValue != path else { return }
+        let isBack = path == [.detail] && newValue.isEmpty
+        if !isBack || homeKeyboardReturn?.target.id != detailItemID { invalidateHomeKeyboardReturn() }
+        path = newValue
+    }
+
+    /// The window toolbar/system Back and Escape keep their normal route.
     mutating func goBack() {
         guard !path.isEmpty else { return }
-        path.removeLast()
+        updateStackPath(Array(path.dropLast()))
     }
 
-    /// Back to the library, whatever is open.
+    var readyHomeKeyboardReturn: HomeKeyboardReturnReceipt? {
+        path.isEmpty ? homeKeyboardReturn : nil
+    }
+
+    /// The render and the current stock projection must still agree on the
+    /// exact card. Data can change before SwiftUI delivers a render callback.
+    /// A late callback from another generation cannot spend a new receipt.
+    mutating func takeHomeKeyboardReturn(
+        id: UUID, renderedTarget: HomeFocusTarget?, currentHome: HomeFocusMap?
+    ) -> HomeFocusTarget? {
+        guard let receipt = readyHomeKeyboardReturn, receipt.id == id else { return nil }
+        invalidateHomeKeyboardReturn()
+        guard renderedTarget == receipt.target,
+              currentHome?.keyboardTarget(receipt.target, ownsKeyboard: true) == receipt.target else { return nil }
+        return receipt.target
+    }
+
+    mutating func invalidateHomeKeyboardReturn() {
+        homeKeyboardReturn = nil
+    }
+
+    /// Destination/search/selection resets are not user Back.
     mutating func close() {
+        invalidateHomeKeyboardReturn()
         path = []
     }
 
     /// The page of a video that has left the library closes.
     mutating func closePages(keeping exists: (UUID) -> Bool) {
         if path.contains(.detail), let id = detailItemID, !exists(id) {
-            path = []
+            close()
+        } else if let id = readyHomeKeyboardReturn?.target.id, !exists(id) {
+            invalidateHomeKeyboardReturn()
         }
     }
 }

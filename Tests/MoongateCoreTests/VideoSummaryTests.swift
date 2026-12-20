@@ -292,7 +292,10 @@ extension VideoSummaryTests {
         let text = try String(contentsOf: output.appendingPathComponent("summary.md"), encoding: .utf8)
         XCTAssertFalse(text.contains("<script>"))
         XCTAssertFalse(text.contains("![image]"))
-        XCTAssertTrue(text.contains("![00:00:03](images/frame-1.jpg)"))
+        // The saved image only proves its caption anchor, not its decoded PTS.
+        let cueAnchor = "Subtitle cue #2 · 00:00:03.500"
+        XCTAssertTrue(text.contains("![\(cueAnchor)](images/frame-1.jpg)\n\n_\(cueAnchor)_"))
+        XCTAssertFalse(text.contains("![00:00:03](images/frame-1.jpg)"))
         XCTAssertEqual(try Data(contentsOf: output.appendingPathComponent("images/frame-1.jpg")), result.frames.first)
         XCTAssertThrowsError(try reloaded.export(to: output, title: "Again", sourceNote: "", document: transcript) { $0.rawValue })
     }

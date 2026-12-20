@@ -14,6 +14,22 @@ public enum SaveToPhone {
     /// fills it to the last byte.
     public static let spareBytes: Int64 = 200 * 1024 * 1024
 
+    /// Retiring a save also retires its polling task. A wait may finish just
+    /// as a newer save starts; never let that stale result stop its successor.
+    @MainActor
+    public static func watchLink(
+        waitForPoll: @MainActor () async throws -> Void,
+        ownsWatch: @MainActor () -> Bool,
+        isOnline: @MainActor () -> Bool?,
+        onLost: @MainActor () -> Void
+    ) async {
+        while !Task.isCancelled && ownsWatch() {
+            do { try await waitForPoll() } catch { return }
+            guard !Task.isCancelled, ownsWatch(), let online = isOnline() else { return }
+            guard online else { onLost(); return }
+        }
+    }
+
     /// The version to keep: the one the player would pick (the clean
     /// original, else the Mac's playback copy, else the burned copy), so
     /// the kept video plays as it does from the Mac, its subtitles drawn
@@ -89,7 +105,23 @@ public enum SaveToPhone {
         }
     }
 
+    /// One pairing admission on this launch, independent of the connection
+    /// used to receive each byte. Neither archived nor sent over the wire.
+    public struct PairingGeneration: Equatable, Sendable {
+        private let value: UUID
+
+        public init(_ value: UUID) { self.value = value }
+
+        /// Rejection must not invoke the disk commit or remove a kept copy.
+        public func commit(ifCurrent current: Self?, _ keep: () throws -> Void) throws {
+            guard self == current else { throw Problem.pairingChanged }
+            try keep()
+        }
+    }
+
     public enum Problem: Error, Equatable, Sendable {
+        /// The pairing that admitted these bytes ended before the copy was kept.
+        case pairingChanged
         /// The Mac's file is not the one the save started with.
         case fileChanged
         /// Fewer bytes came than were asked for: the connection ended.

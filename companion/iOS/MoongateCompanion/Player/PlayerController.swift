@@ -118,11 +118,14 @@ final class PlayerController: NSObject {
     }
     private(set) var cloudOffer: TranslationOffer?
     private let speech = StreamSpeech()
+    /// The rolling reader uses one captured packet for text, roles, and taps.
+    private(set) var transcript: TranscriptPresentation?
     /// Nil until they arrive when they were not cached (see `loadSubtitles`).
-    private(set) var secondVoice: Int?
     private(set) var subtitles: RemoteSubtitles? {
         didSet {
-            secondVoice = subtitles?.secondVoice
+            if oldValue != subtitles {
+                transcript = subtitles.map { TranscriptPresentation(subtitles: $0, usesTrackSpeakerRoles: stream == nil) }
+            }
             availableModes = SubtitleMode.available(for: subtitles)
             syncPictureSubtitles()
         }
@@ -250,17 +253,22 @@ final class PlayerController: NSObject {
     /// One cue in the transcript, in the picture's order (translation above
     /// the original), as the Mac's transcript lists it. With subtitles off
     /// it still lists everything there is, as the Mac's does.
-    func transcriptLines(at index: Int) -> [ShownLine] {
-        guard let subtitles, subtitles.cues.indices.contains(index) else { return [] }
-        let cue = subtitles.cues[index]
-        return transcriptMode.lines(for: cue).map { tag($0, in: cue) }
+    func transcriptLines(for cue: RemoteCue, in edition: TranscriptPresentation) -> [ShownLine] {
+        transcriptMode.lines(for: cue).map { tag($0, in: cue, track: edition.subtitles) }
     }
 
     private var originalLanguage: String? { subtitles?.originalLanguage ?? item.subtitleTracks.first?.originalLanguage }
     private var translationLanguage: String? { subtitles?.targetLanguage ?? item.subtitleTracks.first?.targetLanguage }
 
-    private func tag(_ line: SubtitleLine, in cue: RemoteCue) -> ShownLine {
-        let code = line.text == cue.displayOriginal ? originalLanguage : translationLanguage
+    private func tag(_ line: SubtitleLine, in cue: RemoteCue, track: RemoteSubtitles? = nil) -> ShownLine {
+        let code: String?
+        if let track {
+            code = line.text == cue.displayOriginal
+                ? track.originalLanguage ?? item.subtitleTracks.first?.originalLanguage
+                : track.targetLanguage ?? item.subtitleTracks.first?.targetLanguage
+        } else {
+            code = line.text == cue.displayOriginal ? originalLanguage : translationLanguage
+        }
         return ShownLine(role: line.role, text: line.text, language: code.map { Locale.Language(identifier: $0) })
     }
 
@@ -322,7 +330,7 @@ final class PlayerController: NSObject {
         self.file = file
         self.url = url
         self.subtitles = subtitles
-        secondVoice = subtitles?.secondVoice
+        transcript = subtitles.map { TranscriptPresentation(subtitles: $0, usesTrackSpeakerRoles: stream == nil) }
         availableModes = SubtitleMode.available(for: subtitles)
         self.positions = positions
         self.artwork = artwork
@@ -472,6 +480,7 @@ final class PlayerController: NSObject {
         stream?.pause()
         player.pause()
         savePosition()
+        updateNowPlaying()
     }
 
     func togglePlay() { intendsToPlay ? pause() : play() }
@@ -588,7 +597,8 @@ final class PlayerController: NSObject {
     /// the player renders, not the subtitle layer the app draws over it, so
     /// while it is up the subtitles are drawn into the picture itself
     /// (`PictureSubtitles`; docs/exec-plans/2026-12-15-pip-subtitles.md).
-    static let offersPictureInPicture = true
+    // Keep off until the phone's Picture in Picture subtitle behavior is accepted.
+    static let offersPictureInPicture = false
 
     /// 重新处理… or 存到手机, picked in the player's "…": its sheet shows over the player.
     var itemAction: ItemAction?
@@ -644,7 +654,7 @@ final class PlayerController: NSObject {
     /// One Picture in Picture controller for the whole video; a screen shown
     /// again after a rotation or a restore hands it its new layer.
     func attach(_ layer: AVPlayerLayer) {
-        guard Self.offersPictureInPicture else { return }
+        guard !ended, Self.offersPictureInPicture else { return }
         guard AVPictureInPictureController.isPictureInPictureSupported() else {
             return PlaybackLog.note("画中画：这台设备不支持")
         }
@@ -664,16 +674,23 @@ final class PlayerController: NSObject {
         pip = controller
         pipObservation = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] c, _ in
             let possible = c.isPictureInPicturePossible
-            onMain {
-                if self?.isPictureInPicturePossible != possible { PlaybackLog.note("画中画：\(possible ? "可以开" : "不能开")") }
-                self?.isPictureInPicturePossible = possible
+            let identity = ObjectIdentifier(c)
+            onMain { [weak self] in
+                guard let self, self.ownsPictureInPicture(identity) else { return }
+                if self.isPictureInPicturePossible != possible { PlaybackLog.note("画中画：\(possible ? "可以开" : "不能开")") }
+                self.isPictureInPicturePossible = possible
             }
         }
     }
 
     func togglePictureInPicture() {
-        guard let pip else { return }
+        guard !ended, let pip else { return }
         pip.isPictureInPictureActive ? pip.stopPictureInPicture() : pip.startPictureInPicture()
+    }
+
+    private func ownsPictureInPicture(_ identity: ObjectIdentifier) -> Bool {
+        guard !ended, let pip else { return false }
+        return ObjectIdentifier(pip) == identity
     }
 
     // MARK: Items
@@ -697,12 +714,6 @@ final class PlayerController: NSObject {
                 let unsupported = status == .failed && Self.isUnsupported(item.error)
                 onMain { self?.statusChanged(status, duration: seconds, cause: cause, unsupported: unsupported) }
             },
-            playerItem.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
-                let size = item.presentationSize
-                onMain {
-                    if size.width > 0, size.height > 0, self?.presentationSize != size { self?.presentationSize = size }
-                }
-            },
         ]
         let center = NotificationCenter.default
         itemTokens = [
@@ -719,6 +730,16 @@ final class PlayerController: NSObject {
         itemStarted = Date()
         loggedReady = false
         player.replaceCurrentItem(with: playerItem)
+        // The initial notification may be synchronous. Bind it only after
+        // the item owns the player, and read its newest size on delivery.
+        itemObservations.append(playerItem.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
+            onMain { [weak self, weak item] in
+                guard let self, !self.ended, let item, let size = PresentationSizeSample.read(
+                    from: item, current: self.player.currentItem, { item.presentationSize }
+                ), size != self.presentationSize else { return }
+                self.presentationSize = size
+            }
+        })
         if let stream {
             speech.stop()
             stream.noTrack = { [weak self, weak playerItem, weak stream] in
@@ -1021,25 +1042,49 @@ final class PlayerController: NSObject {
         center.skipForwardCommand.preferredIntervals = [10]
         center.skipBackwardCommand.preferredIntervals = [10]
         commandTargets = [
-            center.playCommand.addTarget { [weak self] _ in self?.play(); return .success },
-            center.pauseCommand.addTarget { [weak self] _ in self?.pause(); return .success },
-            center.togglePlayPauseCommand.addTarget { [weak self] _ in self?.togglePlay(); return .success },
-            center.skipForwardCommand.addTarget { [weak self] _ in self?.skip(by: 10); return .success },
-            center.skipBackwardCommand.addTarget { [weak self] _ in self?.skip(by: -10); return .success },
-            center.changePlaybackPositionCommand.addTarget { [weak self] event in
-                guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-                self?.seek(to: event.positionTime)
-                return .success
-            },
+            bind(center.playCommand) { $0.play() },
+            bind(center.pauseCommand) { $0.pause() },
+            bind(center.togglePlayPauseCommand) { $0.togglePlay() },
+            bind(center.skipForwardCommand) { $0.skip(by: 10) },
+            bind(center.skipBackwardCommand) { $0.skip(by: -10) },
+            bind(center.changePlaybackPositionCommand),
         ]
+    }
+
+    nonisolated private func bind(
+        _ command: MPRemoteCommand,
+        action: (@MainActor (PlayerController) -> Void)? = nil
+    ) -> Any {
+        command.addTarget { [weak self] event in
+            guard let self else { return .noSuchContent }
+            if let action {
+                onMain { [weak self] in
+                    guard let self, !self.ended else { return }
+                    action(self)
+                }
+            } else {
+                guard let time = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime,
+                      time.isFinite, time >= 0 else { return .commandFailed }
+                onMain { [weak self] in
+                    guard let self, !self.ended else { return }
+                    self.seek(to: time)
+                }
+            }
+            return .success
+        }
     }
 
     private func updateNowPlaying() {
         guard !ended else { return }
+        let web = stream?.web != nil
+        let rawRate = Double(web ? rate : player.rate)
+        let advancing = wantsPlay && (web ? isPlaying : player.timeControlStatus == .playing)
+        let systemRate = advancing && !isPreparing && !isRecovering && pendingStart == nil
+            && rawRate.isFinite && rawRate > 0 ? rawRate : 0
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: item.title,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(stream?.web == nil ? player.rate : rate) : 0,
+            MPNowPlayingInfoPropertyPlaybackRate: systemRate,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
         ]
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
@@ -1053,38 +1098,57 @@ final class PlayerController: NSObject {
 
 extension PlayerController: AVPictureInPictureControllerDelegate {
     nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
-        onMain { [weak self] in self?.showSubtitlesInPicture(true) }
+        let identity = ObjectIdentifier(controller)
+        onMain { [weak self] in
+            guard let self, self.ownsPictureInPicture(identity) else { return }
+            self.showSubtitlesInPicture(true)
+        }
     }
 
     nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
-        onMain { [weak self] in self?.showSubtitlesInPicture(false) }
+        let identity = ObjectIdentifier(controller)
+        onMain { [weak self] in
+            guard let self, self.ownsPictureInPicture(identity) else { return }
+            self.showSubtitlesInPicture(false)
+        }
     }
 
     nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
-        onMain { [weak self] in self?.isPictureInPictureActive = true }
+        let identity = ObjectIdentifier(controller)
+        onMain { [weak self] in
+            guard let self, self.ownsPictureInPicture(identity) else { return }
+            self.isPictureInPictureActive = true
+        }
     }
 
     nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        let identity = ObjectIdentifier(controller)
         onMain { [weak self] in
-            guard let self else { return }
+            guard let self, self.ownsPictureInPicture(identity) else { return }
             self.isPictureInPictureActive = false
             self.showSubtitlesInPicture(false)
             if let layer = self.pendingLayer {
                 self.pendingLayer = nil
                 self.pip?.contentSource = .init(playerLayer: layer)
             }
-            // Closed from the small window with the full player gone: done.
-            if PlayerPresenter.shared.controller !== self {
+            // If collapse raced with PiP startup, the mini player still
+            // owns this video. Stopping the small window does not stop it.
+            let presenter = PlayerPresenter.shared
+            if presenter.controller !== self, presenter.docked !== self {
                 self.end()
-                PlayerPresenter.shared.ended(self)
+                presenter.ended(self)
             }
         }
     }
 
     nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        let identity = ObjectIdentifier(controller)
         onMain { [weak self] in
-            if let self { PlayerPresenter.shared.restore(self) }
-            completionHandler(true)
+            guard let self, self.ownsPictureInPicture(identity) else {
+                completionHandler(false)
+                return
+            }
+            completionHandler(PlayerPresenter.shared.restore(self))
         }
     }
 }

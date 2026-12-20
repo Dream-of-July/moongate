@@ -318,6 +318,65 @@ final class SubtitleReadabilityPassTests: XCTestCase {
         XCTAssertEqual(document.cues[2].translation, "好 这是九个字的字幕啊")
     }
 
+    func testReadabilityDoesNotMoveAnUnchangedShortReplyIntoThePreviousLine() {
+        let first = SubtitleCue(index: 1, start: "00:00:01,000", end: "00:00:01,400", text: "회의를 준비했습니다")
+        let reply = SubtitleCue(index: 2, start: "00:00:01,400", end: "00:00:01,800", text: "네?")
+        let raw = [first, reply]
+        let translated = [(text: "准备好了", usedSourceFallback: false), (text: "嗯？", usedSourceFallback: false)]
+        func apply(_ cues: [SubtitleCue], source: [SubtitleCue], keepsLines: Bool = false) -> ([SubtitleCue], [[Int]]) {
+            let result = Pass.applyTrackingOrigins(cues: cues, translatedLines: translated,
+                targetLanguage: "zh-Hans", keepsLineStructure: keepsLines, sourceForShortReplies: source)
+            return (result.cues, result.origins)
+        }
+
+        let (fixed, origins) = apply(raw, source: raw)
+        XCTAssertEqual(origins, [[0], [1]])
+        XCTAssertEqual(fixed.map(\.start), raw.map(\.start))
+        XCTAssertEqual(fixed.map(\.end), raw.map(\.end))
+        XCTAssertEqual(fixed.map(\.text), raw.map(\.text))
+        XCTAssertEqual(apply(raw, source: []).1, [[0, 1]], "ordinary readability still merges")
+        // A different source clock cannot authorize this reply's window.
+        let retimed = SubtitleCue(index: 2, start: "00:00:01,500", end: reply.end, text: reply.text)
+        XCTAssertEqual(apply(raw, source: [first, retimed]).1, [[0, 1]])
+        let fragment = SubtitleCue(index: 2, start: reply.start, end: reply.end, text: "and")
+        XCTAssertEqual(apply([first, fragment], source: [first, fragment]).1, [[0, 1]])
+        XCTAssertGreaterThan(apply(raw, source: raw, keepsLines: true).0[1].end, reply.end,
+            "the lyrics path retains its pre-existing extension")
+    }
+
+    func testConfiguredTranslationKeepsShortReplyOutOfEarlierBilingualCue() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moongate-short-reply-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appendingPathComponent("talk.ko.srt")
+        let original = [
+            SubtitleCue(index: 1, start: "00:00:01,000", end: "00:00:01,400", text: "회의를 준비했습니다"),
+            SubtitleCue(index: 2, start: "00:00:01,400", end: "00:00:01,800", text: "네?")
+        ]
+        let raw = serializeSRT(original)
+        try raw.write(to: source, atomically: true, encoding: .utf8)
+        let translator = ConfiguredTranslator(
+            settings: GoldenTranslationFixture.settings(),
+            appleTranslationExecutor: DefaultAppleTranslationExecutor(),
+            modelSender: { _, _, _, _, _ in
+                ModelReply(text: "1|准备好了\n2|嗯？", reachedOutputLimit: false)
+            }
+        )
+        let output = try await translator.translate(srtFile: source, style: .bilingual,
+            context: TranslationContext(sourceLanguage: "ko", targetLanguage: "zh-Hans"),
+            control: nil, progress: { _ in })
+        let cues = parseSRT(try String(contentsOf: output, encoding: .utf8))
+        XCTAssertEqual(cues.map(\.start), original.map(\.start))
+        XCTAssertEqual(cues.map(\.end), original.map(\.end))
+        XCTAssertEqual(cues.map(\.text), ["准备好了\n회의를 준비했습니다", "嗯？\n네?"])
+        XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), raw)
+        let sidecar = SubtitleDocument.sidecarURL(forTranslatedSubtitle: output)
+        let document = try XCTUnwrap(SubtitleDocument.decode(try Data(contentsOf: sidecar)))
+        XCTAssertEqual(document.cues.map(\.original), original.map(\.text))
+        XCTAssertEqual(document.cues.map(\.voice), [nil, nil])
+    }
+
     // MARK: Measuring helper
 
     private let reportSRT = """

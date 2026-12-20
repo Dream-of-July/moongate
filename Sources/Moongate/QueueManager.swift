@@ -234,6 +234,18 @@ final class QueueManager: ObservableObject {
     var softwarePlaybackLinger: Duration = .seconds(2)
     private var softwarePlaybackLingerTask: Task<Void, Never>?
 
+    /// Read-only observation of one recorded timer; only QueueManager can cancel it.
+    struct SoftwarePlaybackLingerObservation {
+        let isCancelled: @MainActor () -> Bool
+        let waitForCompletion: @MainActor () async -> Void
+    }
+
+    var softwarePlaybackLingerObservation: SoftwarePlaybackLingerObservation? {
+        guard let pending = softwarePlaybackLingerTask else { return nil }
+        return SoftwarePlaybackLingerObservation(isCancelled: { pending.isCancelled },
+                                                 waitForCompletion: { await pending.value })
+    }
+
     /// The player draws a video itself and plays it (true), or stopped doing so.
     /// Background conversions are lowered at once and restored a moment later.
     func softwarePlaybackChanged(_ active: Bool) {

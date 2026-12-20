@@ -1,20 +1,36 @@
 import MoongateRemoteCore
 import SwiftUI
 
+private let taskFeedInterrupted = "任务同步中断"
+
 /// Phone and Mac tasks share the activity button in the home toolbar.
 struct ActivityView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var showingAdd = false
+    let onAdd: () -> Void
     @State private var showedLocal = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var compact: Bool {
-        !typeSize.isAccessibilitySize && model.openTasks.isEmpty &&
+        !typeSize.isAccessibilitySize && !showsTaskFeedStatus && model.openTasks.isEmpty &&
             (model.saver.isCopying != SpeechJobs.shared.visible || showedLocal && !model.saver.isCopying)
     }
     @State private var copyShown: ItemAction?
+
+    private var showsTaskFeedStatus: Bool {
+        model.taskFeed == .syncing || model.taskFeed == .needsReconnect
+    }
+
+    private struct LocalAndFeedState: Equatable {
+        let localVisible: Bool
+        let feedStatusVisible: Bool
+    }
+
+    private var localAndFeedState: LocalAndFeedState {
+        LocalAndFeedState(localVisible: SpeechJobs.shared.visible || model.saver.isCopying,
+                          feedStatusVisible: showsTaskFeedStatus)
+    }
 
     var body: some View {
         NavigationStack {
@@ -30,11 +46,12 @@ struct ActivityView: View {
         .presentationDetents(compact ? [.height(224), .large] : [.medium, .large])
         .presentationDragIndicator(.visible)
         // The system's Liquid Glass sheet: no painted ground over it.
-        .sheet(isPresented: $showingAdd) { AddLinkSheet() }
         .itemActionSheet($copyShown)
-        .onChange(of: SpeechJobs.shared.visible || model.saver.isCopying, initial: true) { _, active in
-            if active { showedLocal = true }
-            else if showedLocal, model.openTasks.isEmpty { dismiss() }
+        .onChange(of: localAndFeedState, initial: true) { _, state in
+            if state.localVisible { showedLocal = true }
+            // Local work can end before the Mac sends its first list. Recheck
+            // when that waiting state leaves, without dismissing a remote-only sheet.
+            else if showedLocal, model.openTasks.isEmpty, !state.feedStatusVisible { dismiss() }
         }
         .onDisappear {
             if !SpeechJobs.shared.failed { SpeechJobs.shared.dismissResult() }
@@ -45,8 +62,18 @@ struct ActivityView: View {
         let tasks = ordered
         let copying = model.saver.isCopying
         let speech = SpeechJobs.shared
-        if !tasks.isEmpty || copying || speech.visible {
+        if !tasks.isEmpty || copying || speech.visible || showsTaskFeedStatus {
             List {
+                if showsTaskFeedStatus {
+                    Section {
+                        if model.taskFeed == .needsReconnect {
+                            Label(taskFeedInterrupted, systemImage: "laptopcomputer.slash")
+                            Button("重新连接 Mac") { model.reconnectTaskFeed() }
+                        } else {
+                            ProgressView("正在同步任务")
+                        }
+                    }
+                }
                 if speech.visible || copying {
                     Section {
                         if speech.visible { SpeechJobRow() }
@@ -86,7 +113,10 @@ struct ActivityView: View {
                     Label("都处理完了", systemImage: "checkmark.circle")
                 } actions: {
                     if model.can(.add) {
-                        Button("添加视频", systemImage: "plus") { showingAdd = true }
+                        Button("添加视频", systemImage: "plus") {
+                            onAdd()
+                            dismiss()
+                        }
                             .buttonStyle(ActionCapsuleStyle(kind: .plain))
                             .padding(.top, 8)
                     }
@@ -704,7 +734,9 @@ struct ActivityButton: View {
         Button(action: open) {
             // A Mac task that needs the person comes first; otherwise a copy
             // to this phone shows, arrow and all.
-            if let task, TaskWording.needsPerson(task) || !model.saver.isCopying {
+            if model.taskFeed == .needsReconnect {
+                Image(systemName: "exclamationmark.circle")
+            } else if let task, TaskWording.needsPerson(task) || !model.saver.isCopying {
                 ProgressRing(task: task, size: 20)
             } else if model.saver.isCopying {
                 CopyRing(fraction: model.saver.fraction ?? 0, size: 20)
@@ -719,7 +751,7 @@ struct ActivityButton: View {
             }
         }
         .accessibilityLabel("任务")
-        .accessibilityValue(status)
+        .accessibilityValue(model.taskFeed == .needsReconnect ? taskFeedInterrupted : status)
     }
 
     /// "存到手机 45% · 3 个视频 · 下载中 45%".

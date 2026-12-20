@@ -156,9 +156,15 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertTrue(page.contains(".onExitCommand(perform: leaveOnEscape)"))
         let leave = try XCTUnwrap(page.range(of: "private func leaveOnEscape()").map { String(page[$0.upperBound...].prefix(400)) })
         XCTAssertTrue(leave.contains("case .closeWindow: playerWindow.close()"), "Closes the window, as ⌘W does")
-        XCTAssertTrue(leave.contains("window?.toggleFullScreen(nil)"))
+        XCTAssertTrue(leave.contains("playerWindow.requestFullScreenToggle(in: window)"),
+                      "Escape must use the same guarded native transition as the double click")
         XCTAssertFalse(page.contains("browse.goBack()"), "The main window stays on its page")
         let model = try source("Player/PlayerWindowModel.swift")
+        let start = try XCTUnwrap(model.range(of: "func requestFullScreenToggle(in source: NSWindow) {"))
+        let toggle = String(model[start.upperBound...]).components(separatedBy: "\n    }")[0]
+        XCTAssertTrue(toggle.contains("source === window"), "Only the bound player window may transition")
+        XCTAssertTrue(toggle.contains("!isChangingFullScreen"), "A second Escape cannot start an overlapping transition")
+        XCTAssertTrue(toggle.contains("source.toggleFullScreen(nil)"), "The approved path must toggle the native window")
         XCTAssertTrue(model.contains("window.performClose(nil)"), "Closing goes the way of the close button")
     }
 
@@ -190,6 +196,133 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertTrue(player.contains("playerView.showsFullScreenToggleButton = false"),
                       "The window goes full screen, with its own controls")
     }
+
+    func testPictureSurfaceSurvivesMissingAndReplacedNativeOverlay() throws {
+        let ownership = PlayerPictureSurfaceOwner()
+        var initial: NSView? = NSView(frame: .zero)
+        weak var retained = initial
+        let doubleClick = NSClickGestureRecognizer()
+        doubleClick.numberOfClicksRequired = 2
+        try XCTUnwrap(initial).addGestureRecognizer(doubleClick)
+
+        ownership.install(try XCTUnwrap(initial), in: nil)
+        initial = nil
+        let surface = try XCTUnwrap(retained, "The outer player, not AVKit's optional overlay, owns the surface")
+        XCTAssertNil(surface.superview)
+
+        let firstOverlay = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
+        ownership.reconcile(in: firstOverlay)
+        ownership.reconcile(in: firstOverlay)
+        XCTAssertTrue(surface.superview === firstOverlay)
+        XCTAssertEqual(firstOverlay.subviews.count, 1)
+        XCTAssertEqual(surface.frame, firstOverlay.bounds)
+
+        let replacement = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 450))
+        ownership.reconcile(in: nil)
+        ownership.reconcile(in: replacement)
+        XCTAssertTrue(firstOverlay.subviews.isEmpty)
+        XCTAssertTrue(surface.superview === replacement)
+        XCTAssertEqual(surface.frame, replacement.bounds)
+        XCTAssertEqual(surface.gestureRecognizers.count, 1)
+        XCTAssertTrue(surface.gestureRecognizers.first === doubleClick)
+
+        ownership.remove()
+        ownership.reconcile(in: replacement)
+        XCTAssertNil(surface.superview)
+        XCTAssertTrue(replacement.subviews.isEmpty)
+    }
+
+
+    func testNativeControlsRejectUnprovedPictureHits() {
+        let player = NSView(frame: .zero)
+        let overlay = NSView(frame: .zero)
+        let picture = NSView(frame: .zero)
+        let slider = NSSlider(frame: .zero)
+        let unknown = NSView(frame: .zero)
+        player.addSubview(overlay)
+        overlay.addSubview(picture)
+        player.addSubview(slider)
+        player.addSubview(unknown)
+        XCTAssertTrue(PlayerVideoView.isPlainPictureHit(picture, player: player, surface: picture, overlay: overlay))
+        XCTAssertFalse(PlayerVideoView.isPlainPictureHit(slider, player: player, surface: picture, overlay: overlay))
+        XCTAssertFalse(PlayerVideoView.isPlainPictureHit(unknown, player: player, surface: picture, overlay: overlay, insideVideo: true))
+        XCTAssertFalse(PlayerVideoView.isPlainPictureHit(nil, player: player, surface: picture, overlay: overlay))
+    }
+
+    func testNativeTabRevealCannotBypassPressedPointerOrFullscreenOwner() {
+        let gate = NativeWindowTransportOwnership.self
+        // Tab/Shift-Tab may wake promptly once a press ended, without waiting
+        // out the pointer's re-click interval.
+        XCTAssertTrue(gate.permitsStyleChange(pressedMouse: false, waitingForClick: true,
+                                             keyboardWake: true, windowTransition: false))
+        XCTAssertFalse(gate.permitsStyleChange(pressedMouse: false, waitingForClick: true,
+                                              keyboardWake: false, windowTransition: false))
+        for transition in [nil, Optional(true), Optional(false)] {
+            XCTAssertFalse(gate.permitsStyleChange(pressedMouse: true, waitingForClick: false,
+                                                  keyboardWake: true, windowTransition: transition))
+        }
+        XCTAssertFalse(gate.permitsStyleChange(pressedMouse: false, waitingForClick: false,
+                                              keyboardWake: true, windowTransition: true))
+        XCTAssertFalse(gate.permitsStyleChange(pressedMouse: false, waitingForClick: false,
+                                              keyboardWake: true, windowTransition: nil))
+        XCTAssertTrue(gate.permitsOwnerReveal(ownsVisibleWindow: true, ownsCurrentPlayer: true, menuOpen: false))
+        XCTAssertFalse(gate.permitsOwnerReveal(ownsVisibleWindow: false, ownsCurrentPlayer: true, menuOpen: false))
+        XCTAssertFalse(gate.permitsOwnerReveal(ownsVisibleWindow: true, ownsCurrentPlayer: false, menuOpen: false))
+        XCTAssertFalse(gate.permitsOwnerReveal(ownsVisibleWindow: true, ownsCurrentPlayer: true, menuOpen: true))
+    }
+
+    func testNativeChromePreservesMenuScrubKeyboardAndVoiceOverOwnership() {
+        let chrome = PlayerChrome()
+        let t = Date(timeIntervalSinceReferenceDate: 10)
+        let p = CGPoint(x: 50, y: 50)
+        chrome.samplePointer(at: p, isPlaying: true, now: t)
+        chrome.samplePointer(at: p, isPlaying: true, now: t.addingTimeInterval(6))
+        XCTAssertFalse(chrome.controlsShown(isPlaying: true))
+
+        let menu = NSMenu()
+        let submenu = NSMenu()
+        let unrelated = NSMenu()
+        chrome.menuTrackingChanged(menu, tracking: true, now: t.addingTimeInterval(6))
+        chrome.menuTrackingChanged(submenu, tracking: true, now: t.addingTimeInterval(6))
+        chrome.menuTrackingChanged(unrelated, tracking: false, now: t.addingTimeInterval(7))
+        chrome.menuTrackingChanged(submenu, tracking: false, now: t.addingTimeInterval(7))
+        XCTAssertTrue(chrome.menuIsOpen)
+        chrome.menuTrackingChanged(menu, tracking: false, now: t.addingTimeInterval(8))
+        XCTAssertFalse(chrome.menuIsOpen)
+        XCTAssertTrue(chrome.controlsShown(isPlaying: true))
+
+        chrome.noteTransport(hovered: false, held: true, now: t.addingTimeInterval(10))
+        chrome.samplePointer(at: p, isPlaying: true, now: t.addingTimeInterval(14))
+        XCTAssertTrue(chrome.controlsShown(isPlaying: true))
+        chrome.noteTransport(hovered: false, held: false, now: t.addingTimeInterval(15))
+        chrome.samplePointer(at: p, isPlaying: true, now: t.addingTimeInterval(19))
+        XCTAssertFalse(chrome.controlsShown(isPlaying: true))
+
+        chrome.toggleControls(at: p, isPlaying: true, now: t.addingTimeInterval(19), wasShown: true)
+        XCTAssertTrue(chrome.pictureControlsHidden)
+        chrome.wakeFromKeyboard(at: t.addingTimeInterval(20))
+        XCTAssertTrue(chrome.keyboardControls)
+        XCTAssertFalse(chrome.pictureControlsHidden)
+        chrome.noteVoiceOver(true)
+        chrome.toggleControls(at: p, isPlaying: true, now: t.addingTimeInterval(21), wasShown: true)
+        XCTAssertFalse(chrome.pictureControlsHidden)
+        XCTAssertTrue(chrome.controlsShown(isPlaying: true))
+    }
+
+    func testNativeGreenRemainsEligibleForFirstClickWithoutOpeningAWindow() throws {
+        let window = NSWindow(contentRect: NSRect(x: 20, y: 20, width: 640, height: 360),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
+        let green = try XCTUnwrap(window.standardWindowButton(.zoomButton))
+        let oldAction = green.action
+        let point = green.convert(NSPoint(x: green.bounds.midX, y: green.bounds.midY), to: nil)
+        green.alphaValue = 0
+        XCTAssertFalse(PlayerWindowButtons.prepareClick(at: point, in: window),
+                       "Pass the same click through to AppKit after revealing green")
+        XCTAssertEqual(green.alphaValue, 1)
+        XCTAssertEqual(green.action, oldAction)
+    }
+
 
     func testPictureClickAndPointerShareOneVisibilityState() {
         let origin = CGPoint(x: 100, y: 80)

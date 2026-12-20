@@ -2,7 +2,7 @@ import Foundation
 import MoongateMobileCore
 
 private let srtTimeLineRegex: NSRegularExpression? = try? NSRegularExpression(
-    pattern: #"(\d{1,2}:\d{2}:\d{2}[,\.]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,\.]\d{1,3})"#
+    pattern: #"^\s*(\d{1,2}:\d{2}:\d{2}[,\.]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,\.]\d{1,3})"#
 )
 
 private let vttTimeLineRegex: NSRegularExpression? = try? NSRegularExpression(
@@ -3379,13 +3379,17 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         let shouldResegment = isLocalASRSource
             ? sourceLooksLikeAutoCaption || Self.shouldResegmentLocalASR(fileName: srtFile.lastPathComponent, cues: cues, advice: advice, context: context)
             : settings.smartTranslationPromptsEnabled && (sourceLooksLikeAutoCaption || Self.looksLikeAutoCaption(cues))
+        var recordedConditionalWindows: Set<MandarinConditionalWindow> = []
         if shouldResegment {
-            let reseg = try await resegmentForReadability(
+            let reseg = try await resegmentCuesForReadability(
                 cues,
                 context: context,
-                preset: advice?.preset ?? .general
+                preset: advice?.preset ?? .general,
+                recordedConditionals: lyrics == nil && srtFile.pathExtension.lowercased() == "srt"
+                    ? Self.recordedMandarinConditionals(parsed, sourceLanguage: context.sourceLanguage) : []
             )
-            cues = reseg
+            cues = reseg.cues
+            recordedConditionalWindows = reseg.fixedConditionals
         }
         // A line of one or two words that a pause cut off ("in", then "weapons of mass
         // destruction, right?") is read with the line it belongs to before it is translated:
@@ -3397,7 +3401,12 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
            lyrics == nil,
            !Self.isCJKHeavy(cues),
            !(isLocalASRSource && Self.looksLikeLocalASRLyrics(fileName: srtFile.lastPathComponent, cues: cues, context: context)) {
-            cues = StrandedWords.merge(cues)
+            // A source-timed standalone reply is not a clause fragment. Once
+            // joined here, the later readability pass cannot recover its onset.
+            let replies = settings.translationEngine.canGenerateText
+                ? SubtitleReadabilityPass.unchangedShortReplyPositions(in: cues, source: parsed)
+                : []
+            cues = StrandedWords.merge(cues, preserving: replies)
         }
 
         // Reference lyrics: a cue that reads almost the same as a lyric line takes its
@@ -3405,7 +3414,9 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         let lyricsContext = lyrics.flatMap { LyricsTranslationContext.make(cues: cues, reference: $0) }
         if let lyricsContext { cues = lyricsContext.alignment.cues }
 
-        func translateAllCues(advice passAdvice: TranslationPromptAdvice?) async throws -> [(text: String, usedSourceFallback: Bool)] {
+        func translateAllCues(advice passAdvice: TranslationPromptAdvice?) async throws
+            -> (lines: [(text: String, usedSourceFallback: Bool)],
+                voicedReplies: [Int: HintedTranslation], rawReplies: [Int: String]) {
             // 分块并行请求（最多 3 个在途）：编号用全局序号（1 起），回贴与完成顺序无关。
             // 每调度一个新块前过一次 gate（暂停挂起 / 取消抛出）；在途块自然跑完。
             var chunkRanges: [Range<Int>] = []
@@ -3416,7 +3427,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                 rangeStart = upper
             }
             let maxInFlight = 3
-            var merged: [Int: String] = [:]
+            var merged = ChunkTranslations(text: [:])
             var completedCues = 0
             let allCues = cues
             // From Simplified into Traditional Chinese (say), the answer for a cue can be its
@@ -3428,7 +3439,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                     target: context.targetLanguage
                 )
             )
-            try await withThrowingTaskGroup(of: (Range<Int>, [Int: String]).self) { group in
+            try await withThrowingTaskGroup(of: (Range<Int>, ChunkTranslations).self) { group in
                 var nextChunk = 0
                 func scheduleNext() async throws {
                     guard nextChunk < chunkRanges.count else { return }
@@ -3460,7 +3471,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                     try await scheduleNext()
                 }
                 while let (range, mapping) = try await group.next() {
-                    merged.merge(mapping) { _, new in new }
+                    merged.append(mapping)
                     completedCues += range.count
                     progress(Double(completedCues) / Double(cues.count))
                     try await scheduleNext()
@@ -3470,7 +3481,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
             translatedLines.reserveCapacity(cues.count)
             for cueIndex in 0..<cues.count {
                 let sourceText = cues[cueIndex].text
-                let rawChinese = merged[cueIndex + 1] ?? ""
+                let rawChinese = merged.text[cueIndex + 1] ?? ""
                 let sanitizedChinese = Self.sanitizeTranslation(rawChinese)
                 let usedSourceFallback = sanitizedChinese.isEmpty
                 let chinese = usedSourceFallback ? sourceText : sanitizedChinese
@@ -3479,12 +3490,17 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                 }
                 translatedLines.append((text: chinese, usedSourceFallback: usedSourceFallback))
             }
-            return translatedLines
+            let voicedReplies = Dictionary(uniqueKeysWithValues: merged.echoedVoiceHints.compactMap {
+                number, group -> (Int, HintedTranslation)? in
+                guard let reply = merged.text[number] else { return nil }
+                return (number, HintedTranslation(group: group, reply: reply))
+            })
+            return (translatedLines, voicedReplies, merged.text)
         }
 
-        var translatedLines = try await translateAllCues(advice: advice)
+        var translated = try await translateAllCues(advice: advice)
         let translationQuality = TranslationOutputQualityGate.assess(
-            lines: translatedLines.map { $0.text },
+            lines: translated.lines.map { $0.text },
             sourceLanguageCode: context.sourceLanguage,
             targetLanguageCode: context.targetLanguage
         )
@@ -3493,9 +3509,49 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
             // 注意：不再对重译结果做二次质量评估——其 Verdict 目前无任何消费方（既不回贴队列、
             // 也不触发再次重试），保留它只会是被丢弃的死计算。是否把「重译后仍质量偏低」作为
             // 用户可见提示，是需产品决策的 timingWarning 类触发面变更，非本层自动完成。
-            translatedLines = try await translateAllCues(
+            translated = try await translateAllCues(
                 advice: Self.sourceLeakageRetryAdvice(base: advice, context: context)
             )
+        }
+
+        let keepsLineStructure = advice?.preset == .songLyrics
+            || (isLocalASRSource && Self.looksLikeLocalASRLyrics(fileName: srtFile.lastPathComponent, cues: cues, context: context))
+        var translatedLines = translated.lines
+        let checksAgreement = settings.translationEngine.canGenerateText && TranslationAgreementGuard.supports(
+            sourceLanguage: context.sourceLanguage, targetLanguage: context.targetLanguage
+        )
+        var fixedSemanticFallbacks: Set<Int> = []
+        if lyrics == nil, !keepsLineStructure, checksAgreement || !translated.voicedReplies.isEmpty,
+           srtFile.pathExtension.lowercased() == "srt" {
+            // Use only the selected reply, after the existing quality/retry decision.
+            // Neither guard can cause a new provider request.
+            let originalsByStart = Dictionary(grouping: parsed, by: \.start)
+            for cueIndex in cues.indices {
+                let cue = cues[cueIndex]
+                let number = cueIndex + 1
+                guard !translatedLines[cueIndex].usedSourceFallback,
+                      let originals = originalsByStart[cue.start], originals.count == 1,
+                      let original = originals.first, original.end == cue.end, original.text == cue.text
+                else { continue }
+                var rawReply = translated.rawReplies[number]
+                if let hinted = translated.voicedReplies[number],
+                   let speech = Self.spokenTextWithoutEchoedVoiceHint(
+                     hinted.reply, group: hinted.group, original: original.text
+                   ) {
+                    let sanitized = Self.sanitizeTranslation(speech)
+                    translatedLines[cueIndex] = sanitized.isEmpty
+                        ? (text: cue.text, usedSourceFallback: true)
+                        : (text: sanitized, usedSourceFallback: false)
+                    rawReply = speech
+                }
+                if checksAgreement, !translatedLines[cueIndex].usedSourceFallback,
+                   let rawReply, TranslationAgreementGuard.losesMeaning(original: original.text, translation: rawReply),
+                   let start = srtTimeToSeconds(original.start), let end = srtTimeToSeconds(original.end),
+                   start.isFinite, end.isFinite, start >= 0, end > start {
+                    translatedLines[cueIndex] = (text: original.text, usedSourceFallback: true)
+                    fixedSemanticFallbacks.insert(cueIndex)
+                }
+            }
         }
 
         // Names, now that each line's translation is known: a recognized word that reads as a
@@ -3505,6 +3561,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
             for cueIndex in cues.indices {
                 // A line that took its text from reference lyrics keeps the lyrics' words.
                 if lyricsContext?.alignment.corrections[cueIndex] != nil { continue }
+                if fixedSemanticFallbacks.contains(cueIndex) { continue }
                 let line = translatedLines[cueIndex]
                 // The translation first: the recognized line follows the names it then uses.
                 let translation = line.usedSourceFallback
@@ -3530,13 +3587,16 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         // the same cues. Song lyrics keep their line structure (no merging): either the
         // planner chose the lyrics preset, or a local-ASR source was timed with a lyric
         // profile (same detector as the ASR planner).
-        let keepsLineStructure = advice?.preset == .songLyrics
-            || (isLocalASRSource && Self.looksLikeLocalASRLyrics(fileName: srtFile.lastPathComponent, cues: cues, context: context))
         let readable = SubtitleReadabilityPass.applyTrackingOrigins(
             cues: cues,
             translatedLines: translatedLines,
             targetLanguage: context.targetLanguage,
-            keepsLineStructure: keepsLineStructure
+            keepsLineStructure: keepsLineStructure,
+            sourceForShortReplies: settings.translationEngine.canGenerateText && lyrics == nil ? parsed : [],
+            fixedSemanticFallbacks: fixedSemanticFallbacks,
+            fixedRecordedWindows: Set(cues.indices.filter {
+                recordedConditionalWindows.contains(MandarinConditionalWindow(cues[$0]))
+            })
         )
         // Which shown cues came from lyric text, followed through folds and merges.
         let lyricsCorrections = lyricsContext?.provenance(output: readable.cues, origins: readable.origins, input: cues) ?? [:]
@@ -3742,6 +3802,24 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
     /// 翻译一块字幕，返回 [全局编号: 译文]。
     /// stop_reason 为 "max_tokens"（译文被截断）时按减半的条数自动重试：
     /// 最多再分两层、每块最小 8 条；仍截断则抛错。
+    private struct HintedTranslation: Sendable {
+        let group: Int
+        let reply: String
+    }
+
+    private struct ChunkTranslations: Sendable {
+        var text: [Int: String]
+        // A reply line is eligible only if that exact request sent its group as a hint.
+        var echoedVoiceHints: [Int: Int] = [:]
+
+        mutating func append(_ other: Self) {
+            for number in other.text.keys {
+                echoedVoiceHints[number] = other.echoedVoiceHints[number]
+            }
+            text.merge(other.text) { _, new in new }
+        }
+    }
+
     /// 只要译文缺失行即视为模型返回格式异常，抛错而不是静默保留原文。
     /// `lyrics` is nil without a lyrics reference; with one, the system prompt gets the
     /// fixed rule and the request the chunk's reference block, if it has one.
@@ -3753,15 +3831,15 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         lyrics: LyricsTranslationContext.ChunkReference? = nil,
         notes: TranslationPromptNotes? = nil,
         depth: Int
-    ) async throws -> [Int: String] {
+    ) async throws -> ChunkTranslations {
         if Task.isCancelled { throw MoongateError.cancelled }
         switch settings.translationEngine {
         case .appleTranslationLowLatency:
-            return try await translateAppleTranslationChunk(
+            return ChunkTranslations(text: try await translateAppleTranslationChunk(
                 chunk,
                 startNumber: startNumber,
                 context: context
-            )
+            ))
         case .anthropicCompatible, .openAICompatible:
             break
         }
@@ -3770,16 +3848,21 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
             "\(startNumber + offset)|\(Self.flattened(cue.text))"
         }.joined(separator: "\n")
         #if os(macOS)
+        var sentVoiceHints: [Int: Int] = [:]
         if !Conversation.current.isEmpty {
             let hints = chunk.enumerated().compactMap { offset, cue -> String? in
                 guard let start = srtTimeToSeconds(cue.start), let end = srtTimeToSeconds(cue.end),
                       let voice = Conversation.speaker(Conversation.current, from: start, to: end) else { return nil }
-                return "\(startNumber + offset)=\(voice)"
+                let number = startNumber + offset
+                sentVoiceHints[number] = voice
+                return "\(number)=\(voice)"
             }
             if !hints.isEmpty {
                 userContent = "Voice groups by line for pronouns and tone only. Never print group labels. " + hints.joined(separator: ", ") + "\n" + userContent
             }
         }
+        #else
+        let sentVoiceHints: [Int: Int] = [:]
         #endif
         if let block = lyrics?.block {
             userContent = LyricsTranslationContext.userContent(block: block, numberedLines: userContent)
@@ -3822,7 +3905,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                 notes: notes,
                 depth: depth + 1
             )
-            merged.merge(second) { _, new in new }
+            merged.append(second)
             return merged
         }
 
@@ -3860,10 +3943,10 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                     notes: notes,
                     depth: depth + 1
                 )
-                merged.merge(second) { _, new in new }
+                merged.append(second)
                 return merged
             }
-            return try await repairMissingTranslations(
+            let repaired = try await repairMissingTranslations(
                 chunk: chunk,
                 startNumber: startNumber,
                 currentMap: map,
@@ -3872,8 +3955,12 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
                 lyrics: lyrics,
                 notes: notes
             )
+            // The existing one-line repair prompt carries no voice hints.
+            return ChunkTranslations(text: repaired, echoedVoiceHints: sentVoiceHints.filter {
+                !(map[$0.key] ?? "").isEmpty
+            })
         }
-        return map
+        return ChunkTranslations(text: map, echoedVoiceHints: sentVoiceHints)
     }
 
     private func repairMissingTranslations(
@@ -4141,6 +4228,33 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         t = t.replacingOccurrences(of: " / ", with: "，")
         t = Self.removingChineseTerminalPeriod(t)
         return t.trimmingCharacters(in: .whitespaces)
+    }
+
+    private static let echoedVoicePrefix = try? NSRegularExpression(
+        pattern: #"^(?:(?:speaker|voice[ \t]+group)[ \t]+|(?:说话人|說話人)[ \t]*)([0-3])[ \t]*[:：][ \t]*"#,
+        options: [.caseInsensitive]
+    )
+    private static let possibleLiteralVoiceContext = try? NSRegularExpression(
+        pattern: #"[:："`<>«»“”‘「」『』《》\[\]{}()\\|=_\p{N}\r\n]|(?<!\p{L})['’]|['’](?!\p{L})|\b(?:speaker|voice|group|participant|narrator|channel|input|output|one|two|three|zero)\b|说话人|說話人|发言人|發言人|声道|聲道|話者|話し手|発言者|화자|발언자|第[零〇一二三两兩]|[零〇一二三两兩][号號]"#,
+        options: [.caseInsensitive]
+    )
+
+    /// Nil means keep the reply. Empty means an exact, corroborated metadata-only line:
+    /// display the original as a fallback, not an empty or invented translation.
+    static func spokenTextWithoutEchoedVoiceHint(_ text: String, group: Int, original: String) -> String? {
+        let textRange = NSRange(text.startIndex..., in: text)
+        guard let prefix = echoedVoicePrefix?.firstMatch(in: text, range: textRange),
+              let number = Range(prefix.range(at: 1), in: text), Int(text[number]) == group,
+              let matched = Range(prefix.range, in: text),
+              let literal = possibleLiteralVoiceContext,
+              literal.firstMatch(in: original, range: NSRange(original.startIndex..., in: original)) == nil,
+              original.contains(where: \.isLetter) else { return nil }
+        let speech = String(text[matched.upperBound...]).trimmingCharacters(in: .whitespaces)
+        // Do not alter marked-up content, signed/numbered values, or nested prefixes.
+        guard speech.isEmpty || (speech.first?.isLetter == true
+            && echoedVoicePrefix?.firstMatch(in: speech, range: NSRange(speech.startIndex..., in: speech)) == nil)
+        else { return nil }
+        return speech
     }
 
     private static func removingChineseTerminalPeriod(_ text: String) -> String {
@@ -4471,10 +4585,57 @@ extension ConfiguredTranslator {
         var tokenStart: Int   // 在 flat 序列中的起始索引（含）
         var tokenEnd: Int     // 结束索引（不含）
         var text: String
+        var fixedConditional: MandarinConditionalWindow?
         init(startSec: Double, endSec: Double, tokenStart: Int, tokenEnd: Int, text: String) {
             self.startSec = startSec; self.endSec = endSec
             self.tokenStart = tokenStart; self.tokenEnd = tokenEnd; self.text = text
         }
+    }
+
+    fileprivate struct MandarinConditionalWindow: Hashable {
+        let start: String
+        let end: String
+        let text: String
+
+        init(_ cue: SubtitleCue) {
+            start = cue.start
+            end = cue.end
+            text = cue.text
+        }
+    }
+
+    private static func bareMandarinConditional(_ text: String) -> String? {
+        var value = text.trimmingCharacters(in: .whitespaces)
+        if let mark = value.last, "，,".contains(mark) {
+            value = String(value.dropLast())
+        }
+        return value == "如果" || value == "假如" ? value : nil
+    }
+
+    static func admitsMandarinConditionalSourceLanguage(_ sourceLanguage: String?) -> Bool {
+        guard let language = sourceLanguage?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased().replacingOccurrences(of: "_", with: "-") else { return false }
+        // Match the app's exact generic Chinese and Mandarin identifiers. Broad
+        // normalization also folds explicit extlangs such as zh-yue into zh-Hans.
+        return ["zh", "cmn", "zh-hans", "zh-hant", "zh-cn", "zh-sg", "zh-tw", "zh-hk", "zh-mo"].contains(language)
+    }
+
+    private static func recordedMandarinConditionals(
+        _ parsed: [SubtitleCue], sourceLanguage: String?
+    ) -> Set<MandarinConditionalWindow> {
+        guard admitsMandarinConditionalSourceLanguage(sourceLanguage) else { return [] }
+        let times = parsed.compactMap { cue -> (Double, Double)? in
+            guard let start = srtTimeToSeconds(cue.start), let end = srtTimeToSeconds(cue.end),
+                  start.isFinite, end.isFinite, start >= 0, end > start else { return nil }
+            return (start, end)
+        }
+        // An overlapping or out-of-order SRT is not evidence for a separate recorded window.
+        guard times.count == parsed.count,
+              zip(times, times.dropFirst()).allSatisfy({ $0.0.1 <= $0.1.0 }) else { return [] }
+        return Set(parsed.compactMap { cue in
+            guard bareMandarinConditional(String(cue.text.prefix(2))) != nil else { return nil }
+            return MandarinConditionalWindow(cue)
+        })
     }
 
     /// ASR 字幕重分段：把逐字无标点的自动字幕重新断成完整句子，保留原始时间轴。
@@ -4484,7 +4645,19 @@ extension ConfiguredTranslator {
         context: TranslationContext,
         preset: TranslationPromptPreset = .general
     ) async throws -> [SubtitleCue] {
-        guard !cues.isEmpty else { return [] }
+        let result = try await resegmentCuesForReadability(
+            cues, context: context, preset: preset, recordedConditionals: []
+        )
+        return result.cues
+    }
+
+    private func resegmentCuesForReadability(
+        _ cues: [SubtitleCue],
+        context: TranslationContext,
+        preset: TranslationPromptPreset,
+        recordedConditionals: Set<MandarinConditionalWindow>
+    ) async throws -> (cues: [SubtitleCue], fixedConditionals: Set<MandarinConditionalWindow>) {
+        guard !cues.isEmpty else { return ([], []) }
 
         // 1) 在 cue 边界分块请求断句，拼出全部句子。最多 3 块在途并行（此前为串行，是
         //    Whisper/ASR 字幕翻译慢的主因——整段额外断句 LLM 往返一个接一个），结果按块序回拼。
@@ -4536,7 +4709,7 @@ extension ConfiguredTranslator {
         if preset == .songLyrics,
            Self.containsSuspiciousJapaneseLyricInternalDuplicateNoise(sentences.joined(separator: "、")) {
             Self.resegmentLog("歌词断句疑似包含 cue 内乱码重复，保留原 \(cues.count) 条字幕")
-            return cues
+            return (cues, [])
         }
 
         // 2) 逐块对齐：每块的句子只和这一块原 cue 的 token 比，对得上的块重分段，对不上的块
@@ -4547,22 +4720,25 @@ extension ConfiguredTranslator {
         //    只算一个 token，模型重新断句后必然对不上而整体回退。
         let cjk = Self.isCJKHeavy(cues)
         var result: [SubtitleCue] = []
+        var fixedConditionals: Set<MandarinConditionalWindow> = []
         var resegmentedChunks = 0
         for chunk in chunkRanges {
             let original = Array(cues[chunk.start..<(chunk.start + chunk.count)])
             guard let rebuilt = Self.alignedChunk(
                 cues, start: chunk.start, count: chunk.count,
-                sentences: chunkSentences[chunk.index] ?? [], cjk: cjk
+                sentences: chunkSentences[chunk.index] ?? [], cjk: cjk,
+                recordedConditionals: preset == .songLyrics ? [] : recordedConditionals
             ) else {
                 result += original
                 continue
             }
             resegmentedChunks += 1
-            result += rebuilt
+            result += rebuilt.cues
+            fixedConditionals.formUnion(rebuilt.fixedConditionals)
         }
         guard resegmentedChunks > 0 else {
             Self.resegmentLog("对齐失败（\(chunkRanges.count) 块都对不上），保留原 \(cues.count) 条字幕")
-            return cues
+            return (cues, [])
         }
         // 重排 index；块与块相接处时间保持单调（结束不晚于下一条开始）。
         for position in result.indices {
@@ -4582,7 +4758,7 @@ extension ConfiguredTranslator {
             )
         }
         Self.resegmentLog("生效：\(resegmentedChunks)/\(chunkRanges.count) 块，\(cues.count) 条 → \(result.count) 条整句")
-        return result
+        return (result, fixedConditionals)
     }
 
     /// One chunk's sentences, aligned token for token with the chunk's own cues and cut into
@@ -4592,8 +4768,9 @@ extension ConfiguredTranslator {
         start: Int,
         count: Int,
         sentences: [String],
-        cjk: Bool
-    ) -> [SubtitleCue]? {
+        cjk: Bool,
+        recordedConditionals: Set<MandarinConditionalWindow>
+    ) -> (cues: [SubtitleCue], fixedConditionals: Set<MandarinConditionalWindow>)? {
         let flat = flattenCueTokens(cues, start: start, count: count, cjk: cjk)
         var sentenceTokenCounts: [Int] = []
         var alignedNorms: [String] = []
@@ -4615,11 +4792,15 @@ extension ConfiguredTranslator {
             }
             resegmentLog("第 \(start + 1)–\(start + count) 条模型改了少量词，按容错对齐重分段")
             let segments = buildSegments(cues, flat: flat, sentences: sentences, counts: counts)
-            return finalizeSegments(cues, flat: flat, segments: segments)
+            return (finalizeSegments(cues, flat: flat, segments: segments), [])
         }
         // 3) 切段 → 4) 合并/拆分/重排。
-        let segments = buildSegments(cues, flat: flat, sentences: sentences, counts: sentenceTokenCounts)
-        return finalizeSegments(cues, flat: flat, segments: segments)
+        var segments = buildSegments(cues, flat: flat, sentences: sentences, counts: sentenceTokenCounts)
+        if cjk, !recordedConditionals.isEmpty {
+            segments = restoreRecordedMandarinConditionals(cues, flat: flat, segments: segments, recorded: recordedConditionals)
+        }
+        let fixed = Set(segments.compactMap(\.fixedConditional))
+        return (finalizeSegments(cues, flat: flat, segments: segments), fixed)
     }
 
     /// At most this share of a chunk's words may differ between the model's sentences and
@@ -4728,6 +4909,73 @@ extension ConfiguredTranslator {
         return segments
     }
 
+    /// Restore one exact on-disk SRT window, never join across two source cues or
+    /// reinterpret an explicit sentence/turn boundary. No timing is inferred from letters.
+    fileprivate static func restoreRecordedMandarinConditionals(
+        _ cues: [SubtitleCue], flat: [FlatToken], segments: [Segment],
+        recorded: Set<MandarinConditionalWindow>
+    ) -> [Segment] {
+        var result: [Segment] = []
+        var i = 0
+        while i < segments.count {
+            let segment = segments[i]
+            defer { i += 1 }
+            guard let head = bareMandarinConditional(segment.text),
+                  segment.tokenEnd - segment.tokenStart == 2 else {
+                result.append(segment)
+                continue
+            }
+            let first = flat[segment.tokenStart]
+            let cue = cues[first.cueIndex]
+            let recordedWindow = MandarinConditionalWindow(cue)
+            guard first.posInCue == 0, recorded.contains(recordedWindow),
+                  flat[segment.tokenEnd - 1].cueIndex == first.cueIndex else {
+                result.append(segment)
+                continue
+            }
+            if first.cueTokenCount == 2, bareMandarinConditional(cue.text) == head {
+                // The source itself isolates the word. Do not give it another
+                // speaker's time, even if there is not enough reading time.
+                segment.text = cue.text
+                segment.fixedConditional = recordedWindow
+            } else if i + 1 < segments.count,
+                      let tail = recordedConditionalTail(cue.text, after: head) {
+                let next = segments[i + 1]
+                let last = flat[next.tokenEnd - 1]
+                if next.tokenStart == segment.tokenEnd,
+                   last.cueIndex == first.cueIndex, last.posInCue == first.cueTokenCount - 1,
+                   next.text == tail,
+                   next.endSec - segment.startSec <= resegmentMaxSegmentSeconds {
+                    segment.endSec = next.endSec
+                    segment.tokenEnd = next.tokenEnd
+                    segment.text = cue.text
+                    segment.fixedConditional = recordedWindow
+                    i += 1
+                }
+            }
+            result.append(segment)
+        }
+        return result
+    }
+
+    static func recordedConditionalTail(_ text: String, after head: String) -> String? {
+        guard text.hasPrefix(head), !text.contains(where: \.isNewline) else { return nil }
+        var remainder = text.dropFirst(head.count).drop(while: \.isWhitespace)
+        if let mark = remainder.first, "，,".contains(mark) {
+            remainder = remainder.dropFirst().drop(while: \.isWhitespace)
+        }
+        // A broadcast caption can place a new speaker marker directly after
+        // punctuation, where the ordinary cleaner intentionally leaves it alone.
+        let hasInlineTurn = zip(remainder, remainder.dropFirst()).contains {
+            ">＞".contains($0.0) && ">＞".contains($0.1)
+        }
+        guard !hasInlineTurn, let first = remainder.first, first.isLetter, isCJKScalar(first),
+              !remainder.dropLast().contains(where: { "。！？.!?…—–-:：;；「」『』“”".contains($0) }),
+              let last = remainder.last,
+              last.isLetter || last.isNumber || "。！？.!?".contains(last) else { return nil }
+        return String(remainder)
+    }
+
     /// 合并碎句 → 按时长安全拆分过长段 → 单调钳制时间 → 重排 index → 转 SubtitleCue。
     fileprivate static func finalizeSegments(_ cues: [SubtitleCue], flat: [FlatToken],
                                              segments: [Segment]) -> [SubtitleCue] {
@@ -4739,8 +4987,9 @@ extension ConfiguredTranslator {
             let seg = segments[i]
             let tokenCount = seg.tokenEnd - seg.tokenStart
             let durationShort = seg.endSec - seg.startSec < resegmentMinSegmentSeconds
-            if durationShort && tokenCount < resegmentMinMergeTokens {
-                let prev = merged[merged.count - 1]
+            let prev = merged[merged.count - 1]
+            if durationShort && tokenCount < resegmentMinMergeTokens,
+               seg.fixedConditional == nil, prev.fixedConditional == nil {
                 prev.tokenEnd = seg.tokenEnd
                 prev.endSec = seg.endSec
                 prev.text = (prev.text + " " + seg.text).trimmingCharacters(in: .whitespaces)

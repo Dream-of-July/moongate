@@ -372,9 +372,17 @@ extension SettingsView {
         if localRecognitionDownload.request?.origin == .modelList {
             let update = localRecognitionDownload.request?.addedFromLink
             localRecognitionDownload.acknowledge()
-            draft = RecognitionModelChoice.settings(draft, afterModelListDownload: outcome)
-            if let update, update.reviewedName != nil, commitDraftImmediately() {
-                Self.retireOlderVersions(of: update, model: model)
+            if let update, update.reviewedName != nil {
+                if draft == sanitizeRemovedRecognitionExpertSettings(model.settings) {
+                    if Self.activateReviewedUpdate(outcome, update: update, model: model, showMainWarning: false) {
+                        draft = sanitizeRemovedRecognitionExpertSettings(model.settings)
+                    }
+                } else if draft.subtitleRecognitionMode != .platformOnly {
+                    // Leave pending edits untouched. Both models remain available.
+                    model.reportSettingsSaveFailure(AppSettings.ReviewedASRSelectionFailure.changed)
+                }
+            } else {
+                draft = RecognitionModelChoice.settings(draft, afterModelListDownload: outcome)
             }
             localASRModelCatalogVersion += 1
             storageSizes["asrModels"] = nil
@@ -402,15 +410,17 @@ extension SettingsView {
         request: LocalRecognitionModelDownload.Request,
         to model: ViewModel
     ) {
+        if request.origin == .modelList, let update = request.addedFromLink, update.reviewedName != nil {
+            _ = activateReviewedUpdate(outcome, update: update, model: model, showMainWarning: true)
+            return
+        }
         // 保存前先补齐凭证，否则空的密钥会被当成删除写回去。
         model.hydrateCredentials()
         if request.origin == .modelList {
             let updated = RecognitionModelChoice.settings(model.settings, afterModelListDownload: outcome)
             guard updated != model.settings else { return }
             model.settings = updated
-            if model.saveSettings(), let update = request.addedFromLink {
-                retireOlderVersions(of: update, model: model)
-            }
+            _ = model.saveSettings()
             return
         }
         let recognitionTool = model.settings.localASRRuntimePath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -426,14 +436,35 @@ extension SettingsView {
     }
 
     @MainActor
-    private static func retireOlderVersions(of update: HuggingFaceModelMetadata, model: ViewModel) {
-        guard update.reviewedName != nil, model.settings.localASRModelID == update.modelID else { return }
-        let library = RecognitionModelPresentation.appLibrary()
-        for old in ReviewedModel.obsolete(after: update, in: library.registry.load()) {
-            let path = library.customDirectoryURL.appendingPathComponent(old.fileName).path
-            guard ASRModelUsage.tasks(using: path, in: model.queue.items).isEmpty,
-                  path != model.settings.localASRModelPath else { continue }
-            try? library.delete(id: old.id)
+    private static func activateReviewedUpdate(
+        _ outcome: LocalRecognitionModelDownload.Outcome,
+        update: HuggingFaceModelMetadata,
+        model: ViewModel,
+        showMainWarning: Bool
+    ) -> Bool {
+        let before = model.settings
+        guard before.subtitleRecognitionMode != .platformOnly else { return false }
+
+        do {
+            var isDirectory: ObjCBool = false
+            let files = FileManager.default
+            guard update.modelID == outcome.modelID,
+                  files.fileExists(atPath: outcome.installedPath, isDirectory: &isDirectory),
+                  !isDirectory.boolValue, files.isReadableFile(atPath: outcome.installedPath) else {
+                throw AppSettings.ReviewedASRSelectionFailure.unavailable
+            }
+            let after = try before.committingReviewedASRSelection(
+                modelID: outcome.modelID, modelPath: outcome.installedPath
+            )
+            guard after != before else { return false }
+            model.settings = after
+            // Keep the previous usable model for explicit manual rollback.
+            return true
+        } catch {
+            // Neither private document contents nor underlying paths enter a log.
+            model.reportSettingsSaveFailure(AppSettings.ReviewedASRSelectionFailure.changed)
+            if showMainWarning { model.showMainWindowWarning?(CoreL10n.t(L.Settings.saveFailed)) }
+            return false
         }
     }
 

@@ -3,12 +3,19 @@ import MoongateRemoteKit
 import MoongateStream
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 extension AppModel {
     /// Mac may already have a summary even if its transcript hasn't arrived yet.
     func offersSummary(for item: RemoteItem) -> Bool {
         (can(.summary) || can(.minutes)) && summaryRoute(item) == .mac && !item.subtitleTracks.isEmpty
     }
+}
+
+/// A separate subtitle action, never a jump to a frame's reported clock.
+struct SummaryPictureCaptionControl {
+    let canJump: @MainActor (RemoteSummary.CueReference) -> Bool
+    let jump: @MainActor (RemoteSummary.CueReference) -> Void
 }
 
 /// Opening the reader only looks up an existing edition. A model request
@@ -19,7 +26,15 @@ struct PhoneSummaryPage: View {
     /// remain readable in the transcript, never as a full-video summary.
     let subtitles: RemoteSubtitles?
     let media: URL?
+    /// The active complete track is separate from the packet frozen for generation.
+    let currentExportTrack: @MainActor () -> RemoteSubtitles?
     let play: ((Double) -> Void)?
+    var pictureCaptionControl: SummaryPictureCaptionControl? = nil
+    var deferredJump: (@MainActor (RemoteSummary.ReadingJump) -> Void)? = nil
+    /// Item Details can read old summaries without presenting their cached
+    /// subtitle packet as the mounted player's current selection.
+    var currentReadingTrack: (@MainActor () -> RemoteSubtitles?)? = nil
+    var canSeekReadingCitation: (@MainActor (RemoteSummary.CueReference) -> Bool)? = nil
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -35,6 +50,10 @@ struct PhoneSummaryPage: View {
     @State private var sourceHost: String?
     @State private var waiting = false
     @State private var offlineEdition = false
+    @State private var exportDocument: SummaryFileExport?
+    @State private var showingExporter = false
+    @State private var exportFailed = false
+    @State private var exportIssue = ""
 
     private var route: SummaryRoute { model.summaryRoute(item) }
 
@@ -42,7 +61,11 @@ struct PhoneSummaryPage: View {
         NavigationStack {
             Group {
                 if let result {
-                    SummaryReader(item: item, summary: result, play: play, offlineEdition: offlineEdition)
+                    let selected = readingTrack()
+                    let evidence = result.evidence(in: selected)
+                    SummaryReader(item: item, summary: result, evidence: evidence, hasSelectedTrack: selected != nil,
+                                  play: readerNavigation, canSeekCitation: canSeekCitation, offlineEdition: offlineEdition,
+                                  pictureCaptionControl: currentPictureCaptionControl(for: result, evidence: evidence))
                 } else if busyOnMac {
                     VStack(spacing: 12) {
                         ProgressView("Mac 正在生成总结…")
@@ -97,15 +120,78 @@ struct PhoneSummaryPage: View {
             .navigationTitle("AI 总结")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if let result {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("存储总结", systemImage: "square.and.arrow.down") { prepareExport(result) }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(role: .close) { stop(); dismiss() }
                 }
             }
         }
+        .fileExporter(isPresented: $showingExporter, document: exportDocument, contentType: .zip,
+                      defaultFilename: "AI 总结") { outcome in
+            exportDocument = nil
+            if case .failure = outcome {
+                exportIssue = "未能写入文件，请重试。"
+                exportFailed = true
+            }
+        }
+        .alert("无法存储总结", isPresented: $exportFailed) {} message: {
+            Text(exportIssue)
+        }
         .task(id: attempt) { await readExisting() }
         .onChange(of: route) { if generation == nil && result == nil { attempt += 1 } }
         .onChange(of: model.pairing?.hostID) { if generation == nil && result == nil { attempt += 1 } }
         .onDisappear { stop() }
+    }
+
+    private func readingTrack() -> RemoteSubtitles? { currentReadingTrack?() }
+
+    private func canSeekCitation(_ cue: RemoteSummary.CueReference) -> Bool {
+        if let canSeekReadingCitation { return canSeekReadingCitation(cue) }
+        // The existing full-screen caption control already proves the
+        // mounted player, subtitle edition and exact seek bounds. This is
+        // caption evidence only and doesn't attest image capture time.
+        return pictureCaptionControl?.canJump(cue) ?? false
+    }
+
+    private var readerNavigation: (@MainActor (RemoteSummary.ReadingJump) -> Void)? {
+        guard play != nil || deferredJump != nil else { return nil }
+        return { anchor in
+            if let seconds = anchor.unlinkedDestination {
+                if let deferredJump { deferredJump(anchor) } else { play?(seconds) }
+                return
+            }
+            guard let cue = anchor.verifiedCitation(in: readingTrack()), canSeekCitation(cue) else { return }
+            if let deferredJump { deferredJump(anchor) } else { play?(cue.start) }
+        }
+    }
+
+    private func currentPictureCaptionControl(
+        for summary: RemoteSummary, evidence: RemoteSummary.EvidenceContext?
+    ) -> SummaryPictureCaptionControl? {
+        guard let control = pictureCaptionControl, let active = evidence else { return nil }
+        return SummaryPictureCaptionControl(
+            canJump: { ref in active.verified(ref) == ref && control.canJump(ref) },
+            jump: { ref in
+                guard summary.evidence(in: currentExportTrack())?.verified(ref) == ref else { return }
+                control.jump(ref)
+            }
+        )
+    }
+
+    private func prepareExport(_ summary: RemoteSummary) {
+        do {
+            let snapshot = try SummaryMarkdown(title: item.title, summary: summary, selectedTrack: currentExportTrack())
+            exportDocument = SummaryFileExport(snapshot: snapshot)
+            showingExporter = true
+        } catch {
+            exportIssue = (error as? SummaryMarkdown.Failure) == .editionChanged
+                ? "字幕已更改，请重新打开总结。" : "总结过大，无法存储。"
+            exportFailed = true
+        }
     }
 
     private var editor: some View {
@@ -286,8 +372,12 @@ private extension SummaryState.Issue {
 private struct SummaryReader: View {
     let item: RemoteItem
     let summary: RemoteSummary
-    let play: ((Double) -> Void)?
+    let evidence: RemoteSummary.EvidenceContext?
+    let hasSelectedTrack: Bool
+    let play: (@MainActor (RemoteSummary.ReadingJump) -> Void)?
+    let canSeekCitation: @MainActor (RemoteSummary.CueReference) -> Bool
     var offlineEdition = false
+    var pictureCaptionControl: SummaryPictureCaptionControl? = nil
     @Environment(AppModel.self) private var model
 
     @ViewBuilder private var syncNote: some View {
@@ -328,22 +418,19 @@ private struct SummaryReader: View {
                 if summary.overview != summary.chapters.map(\.lead).joined(separator: "\n") {
                     Text(summary.overview).font(.title3).textSelection(.enabled)
                 }
-                if !chapterMapOnly { SummaryRelations(edges: summary.relations) }
+                if !chapterMapOnly { SummaryRelations(edges: summary.relations, evidence: evidence) }
                 if summary.chapters.count > 1 {
                     Text("章节地图").font(.title3.bold()).accessibilityAddTraits(.isHeader)
                     ForEach(summary.chapters.indices, id: \.self) { index in
                         let chapter = summary.chapters[index]
                         HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            jump(chapter.seconds)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(chapter.title).font(.headline)
-                                Text(chapter.lead).foregroundStyle(.secondary)
-                            }
+                            jump(chapter.seconds, citing: chapter.evidence)
+                            Text(chapter.title).font(.headline)
                         }
                     }
                 }
                 ForEach(summary.chapters.indices, id: \.self) { index in
-                    chapter(summary.chapters[index])
+                    chapter(summary.chapters[index], evidence: evidence)
                 }
             }
             .frame(maxWidth: 680, alignment: .leading)
@@ -352,31 +439,56 @@ private struct SummaryReader: View {
         }
     }
 
-    @ViewBuilder private func chapter(_ chapter: RemoteSummary.Chapter) -> some View {
+    @ViewBuilder private func chapter(_ chapter: RemoteSummary.Chapter, evidence: RemoteSummary.EvidenceContext?) -> some View {
         Divider()
         HStack(alignment: .firstTextBaseline) {
             Text(chapter.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
-            jump(chapter.seconds)
+            jump(chapter.seconds, citing: chapter.evidence)
         }
-        if summary.chapters.count == 1, !chapter.lead.isEmpty {
+        if let cue = evidence?.verified(chapter.evidence, reportedStart: chapter.seconds) {
+            Text(summaryCitationLabel(cue)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+        if !chapter.lead.isEmpty {
             Text(chapter.lead).font(.title3).textSelection(.enabled)
         }
-        if !chapter.jpeg.isEmpty, let image = UIImage(data: chapter.jpeg) {
+        if let picture = chapter.pictureReference(in: evidence), let image = UIImage(data: chapter.jpeg) {
             Image(uiImage: image).resizable().scaledToFit()
                 .clipShape(.rect(cornerRadius: 12))
                 .accessibilityLabel(chapter.title)
-                .overlay(alignment: .bottomTrailing) {
-                    jump(chapter.frameSeconds)
-                        .padding(.horizontal, 10).background(.regularMaterial, in: Capsule()).padding(10)
+
+            switch picture {
+            case .archive:
+                Text("存档截图，取帧时间未核实。").font(.caption).foregroundStyle(.secondary)
+            case .subtitleHint(let cue):
+                HStack(spacing: 8) {
+                    Text("截图参考：\(summaryCitationLabel(cue))（不是取帧时间）")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let pictureCaptionControl, pictureCaptionControl.canJump(cue) {
+                        Button {
+                            pictureCaptionControl.jump(cue)
+                        } label: {
+                            Image(systemName: "play.fill")
+                                .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("跳到字幕")
+                    }
                 }
+            }
         }
         ForEach(chapter.paragraphs.indices, id: \.self) { i in
             let paragraph = chapter.paragraphs[i]
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    jump(paragraph.seconds)
+                    // OCR prose stays readable, without claiming a playback
+                    // clock from an unproven screenshot.
+                    if paragraph.kind != "画面" { jump(paragraph.seconds, citing: paragraph.evidence) }
                     Text(label(paragraph.kind)).font(.subheadline).foregroundStyle(.secondary)
+                }
+                if let cue = evidence?.verified(paragraph.evidence, reportedStart: paragraph.seconds) {
+                    Text(summaryCitationLabel(cue)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 if paragraph.kind == "代码" || paragraph.kind == "code" {
                     ScrollView(.horizontal) {
@@ -392,7 +504,7 @@ private struct SummaryReader: View {
                 }
             }
         }
-        SummaryRelations(edges: chapter.relations)
+        SummaryRelations(edges: chapter.relations, evidence: evidence)
     }
 
     private func label(_ kind: String) -> String {
@@ -407,15 +519,20 @@ private struct SummaryReader: View {
         }
     }
 
-    @ViewBuilder private func jump(_ seconds: Double) -> some View {
+    @ViewBuilder private func jump(_ seconds: Double, citing cue: RemoteSummary.CueReference?) -> some View {
         if seconds.isFinite, seconds >= 0, seconds < Double(Int.max) {
+            let navigation = RemoteSummary.ReadingJump.resolve(seconds, citing: cue, evidence: evidence)
             let stamp = Text(Format.clock(seconds)).font(.subheadline.monospacedDigit()).fixedSize()
-            if let play {
-                Button { play(seconds) } label: {
+            if let navigation, let play, cue.map({ canSeekCitation($0) }) ?? true {
+                Button { play(navigation) } label: {
                     stamp.frame(minWidth: 44, minHeight: 44).contentShape(.rect)
                 }
                 .buttonStyle(.borderless)
                 .accessibilityHint("从这里播放")
+            } else if cue != nil, navigation == nil {
+                let unavailable = hasSelectedTrack && evidence == nil
+                    ? "存档 \(Format.clock(seconds))" : "字幕未核实"
+                Text(unavailable).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             } else {
                 stamp
             }
@@ -423,8 +540,17 @@ private struct SummaryReader: View {
     }
 }
 
+private func summaryCitationLabel(_ cue: RemoteSummary.CueReference) -> String {
+    // The existing timeline stays independent. This label describes the
+    // precise subtitle start (displayed to milliseconds), not a decoded frame.
+    let tick = Int64((cue.start * 1_000).rounded(.down))
+    let clock = Format.clock(Double(tick / 1_000)) + String(format: ".%03lld", tick % 1_000)
+    return "字幕 \(cue.index + 1) · \(clock)"
+}
+
 private struct SummaryRelations: View {
     let edges: [RemoteSummary.Relation]
+    let evidence: RemoteSummary.EvidenceContext?
     @State private var enlarged = false
 
     var body: some View {
@@ -459,6 +585,9 @@ private struct SummaryRelations: View {
                             .containerRelativeFrame(.horizontal) { width, _ in enlarged ? width * 1.55 : width }
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel("\(edge.from)，\(edge.label)，\(edge.to)")
+                            if let cue = evidence?.verified(edge.evidence) {
+                                Text(summaryCitationLabel(cue)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }

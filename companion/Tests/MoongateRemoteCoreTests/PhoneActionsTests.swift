@@ -214,6 +214,219 @@ final class ReprocessHandlerTests: XCTestCase {
 }
 
 final class SaveToPhoneTests: XCTestCase {
+    @MainActor
+    func testRetiredSaveLinkWatcherCannotFailTheNextSamePairSave() async throws {
+        // Cancellation during the wait, normal completion after cancellation,
+        // and a late callback whose owner was retired before its Task ended.
+        for (cancelTask, waitThrows) in [(true, true), (true, false), (false, false)] {
+            let polls = ControlledLinkPoll(), link = LinkObservation()
+            let owner = link.watchID
+            let watcher = Task { @MainActor in
+                defer { polls.done = true }
+                await SaveToPhone.watchLink(waitForPoll: polls.wait, ownsWatch: { link.isCurrent(owner) },
+                                            isOnline: link.isOnline, onLost: link.stop)
+            }
+            defer { watcher.cancel(); polls.release(.failure(CancellationError())) }
+            try await polls.waitUntilArmed()
+            let previousOwnerReads = link.ownerReads
+            if cancelTask { watcher.cancel() }
+            link.watchID = UUID()
+            link.currentSave = "replacement on the same pair"
+            link.online = false  // Transient route disruption, not the old watcher's decision.
+            polls.release(waitThrows ? .failure(CancellationError()) : .success(()))
+            try await polls.waitUntilDone()
+            await watcher.value
+            XCTAssertEqual(link.ownerReads - previousOwnerReads, cancelTask ? 0 : 1)
+            XCTAssertEqual(link.statusReads, 0, "A retired watcher must not sample the replacement's link.")
+            XCTAssertEqual(link.stopped, [], "Do not stop or clean up a newer attempt.")
+        }
+    }
+
+    @MainActor
+    func testCurrentSaveWatchSurvivesAnOnlineRouteSwitchAndReportsRealLossOnce() async throws {
+        let polls = ControlledLinkPoll(), link = LinkObservation()
+        let owner = link.watchID
+        let watcher = Task { @MainActor in
+            defer { polls.done = true }
+            await SaveToPhone.watchLink(waitForPoll: polls.wait, ownsWatch: { link.isCurrent(owner) },
+                                        isOnline: link.isOnline, onLost: link.stop)
+        }
+        defer { watcher.cancel(); polls.release(.failure(CancellationError())) }
+        try await polls.waitUntilArmed()
+        link.currentRoute = "Iroh"
+        polls.release(.success(()))
+        try await polls.waitUntilArmed()
+        XCTAssertEqual(link.observedRoutes, ["Iroh"])
+        XCTAssertTrue(link.stopped.isEmpty)
+        link.online = false
+        polls.release(.success(()))
+        try await polls.waitUntilDone()
+        await watcher.value
+        XCTAssertEqual(link.statusReads, 2)
+        XCTAssertEqual(link.stopped, ["first save"])
+    }
+
+    func testStockSaveLinksWatcherLifetimeToCancellationBeforeItCanStopTheCopy() throws {
+        let companion = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: companion.appendingPathComponent("iOS/MoongateCompanion/Views/SaveToPhoneSheet.swift"), encoding: .utf8)
+        let cancel = try XCTUnwrap(source.range(of: "private func cancelWork()"))
+        let following = try XCTUnwrap(source[cancel.upperBound...].range(of: "private func stop("))
+        XCTAssertTrue(source[cancel.upperBound..<following.lowerBound].contains("stopWatchingLink()"))
+        let finish = try XCTUnwrap(source.range(of: "private func finish(_ state: State)"))
+        XCTAssertTrue(source[finish.upperBound..<cancel.lowerBound].contains("stopWatchingLink()"))
+        let retire = try XCTUnwrap(source.range(of: "private func stopWatchingLink()"))
+        let invalidate = try XCTUnwrap(source[retire.upperBound...].range(of: "linkWatchID = nil"))
+        let abort = try XCTUnwrap(source[invalidate.upperBound...].range(of: "linkWatch?.cancel()"))
+        XCTAssertLessThan(invalidate.lowerBound, abort.lowerBound)
+        let watch = try XCTUnwrap(source.range(of: "private func watchLink(_ model: AppModel)"))
+        let next = try XCTUnwrap(source[watch.upperBound...].range(of: "private func holdScreenAwake"))
+        let route = source[watch.upperBound..<next.lowerBound]
+        XCTAssertTrue(route.contains("await SaveToPhone.watchLink("))
+        XCTAssertTrue(route.contains("ownsWatch: { self?.linkWatchID == owner }"))
+        XCTAssertTrue(route.contains("isOnline: { model?.isOnline }"))
+        XCTAssertTrue(route.contains("onLost: { self?.stop(Words.lost) }"))
+        XCTAssertFalse(route.contains("try? await Task.sleep"))
+    }
+
+    @MainActor
+    private final class LinkObservation {
+        var watchID = UUID()
+        var currentSave = "first save"
+        var currentRoute = "LAN"
+        var online = true
+        private(set) var ownerReads = 0
+        private(set) var observedRoutes: [String] = []
+        private(set) var stopped: [String] = []
+        var statusReads: Int { observedRoutes.count }
+
+        func isCurrent(_ owner: UUID) -> Bool {
+            ownerReads += 1
+            return owner == watchID
+        }
+
+        func isOnline() -> Bool? {
+            observedRoutes.append(currentRoute)
+            return online
+        }
+
+        func stop() { stopped.append(currentSave) }
+    }
+
+    @MainActor
+    private final class ControlledLinkPoll {
+        private var pending: CheckedContinuation<Void, Error>?
+        var done = false
+
+        func wait() async throws {
+            // Unlike Task.sleep this synthetic transport can still finish
+            // normally after the caller cancels. No clock or network needed.
+            try await withCheckedThrowingContinuation { pending = $0 }
+        }
+
+        func waitUntilArmed() async throws { try await waitUntil { pending != nil } }
+        func waitUntilDone() async throws { try await waitUntil { done } }
+
+        private func waitUntil(_ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+            while !condition() {
+                guard ContinuousClock.now < deadline else { throw LinkFixtureFailure.timedOut }
+                try await Task.sleep(for: .milliseconds(1))
+            }
+        }
+
+        private enum LinkFixtureFailure: Error { case timedOut }
+
+        func release(_ result: Result<Void, Error>) {
+            let continuation = pending
+            pending = nil
+            continuation?.resume(with: result)
+        }
+    }
+
+    func testCompletedCopyCannotReplaceKeptBytesAfterPairingRetirement() throws {
+        let started = SaveToPhone.PairingGeneration(UUID())
+        let rePairedSameMac = SaveToPhone.PairingGeneration(UUID())
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let kept = scratch.appendingPathComponent("kept.bin")
+        let pending = scratch.appendingPathComponent("pending.bin")
+        let previous = Data([1, 2, 3]), complete = Data([9, 8, 7])
+        try previous.write(to: kept)
+        try complete.write(to: pending)
+        var commits = 0
+        func keep() throws {
+            try Data(contentsOf: pending).write(to: kept, options: .atomic)
+            commits += 1
+        }
+
+        for retired in [nil, rePairedSameMac] as [SaveToPhone.PairingGeneration?] {
+            XCTAssertThrowsError(try started.commit(ifCurrent: retired, keep)) {
+                XCTAssertEqual($0 as? SaveToPhone.Problem, .pairingChanged)
+            }
+            XCTAssertEqual(try Data(contentsOf: kept), previous)
+            XCTAssertEqual(try Data(contentsOf: pending), complete)
+            XCTAssertEqual(commits, 0)
+        }
+
+        // Transport and a local display name are not part of the guard.
+        try started.commit(ifCurrent: started, keep)
+        XCTAssertEqual(try Data(contentsOf: kept), complete)
+        XCTAssertEqual(commits, 1)
+    }
+
+    func testStockSaveRechecksThePairingAfterSubtitlesBeforeItKeepsTheFile() throws {
+        let companion = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        func ios(_ path: String) throws -> String {
+            try String(contentsOf: companion.appendingPathComponent("iOS/MoongateCompanion").appendingPathComponent(path),
+                       encoding: .utf8)
+        }
+        let saver = try ios("Views/SaveToPhoneSheet.swift")
+        let start = try XCTUnwrap(saver.range(of: "func start(_ item: RemoteItem, model: AppModel)"))
+        let run = try XCTUnwrap(saver.range(of: "private func run(item: RemoteItem,"))
+        XCTAssertTrue(saver[start.upperBound..<run.lowerBound].contains("model.savePairingGeneration(for: client.hostID)"))
+        let completed = try XCTUnwrap(saver[run.upperBound...].range(of: "let subtitles = await subtitles.value"))
+        let publish = try XCTUnwrap(saver[completed.upperBound...].range(of: "try generation.commit(ifCurrent: currentGeneration()) {"))
+        let keep = try XCTUnwrap(saver[publish.upperBound...].range(of: "try store.keep("))
+        XCTAssertFalse(saver[completed.upperBound..<keep.lowerBound].contains("await "))
+        XCTAssertTrue(saver[completed.upperBound..<publish.lowerBound].contains("try Task.checkCancellation()"))
+        let catchCleanup = try XCTUnwrap(saver[keep.upperBound...].range(of: "} catch {"))
+        let removePartial = try XCTUnwrap(saver[catchCleanup.upperBound...].range(of: "removeCopy()"))
+        XCTAssertFalse(saver[catchCleanup.upperBound..<removePartial.lowerBound].contains("store."))
+
+        let model = try ios("Model/AppModel.swift")
+        let adopt = try XCTUnwrap(model.range(of: "private func adopt(_ client: RemoteClient,"))
+        let next = try XCTUnwrap(model[adopt.upperBound...].range(of: "private func joinLan("))
+        let takeover = model[adopt.upperBound..<next.lowerBound]
+        XCTAssertTrue(takeover.contains("self.client = client"))
+        XCTAssertTrue(takeover.contains("pairing = p"))
+        XCTAssertFalse(takeover.contains("savePairingEpoch"))
+
+        XCTAssertTrue(model.contains("private var savePairingEpoch = UUID()"))
+        let launch = try XCTUnwrap(model.range(of: "let stored = StoredPairing.load()"))
+        let restored = try XCTUnwrap(model[launch.upperBound...].range(of: "pairing = stored"))
+        XCTAssertFalse(model[launch.upperBound..<restored.lowerBound].contains("savePairingEpoch"))
+        XCTAssertEqual(model.components(separatedBy: "\n").map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }.filter { $0.hasPrefix("pairing = ") }, ["pairing = stored", "pairing = p", "pairing = stored", "pairing = nil"])
+        let freshPair = try XCTUnwrap(model.range(of: "let stored = StoredPairing(hostID: client.hostID,"))
+        let assignPair = try XCTUnwrap(model[freshPair.upperBound...].range(of: "pairing = stored"))
+        XCTAssertTrue(model[freshPair.upperBound..<assignPair.lowerBound].contains("savePairingEpoch = UUID()"))
+        let forget = try XCTUnwrap(model.range(of: "private func forgetLocally(becauseMacForgot: Bool)"))
+        let dropPair = try XCTUnwrap(model[forget.upperBound...].range(of: "pairing = nil"))
+        XCTAssertTrue(model[forget.upperBound..<dropPair.lowerBound].contains("savePairingEpoch = UUID()"))
+        let token = try XCTUnwrap(model.range(of: "func savePairingGeneration(for hostID: String)"))
+        let gate = try XCTUnwrap(model[token.upperBound...].range(of: "return .init(savePairingEpoch)"))
+        let admission = model[token.upperBound..<gate.lowerBound]
+        XCTAssertTrue(admission.contains("guard !isForgetting, pairing?.hostID == hostID"))
+        XCTAssertFalse(admission.contains("isOnline"))
+        XCTAssertFalse(admission.contains("client"))
+        XCTAssertFalse(admission.contains("pairedAt"))
+    }
+
     private func file(_ id: String, _ role: RemoteFile.Role, container: String = "mp4", codec: VideoCodec? = .h264) -> RemoteFile {
         RemoteFile(id: id, name: "\(id).\(container)", role: role, size: 10, container: container,
                    video: codec.map { VideoTrackInfo(codec: $0, width: 1920, height: 1080) })
@@ -282,6 +495,93 @@ final class SaveToPhoneTests: XCTestCase {
         let replaced = file("new", .original)
         XCTAssertFalse(SaveToPhone.matches(replaced, sourceHost: nil, host: "A", listing: item))
         XCTAssertFalse(SaveToPhone.matches(replaced, sourceHost: "A", host: "A", listing: item))
+    }
+
+    func testCaptionedExportRequiresEveryAdvertisedComponent() {
+        let item = RemoteItem(id: "clip", title: "Clip", addedAt: .now, updatedAt: .now,
+                              subtitleTracks: [.init(originalLanguage: "en", targetLanguage: "zh")], hasScreenText: true)
+        let label = RemoteScreenLabel(start: 0, end: 1, x: 0, y: 0, width: 0.5, height: 0.5, text: "A")
+        var tracks = RemoteSubtitles(originalLanguage: "en", targetLanguage: "zh", cues: [], screenLabels: [label])
+        XCTAssertTrue(SaveToPhone.needsSubtitles(for: item, cached: tracks))
+        tracks.cues = [.init(start: 0, end: 1, original: "Hello")]
+        tracks.screenLabels = nil
+        XCTAssertTrue(SaveToPhone.needsSubtitles(for: item, cached: tracks))
+        tracks.screenLabels = []
+        XCTAssertFalse(SaveToPhone.needsSubtitles(for: item, cached: tracks))
+    }
+
+    func testInterruptedReadContinuesOnlyUndeliveredBytes() throws {
+        let first = ReplyHeader(ok: true, byteCount: 6, totalSize: 10, fileRange: .init(fileID: "file", offset: 4))
+        var lan = try RemoteReadProgress(fileID: "file", offset: 4, length: 100, header: first)
+        try lan.accept(2)
+        let suffix = try XCTUnwrap(lan.suffix)
+        XCTAssertEqual(suffix.offset, 6)
+        XCTAssertEqual(suffix.length, 4)
+        XCTAssertEqual(suffix.totalSize, 10)
+
+        let second = ReplyHeader(ok: true, byteCount: 4, totalSize: 10, fileRange: .init(fileID: "file", offset: 6))
+        var iroh = try RemoteReadProgress(fileID: "file", offset: suffix.offset, length: suffix.length, header: second, continuingTotal: suffix.totalSize)
+        try iroh.accept(1)
+        try iroh.accept(3)
+        XCTAssertEqual(lan.delivered + iroh.delivered, 6)
+        XCTAssertEqual(iroh.remaining, 0)
+        XCTAssertNil(iroh.suffix)
+    }
+
+    func testReadRejectsAnUnverifiedOrChangedContinuationBeforeBytes() throws {
+        let expectedRange = ReplyHeader.FileRange(fileID: "file", offset: 6)
+        for header in [
+            ReplyHeader(ok: true, byteCount: 4, totalSize: 10),
+            ReplyHeader(ok: true, byteCount: 4, totalSize: 11, fileRange: expectedRange),
+            ReplyHeader(ok: true, byteCount: 4, totalSize: 10, fileRange: .init(fileID: "other", offset: 6)),
+            ReplyHeader(ok: true, byteCount: 4, totalSize: 10, fileRange: .init(fileID: "file", offset: 5)),
+            ReplyHeader(ok: true, byteCount: 5, totalSize: 10, fileRange: expectedRange),
+            ReplyHeader(ok: true, byteCount: 3, totalSize: 10, fileRange: expectedRange),
+            ReplyHeader(ok: true, byteCount: 4, fileRange: expectedRange),
+            ReplyHeader(ok: true, totalSize: 10, fileRange: expectedRange),
+            ReplyHeader(ok: true, byteCount: 4, totalSize: 5, fileRange: expectedRange)
+        ] {
+            XCTAssertThrowsError(try RemoteReadProgress(fileID: "file", offset: 6, length: 4, header: header, continuingTotal: 10)) {
+                XCTAssertEqual($0 as? RemoteReadProgress.Problem, .invalidHeader)
+            }
+        }
+    }
+
+    func testLegacyReadRemainsUsableButCannotResumeAfterDelivery() throws {
+        let legacy = ReplyHeader(ok: true, byteCount: 4, totalSize: 10)
+        let header = try RemoteJSON.decoder.decode(ReplyHeader.self, from: RemoteJSON.encoder.encode(legacy))
+        XCTAssertNil(header.fileRange)
+        var read = try RemoteReadProgress(fileID: "file", offset: 6, length: 4, header: header)
+        try read.accept(2)
+        XCTAssertNil(read.suffix)
+        try read.accept(2)
+        XCTAssertEqual(read.remaining, 0)
+    }
+
+    func testZeroByteReadAndClippedReadAtEndRemainValid() throws {
+        let empty = ReplyHeader(ok: true, byteCount: 0, totalSize: 10, fileRange: .init(fileID: "file", offset: 10))
+        let end = try RemoteReadProgress(fileID: "file", offset: 10, length: Int64.max, header: empty)
+        XCTAssertEqual(end.remaining, 0)
+        XCTAssertNil(end.suffix)
+        let sizeOnly = try RemoteReadProgress(fileID: "file", offset: 0, length: 0, header: ReplyHeader(ok: true, byteCount: 0, totalSize: 10))
+        XCTAssertEqual(sizeOnly.totalSize, 10)
+        XCTAssertEqual(sizeOnly.remaining, 0)
+    }
+
+    func testReadRejectsAnOversizedOrEmptyChunkWithoutAdvancing() throws {
+        let header = ReplyHeader(ok: true, byteCount: 5, totalSize: Int64.max, fileRange: .init(fileID: "file", offset: Int64.max - 5))
+        var read = try RemoteReadProgress(fileID: "file", offset: Int64.max - 5, length: Int64.max, header: header)
+        XCTAssertNil(read.suffix)
+        try read.accept(4)
+        XCTAssertEqual(read.suffix?.offset, Int64.max - 1)
+        for invalidCount in [0, 2] {
+            XCTAssertThrowsError(try read.accept(invalidCount)) {
+                XCTAssertEqual($0 as? RemoteReadProgress.Problem, .invalidChunk)
+            }
+            XCTAssertEqual(read.delivered, 4)
+        }
+        try read.accept(1)
+        XCTAssertNil(read.suffix)
     }
 
     func testPiecesCoverTheFileOnce() {

@@ -74,6 +74,36 @@ final class SubtitleParseRobustnessTests: XCTestCase {
         XCTAssertEqual(cues.map(\.text), ["Real", "AlsoReal"])
     }
 
+    func testParseSRTPreservesClockExpressionInsideDialogue() {
+        let srt = """
+        1
+        00:00:01,000 --> 00:00:02,000
+        A caption editor can show time ranges.
+        The sample reads 00:06:10,000 --> 00:06:12,000.
+        This is still the first caption.
+
+        8
+        00:00:03,000 --> 00:00:04,000
+        Next caption.
+        """
+        let cues = parseSRT(srt)
+        XCTAssertEqual(cues.map(\.index), [1, 8])
+        XCTAssertEqual(cues.map(\.start), ["00:00:01,000", "00:00:03,000"])
+        XCTAssertEqual(cues.map(\.text), [
+            "A caption editor can show time ranges.\nThe sample reads 00:06:10,000 --> 00:06:12,000.\nThis is still the first caption.",
+            "Next caption."
+        ])
+    }
+
+    func testParseSRTAcceptsIndentedTimingWithPositionSuffix() {
+        let srt = "9\n \t00:00:03.000 --> 00:00:04.000 X1:0 X2:10 Y1:1 Y2:20\nPositioned\n"
+        let cues = parseSRT(srt)
+        XCTAssertEqual(cues.map(\.index), [9])
+        XCTAssertEqual(cues.map(\.start), ["00:00:03.000"])
+        XCTAssertEqual(cues.map(\.end), ["00:00:04.000"])
+        XCTAssertEqual(cues.map(\.text), ["Positioned"])
+    }
+
     func testParseSRTAcceptsDottedMillisecondSeparator() {
         // 点号毫秒分隔（部分工具输出 . 而非 ,）也应识别。
         let srt = "1\n00:00:01.000 --> 00:00:02.000\nDotted\n"

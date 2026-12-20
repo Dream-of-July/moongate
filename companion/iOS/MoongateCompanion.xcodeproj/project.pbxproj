@@ -12,6 +12,7 @@
 		7E3A0C1D9C30000000000015 /* MoongateStream in Frameworks */ = {isa = PBXBuildFile; productRef = 7E3A0C1D9C30000000000016 /* MoongateStream */; };
 		7E3A0C1D9C30000000000017 /* PhoneWhisper in Frameworks */ = {isa = PBXBuildFile; productRef = 7E3A0C1D9C30000000000018 /* PhoneWhisper */; };
 		B10000000000000000000001 /* DownloadWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B10000000000000000000002; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		C50000000000000000000002 /* StartupSmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C50000000000000000000001 /* StartupSmokeTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -26,13 +27,26 @@
 		};
 /* End PBXCopyFilesBuildPhase section */
 
+/* Begin PBXContainerItemProxy section */
+		C50000000000000000000005 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 7E3A0C1D9C30000000000008 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 7E3A0C1D9C3000000000000A;
+			remoteInfo = MoongateCompanion;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXTargetDependency section */
 		B10000000000000000000004 = {isa = PBXTargetDependency; target = B10000000000000000000007; };
+		C50000000000000000000004 = {isa = PBXTargetDependency; target = 7E3A0C1D9C3000000000000A; targetProxy = C50000000000000000000005; };
 /* End PBXTargetDependency section */
 
 /* Begin PBXFileReference section */
 		7E3A0C1D9C3000000000000C /* MoongateCompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MoongateCompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B10000000000000000000002 /* DownloadWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = DownloadWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		C50000000000000000000001 /* StartupSmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "StartupUITests/StartupSmokeTests.swift"; sourceTree = "<group>"; };
+		C50000000000000000000006 /* MoongateStartupUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = MoongateStartupUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -62,6 +76,7 @@
 				7E3A0C1D9C30000000000006 /* MoongateCompanion */,
 				B10000000000000000000005 /* ActivityShared */,
 				B10000000000000000000006 /* DownloadWidget */,
+				C50000000000000000000001 /* StartupSmokeTests.swift */,
 				7E3A0C1D9C3000000000000B /* Products */,
 			);
 			sourceTree = "<group>";
@@ -70,6 +85,7 @@
 			isa = PBXGroup;
 			children = (
 				B10000000000000000000002 /* DownloadWidget.appex */,
+				C50000000000000000000006 /* MoongateStartupUITests.xctest */,
 				7E3A0C1D9C3000000000000C /* MoongateCompanion.app */,
 			);
 			name = Products;
@@ -119,6 +135,17 @@
 			productReference = B10000000000000000000002;
 			productType = "com.apple.product-type.app-extension";
 		};
+		C50000000000000000000003 /* MoongateStartupUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C50000000000000000000010;
+			buildPhases = (C50000000000000000000007 /* Sources */, );
+			buildRules = ();
+			dependencies = (C50000000000000000000004, );
+			name = MoongateStartupUITests;
+			productName = MoongateStartupUITests;
+			productReference = C50000000000000000000006;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -128,6 +155,9 @@
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 2720;
 				LastUpgradeCheck = 2720;
+				TargetAttributes = {
+					C50000000000000000000003 = {TestTargetID = 7E3A0C1D9C3000000000000A; };
+				};
 			};
 			buildConfigurationList = 7E3A0C1D9C30000000000001 /* Build configuration list for PBXProject "MoongateCompanion" */;
 			developmentRegion = "zh-Hans";
@@ -149,6 +179,7 @@
 			targets = (
 				7E3A0C1D9C3000000000000A /* MoongateCompanion */,
 				B10000000000000000000007 /* DownloadWidget */,
+				C50000000000000000000003 /* MoongateStartupUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -172,6 +203,7 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		B10000000000000000000009 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		C50000000000000000000007 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (C50000000000000000000002 /* StartupSmokeTests.swift in Sources */, ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
@@ -214,7 +246,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 9916;
+				CURRENT_PROJECT_VERSION = 9925;
 				ENABLE_PREVIEWS = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
@@ -244,7 +276,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 9916;
+				CURRENT_PROJECT_VERSION = 9925;
 				ENABLE_PREVIEWS = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
@@ -275,7 +307,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 9916;
+				CURRENT_PROJECT_VERSION = 9925;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = DownloadWidget.plist;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
@@ -293,7 +325,7 @@
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 9916;
+				CURRENT_PROJECT_VERSION = 9925;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = DownloadWidget.plist;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
@@ -303,6 +335,32 @@
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		C50000000000000000000008 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MOONGATE_APP_ID).startup-ui-tests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = MoongateCompanion;
+			};
+			name = Debug;
+		};
+		C50000000000000000000009 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MOONGATE_APP_ID).startup-ui-tests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = MoongateCompanion;
 			};
 			name = Release;
 		};
@@ -333,6 +391,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		C50000000000000000000010 = {isa = XCConfigurationList; buildConfigurations = (C50000000000000000000008 /* Debug */, C50000000000000000000009 /* Release */, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
