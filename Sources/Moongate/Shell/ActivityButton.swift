@@ -15,25 +15,23 @@ struct ActivityButton: View {
     @EnvironmentObject private var localizer: Localizer
 
     var body: some View {
-        // A link being read is running too; how far it got is not known.
-        let running = browse.runningCards.count + adds.inFlight.count
+        let badge = ToolbarTaskBadge(
+            browse.activity.compactMap(\.toolbarTask) + adds.entries.compactMap(\.toolbarTask)
+        )
+        let summary = BrowseAccessibility.activityValue(badge, localizer: localizer)
         Button {
             isPresented.toggle()
         } label: {
             Label {
                 Text(localizer.t(L.Library.activity))
             } icon: {
-                icon(isRunning: running > 0)
+                icon(badge)
             }
         }
-        .help(running == 0
-            ? localizer.t(L.Library.activity)
-            : localizer.t(L.Library.activityRunning, running))
-        // The ring is drawn, so its count and progress are spoken here.
+        .help(summary.isEmpty ? localizer.t(L.Library.activity) : summary)
+        // VoiceOver gets the same facts as the visible badge and its help.
         .accessibilityLabel(localizer.t(L.Library.activity))
-        .accessibilityValue(BrowseAccessibility.activityValue(
-            running: running, progress: browse.overallProgress, localizer: localizer
-        ))
+        .accessibilityValue(summary)
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             ActivityList(browse: browse, workspace: workspace, adds: adds, model: model) { isPresented = false }
                 .environmentObject(localizer)
@@ -41,13 +39,13 @@ struct ActivityButton: View {
     }
 
     @ViewBuilder
-    private func icon(isRunning: Bool) -> some View {
-        if isRunning {
+    private func icon(_ badge: ToolbarTaskBadge) -> some View {
+        if badge.running > 0 {
             ZStack {
                 Circle().stroke(.tertiary, lineWidth: 2)
                 // Only a known amount is drawn; an unknown one is the plain ring,
                 // not a sliver that looks stuck.
-                if let progress = browse.overallProgress {
+                if let progress = badge.progress {
                     Circle()
                         .trim(from: 0, to: min(max(progress, 0), 1))
                         .stroke(.primary, style: StrokeStyle(lineWidth: 2, lineCap: .round))
@@ -59,7 +57,7 @@ struct ActivityButton: View {
             .frame(width: 17, height: 17)
             .accessibilityHidden(true)
         } else {
-            Image(systemName: "arrow.down.circle")
+            Image(systemName: badge.restingSymbol)
         }
     }
 }

@@ -467,6 +467,8 @@ public enum L {
         public static let activity = "L.Library.Activity"
         public static let activityIdle = "L.Library.ActivityIdle"
         public static let activityRunning = "L.Library.ActivityRunning"
+        public static let activityPaused = "L.Library.ActivityPaused"
+        public static let activityWaiting = "L.Library.ActivityWaiting"
         public static let showAs = "L.Library.ShowAs"
         public static let layoutGrid = "L.Library.LayoutGrid"
         public static let layoutList = "L.Library.LayoutList"

@@ -111,6 +111,18 @@ enum BrowseAccessibility {
         return "\(count), \(percent(progress))"
     }
 
+    /// The same description is used for hover Help and VoiceOver.
+    @MainActor
+    static func activityValue(_ badge: ToolbarTaskBadge, localizer: Localizer) -> String {
+        var parts: [String] = []
+        if badge.running > 0 {
+            parts.append(activityValue(running: badge.running, progress: badge.progress, localizer: localizer))
+        }
+        if badge.paused > 0 { parts.append(localizer.t(L.Library.activityPaused, badge.paused)) }
+        if badge.waiting > 0 { parts.append(localizer.t(L.Library.activityWaiting, badge.waiting)) }
+        return parts.joined(separator: ", ")
+    }
+
     static func percent(_ fraction: Double) -> String {
         "\(Int((min(max(fraction, 0), 1) * 100).rounded()))%"
     }

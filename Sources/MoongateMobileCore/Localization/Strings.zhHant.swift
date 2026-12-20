@@ -402,6 +402,8 @@ extension LocalizationTables {
         L.Library.activity: "任務",
         L.Library.activityIdle: "沒有進行中的任務",
         L.Library.activityRunning: "%d 個任務進行中",
+        L.Library.activityPaused: "%d 個已暫停",
+        L.Library.activityWaiting: "%d 個等待中",
         L.Library.showAs: "顯示方式",
         L.Library.layoutGrid: "格狀",
         L.Library.layoutList: "列表",

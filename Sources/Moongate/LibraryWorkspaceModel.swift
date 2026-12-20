@@ -142,6 +142,12 @@ final class LibraryWorkspaceModel: ObservableObject {
         let isPaused: Bool
         /// Started, but still waiting for a free download slot.
         let isWaitingForSlot: Bool
+        /// A paused attempt requested Resume but has not reacquired its slot.
+        var isWaitingForResumeSlot = false
+        /// The foreground is parked with no independently visible conversion phase.
+        var isWaitingForStageSlot = false
+        /// The foreground joined a conversion still taking back its slot.
+        var isWaitingForJoinedConversionSlot = false
         /// One sanitized line that explains a failure. It lives in memory
         /// only and never contains query strings, credentials or full paths.
         let failureReason: String?
@@ -190,6 +196,13 @@ final class LibraryWorkspaceModel: ObservableObject {
     ) -> Bool {
         guard case .translating = stage, phase == .screenText, !isPaused else { return false }
         return phaseProgress == nil
+    }
+
+    /// A parked step only counts as moving while its independent conversion works.
+    nonisolated static func toolbarStageSlotWait(
+        foregroundParked: Bool, backgroundConversionIsWorking: Bool
+    ) -> Bool {
+        foregroundParked && !backgroundConversionIsWorking
     }
 
     /// The live details the workspace shows for one queue item.
@@ -2809,13 +2822,22 @@ final class LibraryWorkspaceModel: ObservableObject {
         // would otherwise trap on the intentional shared library item id.
         var latestProcessing: [UUID: ProcessingSummary] = [:]
         var latestDetails: [UUID: LiveQueueDetails] = [:]
-        for snapshot in snapshots {
+        for (item, snapshot) in zip(items, snapshots) {
             let current = latestProcessing[snapshot.libraryItemID]
             if current == nil
                 || !current!.state.isActive
                 || snapshot.processing.state.isActive {
                 latestProcessing[snapshot.libraryItemID] = snapshot.processing
-                latestDetails[snapshot.libraryItemID] = LiveQueueDetails(snapshot)
+                var details = LiveQueueDetails(snapshot)
+                if details.isWaitingForStageSlot {
+                    details.isWaitingForStageSlot = Self.toolbarStageSlotWait(
+                        foregroundParked: true,
+                        backgroundConversionIsWorking: appModel.queue.runner.independentPlaybackConversionIsWorking(for: item)
+                    )
+                }
+                details.isWaitingForJoinedConversionSlot =
+                    appModel.queue.runner.joinedPlaybackConversionIsWaitingForSlot(for: item)
+                latestDetails[snapshot.libraryItemID] = details
             }
         }
         scheduleLiveOverlayRefresh(processing: latestProcessing, details: latestDetails)
@@ -3125,6 +3147,8 @@ private struct QueueLibrarySnapshot: Sendable {
     let isEstimatingRemaining: Bool
     let isPaused: Bool
     let isWaitingForSlot: Bool
+    let isWaitingForResumeSlot: Bool
+    let isWaitingForStageSlot: Bool
     let failureReason: String?
     let failureKind: LinkFailureKind?
     let classifiedFailure: MoongateCore.Failure?
@@ -3159,6 +3183,8 @@ private struct QueueLibrarySnapshot: Sendable {
         isEstimatingRemaining = item.isEstimatingRemaining
         isPaused = item.isPaused && item.stage != .cancelling
         isWaitingForSlot = item.stage == .queued && !item.isDeferredDraft && !item.isPaused
+        isWaitingForResumeSlot = item.isWaitingForResumeSlot
+        isWaitingForStageSlot = item.isWaitingForStageSlot
         let shownFailure = Self.failure(for: item)
         failureReason = shownFailure?.reason
         failureKind = shownFailure?.kind
@@ -3437,6 +3463,8 @@ private extension LibraryWorkspaceModel.LiveQueueDetails {
             isEstimatingRemaining: snapshot.isEstimatingRemaining,
             isPaused: snapshot.isPaused,
             isWaitingForSlot: snapshot.isWaitingForSlot,
+            isWaitingForResumeSlot: snapshot.isWaitingForResumeSlot,
+            isWaitingForStageSlot: snapshot.isWaitingForStageSlot,
             failureReason: snapshot.failureReason,
             failureKind: snapshot.failureKind,
             classifiedFailure: snapshot.classifiedFailure,
