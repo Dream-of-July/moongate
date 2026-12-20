@@ -248,6 +248,9 @@ extension BrowseModel {
         guard let id = TypeSelection.match(search, in: cards.map { ($0.id, $0.title) }, current: current) else {
             return false
         }
+        // Type-to-select replaces the whole grid or table selection.
+        // An older selected pending link must not be opened or removed with this video.
+        workspace.adds.selected = []
         selection = [id]
         return true
     }
