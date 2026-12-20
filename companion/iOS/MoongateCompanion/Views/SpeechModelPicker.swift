@@ -1,8 +1,10 @@
+import MoongateStream
 import PhoneWhisper
 import SwiftUI
 
 struct SpeechModelPicker: View {
     var videoID: String?
+    var systemSpeech: SystemSpeechAvailability?
     private var forVideo: Bool { videoID != nil }
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -20,19 +22,33 @@ struct SpeechModelPicker: View {
                 SpeechLanguagePicker(language: $language)
                     .disabled(jobs.busy)
             } else {
-                Button { engine = "" } label: {
-                    HStack {
-                        Label("系统识别", systemImage: "apple.logo")
-                        Spacer()
-                        if engine.isEmpty { Image(systemName: "checkmark") }
-                    }.contentShape(.rect)
+                let readiness = systemSpeech?.readiness(for: language) ?? .checking
+                let selected = SpeechModel(rawValue: engine) == nil
+                Section {
+                    Button { engine = "" } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label("系统识别", systemImage: "apple.logo")
+                                Text(readiness.text).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+                        }
+                        .contentShape(.rect)
+                    }
+                    .disabled(jobs.busy || readiness == .unavailable)
+                    .accessibilityLabel("系统识别")
+                    .accessibilityValue(readiness.text)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                } footer: {
+                    if let alternative = readiness.systemAlternative {
+                        Text("\(alternative)，不会自动切换。")
+                    }
                 }
-                .disabled(jobs.busy)
-                .accessibilityAddTraits(engine.isEmpty ? .isSelected : [])
             }
             Section {
                 ForEach(SpeechModel.allCases.filter {
-                    expanded || $0.primary || jobs.installed.contains($0) || jobs.downloading == $0
+                    expanded || $0.primary || (!forVideo && $0.rawValue == engine) || jobs.installed.contains($0) || jobs.downloading == $0
                         || jobs.modelError(for: $0) != nil
                 }, id: \.self) { model in
                     row(model)
@@ -67,10 +83,14 @@ struct SpeechModelPicker: View {
     private func row(_ model: SpeechModel) -> some View {
         let installed = jobs.installed.contains(model)
         let selected = model.rawValue == engine
-        let unsupported = model == .english && !language.hasPrefix("en")
+        let readiness = jobs.readiness(of: model, language: language)
+        let unsupported = readiness == .unsupportedLanguage
         let loading = jobs.downloading == model
         let issue = jobs.modelError(for: model)
         let size = ByteCountFormatter.string(fromByteCount: model.bytes, countStyle: .file)
+        let progress = (jobs.fraction ?? 0).formatted(.percent)
+        let voiceStatus = forVideo ? (issue ?? (loading ? progress : installed ? "已下载" : "未下载"))
+            : [readiness.text, loading ? progress : nil, issue].compactMap { $0 }.joined(separator: "，")
         return Button {
             guard !loading else { return }
             if installed {
@@ -97,6 +117,7 @@ struct SpeechModelPicker: View {
                         Label(size, systemImage: "internaldrive").monospacedDigit()
                     }
                     .font(.caption).foregroundStyle(.secondary)
+                    if !forVideo { Text(readiness.text).font(.caption).foregroundStyle(.secondary) }
                     if let issue { Text(issue).font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer(minLength: 0)
@@ -105,17 +126,20 @@ struct SpeechModelPicker: View {
                 } else {
                     Image(systemName: selected ? "checkmark" : installed ? "circle" : "arrow.down.circle")
                         .font(.title3).foregroundStyle(selected ? .primary : .secondary)
-                        .frame(width: 26)
+                        .frame(width: 26).accessibilityHidden(true)
                 }
             }
             .frame(minHeight: 44)
             .contentShape(.rect)
         }
         .accessibilityLabel("\(model.name)，速度 \(model.speed) 级，\(size)")
-        .accessibilityValue(issue ?? (loading ? (jobs.fraction ?? 0).formatted(.percent) : installed ? "已下载" : "未下载"))
-        .accessibilityHint(loading ? "正在下载" : forVideo ? (installed ? "开始转写" : "下载后转写") : (installed ? "选择模型" : "下载并选用"))
+        .accessibilityValue(voiceStatus)
+        .accessibilityHint(forVideo ? (loading ? "正在下载" : installed ? "开始转写" : "下载后转写")
+                           : (loading || unsupported ? "" : installed ? "选择模型" : "下载成功后选用"))
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .disabled((jobs.busy && !loading) || unsupported)
+        // An in-progress Settings row is status, not a second action.
+        // The separate cancel control stays outside its disabled subtree.
+        .disabled((jobs.busy && !loading) || unsupported || (loading && !forVideo))
         .allowsHitTesting(!loading)
         .overlay(alignment: .trailing) {
             if loading {
