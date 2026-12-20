@@ -275,7 +275,7 @@ private struct HomeShelves {
     init(model: AppModel) {
         let newestFirst = model.items.sorted { $0.addedAt > $1.addedAt }
         let ready = newestFirst.filter { $0.state == .ready }
-        let processing = newestFirst.filter { $0.state != .ready }
+        let processing = model.processingItems.sorted { $0.addedAt > $1.addedAt }
         // Only a real resume point counts, by the player's own rule. A video
         // whose subtitles are being made again stays here: it still plays.
         let resumable = newestFirst
@@ -351,6 +351,12 @@ struct HomeView: View {
                             ForEach(shelves.rows) { row in
                                 Shelf(title: row.kind.title, items: row.items, total: row.total, kind: row.kind)
                             }
+                            if model.processingUnconfirmed, model.items.contains(where: { $0.state == .processing }) {
+                                Text("处理状态未确认")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, Theme.margin)
+                            }
                         }
                         // A shelf that comes or goes (正在处理 once the last
                         // task is done) fades while the rest close up,
@@ -407,11 +413,22 @@ private struct ShelfPage: View {
 
     var body: some View {
         let items = HomeShelves(model: model).all(kind)
+        let unconfirmed = kind == .processing && model.processingUnconfirmed
         Group {
             if items.isEmpty {
-                ContentUnavailableView("这里没有视频了", systemImage: "film.stack")
+                ContentUnavailableView {
+                    Label(unconfirmed ? "处理状态未确认" : "这里没有视频了",
+                          systemImage: unconfirmed ? "clock" : "film.stack")
+                } actions: {
+                    if unconfirmed, model.canCheckProcessing {
+                        Button("检查状态") { model.checkProcessing() }
+                    }
+                }
             } else {
                 ScrollView {
+                    if unconfirmed {
+                        Text("部分处理状态未确认").font(.footnote).foregroundStyle(.secondary)
+                    }
                     ItemGrid(items: items, sourceKey: "list.\(kind.sourceKey)", kind: kind)
                         .padding(.bottom, Theme.sectionSpacing)
                 }
@@ -429,7 +446,7 @@ private struct ShelfPage: View {
 struct LibraryView: View {
     enum Filter: String, CaseIterable, Identifiable {
         // What a person asks of a library: what is left to watch.
-        case all = "全部", unwatched = "未看", pinned = "置顶", processing = "处理中"
+        case all = "全部", unwatched = "未看", pinned = "置顶", processing = "正在处理"
         var id: String { rawValue }
     }
 
@@ -447,13 +464,17 @@ struct LibraryView: View {
 
     var body: some View {
         let shown = shown
+        let unconfirmed = filter == .processing && model.processingUnconfirmed
         Group {
             if model.items.isEmpty {
                 LibraryPlaceholder { showingAdd = true }
             } else if shown.isEmpty {
                 ContentUnavailableView {
-                    Label(emptyTitle, systemImage: emptySymbol)
+                    Label(unconfirmed ? "处理状态未确认" : emptyTitle, systemImage: unconfirmed ? "clock" : emptySymbol)
                 } actions: {
+                    if unconfirmed, model.canCheckProcessing {
+                        Button("检查状态") { model.checkProcessing() }
+                    }
                     Button("清除筛选") {
                         filter = .all
                         tag = nil
@@ -465,6 +486,9 @@ struct LibraryView: View {
                 }
             } else {
                 ScrollView {
+                    if unconfirmed {
+                        Text("部分处理状态未确认").font(.footnote).foregroundStyle(.secondary)
+                    }
                     // The sort already says what is new; headings would only cut the grid up.
                     ItemGrid(items: shown, sourceKey: "library")
                         .padding(.bottom, Theme.sectionSpacing)
@@ -553,13 +577,13 @@ struct LibraryView: View {
     }
 
     private var shown: [RemoteItem] {
-        let filtered = model.items.filter { item in
+        let candidates = filter == .processing ? model.processingItems : model.items
+        let filtered = candidates.filter { item in
             if let tag, !item.tags.contains(tag) { return false }
             switch filter {
-            case .all: return true
+            case .all, .processing: return true
             case .unwatched: return item.state == .ready && !model.history(for: item).isWatched(item.id)
             case .pinned: return item.isPinned
-            case .processing: return item.state != .ready
             }
         }
         switch sort {
