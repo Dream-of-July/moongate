@@ -4,6 +4,15 @@
 
 This project follows semantic versioning (major.minor.patch).
 
+## 1.0.0-beta.3
+
+- Returning to a video now keeps the previous playback position if seeking fails. Callbacks from a previous video no longer replace the current time or captions.
+- Separately timed short replies keep their timing. When the speech does not clearly identify the speaker, subtitles leave the speaker unidentified.
+- Saved summaries can include chapters and a relationship diagram. Exports distinguish subtitle timestamps from the exact time of a captured video frame.
+- MKV remuxing keeps the original streams. Supported multi-track exports keep additional audio tracks instead of silently dropping them.
+
+Known issues: Mac playback controls may leave a glass panel visible, and double-click may not exit full screen. The summary entry can be hard to find on iPhone, and hiding the portrait controls can make subtitles jump.
+
 ## 1.0.0-beta.2
 
 - On Mac, click the video to show or hide controls. Double-click to enter or leave full screen.

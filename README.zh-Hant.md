@@ -5,7 +5,7 @@
 通向影片、字幕與本地收藏的入口。
 
 ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-1f1f1f?style=flat-square)
-![version](https://img.shields.io/badge/version-1.0.0--beta.2-1f1f1f?style=flat-square)
+![version](https://img.shields.io/badge/version-1.0.0--beta.3-1f1f1f?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-1f1f1f?style=flat-square)
 
 貼上影片連結，選一種字幕形態就開始下載；下好的影片放在封面格狀檢視裡，點開整頁播放，字幕浮在畫面上。macOS 與 Windows 原生 App。
@@ -52,7 +52,7 @@
 
 Mac 版透過 SwiftPM 引入 Sparkle 2 和 iroh，分別用於自動更新和連接 iPhone。
 
-發布 / 更新包和本機安裝建置分開：`./make-sparkle-zip.sh` 產生 Sparkle 使用的 `Moongate-macOS-v1.0.0-beta.2.zip`，上傳到對應 GitHub Release 後，再用 `./make-appcast.sh` 寫入簽名後的 `docs/appcast.xml`。`./make-dmg.sh` 仍保留為手動拖曳安裝包。
+發布 / 更新包和本機安裝建置分開：`./make-sparkle-zip.sh` 產生 Sparkle 使用的 `Moongate-macOS-v1.0.0-beta.3.zip`，上傳到對應 GitHub Release 後，再用 `./make-appcast.sh` 寫入簽名後的 `docs/appcast.xml`。`./make-dmg.sh` 仍保留為手動拖曳安裝包。
 
 ### Windows
 
@@ -60,7 +60,7 @@ Mac 版透過 SwiftPM 引入 Sparkle 2 和 iroh，分別用於自動更新和連
 ./build-windows.sh
 ```
 
-產出 `Moongate-Windows-Setup-v1.0.0-beta.2.exe`（附 `.sha256`）。雙擊安裝、無需系統管理員權限，首次啟動自動下載 yt-dlp / ffmpeg / deno。詳見 [docs/WINDOWS.zh-Hant.md](docs/WINDOWS.zh-Hant.md)。
+產出 `Moongate-Windows-Setup-v1.0.0-beta.3.exe`（附 `.sha256`）。雙擊安裝、無需系統管理員權限，首次啟動自動下載 yt-dlp / ffmpeg / deno。詳見 [docs/WINDOWS.zh-Hant.md](docs/WINDOWS.zh-Hant.md)。
 
 ## iPhone
 
