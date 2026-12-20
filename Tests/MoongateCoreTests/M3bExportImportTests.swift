@@ -615,6 +615,32 @@ final class M3bExportImportTests: XCTestCase {
         )
     }
 
+    func testMixedLocalImportLeavesTheSourceAndKeepsEveryFailure() async throws {
+        let root = directory.appendingPathComponent("Library", isDirectory: true)
+        let source = directory.appendingPathComponent("Good.mp4")
+        let missingA = directory.appendingPathComponent("Missing A.mp4")
+        let missingB = directory.appendingPathComponent("Missing B.mp4")
+        let bytes = Data("synthesized file bytes".utf8)
+        try bytes.write(to: source)
+        let store = LibraryStore(directory: directory.appendingPathComponent("store", isDirectory: true))
+        let queue = QueueManager(engine: StillDownloadEngine())
+
+        let outcome = await LocalVideoImport.run(
+            [missingA, source, missingB], root: root, configuration: nil,
+            settings: AppSettings(), store: store, queue: queue
+        )
+
+        XCTAssertEqual(outcome.imported.count, 1)
+        XCTAssertEqual(outcome.failed.map(\.name), ["Missing A.mp4", "Missing B.mp4"])
+        XCTAssertEqual(outcome.failed.map(\.position), [1, 3])
+        XCTAssertEqual(outcome.failed.map(\.reason), [.fileMissing, .fileMissing])
+        let items = try await store.load().items
+        XCTAssertEqual(items.map(\.id), outcome.imported)
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Good/Good.mp4")), bytes)
+        XCTAssertTrue(queue.items.isEmpty)
+    }
+
     func testAnImportWithSubtitlesRecognizesTheCloneWithoutDownloading() async throws {
         let outside = directory.appendingPathComponent("Desktop", isDirectory: true)
         let root = directory.appendingPathComponent("Library", isDirectory: true)

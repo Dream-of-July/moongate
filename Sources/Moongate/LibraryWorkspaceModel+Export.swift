@@ -248,11 +248,20 @@ extension LibraryWorkspaceModel {
                 queue: self.appModel.queue
             )
             try? await self.reloadLibrary()
-            if let first = outcome.failed.first {
-                DiagnosticLog.shared.error("import failed: \(first.reason)", category: "import")
-                self.showToast(CoreL10n.t(L.Import.failed, first.name), style: .warning)
-            } else if let notice = saveLocation.notice, !outcome.imported.isEmpty {
-                self.showToast(notice, style: .warning)
+            let usedFallbackLocation = saveLocation.notice != nil
+            if !outcome.failed.isEmpty {
+                let reasons = Set(outcome.failed.map { $0.reason.rawValue }).sorted().joined(separator: ", ")
+                DiagnosticLog.shared.error("local import: \(outcome.failed.count) failed (\(reasons))", category: "import")
+                self.presentImportReceipt(MacImportReceipt(
+                    importedCount: outcome.imported.count,
+                    failures: outcome.failed,
+                    usedFallbackLocation: usedFallbackLocation
+                ))
+            } else if usedFallbackLocation, !outcome.imported.isEmpty {
+                self.showToast(
+                    MacImportReceipt.savedUsingFallback(count: outcome.imported.count, language: CoreL10n.language),
+                    style: .warning
+                )
             } else if outcome.imported.count == 1, let id = outcome.imported.first {
                 self.showToast(CoreL10n.t(L.Import.imported, self.libraryItem(id: id)?.title ?? ""))
             } else if outcome.imported.count > 1 {
