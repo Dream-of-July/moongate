@@ -648,6 +648,13 @@ struct ItemRow: View {
     private var radius: CGFloat { typeSize.isAccessibilitySize ? Theme.cardRadius : 8 }
 
     var body: some View {
+        HStack(alignment: typeSize.isAccessibilitySize ? .top : .center, spacing: 8) {
+            openButton
+            if let opener { infoButton(opener) }
+        }
+    }
+
+    private var openButton: some View {
         Button {
             opener?.open(item, from: sourceID, model: model)
         } label: {
@@ -681,10 +688,28 @@ struct ItemRow: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(.rect)
         }
+        // In a List, keep the primary action from capturing the sibling Info target.
+        .buttonStyle(.plain)
         .contextMenu { ItemMenu(item: item, sourceID: sourceID) }
         .accessibilityHint(item.canPlayOnPhone ? "播放" : "查看信息")
+    }
+
+    private func infoButton(_ opener: ItemOpener) -> some View {
+        Button {
+            opener.showInfo(item, from: sourceID)
+        } label: {
+            Image(systemName: "info.circle")
+                .font(.body.weight(.medium))
+                .foregroundStyle(.primary)
+                .frame(minWidth: ControlMetrics.height, minHeight: ControlMetrics.height)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("信息：\(item.title)")
+        .accessibilityIdentifier("\(sourceID).info")
     }
 }
 
