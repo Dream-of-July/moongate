@@ -9,7 +9,11 @@ struct SpeechLanguagePicker: View {
     private let languages = ["en-US", "ja-JP", "ko-KR", "zh-CN", "fr-FR", "de-DE", "es-ES", "it-IT", "pt-BR"]
 
     var body: some View {
-        Picker("视频语言", selection: $language) {
+        Picker("视频语言", selection: Binding(get: { language }, set: { next in
+            guard next != language else { return }
+            SpeechJobs.shared.noteSpeechSelectionChange()
+            language = next
+        })) {
             ForEach(languages, id: \.self) { id in
                 Text(Locale.current.localizedString(forIdentifier: id) ?? id).tag(id)
             }
@@ -75,7 +79,7 @@ struct PhoneSettings: View {
                             Toggle("直链无字幕时自动识别", isOn: $enabled)
                                 .tint(.green)
                         } else {
-                            Button("下载 \(model.name)") { SpeechJobs.shared.install(model) }
+                            Button("下载 \(model.name)") { SpeechJobs.shared.downloadAsset(model) }
                                 .disabled(SpeechJobs.shared.busy)
                         }
                     } else if installing || status == nil || status == .downloading {
