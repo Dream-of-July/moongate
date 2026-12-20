@@ -17,6 +17,15 @@ final class FakeSource: RemoteHostSource, @unchecked Sendable {
         guard id == "f1" else { throw RemoteFailure(.notFound, "no") }
         return ServedFile(url: URL(fileURLWithPath: "/dev/null"), size: 100)
     }
+    var savedSummary: RemoteSummary?
+    var archiveReads = [String]()
+    var beforeArchiveReply: (() async -> Void)?
+    func summary(itemID: String) async throws -> RemoteSummary {
+        archiveReads.append(itemID)
+        await beforeArchiveReply?()
+        guard let savedSummary else { throw RemoteFailure(.notFound, "No saved edition") }
+        return savedSummary
+    }
     var eventStream: AsyncStream<RemoteEvent>?
     func events() -> AsyncStream<RemoteEvent> { eventStream ?? AsyncStream { $0.finish() } }
     func previewAdd(_ request: AddRequest, device: PairedDevice) async throws -> AddPreview {
@@ -109,6 +118,54 @@ final class HandlerTests: XCTestCase {
         source.capabilities.remove(.summary)
         let unsupported = await handler.handle(request, from: "phone")
         XCTAssertEqual(failureCode(unsupported), .unsupported)
+    }
+
+    func testBeta4OnlyPairsCanReadASavedEditionAndNoMinutesOperationIsEnabled() async throws {
+        source.capabilities = BetaFeatures.capabilities
+        XCTAssertFalse(BetaFeatures.videoSummary)
+        XCTAssertTrue(source.capabilities.contains(.summary))
+        XCTAssertFalse(BetaFeatures.expectedCapabilities.contains(.summary))
+        XCTAssertFalse(source.capabilities.contains(.minutes))
+        let saved = RemoteSummary(cueCount: 2, overview: "Existing edition", relations: [], chapters: [])
+        source.savedSummary = saved
+        let blocked = await handler.handle(.summary(itemID: "fixture"), from: "other")
+        XCTAssertEqual(failureCode(blocked), .notPaired)
+        XCTAssertEqual(source.archiveReads, [])
+        await pairPhone()
+        guard case let .json(bytes) = await handler.handle(.summary(itemID: "fixture"), from: "phone") else {
+            return XCTFail("A paired phone could not read the saved edition")
+        }
+        XCTAssertEqual(try RemoteJSON.decoder.decode(RemoteSummary.self, from: bytes), saved)
+        for action in [SummaryAction.inspect, .generate(offer: UUID()), .progress(job: UUID()),
+                       .receive(revision: "test", text: saved)] {
+            let blocked = await handler.handle(.minutes(itemID: "fixture", action: action), from: "phone")
+            XCTAssertEqual(failureCode(blocked), .unsupported)
+        }
+        XCTAssertEqual(source.archiveReads, ["fixture"])
+    }
+
+    func testSavedSummaryDoesNotReturnAfterPairingIsRemovedDuringRead() async {
+        source.capabilities = BetaFeatures.capabilities
+        source.savedSummary = RemoteSummary(cueCount: 2, overview: "Saved fixture", relations: [], chapters: [])
+        await pairPhone()
+        source.beforeArchiveReply = { [gate] in
+            if let gate { gate.forget("phone") }
+        }
+        let reply = await handler.handle(.summary(itemID: "fixture"), from: "phone")
+        XCTAssertEqual(source.archiveReads, ["fixture"])
+        XCTAssertEqual(failureCode(reply), .notPaired)
+    }
+
+    func testStockSummaryFrameCapReturnsTypedArchiveSizeFailure() async throws {
+        let overview = String(repeating: "a", count: RemoteProtocol.maxFrameBytes)
+        source.savedSummary = RemoteSummary(cueCount: 1, overview: overview, relations: [], chapters: [])
+        await pairPhone()
+        let reply = await handler.handle(.summary(itemID: "fixture"), from: "phone")
+        guard case let .failure(error) = reply else { return XCTFail("Oversized archive must not return JSON") }
+        XCTAssertEqual(error.code, .outOfRange)
+        let decoded = try RemoteJSON.decoder.decode(RemoteFailure.self, from: RemoteJSON.encoder.encode(error))
+        XCTAssertEqual(decoded.code, .outOfRange)
+        XCTAssertEqual(source.archiveReads, ["fixture"])
     }
 
     func testMissingCapabilityIsUnsupported() async {

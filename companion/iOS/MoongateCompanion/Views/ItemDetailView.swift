@@ -42,6 +42,7 @@ struct ItemDetailView: View {
     }
     @State private var showingSummary = false
     @State private var summaryCitationRoute: PlayerSummaryCaptionRoute?
+    @State private var summaryArchiveSelection: SummaryArchiveSelection?
     private enum PendingSummaryJump {
         case unlinked(itemID: String, seconds: Double)
         case cited(itemID: String, anchor: RemoteSummary.ReadingJump, route: PlayerSummaryCaptionRoute)
@@ -170,12 +171,13 @@ struct ItemDetailView: View {
         .navigationDestination(isPresented: pushesTranscript) { transcriptPage(item) }
         .sheet(isPresented: $showingSummary, onDismiss: {
             summaryCitationRoute = nil
+            summaryArchiveSelection = nil
             if let pending = summarySeek {
                 summarySeek = nil
                 finishSummaryJump(pending, item: item)
             }
         }) {
-            summarySheet(item)
+            if let summaryArchiveSelection { summarySheet(item, archiveSelection: summaryArchiveSelection) }
         }
         .sheet(isPresented: sheetsTranscript) {
             NavigationStack {
@@ -191,14 +193,14 @@ struct ItemDetailView: View {
         }
     }
 
-    private func summarySheet(_ item: RemoteItem) -> some View {
+    private func summarySheet(_ item: RemoteItem, archiveSelection: SummaryArchiveSelection) -> some View {
         let jump: (@MainActor (RemoteSummary.ReadingJump) -> Void)?
         if model.canPlay(item) {
             jump = { anchor in stageSummaryJump(anchor, itemID: item.id) }
         } else {
             jump = nil
         }
-        return PhoneSummaryPage(item: item, subtitles: summaryTrack, media: model.downloads.videoURL(item.id) ?? docked?.summaryMedia,
+        return PhoneSummaryPage(item: item, archiveSelection: archiveSelection, subtitles: summaryTrack, media: model.downloads.videoURL(item.id) ?? docked?.summaryMedia,
                                 currentExportTrack: { summaryTrack }, play: nil, deferredJump: jump,
                                 currentReadingTrack: { summaryCitationSource?.1 },
                                 canSeekReadingCitation: { cue in
@@ -208,11 +210,12 @@ struct ItemDetailView: View {
         .presentationDetents([.large])
     }
 
-    private func openSummary() {
+    private func openSummary(_ item: RemoteItem) {
         guard !showingSummary else { return }
-        // Pin the route once, before presenting the reader. Even matching
-        // captions on a replacement controller cannot adopt this open sheet.
-        summaryCitationRoute = docked.flatMap { current in
+        // A same-ID replacement after the sheet opens may not supply its archive.
+        let player = docked
+        summaryArchiveSelection = SummaryArchiveSelection(model: model, item: player?.item ?? item, playing: player?.file)
+        summaryCitationRoute = player.flatMap { current in
             PlayerSummaryCaptionRoute(current, track: current.subtitles, owner: .docked)
         }
         showingSummary = true
@@ -441,7 +444,7 @@ struct ItemDetailView: View {
         // Never empty: marking watched is always possible. The groups come
         // in the order of every video's menu (`ItemMenu`): how to start it,
         // what to read about it, keeping it, watched, its link. Here the
-        // page is already its 信息, so that slot holds the 字幕稿 instead.
+        // page is already its 信息, so that slot holds the reading actions instead.
         Menu {
             if canRestart {
                 Section {
@@ -450,18 +453,13 @@ struct ItemDetailView: View {
                     }
                 }
             }
-            // Only once the text is here, so the row never opens an empty page.
-            let hasTranscript = transcriptTrack?.cues.isEmpty == false
-            let showSummary = BetaFeatures.videoSummary && (summaryTrack != nil || model.offersSummary(for: item))
-            if hasTranscript || showSummary {
-                Section {
-                    if hasTranscript {
-                        Button(RemoteWording.transcriptTitle, systemImage: "text.alignleft") { showingTranscript = true }
-                    }
-                    if showSummary {
-                        Button("AI 总结", systemImage: "text.document") { openSummary() }
-                    }
+            Section {
+                // The transcript needs its text. A paired Mac can have a saved
+                // summary even if no subtitle track has arrived on this phone.
+                if transcriptTrack?.cues.isEmpty == false {
+                    Button(RemoteWording.transcriptTitle, systemImage: "text.alignleft") { showingTranscript = true }
                 }
+                Button("AI 总结", systemImage: "text.document") { openSummary(item) }
             }
             ItemActionButtons(item: item) { itemAction = $0 }
             Section {
