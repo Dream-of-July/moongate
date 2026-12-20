@@ -623,6 +623,347 @@ final class PlayerSubtitleTests: XCTestCase {
         )
     }
 
+    func testColdSearchWaitsForARealSubtitleHitButDoesNotWithholdTitles() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let artifact = try LibraryArtifact(role: .sourceSubtitle, relativePath: "a/Training.srt")
+        let item = LibraryItem(title: "Training Clip", versions: [version(1, [artifact])])
+        let root = URL(fileURLWithPath: "/synthetic")
+        let index = SubtitleSearchIndex(debounce: .zero, read: { _ in
+            guard gate.wait(timeout: .now() + 10) == .success else { return nil }
+            return "violet meteor 728"
+        })
+        let query = "violet meteor 728"
+        let envelope = LibraryEnvelope(items: [item])
+        index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
+        index.search(query)
+        XCTAssertEqual(index.status(for: query), .searching)
+        XCTAssertTrue(index.matches(for: query).isEmpty)
+        XCTAssertEqual(LibraryProjection.items(in: envelope, searchQuery: "Training Clip").map(\.id), [item.id])
+
+        gate.signal()
+        await index.settle()
+        XCTAssertEqual(index.status(for: query), .complete)
+        XCTAssertEqual(index.matches(for: query), [item.id])
+    }
+
+    func testConfirmedMissPublishesReadinessEvenWhenTheHitSetNeverChanges() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let artifact = try LibraryArtifact(role: .sourceSubtitle, relativePath: "a/Training.srt")
+        let item = LibraryItem(title: "Training Clip", versions: [version(1, [artifact])])
+        let index = SubtitleSearchIndex(debounce: .zero, read: { _ in
+            guard gate.wait(timeout: .now() + 10) == .success else { return nil }
+            return "something else"
+        })
+        var resultChanges = 0
+        var statusChanges = 0
+        index.onChange = { resultChanges += 1 }
+        index.onStatusChange = { statusChanges += 1 }
+        index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: URL(fileURLWithPath: "/synthetic")))])
+        index.search("absent")
+        XCTAssertEqual(index.status(for: "absent"), .searching)
+        gate.signal()
+        await index.settle()
+        XCTAssertEqual(index.status(for: "absent"), .complete)
+        XCTAssertTrue(index.matches(for: "absent").isEmpty)
+        XCTAssertEqual(resultChanges, 0)
+        XCTAssertEqual(statusChanges, 1)
+    }
+
+    func testUnreadableSubtitlesFinishWithRecoveryAndRetryOnlyFailedFiles() async throws {
+        let reads = Counter()
+        let artifact = try LibraryArtifact(role: .sourceSubtitle, relativePath: "a/Training.srt")
+        let failed = LibraryItem(title: "Training Clip", versions: [version(1, [artifact])])
+        let healthy = LibraryItem(title: "Other Clip", versions: [version(1, [artifact])])
+        let index = SubtitleSearchIndex(debounce: .zero, read: { source in
+            reads.increment()
+            if source.itemID == healthy.id { return "healthy subtitle" }
+            return reads.value > 2 ? "restored subtitle" : nil
+        })
+        let root = URL(fileURLWithPath: "/synthetic")
+        let sources = try [failed, healthy].map { try XCTUnwrap(SubtitleSource(item: $0, root: root)) }
+        index.prepare(sources)
+        index.search("subtitle")
+        await index.settle()
+        XCTAssertEqual(index.status(for: "subtitle"), .incomplete)
+        XCTAssertEqual(index.matches(for: "subtitle"), [healthy.id], "A real hit remains visible despite the partial read.")
+        index.prepare(sources)
+        await index.settle()
+        XCTAssertEqual(reads.value, 2, "A render is not a retry.")
+
+        index.allowRetryForUnreadableFiles()
+        index.prepare(sources)
+        XCTAssertEqual(index.status(for: "subtitle"), .searching)
+        XCTAssertEqual(index.matches(for: "subtitle"), [healthy.id])
+        await index.settle()
+        XCTAssertEqual(index.status(for: "subtitle"), .complete)
+        XCTAssertEqual(index.matches(for: "subtitle"), [failed.id, healthy.id])
+        XCTAssertEqual(reads.value, 3, "Do not re-read the healthy subtitle.")
+    }
+
+    func testNewQueryOnlyQueuesTheLatestEditionBehindItsOwnPhysicalRead() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let artifact = try LibraryArtifact(role: .sourceSubtitle, relativePath: "a/Training.srt")
+        let starter = version(1, [artifact])
+        var item = LibraryItem(title: "Training Clip", versions: [starter])
+        let otherArtifact = try LibraryArtifact(role: .sourceSubtitle, relativePath: "b/Another.srt")
+        let other = LibraryItem(title: "Another Clip", versions: [version(1, [otherArtifact])])
+        let root = URL(fileURLWithPath: "/synthetic")
+        let calls = Counter()
+        let index = SubtitleSearchIndex(debounce: .zero, read: { source in
+            if source.itemID == other.id { return "independent caption" }
+            calls.increment()
+            if source.version.number != 1 { return "version \(source.version.number)" }
+            guard gate.wait(timeout: .now() + 10) == .success else { return nil }
+            return "obsolete version"
+        })
+        index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
+        index.search("obsolete version")
+        await waitUntil { calls.value == 1 }
+
+        for revision in 2...6 {
+            item.versions = [version(revision, [artifact])]
+            index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
+        }
+        index.prepare(try [item, other].map { try XCTUnwrap(SubtitleSource(item: $0, root: root)) })
+        index.search("independent")
+        await waitUntil { index.matches(for: "independent") == [other.id] }
+        XCTAssertEqual(calls.value, 1, "A must not start a second physical parse while its old read is blocked.")
+        XCTAssertEqual(index.status(for: "independent"), .searching, "Its independent hit is visible during the queue.")
+        index.search("version")
+        await index.settle(includingReads: false)
+        XCTAssertTrue(index.matches(for: "version").isEmpty)
+        gate.signal()
+        await index.settle()
+        XCTAssertEqual(calls.value, 2, "Release one latest version, not every observed intermediate version.")
+        XCTAssertEqual(index.texts[item.id], "version 6")
+        XCTAssertEqual(index.status(for: "version"), .complete)
+        XCTAssertEqual(index.matches(for: "version"), [item.id])
+    }
+
+    func testDeletingOrLeavingSearchDropsDeferredWorkWithoutPublishingItsOldRead() async throws {
+        let root = URL(fileURLWithPath: "/synthetic")
+        let artifact = try LibraryArtifact(role: .sourceSubtitle, relativePath: "a/waiting.srt")
+        for remove in [true, false] {
+            let gate = DispatchSemaphore(value: 0)
+            defer { gate.signal() }
+            let reads = Counter()
+            var item = LibraryItem(title: "Training Clip", versions: [version(1, [artifact])])
+            let index = SubtitleSearchIndex(debounce: .zero, read: { source in
+                reads.increment()
+                if source.version.number == 1 { _ = gate.wait(timeout: .now() + 10) }
+                return source.version.number == 1 ? "old" : "last"
+            })
+            index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
+            index.search("last")
+            await waitUntil { reads.value == 1 }
+            item.versions = [version(2, [artifact])]
+            let desired = try XCTUnwrap(SubtitleSource(item: item, root: root))
+            index.prepare([desired])
+            if remove { index.prepare([]) } else { index.search(" \n") }
+
+            gate.signal()
+            await index.settle()
+            XCTAssertEqual(index.status(for: remove ? "last" : " \n"), remove ? .complete : .idle)
+            XCTAssertTrue(index.texts.isEmpty)
+            XCTAssertEqual(reads.value, 1, "No deferred parse after deleting the item or clearing the search.")
+            index.prepare([desired])
+            index.search("last")
+            await index.settle()
+            XCTAssertEqual(reads.value, 2)
+            XCTAssertEqual(index.matches(for: "last"), [item.id])
+        }
+    }
+
+    func testRetiredCachedEditionCannotBeReusedOrMatchedWhileItsReplacementReads() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let artifact = try LibraryArtifact(role: .sourceSubtitle, relativePath: "a/Training.srt")
+        var item = LibraryItem(title: "Training Clip", versions: [version(1, [artifact])])
+        let root = URL(fileURLWithPath: "/synthetic")
+        let index = SubtitleSearchIndex(debounce: .zero, read: { source in
+            if source.version.number == 1 { return "retired phrase A" }
+            guard gate.wait(timeout: .now() + 10) == .success else { return nil }
+            return "current phrase B"
+        })
+        index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
+        index.search("retired phrase A")
+        await index.settle()
+        XCTAssertEqual(index.matches(for: "retired phrase A"), [item.id], "Prove A was already indexed and shown.")
+
+        item.versions.append(version(2, [artifact]))
+        index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
+        XCTAssertTrue(index.matches(for: "retired phrase A").isEmpty, "Do not reuse cached membership synchronously.")
+        index.search("retired")
+        await index.settle(includingReads: false)
+        XCTAssertTrue(index.matches(for: "retired").isEmpty, "The finished query must not scan the retired text while B is still held.")
+        XCTAssertEqual(index.status(for: "retired"), .searching)
+        XCTAssertEqual(LibraryProjection.items(in: LibraryEnvelope(items: [item]), searchQuery: "Training Clip").map(\.id), [item.id])
+
+        gate.signal()
+        await index.settle()
+        XCTAssertEqual(index.status(for: "retired"), .complete)
+        XCTAssertTrue(index.matches(for: "retired").isEmpty)
+        index.search("current phrase B")
+        await index.settle()
+        XCTAssertEqual(index.status(for: "current phrase B"), .complete)
+        XCTAssertEqual(index.matches(for: "current phrase B"), [item.id])
+    }
+
+    func testSameVersionArtifactReplacementAndNormalizedRootChangeInvalidateSearch() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let relocated = root.appendingPathComponent("relocated", isDirectory: true)
+        try FileManager.default.createDirectory(at: relocated, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = "Training.srt"
+        func write(_ marker: String, to folder: URL) throws {
+            try "1\n00:00:01,000 --> 00:00:02,000\n\(marker)\n".write(
+                to: folder.appendingPathComponent(path), atomically: true, encoding: .utf8
+            )
+        }
+        try write("retired caption A", to: root)
+        let old = try LibraryArtifact(role: .sourceSubtitle, relativePath: path, modifiedAt: .distantPast)
+        var item = LibraryItem(title: "Training Clip", versions: [version(1, [old])])
+        let reads = Counter()
+        let index = SubtitleSearchIndex(debounce: .zero, read: { source in
+            reads.increment()
+            return source.load()?.searchableText
+        })
+        index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
+        index.search("retired")
+        await index.settle()
+        XCTAssertEqual(index.matches(for: "retired"), [item.id])
+
+        try write("repaired caption B", to: root)
+        item.versions[0].artifacts = [try LibraryArtifact(role: .sourceSubtitle, relativePath: path, modifiedAt: Date())]
+        index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
+        XCTAssertTrue(index.matches(for: "retired").isEmpty, "Same version and path do not make the replaced artifact current.")
+        index.search("repaired")
+        await index.settle()
+        XCTAssertEqual(index.matches(for: "repaired"), [item.id])
+
+        try write("relocated caption C", to: relocated)
+        item.versions[0].rootPath = relocated.path
+        index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
+        XCTAssertTrue(index.matches(for: "repaired").isEmpty, "The same artifact reference under another root describes different data.")
+        index.search("relocated")
+        await index.settle()
+        XCTAssertEqual(index.matches(for: "relocated"), [item.id])
+
+        item.versions[0].rootPath = relocated.path + "/."
+        index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
+        for query in ["r", "relocated c", "relocated"] { index.search(query) }
+        await index.settle()
+        XCTAssertEqual(reads.value, 3, "Equivalent roots and typing do not re-read subtitles.")
+    }
+
+    func testNextActualPreparationFindsASubtitleRestoredWithoutRecordChanges() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let artifact = try LibraryArtifact(role: .sourceSubtitle, relativePath: "missing.srt")
+        let item = LibraryItem(title: "Training Clip", versions: [version(1, [artifact])])
+        let source = try XCTUnwrap(SubtitleSource(item: item, root: root))
+        let index = SubtitleSearchIndex(debounce: .zero)
+        index.prepare([source])
+        index.search("restored")
+        await index.settle()
+        XCTAssertEqual(index.status(for: "restored"), .incomplete)
+
+        try "1\n00:00:01,000 --> 00:00:02,000\nrestored caption\n".write(
+            to: root.appendingPathComponent("missing.srt"), atomically: true, encoding: .utf8
+        )
+        index.search("restored caption")
+        await index.settle()
+        XCTAssertEqual(index.status(for: "restored caption"), .incomplete, "Typing alone does not probe disk again.")
+        index.prepare([source])
+        await index.settle()
+        XCTAssertEqual(index.status(for: "restored caption"), .complete)
+        XCTAssertEqual(index.matches(for: "restored caption"), [item.id])
+    }
+
+    func testFileRewrittenDuringReadCannotPublishItsOldText() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("race.srt")
+        try "1\n00:00:01,000 --> 00:00:02,000\nold caption\n".write(to: url, atomically: true, encoding: .utf8)
+        let artifact = try LibraryArtifact(role: .sourceSubtitle, relativePath: "race.srt")
+        let item = LibraryItem(title: "Training Clip", versions: [version(1, [artifact])])
+        let source = try XCTUnwrap(SubtitleSource(item: item, root: root))
+        let gate = DispatchSemaphore(value: 0)
+        let reads = Counter()
+        let index = SubtitleSearchIndex(debounce: .zero, read: { loaded in
+            let text = loaded.load()?.searchableText
+            reads.increment()
+            if reads.value == 1 { _ = gate.wait(timeout: .now() + 10) }
+            return text
+        })
+        index.prepare([source])
+        index.search("old caption")
+        await waitUntil { reads.value == 1 }
+        try "1\n00:00:01,000 --> 00:00:02,000\nnew caption\n".write(to: url, atomically: true, encoding: .utf8)
+        gate.signal()
+        await index.settle()
+        XCTAssertTrue(index.matches(for: "old caption").isEmpty)
+        XCTAssertEqual(index.status(for: "old caption"), .incomplete)
+
+        index.prepare([source])
+        index.search("new caption")
+        await index.settle()
+        XCTAssertEqual(index.matches(for: "new caption"), [item.id])
+        XCTAssertEqual(reads.value, 2, "Read the changed edition once, without automatically re-reading inside a race.")
+    }
+
+    func testBatchAdmitsOnlyCurrentFilesAndRefreshesOnlyWrittenSubtitles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func srt(_ marker: String) -> String { "1\n00:00:01,000 --> 00:00:02,000\n\(marker)\n" }
+        let aURL = root.appendingPathComponent("a.srt")
+        let bURL = root.appendingPathComponent("b.srt")
+        try srt("earlier caption").write(to: aURL, atomically: false, encoding: .utf8)
+        try srt("steady caption").write(to: bURL, atomically: false, encoding: .utf8)
+        let a = LibraryItem(title: "A", versions: [version(1, [try LibraryArtifact(role: .sourceSubtitle, relativePath: "a.srt")])])
+        let b = LibraryItem(title: "B", versions: [version(1, [try LibraryArtifact(role: .sourceSubtitle, relativePath: "b.srt")])])
+        let sources = try [a, b].map { try XCTUnwrap(SubtitleSource(item: $0, root: root)) }
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let reads = Counter()
+        let index = SubtitleSearchIndex(debounce: .zero, read: { source in
+            let text = source.load()?.searchableText
+            reads.increment()
+            if source.itemID == b.id { _ = gate.wait(timeout: .now() + 10) }
+            return text
+        })
+        index.prepare(sources)
+        index.search("earlier")
+        await waitUntil { reads.value == 2 } // A has been parsed, B still owns the pending completion.
+        let replacement = srt("current caption")
+        XCTAssertEqual(replacement.utf8.count, srt("earlier caption").utf8.count)
+        let write = try FileHandle(forWritingTo: aURL)
+        try write.write(contentsOf: Data(replacement.utf8))
+        try write.close()
+        index.search("caption")
+        gate.signal()
+        await index.settle()
+        XCTAssertEqual(index.status(for: "caption"), .incomplete)
+        XCTAssertEqual(index.matches(for: "caption"), [b.id], "Keep the healthy hit but reject A's completed obsolete bytes.")
+
+        let unrelated = root.appendingPathComponent("clip.mp4").path
+        XCTAssertFalse(index.refreshWrittenFiles([unrelated]), "Video writes do not index subtitles.")
+        index.search("earlier")
+        await index.settle()
+        XCTAssertTrue(index.matches(for: "earlier").isEmpty)
+        XCTAssertEqual(reads.value, 2)
+        XCTAssertTrue(index.refreshWrittenFiles([aURL.path, unrelated]))
+        XCTAssertFalse(index.refreshWrittenFiles([aURL.path]), "An unchanged repeated event does not restart the file read.")
+        index.search("current")
+        await index.settle()
+        XCTAssertEqual(index.status(for: "current"), .complete)
+        XCTAssertEqual(index.matches(for: "current"), [a.id])
+        XCTAssertEqual(reads.value, 3, "Only the ordinary write's recorded subtitle owner is reparsed.")
+    }
+
     func testSubtitleSourceReadsTheFilesBesideTheVideo() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("PlayerSubtitleTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

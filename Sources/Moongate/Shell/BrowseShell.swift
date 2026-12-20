@@ -473,10 +473,12 @@ struct BrowseShell: View {
     }
 
     private func subtitle(_ browse: BrowseModel) -> String {
-        LibrarySubtitleWording.subtitle(
+        let resultCount = workspace.projectedItems.count
+        if resultCount == 0, workspace.subtitleSearchStatus != .complete { return "" }
+        return LibrarySubtitleWording.subtitle(
             selectionCount: browse.selection.count,
             isSearching: !workspace.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            resultCount: browse.cards.count,
+            resultCount: resultCount,
             localizer: localizer
         )
     }
@@ -714,29 +716,47 @@ struct BrowseShell: View {
     }
 
     private var notices: some View {
-        LibraryNotices(
-            notSavingProblem: workspace.isLibraryEmpty ? nil : workspace.accessProblem,
-            updater: workspace.updater,
-            checkForUpdates: { workspace.checkForUpdates() },
-            retry: { workspace.retryOpeningLibrary() },
-            hasDamagedFile: workspace.damagedFileURL != nil,
-            // When nothing can be read the empty state already says so.
-            unreadableItemCount: emptyStateKind == .unreadable(count: workspace.unreadableItemCount)
-                ? 0 : workspace.unreadableItemCount,
-            restoreFromBackup: { workspace.presentBackups() },
-            dismissDamagedFile: { workspace.dismissDamagedFileNotice() }
-        )
+        VStack(spacing: 0) {
+            LibraryNotices(
+                notSavingProblem: workspace.isLibraryEmpty ? nil : workspace.accessProblem,
+                updater: workspace.updater,
+                checkForUpdates: { workspace.checkForUpdates() },
+                retry: { workspace.retryOpeningLibrary() },
+                hasDamagedFile: workspace.damagedFileURL != nil,
+                // When nothing can be read the empty state already says so.
+                unreadableItemCount: emptyStateKind == .unreadable(count: workspace.unreadableItemCount)
+                    ? 0 : workspace.unreadableItemCount,
+                restoreFromBackup: { workspace.presentBackups() },
+                dismissDamagedFile: { workspace.dismissDamagedFileNotice() }
+            )
+            if BrowseEmptyState.showsIncompleteSearchNotice(hasCards: hasLibraryCards, status: workspace.subtitleSearchStatus) {
+                HStack(spacing: Spacing.md) {
+                    Text(localizer.t(L.Library.subtitleSearchIncomplete))
+                    Spacer(minLength: 0)
+                    retrySubtitleSearchButton.controlSize(.small)
+                }
+                .padding(Spacing.lg)
+            }
+        }
+    }
+
+    private var hasLibraryCards: Bool { !workspace.projectedItems.isEmpty || !addCards.isEmpty }
+
+    private var retrySubtitleSearchButton: some View {
+        Button(localizer.t(L.Library.retrySubtitleSearch)) { workspace.retrySubtitleSearch() }
+            .accessibilityIdentifier("library.search.retry")
     }
 
     private var emptyStateKind: BrowseEmptyState? {
         BrowseEmptyState.decide(
             isLoaded: workspace.isLoaded,
-            hasCards: !workspace.projectedItems.isEmpty || !addCards.isEmpty,
+            hasCards: hasLibraryCards,
             searchText: workspace.searchText,
             destination: workspace.sidebarDestination,
             isLibraryEmpty: workspace.isLibraryEmpty,
             accessProblem: workspace.accessProblem,
-            unreadableItemCount: workspace.unreadableItemCount
+            unreadableItemCount: workspace.unreadableItemCount,
+            subtitleSearchStatus: workspace.subtitleSearchStatus
         )
     }
 
@@ -750,6 +770,19 @@ struct BrowseShell: View {
             // so a slow read does not look like an empty library.
             if !workspace.isLoaded {
                 DelayedProgressView(delay: DelayedProgressView.library)
+            }
+        case .searching(let query):
+            SubtitleSearchWaiting(
+                searching: localizer.t(L.Library.searchingSubtitles),
+                delayed: localizer.t(L.Library.subtitleSearchDelayed)
+            )
+            .id(query)
+            .allowsHitTesting(false)
+        case .incompleteSearch:
+            ContentUnavailableView {
+                Label(localizer.t(L.Library.subtitleSearchIncomplete), systemImage: "magnifyingglass")
+            } actions: {
+                retrySubtitleSearchButton
             }
         case .search(let text):
             if BrowseEmptyState.offersSearchInAll(destination: workspace.sidebarDestination) {
@@ -802,6 +835,29 @@ struct BrowseShell: View {
                 .buttonStyle(.bordered)
                 .controlSize(.large)
             }
+        }
+    }
+}
+
+/// A slow file read can stay in flight. Keep typing usable and replace the
+/// spinner with an honest status instead of pretending the search finished.
+private struct SubtitleSearchWaiting: View {
+    let searching: String
+    let delayed: String
+    @State private var isDelayed = false
+
+    var body: some View {
+        Group {
+            if isDelayed {
+                Text(delayed)
+            } else {
+                ProgressView(searching)
+            }
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            isDelayed = true
         }
     }
 }

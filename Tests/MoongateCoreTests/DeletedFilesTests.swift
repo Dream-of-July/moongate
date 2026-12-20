@@ -374,6 +374,19 @@ final class DeletedVideoCheckTests: XCTestCase {
         XCTAssertNotEqual(DeletedVideoCheck.folderIdentity(root.path), before, "A new folder under the old name is another folder")
     }
 
+    func testOnlyFileWriteFlagsRefreshSearchWithoutWakingDeletionCheck() {
+        let file = kFSEventStreamEventFlagItemIsFile
+        let modified = kFSEventStreamEventFlagItemModified
+        let created = kFSEventStreamEventFlagItemCreated
+        let directory = kFSEventStreamEventFlagItemIsDir
+        let flags = FSEventStreamEventFlags(file | modified)
+        XCTAssertTrue(LibraryFolderWatcher.mayHaveWrittenFile(flags))
+        XCTAssertFalse(LibraryFolderWatcher.mayHaveRemovedFiles(flags))
+        XCTAssertTrue(LibraryFolderWatcher.mayHaveWrittenFile(FSEventStreamEventFlags(file | created)))
+        XCTAssertFalse(LibraryFolderWatcher.mayHaveWrittenFile(FSEventStreamEventFlags(directory | modified)))
+        XCTAssertFalse(LibraryFolderWatcher.mayHaveWrittenFile(FSEventStreamEventFlags(file | kFSEventStreamEventFlagItemRemoved)))
+    }
+
     func testOnlyRemovalsWakeTheCheck() {
         func flags(_ value: Int) -> FSEventStreamEventFlags { FSEventStreamEventFlags(value) }
         XCTAssertTrue(LibraryFolderWatcher.mayHaveRemovedFiles(flags(kFSEventStreamEventFlagItemRemoved)))

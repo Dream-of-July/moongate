@@ -269,14 +269,14 @@ enum DeletedVideoCheck {
 
 // MARK: - Watching the download folders
 
-/// Calls back when something inside the watched folders is removed or
-/// renamed, such as a video moved to the Trash in Finder. FSEvents watches
-/// the whole tree; its latency groups a burst of changes, and the caller
-/// waits a little longer before it looks.
+/// Watches the existing library folders for removals (Finder Trash) and
+/// separately tells search about individual files written in the same tree.
 @MainActor
 final class LibraryFolderWatcher {
+    @MainActor
     private final class Callback {
         let handler: @MainActor () -> Void
+        var filesWritten: (@MainActor (Set<String>) -> Void)?
         init(_ handler: @escaping @MainActor () -> Void) { self.handler = handler }
     }
 
@@ -286,6 +286,11 @@ final class LibraryFolderWatcher {
 
     init(onChange: @escaping @MainActor () -> Void) {
         callback = Callback(onChange)
+    }
+
+    var onFilesWritten: (@MainActor (Set<String>) -> Void)? {
+        get { callback.filesWritten }
+        set { callback.filesWritten = newValue }
     }
 
     deinit {
@@ -340,13 +345,31 @@ final class LibraryFolderWatcher {
         return flags & FSEventStreamEventFlags(removal) != 0
     }
 
-    private static let receive: FSEventStreamCallback = { _, info, count, _, flags, _ in
+    /// A write can refresh subtitle search, but must never run the
+    /// automatic deleted-video check. The search index decides path ownership.
+    nonisolated static func mayHaveWrittenFile(_ flags: FSEventStreamEventFlags) -> Bool {
+        let write = FSEventStreamEventFlags(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemModified)
+        let file = FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsFile)
+        return flags & write != 0 && flags & file != 0
+    }
+
+    private static let receive: FSEventStreamCallback = { _, info, count, rawPaths, flags, _ in
         guard let info else { return }
         let events = UnsafeBufferPointer(start: flags, count: count)
-        guard events.contains(where: LibraryFolderWatcher.mayHaveRemovedFiles) else { return }
+        let removal = events.contains(where: LibraryFolderWatcher.mayHaveRemovedFiles)
         let callback = Unmanaged<Callback>.fromOpaque(info).takeUnretainedValue()
+        // Without UseCFTypes, FSEvents' eventPaths is an array of C paths.
+        // Copy just changed file paths before the callback's buffers expire.
+        let eventPaths = rawPaths.assumingMemoryBound(to: UnsafePointer<CChar>?.self)
+        let written = Set(events.indices.compactMap { index -> String? in
+            guard LibraryFolderWatcher.mayHaveWrittenFile(events[index]), let path = eventPaths[index] else { return nil }
+            return String(validatingCString: path)
+        })
         // The stream delivers on the main queue.
-        MainActor.assumeIsolated { callback.handler() }
+        MainActor.assumeIsolated {
+            if removal { callback.handler() }
+            if !written.isEmpty { callback.filesWritten?(written) }
+        }
     }
 
     nonisolated private static func close(_ stream: FSEventStreamRef) {
