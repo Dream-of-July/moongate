@@ -28,6 +28,14 @@ struct MainTabs: View {
         .tabBarMinimizeBehavior(PlayerPresenter.shared.inBar != nil ||
             PlayerPresenter.shared.coversPage || PageTop.shared.isOpeningBar ? .never : .onScrollDown)
         .nowPlayingAccessory()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let notice = model.externalFirstPairingFeedback.homeNotice {
+                ExternalFirstPairingNotice(notice: notice)
+                    .id(notice.id)
+                    .padding(.horizontal, Theme.margin)
+                    .padding(.bottom, 8)
+            }
+        }
         .onChange(of: model.openedLibrary) { tab = 1 }
     }
 }
@@ -384,11 +392,16 @@ struct HomeView: View {
         .navigationBarTitleDisplayMode(hasHero ? .inline : .large)
         .browseChrome(showingAdd: $showingAdd, offlineNotice: !hasHero)
         .onAppear {
-            guard !welcomed else { return }
-            if model.pairing != nil || !model.items.isEmpty { welcomed = true }
-            else if model.pendingInvite == nil { guide = true }
+            if !welcomed, model.pairing == nil, model.items.isEmpty, model.pendingInvite == nil {
+                model.setWelcomePairingNoticeVisible(true)
+                guide = true
+            } else {
+                model.setWelcomePairingNoticeVisible(false)
+                if model.pairing != nil || !model.items.isEmpty { welcomed = true }
+            }
         }
         .sheet(isPresented: $guide, onDismiss: {
+            model.setWelcomePairingNoticeVisible(false)
             welcomed = true
             if addAfterGuide { addAfterGuide = false; showingAdd = true }
         }) {
