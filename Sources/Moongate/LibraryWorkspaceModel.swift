@@ -410,6 +410,9 @@ final class LibraryWorkspaceModel: ObservableObject {
     @Published private(set) var projectedItems: [LibraryProjectedItem] = []
     @Published private(set) var sidebarCounts: [LibraryFilter: Int] = [:]
     @Published private(set) var toast: Toast?
+    /// Each failed import remains available until dismissed, even if another
+    /// import finishes or a short notice arrives while the details are open.
+    @Published private(set) var pendingImportReceipts: [MacImportReceipt] = []
     @Published private(set) var selectedFiles = FileStatus()
     /// The player window's video's files (`playerItemID`).
     @Published private(set) var playerFiles = FileStatus()
@@ -1176,6 +1179,20 @@ final class LibraryWorkspaceModel: ObservableObject {
                 self.toast = nil
             }
         }
+    }
+
+    func presentImportReceipt(_ receipt: MacImportReceipt) {
+        // The banner follows the newest result. An open sheet holds its own
+        // receipt, so its content never changes underneath the reader.
+        pendingImportReceipts.insert(receipt, at: 0)
+        Self.announce(
+            CoreL10n.t(L.Import.newReceiptAnnouncement, receipt.summary(language: CoreL10n.language)),
+            style: .info
+        )
+    }
+
+    func dismissImportReceipt(_ id: MacImportReceipt.ID) {
+        pendingImportReceipts.removeAll { $0.id == id }
     }
 
     /// The notice never takes the keyboard focus, so VoiceOver has to be told.

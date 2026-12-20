@@ -432,14 +432,8 @@ enum LocalVideoImport {
 
     struct Outcome: Equatable {
         var imported: [UUID] = []
-        /// File name and reason, one per video that could not be imported.
-        var failed: [(name: String, reason: String)] = []
-
-        static func == (lhs: Outcome, rhs: Outcome) -> Bool {
-            lhs.imported == rhs.imported
-                && lhs.failed.map(\.name) == rhs.failed.map(\.name)
-                && lhs.failed.map(\.reason) == rhs.failed.map(\.reason)
-        }
+        /// A safe file name and a classified reason for each item not imported.
+        var failed: [MacImportReceipt.Failure] = []
     }
 
     /// Imports `videos` one by one: clone into `root`, record the item, and,
@@ -456,7 +450,7 @@ enum LocalVideoImport {
         queue: QueueManager
     ) async -> Outcome {
         var outcome = Outcome()
-        for video in videos {
+        for (offset, video) in videos.enumerated() {
             let folder = folder(for: video, root: root)
             var clone: URL?
             do {
@@ -492,7 +486,7 @@ enum LocalVideoImport {
             } catch {
                 // A clone the library does not list would be a stray copy.
                 if let clone { try? FileManager.default.removeItem(at: clone) }
-                outcome.failed.append((video.lastPathComponent, error.localizedDescription))
+                outcome.failed.append(.init(position: offset + 1, file: video, error: error))
             }
         }
         return outcome
