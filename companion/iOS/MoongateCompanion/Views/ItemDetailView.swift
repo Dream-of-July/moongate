@@ -756,6 +756,11 @@ struct TranscriptPage: View {
         .background { InfoBackdrop(item: item) }
         .navigationTitle(RemoteWording.transcriptTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                TranscriptSRTButton(title: item.title, subtitles: subtitles, mode: mode)
+            }
+        }
     }
 
     private func line(_ cue: RemoteCue) -> some View {
