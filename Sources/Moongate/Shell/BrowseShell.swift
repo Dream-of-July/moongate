@@ -23,8 +23,8 @@ struct BrowseShell: View {
     @State private var isDropTargeted = false
     /// Files from Finder are over the window; they are imported, not downloaded.
     @State private var isFileDropTargeted = false
-    /// The open add popover; a fresh one each time, so nothing is preselected.
-    @State private var addPopover: AddPopoverModel?
+    /// The add popover and its temporary native file picker.
+    @State private var addPresentation = AddPresentation()
     /// The home page is on for this window (`HomeSwitch`).
     private let homeEnabled = HomeSwitch.isOn
     /// Notices that arrived while a link was being read.
@@ -147,6 +147,13 @@ struct BrowseShell: View {
 
     /// File > Import Videos…: the system open panel, then the add popover.
     private func chooseVideosToImport() {
+        guard let owner = addPresentation.beginFilePicker() else { return }
+        // Let the toolbar popover close before attaching to the main window.
+        DispatchQueue.main.async { showImportPicker(ownedBy: owner) }
+    }
+
+    private func showImportPicker(ownedBy owner: UUID) {
+        guard addPresentation.ownsFilePicker(owner) else { return }
         let panel = NSOpenPanel()
         panel.title = localizer.t(L.Import.panelTitle)
         panel.prompt = localizer.t(L.Import.panelPrompt)
@@ -154,8 +161,9 @@ struct BrowseShell: View {
         panel.canChooseDirectories = false
         panel.allowedContentTypes = LocalVideoImport.openPanelTypes
         let handler: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK else { return }
-            presentImport(panel.urls)
+            let selection = response == .OK ? panel.urls : nil
+            // Restore the draft only after the native sheet gives up focus.
+            DispatchQueue.main.async { finishImportPicker(selection, ownedBy: owner) }
         }
         // The main window first: from ＋ the add popover, which held the
         // keyboard, may still be closing and would carry the panel away.
@@ -166,13 +174,28 @@ struct BrowseShell: View {
         }
     }
 
-    /// Files dropped or chosen: anything that is not a video is turned away
+    private func finishImportPicker(_ selection: [URL]?, ownedBy owner: UUID) {
+        let result = addPresentation.finishFilePicker(selection, ownedBy: owner, makeImport: makeImportPopover)
+        if let unreadable = result.unreadable {
+            workspace.showToast(localizer.t(L.Import.failed, unreadable.lastPathComponent), style: .warning)
+        } else {
+            workspace.rejectNonVideos(result.rejected)
+        }
+    }
+
+    private func makeImportPopover(_ videos: [URL]) -> AddPopoverModel {
+        AddPopoverModel(files: videos, recognition: workspace.importRecognition, settings: model.settings)
+    }
+
+    /// Files dropped: anything that is not a video is turned away
     /// in one line, and the videos wait in the add popover for a choice.
     private func presentImport(_ urls: [URL]) {
         let (videos, rejected) = LocalVideoImport.partition(urls)
         workspace.rejectNonVideos(rejected)
         guard !videos.isEmpty else { return }
-        addPopover = AddPopoverModel(files: videos, recognition: workspace.importRecognition, settings: model.settings)
+        if !addPresentation.offerPopover(makeImportPopover(videos), isFinderDrop: true), rejected.isEmpty {
+            workspace.showToast(localizer.t(L.Import.waitsForDraft))
+        }
     }
 
     private func receiveDroppedFiles(_ providers: [NSItemProvider]) -> Bool {
@@ -200,7 +223,17 @@ struct BrowseShell: View {
     }
 
     private var addIsPresented: Binding<Bool> {
-        Binding(get: { addPopover != nil }, set: { if !$0 { addPopover = nil } })
+        let owner = addPresentation.owner
+        return Binding(
+            get: { addPresentation.owner == owner && addPresentation.isPopoverPresented },
+            set: { if !$0 { dismissAddPopover(ownedBy: owner) } }
+        )
+    }
+
+    private func dismissAddPopover(ownedBy owner: UUID) {
+        guard addPresentation.dismissPopover(ownedBy: owner) else { return }
+        // Do not present the next popover during the previous one's dismissal.
+        DispatchQueue.main.async { addPresentation.offerDeferredPopoverIfIdle() }
     }
 
     /// The home page selects nothing and its toolbar has no inspector button,
@@ -215,20 +248,16 @@ struct BrowseShell: View {
 
     @ViewBuilder
     private func addContent() -> some View {
-        if let addPopover {
+        if let addPopover = addPresentation.popover {
+            let owner = addPresentation.owner
             AddPopover(
                 popover: addPopover, adds: adds, model: model,
                 importFiles: { files, configuration in
                     workspace.importVideos(files, configuration: configuration)
                 },
-                chooseFiles: {
-                    self.addPopover = nil
-                    // Once the popover is gone, so the open panel
-                    // hangs from the window itself.
-                    DispatchQueue.main.async { chooseVideosToImport() }
-                },
+                chooseFiles: chooseVideosToImport,
                 addOnline: { links in try await workspace.addStreamLinks(links) }
-            ) { self.addPopover = nil }
+            ) { dismissAddPopover(ownedBy: owner) }
                 .environmentObject(localizer)
         }
     }
@@ -237,13 +266,13 @@ struct BrowseShell: View {
     /// library's own "download again". Links come from `text`, or else from
     /// the clipboard. An open popover takes the new links instead.
     private func presentAdd(with text: String?) {
-        if let addPopover {
+        if let addPopover = addPresentation.popover, !addPresentation.isChoosingFiles {
             // ⌘N again while it is open: new links on the clipboard join it.
             if let text = text ?? model.clipboardLinksForNewDownload() { addPopover.append(text) }
             return
         }
         let links = ViewModel.extractURLs(from: text ?? model.clipboardLinksForNewDownload() ?? "")
-        addPopover = AddPopoverModel(links: links, settings: model.settings)
+        addPresentation.offerPopover(AddPopoverModel(links: links, settings: model.settings))
     }
 
     /// The Video menu's commands for the one link card selected, the same as

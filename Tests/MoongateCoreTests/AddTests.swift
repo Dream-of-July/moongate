@@ -95,6 +95,196 @@ final class AddTests: XCTestCase {
         XCTAssertTrue(AddPopoverModel(links: [], settings: settings, defaults: defaults).isEditingLinks)
     }
 
+    // MARK: Native file-picker handoff
+
+    func testNativePickerCancellationRestoresExactDraftWithoutSubmitting() throws {
+        let settings = configuredSettings()
+        let draft = AddPopoverModel(links: [], settings: settings, defaults: defaults)
+        draft.linkText = "  https://example.invalid/kept  \n未输入完的文字"
+        draft.saveVideo = false
+        draft.options.burnsIn = true
+        draft.options.resolution = .upTo720p
+        let options = draft.options
+        var presentation = AddPresentation(popover: draft)
+
+        let originalOwner = presentation.owner
+        let picker = try XCTUnwrap(presentation.beginFilePicker())
+        XCTAssertFalse(presentation.isPopoverPresented)
+        XCTAssertNil(presentation.beginFilePicker(), "Do not open a second native sheet.")
+        XCTAssertFalse(presentation.dismissPopover(ownedBy: originalOwner)) // Hiding it.
+        let report = presentation.finishFilePicker(nil, ownedBy: picker) { _ in
+            XCTFail("Cancel or Esc must not create an import.")
+            return draft
+        }
+        XCTAssertTrue(report.rejected.isEmpty)
+        XCTAssertNil(report.unreadable)
+        XCTAssertTrue(presentation.isPopoverPresented)
+        XCTAssertTrue(presentation.popover === draft)
+        XCTAssertEqual(presentation.popover?.linkText, "  https://example.invalid/kept  \n未输入完的文字")
+        XCTAssertEqual(presentation.popover?.options, options)
+        XCTAssertEqual(presentation.popover?.saveVideo, false)
+        XCTAssertEqual(presentation.popover?.isEditingLinks, true)
+        XCTAssertNil(presentation.popover?.choice, "Restoring an unsent draft must never submit it.")
+    }
+
+    func testNativePickerRejectsEmptyOrUnavailableSelectionsAndLeavesDraft() throws {
+        let settings = configuredSettings()
+        let draft = AddPopoverModel(links: ["https://example.invalid/kept"], settings: settings, defaults: defaults)
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mp4")
+        let notVideo = missing.deletingPathExtension().appendingPathExtension("txt")
+        var presentation = AddPresentation(popover: draft)
+
+        for files in [[], [notVideo], [missing]] {
+            let picker = try XCTUnwrap(presentation.beginFilePicker())
+            let report = presentation.finishFilePicker(files, ownedBy: picker) { _ in
+                XCTFail("An empty or unusable selection cannot replace a draft.")
+                return draft
+            }
+            XCTAssertEqual(report.rejected, files.contains(notVideo) ? [notVideo] : [])
+            XCTAssertEqual(report.unreadable, files.contains(missing) ? missing : nil)
+            XCTAssertTrue(presentation.isPopoverPresented)
+            XCTAssertTrue(presentation.popover === draft)
+            XCTAssertNil(draft.choice)
+        }
+
+        // No previous popover: File > Import Videos → Cancel stays closed.
+        XCTAssertTrue(presentation.dismissPopover(ownedBy: presentation.owner))
+        let picker = try XCTUnwrap(presentation.beginFilePicker())
+        _ = presentation.finishFilePicker(nil, ownedBy: picker) { _ in
+            XCTFail("A cancelled menu command must not open an add popover.")
+            return draft
+        }
+        XCTAssertFalse(presentation.isPopoverPresented)
+    }
+
+    func testNativePickerWithReadableFilesOnlyPreparesExplicitLocalImport() throws {
+        let settings = configuredSettings()
+        let draft = AddPopoverModel(links: ["https://example.invalid/old-draft"], settings: settings, defaults: defaults)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fixture = directory.appendingPathComponent("fixture.mp4")
+        try Data("readable file fixture, not decoded here".utf8).write(to: fixture)
+        let missing = directory.appendingPathComponent("missing.mov")
+        var presentation = AddPresentation(popover: draft)
+        let picker = try XCTUnwrap(presentation.beginFilePicker())
+        let report = presentation.finishFilePicker([fixture, missing, fixture], ownedBy: picker) { files in
+            AddPopoverModel(files: files, recognition: nil, settings: settings, defaults: defaults)
+        }
+        XCTAssertEqual(report.unreadable, missing)
+        XCTAssertTrue(report.rejected.isEmpty)
+        let next = try XCTUnwrap(presentation.popover)
+        XCTAssertTrue(presentation.isPopoverPresented)
+        XCTAssertEqual(next.files, [fixture])
+        XCTAssertTrue(next.links.isEmpty)
+        XCTAssertNil(next.choice, "The native panel only chooses files; it doesn't start an import.")
+        XCTAssertNil(draft.choice, "The old link was never submitted.")
+        next.options.subtitles = false
+        XCTAssertEqual(next.start(settings: settings), .importFiles([fixture], configuration: nil))
+    }
+
+    func testFinderDropFinishingDuringThePickerWaitsForRestoredLinkDraft() throws {
+        let settings = configuredSettings()
+        let draft = AddPopoverModel(links: [], settings: settings, defaults: defaults)
+        draft.linkText = "  https://example.invalid/keep-the-draft  "
+        draft.saveVideo = false
+        draft.options.burnsIn = true
+        let file = URL(fileURLWithPath: "/synthetic/Drop.mp4")
+        let drop = AddPopoverModel(files: [file], recognition: nil, settings: settings, defaults: defaults)
+        var presentation = AddPresentation(popover: draft)
+        let draftOwner = presentation.owner
+        let picker = try XCTUnwrap(presentation.beginFilePicker())
+        let hiddenOwner = presentation.owner
+
+        XCTAssertFalse(presentation.offerPopover(drop, isFinderDrop: true))
+        _ = presentation.finishFilePicker(nil, ownedBy: picker) { _ in
+            XCTFail("The native picker was cancelled, not an import.")
+            return drop
+        }
+        presentation.offerDeferredPopoverIfIdle()
+        XCTAssertTrue(presentation.popover === draft)
+        XCTAssertEqual(presentation.popover?.linkText, "  https://example.invalid/keep-the-draft  ")
+        XCTAssertEqual(presentation.popover?.saveVideo, false)
+        XCTAssertEqual(presentation.popover?.options.burnsIn, true)
+        XCTAssertFalse(presentation.dismissPopover(ownedBy: draftOwner))
+        XCTAssertFalse(presentation.dismissPopover(ownedBy: hiddenOwner))
+        XCTAssertNil(draft.choice, "Neither Cancel nor a late callback submits the link.")
+
+        XCTAssertTrue(presentation.dismissPopover(ownedBy: presentation.owner))
+        presentation.offerDeferredPopoverIfIdle()
+        XCTAssertTrue(presentation.popover === drop)
+        XCTAssertNil(drop.choice, "A deferred drop opens confirmation; it is not imported automatically.")
+    }
+
+    func testLateFinderDropAndStalePickerCannotReplaceTheCurrentDraft() throws {
+        let settings = configuredSettings()
+        let draft = AddPopoverModel(links: ["https://example.invalid/kept"], settings: settings, defaults: defaults)
+        let file = URL(fileURLWithPath: "/synthetic/Drop.mp4")
+        let drop = AddPopoverModel(files: [file], recognition: nil, settings: settings, defaults: defaults)
+        var presentation = AddPresentation(popover: draft)
+        let first = try XCTUnwrap(presentation.beginFilePicker())
+        _ = presentation.finishFilePicker(nil, ownedBy: first) { _ in drop }
+        XCTAssertFalse(presentation.offerPopover(drop, isFinderDrop: true), "A pending provider completing after Cancel should also wait.")
+        let second = try XCTUnwrap(presentation.beginFilePicker())
+        _ = presentation.finishFilePicker([file], ownedBy: first, isReadable: { _ in true }) { _ in
+            XCTFail("A stale native completion cannot make an import during another pick.")
+            return drop
+        }
+        XCTAssertTrue(presentation.ownsFilePicker(second))
+        _ = presentation.finishFilePicker(nil, ownedBy: second) { _ in drop }
+        XCTAssertTrue(presentation.popover === draft)
+    }
+
+    func testOrdinaryFinderDropsKeepTheFirstConfirmationAndPreserveArrivalOrder() {
+        let settings = configuredSettings()
+        func batch(_ name: String) -> AddPopoverModel {
+            AddPopoverModel(files: [URL(fileURLWithPath: "/synthetic/\(name).mov")], recognition: nil, settings: settings, defaults: defaults)
+        }
+        let (first, second, third) = (batch("first"), batch("second"), batch("third"))
+        var presentation = AddPresentation()
+        XCTAssertTrue(presentation.offerPopover(first, isFinderDrop: true))
+        XCTAssertTrue(presentation.isPopoverPresented)
+        let owner = presentation.owner
+        XCTAssertFalse(presentation.offerPopover(second, isFinderDrop: true))
+        XCTAssertTrue(presentation.popover === first, "A second Finder batch must not replace the first, even with the same presentation owner.")
+        XCTAssertTrue(presentation.dismissPopover(ownedBy: owner))
+        // The shell promotes on the next main-loop turn. A drop in that gap
+        // cannot jump ahead simply because no popover is currently visible.
+        XCTAssertFalse(presentation.offerPopover(third, isFinderDrop: true))
+        presentation.offerDeferredPopoverIfIdle()
+        XCTAssertTrue(presentation.popover === second)
+        XCTAssertTrue(presentation.dismissPopover(ownedBy: presentation.owner))
+        presentation.offerDeferredPopoverIfIdle()
+        XCTAssertTrue(presentation.popover === third)
+        XCTAssertNil(first.choice)
+        XCTAssertNil(second.choice)
+        XCTAssertNil(third.choice)
+    }
+
+    func testFinderDropWhileEditingKeepsTheExactUnsubmittedLinkAndOptions() {
+        let settings = configuredSettings()
+        let link = AddPopoverModel(links: [], settings: settings, defaults: defaults)
+        link.linkText = "  https://example.invalid/keep-the-draft  "
+        link.saveVideo = false
+        link.options.resolution = .upTo720p
+        let file = URL(fileURLWithPath: "/synthetic/Drop.mp4")
+        let drop = AddPopoverModel(files: [file], recognition: nil, settings: settings, defaults: defaults)
+        var presentation = AddPresentation(popover: link)
+        let owner = presentation.owner
+
+        XCTAssertFalse(presentation.offerPopover(drop, isFinderDrop: true))
+        XCTAssertEqual(presentation.owner, owner)
+        XCTAssertTrue(presentation.popover === link)
+        XCTAssertEqual(link.linkText, "  https://example.invalid/keep-the-draft  ")
+        XCTAssertFalse(link.saveVideo)
+        XCTAssertEqual(link.options.resolution, .upTo720p)
+        XCTAssertNil(link.choice)
+        XCTAssertTrue(presentation.dismissPopover(ownedBy: owner))
+        presentation.offerDeferredPopoverIfIdle()
+        XCTAssertTrue(presentation.popover === drop)
+        XCTAssertNil(drop.choice)
+    }
+
     // MARK: Remembered options
 
     func testThePanelStartsWithSeparateTranslatedSubtitlesAndRemembersWhatItShows() {

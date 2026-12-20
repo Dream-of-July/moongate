@@ -156,8 +156,7 @@ struct AddOptions: Equatable {
 
 // MARK: Popover
 
-/// One opening of the add popover. A new one is made every time; what it
-/// shows comes from its own remembered options.
+/// One add draft, which the native file picker can temporarily hide.
 @MainActor
 @Observable
 final class AddPopoverModel {
@@ -183,6 +182,8 @@ final class AddPopoverModel {
     let importRecognition: SubtitleSourceKind?
 
     var linkText: String
+    /// A per-draft choice, not a default for the next add popover.
+    var saveVideo = true
     /// Links that came with the popover are shown, not edited, so number keys
     /// pick a choice straight away.
     var isEditingLinks: Bool
