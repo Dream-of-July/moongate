@@ -3,6 +3,7 @@ name: Beta 3 iPhone build
 on:
   pull_request:
     branches:
+      - master
       - beta3/integration
     paths:
       - 'companion/**'
@@ -45,6 +46,7 @@ jobs:
           persist-credentials: false
 
       - name: Compile normal companion without signing
+        id: compile
         timeout-minutes: 22
         shell: bash
         run: |
@@ -71,6 +73,7 @@ jobs:
           printf 'MOONGATE_IOS_SMOKE_DERIVED=%s\n' "$derived" >> "$GITHUB_ENV"
 
       - name: Run companion core and speech-asset XCTest regressions
+        id: core_tests
         timeout-minutes: 12
         shell: bash
         run: |
@@ -184,6 +187,7 @@ jobs:
           xcrun simctl delete "$sim"
 
       - name: Assert normal kept-video playback on a second fresh simulator
+        id: kept_playback
         timeout-minutes: 8
         shell: bash
         env:
@@ -409,6 +413,7 @@ jobs:
         run: *seeded_ui_run
 
       - name: Assert normal full-screen rotation on the prepared simulator
+        id: rotation
         if: ${{ !cancelled() && steps.rotation_setup.outcome == 'success' }}
         timeout-minutes: 7
         shell: bash
@@ -424,3 +429,22 @@ jobs:
         env:
           MOONGATE_IOS_SEEDED_CASE: rotation
         run: *seeded_ui_cleanup
+
+      - name: Require all unsigned iPhone test coverage
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          COMPILE: ${{ steps.compile.outcome }}
+          CORE: ${{ steps.core_tests.outcome }}
+          STARTUP: ${{ steps.startup.outcome }}
+          PLAYBACK: ${{ steps.kept_playback.outcome }}
+          ROTATION_SETUP: ${{ steps.rotation_setup.outcome }}
+          ROTATION: ${{ steps.rotation.outcome }}
+        run: |
+          set -euo pipefail
+          for check in COMPILE CORE STARTUP PLAYBACK ROTATION_SETUP ROTATION; do
+            if [[ "${!check}" != success ]]; then
+              printf 'Required iPhone coverage %s did not complete: %s\n' "$check" "${!check}" >&2
+              exit 1
+            fi
+          done
