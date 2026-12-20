@@ -381,7 +381,9 @@ struct AddLinkSheet: View {
     }
 
     private func confirmStep(_ paid: PaidConfirmation) -> some View {
-        List {
+        let availability = paidAddAvailability
+        let current = confirmation?.id == paid.id
+        return List {
             // Who is paid, written over the steps it does.
             Section {
                 ForEach(paid.steps, id: \.self) { step in
@@ -405,20 +407,74 @@ struct AddLinkSheet: View {
         .safeAreaBar(edge: .bottom) {
             // Same size, told apart by style: the white one is the yes.
             VStack(spacing: 10) {
+                paidConnectionNotice(availability, for: paid)
                 if let message { footnote(message) }
-                Button { start(.confirmPaid) } label: {
+                Button { performPaidAction(.confirm, draftID: paid.id) } label: {
                     busyLabel("确认并添加", busy: sending == .confirmPaid)
                 }
                 .buttonStyle(ActionCapsuleStyle(kind: .prominent))
-                Button { start(.videoOnly) } label: {
+                .disabled(!availability.allows(.confirm, sending: sending != nil, currentDraft: current))
+                Button { performPaidAction(.videoOnly, draftID: paid.id) } label: {
                     busyLabel(paid.steps.contains(.translation) ? "不翻译，只下载视频" : "只下载视频", busy: sending == .videoOnly)
                 }
                 .buttonStyle(ActionCapsuleStyle(kind: .plain))
+                .disabled(!availability.allows(.videoOnly, sending: sending != nil, currentDraft: current))
             }
             .frame(maxWidth: Theme.maxButtonWidth)
-            .disabled(sending != nil || !model.can(.add))
             .padding(.horizontal, Theme.margin)
             .padding(.vertical, 8)
+        }
+        .onChange(of: availability) { previous, current in
+            guard confirmation?.id == paid.id, UIAccessibility.isVoiceOverRunning,
+                  let announcement = current.announcement(after: previous) else { return }
+            UIAccessibility.post(notification: .announcement, argument: announcement)
+        }
+    }
+
+    private var paidAddAvailability: PaidAddAvailability {
+        let link: PaidAddAvailability.Link
+        switch model.link {
+        case .unpaired: link = .unpaired
+        case .connecting: link = .connecting
+        case .offline:
+            link = .offline(paired: model.pairing != nil, retrying: model.isRetrying,
+                            needsPhoneUpdate: !model.canRetry)
+        case .online: link = .online(supportsAdd: model.can(.add))
+        }
+        return PaidAddAvailability(link: link)
+    }
+
+    @ViewBuilder private func paidConnectionNotice(_ availability: PaidAddAvailability, for paid: PaidConfirmation) -> some View {
+        if let text = availability.message {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                Text(text)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("add.paid.connectionStatus")
+                if availability.allows(.reconnect, sending: sending != nil, currentDraft: confirmation?.id == paid.id) {
+                    Button("重新连接 Mac") { performPaidAction(.reconnect, draftID: paid.id) }
+                        .buttonStyle(ActionCapsuleStyle(kind: .plain, compact: true))
+                        .accessibilityHint("只连接 Mac，不添加视频")
+                        .accessibilityIdentifier("add.paid.reconnect")
+                }
+            }
+        }
+    }
+
+    private func performPaidAction(_ action: PaidAddAvailability.Action, draftID: UUID) {
+        // State may change between drawing and tapping a button. A past
+        // preview's action may not confirm a replacement preview.
+        guard paidAddAvailability.allows(action, sending: sending != nil,
+                                         currentDraft: confirmation?.id == draftID) else { return }
+        switch action {
+        case .reconnect: model.connect()
+        case .confirm: start(.confirmPaid)
+        case .videoOnly: start(.videoOnly)
         }
     }
 
