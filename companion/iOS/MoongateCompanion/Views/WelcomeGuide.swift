@@ -22,7 +22,7 @@ struct WelcomeGuide: View {
                         .font(.title3).foregroundStyle(.secondary).padding(.top, 6)
                     VStack(alignment: .leading, spacing: 25) {
                         step("link", "粘贴视频链接", "点首页右上角的 ＋，添加视频。")
-                        step("captions.bubble", "选择字幕", "可看原文或用系统翻译。在线翻译会先确认费用。")
+                        step("captions.bubble", "选择字幕", "原文或系统翻译。在线翻译先确认费用。")
                         step("play.rectangle.on.rectangle", "在资料库播放", "在线观看无需配对。下载视频时再连接 Mac。")
                     }
                     .padding(.vertical, 36)
