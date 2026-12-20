@@ -473,13 +473,10 @@ private struct HomeCard: View {
         CoverCell(card: card, isSelected: isFocused, isEmphasized: true,
                   showsDoneStatus: false, showsProgress: showsProgress) { buttons }
             .contentShape(.rect)
-            // VoiceOver: pressing does what a click does; the buttons that show
-            // on hover, and the video's page, are actions, never out of reach.
+            // The default VoiceOver press follows the same play-or-details
+            // route as a click or Return. Don't offer a second Play action.
             .accessibilityAction { open(card.id) }
             .accessibilityActions {
-                if canPlay {
-                    Button(localizer.t(L.Library.play)) { play(card.id) }
-                }
                 if card.link == nil, card.showsWatchedProgress {
                     Button(localizer.t(L.Library.playFromBeginning)) { playFromBeginning(card.id) }
                 }

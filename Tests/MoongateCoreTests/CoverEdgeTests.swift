@@ -92,6 +92,21 @@ final class CoverEdgeTests: XCTestCase {
         XCTAssertTrue(strip.contains("Text(timeLeft)"))
     }
 
+    func testHomeCardKeepsOneDirectAccessibilityActivation() throws {
+        let home = try source("Home/HomeView.swift")
+        let card = try XCTUnwrap(home.range(of: "private struct HomeCard: View"))
+        let controls = try XCTUnwrap(home.range(of: "private var buttons: some View", range: card.upperBound..<home.endIndex))
+        let cardBody = home[card.upperBound..<controls.lowerBound]
+        XCTAssertEqual(cardBody.components(separatedBy: ".accessibilityAction { open(card.id) }").count - 1, 1)
+        XCTAssertFalse(cardBody.contains("Button(localizer.t(L.Library.play))"),
+                       "VoiceOver's default press already follows the card's normal open/resume route")
+        XCTAssertTrue(cardBody.contains("Button(localizer.t(L.Library.playFromBeginning)) { playFromBeginning(card.id) }"))
+        XCTAssertTrue(cardBody.contains("Button(localizer.t(L.Library.viewDetails)) { showDetail(card.id) }"))
+        XCTAssertTrue(cardBody.contains(".onTapGesture { open(card.id) }"))
+        XCTAssertTrue(home[controls.upperBound...].contains(#"systemImage: "play.fill""#),
+                      "Keep the visible hover Play button")
+    }
+
     /// As on Apple TV: only 继续观看 says where a video was left. The grid,
     /// the library and the other shelves show the picture and the title.
     func testOnlyContinueWatchingDrawsWhereItWasLeft() throws {
