@@ -33,6 +33,11 @@ final class AppModel {
     @ObservationIgnored private var savePairingEpoch = UUID()
     private(set) var host: HelloReply?
     private(set) var library: LibrarySnapshot?
+    private var libraryLoad = LibraryLoadState()
+    var libraryPhase: LibraryLoadState.Phase { libraryLoad.phase }
+    var libraryUnavailable: Bool { isOnline && libraryPhase == .failed }
+    var libraryNeedsRetry: Bool { libraryUnavailable || (isOnline && libraryPhase == .stale) }
+    var libraryIsReading: Bool { libraryLoad.isReading }
     private let downloadActivity = DownloadActivity()
     private(set) var tasks: [RemoteTask] = [] {
         didSet { downloadActivity.sync(tasks) }
@@ -79,11 +84,6 @@ final class AppModel {
     @ObservationIgnored private var taskGreetingDeadline: Task<Void, Never>?
     @ObservationIgnored private var routeTask: Task<Void, Never>?
     @ObservationIgnored private var libraryTask: Task<Void, Never>?
-    /// A refetch after the Mac said the library changed. It runs beside the
-    /// events loop so task progress keeps arriving meanwhile.
-    @ObservationIgnored private var refreshTask: Task<Void, Never>?
-    @ObservationIgnored private var refreshAgain = false
-    @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private var checkTask: Task<Void, Never>?
     @ObservationIgnored private var retryDelay = AppModel.firstRetry
     /// The attempt now talking to the network, if any (not one waiting to retry).
@@ -114,6 +114,7 @@ final class AppModel {
         pairing = stored
         library = stored == nil ? nil : LibraryCache.load()
         link = stored == nil ? .unpaired : .connecting
+        libraryLoad.reset(cachedRevision: library?.revision)
         // The bridge must know the files before the first play, which can
         // come before the fresh library does.
         if let library { bridge.update(files: library.items.flatMap(\.files)) }
@@ -306,6 +307,7 @@ final class AppModel {
     }
 
     private func adopt(_ client: RemoteClient, hello: HelloReply) {
+        cancelLibraryRead()
         if self.client !== client {
             let changedHost = self.client.map { $0.hostID != client.hostID } ?? false
             self.client?.close()
@@ -327,7 +329,7 @@ final class AppModel {
         isOnLan = false
         startEvents(client)
         startRouteWatch(client)
-        startLibraryLoad(client)
+        startLibraryRead(.connected)
         joinLan(client)
     }
 
@@ -356,8 +358,7 @@ final class AppModel {
         connectTask?.cancel()
         stopEvents()
         routeTask?.cancel()
-        libraryTask?.cancel()
-        cancelRefresh()
+        cancelLibraryRead()
         checkTask?.cancel()
         noteRoute(nil)
         tasks = []
@@ -401,7 +402,7 @@ final class AppModel {
                     guard !Task.isCancelled, self.client === client else { return }
                     switch event {
                     case let .library(revision):
-                        if revision != library?.revision { refreshSoon() }
+                        startLibraryRead(.revision(revision))
                     case let .tasks(list):
                         taskSnapshotClient = client
                         taskFeed = .current
@@ -468,50 +469,42 @@ final class AppModel {
         if new?.kind != route?.kind { route = new }
     }
 
-    /// Fetches the library for a fresh link. A failure here keeps the link
-    /// (playback and tasks still work) and only the fetch is tried again.
-    private func startLibraryLoad(_ client: RemoteClient) {
-        libraryTask?.cancel()
-        libraryTask = Task {
-            var wait = Self.firstRetry
-            while !Task.isCancelled, self.client === client {
-                if (try? await refreshLibrary()) != nil { return }
-                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
-                wait = min(wait * 2, Self.longestRetry)
+    /// All entry points share one bounded RPC, separate from connection and playback.
+    @discardableResult
+    private func startLibraryRead(_ trigger: LibraryLoadState.Trigger) -> Task<Void, Never>? {
+        guard isOnline, !isForgetting, let client, let flight = libraryLoad.begin(trigger) else { return nil }
+        let epoch = savePairingEpoch
+        let task = Task {
+            let snapshot = try? await client.library()
+            guard !Task.isCancelled, self.client === client, self.savePairingEpoch == epoch,
+                  let completion = libraryLoad.complete(flight, revision: snapshot?.revision) else { return }
+            libraryTask = nil
+            if let snapshot { applyLibrary(snapshot, from: client) }
+            if let revision = completion.nextRevision {
+                startLibraryRead(snapshot == nil ? .followingFailure(revision) : .revision(revision))
             }
         }
+        libraryTask = task
+        return task
     }
 
-    /// One refetch at a time; a change announced while one runs gets one
-    /// more after it.
-    private func refreshSoon() {
-        guard refreshTask == nil else {
-            refreshAgain = true
-            return
-        }
-        refreshGeneration += 1
-        let generation = refreshGeneration
-        refreshTask = Task {
-            repeat {
-                refreshAgain = false
-                try? await refreshLibrary()
-            } while refreshAgain && !Task.isCancelled
-            if refreshGeneration == generation { refreshTask = nil }
-        }
+    private func cancelLibraryRead() {
+        libraryTask?.cancel()
+        libraryTask = nil
+        libraryLoad.reset(cachedRevision: library?.revision)
     }
 
-    private func cancelRefresh() {
-        refreshTask?.cancel()
-        refreshTask = nil
-        refreshAgain = false
-        refreshGeneration += 1
+    func retryLibrary() {
+        guard libraryNeedsRetry else { return }
+        startLibraryRead(.user)
     }
 
-    func refreshLibrary() async throws {
-        guard let client else { return }
-        let snapshot = try await client.library()
-        // The Mac may have been forgotten or swapped while this was in flight.
-        guard self.client === client else { return }
+    func refreshLibrary() async {
+        let task = startLibraryRead(.user) ?? libraryTask
+        await task?.value
+    }
+
+    private func applyLibrary(_ snapshot: LibrarySnapshot, from client: RemoteClient) {
         bridge.update(files: snapshot.items.flatMap(\.files))
         defer { syncMinutes() }
         guard snapshot != library else { return }
@@ -609,6 +602,7 @@ final class AppModel {
     func forgetMac() {
         guard !isForgetting else { return }
         isForgetting = true
+        cancelLibraryRead()
         let client = self.client
         Task {
             // Tell the Mac when it is there, but never keep the person
@@ -625,8 +619,7 @@ final class AppModel {
         connectTask?.cancel()
         stopEvents()
         routeTask?.cancel()
-        libraryTask?.cancel()
-        cancelRefresh()
+        cancelLibraryRead()
         checkTask?.cancel()
         client?.close()
         client = nil
@@ -640,6 +633,7 @@ final class AppModel {
             // `pairing` already gone and keeps what the first one kept.
             if let pairing { StoredPairing.previousHostID = pairing.hostID }
             library = nil
+            libraryLoad.reset(cachedRevision: nil)
             bridge.update(files: [])
         } else {
             // The person's own 解除配对: nothing about that Mac stays.
@@ -663,6 +657,7 @@ final class AppModel {
     private func clearMacData() {
         LibraryCache.clear()
         library = nil
+        cancelLibraryRead()
         covers.clearAll()
         positions.clearAll()
         bridge.update(files: [])
