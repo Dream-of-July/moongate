@@ -22,6 +22,38 @@ enum DownloadsFolder {
         return URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
     }
 
+    enum RevealDecision: Equatable {
+        case show(URL)
+        case defaultUnavailable
+        case chosenUnavailable
+    }
+
+    /// Finder shows the recorded location only. Never validate a choice
+    /// (which can create it) or resolve a fallback intended for new work.
+    static func revealDecision(
+        for settings: AppSettings,
+        defaultURL: URL = DownloadsFolder.defaultURL,
+        fileManager: FileManager = .default
+    ) -> RevealDecision {
+        let directory: URL
+        let unavailable: RevealDecision
+        if let path = settings.downloadsFolderPath {
+            guard path.hasPrefix("/") else { return .chosenUnavailable }
+            directory = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+            unavailable = .chosenUnavailable
+        } else {
+            directory = defaultURL
+            unavailable = .defaultUnavailable
+        }
+
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: directory.path, isDirectory: &isDirectory),
+              isDirectory.boolValue, fileManager.isReadableFile(atPath: directory.path) else {
+            return unavailable
+        }
+        return .show(directory)
+    }
+
     /// What to store for a chosen folder: nil when it is the default one, so
     /// choosing the default again leaves the settings file as it was.
     static func storedPath(for folder: URL, defaultURL: URL = DownloadsFolder.defaultURL) -> String? {

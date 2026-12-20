@@ -102,11 +102,17 @@ extension SettingsView {
     }
 
     private func revealDownloadsFolder() {
-        let directory: URL = draftDownloadsFolder
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        #if canImport(AppKit)
-        NSWorkspace.shared.activateFileViewerSelecting([directory])
-        #endif
+        switch DownloadsFolder.revealDecision(for: draft) {
+        case .show(let directory):
+            downloadsFolderProblem = nil
+            #if canImport(AppKit)
+            NSWorkspace.shared.activateFileViewerSelecting([directory])
+            #endif
+        case .defaultUnavailable:
+            downloadsFolderProblem = localizer.t(L.Settings.downloadsFolderDefaultUnavailable)
+        case .chosenUnavailable:
+            downloadsFolderProblem = localizer.t(L.Settings.downloadsFolderChosenUnavailable)
+        }
     }
 
     // MARK: 下载组件

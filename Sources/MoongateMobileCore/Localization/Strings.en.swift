@@ -225,6 +225,8 @@ extension LocalizationTables {
         L.Settings.downloadsFolderRestoreDefault: "Restore Default",
         L.Settings.downloadsFolderChoose: "Choose",
         L.Settings.downloadsFolderFooter: "Affects only later downloads. Existing videos stay where they are.",
+        L.Settings.downloadsFolderDefaultUnavailable: "The default download folder is unavailable.",
+        L.Settings.downloadsFolderChosenUnavailable: "This folder is unavailable. Reconnect the drive or choose another location.",
         L.Settings.downloadsFolderCannotCreate: "Couldn’t create this folder. Choose another location.",
         L.Settings.downloadsFolderNotAFolder: "Choose a folder.",
         L.Settings.downloadsFolderNotWritable: "Moongate can’t write to this folder. Choose another location.",

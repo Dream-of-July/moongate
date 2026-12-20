@@ -250,6 +250,8 @@ public enum L {
         public static let downloadsFolderRestoreDefault = "L.Settings.DownloadsFolderRestoreDefault"
         public static let downloadsFolderChoose = "L.Settings.DownloadsFolderChoose"
         public static let downloadsFolderFooter = "L.Settings.DownloadsFolderFooter"
+        public static let downloadsFolderDefaultUnavailable = "L.Settings.DownloadsFolderDefaultUnavailable"
+        public static let downloadsFolderChosenUnavailable = "L.Settings.DownloadsFolderChosenUnavailable"
         public static let downloadsFolderCannotCreate = "L.Settings.DownloadsFolderCannotCreate"
         public static let downloadsFolderNotAFolder = "L.Settings.DownloadsFolderNotAFolder"
         public static let downloadsFolderNotWritable = "L.Settings.DownloadsFolderNotWritable"

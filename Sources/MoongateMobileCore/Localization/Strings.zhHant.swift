@@ -226,6 +226,8 @@ extension LocalizationTables {
         L.Settings.downloadsFolderRestoreDefault: "恢復預設",
         L.Settings.downloadsFolderChoose: "選取",
         L.Settings.downloadsFolderFooter: "只影響之後的下載，已有影片不移動。",
+        L.Settings.downloadsFolderDefaultUnavailable: "預設下載檔案夾無法使用。",
+        L.Settings.downloadsFolderChosenUnavailable: "這個檔案夾無法使用。請重新連接磁碟，或更換位置。",
         L.Settings.downloadsFolderCannotCreate: "沒能建立這個檔案夾，請換一個位置。",
         L.Settings.downloadsFolderNotAFolder: "請選擇一個檔案夾。",
         L.Settings.downloadsFolderNotWritable: "月之門沒辦法寫入這個檔案夾，請換一個位置。",
