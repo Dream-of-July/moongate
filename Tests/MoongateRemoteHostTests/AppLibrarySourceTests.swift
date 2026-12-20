@@ -161,6 +161,66 @@ final class AppLibrarySourceTests: XCTestCase {
         XCTAssertEqual(bridge.submitted, [[link]])
     }
 
+    func testAddReplyUsesTheMacQueueAdmissionRatherThanEchoingNewTasks() async throws {
+        bridge.plan = translatingPlan(Fixture.apple())
+        let links = ["https://example.com/active", "https://example.com/fresh", "https://example.com/retry"]
+        bridge.addAdmissions = zip(links, [HostAddAdmission.Disposition.alreadyQueued, .added, .retried])
+            .map { .init(link: $0.0, disposition: $0.1) }
+        let reply = try await source.add(AddRequest(links: links, output: .videoOnly, targetLanguage: nil), device: Fixture.device)
+        XCTAssertEqual(reply.admissions, bridge.addAdmissions)
+        XCTAssertEqual(reply.started, links, "Legacy clients can still decode the prior aggregate")
+        XCTAssertEqual(reply.outcome(for: links[0]), .admitted(.alreadyQueued))
+        XCTAssertFalse(reply.confirmedWholeSubmission(links))
+        XCTAssertEqual(bridge.submitted, [links])
+    }
+
+    func testAllDuplicatesNeedNoPaidPromptButLaterIntakeStillRequiresIt() async throws {
+        bridge.plan = translatingPlan(Fixture.deepSeek())
+        bridge.activeAddLinks = [link]
+        let request = AddRequest(links: [link], output: .subtitleFile, targetLanguage: "zh-Hans")
+        let duplicatePreview = try await source.previewAdd(request, device: Fixture.device)
+        XCTAssertTrue(duplicatePreview.paidSteps.isEmpty)
+        XCTAssertEqual(duplicatePreview.queuedLinks, [link])
+        XCTAssertTrue(duplicatePreview.linksNeedingSubmission.isEmpty)
+        let duplicate = try await source.add(request, device: Fixture.device)
+        XCTAssertEqual(duplicate.outcome(for: link), .admitted(.alreadyQueued))
+        XCTAssertTrue(bridge.submitted.isEmpty)
+
+        bridge.activeAddLinks = []
+        let code = await failureCode { _ = try await self.source.add(request, device: Fixture.device) }
+        XCTAssertEqual(code, .needsPaidConfirmation)
+        XCTAssertTrue(bridge.submitted.isEmpty)
+    }
+
+    func testMixedDuplicateRetainsItsOutcomeWhenFreshLinkCannotRun() async throws {
+        let duplicate = "https://example.com/active"
+        bridge.activeAddLinks = [duplicate]
+        let request = AddRequest(links: [duplicate, link], output: .subtitleFile, targetLanguage: "zh-Hans")
+
+        let preview = try await source.previewAdd(request, device: Fixture.device)
+        XCTAssertEqual(preview.queuedLinks, [duplicate])
+        XCTAssertTrue(preview.linksNeedingSubmission.isEmpty)
+        XCTAssertEqual(preview.rejected.map(\.link), [link])
+        let reply = try await source.add(request, device: Fixture.device)
+        XCTAssertEqual(reply.outcome(for: duplicate), .admitted(.alreadyQueued))
+        XCTAssertEqual(reply.rejected.map(\.link), [link])
+        XCTAssertTrue(bridge.submitted.isEmpty)
+
+        bridge.plan = translatingPlan(Fixture.deepSeek())
+        let paid = try await source.previewAdd(request, device: Fixture.device)
+        XCTAssertEqual(paid.links, [duplicate, link], "Legacy clients retain accepted/no-op aggregate")
+        XCTAssertEqual(paid.linksNeedingSubmission, [link], "The fee is for the unresolved candidate only")
+        XCTAssertEqual(paid.paidSteps, [.translation])
+        let refused = await failureCode { _ = try await self.source.add(request, device: Fixture.device) }
+        XCTAssertEqual(refused, .needsPaidConfirmation)
+        XCTAssertTrue(bridge.submitted.isEmpty)
+        let confirmed = request.confirming(paid.paidSteps, service: paid.paidService, excluding: [])
+        let mixed = try await source.add(confirmed, device: Fixture.device)
+        XCTAssertEqual(mixed.outcome(for: duplicate), .admitted(.alreadyQueued))
+        XCTAssertEqual(mixed.outcome(for: link), .admitted(.added))
+        XCTAssertEqual(bridge.submitted, [[link]])
+    }
+
     func testAnAddTheMacCannotRunIsRejectedNotAdded() async throws {
         var plan = translatingPlan(Fixture.deepSeek())
         plan.setupProblem = "翻译服务还没设置好"

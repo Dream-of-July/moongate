@@ -1,5 +1,8 @@
 import Foundation
 import MoongateCore
+import MoongateRemoteCore
+
+public typealias HostAddAdmission = AddReply.Admission
 
 /// What the phone host needs from the Moongate app, and nothing more. The app's
 /// models (queue, library workspace, add queue) are internal to the app target,
@@ -63,10 +66,12 @@ public protocol RemoteAppBridge: AnyObject {
     /// how long a phone waits for it.
     func prepareSubtitlesForPhone(itemID: UUID) async
 
-    /// Hands links to the app's own add queue (parsing, de-duplication and
-    /// the format choice stay the app's). False when the queue is not ready.
-    @discardableResult
-    func submitAdd(links: [String], choice: HostAddChoice) -> Bool
+    /// Read-only exact links from this input already active in this Mac.
+    func queuedAddLinks(in links: [String]) -> Set<String>
+
+    /// Hands links to the app's own add queue and returns its synchronous
+    /// admission decisions. Nil when the queue is not ready.
+    func submitAdd(links: [String], choice: HostAddChoice) -> [HostAddAdmission]?
 
     /// Runs one task control. The host has checked the paid and attention
     /// rules in the same main-actor turn; the app checks them again: resume
@@ -409,6 +414,8 @@ public enum HostQueueAction: String, Sendable, Equatable, CaseIterable {
 }
 
 extension RemoteAppBridge {
+    public func queuedAddLinks(in links: [String]) -> Set<String> { [] }
+
     public func summarySettings(confirmed: Bool) -> AppSettings { addDefaults().settings }
 
     public func resolveSummaryService(_ offer: VideoSummaryOffer) async throws -> AppSettings {

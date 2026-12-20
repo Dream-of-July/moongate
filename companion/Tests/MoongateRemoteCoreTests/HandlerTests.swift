@@ -8,6 +8,7 @@ final class FakeSource: RemoteHostSource, @unchecked Sendable {
     var paid: [AddPreview.PaidStep] = []
     var tasks: [String: RemoteTask] = [:]
     var added: [AddRequest] = []
+    var addAdmissions: [AddReply.Admission]?
     var controls: [ControlRequest] = []
 
     func librarySnapshot() async throws -> LibrarySnapshot { LibrarySnapshot(revision: "r1", items: []) }
@@ -24,7 +25,7 @@ final class FakeSource: RemoteHostSource, @unchecked Sendable {
     }
     func add(_ request: AddRequest, device: PairedDevice) async throws -> AddReply {
         added.append(request)
-        return AddReply(started: request.links)
+        return AddReply(started: request.links, admissions: addAdmissions)
     }
     func control(_ request: ControlRequest, device: PairedDevice) async throws { controls.append(request) }
     func task(id: String) async -> RemoteTask? { tasks[id] }
@@ -174,6 +175,25 @@ final class HandlerTests: XCTestCase {
             return XCTFail("add")
         }
         XCTAssertEqual(source.added.count, 1)
+    }
+
+    func testMixedAddKeepsRejectedInputAndExactAdmissionsWithoutAnotherQueueCall() async throws {
+        await pairPhone()
+        let queued = "https://example.com/Queued", fresh = "https://example.com/queued", invalid = "ftp://example.com/no"
+        source.addAdmissions = [.init(link: queued, disposition: .alreadyQueued), .init(link: fresh, disposition: .added)]
+        let request = AddRequest(links: [queued, invalid, fresh, " \(queued) "], output: .videoOnly, targetLanguage: nil)
+        guard case let .json(previewData) = await handler.handle(.previewAdd(request), from: "phone") else { return XCTFail("preview") }
+        let preview = try RemoteJSON.decoder.decode(AddPreview.self, from: previewData)
+        XCTAssertEqual(preview.links, [queued, fresh])
+        XCTAssertEqual(preview.rejected.map(\.link), [invalid])
+        XCTAssertTrue(source.added.isEmpty)
+        guard case let .json(data) = await handler.handle(.add(request), from: "phone") else { return XCTFail("add") }
+        let reply = try RemoteJSON.decoder.decode(AddReply.self, from: data)
+        XCTAssertEqual(reply.outcome(for: queued), .admitted(.alreadyQueued))
+        XCTAssertEqual(reply.outcome(for: fresh), .admitted(.added))
+        XCTAssertEqual(reply.outcome(for: invalid), .rejected("不是可添加的网页链接"))
+        XCTAssertFalse(reply.confirmedWholeSubmission([queued, fresh, invalid]))
+        XCTAssertEqual(source.added.map(\.links), [[queued, fresh]])
     }
 
     func testResumeNeverApprovesPayment() async {

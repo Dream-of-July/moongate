@@ -294,6 +294,10 @@ final class AddTests: XCTestCase {
         while release == nil { await Task.yield() }
         XCTAssertEqual(adds.inFlight.count, 2, "One being read, one waiting")
         XCTAssertEqual(adds.inFlight.map(\.state), [.waiting, .resolving], "Newest first, as on the cards")
+        let before = adds.entries
+        let duplicates = adds.add(["https://example.com/slow", "https://example.com/next"], configuration: QueuedProcessingConfiguration())
+        XCTAssertEqual(duplicates.map(\.admission), [.alreadyQueued, .alreadyQueued])
+        XCTAssertEqual(adds.entries, before, "Admission does not recreate the pending or resolving entry")
         let localizer = Localizer(language: .en)
         XCTAssertEqual(adds.cards(in: .home, searching: "", localizer: localizer).count, 2)
         XCTAssertTrue(adds.cards(in: .completed, searching: "", localizer: localizer).isEmpty,
@@ -360,10 +364,51 @@ final class AddTests: XCTestCase {
             isBusy: { false },
             cancelCurrent: {}
         )
-        adds.add(["https://example.com/a", "https://example.com/a"], configuration: QueuedProcessingConfiguration())
-        adds.add(["https://example.com/a"], configuration: QueuedProcessingConfiguration())
+        let first = adds.add(["https://example.com/a", "https://example.com/a"], configuration: QueuedProcessingConfiguration())
+        let repeated = adds.add(["https://example.com/a"], configuration: QueuedProcessingConfiguration())
+        XCTAssertEqual(first.map(\.admission), [.added, .alreadyQueued])
+        XCTAssertEqual(repeated.map(\.admission), [.alreadyQueued])
         await adds.waitUntilIdle()
         XCTAssertEqual(attempts, 1)
+    }
+
+    func testASecondAddRetriesOnlyTheFailedLinkAndReportsNewLinksSeparately() async throws {
+        let link = "https://example.com/failed"
+        var reads: [String] = []
+        let queue = AddQueue(submit: { url, _ in
+            reads.append(url)
+            if url == link && reads.count == 1 {
+                return NewDownloadResult(issues: [
+                    NewDownloadIssue(url: url, host: "", reason: "Offline", kind: .network, recovery: .retry, keepsLink: true)
+                ])
+            }
+            return NewDownloadResult(startedCount: 1)
+        }, isBusy: { false }, cancelCurrent: {})
+        queue.add([link], configuration: QueuedProcessingConfiguration())
+        await queue.waitUntilIdle()
+        let failedID = try XCTUnwrap(queue.entries.first?.id)
+        let fresh = "https://example.com/Fresh"
+        let result = queue.add([link, fresh, link, fresh.lowercased()], configuration: QueuedProcessingConfiguration())
+        XCTAssertEqual(result.map(\.admission), [.retried, .added, .alreadyQueued, .added], "Case-distinct paths stay distinct")
+        XCTAssertFalse(queue.contains(failedID))
+        await queue.waitUntilIdle()
+        XCTAssertEqual(reads, [link, link, fresh, fresh.lowercased()])
+    }
+
+    func testExactLiveIntakeDoesNotAddAgainAndUnknownPipelineStaysPending() async {
+        let original = "https://example.com/Original"
+        let unresolved = "https://example.com/original"
+        var read: [String] = []
+        let queue = AddQueue(
+            submit: { link, _ in read.append(link); return NewDownloadResult(startedCount: 1) },
+            isBusy: { false }, cancelCurrent: {}
+        )
+        let active = AddQueue.ActiveIntake(links: [original], includesUntrackedJobs: true)
+        let result = queue.add([original, unresolved], configuration: QueuedProcessingConfiguration(), active: active)
+        XCTAssertEqual(result.map(\.admission), [.alreadyQueued, .pendingResolution])
+        XCTAssertEqual(queue.entries.map(\.link), [unresolved])
+        await queue.waitUntilIdle()
+        XCTAssertEqual(read, [unresolved])
     }
 
     func testABusyReaderIsWaitedForInsteadOfFailing() async {

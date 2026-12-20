@@ -1347,7 +1347,8 @@ final class ViewModel: ObservableObject {
                     settings: currentSettings,
                     libraryItemID: libraryItemID,
                     libraryVersionID: libraryVersionID,
-                    startImmediately: true
+                    startImmediately: true,
+                    submittedLink: urlString
                 )
                 // 队列因识别能力缺失拒绝启动时，条目会停在「待开始」：把它说出来，而不是什么都不发生。
                 if let queued = queue.items.first(where: { $0.id == queueID }), queued.isDeferredDraft {

@@ -186,11 +186,15 @@ public final class RemoteRequestHandler: Sendable {
 
         case let .previewAdd(add):
             try require(.add)
-            return try json(try await source.previewAdd(try validated(add), device: device))
+            let input = try validated(add)
+            var preview = try await source.previewAdd(input.request, device: device)
+            preview.rejected += input.rejected
+            return try json(preview)
 
         case let .add(add):
             try require(.add)
-            let add = try validated(add)
+            let input = try validated(add)
+            let add = input.request
             // Never trust the phone's flag alone: ask what would be paid now,
             // with the Mac's settings at this moment.
             let preview = try await source.previewAdd(add, device: device)
@@ -200,7 +204,9 @@ public final class RemoteRequestHandler: Sendable {
             if !add.covers(preview) {
                 throw RemoteFailure(.needsPaidConfirmation, "这次可能产生费用，需要在手机上单独确认")
             }
-            return try json(try await source.add(add, device: device))
+            var reply = try await source.add(add, device: device)
+            reply.rejected += input.rejected
+            return try json(reply)
 
         case let .control(control):
             try require(.control)
@@ -301,20 +307,25 @@ public final class RemoteRequestHandler: Sendable {
         }
     }
 
-    /// http(s) links only, at most 50, trimmed and de-duplicated in order.
-    func validated(_ request: AddRequest) throws -> AddRequest {
-        var seen = Set<String>(), links: [String] = []
+    /// http(s) links only, at most 50 admitted for processing. Keep a
+    /// reason for input the existing normalisation would have dropped.
+    private func validated(_ request: AddRequest) throws -> (request: AddRequest, rejected: [Rejection]) {
+        var seen = Set<String>(), links: [String] = [], rejected: [Rejection] = []
         for raw in request.links {
             let link = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard seen.insert(link).inserted else { continue }
             guard let url = URL(string: link), let scheme = url.scheme?.lowercased(),
-                  scheme == "http" || scheme == "https", url.host?.isEmpty == false else { continue }
-            if seen.insert(link).inserted { links.append(link) }
+                  scheme == "http" || scheme == "https", url.host?.isEmpty == false else {
+                rejected.append(Rejection(link: link, reason: "不是可添加的网页链接"))
+                continue
+            }
+            links.append(link)
         }
         guard !links.isEmpty else { throw RemoteFailure(.badRequest, "没有可以添加的链接") }
         guard links.count <= 50 else { throw RemoteFailure(.badRequest, "一次最多添加 50 个链接") }
         var out = request
         out.links = links
-        return out
+        return (out, rejected)
     }
 
     private func validated(itemID: String) throws -> String {
