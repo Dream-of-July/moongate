@@ -35,5 +35,11 @@ in a canonical `/private/tmp/moongate-ios-kept.XXXXXXXX` run directory.
   and explicit Simulator UUID; a skip is not a pass. Screenshots are of this
   synthetic stock interface only.
 
+The portrait tests pause the kept sample using its central Pause action and
+verify Play is offered before opening More. The initial recorded popover was
+correct but the short playback ended during XCTest's idle wait and dismissed
+it before the row query. This precondition does not replace the exact-one
+menu row, reader title, or archive/empty-state checks.
+
 The tests never request generation. Native drawer motion and hide/wake are #15,
 not dependencies of these summary entry checks.

@@ -40,9 +40,12 @@ struct ItemDetailView: View {
         guard let route = summaryCitationRoute, let docked, let track = route.selectedTrack(on: docked) else { return nil }
         return (docked, track, route)
     }
-    @State private var showingSummary = false
+    private struct SummaryPresentation: Identifiable {
+        let id = UUID()
+        let archiveSelection: SummaryArchiveSelection
+    }
+    @State private var summaryPresentation: SummaryPresentation?
     @State private var summaryCitationRoute: PlayerSummaryCaptionRoute?
-    @State private var summaryArchiveSelection: SummaryArchiveSelection?
     private enum PendingSummaryJump {
         case unlinked(itemID: String, seconds: Double)
         case cited(itemID: String, anchor: RemoteSummary.ReadingJump, route: PlayerSummaryCaptionRoute)
@@ -169,15 +172,16 @@ struct ItemDetailView: View {
         // it comes up as a full-height sheet over it: the info sheet keeps
         // the height it opened at, and pushed there it stayed that low.
         .navigationDestination(isPresented: pushesTranscript) { transcriptPage(item) }
-        .sheet(isPresented: $showingSummary, onDismiss: {
+        // Present the frozen capture in the item binding. A separate Boolean
+        // opened an empty modal if the first builder still saw the nil capture.
+        .sheet(item: $summaryPresentation, onDismiss: {
             summaryCitationRoute = nil
-            summaryArchiveSelection = nil
             if let pending = summarySeek {
                 summarySeek = nil
                 finishSummaryJump(pending, item: item)
             }
-        }) {
-            if let summaryArchiveSelection { summarySheet(item, archiveSelection: summaryArchiveSelection) }
+        }) { presentation in
+            summarySheet(item, archiveSelection: presentation.archiveSelection)
         }
         .sheet(isPresented: sheetsTranscript) {
             NavigationStack {
@@ -211,14 +215,14 @@ struct ItemDetailView: View {
     }
 
     private func openSummary(_ item: RemoteItem) {
-        guard !showingSummary else { return }
+        guard summaryPresentation == nil else { return }
         // A same-ID replacement after the sheet opens may not supply its archive.
         let player = docked
-        summaryArchiveSelection = SummaryArchiveSelection(model: model, item: player?.item ?? item, playing: player?.file)
+        let archiveSelection = SummaryArchiveSelection(model: model, item: player?.item ?? item, playing: player?.file)
         summaryCitationRoute = player.flatMap { current in
             PlayerSummaryCaptionRoute(current, track: current.subtitles, owner: .docked)
         }
-        showingSummary = true
+        summaryPresentation = SummaryPresentation(archiveSelection: archiveSelection)
     }
 
     private func stageSummaryJump(_ anchor: RemoteSummary.ReadingJump, itemID: String) {
@@ -230,7 +234,7 @@ struct ItemDetailView: View {
                   let cue = anchor.verifiedCitation(in: track), route.destination(cue, on: current) != nil else { return }
             summarySeek = .cited(itemID: itemID, anchor: anchor, route: route)
         }
-        showingSummary = false
+        summaryPresentation = nil
     }
 
     private func finishSummaryJump(_ pending: PendingSummaryJump, item: RemoteItem) {

@@ -151,6 +151,29 @@ final class StartupSmokeTests: XCTestCase {
         let bounds = try XCTUnwrap(portraitFrame)
         XCTAssertFalse(app.buttons["AI 总结"].exists, "AI 总结 must not be a large direct player action.")
 
+        // The normal menu can stay open while XCUITest waits for the app to
+        // idle. End-of-video then closes this short kept fixture before any
+        // menu row is queried. Pause through the real full-player control.
+        func isFullPlayerTransport(_ element: XCUIElement) -> Bool {
+            guard element.exists, element.isEnabled, element.isHittable else { return false }
+            let frame = element.frame
+            return bounds.contains(frame) && frame.minY > collapse.frame.maxY
+                && abs(frame.midX - bounds.midX) < 24 && frame.width >= 40 && frame.height >= 40
+        }
+        var pause: XCUIElement?
+        XCTAssertTrue(Self.eventually(for: 6) {
+            let visible = playerWindow.buttons.matching(NSPredicate(format: "label == %@", "暂停"))
+                .allElementsBoundByAccessibilityElement.filter(isFullPlayerTransport)
+            guard visible.count == 1 else { return false }
+            pause = visible.first
+            return true
+        }, "The active portrait player must expose one central Pause action.")
+        try XCTUnwrap(pause).tap()
+        XCTAssertTrue(Self.eventually(for: 6) {
+            collapse.isHittable && playerWindow.buttons.matching(NSPredicate(format: "label == %@", "播放"))
+                .allElementsBoundByAccessibilityElement.filter(isFullPlayerTransport).count == 1
+        }, "Pause must keep this full player mounted with a central Play action.")
+
         let handleBottom = collapse.frame.maxY
         // More lives in the heading, outside the animated transport drawer.
         // Reading the transport clock or a Back snapshot here can choose an
