@@ -769,6 +769,7 @@ extension LocalizationTables {
         L.Import.rejectedOne: "“%@” isn’t a video and wasn’t imported.",
         L.Import.rejectedSeveral: "%d files aren’t videos and weren’t imported.",
         L.Import.failed: "“%@” couldn’t be imported.",
+        L.Import.waitsForDraft: "Review dropped videos after closing this add panel.",
         L.Import.imported: "Imported “%@”",
         L.Import.importedCount: "Imported %d videos",
         L.Import.videoOnly: "Import Video Only",

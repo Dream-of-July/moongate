@@ -769,6 +769,7 @@ extension LocalizationTables {
         L.Import.rejectedOne: "“%@”不是视频，没有导入。",
         L.Import.rejectedSeveral: "%d 个文件不是视频，没有导入。",
         L.Import.failed: "“%@”没能导入。",
+        L.Import.waitsForDraft: "关闭当前添加面板后，可确认导入拖入的视频。",
         L.Import.imported: "已导入“%@”",
         L.Import.importedCount: "已导入 %d 个视频",
         L.Import.videoOnly: "只导入视频",

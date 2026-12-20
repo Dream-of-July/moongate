@@ -770,6 +770,7 @@ extension LocalizationTables {
         L.Import.rejectedOne: "「%@」不是影片，沒有匯入。",
         L.Import.rejectedSeveral: "%d 個檔案不是影片，沒有匯入。",
         L.Import.failed: "「%@」沒能匯入。",
+        L.Import.waitsForDraft: "關閉目前的新增面板後，可確認匯入拖入的影片。",
         L.Import.imported: "已匯入「%@」",
         L.Import.importedCount: "已匯入 %d 個影片",
         L.Import.videoOnly: "只匯入影片",

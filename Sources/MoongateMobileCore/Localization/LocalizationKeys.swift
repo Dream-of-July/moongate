@@ -870,6 +870,7 @@ public enum L {
         public static let videoOnly = "L.Import.VideoOnly"
         public static let dropToImport = "L.Import.DropToImport"
         public static let fromMac = "L.Import.FromMac"
+        public static let waitsForDraft = "L.Import.WaitsForDraft"
     }
     public enum Export {
         public static let menu = "L.Export.Menu"
