@@ -32,7 +32,7 @@ struct PairingView: View {
             VStack(spacing: Theme.sectionSpacing) {
                 header
                 viewfinder
-                if let message = pasteMessage ?? model.pairingMessage {
+                if !model.isPairing, let message = pasteMessage ?? model.pairingMessage {
                     Text(message)
                         .font(.callout)
                         .foregroundStyle(.red)
@@ -81,25 +81,27 @@ struct PairingView: View {
     }
 
     @ViewBuilder private var viewfinder: some View {
-        switch camera {
-        case .ready:
+        switch (camera, model.isPairing) {
+        case (.ready, _):
             QRScanner(isPaused: model.isPairing) { model.pair(with: $0) }
                 .frame(maxWidth: Self.viewfinderWidth)
                 .aspectRatio(1, contentMode: .fit)
                 .clipShape(.rect(cornerRadius: Self.viewfinderRadius))
+                .accessibilityLabel("二维码扫描框")
+                .accessibilityHidden(model.isPairing)
                 .overlay {
                     if model.isPairing {
                         RoundedRectangle(cornerRadius: Self.viewfinderRadius).fill(.black.opacity(0.45))
-                        ProgressView()
-                            .controlSize(.large)
+                        pairingProgress
+                            .foregroundStyle(.white)
                             .tint(.white)
-                            .accessibilityLabel("正在配对")
                     }
                 }
-                .accessibilityLabel("二维码扫描框")
-        case .asking:
+        case (_, true):
+            placeholder { pairingProgress }
+        case (.asking, false):
             placeholder { ProgressView() }
-        case .denied:
+        case (.denied, false):
             placeholder {
                 ContentUnavailableView {
                     Label("允许使用相机后才能扫码", systemImage: "camera")
@@ -110,7 +112,7 @@ struct PairingView: View {
                     .primaryButton()
                 }
             }
-        case .unavailable:
+        case (.unavailable, false):
             placeholder {
                 // Pasting is the only way in then, so it says what to paste;
                 // "拷贝配对链接" is the Mac's own button.
@@ -121,6 +123,21 @@ struct PairingView: View {
                 )
             }
         }
+    }
+
+    private var pairingProgress: some View {
+        VStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.large)
+                .accessibilityHidden(true)
+            Text("正在连接 Mac")
+                .font(.callout)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding()
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("pairing.connecting")
     }
 
     /// Holds the viewfinder's place, and grows when large text needs room.
@@ -153,8 +170,8 @@ struct PairingView: View {
     }
 
     private func paste(_ strings: [String]) {
-        let candidates = strings.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        guard let link = candidates.first(where: { PairingInvite(url: $0) != nil }) else {
+        guard !model.isPairing else { return }
+        guard let link = PairingInvite.firstPastedURL(in: strings) else {
             pasteMessage = "剪贴板里没有配对链接"
             return
         }

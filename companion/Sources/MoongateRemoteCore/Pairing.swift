@@ -26,6 +26,13 @@ public struct PairingInvite: Codable, Equatable, Sendable {
         return "\(Self.scheme)://pair?d=" + Base64URL.encode(data)
     }
 
+    /// Select a URL from values explicitly supplied by the system Paste button.
+    /// This is parsing only; the app still checks expiry before opening a connection.
+    public static func firstPastedURL(in values: [String]) -> String? {
+        values.lazy.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { PairingInvite(url: $0) != nil }
+    }
+
     public init?(url text: String) {
         guard let comps = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
               comps.scheme == Self.scheme, comps.host == "pair",
