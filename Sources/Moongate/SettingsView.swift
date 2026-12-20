@@ -80,6 +80,9 @@ struct SettingsView: View {
     @State var voiceFailure = false
     @State var draft = AppSettings()
     @State var settingsDraftCoordinator = SettingsDraftCoordinator()
+    /// The last live value merged into this editor; unrelated external edits stay live.
+    @State private var draftBaseline = AppSettings()
+    private var draftSaveFailed: Bool { model.settingsDraftRecovery.hasFailure }
     @State var selectedPane: SettingsPane? = .general
     /// 上次看的那一页，跟着窗口场景存（不进 settings.json）。打开时跳转请求优先。
     @SceneStorage("settings.selectedPane") private var lastPaneID: String = SettingsPane.general.rawValue
@@ -195,6 +198,7 @@ struct SettingsView: View {
                 absorbExternalSettingsChange(from: oldValue, to: newValue)
             }
             .onChange(of: draft.appLanguage) {
+                // Preview interface language in the editor; service settings still require a successful save.
                 let language = AppLanguage(rawValue: draft.appLanguage) ?? .auto
                 localizer.setLanguage(language)
                 // The system translation status line is worded by the core: switch it now
@@ -209,12 +213,11 @@ struct SettingsView: View {
                 refreshDraftRuntimeReadiness()
             }
             .onChange(of: selectedPane) {
-                // 保存失败的提示属于刚才那一页的修改；换页就收起。先收起再落盘：
-                // 换页这一次保存要是又失败，提示得留着，不能被马上抹掉。
-                model.settingsNotice = nil
+                // A pending draft belongs to the editor, not to the tab it was edited in.
+                if !draftSaveFailed { model.settingsNotice = nil }
                 // 换分区也算离开了凭证输入框：把被凭证改动暂停的保存一并落盘。
                 if settingsDraftCoordinator.requiresExplicitCommit {
-                    _ = commitDraftImmediately()
+                    commitDraftOnNavigation()
                 }
                 if let selectedPane {
                     lastPaneID = selectedPane.rawValue
@@ -234,7 +237,10 @@ struct SettingsView: View {
                 }
                 // 打开设置即补齐凭证，使密钥输入框反映已保存的状态、连接检查可用。
                 model.hydrateCredentials()
-                draft = sanitizeRemovedRecognitionExpertSettings(model.settings)
+                draftBaseline = sanitizeRemovedRecognitionExpertSettings(model.settings)
+                draft = sanitizeRemovedRecognitionExpertSettings(
+                    model.settingsDraftRecovery.editorValue(current: draftBaseline)
+                )
                 // 先回到上次那一页，再让跳转请求（「设置翻译…」等）覆盖它。
                 selectedPane = SettingsPane(rawValue: lastPaneID) ?? .general
                 applyPendingSettingsPane()
@@ -265,7 +271,11 @@ struct SettingsView: View {
                 draftRuntimeReadinessTask?.cancel()
                 // 识别文件的下载不随窗口结束：关掉设置后继续下完，只有「取消下载」会停。
                 localRecognitionDownload.detach()
-                // 关闭窗口是一个明确的提交动作，也会把被凭证修改暂停的普通保存安全落盘。
+                // Closing commits fresh edits. Don't silently retry a previously failed
+                // draft just because the user looked at it again and closed Settings.
+                let live = sanitizeRemovedRecognitionExpertSettings(model.settings)
+                let held = model.settingsDraftRecovery.editorValue(current: live)
+                if draftSaveFailed, candidateDraft(draft, onto: live) == held { return }
                 if commitDraftImmediately(), let queueID = pendingCloudRecognitionTaskID {
                     _ = model.refreshQueuedCloudRecognitionCapability(id: queueID)
                     pendingCloudRecognitionTaskID = nil
@@ -316,9 +326,13 @@ struct SettingsView: View {
     func recordDraftChange(from oldValue: AppSettings, to newValue: AppSettings) {
         let sanitized = sanitizeRemovedRecognitionExpertSettings(newValue)
         // 从 model.settings 同步进草稿的值不是用户修改，绝不能因此把钥匙串里的凭证再写一遍。
-        guard model.settings != sanitized else { return }
+        guard !draftSaveFailed else { return }
+        guard model.settings != sanitized else {
+            settingsDraftCoordinator.discardPendingEdits()
+            return
+        }
         settingsDraftCoordinator.record(draftChangeKind(from: oldValue, to: newValue)) {
-            persistDraft(newValue)
+            persistDraft(draft)
         }
     }
 
@@ -335,15 +349,28 @@ struct SettingsView: View {
     /// 仅在 coordinator 调度或用户明确动作时把草稿写回 model.settings 并持久化。
     @discardableResult
     func persistDraft(_ newValue: AppSettings) -> Bool {
-        let sanitized = sanitizeRemovedRecognitionExpertSettings(newValue)
-        guard model.settings != sanitized else { return true }
-        model.settings = sanitized
-        return model.saveSettings()
+        let live = sanitizeRemovedRecognitionExpertSettings(model.settings)
+        let candidate = candidateDraft(newValue, onto: live)
+        let saved = model.saveSettingsDraft(candidate)
+        draftBaseline = saved ? candidate : live
+        if draft != candidate { draft = candidate }
+        return saved
+    }
+
+    private func candidateDraft(_ value: AppSettings, onto live: AppSettings) -> AppSettings {
+        let edited = sanitizeRemovedRecognitionExpertSettings(value)
+        return SettingsDraftSnapshot(baseline: draftBaseline, edited: edited).rebased(onto: live)
     }
 
     @discardableResult
     func commitDraftImmediately() -> Bool {
         settingsDraftCoordinator.commitImmediately {
+            persistDraft(draft)
+        }
+    }
+
+    func commitDraftOnNavigation() {
+        settingsDraftCoordinator.commitOnNavigation(hasFailedDraft: draftSaveFailed) {
             persistDraft(draft)
         }
     }
@@ -355,74 +382,29 @@ struct SettingsView: View {
         return sanitized
     }
 
-    /// 设置窗口开着时，主窗口也会写设置（记住上次的下载选项、找到识别组件、完成欢迎页）。
-    /// 把这些改动并进草稿，否则下一次保存会用旧草稿把它们盖回去。
-    func absorbExternalSettingsChange(from oldValue: AppSettings, to newValue: AppSettings) {
+    /// Keep live changes to fields the editor has not modified, even if a
+    /// publisher update arrives after the editor already rebased for Save.
+    func absorbExternalSettingsChange(from _: AppSettings, to newValue: AppSettings) {
         let incoming = sanitizeRemovedRecognitionExpertSettings(newValue)
-        let current = sanitizeRemovedRecognitionExpertSettings(draft)
-        guard current != incoming else { return }
-        if current == sanitizeRemovedRecognitionExpertSettings(oldValue) {
-            // 草稿里没有未保存的修改：直接跟上。
-            draft = incoming
-            return
-        }
-        draft = Self.mergingExternalChange(into: draft, from: oldValue, to: newValue)
+        guard incoming != draftBaseline else { return }
+        let edited = sanitizeRemovedRecognitionExpertSettings(draft)
+        draft = Self.mergingExternalChange(into: edited, from: draftBaseline, to: incoming)
+        draftBaseline = incoming
     }
 
-    /// 草稿里还有未保存的修改时，只接收主窗口会写的那几项，其余保持用户正在编辑的值。
     static func mergingExternalChange(
         into draft: AppSettings,
         from oldValue: AppSettings,
         to newValue: AppSettings
     ) -> AppSettings {
-        var merged = draft
-        if oldValue.lastSubtitleMode != newValue.lastSubtitleMode {
-            merged.lastSubtitleMode = newValue.lastSubtitleMode
-        }
-        if oldValue.lastSubtitleLangs != newValue.lastSubtitleLangs {
-            merged.lastSubtitleLangs = newValue.lastSubtitleLangs
-        }
-        if oldValue.lastPrimarySubtitleTrackID != newValue.lastPrimarySubtitleTrackID {
-            merged.lastPrimarySubtitleTrackID = newValue.lastPrimarySubtitleTrackID
-        }
-        if oldValue.lastOutputFormat != newValue.lastOutputFormat {
-            merged.lastOutputFormat = newValue.lastOutputFormat
-        }
-        if oldValue.lastPreferHDR != newValue.lastPreferHDR {
-            merged.lastPreferHDR = newValue.lastPreferHDR
-        }
-        if oldValue.localASRRuntimePath != newValue.localASRRuntimePath {
-            merged.localASRRuntimePath = newValue.localASRRuntimePath
-        }
-        // 主窗口的本机识别面板（从任务打开）会启用识别、换模型。
-        if oldValue.localASRModelID != newValue.localASRModelID {
-            merged.localASRModelID = newValue.localASRModelID
-        }
-        if oldValue.localASRModelPath != newValue.localASRModelPath {
-            merged.localASRModelPath = newValue.localASRModelPath
-        }
-        if oldValue.localASREnabled != newValue.localASREnabled {
-            merged.localASREnabled = newValue.localASREnabled
-        }
-        if oldValue.subtitleRecognitionMode != newValue.subtitleRecognitionMode {
-            merged.subtitleRecognitionMode = newValue.subtitleRecognitionMode
-        }
-        if oldValue.onboardingCompleted != newValue.onboardingCompleted {
-            merged.onboardingCompleted = newValue.onboardingCompleted
-        }
-        if oldValue.appLanguage != newValue.appLanguage {
-            merged.appLanguage = newValue.appLanguage
-        }
-        if oldValue.translationTargetLanguage != newValue.translationTargetLanguage {
-            merged.translationTargetLanguage = newValue.translationTargetLanguage
-        }
-        if oldValue.translationEngine != newValue.translationEngine {
-            merged.translationEngine = newValue.translationEngine
-        }
-        if oldValue.translationFollowsDefault != newValue.translationFollowsDefault {
-            merged.translationFollowsDefault = newValue.translationFollowsDefault
-        }
-        return merged
+        SettingsDraftSnapshot(baseline: oldValue, edited: draft).rebased(onto: newValue)
+    }
+
+    private func discardFailedDraft() {
+        settingsDraftCoordinator.discardPendingEdits()
+        model.discardFailedSettingsDraft()
+        draftBaseline = sanitizeRemovedRecognitionExpertSettings(model.settings)
+        draft = draftBaseline
     }
 
     // MARK: - 分区
@@ -468,10 +450,10 @@ struct SettingsView: View {
     }
 
     /// 只有一种消息：设置没能保存。别的问题都写在出错的那一段里，成功不另说。
-    /// 可以关掉，换页也会收起。
+    /// A failed draft keeps Retry across tabs; unrelated notices can be closed.
     @ViewBuilder
     private var settingsNoticeBar: some View {
-        if let notice = model.settingsNotice {
+        if let notice = draftSaveFailed ? localizer.t(L.Settings.saveFailed) : model.settingsNotice {
             HStack(spacing: Spacing.md) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
@@ -480,15 +462,22 @@ struct SettingsView: View {
                     .font(.callout)
                     .lineLimit(2)
                 Spacer()
-                Button {
-                    model.settingsNotice = nil
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
+                if draftSaveFailed {
+                    Button(localizer.t(L.Settings.discardDraft), role: .destructive) { discardFailedDraft() }
+                        .buttonStyle(.borderless)
+                    Button(localizer.t(L.Common.retry)) { _ = commitDraftImmediately() }
+                        .buttonStyle(.bordered)
+                } else {
+                    Button {
+                        model.settingsNotice = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(localizer.t(L.Common.close))
+                    .help(localizer.t(L.Common.close))
                 }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(localizer.t(L.Common.close))
-                .help(localizer.t(L.Common.close))
             }
             .padding(.horizontal, Spacing.xl)
             .padding(.vertical, Spacing.md)

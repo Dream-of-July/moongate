@@ -132,6 +132,7 @@ public enum L {
         public static let appleActionRefreshHelp = "L.Settings.AppleActionRefreshHelp"
         public static let appleActionOpenLanguageSettingsHelp = "L.Settings.AppleActionOpenLanguageSettingsHelp"
         public static let saveFailed = "L.Settings.SaveFailed"
+        public static let discardDraft = "L.Settings.DiscardDraft"
         public static let completionSound = "L.Settings.CompletionSound"
         public static let localASRSection = "L.Settings.LocalASRSection"
         public static let subtitleRecognitionMode = "L.Settings.SubtitleRecognitionMode"

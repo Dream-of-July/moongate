@@ -93,6 +93,7 @@ extension LocalizationTables {
         L.Settings.appleActionRefreshHelp: "重新檢查系統翻譯是否可用",
         L.Settings.appleActionOpenLanguageSettingsHelp: "在系統設定裡下載語言",
         L.Settings.saveFailed: "設定沒能儲存，請再試一次。",
+        L.Settings.discardDraft: "捨棄草稿",
         L.Settings.localRecognitionFailedOther: "下載沒有完成，請再試一次。",
         L.Settings.localRecognitionFailedSpace: "這台 Mac 的空間不夠，騰出空間後再試一次。",
         L.Settings.localRecognitionFailedNetwork: "連不上網路，檢查網路後再試一次。",

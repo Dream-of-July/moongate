@@ -1,4 +1,5 @@
 import Foundation
+import MoongateCore
 
 /// Settings persistence is deliberately scheduled behind an abstraction so UI typing can be
 /// tested without waiting on wall-clock time.
@@ -93,6 +94,19 @@ final class SettingsDraftCoordinator {
         return didPersist
     }
 
+    /// Tab changes and focus loss can submit a first edit, but a recovery
+    /// write needs a deliberate action once the editor is offering Retry.
+    @discardableResult
+    func commitOnNavigation(hasFailedDraft: Bool, _ persist: Persistence) -> Bool {
+        guard !hasFailedDraft else { return false }
+        return commitImmediately(persist)
+    }
+
+    func discardPendingEdits() {
+        cancelPendingPersistence()
+        requiresExplicitCommit = false
+    }
+
     func cancelPendingPersistence() {
         generation &+= 1
         scheduledWork?.cancel()
@@ -110,4 +124,116 @@ final class SettingsDraftCoordinator {
             _ = persist()
         }
     }
+}
+
+
+/// Three-way rebase, entirely in memory. An editor field wins only if the
+/// person changed it; all other fields keep the newest application value.
+struct SettingsDraftSnapshot: Equatable {
+    let baseline: AppSettings
+    let edited: AppSettings
+
+    func rebased(onto current: AppSettings) -> AppSettings {
+        guard current != baseline else { return edited }
+        guard edited != baseline else { return current }
+        var result = current
+        func retainDraftEdit<Value: Equatable>(_ key: WritableKeyPath<AppSettings, Value>) {
+            if edited[keyPath: key] != baseline[keyPath: key] {
+                result[keyPath: key] = edited[keyPath: key]
+            }
+        }
+        retainDraftEdit(\.translationProvider)
+        retainDraftEdit(\.translationEngine)
+        retainDraftEdit(\.translationBaseURL)
+        retainDraftEdit(\.translationModel)
+        retainDraftEdit(\.translationAuthToken)
+        retainDraftEdit(\.aiEngine)
+        retainDraftEdit(\.aiBaseURL)
+        retainDraftEdit(\.aiModel)
+        retainDraftEdit(\.aiAuthToken)
+        retainDraftEdit(\.translationFollowsDefault)
+        retainDraftEdit(\.summaryFollowsDefault)
+        retainDraftEdit(\.summaryEngine)
+        retainDraftEdit(\.summaryBaseURL)
+        retainDraftEdit(\.summaryModel)
+        retainDraftEdit(\.summaryAuthToken)
+        retainDraftEdit(\.subtitleStyle)
+        retainDraftEdit(\.subtitleFontScale)
+        retainDraftEdit(\.subtitlePosition)
+        retainDraftEdit(\.subtitleColor)
+        retainDraftEdit(\.maxBurnHeight)
+        retainDraftEdit(\.maxConcurrentDownloads)
+        retainDraftEdit(\.maxConcurrentBurns)
+        retainDraftEdit(\.encodeBackend)
+        retainDraftEdit(\.burnAlwaysH264)
+        retainDraftEdit(\.lastSubtitleMode)
+        retainDraftEdit(\.lastSubtitleLangs)
+        retainDraftEdit(\.lastPrimarySubtitleTrackID)
+        retainDraftEdit(\.lastOutputFormat)
+        retainDraftEdit(\.lastPreferHDR)
+        retainDraftEdit(\.defaultDownloadResolution)
+        retainDraftEdit(\.downloadPrefersPlayableFormat)
+        retainDraftEdit(\.appLanguage)
+        retainDraftEdit(\.translationTargetLanguage)
+        retainDraftEdit(\.preferredSourceLanguage)
+        retainDraftEdit(\.subtitleRecognitionMode)
+        retainDraftEdit(\.localRecognitionQuality)
+        retainDraftEdit(\.onboardingCompleted)
+        retainDraftEdit(\.smartTranslationPromptsEnabled)
+        retainDraftEdit(\.localASREnabled)
+        retainDraftEdit(\.localASRRuntimePath)
+        retainDraftEdit(\.localASRModelPath)
+        retainDraftEdit(\.distinguishVoices)
+        retainDraftEdit(\.localASRModelID)
+        retainDraftEdit(\.localASRPreciseModeEnabled)
+        retainDraftEdit(\.localASRSidecarRuntimePath)
+        retainDraftEdit(\.localASRSidecarModelPath)
+        retainDraftEdit(\.localASRVADModelPath)
+        retainDraftEdit(\.cloudASREnabled)
+        retainDraftEdit(\.cloudASRConsentAccepted)
+        retainDraftEdit(\.cloudASRBaseURL)
+        retainDraftEdit(\.cloudASRModel)
+        retainDraftEdit(\.cloudASRAuthToken)
+        retainDraftEdit(\.completionNotificationsEnabled)
+        retainDraftEdit(\.completionSoundEnabled)
+        retainDraftEdit(\.downloadsFolderPath)
+        retainDraftEdit(\.screenTextEnabled)
+        retainDraftEdit(\.screenTextJudgement)
+        retainDraftEdit(\.screenTextScreenshotConsentAccepted)
+        retainDraftEdit(\.glossesEnabled)
+        retainDraftEdit(\.lyricsReferenceEnabled)
+        retainDraftEdit(\.platformTargetSubtitleChoice)
+        return result
+    }
+}
+
+/// Process-lifetime only. A closed editor can reopen its last failed draft,
+/// but neither this snapshot nor its credentials are serialized by recovery.
+struct SettingsDraftRecovery: Equatable {
+    private(set) var failed: SettingsDraftSnapshot?
+    var hasFailure: Bool { failed != nil }
+
+    func editorValue(current: AppSettings) -> AppSettings {
+        failed?.rebased(onto: current) ?? current
+    }
+
+    /// An unchanged healthy draft is a no-op. Once a write fails, the same
+    /// candidate must actually write again even if live state now equals it.
+    mutating func save(
+        _ candidate: AppSettings, current: AppSettings, write: (AppSettings) throws -> Void
+    ) -> Result<AppSettings?, Error> {
+        guard hasFailure || candidate != current else { return .success(nil) }
+        do {
+            try write(candidate)
+            failed = nil
+            return .success(candidate)
+        } catch {
+            failed = SettingsDraftSnapshot(baseline: current, edited: candidate)
+            return .failure(error)
+        }
+    }
+
+    /// Discards only the in-memory editor draft. It does not undo any writes
+    /// the existing credential store may have completed before reporting error.
+    mutating func discard() { failed = nil }
 }
