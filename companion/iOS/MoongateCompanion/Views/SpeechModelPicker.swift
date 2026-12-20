@@ -67,10 +67,16 @@ struct SpeechModelPicker: View {
     private func row(_ model: SpeechModel) -> some View {
         let installed = jobs.installed.contains(model)
         let selected = model.rawValue == engine
-        let unsupported = model == .english && !language.hasPrefix("en")
+        let englishOnly = model == .english
+        let unsupported = englishOnly && !language.hasPrefix("en")
         let loading = jobs.downloading == model
+        let rowDisabled = (jobs.busy && !loading) || unsupported
         let issue = jobs.modelError(for: model)
         let size = ByteCountFormatter.string(fromByteCount: model.bytes, countStyle: .file)
+        let spokenName = englishOnly ? "\(model.name)，仅支持英语" : model.name
+        let progress = issue ?? (loading ? (jobs.fraction ?? 0).formatted(.percent) : installed ? "已下载" : "未下载")
+        let spokenStatus = unsupported ? "当前所选语言不是英语，不能选用。\(progress)" : progress
+        let actionHint = loading ? "正在下载" : forVideo ? (installed ? "开始转写" : "下载后转写") : (installed ? "选择模型" : "下载并选用")
         return Button {
             guard !loading else { return }
             if installed {
@@ -86,7 +92,9 @@ struct SpeechModelPicker: View {
         } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(model == .english ? "Small · Q5（仅英语）" : model.label).font(.body.weight(.medium))
+                    Text(englishOnly ? "Small · Q5（仅英语）" : model.label)
+                        .font(.body.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: englishOnly)
                     HStack(spacing: 9) {
                         HStack(spacing: 1) {
                             ForEach(0..<4, id: \.self) { i in
@@ -111,11 +119,11 @@ struct SpeechModelPicker: View {
             .frame(minHeight: 44)
             .contentShape(.rect)
         }
-        .accessibilityLabel("\(model.name)，速度 \(model.speed) 级，\(size)")
-        .accessibilityValue(issue ?? (loading ? (jobs.fraction ?? 0).formatted(.percent) : installed ? "已下载" : "未下载"))
-        .accessibilityHint(loading ? "正在下载" : forVideo ? (installed ? "开始转写" : "下载后转写") : (installed ? "选择模型" : "下载并选用"))
+        .accessibilityLabel("\(spokenName)，速度 \(model.speed) 级，\(size)")
+        .accessibilityValue(spokenStatus)
+        .accessibilityHint(actionHint, isEnabled: !rowDisabled)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .disabled((jobs.busy && !loading) || unsupported)
+        .disabled(rowDisabled)
         .allowsHitTesting(!loading)
         .overlay(alignment: .trailing) {
             if loading {
