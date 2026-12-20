@@ -44,7 +44,12 @@ final class AppModel {
     /// Video bytes go straight over the local network (`RemoteClient.joinLan`).
     private(set) var isOnLan = false
     /// One sentence about the last pairing attempt.
-    private(set) var pairingMessage: String?
+    private var latestPairingMessage: String?
+    private(set) var externalFirstPairingFeedback = ExternalFirstPairingFeedback()
+    private(set) var pairingMessage: String? {
+        get { externalFirstPairingFeedback.inlineMessage ?? latestPairingMessage }
+        set { latestPairingMessage = newValue }
+    }
     private(set) var isPairing = false
     /// Set when the Mac said it no longer knows this phone.
     private(set) var wasForgotten = false
@@ -526,7 +531,7 @@ final class AppModel {
     /// replaces this Mac, so it waits for the person's yes
     /// (`pendingInvite`); a link that cannot work says so (`linkMessage`).
     func open(link text: String) {
-        guard pairing != nil else { return pair(with: text) }
+        guard pairing != nil else { return pair(with: text, fromExternalFirstPair: true) }
         guard !isPairing else { return }
         guard let invite = PairingInvite(url: text) else {
             pairingMessage = "这不是月之门的配对二维码"
@@ -552,15 +557,41 @@ final class AppModel {
 
     func dismissLinkMessage() { pairingMessage = nil }
 
-    /// From the camera, a pasted link or the system opening a moongate:// URL.
-    func pair(with text: String) {
+    func setWelcomePairingNoticeVisible(_ visible: Bool) {
+        externalFirstPairingFeedback.setWelcomeVisible(visible)
+    }
+
+    func setInlinePairingVisible(_ visible: Bool) {
+        externalFirstPairingFeedback.setInlineVisible(visible)
+    }
+
+    func claimExternalFirstPairingFocus(id: UInt64, onWelcome: Bool) -> Bool {
+        externalFirstPairingFeedback.claimOutsideFocus(id: id, onWelcome: onWelcome)
+    }
+
+    func dismissExternalFirstPairingNotice(id: UInt64) {
+        externalFirstPairingFeedback.dismissOutside(id: id)
+    }
+
+    private func pairingFailed(_ message: String, fromExternalFirstPair: Bool) {
+        guard fromExternalFirstPair else { pairingMessage = message; return }
+        guard pairing == nil else { return }
+        pairingMessage = nil
+        externalFirstPairingFeedback.show(classified: message)
+    }
+
+    /// From the camera, a pasted link or a confirmed replacement invite.
+    func pair(with text: String) { pair(with: text, fromExternalFirstPair: false) }
+
+    private func pair(with text: String, fromExternalFirstPair: Bool) {
         guard !isPairing else { return }
+        externalFirstPairingFeedback.clear()
         guard let invite = PairingInvite(url: text) else {
-            pairingMessage = "这不是月之门的配对二维码"
+            pairingFailed("这不是月之门的配对二维码", fromExternalFirstPair: fromExternalFirstPair)
             return
         }
         guard invite.expiresAt > Date() else {
-            pairingMessage = Words.codeExpired
+            pairingFailed(Words.codeExpired, fromExternalFirstPair: fromExternalFirstPair)
             return
         }
         isPairing = true
@@ -600,7 +631,11 @@ final class AppModel {
                 }
                 adopt(client, hello: hello)
             } catch {
-                pairingMessage = Self.describePairing(error)
+                if fromExternalFirstPair {
+                    pairingFailed(Self.describePairing(error), fromExternalFirstPair: true)
+                } else {
+                    pairingMessage = Self.describePairing(error)
+                }
             }
         }
     }
@@ -654,6 +689,7 @@ final class AppModel {
         route = nil
         isRetrying = false
         pairingMessage = nil
+        externalFirstPairingFeedback.clear()
         wasForgotten = becauseMacForgot
         link = .unpaired
     }
