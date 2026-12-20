@@ -1,3 +1,7 @@
+## Issue and revision
+- Refs # (use Closes # only if merging this PR should close the issue):
+- Base branch and exact tested head SHA:
+
 ## Change
 - What does a user or contributor gain?
 - Which platform and code path does this touch?
@@ -17,8 +21,10 @@ Delete rows that are out of scope, and distinguish skipped, failed, and passed c
 - Findings resolved or still open:
 - Dependencies or required follow-up:
 
+Report review for the exact revision. If the diff or its dependencies change before merging, rerun the affected checks and ask for a recheck.
+
 ## Merge and rollback
 - Expected integration branch:
-- Revert or rollback steps:
+- Revert or rollback steps (include default-off verification and data compatibility when relevant):
 - [ ] Diff contains only material appropriate for this public repository.
 - [ ] This change does not launch a release or install an app.
