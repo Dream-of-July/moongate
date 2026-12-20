@@ -583,7 +583,7 @@ struct SearchView: View {
             } else if text.isEmpty {
                 if ready.isEmpty {
                     // Nothing ready yet, so nothing to suggest; tags come
-                    // from ready videos too. Keep the field alone.
+                    // from ready videos too. Leave the results area blank.
                     Color.clear
                 } else {
                     // Before typing: the newest videos in the same rows the
@@ -604,6 +604,21 @@ struct SearchView: View {
                     .scrollDismissesKeyboard(.immediately)
                     .reportsPageTop()
                 }
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if text.isEmpty {
+                // Keep the native field and its VoiceOver prompt. This separate
+                // line makes the supported fields legible without tinting glass.
+                Text("可搜标题、来源或标签")
+                    .font(.subheadline)
+                    .foregroundStyle(Color(uiColor: .label))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    .background(Color(uiColor: .systemBackground), ignoresSafeAreaEdges: [])
+                    .accessibilityIdentifier("search.scope.hint")
             }
         }
         .navigationTitle("搜索")

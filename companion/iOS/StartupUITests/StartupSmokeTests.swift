@@ -37,6 +37,84 @@ final class StartupSmokeTests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    /// Run on a clean simulator with only the normal synthetic kept-video seed.
+    @MainActor
+    func testSearchScopeHintStaysInEmptySearchWithoutCoveringSuggestions() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = []
+        app.launchEnvironment = [:]
+        app.launch()
+        defer { app.terminate() }
+
+        let library = app.tabBars.buttons["资料库"]
+        XCTAssertTrue(library.wait(for: \.isHittable, toEqual: true, timeout: 12))
+        library.tap()
+        XCTAssertTrue(library.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        let hint = app.staticTexts["search.scope.hint"]
+        XCTAssertFalse(hint.isHittable, "The guide must not leak onto the passive Library tab.")
+        let fixtureRow = app.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH %@", argumentArray: ["Moongate CI Local Clip"]
+        )).firstMatch
+        XCTAssertTrue(fixtureRow.wait(for: \.isHittable, toEqual: true, timeout: 8), "The synthetic kept-video seed is required.")
+
+        func retainScreenshot(_ name: String) {
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        let search = app.tabBars.buttons.matching(NSPredicate(
+            format: "label IN %@", argumentArray: [["搜索", "Search"]]
+        )).firstMatch
+        XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        search.tap()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        field.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 8))
+        let hintVisible = hint.wait(for: \.isHittable, toEqual: true, timeout: 8)
+        let recent = app.staticTexts["最近添加"].firstMatch
+        let recentVisible = recent.wait(for: \.isHittable, toEqual: true, timeout: 8)
+        retainScreenshot("Search - empty and focused before typing")
+        XCTAssertTrue(hintVisible)
+        XCTAssertEqual(hint.label, "可搜标题、来源或标签")
+        XCTAssertTrue(recentVisible)
+        XCTAssertTrue(fixtureRow.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        let emptyFieldFrame = field.frame
+        XCTAssertFalse(hint.frame.intersects(emptyFieldFrame), "The new copy must not overlap the search field.")
+        XCTAssertLessThanOrEqual(hint.frame.maxY, recent.frame.minY + 1, "The hint must sit above the Recent heading.")
+        XCTAssertLessThanOrEqual(recent.frame.maxY, keyboard.frame.minY + 1, "The heading must stay above the active keyboard.")
+        XCTAssertLessThanOrEqual(fixtureRow.frame.maxY, keyboard.frame.minY + 1, "The first recent video should remain fully visible at default text size.")
+
+        let query = "Moongate"
+        field.typeText(" " + query)
+        XCTAssertTrue(hint.waitForNonExistence(timeout: 8), "Typing must remove the hint, not leave it over results.")
+        XCTAssertTrue(recent.waitForNonExistence(timeout: 8), "Typed search must leave the suggestions state.")
+        XCTAssertTrue(fixtureRow.wait(for: \.isHittable, toEqual: true, timeout: 8), "The seeded title should match.")
+        XCTAssertTrue(keyboard.exists, "Typing must retain native search focus.")
+        XCTAssertEqual(field.frame.midY, emptyFieldFrame.midY, accuracy: 2, "The field must not jump when the hint disappears.")
+
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: query.count))
+        XCTAssertTrue(Self.eventually(for: 5) { (field.value as? String) == " " },
+                      "Verify the space is still in the real input before checking the normalized query.")
+        XCTAssertTrue(hint.wait(for: \.isHittable, toEqual: true, timeout: 8),
+                      "Whitespace-only search must restore the hint and suggestions.")
+        XCTAssertTrue(recent.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(keyboard.exists, "The same keyboard should stay focused during the return to suggestions.")
+
+        field.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(Self.eventually(for: 5) {
+            guard let value = field.value as? String else { return field.value == nil }
+            return value.isEmpty || value == field.placeholderValue
+        }, "The second deletion must clear the last space in the input.")
+        XCTAssertTrue(hint.isHittable)
+        XCTAssertTrue(keyboard.exists)
+        retainScreenshot("Search - empty and focused after clearing")
+    }
+
     @MainActor
     func testSavedLocalClipActuallyPlays() throws {
         continueAfterFailure = false
