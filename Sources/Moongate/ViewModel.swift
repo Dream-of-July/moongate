@@ -129,6 +129,8 @@ final class ViewModel: ObservableObject {
     }
     /// 设置窗口底部那一条：只用来说设置没能保存。别的提示写在出错的那一段里。
     @Published var settingsNotice: String?
+    /// The editor's failed draft survives closing Settings, in memory only.
+    @Published private(set) var settingsDraftRecovery = SettingsDraftRecovery()
     /// 下载组件窗是为了把字幕压进画面才打开的：窗里多说一句为什么要完整版 ffmpeg。
     @Published var dependencySetupIsForBurning = false
     /// 主窗口的一条警告（轻提示）。设置窗口关着时，添加浮层里的保存失败靠它让人看到。
@@ -2143,6 +2145,33 @@ final class ViewModel: ObservableObject {
             reportSettingsSaveFailure(error)
             return false
         }
+    }
+
+    /// Persist the editor's candidate before publishing it. The live setter
+    /// applies it to the queues and services, so an unsuccessful write must
+    /// not update the model or make the next explicit retry look like a no-op.
+    @discardableResult
+    func saveSettingsDraft(_ candidate: AppSettings) -> Bool {
+        var recovery = settingsDraftRecovery
+        let outcome = recovery.save(candidate, current: settings) { try $0.save() }
+        if recovery != settingsDraftRecovery { settingsDraftRecovery = recovery }
+        switch outcome {
+        case .success(nil):
+            return true
+        case .success(let saved?):
+            if saved != settings { settings = saved }
+            settingsNotice = nil
+            return true
+        case .failure(let error):
+            reportSettingsSaveFailure(error)
+            return false
+        }
+    }
+
+    func discardFailedSettingsDraft() {
+        guard settingsDraftRecovery.hasFailure else { return }
+        settingsDraftRecovery.discard()
+        settingsNotice = nil
     }
 
     func reportSettingsSaveFailure(_ error: Error) {

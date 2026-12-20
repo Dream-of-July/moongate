@@ -874,7 +874,7 @@ extension SettingsView {
         }
         .onChange(of: cloudASRAuthTokenFocused) { wasFocused, isFocused in
             guard wasFocused, !isFocused else { return }
-            _ = commitDraftImmediately()
+            commitDraftOnNavigation()
         }
         if pendingCloudRecognitionTaskID != nil {
             LabeledContent(localizer.t(L.Settings.localRecognitionCloudTaskHint)) {

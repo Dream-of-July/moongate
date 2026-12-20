@@ -25,7 +25,7 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
 
         // 从 model.settings 同步进草稿不是用户修改，不能触发保存。
         let record = try XCTUnwrap(body(of: "recordDraftChange", in: source))
-        XCTAssertTrue(record.contains("guard model.settings != sanitized else { return }"))
+        XCTAssertTrue(record.contains("guard model.settings != sanitized else {"))
 
         // 打开设置只读取，不保存；关闭窗口才是提交。
         let lifecycle = try XCTUnwrap(body(of: "lifecycleBound", in: source))
@@ -167,7 +167,7 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
 
         XCTAssertTrue(source.contains("DownloadSubtitleOutcome"))
         // The 默认字幕 picker is gone; its key is kept and still merged (resuming old tasks uses it).
-        XCTAssertTrue(try settingsFile("SettingsView.swift").contains("merged.lastSubtitleMode = newValue.lastSubtitleMode"))
+        XCTAssertTrue(try settingsFile("SettingsDraftCoordinator.swift").contains("retainDraftEdit(\\.lastSubtitleMode)"))
         // 格式和清晰度与「新建下载」共用同一组选项；存取由 DownloadDefaultsTests 验证。
         XCTAssertTrue(source.contains("$draft.defaultDownloadFormat"))
         XCTAssertTrue(source.contains("$draft.defaultDownloadResolution"))
