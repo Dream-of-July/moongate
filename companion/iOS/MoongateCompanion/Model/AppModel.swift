@@ -62,6 +62,7 @@ final class AppModel {
     }
 
     let streams = StreamShelf()
+    var translationPackHistory = TranslationPackPreparationHistory()
     var openedLibrary = UUID()
     let covers = CoverStore()
     /// 存到手机: one copy at a time, kept going when its sheet closes.
