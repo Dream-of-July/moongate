@@ -1,5 +1,6 @@
 import AVFoundation
 import MoongateRemoteCore
+import MoongateStream
 import PhoneWhisper
 import SwiftUI
 
@@ -13,8 +14,16 @@ final class SpeechJobs {
     private static var folder: URL { URL.applicationSupportDirectory.appending(path: "SpeechModels", directoryHint: .isDirectory) }
     static func file(_ model: SpeechModel) -> URL { folder.appending(path: model.filename) }
     static var selected: SpeechModel? {
-        SpeechModel(rawValue: UserDefaults.standard.string(forKey: preference) ?? "")
+        SpeechModel(rawValue: enginePreference)
     }
+
+    /// Shared by Settings and the kept-video picker, independent of job ID.
+    @ObservationIgnored private var whisperSelection = WhisperSelectionGate()
+
+    func noteSpeechSelectionChange() { whisperSelection.selectionChanged() }
+
+    private static var speechLanguage: String { UserDefaults.standard.string(forKey: "speechLocale") ?? "en-US" }
+    private static var enginePreference: String { UserDefaults.standard.string(forKey: preference) ?? "" }
 
     private(set) var installed = Set(SpeechModel.allCases.filter { model in
         let values = try? SpeechJobs.file(model).resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
@@ -30,6 +39,7 @@ final class SpeechJobs {
         let sourceHost: String?
         let fileName: String
         let fileURL: URL
+        let storeID: ObjectIdentifier
         let keptSource: KeptSpeechSource?
         let model: SpeechModel
         let language: String
@@ -42,6 +52,7 @@ final class SpeechJobs {
             sourceHost = saved.sourceHost
             fileName = saved.fileName
             fileURL = url
+            storeID = ObjectIdentifier(store)
             if saved.file.role == .original {
                 keptSource = try? KeptSpeechSource(url: url, directoryName: DownloadStore.folderName(id),
                                                   fileName: saved.fileName, declaredSize: saved.file.size)
@@ -49,20 +60,36 @@ final class SpeechJobs {
                 keptSource = nil
             }
             self.model = model
-            language = UserDefaults.standard.string(forKey: "speechLocale") ?? "en-US"
+            language = SpeechJobs.speechLanguage
         }
 
-        func matches(_ current: DownloadStore.Download, at url: URL?) -> Bool {
-            current.item.id == videoID && current.savedAt == savedAt && current.file == file
-                && current.sourceHost == sourceHost && current.fileName == fileName && url == fileURL
+        @MainActor func current(in store: DownloadStore) -> DownloadStore.Download? {
+            guard ObjectIdentifier(store) == storeID, store.canTranscribe(videoID),
+                  let saved = store.download(videoID), let url = store.videoURL(videoID),
+                  saved.item.id == videoID, saved.savedAt == savedAt, saved.file == file,
+                  saved.sourceHost == sourceHost, saved.fileName == fileName, url == fileURL,
+                  file.role != .original || keptSource?.matches(url) == true else { return nil }
+            return saved
         }
     }
-    private var retryModel: SpeechModel?
-    private var pendingVideo: Transcription?
+
+    private struct ModelDownload {
+        let model: SpeechModel
+        let selection: WhisperSelectionGate.Ticket?
+        let video: Transcription?
+    }
+
+    private struct FileWork {
+        let request: Transcription
+        let selection: WhisperSelectionGate.Ticket
+    }
+
+    private var retryDownload: ModelDownload?
+    private var pendingVideo: FileWork?
     @ObservationIgnored private var clearResult: Task<Void, Never>?
     @ObservationIgnored var changed: (() -> Void)?
     var visible: Bool { busy || result != nil }
-    var canRetry: Bool { failed && (itemID != nil || retryModel != nil) }
+    var canRetry: Bool { failed && (itemID != nil || retryDownload != nil) }
     var icon: String { downloading == nil ? "waveform" : "arrow.down" }
     var status: String {
         if let result { return result }
@@ -74,17 +101,15 @@ final class SpeechJobs {
 
     func retry(in store: DownloadStore) {
         guard failed, !busy else { return }
-        if let pendingVideo {
-            let id = pendingVideo.videoID
-            guard let current = store.download(id), pendingVideo.matches(current, at: store.videoURL(id)),
-                  store.canTranscribe(id) else {
-                dismissResult()
-                return
-            }
+        if let retryDownload {
+            // Activity retries the transfer, not the model/language choice.
+            // Even when that original choice is stale the bytes may be kept.
+            install(retryDownload, in: store)
+        } else if let pendingVideo, isCurrent(pendingVideo, in: store) != nil {
+            transcribe(pendingVideo, in: store)
+        } else {
+            dismissResult()
         }
-        if let retryModel { install(retryModel, request: pendingVideo, in: store) }
-        else if let pendingVideo { transcribe(pendingVideo, in: store) }
-        else { dismissResult() }
     }
 
     var ready: Bool {
@@ -118,7 +143,7 @@ final class SpeechJobs {
     func begin(_ label: String, stop: (() -> Void)? = nil) -> UUID? {
         guard !busy else { return nil }
         clearResult?.cancel()
-        retryModel = nil
+        retryDownload = nil
         pendingVideo = nil
         itemID = nil
         let token = UUID()
@@ -155,7 +180,7 @@ final class SpeechJobs {
         clearResult?.cancel()
         result = nil
         failed = false
-        retryModel = nil
+        retryDownload = nil
         pendingVideo = nil
     }
 
@@ -165,23 +190,36 @@ final class SpeechJobs {
         changed?()
     }
 
+    /// An explicit picker selection, as distinct from downloading the
+    /// already-selected asset or retrying a transfer from Activity.
     func install(_ model: SpeechModel) {
-        install(model, request: nil, in: nil)
+        guard !busy else { return }
+        noteSpeechSelectionChange()
+        install(.init(model: model, selection: selectionTicket(), video: nil), in: nil)
     }
 
     func install(_ model: SpeechModel, then videoID: String, in store: DownloadStore) {
-        guard let request = Transcription(videoID, model: model, in: store) else { return }
-        install(model, request: request, in: store)
+        guard !busy, let request = Transcription(videoID, model: model, in: store) else { return }
+        noteSpeechSelectionChange()
+        install(.init(model: model, selection: selectionTicket(), video: request), in: store)
     }
 
-    private func install(_ model: SpeechModel, request: Transcription?, in store: DownloadStore?) {
+    func downloadAsset(_ model: SpeechModel) {
+        install(.init(model: model, selection: nil, video: nil), in: nil)
+    }
+
+    private func selectionTicket() -> WhisperSelectionGate.Ticket {
+        whisperSelection.ticket(language: Self.speechLanguage, preference: Self.enginePreference)
+    }
+
+    private func install(_ request: ModelDownload, in store: DownloadStore?) {
         guard !busy else { return }
+        let model = request.model
         guard model.hasMemory else {
             modelIssue = ModelIssue(model: model, message: "内存不足，请选较小的模型。")
             return
         }
         guard let token = begin(model.name) else { return }
-        pendingVideo = request
         downloading = model
         modelIssue = nil
         fraction = 0
@@ -193,13 +231,30 @@ final class SpeechJobs {
                 }
                 guard self.job == token else { return }
                 installed.insert(model)
+                guard let selection = request.selection else {
+                    finish(token, message: "已下载")
+                    return
+                }
+                let language = Self.speechLanguage
+                guard model != .english || language.hasPrefix("en"),
+                      let selected = whisperSelection.committing(selection, language: language,
+                                                                preference: Self.enginePreference,
+                                                                selecting: model.rawValue),
+                      request.video.map({ video in
+                          video.model == model && video.language == language && store.flatMap { video.current(in: $0) } != nil
+                      }) ?? true else {
+                    finish(token, message: request.video == nil ? "已下载，未切换模型" : "已下载，未转写")
+                    return
+                }
                 UserDefaults.standard.set(model.rawValue, forKey: Self.preference)
                 // Continue from the original menu even after the sheet is gone.
                 finish(token, message: "已下载并选用")
-                if let request, let store { transcribe(request, in: store) }
+                if let video = request.video, let store {
+                    transcribe(.init(request: video, selection: selected), in: store)
+                }
             } catch {
                 guard job == token else { return }
-                retryModel = model
+                retryDownload = request
                 let message = error is RecognitionFailure ? "校验失败，请重试。" : "下载失败，请检查网络和空间。"
                 modelIssue = ModelIssue(model: model, message: message)
                 finish(token, message: message, error: true)
@@ -213,30 +268,69 @@ final class SpeechJobs {
             try FileManager.default.removeItem(at: Self.file(model))
             installed.remove(model)
             if modelIssue?.model == model { modelIssue = nil }
-            if pendingVideo?.model == model || !failed { dismissResult() }
+            if pendingVideo?.request.model == model || retryDownload?.model == model || !failed { dismissResult() }
         } catch {
             modelIssue = ModelIssue(model: model, message: "移除失败，请重试。")
         }
     }
 
     func transcribe(_ id: String, in store: DownloadStore) {
-        guard let model = Self.selected, let request = Transcription(id, model: model, in: store) else { return }
-        transcribe(request, in: store)
+        guard !busy, let model = Self.selected, installed.contains(model),
+              model != .english || Self.speechLanguage.hasPrefix("en"),
+              store.canTranscribe(id) else { return }
+        guard let request = Transcription(id, model: model, in: store) else {
+            reportExplicitUnreadableVideo()
+            return
+        }
+        transcribe(.init(request: request, selection: selectionTicket()), in: store, reportsUnreadableVideo: true)
     }
 
-    private func transcribe(_ request: Transcription, in store: DownloadStore) {
+    private func reportExplicitUnreadableVideo() {
+        // A current user action was refused before any decoding. Activity's
+        // generic retry must not reinterpret it as a new transcription.
+        guard let token = begin("本机转写") else { return }
+        finish(token, message: "本机视频暂时无法读取。", error: true)
+    }
+
+    private func ownsSelection(_ work: FileWork) -> Bool {
+        let language = Self.speechLanguage
+        let model = work.request.model
+        return Self.selected == model && work.request.language == language
+            && (model != .english || language.hasPrefix("en"))
+            && whisperSelection.owns(work.selection, language: language, preference: Self.enginePreference)
+    }
+
+    private func isCurrent(_ work: FileWork, in store: DownloadStore) -> DownloadStore.Download? {
+        guard ownsSelection(work), installed.contains(work.request.model) else { return nil }
+        return work.request.current(in: store)
+    }
+
+    private func transcribe(_ work: FileWork, in store: DownloadStore, reportsUnreadableVideo: Bool = false) {
+        let request = work.request
         let id = request.videoID
         let model = request.model
-        guard installed.contains(model), store.canTranscribe(id),
-              let saved = store.download(id), let video = store.videoURL(id), request.matches(saved, at: video),
-              let token = begin(saved.item.title) else { return }
-        pendingVideo = request
+        guard let saved = isCurrent(work, in: store) else {
+            if reportsUnreadableVideo { reportExplicitUnreadableVideo() }
+            return
+        }
+        guard let token = begin(saved.item.title) else { return }
+        let video = request.fileURL
+        pendingVideo = work
         itemID = id
         let language = request.language
         let weights = Self.file(model)
         fraction = 0
         changed?()
         worker = Task {
+            guard job == token else { return }
+            guard ownsSelection(work) else {
+                finish(token, message: "识别设置已更改，未保存字幕。")
+                return
+            }
+            guard request.current(in: store) != nil else {
+                finish(token, message: "视频或字幕已更改，已保留现有内容。")
+                return
+            }
             do {
                 let progress: @Sendable (Double) -> Void = { value in
                     Task { @MainActor in self.advance(token, value) }
@@ -246,8 +340,7 @@ final class SpeechJobs {
                 case .original:
                     guard let keptSource = request.keptSource else { throw KeptSpeechSource.Failure.changed }
                     let stillSelected: @MainActor @Sendable () -> Bool = {
-                        guard self.job == token, let current = store.download(id), store.canTranscribe(id) else { return false }
-                        return request.matches(current, at: store.videoURL(id))
+                        self.job == token && self.isCurrent(work, in: store) != nil
                     }
                     do {
                         cues = try await FileSpeech.decode(keptSource, model: model, weights: weights, language: language,
@@ -267,8 +360,12 @@ final class SpeechJobs {
                     throw RecognitionFailure.audio
                 }
                 try Task.checkCancellation()
-                guard job == token, let current = store.download(id), request.matches(current, at: store.videoURL(id)),
-                      request.keptSource?.matches(video) != false, current.subtitles?.cues.isEmpty != false else {
+                guard job == token else { return }
+                guard ownsSelection(work) else {
+                    finish(token, message: "识别设置已更改，未保存字幕。")
+                    return
+                }
+                guard let current = request.current(in: store) else {
                     finish(token, message: "视频或字幕已更改，已保留现有内容。")
                     return
                 }
@@ -281,7 +378,12 @@ final class SpeechJobs {
                 // the next kept-source open; don't inject them into that player.
                 finish(token, message: "字幕已保存 · \(cues.count) 句")
             } catch {
-                finish(token, message: Self.describe(error), error: true)
+                guard job == token else { return }
+                if ownsSelection(work) {
+                    finish(token, message: Self.describe(error), error: true)
+                } else {
+                    finish(token, message: "识别设置已更改，未保存字幕。")
+                }
             }
         }
     }

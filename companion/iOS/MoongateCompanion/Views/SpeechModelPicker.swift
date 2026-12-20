@@ -20,7 +20,7 @@ struct SpeechModelPicker: View {
                 SpeechLanguagePicker(language: $language)
                     .disabled(jobs.busy)
             } else {
-                Button { engine = "" } label: {
+                Button { chooseEngine("") } label: {
                     HStack {
                         Label("系统识别", systemImage: "apple.logo")
                         Spacer()
@@ -56,12 +56,20 @@ struct SpeechModelPicker: View {
         .alert("移除模型？", isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }), presenting: pendingRemoval) { model in
             Button("移除", role: .destructive) {
                 jobs.remove(model)
-                if !jobs.installed.contains(model), engine == model.rawValue { engine = ""; enabled = false }
+                if !jobs.installed.contains(model), engine == model.rawValue {
+                    chooseEngine("")
+                    enabled = false
+                }
             }
             Button("取消", role: .cancel) {}
         } message: { _ in
             Text("已生成的字幕会保留。")
         }
+    }
+
+    private func chooseEngine(_ value: String) {
+        jobs.noteSpeechSelectionChange()
+        engine = value
     }
 
     private func row(_ model: SpeechModel) -> some View {
@@ -74,7 +82,7 @@ struct SpeechModelPicker: View {
         return Button {
             guard !loading else { return }
             if installed {
-                engine = model.rawValue
+                chooseEngine(model.rawValue)
                 if let videoID {
                     jobs.transcribe(videoID, in: app.downloads)
                     dismiss()
