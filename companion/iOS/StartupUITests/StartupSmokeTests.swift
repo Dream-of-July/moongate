@@ -178,9 +178,15 @@ final class StartupSmokeTests: XCTestCase {
         // The movie is already paused at a proved, decoded seek destination.
         // Go through the real tab accessory without risking the short clip
         // reaching EOF while hosted accessibility queries settle.
-        XCTAssertTrue(collapse.isHittable)
-        collapse.tap()
-        XCTAssertTrue(collapse.waitForNonExistence(timeout: 6), "收起 did not dismiss the full player.")
+        guard Self.tapUprightCollapse(in: app) else { return }
+        guard collapse.waitForNonExistence(timeout: 6) else {
+            // A remaining AX node is not enough to tell whether the cover
+            // still owns input. Report only fixed surfaces, never the AX tree.
+            let playerClock = clock.exists
+            let libraryHit = library.isHittable
+            XCTFail("收起 did not dismiss the full player. collapseAX=true, clockAX=\(playerClock), libraryHit=\(libraryHit).")
+            return
+        }
         var miniOpen: XCUIElement?
         XCTAssertTrue(Self.eventually(for: 6) {
             guard app.state == .runningForeground,
@@ -345,6 +351,64 @@ final class StartupSmokeTests: XCTestCase {
         "连不上 Mac，视频没有加载出来", "连接太慢，视频没有加载出来",
         "这个视频暂时不能在手机上播放", "视频没有加载出来",
     ]
+
+    @MainActor
+    private static func tapUprightCollapse(in app: XCUIApplication) -> Bool {
+        let windows = app.windows.allElementsBoundByAccessibilityElement.compactMap { window -> RotationViewport? in
+            guard window.exists else { return nil }
+            let frame = window.frame
+            guard [frame.minX, frame.minY, frame.width, frame.height].allSatisfy(\.isFinite),
+                  frame.width > 2, frame.height > 2 else { return nil }
+            return (window, frame)
+        }
+        guard app.state == .runningForeground, windows.count == 1, let owner = windows.first else {
+            XCTFail("No unique foreground player viewport for 收起 (usable windows: \(windows.count)).")
+            return false
+        }
+        let window = owner.window
+        let viewport = owner.frame
+        let labels = window.buttons.matching(
+            NSPredicate(format: "label == %@", argumentArray: ["收起"])
+        ).allElementsBoundByAccessibilityElement
+        // Upright has a wide, centered handle above the picture. The glass
+        // circle used sideways has the same label but is not this target.
+        // Allow full-width endpoints at the window edge, unlike row buttons.
+        let candidates: [RotationCandidate] = labels.map { ($0, $0.frame) }
+        let handles = candidates.filter { Self.isUprightCollapseFrame($0.frame, in: viewport) }
+        guard handles.count == 1, let target = handles.first else {
+            var size = "unavailable"
+            if candidates.count == 1, let frame = candidates.first?.frame,
+               (0...4096).contains(frame.width), (0...4096).contains(frame.height) {
+                size = "\(Int(frame.width.rounded()))x\(Int(frame.height.rounded()))pt"
+            }
+            XCTFail("No unique upright 收起 handle (labels: \(labels.count), qualified: \(handles.count), size: \(size)).")
+            return false
+        }
+        guard target.element.isEnabled, target.element.isHittable, app.state == .runningForeground,
+              window.exists, window.frame == viewport,
+              Self.sameResumeFrame(target.element.frame, target.frame) else {
+            XCTFail("The upright 收起 handle was not live at its measured frame.")
+            return false
+        }
+        let x = (target.frame.midX - viewport.minX) / viewport.width
+        let y = (target.frame.midY - viewport.minY) / viewport.height
+        print("MOONGATE-XCUI: upright collapse tap per-mille x=\(Int((x * 1000).rounded())) y=\(Int((y * 1000).rounded())).")
+        // One physical tap at the visible handle's center. No alternate swipe
+        // or second press: the dock state below must prove this action.
+        window.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
+        return true
+    }
+
+    private static func isUprightCollapseFrame(_ frame: CGRect, in viewport: CGRect) -> Bool {
+        guard [frame.minX, frame.minY, frame.width, frame.height,
+               viewport.minX, viewport.minY, viewport.width, viewport.height].allSatisfy(\.isFinite),
+              viewport.height > viewport.width, viewport.width > 2,
+              viewport.insetBy(dx: -1, dy: 0).contains(frame),
+              (16...60).contains(frame.height), frame.width >= viewport.width * 0.65 else { return false }
+        let x = (frame.midX - viewport.minX) / viewport.width
+        let y = (frame.midY - viewport.minY) / viewport.height
+        return (0.44...0.56).contains(x) && (0...0.18).contains(y)
+    }
 
     @MainActor
     private static func fullRowButton(_ label: String, in app: XCUIApplication, rowY: CGFloat?) -> XCUIElement? {
