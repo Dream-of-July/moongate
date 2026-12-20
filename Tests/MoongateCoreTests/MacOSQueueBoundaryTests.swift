@@ -110,8 +110,41 @@ final class MacOSQueueBoundaryTests: XCTestCase {
         )
         XCTAssertTrue(pauseBody.contains("return true"))
         XCTAssertTrue(resumeBody.contains("guard target.control.resume() else { return false }"))
-        XCTAssertTrue(resumeBody.contains("update(id) { $0.isPaused = false }"))
+        XCTAssertTrue(directResumePublishesFreshState(in: resumeBody),
+                      "Direct Resume must confirm its token, clear Pause and stale slot-wait in one update, then report success")
         XCTAssertTrue(resumeBody.contains("return true"))
+    }
+
+    func testDirectResumeBoundaryRejectsWrongOrNonAtomicStateWrites() {
+        let direct = """
+        guard let parked = resumePool.removeValue(forKey: id),
+              parked.generation == target.generation else {
+            // No held slot to acquire.
+            guard target.control.resume() else { return false }
+            update ( id ) { $0.isPaused=false; $0.resumeSlotWaitGeneration = nil }
+            resumeConversionLane(id, generation: target.generation)
+            return true
+        }
+        """
+        XCTAssertTrue(directResumePublishesFreshState(in: direct))
+        for (expected, incorrect) in [
+            ("$0.isPaused=false", "$0.isPaused=true"),
+            ("$0.resumeSlotWaitGeneration = nil", "$0.stageSlotWait = nil"),
+            ("$0.resumeSlotWaitGeneration = nil", ""),
+            ("$0.resumeSlotWaitGeneration = nil", "$0.resumeSlotWaitGeneration = generation"),
+            ("; $0.resumeSlotWaitGeneration", " }; update(id) { $0.resumeSlotWaitGeneration"),
+            ("guard target.control.resume()", "guard target.control.pause()"),
+            ("else { return false }", "else { return true }"),
+            ("return true", "return false")
+        ] {
+            XCTAssertTrue(direct.contains(expected))
+            XCTAssertFalse(directResumePublishesFreshState(in: direct.replacingOccurrences(of: expected, with: incorrect)),
+                           "Accepted incorrect direct Resume: \(incorrect)")
+        }
+        let wrongBranch = direct.replacingOccurrences(
+            of: "parked.generation == target.generation else", with: "parked.generation == target.generation, enabled else"
+        )
+        XCTAssertFalse(directResumePublishesFreshState(in: wrongBranch))
     }
 
     func testPostDownloadTranscodingUsesTypedProgressState() throws {
@@ -296,6 +329,20 @@ final class MacOSQueueBoundaryTests: XCTestCase {
         XCTAssertFalse(source.contains("pickedSource.pathExtension.lowercased() == \"vtt\"\n            || primarySubtitleTrack?.sourceKind == .platformAuto"))
         XCTAssertTrue(source.contains("subtitleSourceLowQualityEnableLocalASR"))
         XCTAssertTrue(source.contains("subtitleSourceCompareLocalASRUnavailable"))
+    }
+
+    private func directResumePublishesFreshState(in resumeBody: String) -> Bool {
+        // Match the no-reservation branch, not a similar write on the
+        // delayed acquire path. Allow whitespace and comments between steps.
+        let gap = #"\s*(?://[^\r\n]*[\r\n]+\s*)*"#
+        let steps = [
+            #"(?m)^\s*guard\s+let\s+parked\s*=\s*resumePool\.removeValue\(\s*forKey:\s*id\s*\)\s*,\s*parked\.generation\s*==\s*target\.generation\s+else\s*\{"#,
+            #"guard\s+target\.control\.resume\(\s*\)\s*else\s*\{\s*return\s+false\s*\}"#,
+            #"update\s*\(\s*id\s*\)\s*\{\s*\$0\.isPaused\s*=\s*false(?:\s*;\s*|\s+)\$0\.resumeSlotWaitGeneration\s*=\s*nil\s*;?\s*\}"#,
+            #"resumeConversionLane\(\s*id\s*,\s*generation:\s*target\.generation\s*\)"#,
+            #"return\s+true\s*\}"#
+        ]
+        return resumeBody.range(of: steps.joined(separator: gap), options: .regularExpression) != nil
     }
 
     private func queueManagerSource() throws -> String {

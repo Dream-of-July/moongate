@@ -395,6 +395,15 @@ final class AddQueue {
         /// changed meanwhile (for example the daily check updated it during the read).
         var componentVersions: [ManagedComponentID: String] = [:]
 
+        /// Link reads have no elapsed fraction; waiting links are not working.
+        var toolbarTask: ToolbarTaskBadge.Lane? {
+            switch state {
+            case .waiting: .waiting
+            case .preparingComponents, .resolving, .updatingComponents: .working(nil)
+            case .failed: nil
+            }
+        }
+
         /// Why the link could not be read, or nil while it waits or is read.
         var failure: NewDownloadIssue? {
             if case .failed(let issue) = state { return issue }
@@ -536,8 +545,8 @@ final class AddQueue {
 
     func entry(_ id: UUID) -> Entry? { entries.first { $0.id == id } }
 
-    /// Links waiting, being read or waiting for components: the task ring
-    /// counts them and its popover lists them, whatever the window shows.
+    /// Links waiting, being read or waiting for components: the task popover
+    /// lists them, whatever the window shows.
     var inFlight: [Entry] { entries.filter { $0.failure == nil } }
 
     /// Links that could not be read: Needs Attention lists them.

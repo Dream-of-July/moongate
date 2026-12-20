@@ -20,7 +20,12 @@ public final class StageSlotPool {
     /// 等待并占用一个槽位。control 取消时抛 cancelled。
     /// respectPause=true 时，暂停中的任务不抢槽（等恢复后再竞争）；
     /// 恢复重排队的路径传 false（item 已恢复但 token 仍处暂停态，等槽到手才 SIGCONT）。
-    public func acquire(id: UUID, control: TaskControlToken, respectPause: Bool = true) async throws {
+    /// onFirstPark observes an actual slot wait, not the control's pause gate.
+    public func acquire(
+        id: UUID, control: TaskControlToken, respectPause: Bool = true,
+        onFirstPark: (@MainActor () -> Void)? = nil
+    ) async throws {
+        var didPark = false
         while true {
             if Task.isCancelled || control.isCancelled { throw MoongateError.cancelled }
             if respectPause, control.isPaused {
@@ -33,6 +38,10 @@ public final class StageSlotPool {
             }
             await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
                 parked.append((id, c))
+                if !didPark {
+                    didPark = true
+                    onFirstPark?()
+                }
             }
         }
     }
