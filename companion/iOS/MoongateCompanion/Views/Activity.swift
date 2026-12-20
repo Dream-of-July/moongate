@@ -10,26 +10,35 @@ struct ActivityView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let onAdd: () -> Void
     @State private var showedLocal = false
+    @State private var waitingOnLocalFinish = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var compact: Bool {
-        !typeSize.isAccessibilitySize && !showsTaskFeedStatus && model.openTasks.isEmpty &&
+        !typeSize.isAccessibilitySize && !presentation.mac.showsNotice && !presentation.hasMacRows &&
             (model.saver.isCopying != SpeechJobs.shared.visible || showedLocal && !model.saver.isCopying)
     }
     @State private var copyShown: ItemAction?
 
-    private var showsTaskFeedStatus: Bool {
-        model.taskFeed == .syncing || model.taskFeed == .needsReconnect
+    private var macQueue: PhoneTaskPanelPresentation.MacQueue {
+        guard model.pairing != nil else { return .noPair }
+        switch model.link {
+        case .unpaired: return .unavailable
+        case .connecting: return .connecting
+        case .offline: return .offline
+        case .online:
+            switch model.taskFeed {
+            case .unavailable: return .unavailable
+            case .syncing: return .syncing
+            case .needsReconnect: return .needsReconnect
+            case .current: return .current
+            }
+        }
     }
 
-    private struct LocalAndFeedState: Equatable {
-        let localVisible: Bool
-        let feedStatusVisible: Bool
-    }
-
-    private var localAndFeedState: LocalAndFeedState {
-        LocalAndFeedState(localVisible: SpeechJobs.shared.visible || model.saver.isCopying,
-                          feedStatusVisible: showsTaskFeedStatus)
+    private var presentation: PhoneTaskPanelPresentation {
+        PhoneTaskPanelPresentation(mac: macQueue,
+                                   hasLocalWork: SpeechJobs.shared.visible || model.saver.isCopying,
+                                   hasMacRows: !model.openTasks.isEmpty)
     }
 
     var body: some View {
@@ -47,11 +56,22 @@ struct ActivityView: View {
         .presentationDragIndicator(.visible)
         // The system's Liquid Glass sheet: no painted ground over it.
         .itemActionSheet($copyShown)
-        .onChange(of: localAndFeedState, initial: true) { _, state in
-            if state.localVisible { showedLocal = true }
-            // Local work can end before the Mac sends its first list. Recheck
-            // when that waiting state leaves, without dismissing a remote-only sheet.
-            else if showedLocal, model.openTasks.isEmpty, !state.feedStatusVisible { dismiss() }
+        .onChange(of: presentation, initial: true) { _, state in
+            if state.hasLocalWork {
+                showedLocal = true
+                waitingOnLocalFinish = true
+            } else if waitingOnLocalFinish {
+                switch state.afterLocalWork {
+                case .waitForConfirmation: break
+                case .stayOpen:
+                    // The Mac confirmed work worth showing; later Mac-only
+                    // completion is not the local task's auto-dismiss.
+                    waitingOnLocalFinish = false
+                case .dismiss:
+                    waitingOnLocalFinish = false
+                    dismiss()
+                }
+            }
         }
         .onDisappear {
             if !SpeechJobs.shared.failed { SpeechJobs.shared.dismissResult() }
@@ -62,17 +82,11 @@ struct ActivityView: View {
         let tasks = ordered
         let copying = model.saver.isCopying
         let speech = SpeechJobs.shared
-        if !tasks.isEmpty || copying || speech.visible || showsTaskFeedStatus {
+        let mac = presentation.mac
+        if !tasks.isEmpty || copying || speech.visible || mac == .syncing || mac == .needsReconnect {
             List {
-                if showsTaskFeedStatus {
-                    Section {
-                        if model.taskFeed == .needsReconnect {
-                            Label(taskFeedInterrupted, systemImage: "laptopcomputer.slash")
-                            Button("重新连接 Mac") { model.reconnectTaskFeed() }
-                        } else {
-                            ProgressView("正在同步任务")
-                        }
-                    }
+                if mac.showsNotice {
+                    Section { macStatus(mac) }
                 }
                 if speech.visible || copying {
                     Section {
@@ -91,13 +105,8 @@ struct ActivityView: View {
             .animation(reduceMotion ? nil : .default, value: tasks.map(\.id))
             // The sheet's glass shows round the rows.
             .scrollContentBackground(.hidden)
-        } else if showedLocal {
-            ContentUnavailableView("暂无任务", systemImage: "checkmark.circle")
-        } else {
-            switch model.link {
-            case .connecting:
-                ProgressView("正在连接 Mac")
-            case .offline, .unpaired:
+        } else if mac.showsNotice {
+            if mac == .offline {
                 ContentUnavailableView {
                     Label(model.offlineTitle, systemImage: "laptopcomputer.slash")
                 } actions: {
@@ -108,20 +117,42 @@ struct ActivityView: View {
                             .padding(.top, 8)
                     }
                 }
-            case .online:
-                ContentUnavailableView {
-                    Label("都处理完了", systemImage: "checkmark.circle")
-                } actions: {
-                    if model.can(.add) {
-                        Button("添加视频", systemImage: "plus") {
-                            onAdd()
-                            dismiss()
-                        }
-                            .buttonStyle(ActionCapsuleStyle(kind: .plain))
-                            .padding(.top, 8)
+            } else if mac == .unavailable {
+                ContentUnavailableView("暂时无法获取 Mac 任务", systemImage: "laptopcomputer.slash")
+            } else {
+                macStatus(mac)
+            }
+        } else if showedLocal || mac == .noPair {
+            ContentUnavailableView("暂无任务", systemImage: "checkmark.circle")
+        } else {
+            ContentUnavailableView {
+                Label("都处理完了", systemImage: "checkmark.circle")
+            } actions: {
+                if model.can(.add) {
+                    Button("添加视频", systemImage: "plus") {
+                        onAdd()
+                        dismiss()
                     }
+                        .buttonStyle(ActionCapsuleStyle(kind: .plain))
+                        .padding(.top, 8)
                 }
             }
+        }
+    }
+
+    @ViewBuilder private func macStatus(_ mac: PhoneTaskPanelPresentation.MacQueue) -> some View {
+        switch mac {
+        case .noPair, .current: EmptyView()
+        case .connecting: ProgressView("正在连接 Mac")
+        case .syncing: ProgressView("正在同步任务")
+        case .needsReconnect:
+            Label(taskFeedInterrupted, systemImage: "laptopcomputer.slash")
+            Button("重新连接 Mac") { model.reconnectTaskFeed() }
+        case .offline:
+            Label(model.offlineTitle, systemImage: "laptopcomputer.slash")
+            if model.canRetry { Button("重试") { model.connect() } }
+        case .unavailable:
+            Label("暂时无法获取 Mac 任务", systemImage: "laptopcomputer.slash")
         }
     }
 
