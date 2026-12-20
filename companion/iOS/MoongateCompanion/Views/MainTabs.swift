@@ -278,8 +278,13 @@ private struct HomeShelves {
         let processing = newestFirst.filter { $0.state != .ready }
         // Only a real resume point counts, by the player's own rule. A video
         // whose subtitles are being made again stays here: it still plays.
+        // A shelf dismissal leaves that very same resume point available elsewhere.
         let resumable = newestFirst
-            .filter { ($0.state == .ready || $0.canPlayOnPhone) && model.resumePoint(for: $0) != nil }
+            .filter {
+                ($0.state == .ready || $0.canPlayOnPhone)
+                    && !model.history(for: $0).isDismissedFromContinueWatching($0.id)
+                    && model.resumePoint(for: $0) != nil
+            }
             .sorted { Self.savedAt($0, model) > Self.savedAt($1, model) }
         self.ready = ready
         self.processing = processing
