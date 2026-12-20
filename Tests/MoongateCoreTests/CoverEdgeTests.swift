@@ -80,6 +80,18 @@ final class CoverEdgeTests: XCTestCase {
         XCTAssertFalse(home.contains("cell.size.width * 9 / 16"), "No buttons placed over the cover by hand")
     }
 
+    // The decorative progress strip is ignored by VoiceOver, so counting
+    // accessible Play buttons alone would miss a second visible Play glyph.
+    func testWatchedStripHasNoPlayGlyphOfItsOwn() throws {
+        let cell = try source("Browse/CoverCell.swift")
+        let start = try XCTUnwrap(cell.range(of: "private var stripView: some View"))
+        let end = try XCTUnwrap(cell.range(of: "extension ItemCard", range: start.upperBound..<cell.endIndex))
+        let strip = cell[start.upperBound..<end.lowerBound]
+        XCTAssertFalse(strip.contains(#""play.fill""#))
+        XCTAssertTrue(strip.contains("WatchedProgressLine(fraction: fraction)"))
+        XCTAssertTrue(strip.contains("Text(timeLeft)"))
+    }
+
     /// As on Apple TV: only 继续观看 says where a video was left. The grid,
     /// the library and the other shelves show the picture and the title.
     func testOnlyContinueWatchingDrawsWhereItWasLeft() throws {
