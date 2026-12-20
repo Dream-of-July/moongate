@@ -165,7 +165,7 @@ final class AppModel {
     var macNeedsUpdate: Bool {
         guard isOnline, let host else { return false }
         return host.protocolVersion < RemoteProtocol.version
-            || !Self.enabledCapabilities.isSubset(of: host.capabilities)
+            || !BetaFeatures.expectedCapabilities.isSubset(of: host.capabilities)
     }
 
     /// The Mac's app is newer than this one: retrying will not help.

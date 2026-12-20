@@ -37,6 +37,203 @@ final class StartupSmokeTests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    /// A neutral kept clip with no pairing, credential or saved summary.
+    @MainActor
+    func testKeptClipPortraitMoreShowsSummaryWithoutOfferingGeneration() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        let card = try openNeutralSummaryLibrary(in: app)
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+
+        try openPortraitSummaryMenu(in: app)
+        XCTAssertTrue(app.staticTexts["暂无可读的总结"].waitForExistence(timeout: 8))
+        assertNoSummaryGeneration(in: app)
+        attachSummaryScreenshot("Portrait player - no saved archive", in: app)
+    }
+
+    /// A neutral complete track and its saved phone archive; no paired Mac.
+    @MainActor
+    func testKeptClipPortraitMoreReadsSavedSummary() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        let card = try openNeutralSummaryLibrary(in: app)
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+
+        try openPortraitSummaryMenu(in: app)
+        XCTAssertTrue(app.staticTexts["B4 neutral archive overview"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["B4 neutral archive chapter"].exists)
+        XCTAssertTrue(app.staticTexts["仅供参考 · 未核实与当前视频对应"].exists)
+        XCTAssertFalse(app.staticTexts["暂无可读的总结"].exists)
+        XCTAssertFalse(app.buttons["存储总结"].exists)
+        XCTAssertFalse(app.buttons["跳到字幕"].exists)
+        XCTAssertFalse(app.staticTexts["字幕 1 · 0:00.000"].exists)
+        XCTAssertFalse(app.staticTexts["讲者原意"].exists, "Unbound archive prose is not attributed as a proven quote.")
+        XCTAssertFalse(app.buttons["2:03"].exists)
+        XCTAssertFalse(app.staticTexts["2:03"].exists, "An unbound archive does not lend its clock to the current file.")
+        assertNoSummaryGeneration(in: app)
+        attachSummaryScreenshot("Portrait player - saved archive", in: app)
+    }
+
+    /// Info retains just its existing secondary More action, never the old
+    /// large standalone button next to the playback affordance.
+    @MainActor
+    func testKeptClipInfoKeepsSummaryOnlyInItsMoreMenu() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        let card = try openNeutralSummaryLibrary(in: app)
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).press(forDuration: 1)
+        let info = app.buttons["信息"]
+        XCTAssertTrue(info.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        info.tap()
+        let play = app.buttons["播放"]
+        XCTAssertTrue(play.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        XCTAssertFalse(app.buttons["item.info.summary"].exists)
+        XCTAssertFalse(app.buttons["AI 总结"].exists)
+        attachSummaryScreenshot("Video Info - no primary Summary button", in: app)
+        let playFrame = play.frame
+        let more = app.buttons.matching(NSPredicate(format: "label == %@", "更多"))
+            .allElementsBoundByAccessibilityElement.filter {
+                $0.frame.minX >= playFrame.maxX && abs($0.frame.midY - playFrame.midY) <= 12
+            }
+        XCTAssertEqual(more.count, 1, "Find the actual secondary control on the Info playback row.")
+        let entry = try XCTUnwrap(more.first)
+        XCTAssertTrue(entry.isHittable)
+        entry.tap()
+        try openSingleSummaryMenuAction(in: app)
+        XCTAssertTrue(app.staticTexts["暂无可读的总结"].waitForExistence(timeout: 8))
+        assertNoSummaryGeneration(in: app)
+    }
+
+    @MainActor
+    private func openNeutralSummaryLibrary(in app: XCUIApplication) throws -> XCUIElement {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Dedicated, owned Simulator required")
+        #else
+        guard ProcessInfo.processInfo.environment["MOONGATE_NATIVE_SUMMARY_OVERFLOW_QA"] == "1" else {
+            throw XCTSkip("Requires an owned Simulator with the matching neutral summary fixture")
+        }
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = []
+        app.launchEnvironment = [:]
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        let library = app.tabBars.buttons["资料库"]
+        XCTAssertTrue(library.wait(for: \.isHittable, toEqual: true, timeout: 12))
+        library.tap()
+        XCTAssertTrue(library.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        let card = app.buttons["Moongate CI Local Clip"]
+        XCTAssertTrue(card.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        return card
+        #endif
+    }
+
+    @MainActor
+    private func openPortraitSummaryMenu(in app: XCUIApplication) throws {
+        let collapse = app.buttons["收起"].firstMatch
+        XCTAssertTrue(collapse.wait(for: \.isHittable, toEqual: true, timeout: 6),
+                      "The native full player did not mount.")
+        let playerWindow = app.windows.firstMatch
+        var previousFrame: CGRect?
+        var portraitFrame: CGRect?
+        XCTAssertTrue(Self.eventually(for: 6) {
+            guard app.state == .runningForeground, XCUIDevice.shared.orientation == .portrait,
+                  app.windows.count == 1, playerWindow.exists, collapse.isHittable else { return false }
+            let f = playerWindow.frame
+            guard f.width > 1, f.height > f.width, f.width.isFinite, f.height.isFinite else { return false }
+            defer { previousFrame = f }
+            guard f == previousFrame, f.contains(collapse.frame) else { return false }
+            portraitFrame = f
+            return true
+        }, "No stable upright viewport with the actual full player mounted.")
+        let bounds = try XCTUnwrap(portraitFrame)
+        XCTAssertFalse(app.buttons["AI 总结"].exists, "AI 总结 must not be a large direct player action.")
+
+        // The normal menu can stay open while XCUITest waits for the app to
+        // idle. End-of-video then closes this short kept fixture before any
+        // menu row is queried. Pause through the real full-player control.
+        func isFullPlayerTransport(_ element: XCUIElement) -> Bool {
+            guard element.exists, element.isEnabled, element.isHittable else { return false }
+            let frame = element.frame
+            return bounds.contains(frame) && frame.minY > collapse.frame.maxY
+                && abs(frame.midX - bounds.midX) < 24 && frame.width >= 40 && frame.height >= 40
+        }
+        var pause: XCUIElement?
+        XCTAssertTrue(Self.eventually(for: 6) {
+            let visible = playerWindow.buttons.matching(NSPredicate(format: "label == %@", "暂停"))
+                .allElementsBoundByAccessibilityElement.filter(isFullPlayerTransport)
+            guard visible.count == 1 else { return false }
+            pause = visible.first
+            return true
+        }, "The active portrait player must expose one central Pause action.")
+        try XCTUnwrap(pause).tap()
+        XCTAssertTrue(Self.eventually(for: 6) {
+            collapse.isHittable && playerWindow.buttons.matching(NSPredicate(format: "label == %@", "播放"))
+                .allElementsBoundByAccessibilityElement.filter(isFullPlayerTransport).count == 1
+        }, "Pause must keep this full player mounted with a central Play action.")
+
+        let handleBottom = collapse.frame.maxY
+        // More lives in the heading, outside the animated transport drawer.
+        // Reading the transport clock or a Back snapshot here can choose an
+        // AX node that vanishes during rest/wake and never opens this menu.
+        let overflow = playerWindow.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "更多"))
+        var more: XCUIElement?
+        XCTAssertTrue(Self.eventually(for: 6) {
+            guard app.state == .runningForeground, playerWindow.exists, playerWindow.frame == bounds else {
+                return false
+            }
+            let buttons = overflow.allElementsBoundByIndex.filter {
+                $0.elementType == .button || $0.elementType == .popUpButton
+            }
+            let visible = buttons.filter {
+                guard $0.exists else { return false }
+                let frame = $0.frame
+                return frame.width >= 40 && frame.height >= 40 && frame.midX > bounds.midX
+                    && frame.minY > handleBottom && bounds.contains(frame) && $0.isEnabled && $0.isHittable
+            }
+            guard visible.count == 1 else { return false }
+            more = visible.first
+            return true
+        }, "No unique enabled More action in the portrait full-player heading.")
+        try XCTUnwrap(more).tap()
+        try openSingleSummaryMenuAction(in: app)
+    }
+
+    @MainActor
+    private func openSingleSummaryMenuAction(in app: XCUIApplication) throws {
+        var entry: XCUIElement?
+        XCTAssertTrue(Self.eventually(for: 5) {
+            let rows = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label == %@", "AI 总结"))
+                .allElementsBoundByAccessibilityElement
+                .filter { $0.elementType == .button || $0.elementType == .menuItem }
+            guard rows.count == 1, let row = rows.first, row.isEnabled, row.isHittable else { return false }
+            entry = row
+            return true
+        }, "The stock overflow must offer exactly one enabled AI 总结 row.")
+        attachSummaryScreenshot("One AI 总结 row in the existing overflow", in: app)
+        try XCTUnwrap(entry).tap()
+        XCTAssertTrue(app.navigationBars["AI 总结"].waitForExistence(timeout: 6))
+    }
+
+    @MainActor
+    private func assertNoSummaryGeneration(in app: XCUIApplication) {
+        for title in ["生成", "在本机生成", "在 Mac 上生成", "设置 API", "更换服务", "收藏片段"] {
+            XCTAssertFalse(app.buttons[title].exists, "Unexpected menu/reader action: \(title)")
+        }
+    }
+
+    @MainActor
+    private func attachSummaryScreenshot(_ title: String, in app: XCUIApplication) {
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = title
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
     @MainActor
     func testSavedLocalClipActuallyPlays() throws {
         continueAfterFailure = false
