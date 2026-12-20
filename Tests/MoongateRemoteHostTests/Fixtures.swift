@@ -46,6 +46,8 @@ final class FakeBridge: RemoteAppBridge {
         settings: Fixture.apple()
     )
     var acceptsAdds = true
+    var addAdmissions: [HostAddAdmission]?
+    var activeAddLinks: Set<String> = []
     var performResult = true
     var onPerform: (@MainActor (HostQueueAction, HostTaskRef) -> Void)?
     private(set) var submitted: [[String]] = []
@@ -71,11 +73,15 @@ final class FakeBridge: RemoteAppBridge {
         await subtitleCheck(itemID)
     }
 
-    func submitAdd(links: [String], choice: HostAddChoice) -> Bool {
-        guard acceptsAdds else { return false }
+    func queuedAddLinks(in links: [String]) -> Set<String> {
+        activeAddLinks.intersection(links)
+    }
+
+    func submitAdd(links: [String], choice: HostAddChoice) -> [HostAddAdmission]? {
+        guard acceptsAdds else { return nil }
         submitted.append(links)
         submittedChoices.append(choice)
-        return true
+        return addAdmissions ?? links.map { .init(link: $0, disposition: .added) }
     }
 
     func perform(_ action: HostQueueAction, on task: HostTaskRef) -> Bool {

@@ -74,6 +74,7 @@ final class AppModel {
     @ObservationIgnored private var endpoint: Endpoint?
     @ObservationIgnored private var binding: Task<Endpoint, Error>?
     @ObservationIgnored private(set) var client: RemoteClient?
+    private var addConnectionEpoch = UUID()
     @ObservationIgnored private var connectTask: Task<Void, Never>?
     @ObservationIgnored private var eventsTask: Task<Void, Never>?
     @ObservationIgnored private var taskGreetingDeadline: Task<Void, Never>?
@@ -307,6 +308,7 @@ final class AppModel {
 
     private func adopt(_ client: RemoteClient, hello: HelloReply) {
         if self.client !== client {
+            addConnectionEpoch = UUID()
             let changedHost = self.client.map { $0.hostID != client.hostID } ?? false
             self.client?.close()
             taskSnapshotClient = nil
@@ -688,19 +690,26 @@ final class AppModel {
         openTasks.first { $0.itemID == id }
     }
 
-    func addOptions() async throws -> AddOptions {
-        guard let client else { throw NotConnected() }
-        return try await client.addOptions()
+    var addConnection: UUID? {
+        guard client != nil, !isPairing, !isForgetting, can(.add) else { return nil }
+        return addConnectionEpoch
     }
 
-    func previewAdd(_ request: AddRequest) async throws -> AddPreview {
-        guard let client else { throw NotConnected() }
-        return try await client.previewAdd(request)
+    private func addClient(for connection: UUID) throws -> RemoteClient {
+        guard addConnection == connection, let client, client.closeReason == nil else { throw CancellationError() }
+        return client
     }
 
-    func add(_ request: AddRequest) async throws -> AddReply {
-        guard let client else { throw NotConnected() }
-        return try await client.add(request)
+    func addOptions(connection: UUID) async throws -> AddOptions {
+        try await addClient(for: connection).addOptions()
+    }
+
+    func previewAdd(_ request: AddRequest, connection: UUID) async throws -> AddPreview {
+        try await addClient(for: connection).previewAdd(request)
+    }
+
+    func add(_ request: AddRequest, connection: UUID) async throws -> AddReply {
+        try await addClient(for: connection).add(request)
     }
 
     func reprocessOptions(itemID: String) async throws -> RemoteReprocessOptions {

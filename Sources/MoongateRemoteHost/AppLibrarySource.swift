@@ -386,15 +386,21 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
 
     public func previewAdd(_ request: AddRequest, device: PairedDevice) async throws -> AddPreview {
         let choice = try Self.choice(from: request)
-        let plan = await MainActor.run { [box] in box.bridge.addPlan(for: choice) }
-        guard let plan else {
-            return AddPreview(links: [], rejected: request.links.map { Rejection(link: $0, reason: Self.cannotAdd) })
+        return await MainActor.run { [box] in
+            let intake = AddIntake(request.links, queued: box.bridge.queuedAddLinks(in: request.links))
+            func rejecting(_ reason: String) -> AddPreview {
+                AddPreview(links: intake.duplicates, rejected: intake.fresh.map { Rejection(link: $0, reason: reason) },
+                           alreadyQueued: intake.previewDuplicates)
+            }
+            guard !intake.fresh.isEmpty else {
+                return AddPreview(links: intake.duplicates, alreadyQueued: intake.previewDuplicates)
+            }
+            guard let plan = box.bridge.addPlan(for: choice) else { return rejecting(Self.cannotAdd) }
+            if let problem = PaidStepPlanner.problem(with: plan, choice: choice) { return rejecting(problem) }
+            let paid = plan.paidPlan
+            return AddPreview(links: request.links, paidSteps: paid.steps, paidService: paid.service,
+                              alreadyQueued: intake.previewDuplicates)
         }
-        if let problem = PaidStepPlanner.problem(with: plan, choice: choice) {
-            return AddPreview(links: [], rejected: request.links.map { Rejection(link: $0, reason: problem) })
-        }
-        let paid = plan.paidPlan
-        return AddPreview(links: request.links, paidSteps: paid.steps, paidService: paid.service)
     }
 
     /// The handler has asked `previewAdd` a hop earlier; the Mac's settings
@@ -403,22 +409,55 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
     public func add(_ request: AddRequest, device: PairedDevice) async throws -> AddReply {
         let choice = try Self.choice(from: request)
         return try await MainActor.run { [box] in
-            guard let plan = box.bridge.addPlan(for: choice) else {
-                return AddReply(started: [], rejected: request.links.map { Rejection(link: $0, reason: Self.cannotAdd) })
-            }
-            if let problem = PaidStepPlanner.problem(with: plan, choice: choice) {
-                return AddReply(started: [], rejected: request.links.map { Rejection(link: $0, reason: problem) })
-            }
+            // Partition again in the ownership turn. A job may have ended
+            // since preview, and then its link is subject to the paid check.
+            let intake = AddIntake(request.links, queued: box.bridge.queuedAddLinks(in: request.links))
+            guard !intake.fresh.isEmpty else { return intake.reply() }
+            guard let plan = box.bridge.addPlan(for: choice) else { return intake.rejecting(Self.cannotAdd) }
+            if let problem = PaidStepPlanner.problem(with: plan, choice: choice) { return intake.rejecting(problem) }
             try Self.checkPaidConfirmation(plan.paidPlan, request: request)
-            guard box.bridge.submitAdd(links: request.links, choice: choice) else {
+            guard let admissions = box.bridge.submitAdd(links: intake.fresh, choice: choice) else {
                 throw RemoteFailure(.refused, Self.notReady)
             }
-            let paid = plan.paidPlan
-            DiagnosticLog.shared.info(
-                RemoteAudit.added(request.links.count, by: device.id, paid: paid.steps, service: paid.service),
-                category: "remote"
-            )
-            return AddReply(started: request.links)
+            let queued = admissions.filter { $0.disposition != .alreadyQueued }.count
+            if queued > 0 {
+                let paid = plan.paidPlan
+                DiagnosticLog.shared.info(
+                    RemoteAudit.added(queued, by: device.id, paid: paid.steps, service: paid.service),
+                    category: "remote"
+                )
+            }
+            return intake.reply(with: admissions)
+        }
+    }
+
+    private struct AddIntake {
+        let links: [String]
+        let duplicates: [String]
+        let fresh: [String]
+
+        init(_ links: [String], queued: Set<String>) {
+            self.links = links
+            duplicates = links.filter(queued.contains)
+            fresh = links.filter { !queued.contains($0) }
+        }
+
+        var previewDuplicates: [String]? { duplicates.isEmpty ? nil : duplicates }
+
+        func rejecting(_ reason: String) -> AddReply {
+            var reply = self.reply()
+            reply.rejected = fresh.map { Rejection(link: $0, reason: reason) }
+            return reply
+        }
+
+        func reply(with admissions: [HostAddAdmission] = []) -> AddReply {
+            let order = Dictionary(links.enumerated().map { ($0.element, $0.offset) },
+                                   uniquingKeysWith: { first, _ in first })
+            let existing = duplicates.map { HostAddAdmission(link: $0, disposition: .alreadyQueued) }
+            let ordered = (existing + admissions).sorted {
+                (order[$0.link] ?? links.count) < (order[$1.link] ?? links.count)
+            }
+            return AddReply(started: ordered.map(\.link), admissions: ordered)
         }
     }
 

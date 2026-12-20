@@ -745,20 +745,33 @@ public struct AddPreview: Codable, Equatable, Sendable {
         }
     }
 
-    /// Links the host will take, normalised and de-duplicated.
+    /// Legacy aggregate: accepted links plus links already in this Mac's queue.
     public var links: [String]
     /// Links it will not take, with one sentence each.
     public var rejected: [Rejection]
-    /// Steps that cost money with the Mac's current settings.
+    /// Steps that cost money for the accepted *new* candidates.
     public var paidSteps: [PaidStep]
     /// Which service, e.g. "DeepSeek"; nil when nothing is paid.
     public var paidService: String?
+    /// Exact no-op links at preview time. Older Macs omit this field.
+    public var alreadyQueued: [String]?
 
-    public init(links: [String], rejected: [Rejection] = [], paidSteps: [PaidStep] = [], paidService: String? = nil) {
+    public init(links: [String], rejected: [Rejection] = [], paidSteps: [PaidStep] = [],
+                paidService: String? = nil, alreadyQueued: [String]? = nil) {
         self.links = links
         self.rejected = rejected
         self.paidSteps = paidSteps
         self.paidService = paidService
+        self.alreadyQueued = alreadyQueued
+    }
+
+    public var queuedLinks: Set<String> {
+        Set(alreadyQueued ?? []).intersection(links)
+    }
+
+    public var linksNeedingSubmission: [String] {
+        let queued = queuedLinks
+        return links.filter { !queued.contains($0) }
     }
 }
 
@@ -772,13 +785,56 @@ public struct Rejection: Codable, Equatable, Hashable, Sendable {
 }
 
 public struct AddReply: Codable, Equatable, Sendable {
-    /// Links the Mac accepted into its add queue. They show up as tasks in
-    /// the next `tasks` event; there are no task ids yet at this point.
+    public struct Admission: Codable, Equatable, Sendable {
+        public enum Disposition: String, Codable, Sendable { case added, retried, alreadyQueued, pendingResolution }
+        public let link: String
+        public let disposition: Disposition
+
+        public init(link: String, disposition: Disposition) {
+            self.link = link
+            self.disposition = disposition
+        }
+    }
+
+    public enum Outcome: Equatable, Sendable {
+        case admitted(Admission.Disposition)
+        case rejected(String)
+        case unknown
+    }
+
+    /// Legacy receipt. Older peers counted duplicates here too, so this list
+    /// alone never proves that any new task was queued.
     public var started: [String]
     public var rejected: [Rejection]
-    public init(started: [String], rejected: [Rejection] = []) {
+    /// The Mac's exact queue result, absent on older Macs. No task IDs yet.
+    public var admissions: [Admission]?
+
+    public init(started: [String], rejected: [Rejection] = [], admissions: [Admission]? = nil) {
         self.started = started
         self.rejected = rejected
+        self.admissions = admissions
+    }
+
+    public func outcome(for link: String) -> Outcome {
+        if let rejection = rejected.first(where: { $0.link == link }) { return .rejected(rejection.reason) }
+        let matches = admissions?.filter { $0.link == link } ?? []
+        guard matches.count == 1, let admission = matches.first,
+              started.lazy.filter({ $0 == link }).prefix(2).count == 1 else { return .unknown }
+        return .admitted(admission.disposition)
+    }
+
+    /// Only an entirely confirmed start can replace the form with the normal
+    /// success feedback. For mixed, old, or partial replies show the receipt.
+    public func confirmedWholeSubmission(_ links: [String]) -> Bool {
+        guard !links.isEmpty, rejected.isEmpty, let admissions,
+              admissions.count == links.count, Set(admissions.map(\.link)) == Set(links),
+              started.count == links.count, Set(started) == Set(links) else { return false }
+        return links.allSatisfy {
+            switch outcome(for: $0) {
+            case .admitted(.added), .admitted(.retried): true
+            default: false
+            }
+        }
     }
 }
 

@@ -112,7 +112,7 @@ public final class DemoTaskSource: RemoteHostSource, @unchecked Sendable {
         }
         startTicking()
         publish()
-        return AddReply(started: request.links)
+        return AddReply(started: request.links, admissions: request.links.map { .init(link: $0, disposition: .added) })
     }
 
     // MARK: Controls
