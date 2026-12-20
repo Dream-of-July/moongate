@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import MoongateRemoteCore
+import Observation
 
 /// The last library the Mac sent, so the app opens on something even when
 /// the Mac is away. Writes and removals go through one queue in the order
@@ -46,6 +47,17 @@ final class PositionStore {
     private(set) var positions: [String: ResumePosition] = [:]
     private(set) var watched: Set<String> = []
 
+    /// Only explicit library edits revoke a session's current position writes.
+    /// These tokens are process-local, never part of the stored history format.
+    struct PlaybackGeneration: Equatable {
+        let itemID: String
+        let storeLifetime: UUID
+        fileprivate let edit: UUID?
+    }
+
+    @ObservationIgnored private var historyLifetime = UUID()
+    @ObservationIgnored private var historyEdits: [String: UUID] = [:]
+
     init(key: String = "positions.v1") {
         self.key = key
         if let data = UserDefaults.standard.data(forKey: key),
@@ -68,7 +80,17 @@ final class PositionStore {
         return watched.contains(itemID) ? 1 : nil
     }
 
-    func record(itemID: String, seconds: Double, duration: Double) {
+    func playbackGeneration(for itemID: String) -> PlaybackGeneration {
+        PlaybackGeneration(itemID: itemID, storeLifetime: historyLifetime, edit: historyEdits[itemID])
+    }
+
+    func acceptsPlayback(_ generation: PlaybackGeneration) -> Bool {
+        generation == playbackGeneration(for: generation.itemID)
+    }
+
+    func record(playback generation: PlaybackGeneration, seconds: Double, duration: Double) {
+        guard acceptsPlayback(generation) else { return }
+        let itemID = generation.itemID
         switch ResumePolicy.onStop(seconds: seconds, duration: duration) {
         case .save:
             positions[itemID] = ResumePosition(seconds: seconds, duration: duration, savedAt: Date())
@@ -84,8 +106,19 @@ final class PositionStore {
         persist()
     }
 
+    /// A late end-of-media notification is still a playback write.
+    func finishPlayback(_ generation: PlaybackGeneration) {
+        guard acceptsPlayback(generation) else { return }
+        storeWatched(generation.itemID)
+    }
+
     /// "标为已看" from a card or the detail page.
     func markWatched(_ itemID: String) {
+        historyEdits[itemID] = UUID()
+        storeWatched(itemID)
+    }
+
+    private func storeWatched(_ itemID: String) {
         positions[itemID] = nil
         watched.insert(itemID)
         persist()
@@ -93,6 +126,7 @@ final class PositionStore {
 
     /// "标为未看", and "从继续观看中移除": back to never started.
     func clear(_ itemID: String) {
+        historyEdits[itemID] = UUID()
         positions[itemID] = nil
         watched.remove(itemID)
         persist()
@@ -101,6 +135,8 @@ final class PositionStore {
     func isWatched(_ itemID: String) -> Bool { watched.contains(itemID) }
 
     func clearAll() {
+        historyLifetime = UUID()
+        historyEdits.removeAll()
         positions = [:]
         watched = []
         persist()
