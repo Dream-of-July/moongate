@@ -230,8 +230,12 @@ final class PlayerController: NSObject {
     /// The transcript is on screen when upright: chosen, and there is one.
     var isTranscriptShown: Bool { showsTranscript && hasSubtitles }
 
-    /// The play button shows pause while a start or a rebuild is on its way.
-    var intendsToPlay: Bool { failure == nil && (isPlaying || (isPreparing && wantsPlay)) }
+    /// Offer Pause while the requested Play is waiting for the current seek.
+    var intendsToPlay: Bool {
+        guard failure == nil else { return false }
+        if positionTimelineSeek?.playsAfterLanding == true { return wantsPlay }
+        return isPlaying || (isPreparing && wantsPlay)
+    }
 
     /// Worth a spinner: loading, and not failed or playing in the small window.
     var isLoading: Bool { (isPreparing || isBuffering) && failure == nil && !isPictureInPictureActive }
@@ -279,6 +283,21 @@ final class PlayerController: NSObject {
     @ObservationIgnored var link: (@MainActor () -> PlaybackLink)?
 
     @ObservationIgnored private let positions: PositionStore
+    @ObservationIgnored private var positionGeneration: PositionStore.PlaybackGeneration
+    /// A fresh Play command asks to reclaim history after a new moving sample.
+    /// Waiting samples can raise the baseline. A rebuilt or internally sought
+    /// timeline must supply a new baseline before it can prove movement.
+    @ObservationIgnored private var positionResume: (generation: PositionStore.PlaybackGeneration,
+        observedThrough: Double, needsBaseline: Bool)?
+    private struct PositionTimelineSeek {
+        let id = UUID()
+        var playsAfterLanding: Bool
+        let exactDestination: Double?
+    }
+    // Observed because the play control must reflect a deferred Play even
+    // when the current item is ready and the native player is still paused.
+    private var positionTimelineSeek: PositionTimelineSeek?
+    @ObservationIgnored private var positionTimeSource: UUID?
     var summaryMedia: URL? { stream?.web == nil ? url : nil }
     var hasFullTranscript: Bool {
         guard subtitles?.cues.isEmpty == false else { return false }
@@ -333,6 +352,7 @@ final class PlayerController: NSObject {
         transcript = subtitles.map { TranscriptPresentation(subtitles: $0, usesTrackSpeakerRoles: stream == nil) }
         availableModes = SubtitleMode.available(for: subtitles)
         self.positions = positions
+        positionGeneration = positions.playbackGeneration(for: item.id)
         self.artwork = artwork
         duration = item.duration ?? 0
         shownMode = SubtitlePreferences.mode.resolved(for: subtitles)
@@ -460,22 +480,37 @@ final class PlayerController: NSObject {
         updateCue(currentTime)
     }
 
-    func play() {
-        if failure != nil { return retry() }
+    func play() { beginPlayback(renewsPosition: true) }
+
+    private func beginPlayback(renewsPosition: Bool) {
+        guard !ended else { return }
+        if failure != nil { return retry(automatic: !renewsPosition) }
         wantsPlay = true
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
-        if stream?.web != nil { stream?.play(); return }
-        if duration > 0, currentTime >= duration - 1 {
-            finished = false
-            seek(to: 0)
+        let web = stream?.web != nil
+        // Honor Play after the current native destination is ready, not
+        // during an older resume/rewind or while the replacement is loading.
+        if !web, isRecovering || pendingStart != nil || positionTimelineSeek != nil {
+            if renewsPosition { requestPositionResume() }
+            positionTimelineSeek?.playsAfterLanding = true
+            return
         }
-        // A resume seek is on its way; playing now would flash the start.
-        guard pendingStart == nil else { return }
+        let rewinds = !web && duration > 0 && currentTime >= duration - 1
+        if rewinds {
+            finished = false
+            positionResume = nil
+            if renewsPosition { requestPositionResume(needsBaseline: true) }
+            seek(to: 0, renewsPosition: false)
+            return
+        }
+        if renewsPosition { requestPositionResume() }
+        if web { stream?.play(); return }
         player.playImmediately(atRate: rate)
     }
 
     func pause() {
+        positionResume = nil
         wantsPlay = false
         stream?.pause()
         player.pause()
@@ -486,7 +521,17 @@ final class PlayerController: NSObject {
     func togglePlay() { intendsToPlay ? pause() : play() }
 
     /// Exact: a tap on a line, a skip, the scrubber or the lock screen.
-    func seek(to seconds: Double) {
+    func seek(to seconds: Double) { seek(to: seconds, renewsPosition: true) }
+
+    private func seek(to seconds: Double, renewsPosition: Bool) {
+        guard !ended else { return }
+        if renewsPosition, seconds.isFinite {
+            let current = positions.playbackGeneration(for: item.id)
+            if current.storeLifetime == positionGeneration.storeLifetime {
+                positionGeneration = current
+                positionResume = nil
+            }
+        }
         let clamped = max(0, min(seconds, duration > 0 ? duration - 0.5 : seconds))
         currentTime = clamped
         if stream?.fullTrack != true { stream?.cancelTranslations() }
@@ -500,19 +545,19 @@ final class PlayerController: NSObject {
         // Picked by the item alone, not `isPreparing`: during the resume
         // seek the item is ready and nothing would read a stored start
         // again. A rebuild waiting to happen does need it stored.
-        if isRecovering || player.currentItem?.status != .readyToPlay {
+        guard !isRecovering, let item = player.currentItem, item.status == .readyToPlay else {
             // Not ready yet: land there first, rather than play from 0 and jump.
             pendingStart = (clamped, true)
+            rebaselinePositionResume()
             if player.rate != 0 { player.pause() }
             return
         }
         pendingStart = nil
-        player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            onMain { self?.updateNowPlaying() }
-        }
-        // Paused, nothing else would save it: the cards and the big picture
-        // should say where it stands now, not where it stopped playing.
+        // While paused, record the user's deliberate point before handing
+        // the seek to AVPlayer; its eventual sample is a separate event.
         if !isPlaying { savePosition() }
+        seekPositionTimeline(to: clamped, toleranceBefore: .zero, on: item,
+                             exactDestination: renewsPosition ? clamped : nil, playAfter: !renewsPosition)
     }
 
     func skip(by seconds: Double) { seek(to: currentTime + seconds) }
@@ -530,7 +575,7 @@ final class PlayerController: NSObject {
             wantsPlay = true
             if player.currentItem?.status == .readyToPlay { becameReady() }
         } else {
-            play()
+            beginPlayback(renewsPosition: false)
         }
     }
 
@@ -544,7 +589,8 @@ final class PlayerController: NSObject {
     /// too, the card comes back at once.
     /// `automatic` when the link came back by itself after 连不上 Mac.
     func retry(automatic: Bool = false) {
-        guard failure != nil else { return }
+        guard !ended, failure != nil else { return }
+        if !automatic { requestPositionResume() }
         failure = nil
         if stream?.web != nil { stream?.startWeb(at: currentTime); return }
         wantsPlay = true
@@ -704,6 +750,7 @@ final class PlayerController: NSObject {
     }
 
     private func load(_ playerItem: AVPlayerItem) {
+        retirePositionTimeline()
         itemObservations = []
         for token in itemTokens { NotificationCenter.default.removeObserver(token) }
         itemObservations = [
@@ -712,24 +759,36 @@ final class PlayerController: NSObject {
                 let seconds = item.duration.seconds
                 let cause = status == .failed ? Self.describe(item.error, item) : ""
                 let unsupported = status == .failed && Self.isUnsupported(item.error)
-                onMain { self?.statusChanged(status, duration: seconds, cause: cause, unsupported: unsupported) }
+                onMain { [weak self, weak item] in
+                    guard let self, let item, self.player.currentItem === item else { return }
+                    self.statusChanged(status, duration: seconds, cause: cause, unsupported: unsupported)
+                }
             },
         ]
         let center = NotificationCenter.default
         itemTokens = [
-            center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: playerItem, queue: .main) { [weak self] _ in
-                onMain { self?.reachedEnd() }
+            center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: playerItem, queue: .main) { [weak self, weak playerItem] _ in
+                onMain {
+                    guard let self, let playerItem, self.player.currentItem === playerItem else { return }
+                    self.reachedEnd()
+                }
             },
-            center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: playerItem, queue: .main) { [weak self] note in
+            center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: playerItem, queue: .main) { [weak self, weak playerItem] note in
+                guard let playerItem else { return }
                 let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
                 let cause = Self.describe(error, playerItem)
                 let unsupported = Self.isUnsupported(error)
-                onMain { self?.itemFailed(cause: cause, unsupported: unsupported) }
+                onMain { [weak self, weak playerItem] in
+                    guard let self, let playerItem, self.player.currentItem === playerItem else { return }
+                    self.itemFailed(cause: cause, unsupported: unsupported)
+                }
             },
         ]
         itemStarted = Date()
         loggedReady = false
         player.replaceCurrentItem(with: playerItem)
+        // Ready may arrive synchronously and take ownership of observation.
+        if positionTimelineSeek == nil, positionTimeSource == nil { observeTime(for: playerItem) }
         // The initial notification may be synchronous. Bind it only after
         // the item owns the player, and read its newest size on delivery.
         itemObservations.append(playerItem.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
@@ -763,6 +822,7 @@ final class PlayerController: NSObject {
     }
 
     private func becameReady() {
+        guard failure == nil, !isRecovering, positionTimelineSeek == nil else { return }
         if !loggedReady {
             loggedReady = true
             let seconds = String(format: "%.1f", Date().timeIntervalSince(itemStarted))
@@ -774,20 +834,13 @@ final class PlayerController: NSObject {
             if wantsPlay, player.timeControlStatus == .paused { player.playImmediately(atRate: rate) }
             return
         }
+        guard let item = player.currentItem else { return }
         pendingStart = nil
         // A resume lands on a nearby keyframe: a quick start beats frame
         // accuracy. A tap on a line asked for that exact line.
         let before = start.exact ? CMTime.zero : CMTime(seconds: 2, preferredTimescale: 600)
-        player.seek(to: CMTime(seconds: start.time, preferredTimescale: 600), toleranceBefore: before, toleranceAfter: .zero) { [weak self] _ in
-            onMain {
-                guard let self, !self.ended else { return }
-                // A start stored meanwhile still has to happen.
-                if self.pendingStart != nil { return self.becameReady() }
-                self.isPreparing = false
-                if self.wantsPlay { self.player.playImmediately(atRate: self.rate) }
-                self.updateNowPlaying()
-            }
-        }
+        seekPositionTimeline(to: start.time, toleranceBefore: before, on: item,
+                             exactDestination: start.exact ? start.time : nil, playAfter: true)
     }
 
     /// Ready is not enough: a file whose picture this phone cannot decode
@@ -835,6 +888,7 @@ final class PlayerController: NSObject {
     private func fail(_ reason: PlaybackFailure) {
         isPreparing = false
         failure = reason
+        retirePositionTimeline()
         PlaybackLog.note("播放 \(PlaybackLog.short(file.id))：放弃，显示「\(reason.text)」")
     }
 
@@ -843,6 +897,11 @@ final class PlayerController: NSObject {
     private func recover(after delay: Double) {
         isRecovering = true
         isPreparing = true
+        // A still-landing explicit tap is newer than the last good sample.
+        if pendingStart == nil, let exact = positionTimelineSeek?.exactDestination {
+            pendingStart = (exact, true)
+        }
+        retirePositionTimeline()
         let resumeAt = lastGoodTime
         Task { [weak self] in
             if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
@@ -914,21 +973,34 @@ final class PlayerController: NSObject {
 
     private func reachedEnd() {
         guard !ended else { return }
+        positionResume = nil
         wantsPlay = false
         finished = true
-        positions.markWatched(item.id)
+        positions.finishPlayback(positionGeneration)
         updateNowPlaying()
         PlayerPresenter.shared.finished(self)
     }
 
     // MARK: Observation
 
-    private func observePlayer() {
+    private func observeTime(for item: AVPlayerItem) {
+        // Capturing this source at registration also rejects callbacks
+        // already queued from the same item before a seek.
+        let source = UUID()
+        positionTimeSource = source
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
         let interval = CMTime(seconds: 0.1, preferredTimescale: 600)
-        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak item] time in
             let seconds = time.seconds
-            onMain { self?.tick(seconds) }
+            onMain {
+                guard let self, let item, self.positionTimeSource == source,
+                      self.player.currentItem === item else { return }
+                self.tick(seconds)
+            }
         }
+    }
+
+    private func observePlayer() {
         playerObservations = [
             player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
                 let status = player.timeControlStatus
@@ -997,7 +1069,14 @@ final class PlayerController: NSObject {
     }
 
     private func tick(_ seconds: Double) {
-        guard seconds.isFinite, scrubTime == nil, pendingStart == nil, !isPreparing else { return }
+        guard !ended, seconds.isFinite else { return }
+        let needsFreshSample = isPreparing || isRecovering || pendingStart != nil ||
+            positionTimelineSeek != nil || failure != nil
+        if needsFreshSample { rebaselinePositionResume() }
+        guard scrubTime == nil, pendingStart == nil, positionTimelineSeek == nil, !isPreparing else { return }
+        if !needsFreshSample, stream?.web != nil || player.currentItem?.status == .readyToPlay {
+            acceptPositionResume(at: seconds)
+        }
         currentTime = seconds
         updateCue(seconds)
         if player.currentItem?.status == .readyToPlay { lastGoodTime = seconds }
@@ -1028,10 +1107,92 @@ final class PlayerController: NSObject {
         return found
     }
 
+    private func rebaselinePositionResume() {
+        positionResume?.needsBaseline = true
+    }
+
+    private func retirePositionTimeSource() {
+        // Removing AVPlayer's observer does not revoke an already queued callback.
+        positionTimeSource = nil
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        timeObserver = nil
+    }
+
+    private func retirePositionTimeline() {
+        positionTimelineSeek = nil
+        retirePositionTimeSource()
+        rebaselinePositionResume()
+    }
+
+    private func seekPositionTimeline(to seconds: Double, toleranceBefore: CMTime, on item: AVPlayerItem,
+                                      exactDestination: Double?, playAfter: Bool) {
+        let seek = PositionTimelineSeek(
+            playsAfterLanding: playAfter || isPreparing || positionTimelineSeek?.playsAfterLanding == true,
+            exactDestination: exactDestination)
+        positionTimelineSeek = seek
+        retirePositionTimeSource()
+        rebaselinePositionResume()
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
+                    toleranceBefore: toleranceBefore, toleranceAfter: .zero) { [weak self, weak item] landed in
+            onMain {
+                guard let self, let item else { return }
+                self.finishPositionTimelineSeek(seek.id, for: item, landed: landed)
+            }
+        }
+    }
+
+    private func finishPositionTimelineSeek(_ id: UUID, for item: AVPlayerItem, landed: Bool) {
+        guard !ended, failure == nil, !isRecovering, let seek = positionTimelineSeek, seek.id == id,
+              player.currentItem === item else { return }
+        positionTimelineSeek = nil
+        // A newer pending start must land before changing readiness or playing.
+        if pendingStart != nil { return becameReady() }
+        isPreparing = false
+        if landed, let resume = positionResume, positions.acceptsPlayback(resume.generation) {
+            // A completed seek can witness its landing from the current
+            // item's real clock. The requested time by itself cannot.
+            let seconds = player.currentTime().seconds
+            if seconds.isFinite, seconds >= 0 { positionResume = (resume.generation, seconds, false) }
+        }
+        observeTime(for: item)
+        if seek.playsAfterLanding, wantsPlay { player.playImmediately(atRate: rate) }
+        updateNowPlaying()
+    }
+
+    private func requestPositionResume(needsBaseline: Bool = false) {
+        let current = positions.playbackGeneration(for: item.id)
+        guard current.storeLifetime == positionGeneration.storeLifetime, current != positionGeneration,
+              positionResume?.generation != current else { return }
+        positionResume = (current, currentTime, needsBaseline || isPreparing || isRecovering ||
+            pendingStart != nil || positionTimelineSeek != nil)
+    }
+
+    private func acceptPositionResume(at seconds: Double) {
+        guard let resume = positionResume, seconds >= 0 else { return }
+        guard positions.acceptsPlayback(resume.generation) else { positionResume = nil; return }
+        if resume.needsBaseline {
+            // The first trustworthy time after a discontinuity is where the
+            // player landed, not proof that it played from the old point.
+            positionResume = (resume.generation, seconds, false)
+            return
+        }
+        guard seconds > resume.observedThrough else { return }
+        let moving = stream?.web != nil ? isPlaying : player.timeControlStatus == .playing && player.rate > 0
+        guard wantsPlay, moving, !isRecovering else {
+            // A later playing callback repeating a buffered/recovery timestamp
+            // is not evidence that playback advanced. Backwards samples must
+            // not lower the baseline or authorize a subsequent replay.
+            positionResume?.observedThrough = seconds
+            return
+        }
+        positionGeneration = resume.generation
+        positionResume = nil
+    }
+
     private func savePosition() {
         lastSaved = Date()
-        guard !finished, duration > 0, currentTime > 0 else { return }
-        positions.record(itemID: item.id, seconds: currentTime, duration: duration)
+        guard !ended, !finished, duration > 0, currentTime > 0 else { return }
+        positions.record(playback: positionGeneration, seconds: currentTime, duration: duration)
     }
 
     // MARK: Lock screen
@@ -1079,7 +1240,7 @@ final class PlayerController: NSObject {
         let web = stream?.web != nil
         let rawRate = Double(web ? rate : player.rate)
         let advancing = wantsPlay && (web ? isPlaying : player.timeControlStatus == .playing)
-        let systemRate = advancing && !isPreparing && !isRecovering && pendingStart == nil
+        let systemRate = advancing && !isPreparing && !isRecovering && pendingStart == nil && positionTimelineSeek == nil
             && rawRate.isFinite && rawRate > 0 ? rawRate : 0
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: item.title,
