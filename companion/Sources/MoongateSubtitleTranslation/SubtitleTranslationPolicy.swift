@@ -94,11 +94,24 @@ public enum SubtitleTranslationPolicy {
     }
 }
 
+/// A cue ID comes from the caller's selected subtitle edition, not from an
+/// engine response's position. Engines must return each ID with its own text.
+/// Timing and speaker metadata remain with the caller's original cue.
+public struct SubtitleTranslationCue: Equatable, Sendable {
+    public let id: String
+    public let text: String
+
+    public init(id: String, text: String) {
+        self.id = id
+        self.text = text
+    }
+}
+
 public struct SubtitleTranslationLocalEngines: Sendable {
-    public typealias Engine = @Sendable ([String], SubtitleTranslationPair) async throws -> [String]
+    public typealias Engine = @Sendable ([SubtitleTranslationCue], SubtitleTranslationPair) async throws -> [SubtitleTranslationCue]
 
     public enum Failure: Error, Equatable, Sendable {
-        case configuredAPIRequiresAuthorization, invalidResponse
+        case configuredAPIRequiresAuthorization, invalidInput, invalidResponse
     }
 
     private let system: Engine
@@ -110,25 +123,45 @@ public struct SubtitleTranslationLocalEngines: Sendable {
     }
 
     /// No external-service engine exists here. One verified local route runs
-    /// at most once; an engine failure leaves the caller's input unchanged.
-    public func translate(_ lines: [String], pair: SubtitleTranslationPair,
+    /// at most once. Publish a complete, one-to-one result in request order,
+    /// or fail without returning any of it.
+    public func translate(_ cues: [SubtitleTranslationCue], pair: SubtitleTranslationPair,
                           preference: SubtitleTranslationPreference,
-                          readiness: SubtitleTranslationReadiness?) async throws -> [String] {
+                          readiness: SubtitleTranslationReadiness?) async throws -> [SubtitleTranslationCue] {
         try Task.checkCancellation()
-        guard !lines.isEmpty else { return lines }
+        guard !cues.isEmpty else { return cues }
+        var requestIndex: [String: Int] = [:]
+        for (index, cue) in cues.enumerated() {
+            guard !cue.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  requestIndex.updateValue(index, forKey: cue.id) == nil else {
+                throw Failure.invalidInput
+            }
+        }
+        try Task.checkCancellation()
         let engine: Engine
         switch SubtitleTranslationPolicy.resolve(preference, pair: pair, readiness: readiness) {
-        case .unchanged: return lines
+        case .unchanged: return cues
         case .configuredAPIRequiresAuthorization: throw Failure.configuredAPIRequiresAuthorization
         case let .unavailable(issue): throw issue
         case .local(.system): engine = system
         case .local(.appleIntelligence): engine = appleIntelligence
         }
-        let result = try await engine(lines, pair)
+        let result = try await engine(cues, pair)
         try Task.checkCancellation()
-        guard result.count == lines.count, result.allSatisfy({
-            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }) else { throw Failure.invalidResponse }
-        return result
+        guard result.count == cues.count else { throw Failure.invalidResponse }
+        var ordered = [SubtitleTranslationCue?](repeating: nil, count: cues.count)
+        for cue in result {
+            // IDs are opaque: don't accept case changes, trimming, or even
+            // a different UTF-8 spelling that Swift String considers equal.
+            guard let index = requestIndex[cue.id], cue.id.utf8.elementsEqual(cues[index].id.utf8),
+                  ordered[index] == nil,
+                  !cue.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw Failure.invalidResponse
+            }
+            ordered[index] = SubtitleTranslationCue(id: cues[index].id, text: cue.text)
+        }
+        try Task.checkCancellation()
+        // An equal count with no duplicates or foreign IDs fills every slot.
+        return ordered.compactMap { $0 }
     }
 }
