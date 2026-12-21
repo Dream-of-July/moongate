@@ -55,6 +55,21 @@ enum CaptionTrack {
         return staged
     }
 
+    /// Apple echoes our absolute decimal row IDs. Validate the whole batch
+    /// before the caller writes any translation to staged or visible rows.
+    static func appleBatch(range: Range<Int>, responses: [(id: String?, text: String)]) throws -> [String] {
+        guard responses.count == range.count else { throw SubtitleEndpoint.Problem.format }
+        var byID: [String: String] = [:]
+        for (id, text) in responses {
+            guard let id, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  byID.updateValue(text, forKey: id) == nil else { throw SubtitleEndpoint.Problem.format }
+        }
+        return try range.map { index in
+            guard let text = byID[String(index)] else { throw SubtitleEndpoint.Problem.format }
+            return text
+        }
+    }
+
     static func prompt(_ rows: [LiveCue], range: Range<Int>) throws -> String {
         let before = rows[max(0, range.lowerBound-4)..<range.lowerBound].map { [$0.original, $0.translation ?? ""] }
         let after = rows[range.upperBound...].prefix(3).map(\.original)

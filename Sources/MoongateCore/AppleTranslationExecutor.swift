@@ -30,6 +30,45 @@ struct AppleTranslationBatchRequest: Sendable, Equatable {
     }
 }
 
+/// Validate Apple's raw identifier echoes before reducing them to the integer-keyed
+/// map used by ConfiguredTranslator. A partial or ambiguous batch is never returned.
+struct AppleTranslationResponseIDs {
+    private let numbersByEcho: [String: Int]
+
+    init(segments: [AppleTranslationSegment]) throws {
+        var ids: [String: Int] = [:]
+        for segment in segments {
+            guard ids.updateValue(segment.number, forKey: String(segment.number)) == nil else {
+                throw Self.invalidResponse
+            }
+        }
+        numbersByEcho = ids
+    }
+
+    func translations(from responses: [(id: String?, text: String)]) throws -> [Int: String] {
+        var pending = numbersByEcho
+        var result: [Int: String] = [:]
+        for response in responses {
+            guard let id = response.id, let number = pending.removeValue(forKey: id) else {
+                throw Self.invalidResponse
+            }
+            let text = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { throw Self.invalidResponse }
+            result[number] = text
+        }
+        guard pending.isEmpty else { throw Self.invalidResponse }
+        return result
+    }
+
+    private static var invalidResponse: MoongateError {
+        .translateFailed(CoreL10n.text(
+            en: "The translated lines could not be matched to the original subtitles.",
+            zhHans: "译文无法与原字幕逐句对应。",
+            zhHant: "譯文無法與原字幕逐句對應。"
+        ))
+    }
+}
+
 protocol AppleTranslationExecuting: Sendable {
     func translate(_ request: AppleTranslationBatchRequest) async throws -> [Int: String]
 }
@@ -118,6 +157,7 @@ private func executeInstalledTranslation(
         throw MoongateError.translateFailed(CoreL10n.t(L.Core.appleTranslationUnsupportedAdapter))
     }
 
+    let ids = try AppleTranslationResponseIDs(segments: request.segments)
     let translationRequests = request.segments.map { segment in
         TranslationSession.Request(
             sourceText: segment.text,
@@ -126,17 +166,10 @@ private func executeInstalledTranslation(
     }
 
     do {
+        try Task.checkCancellation()
         let responses = try await session.translations(from: translationRequests)
-        var translations: [Int: String] = [:]
-        for response in responses {
-            guard let identifier = response.clientIdentifier,
-                  let number = Int(identifier) else {
-                continue
-            }
-            translations[number] = response.targetText
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return translations
+        try Task.checkCancellation()
+        return try ids.translations(from: responses.map { ($0.clientIdentifier, $0.targetText) })
     } catch let error as MoongateError {
         throw error
     } catch is CancellationError {
