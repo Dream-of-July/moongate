@@ -37,6 +37,27 @@ jobs:
       - name: Run Swift tests
         run: swift test
 
+      - name: Run companion Apple translation response tests
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/moongate-apple-caption-echo.xml"
+          swift test --package-path companion --enable-xctest --disable-swift-testing \
+            --parallel --num-workers 2 --xunit-output "$result" \
+            --filter '(^|\.)AppleCaptionBatchTests/'
+          python3 - "$result" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = [c for c in ET.parse(sys.argv[1]).findall(".//testcase")
+                   if c.get("classname", "").rsplit(".", 1)[-1] == "AppleCaptionBatchTests"]
+          if (len({c.get("name") for c in cases if c.get("name")}) < 3
+                  or any(c.find(s) is not None for c in cases for s in ("skipped", "failure", "error"))):
+              raise SystemExit("Expected at least 3 distinct passing AppleCaptionBatchTests")
+          print(f"AppleCaptionBatchTests: {len(cases)} executed and passed")
+          PY
+
       - name: Build Swift package
         run: swift build
 

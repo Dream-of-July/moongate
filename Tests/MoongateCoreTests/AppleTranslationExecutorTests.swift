@@ -3,19 +3,17 @@ import XCTest
 
 final class AppleTranslationExecutorTests: XCTestCase {
     func testAppleTranslationPathUsesExecutorAndWritesBilingualSRT() async throws {
-        let executor = RecordingAppleTranslationExecutor(responses: [
-            2: "晚安",
-            1: "你好世界"
+        let executor = RecordingAppleTranslationExecutor(rawResponses: [
+            ("2", "晚安"),
+            ("1", "你好世界")
         ])
-        let translator = ConfiguredTranslator(
-            settings: AppSettings(
-                translationEngine: .appleTranslationLowLatency,
-                translationBaseURL: "",
-                translationModel: "",
-                translationAuthToken: ""
-            ),
-            appleTranslationExecutor: executor
+        let settings = AppSettings(
+            translationEngine: .appleTranslationLowLatency,
+            translationBaseURL: "",
+            translationModel: "",
+            translationAuthToken: ""
         )
+        let translator = ConfiguredTranslator(settings: settings, appleTranslationExecutor: executor)
         let source = try writeSRT("""
         1
         00:00:01,000 --> 00:00:02,000
@@ -48,6 +46,25 @@ final class AppleTranslationExecutorTests: XCTestCase {
 
         """)
 
+        // An invalid replacement must not overwrite the last complete SRT.
+        let previousBytes = try Data(contentsOf: output)
+        let invalidRetry = ConfiguredTranslator(
+            settings: settings,
+            appleTranslationExecutor: RecordingAppleTranslationExecutor(rawResponses: [
+                ("2", "晚安"), ("01", "这不是原编号")
+            ])
+        )
+        do {
+            _ = try await invalidRetry.translate(
+                srtFile: source, style: .bilingual,
+                context: TranslationContext(sourceLanguage: "en", targetLanguage: "zh-Hans"),
+                control: nil
+            ) { _ in }
+            XCTFail("Expected an altered identifier to fail before replacing the SRT.")
+        } catch MoongateError.translateFailed {
+            XCTAssertEqual(try Data(contentsOf: output), previousBytes)
+        }
+
         let requests = await executor.recordedRequests()
         XCTAssertEqual(requests, [
             AppleTranslationBatchRequest(
@@ -59,6 +76,34 @@ final class AppleTranslationExecutorTests: XCTestCase {
                 ]
             )
         ])
+    }
+
+    func testNativeBatchRequiresEveryOriginalIdentifierExactlyOnce() throws {
+        let segments = [
+            AppleTranslationSegment(number: 7, text: "First."),
+            AppleTranslationSegment(number: 14, text: "Second.")
+        ]
+        let ids = try AppleTranslationResponseIDs(segments: segments)
+        XCTAssertEqual(try ids.translations(from: [("14", "  两句相同  "), ("7", "两句相同")]),
+                       [7: "两句相同", 14: "两句相同"])
+        let invalid: [[(String?, String)]] = [
+            [("7", "一")],                                      // missing
+            [("7", "一"), ("7", "二")],                        // duplicate replacing 14
+            [("7", "一"), ("14", "二"), ("7", "同一编号")],    // all present plus duplicate
+            [("7", "一"), ("14", "二"), ("23", "多余")],       // all present plus unknown
+            [("7", "一"), (nil, "二")],
+            [("7", "一"), ("014", "二")],
+            [("7", "一"), ("+14", "二")],
+            [("7", "一"), ("14", " \n\t ")]
+        ]
+        for reply in invalid {
+            XCTAssertThrowsError(try ids.translations(from: reply)) {
+                guard case MoongateError.translateFailed = $0 else {
+                    return XCTFail("Unexpected error: \($0)")
+                }
+            }
+        }
+        XCTAssertThrowsError(try AppleTranslationResponseIDs(segments: [segments[0], segments[0]]))
     }
 
     func testAppleTranslationPathFailsWhenAnyResponseIsMissing() async throws {
@@ -286,16 +331,22 @@ final class AppleTranslationExecutorTests: XCTestCase {
 }
 
 private actor RecordingAppleTranslationExecutor: AppleTranslationExecuting {
-    private let responses: [Int: String]
+    private let result: @Sendable (AppleTranslationBatchRequest) throws -> [Int: String]
     private var requests: [AppleTranslationBatchRequest] = []
 
     init(responses: [Int: String]) {
-        self.responses = responses
+        result = { _ in responses }
+    }
+
+    init(rawResponses: [(String?, String)]) {
+        result = { request in
+            try AppleTranslationResponseIDs(segments: request.segments).translations(from: rawResponses)
+        }
     }
 
     func translate(_ request: AppleTranslationBatchRequest) async throws -> [Int: String] {
         requests.append(request)
-        return responses
+        return try result(request)
     }
 
     func recordedRequests() -> [AppleTranslationBatchRequest] {

@@ -675,10 +675,9 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
                         let translator = TranslationSession(installedSource:from,target:to)
                         let batch = range.map { TranslationSession.Request(sourceText:rows()[$0].original,clientIdentifier:String($0)) }
                         let responses = try await translator.translations(from:batch)
-                        values = try range.map { index in
-                            guard let result = responses.first(where: { $0.clientIdentifier == String(index) }) else { throw SubtitleEndpoint.Problem.format }
-                            return result.targetText
-                        }
+                        values = try CaptionTrack.appleBatch(range: range, responses: responses.map {
+                            (id: $0.clientIdentifier, text: $0.targetText)
+                        })
                     } else { message = "系统翻译需要 macOS 26"; return }
                     try Task.checkCancellation()
                     guard ownsPreparation(), upper <= rows().count else { return }
