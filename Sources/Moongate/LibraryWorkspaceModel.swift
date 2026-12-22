@@ -353,6 +353,7 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     @Published private(set) var envelope = LibraryEnvelope() {
         didSet {
+            subtitleSearchNeedsPreparation = true
             rebuildProjectionCache()
             clearSelectionIfRemoved()
             refreshSelectedFiles()
@@ -408,6 +409,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     @Published private(set) var unreadableItemCount = 0
     @Published private(set) var liveQueueDetails: [UUID: LiveQueueDetails] = [:]
     @Published private(set) var projectedItems: [LibraryProjectedItem] = []
+    @Published private(set) var subtitleSearchStatus: SubtitleSearchIndex.Status = .idle
     @Published private(set) var sidebarCounts: [LibraryFilter: Int] = [:]
     @Published private(set) var toast: Toast?
     @Published private(set) var selectedFiles = FileStatus()
@@ -493,12 +495,24 @@ final class LibraryWorkspaceModel: ObservableObject {
     private var restoredExplicitSelection = false
     /// Subtitle text for search, read per item version.
     private let subtitleSearch = SubtitleSearchIndex()
+    /// Preparing checks file metadata. Reuse the snapshot while typing or
+    /// receiving matches; refresh on a new search, a revision or a disk event.
+    private var subtitleSearchNeedsPreparation = true
     /// The pending look for videos deleted outside the app.
     private var deletedFilesCheck: Task<Void, Never>?
-    /// Watches the download folders for files that go away.
-    private lazy var folderWatcher = LibraryFolderWatcher { [weak self] in
-        self?.checkForDeletedFiles()
-    }
+    /// Uses the same folder watch for deletions and changed subtitle files.
+    private lazy var folderWatcher: LibraryFolderWatcher = {
+        let watcher = LibraryFolderWatcher { [weak self] in
+            self?.checkForDeletedFiles()
+        }
+        watcher.onFilesWritten = { [weak self] paths in
+            guard let self, !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  subtitleSearch.refreshWrittenFiles(paths) else { return }
+            rebuildProjectionCache()
+            clearSelectionIfHiddenByProjection()
+        }
+        return watcher
+    }()
 
     init(model: ViewModel, store: LibraryStore = LibraryStore(), jobStore: JobStore? = nil) {
         self.appModel = model
@@ -513,6 +527,7 @@ final class LibraryWorkspaceModel: ObservableObject {
             self.rebuildProjectionCache()
             self.clearSelectionIfHiddenByProjection()
         }
+        subtitleSearch.onStatusChange = { [weak self] in self?.refreshSubtitleSearchStatus() }
 
         queueSubscription = model.queue.$items
             .sink { [weak self] items in
@@ -2034,6 +2049,11 @@ final class LibraryWorkspaceModel: ObservableObject {
         deletedFilesCheck = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
             guard !Task.isCancelled, let self else { return }
+            self.subtitleSearchNeedsPreparation = true
+            if !self.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.rebuildProjectionCache()
+                self.clearSelectionIfHiddenByProjection()
+            }
             await removeRecordsOfDeletedVideos()
         }
     }
@@ -2717,6 +2737,18 @@ final class LibraryWorkspaceModel: ObservableObject {
         }
     }
 
+    func retrySubtitleSearch() {
+        guard subtitleSearchStatus == .incomplete else { return }
+        subtitleSearch.allowRetryForUnreadableFiles()
+        subtitleSearchNeedsPreparation = true
+        rebuildProjectionCache()
+    }
+
+    private func refreshSubtitleSearchStatus() {
+        let status = subtitleSearch.status(for: searchText)
+        if subtitleSearchStatus != status { subtitleSearchStatus = status }
+    }
+
     private func rebuildProjectionCache() {
         rebuildArtifactRoots()
         durableMembershipSignatures = LibraryProjection.membershipSignatures(in: envelope)
@@ -2724,9 +2756,16 @@ final class LibraryWorkspaceModel: ObservableObject {
         // matching run off the main thread: only the matching ids come back,
         // and items whose hit arrives later appear when it does.
         let isSearching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if isSearching {
+        if !isSearching {
+            subtitleSearchNeedsPreparation = true
+        } else if subtitleSearchNeedsPreparation {
+            subtitleSearchNeedsPreparation = false
             let root = ViewModel.appDownloadsDirectory
-            subtitleSearch.prepare(envelope.items.compactMap { SubtitleSource(item: $0, root: root) })
+            // The legacy transcript key tracks separate screen-text files;
+            // search ignores those and fingerprints only subtitle candidates.
+            subtitleSearch.prepare(envelope.items.compactMap {
+                SubtitleSource(item: $0, root: root, modificationDate: { _ in nil })
+            })
         }
         subtitleSearch.search(searchText)
         projectedItems = LibraryProjection.items(
@@ -2736,6 +2775,7 @@ final class LibraryWorkspaceModel: ObservableObject {
             liveProcessing: liveProcessing,
             subtitleMatches: isSearching ? subtitleSearch.matches(for: searchText) : []
         )
+        refreshSubtitleSearchStatus()
         sidebarCounts = LibraryProjection.sidebarCounts(
             in: envelope,
             liveProcessing: liveProcessing

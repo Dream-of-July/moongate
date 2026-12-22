@@ -329,11 +329,13 @@ final class EmptyStateTests: XCTestCase {
         destination: LibraryWorkspaceModel.SidebarDestination = .all,
         isLibraryEmpty: Bool = true,
         problem: LibraryWorkspaceModel.AccessProblem? = nil,
-        unreadable: Int = 0
+        unreadable: Int = 0,
+        subtitleStatus: SubtitleSearchIndex.Status = .complete
     ) -> BrowseEmptyState? {
         BrowseEmptyState.decide(
             isLoaded: isLoaded, hasCards: hasCards, searchText: search, destination: destination,
-            isLibraryEmpty: isLibraryEmpty, accessProblem: problem, unreadableItemCount: unreadable
+            isLibraryEmpty: isLibraryEmpty, accessProblem: problem, unreadableItemCount: unreadable,
+            subtitleSearchStatus: subtitleStatus
         )
     }
 
@@ -350,6 +352,23 @@ final class EmptyStateTests: XCTestCase {
         XCTAssertEqual(decide(search: "  cats ", destination: .pinned, isLibraryEmpty: false), .search("cats"))
         XCTAssertEqual(decide(search: "cats"), .search("cats"), "Also in an empty library")
         XCTAssertEqual(decide(search: "   ", isLibraryEmpty: false), .filter(.all), "Spaces are no search")
+    }
+
+    func testSearchOverlayDistinguishesPendingFailedAndConfirmedEmpty() {
+        XCTAssertNil(decide(hasCards: true, search: "title", isLibraryEmpty: false, subtitleStatus: .searching))
+        XCTAssertEqual(decide(search: "  words  ", isLibraryEmpty: false, subtitleStatus: .searching), .searching("words"))
+        XCTAssertEqual(decide(search: "words", isLibraryEmpty: false, subtitleStatus: .incomplete), .incompleteSearch)
+        XCTAssertEqual(decide(search: "words", isLibraryEmpty: false, subtitleStatus: .complete), .search("words"))
+        XCTAssertEqual(decide(search: " \n", isLibraryEmpty: false, subtitleStatus: .searching), .filter(.all))
+        XCTAssertEqual(decide(search: "words", problem: .unreadable, subtitleStatus: .searching), .cannotOpen(.unreadable))
+    }
+
+    func testIncompleteSearchKeepsRealCardsAndOffersRetryOutsideTheOverlay() {
+        XCTAssertNil(decide(hasCards: true, search: "words", isLibraryEmpty: false, subtitleStatus: .incomplete))
+        XCTAssertTrue(BrowseEmptyState.showsIncompleteSearchNotice(hasCards: true, status: .incomplete))
+        XCTAssertFalse(BrowseEmptyState.showsIncompleteSearchNotice(hasCards: true, status: .searching))
+        XCTAssertFalse(BrowseEmptyState.showsIncompleteSearchNotice(hasCards: false, status: .incomplete),
+                       "Without cards the retry stays in the single incomplete-search view.")
     }
 
     func testAFilterWithoutMatchesOffersAllVideos() {
