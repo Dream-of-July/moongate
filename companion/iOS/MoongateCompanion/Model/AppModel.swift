@@ -38,6 +38,18 @@ final class AppModel {
     var libraryUnavailable: Bool { isOnline && libraryPhase == .failed }
     var libraryNeedsRetry: Bool { libraryUnavailable || (isOnline && libraryPhase == .stale) }
     var libraryIsReading: Bool { libraryLoad.isReading }
+    /// Cached library cards are useful offline but don't prove active work.
+    private var hasCurrentLibrarySnapshot = false
+    private var processingReceipt: ContinuousClock.Instant?
+    @ObservationIgnored private var processingExpiry: Task<Void, Never>?
+    @ObservationIgnored private var processingCohorts = PhoneProcessing.Cohorts()
+    @ObservationIgnored private var processingCheckAfterGreeting = false
+    private var processingLibraryCohorts: [String: UUID] = [:]
+    private var processingInventory = PhoneProcessing.Inventory()
+    @ObservationIgnored private var processingReadsInFlight: [UInt64: [String: UUID]] = [:]
+    @ObservationIgnored private var processingChecks = PhoneProcessing.Checks()
+    @ObservationIgnored private var libraryReadOrder: UInt64 = 0
+    @ObservationIgnored private var appliedLibraryRead: UInt64 = 0
     private let downloadActivity = DownloadActivity()
     private(set) var tasks: [RemoteTask] = [] {
         didSet { downloadActivity.sync(tasks) }
@@ -156,6 +168,38 @@ final class AppModel {
     func canPlay(_ item: RemoteItem) -> Bool { item.isStream || isOnline || downloads.has(item.id) }
     var isOnline: Bool { link == .online }
 
+    private var processingProjection: PhoneProcessing.Projection? {
+        // A connected older Mac can still supply the library, but without
+        // live task updates there is no honest active shelf. All keeps its cards.
+        guard isOnline, hasCurrentLibrarySnapshot, taskFeed == .current, processingInventory.target == nil,
+              libraryPhase == .loaded,
+              let client, taskSnapshotClient === client, let library,
+              PhoneProcessing.isRecent(processingReceipt) else {
+            return nil
+        }
+        let confirmed = processingCohorts.confirmedItems(by: processingLibraryCohorts)
+        return PhoneProcessing.project(library.items, liveTasks: tasks, confirmedItems: confirmed)
+    }
+
+    var processingItems: [RemoteItem] { processingProjection?.active ?? [] }
+
+    var processingUnconfirmed: Bool {
+        if let processingProjection { return !processingProjection.unconfirmed.isEmpty }
+        return true
+    }
+
+    var canCheckProcessing: Bool {
+        isOnline && !isForgetting && taskFeed != .syncing && host?.capabilities.contains(.events) == true
+    }
+
+    func checkProcessing() {
+        guard canCheckProcessing, let client else { return }
+        // The usual subscription starts with a complete current task list.
+        // A healthy Hello or a library reply alone cannot replace it.
+        startEvents(client)
+        processingCheckAfterGreeting = true
+    }
+
     // A paused feature must neither start work on reconnect nor prompt an
     // update when a Mac on the same beta also omits that capability.
     private static let enabledCapabilities = BetaFeatures.capabilities
@@ -223,12 +267,15 @@ final class AppModel {
         if client.closeReason != nil {
             dropConnection(reason: Words.lost)
         } else if away > 30 {
+            processingReceipt = nil
             // After a long sleep a dead connection can still look open.
             checkTask?.cancel()
             checkTask = Task {
                 do {
                     let reply = try await client.hello(DeviceInfo.hello, within: 3)
-                    if self.client === client, !reply.paired { forgetLocally(becauseMacForgot: true) }
+                    guard self.client === client, !Task.isCancelled else { return }
+                    if !reply.paired { forgetLocally(becauseMacForgot: true) }
+                    else { checkProcessing() }
                 } catch is CancellationError {
                 } catch let failure as RemoteFailure {
                     // The Mac answered, so the link is alive.
@@ -395,11 +442,22 @@ final class AppModel {
         taskGreetingDeadline = nil
         taskSnapshotClient = nil
         taskFeed = .unavailable
+        processingExpiry?.cancel()
+        processingExpiry = nil
+        processingReceipt = nil
+        processingCohorts = .init()
+        processingCheckAfterGreeting = false
+        processingLibraryCohorts = [:]
+        processingInventory = .init()
+        processingReadsInFlight.removeAll()
+        processingChecks = .init()
     }
 
     private func startEvents(_ client: RemoteClient, retryingGreeting: Bool = false) {
+        let checking = retryingGreeting && processingCheckAfterGreeting
         stopEvents()
         guard host?.capabilities.contains(.events) == true else { return }
+        processingCheckAfterGreeting = checking
         taskFeed = .syncing
         eventsTask = Task {
             do {
@@ -409,13 +467,23 @@ final class AppModel {
                     guard !Task.isCancelled, self.client === client else { return }
                     switch event {
                     case let .library(revision):
-                        startLibraryRead(.revision(revision))
+                        let verified = hasCurrentLibrarySnapshot ? library?.revision : nil
+                        let changed = processingInventory.announce(revision, verifiedRevision: verified)
+                        // Even a return to the cached revision matters to an
+                        // outstanding read. A repeated idle notice is no retry.
+                        if changed || (libraryIsReading && processingInventory.target == nil) {
+                            startLibraryRead(.revision(revision))
+                            // The List may have reached this revision before
+                            // the notice. It still cannot prove that notice.
+                            if changed && !libraryIsReading { reconcileProcessingIfNeeded() }
+                        }
                     case let .tasks(list):
                         taskSnapshotClient = client
                         taskFeed = .current
                         taskGreetingDeadline?.cancel()
                         taskGreetingDeadline = nil
                         tasks = list
+                        noteProcessingReceipt(client)
                     case .closing:
                         // The Mac's own wording stays off the screen.
                         dropConnection(reason: Words.lost)
@@ -442,6 +510,51 @@ final class AppModel {
                 // including an empty one. Retry the subscription exactly once.
                 startEvents(client, retryingGreeting: true)
             }
+        }
+    }
+
+    private func noteProcessingReceipt(_ client: RemoteClient) {
+        let receipt = ContinuousClock.now
+        // A quiet interval can have hidden an intervening change. Even the
+        // same task shape needs a new proof when the live receipt has expired.
+        if !PhoneProcessing.isRecent(processingReceipt, at: receipt) { processingCohorts = .init() }
+        processingCohorts.record(tasks)
+        processingChecks.retain(Set(processingCohorts.snapshot.values))
+        processingReceipt = receipt
+        processingExpiry?.cancel()
+        processingExpiry = Task { [weak self] in
+            do { try await Task.sleep(until: receipt + PhoneProcessing.evidenceWindow, clock: .continuous) }
+            catch { return }
+            guard let self, self.taskSnapshotClient === client, self.processingReceipt == receipt else { return }
+            self.processingReceipt = nil
+            self.processingChecks = .init()
+        }
+        let explicitCheck = processingCheckAfterGreeting
+        processingCheckAfterGreeting = false
+        reconcileProcessingIfNeeded(explicit: explicitCheck, receipt: receipt)
+    }
+
+    private func reconcileProcessingIfNeeded(explicit: Bool = false, receipt: ContinuousClock.Instant? = nil) {
+        let movingReceipt = receipt.flatMap { PhoneProcessing.hasMovingTaskProof(in: tasks) ? $0 : nil }
+        if let movingReceipt, processingInventory.target != nil {
+            processingInventory.retryFromTaskReceipt(movingReceipt)
+        }
+        let live = processingCohorts.snapshot
+        for item in processingProjection?.checkItemIDs ?? [] {
+            guard let cohort = live[item],
+                  !processingReadsInFlight.values.contains(where: { $0[item] == cohort })
+            else { continue }
+            processingChecks.enqueue(cohort, receipt: receipt)
+        }
+        // Rechecking after a long foreground gap or explicit tap waits for
+        // the complete new greeting before requesting the library.
+        if explicit {
+            startLibraryRead(.user)
+        } else if processingChecks.hasPending || processingInventory.hasPendingRead ||
+                    (libraryNeedsRetry && movingReceipt != nil) {
+            // The first read can fail before either a card or an inventory
+            // notice exists. The lane also bounds that recovery to one frame.
+            startLibraryRead(.processing(receipt: movingReceipt, revision: processingInventory.target?.revision))
         }
     }
 
@@ -481,14 +594,53 @@ final class AppModel {
     private func startLibraryRead(_ trigger: LibraryLoadState.Trigger) -> Task<Void, Never>? {
         guard isOnline, !isForgetting, let client, let flight = libraryLoad.begin(trigger) else { return nil }
         let epoch = savePairingEpoch
+        libraryReadOrder &+= 1
+        let order = libraryReadOrder
+        let requestCohorts = PhoneProcessing.isRecent(processingReceipt) ? processingCohorts.snapshot : [:]
+        processingReadsInFlight[order] = requestCohorts
+        let inventory = processingInventory.begin(order)
+        processingChecks.begin(order, including: requestCohorts)
         let task = Task {
-            let snapshot = try? await client.library()
-            guard !Task.isCancelled, self.client === client, self.savePairingEpoch == epoch,
-                  let completion = libraryLoad.complete(flight, revision: snapshot?.revision) else { return }
+            let snapshot: LibrarySnapshot?
+            var retryable = false
+            do { snapshot = try await client.library() }
+            catch {
+                snapshot = nil
+                if let transport = error as? RemoteTransportError {
+                    switch transport {
+                    case .timeout, .closedEarly: retryable = true
+                    case .badReply: break
+                    }
+                }
+            }
+            guard self.client === client, !Task.isCancelled, order > appliedLibraryRead,
+                  self.savePairingEpoch == epoch,
+                  let completion = libraryLoad.complete(flight, revision: snapshot?.revision,
+                                                        retryAfter: retryable ? .now : nil) else { return }
             libraryTask = nil
-            if let snapshot { applyLibrary(snapshot, from: client) }
+            // Restarting the subscription retires its proof, without
+            // discarding a valid library response from this connection.
+            let tracked = processingReadsInFlight.removeValue(forKey: order) != nil
+            if let snapshot {
+                appliedLibraryRead = order
+                let provesInventory = tracked && processingInventory.accept(snapshot.revision, through: inventory)
+                let liveCohorts = provesInventory && PhoneProcessing.isRecent(processingReceipt) ? processingCohorts.snapshot : [:]
+                processingLibraryCohorts = requestCohorts.filter { liveCohorts[$0.key] == $0.value }
+                hasCurrentLibrarySnapshot = true
+                applyLibrary(snapshot, from: client)
+            }
+            if tracked {
+                processingChecks.finish(order, including: requestCohorts, retryAfter: retryable ? processingReceipt : nil)
+                processingInventory.finish(order, for: inventory, retryAfter: retryable ? .now : nil)
+            }
             if let revision = completion.nextRevision {
+                // An in-flight notice equal to the old cache only becomes
+                // outstanding if the response came back with another revision.
+                processingInventory.announce(revision, verifiedRevision: library?.revision)
                 startLibraryRead(snapshot == nil ? .followingFailure(revision) : .revision(revision))
+            } else if snapshot != nil {
+                // Only successful reads can drain checks queued in flight.
+                reconcileProcessingIfNeeded()
             }
         }
         libraryTask = task
@@ -498,6 +650,8 @@ final class AppModel {
     private func cancelLibraryRead() {
         libraryTask?.cancel()
         libraryTask = nil
+        hasCurrentLibrarySnapshot = false
+        processingReadsInFlight.removeAll()
         libraryLoad.reset(cachedRevision: library?.revision)
     }
 

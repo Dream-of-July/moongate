@@ -429,16 +429,34 @@ final class HandlerTests: XCTestCase {
 
     func testPhoneTasksRechecksLocalDismissalAfterDelayedEmptyGreeting() throws {
         let activity = try siblingSwiftSource("iOS/MoongateCompanion/Views/Activity.swift")
-        XCTAssertTrue(activity.contains("LocalAndFeedState(localVisible: SpeechJobs.shared.visible || model.saver.isCopying,"))
-        XCTAssertTrue(activity.contains("feedStatusVisible: showsTaskFeedStatus"))
-        let observation = try XCTUnwrap(activity.range(of: ".onChange(of: localAndFeedState, initial: true)"))
+        XCTAssertTrue(activity.contains("switch model.taskFeed {"))
+        XCTAssertTrue(activity.contains("case .syncing: return .syncing"))
+        XCTAssertTrue(activity.contains("case .needsReconnect: return .needsReconnect"))
+        XCTAssertTrue(activity.contains("case .current: return .current"))
+        XCTAssertTrue(activity.contains("PhoneTaskPanelPresentation(mac: macQueue,"))
+        XCTAssertTrue(activity.contains("hasLocalWork: SpeechJobs.shared.visible || model.saver.isCopying,"))
+        XCTAssertTrue(activity.contains("hasMacRows: !model.openTasks.isEmpty"))
+        let observation = try XCTUnwrap(activity.range(of: ".onChange(of: presentation, initial: true)"))
         let remainder = activity[observation.upperBound...]
         let disappear = try XCTUnwrap(remainder.range(of: ".onDisappear"))
-        let callback = remainder[..<disappear.lowerBound]
-        XCTAssertTrue(callback.contains("if state.localVisible { showedLocal = true }"))
+        let callback = remainder[..<disappear.lowerBound].split(whereSeparator: \.isWhitespace).joined(separator: " ")
         XCTAssertTrue(callback.contains(
-            "else if showedLocal, model.openTasks.isEmpty, !state.feedStatusVisible { dismiss() }"
-        ), "a delayed empty greeting may close only a sheet that showed local work")
+            "if state.hasLocalWork { showedLocal = true waitingOnLocalFinish = true } else if waitingOnLocalFinish { " +
+            "switch state.afterLocalWork { case .waitForConfirmation: break case .stayOpen:"
+        ))
+        XCTAssertTrue(callback.contains(
+            "waitingOnLocalFinish = false case .dismiss: waitingOnLocalFinish = false dismiss()"
+        ))
+        XCTAssertEqual(callback.components(separatedBy: "dismiss()").count, 2,
+                       "a delayed empty greeting may close only a sheet that showed local work")
+
+        func finish(_ mac: PhoneTaskPanelPresentation.MacQueue, rows: Bool) -> PhoneTaskPanelPresentation.AfterLocalWork {
+            PhoneTaskPanelPresentation(mac: mac, hasLocalWork: false, hasMacRows: rows).afterLocalWork
+        }
+        XCTAssertEqual(finish(.syncing, rows: false), .waitForConfirmation)
+        XCTAssertEqual(finish(.needsReconnect, rows: false), .waitForConfirmation)
+        XCTAssertEqual(finish(.current, rows: true), .stayOpen)
+        XCTAssertEqual(finish(.current, rows: false), .dismiss)
     }
 
     private func siblingSwiftSource(_ path: String) throws -> String {
