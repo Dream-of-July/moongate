@@ -66,7 +66,8 @@ struct BrowseShell: View {
             .overlay(alignment: FeedbackGlass.alignment(on: browse.page)) {
                 FeedbackGlass(
                     workspace: workspace,
-                    dropHint: DropHint.current(isLinkTargeted: isDropTargeted, isFileTargeted: isFileDropTargeted)
+                    dropHint: DropHint.current(isLinkTargeted: isDropTargeted, isFileTargeted: isFileDropTargeted),
+                    offersImportReceipts: true
                 )
             }
         }
