@@ -4,6 +4,18 @@
 
 This project follows semantic versioning (major.minor.patch).
 
+## 1.0.0-beta.4
+
+- iPhone can import a video from Photos or Files and transcribe it on your Mac, on the iPhone, or with a cloud speech service you set up. Anything that may cost money asks first.
+- iPhone can move a video in your Mac's library to the Mac's Trash. A copy kept on the iPhone stays.
+- iPhone can ask your Mac for an AI summary. A diagram that only repeats the chapter titles is no longer shown.
+- Subtitle translation adds Automatic and Apple Intelligence, both on-device. Existing choices do not change.
+- Mac search opens a video at the subtitle line that matched.
+- The portrait player on iPhone shows the full transcript while you read, returns to the current line, and responds to the volume buttons.
+- Mac playback controls use the system appearance, and add, pairing, task and settings screens say more clearly what is happening and how to try again.
+
+Known issues: AI summaries from iPhone, imports to Mac and removal need this version on both devices. Apple Intelligence needs a device that supports it.
+
 ## 1.0.0-beta.3
 
 - Returning to a video now keeps the previous playback position if seeking fails. Callbacks from a previous video no longer replace the current time or captions.
