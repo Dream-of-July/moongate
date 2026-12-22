@@ -614,15 +614,19 @@ struct WatchedButtons: View {
     var kind: ShelfKind? = nil
 
     var body: some View {
-        if item.state == .ready {
+        if item.state == .ready || kind == .continueWatching {
             Section {
-                if model.history(for: item).isWatched(item.id) {
-                    Button("标为未看", systemImage: "circle") { model.history(for: item).clear(item.id) }
-                } else {
-                    Button("标为已看", systemImage: "checkmark.circle") { model.history(for: item).markWatched(item.id) }
+                if item.state == .ready {
+                    if model.history(for: item).isWatched(item.id) {
+                        Button("标为未看", systemImage: "circle") { model.history(for: item).clear(item.id) }
+                    } else {
+                        Button("标为已看", systemImage: "checkmark.circle") { model.history(for: item).markWatched(item.id) }
+                    }
                 }
                 if kind == .continueWatching {
-                    Button("从继续观看中移除", systemImage: "minus.circle") { model.history(for: item).clear(item.id) }
+                    Button("从继续观看中移除", systemImage: "minus.circle") {
+                        model.history(for: item).dismissFromContinueWatching(item.id)
+                    }
                 }
             }
         }
