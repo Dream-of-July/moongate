@@ -178,6 +178,10 @@ final class QueueManager: ObservableObject {
     /// the runner and is published once.
     @Published var items: [QueueItem] = [] {
         didSet {
+            if !submittedLinks.isEmpty {
+                let ids = Set(items.lazy.filter { $0.stage.isOpen }.map(\.id))
+                submittedLinks = submittedLinks.filter { ids.contains($0.key) }
+            }
             guard !isMirroringRunner else { return }
             let wasForwarding = isForwardingToRunner
             isForwardingToRunner = true
@@ -188,6 +192,9 @@ final class QueueManager: ObservableObject {
     @Published private(set) var exportJobs: [ExportJob] = []
     private var isMirroringRunner = false
     private var isForwardingToRunner = false
+    // Exact pasted links only, tied to actual live jobs. Never persisted or
+    // reconstructed from the resolved download URL of a restored job.
+    private var submittedLinks: [UUID: String] = [:]
 
     static let videoExtensions = PipelineRunner.videoExtensions
 
@@ -344,6 +351,14 @@ final class QueueManager: ObservableObject {
         runner.hasOpenDuplicate(videoID: videoID, sourceURL: sourceURL, formatID: formatID)
     }
 
+    func activeAddIntake() -> AddQueue.ActiveIntake {
+        let ids = items.filter { $0.stage.isOpen }.map(\.id)
+        return AddQueue.ActiveIntake(
+            links: Set(submittedLinks.values),
+            includesUntrackedJobs: ids.contains { submittedLinks[$0] == nil }
+        )
+    }
+
     func componentRepair(for id: UUID) -> DownloadComponentRepair? {
         runner.componentRepair(for: id)
     }
@@ -372,9 +387,10 @@ final class QueueManager: ObservableObject {
         settings: AppSettings,
         libraryItemID: UUID? = nil,
         libraryVersionID: UUID? = nil,
-        startImmediately: Bool = true
+        startImmediately: Bool = true,
+        submittedLink: String? = nil
     ) -> UUID {
-        runner.enqueue(
+        let id = runner.enqueue(
             info: info,
             request: request,
             chineseMode: chineseMode,
@@ -383,6 +399,10 @@ final class QueueManager: ObservableObject {
             libraryVersionID: libraryVersionID,
             startImmediately: startImmediately
         )
+        if let submittedLink, items.contains(where: { $0.id == id && $0.stage.isOpen }) {
+            submittedLinks[id] = submittedLink
+        }
+        return id
     }
 
     @discardableResult

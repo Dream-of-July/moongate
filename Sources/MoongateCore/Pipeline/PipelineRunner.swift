@@ -18,6 +18,13 @@ public final class PipelineRunner {
         case failed(String)
         case cancelled
 
+        public var isOpen: Bool {
+            switch self {
+            case .queued, .cancelling, .downloading, .translating, .burning: true
+            case .done, .failed, .cancelled: false
+            }
+        }
+
         public var isFailed: Bool {
             if case .failed = self { return true }
             return false
@@ -660,12 +667,7 @@ public final class PipelineRunner {
     }
 
     private static func isOpen(_ stage: ItemStage) -> Bool {
-        switch stage {
-        case .queued, .cancelling, .downloading, .translating, .burning:
-            return true
-        case .done, .failed, .cancelled:
-            return false
-        }
+        stage.isOpen
     }
 
     /// 存在已到终态（done/failed/cancelled）的项，「清除已完成」入口据此显示。

@@ -207,12 +207,25 @@ final class AppRemoteBridge: RemoteAppBridge {
         return configuration(for: choice).map(plan(for:))
     }
 
-    func submitAdd(links: [String], choice: HostAddChoice) -> Bool {
+    func queuedAddLinks(in links: [String]) -> Set<String> {
+        guard adds.isRestored else { return [] }
+        let known = model.queue.activeAddIntake().links.union(adds.inFlight.map(\.link))
+        return known.intersection(links)
+    }
+
+    func submitAdd(links: [String], choice: HostAddChoice) -> [HostAddAdmission]? {
         // Before the links from the last run are back, an add would read
         // their file itself, in a copy of the app that may not own it.
-        guard adds.isRestored, !links.isEmpty, let configuration = configuration(for: choice) else { return false }
-        adds.add(links, configuration: configuration)
-        return true
+        guard adds.isRestored, !links.isEmpty, let configuration = configuration(for: choice) else { return nil }
+        return adds.add(links, configuration: configuration, active: model.queue.activeAddIntake()).map { row in
+            let disposition: HostAddAdmission.Disposition = switch row.admission {
+            case .added: .added
+            case .retried: .retried
+            case .alreadyQueued: .alreadyQueued
+            case .pendingResolution: .pendingResolution
+            }
+            return HostAddAdmission(link: row.link, disposition: disposition)
+        }
     }
 
     /// The task configuration the add popover would make for the same
