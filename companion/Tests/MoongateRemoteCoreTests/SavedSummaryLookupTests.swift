@@ -161,6 +161,17 @@ final class SavedSummaryLookupTests: XCTestCase {
         XCTAssertEqual(lostConnection, .retry)
     }
 
+    func testNotPairedAsksForPairingWithoutShowingTheOldMacsCopy() async throws {
+        let cached = edition("Synced copy")
+        for local in [nil, (cached, SavedSummaryLookup.Copy.synced)] {
+            var reads = 0
+            let result = try await SavedSummaryLookup.resolve(route: .mac, mayRead: true, local: local,
+                selectedRevision: "track", originVerified: true) { reads += 1; throw RemoteFailure(.notPaired, "检查网络") }
+            XCTAssertEqual(result, .notPaired)
+            XCTAssertEqual(reads, 1, "No automatic retry")
+        }
+    }
+
     func testGlossFormattingMayChangeDigestWithoutRemovingTheAuthorizedArchive() async throws {
         let original = RemoteCue(start:0,end:1,original:"A term",translation:"术语")
         let glossed = RemoteCue(start:0,end:1,original:"A term",translation:"术语（term）")

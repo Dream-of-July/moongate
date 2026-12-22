@@ -159,6 +159,21 @@ final class SummaryJobsTests: XCTestCase {
         XCTAssertEqual(error.code, .notFound)
     }
 
+    func testAHostThatAcceptsRequestsAnswersThemButStillTakesNoUpload() async throws {
+        let source = AppLibrarySource(bridge: FakeBridge(), hostName: "Test", fileIDSalt: Data(repeating: 5, count: 32),
+                                      probe: MediaProbe(directory: nil), acceptsSummaryRequests: true)
+        XCTAssertEqual(source.capabilities, Set(HostCapability.allCases))
+        let handler = RemoteRequestHandler(source: source, gate: PairingGate(store: MemoryDeviceStore([device])))
+        let id = UUID().uuidString
+        for (action, code) in [(SummaryAction.inspect, RemoteFailure.Code.notFound),
+                               (.receive(revision: "r", text: edition()), .unsupported)] {
+            guard case .failure(let error) = await handler.handle(.minutes(itemID: id, action: action), from: device.id) else {
+                return XCTFail("\(action)")
+            }
+            XCTAssertEqual(error.code, code)
+        }
+    }
+
     func testOfflineImportNeedsNoProviderAndPreservesExistingEdition() async throws {
         try await roundTrip(port: nil)
     }
