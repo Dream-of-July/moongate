@@ -165,7 +165,10 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
         content
             .safeAreaInset(edge: .top, spacing: 0) {
                 // With nothing cached the page itself says the Mac is away.
-                if offlineNotice, !model.items.isEmpty { OfflineNotice() }
+                if !model.items.isEmpty {
+                    if model.libraryNeedsRetry { LibraryRetryNotice() }
+                    else if offlineNotice { OfflineNotice() }
+                }
             }
             .toolbar {
                 // Also expose recovery when the missing task list cannot
@@ -205,7 +208,7 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
 private extension AppModel {
     /// Pull to refresh: fetch again, or try to reach the Mac when it is away.
     func pullToRefresh() async {
-        if isOnline { try? await refreshLibrary() } else { connect() }
+        if isOnline { await refreshLibrary() } else { connect() }
     }
 }
 
@@ -226,9 +229,18 @@ private struct LibraryPlaceholder: View {
             }
         case .connecting:
             ProgressView("正在连接 Mac")
+        case .online where model.libraryUnavailable:
+            ContentUnavailableView {
+                Label("资料库未能加载", systemImage: "film.stack")
+            } description: {
+                Text("Mac 已连接，暂时无法读取资料库。")
+            } actions: {
+                Button("重试") { model.retryLibrary() }
+                    .accessibilityLabel("重试加载 Mac 资料库")
+                    .accessibilityIdentifier("library.retry")
+            }
         case .online where model.library == nil:
-            // Connected, the first list is on its way.
-            ProgressView()
+            ProgressView("正在读取 Mac 资料库")
         case .online, .unpaired:
             ContentUnavailableView {
                 Label("还没有视频", systemImage: "film.stack")
@@ -240,7 +252,31 @@ private struct LibraryPlaceholder: View {
                         .primaryButton()
                 }
             }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if model.libraryNeedsRetry { LibraryRetryNotice() }
+            }
         }
+    }
+}
+
+/// The current snapshot and locally saved videos stay usable while reading fails.
+private struct LibraryRetryNotice: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        HStack {
+            Label(model.libraryUnavailable ? "Mac 资料库未能加载" : "Mac 资料库未能更新",
+                  systemImage: "film.stack")
+            Spacer(minLength: 8)
+            Button { model.retryLibrary() } label: {
+                Text("重试").frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("重试加载 Mac 资料库")
+            .accessibilityIdentifier("library.retry")
+            .disabled(model.libraryIsReading)
+        }
+        .font(.footnote)
+        .padding(.horizontal, Theme.margin)
+        .background(.regularMaterial)
     }
 }
 
@@ -605,6 +641,9 @@ struct SearchView: View {
                     .reportsPageTop()
                 }
             }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !model.items.isEmpty, model.libraryNeedsRetry { LibraryRetryNotice() }
         }
         .navigationTitle("搜索")
         // The same every time: left to itself the title came up small the
