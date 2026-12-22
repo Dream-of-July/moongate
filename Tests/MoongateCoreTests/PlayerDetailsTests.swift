@@ -216,21 +216,31 @@ final class PlayerDetailsTests: XCTestCase {
         let open = try XCTUnwrap(model.range(of: "func open(_ id: UUID, fromBeginning: Bool = false, upNext: [UUID]? = nil) {").map {
             String(model[$0.upperBound...]).components(separatedBy: "\n    }\n").first ?? ""
         })
-        XCTAssertTrue(open.contains("playerWindow.show(id, upNext: row, videoURL: workspace.fileStatus(for: id).videoURL)"))
-        for change in ["navigation.show", "navigation.close", "navigation.goBack", "path ="] {
-            XCTAssertFalse(open.contains(change), "No page is pushed or closed: \(change)")
+        XCTAssertTrue(open.contains("showForPlayback(id, upNext: upNext, videoURL: workspace.fileStatus(for: id).videoURL)"))
+        let show = try XCTUnwrap(model.range(of: "private func showForPlayback(_ id: UUID, upNext: [UUID]?, videoURL: URL?) {").map {
+            String(model[$0.upperBound...]).components(separatedBy: "\n    }\n").first ?? ""
+        })
+        XCTAssertTrue(show.contains("playerWindow.show(id, upNext: row, videoURL: videoURL)"))
+        // A found subtitle line opens the same way as the cover.
+        let match = try XCTUnwrap(model.range(of: "func openSubtitleMatch(_ match: SubtitleSearchMatch) {").map {
+            String(model[$0.upperBound...]).components(separatedBy: "\n    }\n").first ?? ""
+        })
+        for body in [open, show, match] {
+            for change in ["navigation.show", "navigation.close", "navigation.goBack", "path ="] {
+                XCTAssertFalse(body.contains(change), "No page is pushed or closed: \(change)")
+            }
+            XCTAssertFalse(body.contains("selection ="), "The main window's selection stays")
         }
-        XCTAssertFalse(open.contains("selection ="), "The main window's selection stays")
         let play = try XCTUnwrap(model.range(of: "private func play(_ id: UUID, fromBeginning: Bool) {").map {
             String(model[$0.upperBound...]).components(separatedBy: "\n    }\n").first ?? ""
         })
         XCTAssertFalse(play.contains("selection"))
         let workspace = try source("LibraryWorkspaceModel.swift")
         let request = try XCTUnwrap(workspace.range(of: "func play(itemID: UUID, explainsInPlace: Bool = false").map {
-            String(workspace[$0.upperBound...].prefix(2200))
+            String(workspace[$0.upperBound...].prefix(2600))
         })
         XCTAssertFalse(request.contains("selectedItemID = itemID"), "Playing does not select")
-        XCTAssertTrue(request.contains("guard playerItemID == itemID else { return }"),
+        XCTAssertTrue(request.contains("guard playerItemID == itemID, playbackIntentID == intentID else { return }"),
                       "A file still being examined plays if the player still shows it")
     }
 
@@ -239,7 +249,8 @@ final class PlayerDetailsTests: XCTestCase {
     func testThePlayersVideoHasItsFilesKeptLikeTheSelections() throws {
         let workspace = try source("LibraryWorkspaceModel.swift")
         XCTAssertTrue(workspace.contains("if itemID == playerItemID { return playerFiles }"))
-        XCTAssertTrue(workspace.contains("didSet { if playerItemID != oldValue { refreshSelectedFiles() } }"))
+        XCTAssertTrue(workspace.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .contains("didSet { if playerItemID != oldValue { cancelSubtitlePlayback() refreshSelectedFiles() } }"))
         let model = try source("Player/PlayerWindowModel.swift")
         XCTAssertTrue(model.contains("didSet { if itemID != oldValue { browse?.workspace.playerItemID = itemID } }"))
     }
