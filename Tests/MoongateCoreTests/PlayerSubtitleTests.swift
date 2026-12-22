@@ -523,7 +523,7 @@ final class PlayerSubtitleTests: XCTestCase {
         let reads = Counter()
         let index = SubtitleSearchIndex(debounce: .zero, read: { source in
             reads.increment()
-            return "Text of \(source.version.number)"
+            return searchDocument("Text of \(source.version.number)")
         })
         let root = URL(fileURLWithPath: "/lib")
         let srt = try LibraryArtifact(role: .translatedSubtitle, relativePath: "a/Talk.en.zh-Hans.srt")
@@ -533,7 +533,7 @@ final class PlayerSubtitleTests: XCTestCase {
 
         index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
         await index.settle()
-        XCTAssertEqual(index.texts[item.id], "text of 1", "text is kept folded for search")
+        XCTAssertEqual(index.texts[item.id]?.firstMatch(for: "text of 1")?.text, "Text of 1")
 
         index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
         await index.settle()
@@ -543,7 +543,7 @@ final class PlayerSubtitleTests: XCTestCase {
         index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
         await index.settle()
         XCTAssertEqual(reads.value, 2)
-        XCTAssertEqual(index.texts[item.id], "text of 2", "a new version is read")
+        XCTAssertEqual(index.texts[item.id]?.firstMatch(for: "text of 2")?.text, "Text of 2", "a new version is read")
 
         index.prepare([])
         XCTAssertNil(index.texts[item.id], "a removed item is forgotten")
@@ -555,7 +555,7 @@ final class PlayerSubtitleTests: XCTestCase {
         let hello = LibraryItem(title: "A", versions: [version(1, [srt])])
         let bye = LibraryItem(title: "B", versions: [version(1, [srt])])
         let texts = [hello.id: "Hello there", bye.id: "Goodbye"]
-        let index = SubtitleSearchIndex(debounce: .zero, read: { texts[$0.itemID] })
+        let index = SubtitleSearchIndex(debounce: .zero, read: { texts[$0.itemID].map(searchDocument) })
         var changes = 0
         index.onChange = { changes += 1 }
 
@@ -600,7 +600,7 @@ final class PlayerSubtitleTests: XCTestCase {
         let target = items[137].id
         let filler = String(repeating: "Lorem ipsum dolor sit amet 你好世界 ", count: 8_000)
         let index = SubtitleSearchIndex(debounce: .zero, read: { source in
-            source.itemID == target ? filler + "needle in the haystack" : filler
+            searchDocument(source.itemID == target ? filler + "needle in the haystack" : filler)
         })
         index.prepare(items.compactMap { SubtitleSource(item: $0, root: root) })
         await index.settle()
@@ -630,7 +630,7 @@ final class PlayerSubtitleTests: XCTestCase {
         let root = URL(fileURLWithPath: "/synthetic")
         let index = SubtitleSearchIndex(debounce: .zero, read: { _ in
             guard gate.wait(timeout: .now() + 10) == .success else { return nil }
-            return "violet meteor 728"
+            return searchDocument("violet meteor 728")
         })
         let query = "violet meteor 728"
         let envelope = LibraryEnvelope(items: [item])
@@ -652,7 +652,7 @@ final class PlayerSubtitleTests: XCTestCase {
         let item = LibraryItem(title: "Training Clip", versions: [version(1, [artifact])])
         let index = SubtitleSearchIndex(debounce: .zero, read: { _ in
             guard gate.wait(timeout: .now() + 10) == .success else { return nil }
-            return "something else"
+            return searchDocument("something else")
         })
         var resultChanges = 0
         var statusChanges = 0
@@ -676,8 +676,8 @@ final class PlayerSubtitleTests: XCTestCase {
         let healthy = LibraryItem(title: "Other Clip", versions: [version(1, [artifact])])
         let index = SubtitleSearchIndex(debounce: .zero, read: { source in
             reads.increment()
-            if source.itemID == healthy.id { return "healthy subtitle" }
-            return reads.value > 2 ? "restored subtitle" : nil
+            if source.itemID == healthy.id { return searchDocument("healthy subtitle") }
+            return reads.value > 2 ? searchDocument("restored subtitle") : nil
         })
         let root = URL(fileURLWithPath: "/synthetic")
         let sources = try [failed, healthy].map { try XCTUnwrap(SubtitleSource(item: $0, root: root)) }
@@ -711,11 +711,11 @@ final class PlayerSubtitleTests: XCTestCase {
         let root = URL(fileURLWithPath: "/synthetic")
         let calls = Counter()
         let index = SubtitleSearchIndex(debounce: .zero, read: { source in
-            if source.itemID == other.id { return "independent caption" }
+            if source.itemID == other.id { return searchDocument("independent caption") }
             calls.increment()
-            if source.version.number != 1 { return "version \(source.version.number)" }
+            if source.version.number != 1 { return searchDocument("version \(source.version.number)") }
             guard gate.wait(timeout: .now() + 10) == .success else { return nil }
-            return "obsolete version"
+            return searchDocument("obsolete version")
         })
         index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
         index.search("obsolete version")
@@ -736,7 +736,7 @@ final class PlayerSubtitleTests: XCTestCase {
         gate.signal()
         await index.settle()
         XCTAssertEqual(calls.value, 2, "Release one latest version, not every observed intermediate version.")
-        XCTAssertEqual(index.texts[item.id], "version 6")
+        XCTAssertEqual(index.texts[item.id]?.firstMatch(for: "version 6")?.text, "version 6")
         XCTAssertEqual(index.status(for: "version"), .complete)
         XCTAssertEqual(index.matches(for: "version"), [item.id])
     }
@@ -752,7 +752,7 @@ final class PlayerSubtitleTests: XCTestCase {
             let index = SubtitleSearchIndex(debounce: .zero, read: { source in
                 reads.increment()
                 if source.version.number == 1 { _ = gate.wait(timeout: .now() + 10) }
-                return source.version.number == 1 ? "old" : "last"
+                return searchDocument(source.version.number == 1 ? "old" : "last")
             })
             index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
             index.search("last")
@@ -781,9 +781,9 @@ final class PlayerSubtitleTests: XCTestCase {
         var item = LibraryItem(title: "Training Clip", versions: [version(1, [artifact])])
         let root = URL(fileURLWithPath: "/synthetic")
         let index = SubtitleSearchIndex(debounce: .zero, read: { source in
-            if source.version.number == 1 { return "retired phrase A" }
+            if source.version.number == 1 { return searchDocument("retired phrase A") }
             guard gate.wait(timeout: .now() + 10) == .success else { return nil }
-            return "current phrase B"
+            return searchDocument("current phrase B")
         })
         index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
         index.search("retired phrase A")
@@ -826,7 +826,7 @@ final class PlayerSubtitleTests: XCTestCase {
         let reads = Counter()
         let index = SubtitleSearchIndex(debounce: .zero, read: { source in
             reads.increment()
-            return source.load()?.searchableText
+            return source.load()
         })
         index.prepare([try XCTUnwrap(SubtitleSource(item: item, root: root))])
         index.search("retired")
@@ -893,7 +893,7 @@ final class PlayerSubtitleTests: XCTestCase {
         let gate = DispatchSemaphore(value: 0)
         let reads = Counter()
         let index = SubtitleSearchIndex(debounce: .zero, read: { loaded in
-            let text = loaded.load()?.searchableText
+            let text = loaded.load()
             reads.increment()
             if reads.value == 1 { _ = gate.wait(timeout: .now() + 10) }
             return text
@@ -930,7 +930,7 @@ final class PlayerSubtitleTests: XCTestCase {
         defer { gate.signal() }
         let reads = Counter()
         let index = SubtitleSearchIndex(debounce: .zero, read: { source in
-            let text = source.load()?.searchableText
+            let text = source.load()
             reads.increment()
             if source.itemID == b.id { _ = gate.wait(timeout: .now() + 10) }
             return text
@@ -1010,4 +1010,10 @@ private final class Counter: @unchecked Sendable {
     private var count = 0
     var value: Int { lock.withLock { count } }
     func increment() { lock.withLock { count += 1 } }
+}
+
+private func searchDocument(_ text: String) -> SubtitleDocument {
+    SubtitleDocument(targetLanguage: nil, style: .originalOnly, cues: [
+        .init(start: 0, end: 1, original: text)
+    ])
 }

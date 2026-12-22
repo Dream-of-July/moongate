@@ -69,6 +69,9 @@ struct PlayerPage<Info: View>: View {
                     playbackRequestID: playbackRequestID,
                     playsFromBeginning: playbackRequest?.fromBeginning == true,
                     startSeconds: playbackRequest?.startSeconds,
+                    claimSubtitleStart: playbackRequest?.subtitleMatch != nil ? { [weak workspace = workspace] id, identity in
+                        workspace?.claimSubtitlePlaybackRequest(id: id, videoIdentity: identity) == true
+                    } : nil,
                     onPlaybackRequestHandled: { requestID in
                         DispatchQueue.main.async { workspace.consumePlaybackRequest(id: requestID) }
                     },
@@ -221,7 +224,7 @@ struct PlayerPage<Info: View>: View {
     }
 
     private func handleWebsitePlayback() {
-        guard let request = playbackRequest, session.playWebsite(request) else { return }
+        guard let request = playbackRequest, request.subtitleMatch == nil, session.playWebsite(request) else { return }
         DispatchQueue.main.async { workspace.consumePlaybackRequest(id: request.requestID) }
     }
 
@@ -379,6 +382,11 @@ struct PlayerPage<Info: View>: View {
 
     private var playbackRequest: LibraryWorkspaceModel.PlaybackRequest? {
         guard let request = workspace.playbackRequest, request.itemID == itemID else { return nil }
+        // The old player can stay visible while a replacement file is checked.
+        if request.subtitleMatch != nil {
+            guard isPlayable, let url = files.videoURL, url.isFileURL,
+                  session.openIdentity == PlaybackFileIdentity(url) else { return nil }
+        }
         return request
     }
 

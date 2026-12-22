@@ -17,6 +17,7 @@ struct NativeVideoPlayer: NSViewRepresentable {
     /// The request asks for the beginning, not for where the video was left.
     var playsFromBeginning = false
     var startSeconds: Double?
+    var claimSubtitleStart: ((UUID, PlaybackFileIdentity?) -> Bool)?
     let onPlaybackRequestHandled: (UUID) -> Void
     var onFullScreenToggle: (NSWindow) -> Void = { _ in }
     /// No auto-hide unless the owning window supplies its native transition state.
@@ -63,6 +64,7 @@ struct NativeVideoPlayer: NSViewRepresentable {
         context.coordinator.watchInput(in: playerView)
         context.coordinator.handle(
             playbackRequestID, fromBeginning: playsFromBeginning, startSeconds: startSeconds,
+            claimSubtitleStart: claimSubtitleStart,
             in: playerView, onHandled: onPlaybackRequestHandled
         )
         return playerView
@@ -84,6 +86,7 @@ struct NativeVideoPlayer: NSViewRepresentable {
         }
         context.coordinator.handle(
             playbackRequestID, fromBeginning: playsFromBeginning, startSeconds: startSeconds,
+            claimSubtitleStart: claimSubtitleStart,
             in: playerView, onHandled: onPlaybackRequestHandled
         )
     }
@@ -134,6 +137,7 @@ struct NativeVideoPlayer: NSViewRepresentable {
         weak var overlay: SubtitleOverlayHost?
         weak var picture: SoftwareVideoView?
         private var handledPlaybackRequestID: UUID?
+        private var scheduledSubtitleStart: (requestID: UUID, playerID: ObjectIdentifier)?
         private var inputMonitor: Any?
         private var idleTransportTimer: Timer?
         private var idleTransportPolicy = IdleTransportPolicy<NSPoint>()
@@ -368,11 +372,23 @@ struct NativeVideoPlayer: NSViewRepresentable {
 
         func handle(
             _ playbackRequestID: UUID?, fromBeginning: Bool = false, startSeconds: Double? = nil,
+            claimSubtitleStart: ((UUID, PlaybackFileIdentity?) -> Bool)? = nil,
             in playerView: AVPlayerView,
             onHandled: (UUID) -> Void
         ) {
-            guard let playbackRequestID, handledPlaybackRequestID != playbackRequestID,
-                  let player = playerView.player else { return }
+            guard let playbackRequestID, let player = playerView.player else { return }
+            if let claimSubtitleStart, let startSeconds {
+                let playerID = ObjectIdentifier(player)
+                if scheduledSubtitleStart?.requestID == playbackRequestID,
+                   scheduledSubtitleStart?.playerID == playerID { return }
+                guard let session, session.player === player else { return }
+                scheduledSubtitleStart = (playbackRequestID, playerID)
+                session.startPlaybackAtSubtitleMatch(startSeconds) { [weak session] in
+                    claimSubtitleStart(playbackRequestID, session?.openIdentity)
+                }
+                return
+            }
+            guard handledPlaybackRequestID != playbackRequestID else { return }
             handledPlaybackRequestID = playbackRequestID
             if let session, session.player === player {
                 // The session plays once the start position is set.

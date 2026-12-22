@@ -402,6 +402,7 @@ extension LocalizationTables {
         L.Library.searchingSubtitles: "Searching subtitles…",
         L.Library.subtitleSearchDelayed: "Still searching subtitles",
         L.Library.subtitleSearchIncomplete: "Couldn’t search all subtitles",
+        L.Library.subtitleSearchMatch: "Play from %1$@. Subtitle: %2$@",
         L.Library.retrySubtitleSearch: "Retry Subtitle Search",
         L.Library.startAll: "Start All",
         L.Library.newDownload: "New Download",

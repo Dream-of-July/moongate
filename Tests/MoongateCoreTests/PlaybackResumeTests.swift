@@ -492,6 +492,18 @@ final class PlaybackResumeSessionTests: XCTestCase {
         XCTAssertNil(session.resumeNotice)
     }
 
+    func testSubtitleMatchOverridesStoredResumeWithOneSeekAtReadiness() {
+        leftAt(90)
+        let (session, clock) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.startPlaybackAtSubtitleMatch(42.5, ifCurrent: { true })
+        XCTAssertEqual(clock.seeks, [])
+        session.itemBecameReady(duration: 600)
+        session.itemBecameReady(duration: 600)
+        XCTAssertEqual(clock.seeks, [42.5])
+        XCTAssertNil(session.resumeNotice)
+    }
+
     func testLeavingSavesWhereTheVideoIsButNotTheZeroItOpenedAt() {
         leftAt(90)
         let (first, _) = makeSession()

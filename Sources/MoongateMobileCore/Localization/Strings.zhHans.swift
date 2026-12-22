@@ -402,6 +402,7 @@ extension LocalizationTables {
         L.Library.searchingSubtitles: "正在搜索字幕…",
         L.Library.subtitleSearchDelayed: "字幕搜索较慢",
         L.Library.subtitleSearchIncomplete: "未能搜完字幕",
+        L.Library.subtitleSearchMatch: "从 %1$@ 播放。字幕：%2$@",
         L.Library.retrySubtitleSearch: "重试字幕搜索",
         L.Library.startAll: "全部开始",
         L.Library.newDownload: "新建下载",
