@@ -25,7 +25,7 @@ struct SpeechModelPicker: View {
                 let readiness = systemSpeech?.readiness(for: language) ?? .checking
                 let selected = SpeechModel(rawValue: engine) == nil
                 Section {
-                    Button { engine = "" } label: {
+                    Button { chooseEngine("") } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
                                 Label("系统识别", systemImage: "apple.logo")
@@ -72,7 +72,10 @@ struct SpeechModelPicker: View {
         .alert("移除模型？", isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }), presenting: pendingRemoval) { model in
             Button("移除", role: .destructive) {
                 jobs.remove(model)
-                if !jobs.installed.contains(model), engine == model.rawValue { engine = ""; enabled = false }
+                if !jobs.installed.contains(model), engine == model.rawValue {
+                    chooseEngine("")
+                    enabled = false
+                }
             }
             Button("取消", role: .cancel) {}
         } message: { _ in
@@ -80,21 +83,34 @@ struct SpeechModelPicker: View {
         }
     }
 
+    private func chooseEngine(_ value: String) {
+        jobs.noteSpeechSelectionChange()
+        engine = value
+    }
+
     private func row(_ model: SpeechModel) -> some View {
         let installed = jobs.installed.contains(model)
         let selected = model.rawValue == engine
+        let englishOnly = model == .english
         let readiness = jobs.readiness(of: model, language: language)
         let unsupported = readiness == .unsupportedLanguage
         let loading = jobs.downloading == model
+        let rowDisabled = (jobs.busy && !loading) || unsupported || (loading && !forVideo)
         let issue = jobs.modelError(for: model)
         let size = ByteCountFormatter.string(fromByteCount: model.bytes, countStyle: .file)
+        let spokenName = englishOnly ? "\(model.name)，仅支持英语" : model.name
         let progress = (jobs.fraction ?? 0).formatted(.percent)
-        let voiceStatus = forVideo ? (issue ?? (loading ? progress : installed ? "已下载" : "未下载"))
-            : [readiness.text, loading ? progress : nil, issue].compactMap { $0 }.joined(separator: "，")
+        let downloadStatus = installed ? "已下载" : "未下载"
+        let voiceStatus = forVideo ? (issue ?? (loading ? progress : downloadStatus))
+            : [readiness.text, loading ? progress : nil, issue, unsupported && !loading ? downloadStatus : nil]
+                .compactMap { $0 }.joined(separator: "，")
+        let spokenStatus = unsupported ? "当前所选语言不是英语，不能选用。\(voiceStatus)" : voiceStatus
+        let actionHint = loading ? "正在下载" : forVideo ? (installed ? "开始转写" : "下载后转写")
+            : (installed ? "选择模型" : "下载成功后选用")
         return Button {
             guard !loading else { return }
             if installed {
-                engine = model.rawValue
+                chooseEngine(model.rawValue)
                 if let videoID {
                     jobs.transcribe(videoID, in: app.downloads)
                     dismiss()
@@ -106,7 +122,9 @@ struct SpeechModelPicker: View {
         } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(model == .english ? "Small · Q5（仅英语）" : model.label).font(.body.weight(.medium))
+                    Text(englishOnly ? "Small · Q5（仅英语）" : model.label)
+                        .font(.body.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: englishOnly)
                     HStack(spacing: 9) {
                         HStack(spacing: 1) {
                             ForEach(0..<4, id: \.self) { i in
@@ -132,14 +150,13 @@ struct SpeechModelPicker: View {
             .frame(minHeight: 44)
             .contentShape(.rect)
         }
-        .accessibilityLabel("\(model.name)，速度 \(model.speed) 级，\(size)")
-        .accessibilityValue(voiceStatus)
-        .accessibilityHint(forVideo ? (loading ? "正在下载" : installed ? "开始转写" : "下载后转写")
-                           : (loading || unsupported ? "" : installed ? "选择模型" : "下载成功后选用"))
+        .accessibilityLabel("\(spokenName)，速度 \(model.speed) 级，\(size)")
+        .accessibilityValue(spokenStatus)
+        .accessibilityHint(actionHint, isEnabled: !rowDisabled)
         .accessibilityAddTraits(selected ? .isSelected : [])
         // An in-progress Settings row is status, not a second action.
         // The separate cancel control stays outside its disabled subtree.
-        .disabled((jobs.busy && !loading) || unsupported || (loading && !forVideo))
+        .disabled(rowDisabled)
         .allowsHitTesting(!loading)
         .overlay(alignment: .trailing) {
             if loading {
