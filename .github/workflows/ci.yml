@@ -37,6 +37,27 @@ jobs:
       - name: Run Swift tests
         run: swift test
 
+      - name: Run companion subtitle translation policy tests
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/moongate-subtitle-translation.xml"
+          swift test --package-path companion --enable-xctest --disable-swift-testing \
+            --parallel --num-workers 2 --xunit-output "$result" \
+            --filter '(^|\.)SubtitleTranslationPolicyTests/'
+          python3 - "$result" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = [c for c in ET.parse(sys.argv[1]).findall(".//testcase")
+                   if c.get("classname", "").rsplit(".", 1)[-1] == "SubtitleTranslationPolicyTests"]
+          if (len({c.get("name") for c in cases if c.get("name")}) < 13
+                  or any(c.find(s) is not None for c in cases for s in ("skipped", "failure", "error"))):
+              raise SystemExit("Expected at least 13 distinct passing SubtitleTranslationPolicyTests")
+          print(f"SubtitleTranslationPolicyTests: {len(cases)} executed and passed")
+          PY
+
       - name: Build Swift package
         run: swift build
 
