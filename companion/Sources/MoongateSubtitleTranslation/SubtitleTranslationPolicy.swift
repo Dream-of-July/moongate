@@ -21,6 +21,7 @@ public struct SubtitleTranslationPair: Equatable, Sendable {
         func isLetter(_ byte: UInt8) -> Bool { (65...90).contains(byte) || (97...122).contains(byte) }
         guard tag.utf8.count <= 63, let language = parts.first, (2...8).contains(language.count),
               language.allSatisfy(isLetter),
+              !["auto", "und", "mul", "zxx"].contains(String(decoding: language, as: UTF8.self).lowercased()),
               parts.dropFirst().allSatisfy({ (1...8).contains($0.count) && $0.allSatisfy {
                   isLetter($0) || (48...57).contains($0)
               } }) else { return nil }
@@ -97,7 +98,7 @@ public enum SubtitleTranslationPolicy {
 /// A cue ID comes from the caller's selected subtitle edition, not from an
 /// engine response's position. Engines must return each ID with its own text.
 /// Timing and speaker metadata remain with the caller's original cue.
-public struct SubtitleTranslationCue: Equatable, Sendable {
+public struct SubtitleTranslationCue: Equatable, Sendable, Encodable {
     public let id: String
     public let text: String
 
@@ -130,13 +131,7 @@ public struct SubtitleTranslationLocalEngines: Sendable {
                           readiness: SubtitleTranslationReadiness?) async throws -> [SubtitleTranslationCue] {
         try Task.checkCancellation()
         guard !cues.isEmpty else { return cues }
-        var requestIndex: [String: Int] = [:]
-        for (index, cue) in cues.enumerated() {
-            guard !cue.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  requestIndex.updateValue(index, forKey: cue.id) == nil else {
-                throw Failure.invalidInput
-            }
-        }
+        let requestIndex = try Self.index(cues)
         try Task.checkCancellation()
         let engine: Engine
         switch SubtitleTranslationPolicy.resolve(preference, pair: pair, readiness: readiness) {
@@ -148,6 +143,22 @@ public struct SubtitleTranslationLocalEngines: Sendable {
         }
         let result = try await engine(cues, pair)
         try Task.checkCancellation()
+        return try Self.ordered(result, for: cues, requestIndex: requestIndex)
+    }
+
+    static func index(_ cues: [SubtitleTranslationCue]) throws -> [String: Int] {
+        var requestIndex: [String: Int] = [:]
+        for (index, cue) in cues.enumerated() {
+            guard !cue.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  requestIndex.updateValue(index, forKey: cue.id) == nil else {
+                throw Failure.invalidInput
+            }
+        }
+        return requestIndex
+    }
+
+    static func ordered(_ result: [SubtitleTranslationCue], for cues: [SubtitleTranslationCue],
+                        requestIndex: [String: Int]) throws -> [SubtitleTranslationCue] {
         guard result.count == cues.count else { throw Failure.invalidResponse }
         var ordered = [SubtitleTranslationCue?](repeating: nil, count: cues.count)
         for cue in result {

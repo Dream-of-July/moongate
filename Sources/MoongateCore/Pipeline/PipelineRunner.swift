@@ -3159,6 +3159,7 @@ public final class PipelineRunner {
 
     /// Apple Translation (and an on-device planner) cost nothing; an LLM service does.
     public nonisolated static func translationCostsMoney(_ settings: AppSettings) -> Bool {
+        if settings.usesOnDeviceSubtitlePipeline { return false }
         if settings.effectiveTranslationConfig.engine.requiresCloudConfiguration { return true }
         return settings.smartTranslationPromptsEnabled
             && settings.effectiveSummaryConfig.engine.requiresCloudConfiguration

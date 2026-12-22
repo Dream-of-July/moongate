@@ -2,7 +2,7 @@ import AVFoundation
 import NaturalLanguage
 import Observation
 import SwiftUI
-import Translation
+import MoongateSubtitleTranslation
 import WebKit
 
 public struct LiveCue: Equatable, Sendable {
@@ -15,6 +15,8 @@ public struct LiveCue: Equatable, Sendable {
 @MainActor @Observable
 public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegate, WKNavigationDelegate {
     public let entry: StreamEntry
+    private let localRuntime: SubtitleTranslationRuntime
+    private var usingSpeech = false
     public let web: WKWebView?
     public private(set) var message = ""
     public private(set) var language: String?
@@ -153,7 +155,7 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
 
     private func mayTranslate() -> Bool {
         guard !stopped, !disabled else { return false }
-        guard entry.translation.isCloud else { return entry.translation == .local }
+        guard entry.translation.isCloud else { return entry.translation != .original }
         guard cloudEnabled else { return false }
         if web == nil { return nativePlaying?() == true }
         return webPlaying && onOriginalPage
@@ -164,7 +166,8 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
     private var lastRequest = Date.distantPast
     private var disabled = false
 
-    public init(_ entry: StreamEntry) {
+    public init(_ entry: StreamEntry, localRuntime: SubtitleTranslationRuntime = .installed(lowLatency: false)) {
+        self.localRuntime = localRuntime
         self.entry = entry
         if StreamLink.native(entry.url) {
             web = nil
@@ -228,6 +231,7 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
 
     public func attach(_ item: AVPlayerItem) {
         detach()
+        usingSpeech = false
         self.item = item
         let output = AVPlayerItemLegibleOutput()
         output.suppressesPlayerRendering = true
@@ -243,16 +247,25 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
                 if let group, let selected = group.options.first(where: {
                     $0.mediaType == .subtitle && !$0.hasMediaCharacteristic(.containsOnlyForcedSubtitles)
                 }) ?? group.defaultOption ?? group.options.first {
-                    self?.language = selected.locale?.language.languageCode?.identifier
+                    self?.language = selected.locale?.identifier(.bcp47)
                     item.select(selected, in: group)
                 } else {
-                    self?.message = "视频没有可读取的字幕轨"
-                    self?.noTrack?()
+                    self?.beginSpeechFallback()
                 }
             } catch {
                 if !Task.isCancelled { self?.message = "暂时无法读取字幕轨" }
             }
         }
+    }
+
+    // The absence of a subtitle track changes only the source of the text.
+    // Keep the link's exact API and the existing per-playback consent gate.
+    func beginSpeechFallback() {
+        guard !stopped, !usesLibrary, web == nil else { return }
+        usingSpeech = true
+        language = nil
+        message = "视频没有可读取的字幕轨"
+        noTrack?()
     }
 
     public func notice(_ text: String) { message = text }
@@ -300,6 +313,12 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
         }
         changed?()
         guard !line.isEmpty, !disabled else { return }
+        if usingSpeech, entry.translation.isCloud, !cloudEnabled {
+            message = translate == nil
+                ? "请在设置中配置或解锁 \(entry.translation.rawValue)，当前显示转写原文"
+                : "确认后才会发送转写字幕，可能产生费用。当前显示原文"
+            return
+        }
         message = ""
         schedule(line, at: time)
     }
@@ -337,29 +356,40 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
                 requests += 1
                 lastRequest = Date()
                 result = try await translate(line)
-            } else if #available(macOS 26, iOS 26, *) {
-                guard let from = language ?? NLLanguageRecognizer.dominantLanguage(for: line)?.rawValue else { return }
-                let src = Locale.Language(identifier: from), dst = Locale.Language(identifier: "zh-Hans")
-                guard src.languageCode != dst.languageCode else { return }
-                let status = await LanguageAvailability().status(from: src, to: dst)
-                try Task.checkCancellation()
-                guard status == .installed else {
-                    message = status == .supported ? "请先下载翻译语言包，当前显示原文" : "系统暂不支持这组语言，当前显示原文"
-                    return
-                }
-                let session = TranslationSession(installedSource: src, target: dst)
-                result = try await session.translate(line).targetText
-            } else { message = "系统翻译需要 macOS 26"; return }
+            } else {
+                let input = [SubtitleTranslationCue(id: String(time.bitPattern), text: line)]
+                guard let local = try await translateLocal(input)?.first else { return }
+                result = local.text
+            }
             try Task.checkCancellation()
             guard !stopped, let index = cues.lastIndex(where: { $0.start == time && $0.original == line }) else { return }
             cues[index].translation = result
             changed?()
         } catch {
             if !Task.isCancelled {
-                message = (error as? SubtitleEndpoint.Problem)?.errorDescription ?? "翻译失败，当前显示原文"
+                message = translationFailure(error)
                 if entry.translation.isCloud { disabled = true; stopCloud() }
             }
         }
+    }
+
+    private func translateLocal(_ input: [SubtitleTranslationCue]) async throws -> [SubtitleTranslationCue]? {
+        guard let preference = entry.translation.preference, preference != .configuredAPI else { return nil }
+        let sample = input.map(\.text).joined(separator: " ")
+        let code = language?.isEmpty == false ? language : NLLanguageRecognizer.dominantLanguage(for: sample)?.rawValue
+        guard let code, let pair = SubtitleTranslationPair(from: code, to: TranslationPackInstallState.targetLanguage) else {
+            message = SubtitleRouteLanguage.zhHans.unknownPair
+            return nil
+        }
+        if pair.source == pair.target { message = ""; return nil }
+        return try await localRuntime.translate(input, pair: pair, preference: preference)
+    }
+
+    private func translationFailure(_ error: Error) -> String {
+        if entry.translation.isCloud {
+            return (error as? SubtitleEndpoint.Problem)?.errorDescription ?? "API 翻译中断，当前显示原文"
+        }
+        return SubtitleRouteLanguage.zhHans.failure(error)
     }
 
     public func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -597,7 +627,7 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
         let reloadPrefix = reload || replacingFullTrack
         let replacing = CaptionTrack.shouldKeepVisible(cues, reloading: reload, alreadyStaged: replacingFullTrack)
         guard fullTrack, !stopped, preparing == nil, onOriginalPage, !disabled,
-              (entry.translation == .local || cloudEnabled),
+              entry.translation != .original, (!entry.translation.isCloud || cloudEnabled),
               reloadPrefix || !translationComplete else { return }
         let id = UUID()
         let source = sourceID
@@ -663,22 +693,11 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
                         requests += 1
                         let output = try await translateTrack(input)
                         values = try CaptionTrack.decode(output,range:range)
-                    } else if #available(macOS 26, iOS 26, *) {
-                        let sample = rows()[range].map(\.original).joined(separator:" ")
-                        guard let code = language?.isEmpty == false ? language : NLLanguageRecognizer.dominantLanguage(for: sample)?.rawValue else { return }
-                        let from = Locale.Language(identifier: code), to = Locale.Language(identifier:"zh-Hans")
-                        if from.languageCode == to.languageCode { message = ""; return }
-                        let available = await LanguageAvailability().status(from:from,to:to)
-                        try Task.checkCancellation()
-                        guard ownsPreparation() else { return }
-                        guard available == .installed else { message = "请先下载翻译语言包"; return }
-                        let translator = TranslationSession(installedSource:from,target:to)
-                        let batch = range.map { TranslationSession.Request(sourceText:rows()[$0].original,clientIdentifier:String($0)) }
-                        let responses = try await translator.translations(from:batch)
-                        values = try CaptionTrack.appleBatch(range: range, responses: responses.map {
-                            (id: $0.clientIdentifier, text: $0.targetText)
-                        })
-                    } else { message = "系统翻译需要 macOS 26"; return }
+                    } else {
+                        let input = range.map { SubtitleTranslationCue(id: String($0), text: rows()[$0].original) }
+                        guard let local = try await translateLocal(input) else { return }
+                        values = try CaptionTrack.appleBatch(range: range, responses: local.map { ($0.id, $0.text) })
+                    }
                     try Task.checkCancellation()
                     guard ownsPreparation(), upper <= rows().count else { return }
                     if replacing {
@@ -710,9 +729,7 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
                 cloudEnabled = false
             } catch {
                 if !Task.isCancelled, ownsPreparation() {
-                    message = entry.translation.isCloud
-                        ? (error as? SubtitleEndpoint.Problem)?.errorDescription ?? "翻译中断，可在「…」中继续"
-                        : "系统翻译中断，请重新打开视频"
+                    message = translationFailure(error)
                     if entry.translation.isCloud { cloudEnabled = false }
                 }
             }

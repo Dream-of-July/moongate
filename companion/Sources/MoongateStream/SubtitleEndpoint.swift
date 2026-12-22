@@ -3,10 +3,10 @@ import Foundation
 /// The stable raw values are stored on each link. Previously saved DeepSeek
 /// links must never start using a different provider when defaults change.
 public extension StreamTranslation {
-    var isCloud: Bool { self != .local && self != .original }
+    var isCloud: Bool { preference == .configuredAPI }
     var preset: SubtitleEndpoint? {
         switch self {
-        case .local, .original: return nil
+        case .local, .original, .automatic, .appleIntelligence: return nil
         case .deepSeek: return .init(service: self, address: "https://api.deepseek.com", model: "deepseek-flash")
         case .openAI, .responses: return .init(service: self, address: "https://api.openai.com/v1", model: "gpt-4.1-mini")
         case .anthropic: return .init(service: self, address: "https://api.anthropic.com/v1", model: "claude-haiku-4-5")

@@ -18,6 +18,14 @@ enum PhoneKey {
         fileprivate let revision: UUID?
     }
 
+    // Resolve only the explicitly selected service. No search through other
+    // saved providers if this one was removed or the Keychain is locked.
+    static func configuredTranslationService(for entry: StreamTranslation? = nil) -> StreamTranslation? {
+        let service = entry ?? UserDefaults.standard.string(forKey: "stream.lastService").flatMap(StreamTranslation.init(rawValue:))
+        guard let service, let endpoint = saved(service), (try? endpoint.validated()) != nil else { return nil }
+        return service
+    }
+
     static func approval(_ service: StreamTranslation) -> Approval? {
         guard let record = record(service) else { return nil }
         return Approval(endpoint: record.endpoint, revision: record.revision)
