@@ -15,7 +15,8 @@ final class SummaryReaderChapterTests: XCTestCase {
 
         let details = try block(String(reader), after: "ForEach(sections.indices", before: "@ViewBuilder private func jump")
         try checkLead(in: details, heading: ".accessibilityHeading(.h2)", optionalImage: "if frames.indices.contains(index)",
-                      paragraphs: "ForEach(chapter.paragraphs.indices")
+                      paragraphs: "ForEach(chapter.paragraphs.indices",
+                      leadRendering: "Text(chapter.lead).font(.title3).textSelection(.enabled)")
     }
 
     func testMacSavedRelationshipsUseReadOnlyDisclosureAndARecheckedMountedReader() throws {
@@ -71,8 +72,22 @@ final class SummaryReaderChapterTests: XCTestCase {
         let details = try block(source, after: "@ViewBuilder private func chapter(_ chapter: RemoteSummary.Chapter,",
                                 before: "private func label(")
         try checkLead(in: details, heading: ".accessibilityAddTraits(.isHeader)", optionalImage: "if let picture = chapter.pictureReference(in: evidence), let image = UIImage(data: chapter.jpeg)",
-                      paragraphs: "ForEach(chapter.paragraphs.indices")
+                      paragraphs: "ForEach(chapter.paragraphs.indices",
+                      leadRendering: "selectable(Text(chapter.lead).font(.title3))")
         XCTAssertFalse(details.contains("summary.chapters.count == 1"))
+
+        let page = try block(source, after: "private var pageContent: some View {", before: "private func referenceReader(")
+        let archiveRoute = try block(String(page), after: "} else if case let .reference(value, source)? = currentArchive {",
+                                     before: "} else {")
+        XCTAssertEqual(archiveRoute.trimmingCharacters(in: .whitespacesAndNewlines),
+                       "referenceReader(for: value, source: source)")
+        let archive = try block(source, after: "private func referenceReader(", before: "private func experimentalReader(")
+        XCTAssertTrue(archive.contains("referenceOnly: true"))
+        let selectable = try block(source, after: "private func selectable<V: View>(_ content: V) -> some View {",
+                                   before: "\n    }")
+        XCTAssertEqual(selectable.filter { !$0.isWhitespace },
+                       "if referenceOnly { content } else { content.textSelection(.enabled) }".filter { !$0.isWhitespace },
+                       "An unverified archive keeps its lead readable without text selection.")
     }
 
     func testAudioOnlyArchiveKeepsEachLeadRelationAndCodeWithoutImageReferences() throws {
@@ -109,7 +124,8 @@ final class SummaryReaderChapterTests: XCTestCase {
         XCTAssertFalse(report.markdown.contains("截图参考"))
     }
 
-    private func checkLead(in source: Substring, heading: String, optionalImage: String, paragraphs: String) throws {
+    private func checkLead(in source: Substring, heading: String, optionalImage: String,
+                           paragraphs: String, leadRendering: String) throws {
         let head = try XCTUnwrap(source.range(of: heading))
         let lead = try XCTUnwrap(source.range(of: "if !chapter.lead.isEmpty {"))
         let image = try XCTUnwrap(source.range(of: optionalImage))
@@ -119,7 +135,7 @@ final class SummaryReaderChapterTests: XCTestCase {
         XCTAssertLessThan(image.lowerBound, details.lowerBound)
 
         let leadBody = try block(String(source), after: "if !chapter.lead.isEmpty {", before: "}")
-        XCTAssertTrue(leadBody.contains("Text(chapter.lead).font(.title3).textSelection(.enabled)"))
+        XCTAssertTrue(leadBody.contains(leadRendering))
     }
 
     private func read(_ path: String) throws -> String {

@@ -127,16 +127,17 @@ final class SummaryJobsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: IllustratedSummary.url(beside: file).path))
     }
 
-    func testBetaHostDeclinesSummaryRequestsFromOlderPhonesButServesSubtitles() async throws {
+    func testBetaHostServesSavedSummariesAndSubtitlesButRefusesAllMinutesCommands() async throws {
         let bridge = FakeBridge()
         let source = AppLibrarySource(bridge: bridge, hostName: "Test", fileIDSalt: Data(repeating: 5, count: 32),
                                       probe: MediaProbe(directory: nil))
         XCTAssertFalse(HostFeatures.videoSummary)
-        XCTAssertEqual(source.capabilities, Set(HostCapability.allCases).subtracting([.summary, .minutes]))
+        XCTAssertEqual(source.capabilities, Set(HostCapability.allCases).subtracting([.minutes]))
         let handler = RemoteRequestHandler(source: source, gate: PairingGate(store: MemoryDeviceStore([device])))
         let id = UUID().uuidString
         let requests: [RemoteRequest] = [
-            .summary(itemID: id), .minutes(itemID: id, action: .inspect),
+            .minutes(itemID: id, action: .inspect),
+            .minutes(itemID: id, action: .progress(job: UUID())),
             .minutes(itemID: id, action: .generate(offer: UUID())),
             .minutes(itemID: id, action: .receive(revision: "stale", text: edition()))
         ]
@@ -146,6 +147,11 @@ final class SummaryJobsTests: XCTestCase {
             }
             XCTAssertEqual(error.code, .unsupported)
         }
+        // An unknown item reaches the read-only archive lookup, not a paid job.
+        guard case .failure(let missing) = await handler.handle(.summary(itemID: id), from: device.id) else {
+            return XCTFail("No saved summary exists for an unknown item")
+        }
+        XCTAssertEqual(missing.code, .notFound)
         // An unknown item must still reach the normal subtitle lookup.
         guard case .failure(let error) = await handler.handle(.subtitles(itemID: id), from: device.id) else {
             return XCTFail("Expected a missing item")

@@ -129,11 +129,11 @@ struct MoreMenu: View {
                 reading.page = .transcript(subtitles)
             })
         }
-        if BetaFeatures.videoSummary, controller.hasFullTranscript || model.offersSummary(for: item) {
-            documents.append(UIAction(title: "AI 总结", image: UIImage(systemName: "text.document")) { _ in
-                reading.showSummary(on: controller)
-            })
-        }
+        // Same archive reader as Info. Even without subtitles, the paired
+        // host may have a saved edition; the reader explains missing data.
+        documents.append(UIAction(title: "AI 总结", image: UIImage(systemName: "text.document")) { _ in
+            reading.showSummary(on: controller, model: model)
+        })
         if !documents.isEmpty { elements.append(UIMenu(options: .displayInline, children: documents)) }
         // Then the rest of every video's menu, in its order (`ItemMenu`),
         // less two rows that belong to browsing: 信息 opens over the

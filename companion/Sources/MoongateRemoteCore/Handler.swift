@@ -158,6 +158,11 @@ public final class RemoteRequestHandler: Sendable {
             guard data.count <= RemoteProtocol.maxFrameBytes else {
                 throw RemoteFailure(.outOfRange, "这份总结包含的图片较多，请在 Mac 上查看")
             }
+            // The read awaits stock library work. Do not disclose a saved
+            // archive if this pairing was removed or replaced in the meantime.
+            guard gate.pairedDevices.contains(where: { $0.id == deviceID && $0.pairedAt == device.pairedAt }) else {
+                throw RemoteFailure(.notPaired, "这台手机还没和 Mac 配对")
+            }
             return .json(data)
 
         case let .subtitles(itemID):
