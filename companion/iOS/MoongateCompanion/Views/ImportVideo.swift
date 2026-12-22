@@ -176,14 +176,14 @@ struct ImportOptionsPage: View {
     private var placeNote: String {
         switch model.videoImport.location {
         case .automatic where macReady: return "Mac 已连接，将由 Mac 转写和翻译。"
-        case .automatic: return whisperReady ? "Mac 未连接，将在这台 iPhone 上转写。" : "Mac 未连接。请先选择一个已下载的识别模型。"
+        case .automatic: return whisperReady ? "Mac 未连接，将在这台 iPhone 上转写。" : "Mac 未连接。请先选择并下载一个识别模型。"
         case .mac:
             switch model.uploadTarget {
             case .ready: return "视频会上传到 Mac，按 Mac 上的设置转写和翻译。"
             case .offline: return "Mac 未连接，请连接后再导入。"
             case .unsupported: return "这台 Mac 不支持接收视频，请更新后重试。"
             }
-        case .phone: return whisperReady ? "视频和声音不会离开这台 iPhone。" : "请先选择一个已下载的识别模型。"
+        case .phone: return whisperReady ? "视频和声音不会离开这台 iPhone。" : "请先选择并下载一个识别模型。"
         case .cloud:
             guard let speech else { return "请先设置云端语音识别服务。" }
             return "音频会分段发送到 \(speech.url.host() ?? "所选服务")，开始前会再次确认，可能产生费用。"

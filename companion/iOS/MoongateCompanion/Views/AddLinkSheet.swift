@@ -155,46 +155,52 @@ struct AddLinkSheet: View {
                     editing = false
                     importing = url
                 }
-            }
-            Section {
-                if model.can(.add) || saving {
-                    Toggle("保存视频到 Mac", isOn: Binding(get: { saving }, set: { value in
-                        editDraft { saveVideo = value }
-                    }))
-                        .tint(.green)
-                }
-                if !saving {
-                    Picker("实时字幕", selection: $translation) {
-                        ForEach(Self.onThisPhone, id: \.self) { Text($0.rawValue).tag($0) }
-                        Section("API 服务") {
-                            ForEach(StreamTranslation.allCases.filter(\.isCloud), id: \.self) { Text($0.rawValue).tag($0) }
-                        }
-                    }
-                    if translation.isCloud {
-                        Button(hasKey ? "管理翻译服务" : "设置 \(translation.rawValue) 密钥") { settings = true }
-                    }
-                }
-            } footer: {
-                if !saving {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(model.can(.add) ? "只保存链接。" : "在线播，下载需连接 Mac。")
-                        if translation.isCloud, let savedEndpoint {
-                            Text("确认后将分批发送字幕到 \(savedEndpoint.origin)，可能产生费用。每次播放最多 600 次请求。")
-                        } else if translation == .automatic {
-                            Text("用本机可用的翻译，不会调用 API。网页视频请先开启网站字幕。")
-                        } else if translation == .local || translation == .appleIntelligence {
-                            Text("在本机翻译为中文。网页视频请先开启网站字幕。")
-                        }
-                    }
-                }
-            }
-            if saving {
-                connectionSection
-                if model.can(.add) { optionsSection }
+            } else {
+                // Choices for a link: with none there is nothing to choose.
+                linkChoices
             }
         }
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
+    }
+
+    @ViewBuilder private var linkChoices: some View {
+        Section {
+            if model.can(.add) || saving {
+                Toggle("保存视频到 Mac", isOn: Binding(get: { saving }, set: { value in
+                    editDraft { saveVideo = value }
+                }))
+                    .tint(.green)
+            }
+            if !saving {
+                Picker("实时字幕", selection: $translation) {
+                    ForEach(Self.onThisPhone, id: \.self) { Text($0.rawValue).tag($0) }
+                    Section("API 服务") {
+                        ForEach(StreamTranslation.allCases.filter(\.isCloud), id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                }
+                if translation.isCloud {
+                    Button(hasKey ? "管理翻译服务" : "设置 \(translation.rawValue) 密钥") { settings = true }
+                }
+            }
+        } footer: {
+            if !saving {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.can(.add) ? "只保存链接。" : "在线播，下载需连接 Mac。")
+                    if translation.isCloud, let savedEndpoint {
+                        Text("确认后将分批发送字幕到 \(savedEndpoint.origin)，可能产生费用。每次播放最多 600 次请求。")
+                    } else if translation == .automatic {
+                        Text("用本机可用的翻译，不会调用 API。网页视频请先开启网站字幕。")
+                    } else if translation == .local || translation == .appleIntelligence {
+                        Text("在本机翻译为中文。网页视频请先开启网站字幕。")
+                    }
+                }
+            }
+        }
+        if saving {
+            connectionSection
+            if model.can(.add) { optionsSection }
+        }
     }
 
     /// Why 添加 cannot work now, and the way out; nothing when all is well.

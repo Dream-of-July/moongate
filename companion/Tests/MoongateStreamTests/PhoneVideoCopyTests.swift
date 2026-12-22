@@ -58,6 +58,9 @@ final class PhoneVideoCopyTests: XCTestCase {
         input.markAsFinished()
         await writer.finishWriting()
         XCTAssertEqual(writer.status, .completed)
+        let cover = try await PhoneVideoCopy.cover(source, width: 32)
+        let picture = try XCTUnwrap(CGImageSourceCreateWithData(cover as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        XCTAssertEqual(picture.width, 32)
         let original = try Data(contentsOf: source)
         do {
             _ = try await PhoneVideoCopy.run(source, root: root, available: .max, progress: { _ in }) { _, _, _ in

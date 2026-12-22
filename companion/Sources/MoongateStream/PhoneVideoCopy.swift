@@ -1,5 +1,7 @@
 import AVFoundation
+import ImageIO
 import MoongateRemoteCore
+import UniformTypeIdentifiers
 
 public enum PhoneImportError: Error, Equatable, LocalizedError {
     case space, invalidVideo, unreadable, changed, save, offline, unsupported, pairingChanged, receipt
@@ -58,6 +60,26 @@ public enum PhoneVideoCopy {
         for name in names where name.hasPrefix(prefix) && UUID(uuidString: String(name.dropFirst(prefix.count))) != nil {
             try? FileManager.default.removeItem(at: root.appendingPathComponent(name))
         }
+    }
+
+    /// Marks a video whose cover is a frame of its own file on this phone.
+    public static let coverRevision = "phone-frame"
+
+    /// A frame past any opening black, no wider than asked, as JPEG.
+    public static func cover(_ url: URL, width: Int) async throws -> Data {
+        let video = asset(url)
+        let maker = AVAssetImageGenerator(asset: video)
+        maker.appliesPreferredTrackTransform = true
+        maker.maximumSize = CGSize(width: width, height: 0)
+        let duration = try await video.load(.duration).seconds
+        let (frame, _) = try await maker.image(at: CMTime(seconds: min(duration * 0.1, 10), preferredTimescale: 600))
+        let data = NSMutableData()
+        guard let output = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
+            throw PhoneImportError.unreadable
+        }
+        CGImageDestinationAddImage(output, frame, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        guard CGImageDestinationFinalize(output) else { throw PhoneImportError.unreadable }
+        return data as Data
     }
 
     static func asset(_ url: URL) -> AVURLAsset {
@@ -122,7 +144,7 @@ public enum PhoneVideoCopy {
             let now = Date()
             let file = RemoteFile(id: UUID().uuidString, name: name, role: .original, size: Int64(size), container: ext)
             let item = RemoteItem(id: "phone-" + UUID().uuidString, title: source.deletingPathExtension().lastPathComponent,
-                                  addedAt: now, updatedAt: now, duration: duration, files: [file], canReprocess: false)
+                                  addedAt: now, updatedAt: now, duration: duration, files: [file], coverRevision: coverRevision, canReprocess: false)
             return try await MainActor.run {
                 try Task.checkCancellation()
                 return ImportedVideo(id: item.id, url: try keep(item, file, folder), duration: duration, size: file.size)

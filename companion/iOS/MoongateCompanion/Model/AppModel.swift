@@ -140,6 +140,11 @@ final class AppModel {
         if let library { bridge.update(files: library.items.flatMap(\.files)) }
         downloadActivity.model = self
         covers.fetch = { [weak self] itemID, width in
+            // A video imported here has no Mac to ask.
+            if let self, self.downloads.download(itemID)?.item.coverRevision == PhoneVideoCopy.coverRevision,
+               let url = self.downloads.videoURL(itemID) {
+                return try await PhoneVideoCopy.cover(url, width: width)
+            }
             guard let client = try await self?.connectedClient(for: itemID) else { throw NotConnected() }
             return try await client.cover(itemID: itemID, maxPixelWidth: width)
         }
