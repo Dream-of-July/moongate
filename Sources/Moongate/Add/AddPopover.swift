@@ -17,11 +17,10 @@ struct AddPopover: View {
     @ObservedObject var model: ViewModel
     /// Imports the chosen video files with the picked configuration.
     var importFiles: ([URL], QueuedProcessingConfiguration?) -> Void = { _, _ in }
-    /// Closes the popover and asks for videos on this Mac instead of a link
+    /// Hides the popover and asks for videos on this Mac instead of a link
     /// (File > Import Videos…). Nil leaves the button out.
     var chooseFiles: (() -> Void)?
     var addOnline: (([String]) async throws -> Void)?
-    @State private var saveVideo = true
     @State private var savingLink = false
     @State private var failed = false
     let close: () -> Void
@@ -32,9 +31,9 @@ struct AddPopover: View {
         VStack(alignment: .leading, spacing: Spacing.lg) {
             linkSection
             if !popover.isImportingFiles, addOnline != nil {
-                Toggle(localizer.t(L.Add.saveOnMac), isOn: $saveVideo)
+                Toggle(localizer.t(L.Add.saveOnMac), isOn: $popover.saveVideo)
                     .toggleStyle(.switch)
-                if !saveVideo {
+                if !popover.saveVideo {
                     Text(localizer.t(L.Add.streamOnly))
                         .font(.callout).foregroundStyle(.secondary)
                 }
@@ -43,10 +42,10 @@ struct AddPopover: View {
                         .foregroundStyle(.orange)
                 }
             }
-            if saveVideo && popover.recognitionProblem {
+            if popover.saveVideo && popover.recognitionProblem {
                 recognitionNotice
             }
-            if saveVideo && popover.translationProblem != nil {
+            if popover.saveVideo && popover.translationProblem != nil {
                 translationNotice
             }
             buttons
@@ -54,8 +53,8 @@ struct AddPopover: View {
         .padding(Spacing.xl)
         .frame(width: 420)
         .disabled(savingLink)
-        .background { if saveVideo { numberShortcuts } }
-        .onChange(of: saveVideo) { failed = false }
+        .background { if popover.saveVideo { numberShortcuts } }
+        .onChange(of: popover.saveVideo) { failed = false }
         .onExitCommand(perform: close)
         .onAppear { linkFieldFocused = popover.isEditingLinks }
         .onChange(of: popover.options) { popover.clearTranslationProblem() }
@@ -244,7 +243,7 @@ struct AddPopover: View {
 
     private var buttons: some View {
         HStack(spacing: Spacing.md) {
-            if saveVideo { summaryMenu }
+            if popover.saveVideo { summaryMenu }
             Spacer(minLength: Spacing.md)
             Button(localizer.t(popover.isImportingFiles ? L.Add.importButton : L.Add.addButton), action: start)
                 .keyboardShortcut(.defaultAction)
@@ -275,7 +274,7 @@ struct AddPopover: View {
 
     private func start() {
         guard !savingLink else { return }
-        if !saveVideo, !popover.isImportingFiles, let addOnline {
+        if !popover.saveVideo, !popover.isImportingFiles, let addOnline {
             savingLink = true
             let links = popover.links
             Task {
