@@ -480,6 +480,7 @@ struct ItemDetailView: View {
                     TaskTransportButtons(task: task, request: $taskRequest)
                 }
             }
+            RemoveFromMacButton(item: item) { itemAction = $0 }
         } label: {
             Label("更多", systemImage: "ellipsis")
         }

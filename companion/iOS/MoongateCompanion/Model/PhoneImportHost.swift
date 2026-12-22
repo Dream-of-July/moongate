@@ -5,7 +5,13 @@ import MoongateStream
 
 extension AppModel: PhoneImportHost {
     func copyVideo(_ source: URL, progress: @MainActor @Sendable (PhoneVideoCopy.Progress) -> Void) async throws -> ImportedVideo {
-        try await downloads.importVideo(source, progress: progress)
+        let kept = try await downloads.importVideo(source, progress: progress)
+        // The copy taken from Photos has done its job; a file the person
+        // picked elsewhere is never touched.
+        if source.deletingLastPathComponent().standardizedFileURL == PickedVideo.folder.standardizedFileURL {
+            try? FileManager.default.removeItem(at: PickedVideo.folder)
+        }
+        return kept
     }
 
     var uploadPairing: SaveToPhone.PairingGeneration? {

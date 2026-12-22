@@ -61,6 +61,7 @@ struct AddLinkSheet: View {
     @State private var omitted: Set<AddPreview.PaidStep> = []
     @State private var sending: Origin?
     @State private var message: String?
+    @State private var importing: URL?
     @State private var detent = PresentationDetent.medium
     private var availableDetents: Set<PresentationDetent> {
         typeSize.isAccessibilitySize ? [.large] : [.medium, .large]
@@ -94,6 +95,12 @@ struct AddLinkSheet: View {
                     }
                 }
                 .navigationDestination(item: $confirmation) { confirmStep($0) }
+                .navigationDestination(item: $importing) { url in
+                    ImportOptionsPage(url: url) {
+                        isPresented = false
+                        dismiss()
+                    }
+                }
         }
         // The cursor, the confirm button and the menus in white, never the
         // system blue.
@@ -143,6 +150,12 @@ struct AddLinkSheet: View {
     private var form: some View {
         Form {
             linksSection
+            if text.isEmpty {
+                ImportEntrySection { url in
+                    editing = false
+                    importing = url
+                }
+            }
             Section {
                 if model.can(.add) || saving {
                     Toggle("保存视频到 Mac", isOn: Binding(get: { saving }, set: { value in

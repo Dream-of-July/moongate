@@ -161,6 +161,16 @@ final class PlayerPresenter {
         }
     }
 
+    /// The Mac let go of the file, and this phone keeps no copy: what is in
+    /// the bar or the small window could only stall.
+    func removedFromMac(_ id: String) {
+        if docked?.item.id == id { stopDocked() }
+        if let background, background.item.id == id {
+            self.background = nil
+            background.end()
+        }
+    }
+
     /// The player screen closed for good, at the end of the video.
     func close() {
         guard let current = controller else { return }

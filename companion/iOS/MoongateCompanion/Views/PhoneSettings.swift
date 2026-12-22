@@ -223,6 +223,7 @@ struct PhoneSettings: View {
                 }
                 Section {
                     SubtitleServiceRow()
+                    NavigationLink("云端语音识别") { SpeechServiceEditor() }
                 }
                 Section {
                     Button("新手指南", systemImage: "book") { guide = true }

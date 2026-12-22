@@ -79,6 +79,32 @@ import XCTest
         return value
     }
 
+    func testClearingLeavesWorkAndQuestionsAloneAndNamesEachRun() async throws {
+        let stub = SpeechStub()
+        let host = try ImportHost()
+        defer { host.clean() }
+        host.cloudSpeech = try stub.service()
+        let job = PhoneVideoImport(host: host, defaults: host.defaults)
+        job.location = .cloud
+        let before = job.run
+        job.start(host.url, translation: .original)
+        XCTAssertEqual(job.title, host.url.deletingPathExtension().lastPathComponent)
+        XCTAssertNotEqual(job.run, before)
+        job.clear()
+        XCTAssertNotEqual(job.state, .idle)
+        await job.worker?.value
+        let question = try offer(job)
+        job.clear()
+        XCTAssertEqual(job.state, .needsConfirmation(question))
+        job.cancel()
+        XCTAssertTrue(job.canRelocate)
+        job.clear()
+        XCTAssertEqual(job.state, .idle)
+        XCTAssertFalse(job.canRetry)
+        XCTAssertFalse(job.canRelocate)
+        XCTAssertNotNil(job.video)
+    }
+
     func testAllLocationsOnlineOfflineAndRememberedWithNoImplicitUpload() async throws {
         let stub = SpeechStub()
         for route in PhoneImportLocation.allCases {

@@ -417,7 +417,7 @@ final class HandlerTests: XCTestCase {
         XCTAssertTrue(activity.contains(".accessibilityValue(model.taskFeed == .needsReconnect ? taskFeedInterrupted : status)"))
         let toolbar = try siblingSwiftSource("iOS/MoongateCompanion/Views/MainTabs.swift")
         XCTAssertTrue(toolbar.contains(
-            "if model.leadTask != nil || model.saver.isCopying || SpeechJobs.shared.visible ||\n                    model.taskFeed == .needsReconnect {"
+            "if model.leadTask != nil || model.saver.isCopying || SpeechJobs.shared.visible || model.videoImport.visible ||\n                    model.taskFeed == .needsReconnect {"
         ), "only a terminal greeting failure may show Tasks without an existing local or Mac task")
         let transport = try siblingSwiftSource("Sources/MoongateRemoteKit/RemoteClient.swift")
         let open = try XCTUnwrap(transport.range(of: "let reader = try await self.open(.subscribe)"))
@@ -434,7 +434,7 @@ final class HandlerTests: XCTestCase {
         XCTAssertTrue(activity.contains("case .needsReconnect: return .needsReconnect"))
         XCTAssertTrue(activity.contains("case .current: return .current"))
         XCTAssertTrue(activity.contains("PhoneTaskPanelPresentation(mac: macQueue,"))
-        XCTAssertTrue(activity.contains("hasLocalWork: SpeechJobs.shared.visible || model.saver.isCopying,"))
+        XCTAssertTrue(activity.contains("hasLocalWork: SpeechJobs.shared.visible || model.saver.isCopying || model.videoImport.visible,"))
         XCTAssertTrue(activity.contains("hasMacRows: !model.openTasks.isEmpty"))
         let observation = try XCTUnwrap(activity.range(of: ".onChange(of: presentation, initial: true)"))
         let remainder = activity[observation.upperBound...]

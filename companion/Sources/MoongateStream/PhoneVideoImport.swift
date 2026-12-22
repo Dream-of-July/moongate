@@ -84,6 +84,10 @@ public final class PhoneVideoImport {
     public private(set) var video: ImportedVideo?
     public private(set) var route: PhoneImportLocation?
     public private(set) var busy = false
+    /// The picked file's name, known before there is a copy to show.
+    public private(set) var title = ""
+    /// Changes with every new pick, so a screen can tell one import from the next.
+    public private(set) var run = UUID()
     public var location: PhoneImportLocation {
         didSet { defaults.set(location.rawValue, forKey: Self.preference) }
     }
@@ -94,6 +98,9 @@ public final class PhoneVideoImport {
         default: return false
         }
     }
+
+    /// Kept here, nothing transcribed, and no Mac that may already have it.
+    public var canRelocate: Bool { canRetry && video != nil && original == nil && !awaitingReceipt }
 
     private static let preference = "phone.video.import.location"
     private let defaults: UserDefaults
@@ -120,6 +127,9 @@ public final class PhoneVideoImport {
     public func start(_ source: URL, translation: StreamTranslation = .automatic) {
         guard !busy else { return }
         self.source = source
+        state = .copying(0)
+        title = source.deletingPathExtension().lastPathComponent
+        run = UUID()
         video = nil
         original = nil
         self.translation = translation
@@ -128,28 +138,36 @@ public final class PhoneVideoImport {
         generation = host?.uploadPairing
         awaitingReceipt = false
         requestID = UUID()
-        run()
+        proceed()
     }
 
     public func retry() {
         guard canRetry else { return }
-        run()
+        proceed()
     }
 
     /// A deliberate new destination for an already kept video, e.g. after
     /// pairing a different Mac. Never reinterpret a retry or a lost receipt.
     public func retry(at destination: PhoneImportLocation) {
-        guard canRetry, video != nil, original == nil, !awaitingReceipt else { return }
+        guard canRelocate else { return }
         location = destination
         choice = destination
         generation = host?.uploadPairing
         requestID = UUID()
-        run()
+        proceed()
     }
 
     public func confirm(_ offer: Offer) {
         guard !busy, state == .needsConfirmation(offer) else { return }
-        run(offer.kind)
+        proceed(offer.kind)
+    }
+
+    /// Takes a finished import off the list. The video and its subtitles stay.
+    public func clear() {
+        guard !busy else { return }
+        if case .needsConfirmation = state { return }
+        source = nil
+        state = .idle
     }
 
     public func cancel() {
@@ -157,7 +175,7 @@ public final class PhoneVideoImport {
         else if case .needsConfirmation = state { state = .cancelled }
     }
 
-    private func run(_ approval: Offer.Kind? = nil) {
+    private func proceed(_ approval: Offer.Kind? = nil) {
         guard let host else { return }
         busy = true
         worker = Task {

@@ -354,6 +354,7 @@ private struct HeroPage: View {
             }
             WatchedButtons(item: item)
             LinkButtons(item: item)
+            if let opener { RemoveFromMacButton(item: item) { opener.action = $0 } }
         } label: {
             GlassCircle(diameter: max(ControlMetrics.height, capsuleHeight)) {
                 Label("更多", systemImage: "ellipsis")

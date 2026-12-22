@@ -8,6 +8,7 @@ enum ItemAction: Identifiable, Hashable {
     case transcribe(itemID: String)
     case save(itemID: String)
     case reprocess(itemID: String)
+    case removeFromMac(itemID: String)
 
     var id: String {
         switch self {
@@ -15,6 +16,7 @@ enum ItemAction: Identifiable, Hashable {
         case let .share(itemID): return "share-\(itemID)"
         case let .save(itemID): return "save-\(itemID)"
         case let .reprocess(itemID): return "reprocess-\(itemID)"
+        case let .removeFromMac(itemID): return "remove-\(itemID)"
         }
     }
 }
@@ -64,12 +66,79 @@ struct ItemActionButtons: View {
 extension View {
     /// Presents the sheet for a picked `ItemAction`.
     func itemActionSheet(_ action: Binding<ItemAction?>) -> some View {
-        sheet(item: action) { action in
+        // Removing from the Mac is a question, not a page.
+        let page = Binding<ItemAction?> {
+            if case .removeFromMac = action.wrappedValue { return nil }
+            return action.wrappedValue
+        } set: { next in
+            if next == nil, case .removeFromMac = action.wrappedValue { return }
+            action.wrappedValue = next
+        }
+        return modifier(RemoveFromMacAlerts(action: action)).sheet(item: page) { action in
             switch action {
             case let .transcribe(itemID): TranscriptionPicker(itemID: itemID)
             case let .share(itemID): VideoShareSheet(itemID: itemID)
             case let .save(itemID): SaveToPhoneSheet(itemID: itemID)
             case let .reprocess(itemID): ReprocessSheet(itemID: itemID)
+            case .removeFromMac: EmptyView()
+            }
+        }
+    }
+}
+
+/// Last in a video's menu, apart from everything that can be undone here.
+struct RemoveFromMacButton: View {
+    @Environment(AppModel.self) private var model
+    let item: RemoteItem
+    let start: (ItemAction) -> Void
+
+    var body: some View {
+        if !item.isStream, model.can(.removeItem), model.isListedOnMac(item) {
+            Section {
+                Button("从 Mac 移除…", systemImage: "trash", role: .destructive) { start(.removeFromMac(itemID: item.id)) }
+                    .disabled(!model.isOnline || model.macRemoval.state == .removing)
+            }
+        }
+    }
+}
+
+private struct RemoveFromMacAlerts: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Binding var action: ItemAction?
+    /// Kept through a lost receipt, when the list may no longer have it.
+    @State private var asked: RemoteItem?
+    @State private var problem: String?
+
+    private var pending: RemoteItem? {
+        guard case let .removeFromMac(itemID) = action else { return nil }
+        return model.item(itemID)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .alert("从 Mac 移除视频？", isPresented: Binding(get: { pending != nil }, set: { if !$0 { action = nil } }),
+                   presenting: pending) { item in
+                Button("取消", role: .cancel) {}
+                Button("移到废纸篓", role: .destructive) { remove(item) }
+            } message: { item in
+                Text("“\(item.title)”会移到 Mac 的废纸篓。" + (model.downloads.has(item.id) ? "这台 iPhone 上存的视频会保留。" : ""))
+            }
+            .alert("未能从 Mac 移除", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                if model.macRemoval.canRetry, let asked { Button("重试") { remove(asked) } }
+                Button("好", role: .cancel) {}
+            } message: { Text(problem ?? "") }
+    }
+
+    private func remove(_ item: RemoteItem) {
+        asked = item
+        Task {
+            await model.removeFromMac(item)
+            guard model.macRemoval.request?.itemID == item.id else { return }
+            switch model.macRemoval.state {
+            case .refused(let text), .partialFailure(let text), .unconfirmed(let text): problem = text
+            case .completed:
+                if !model.downloads.has(item.id) { PlayerPresenter.shared.removedFromMac(item.id) }
+            case .idle, .removing: break
             }
         }
     }

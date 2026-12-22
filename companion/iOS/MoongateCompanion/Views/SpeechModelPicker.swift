@@ -5,6 +5,8 @@ import SwiftUI
 struct SpeechModelPicker: View {
     var videoID: String?
     var systemSpeech: SystemSpeechAvailability?
+    /// For a file: the system recogniser only hears what plays.
+    var whisperOnly = false
     private var forVideo: Bool { videoID != nil }
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -21,7 +23,7 @@ struct SpeechModelPicker: View {
             if forVideo {
                 SpeechLanguagePicker(language: $language)
                     .disabled(jobs.busy)
-            } else {
+            } else if !whisperOnly {
                 let readiness = systemSpeech?.readiness(for: language) ?? .checking
                 let selected = SpeechModel(rawValue: engine) == nil
                 Section {

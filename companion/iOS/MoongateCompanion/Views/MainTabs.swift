@@ -168,6 +168,7 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
     let lead: Lead
     @State private var showingActivity = false
     @State private var addAfterActivity = false
+    @State private var importBeforeAdd: UUID?
 
     func body(content: Content) -> some View {
         content
@@ -181,7 +182,7 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
             .toolbar {
                 // Also expose recovery when the missing task list cannot
                 // give the toolbar a task to show.
-                if model.leadTask != nil || model.saver.isCopying || SpeechJobs.shared.visible ||
+                if model.leadTask != nil || model.saver.isCopying || SpeechJobs.shared.visible || model.videoImport.visible ||
                     model.taskFeed == .needsReconnect {
                     ToolbarItem(placement: .topBarTrailing) {
                         ActivityButton(task: model.leadTask) { showingActivity = true }
@@ -200,6 +201,11 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
                 MacToolbar()
             }
             .sheet(isPresented: $showingAdd) { AddLinkSheet() }
+            .onChange(of: showingAdd) { _, open in
+                // An import started in Add goes on in Tasks, where it asks.
+                if open { importBeforeAdd = model.videoImport.run }
+                else if importBeforeAdd != model.videoImport.run { showingActivity = true }
+            }
             .sheet(isPresented: $showingActivity, onDismiss: openAddAfterActivity) {
                 ActivityView(onAdd: { addAfterActivity = true })
             }

@@ -15,7 +15,9 @@ struct ActivityView: View {
 
     private var compact: Bool {
         !typeSize.isAccessibilitySize && !presentation.mac.showsNotice && !presentation.hasMacRows &&
-            (model.saver.isCopying != SpeechJobs.shared.visible || showedLocal && !model.saver.isCopying)
+            !model.videoImport.stopped &&
+            ([model.saver.isCopying, model.showsSpeechRow, model.videoImport.visible].filter { $0 }.count == 1 ||
+             showedLocal && !model.saver.isCopying && !model.videoImport.visible)
     }
     @State private var copyShown: ItemAction?
 
@@ -37,7 +39,7 @@ struct ActivityView: View {
 
     private var presentation: PhoneTaskPanelPresentation {
         PhoneTaskPanelPresentation(mac: macQueue,
-                                   hasLocalWork: SpeechJobs.shared.visible || model.saver.isCopying,
+                                   hasLocalWork: SpeechJobs.shared.visible || model.saver.isCopying || model.videoImport.visible,
                                    hasMacRows: !model.openTasks.isEmpty)
     }
 
@@ -75,22 +77,25 @@ struct ActivityView: View {
         }
         .onDisappear {
             if !SpeechJobs.shared.failed { SpeechJobs.shared.dismissResult() }
+            if !model.videoImport.occupied, !model.videoImport.stopped { model.clearImport() }
         }
     }
 
     @ViewBuilder private var content: some View {
         let tasks = ordered
         let copying = model.saver.isCopying
-        let speech = SpeechJobs.shared
+        let speech = model.showsSpeechRow
+        let importing = model.videoImport.visible
         let mac = presentation.mac
-        if !tasks.isEmpty || copying || speech.visible || mac == .syncing || mac == .needsReconnect {
+        if !tasks.isEmpty || copying || speech || importing || mac == .syncing || mac == .needsReconnect {
             List {
                 if mac.showsNotice {
                     Section { macStatus(mac) }
                 }
-                if speech.visible || copying {
+                if speech || copying || importing {
                     Section {
-                        if speech.visible { SpeechJobRow() }
+                        if importing { ImportRow() }
+                        if speech { SpeechJobRow() }
                         if copying {
                             CopyRow { if let id = model.saver.itemID { copyShown = .save(itemID: id) } }
                         }
@@ -765,12 +770,14 @@ struct ActivityButton: View {
         Button(action: open) {
             // A Mac task that needs the person comes first; otherwise a copy
             // to this phone shows, arrow and all.
-            if model.taskFeed == .needsReconnect {
+            if model.taskFeed == .needsReconnect || model.videoImport.stopped {
                 Image(systemName: "exclamationmark.circle")
             } else if let task, TaskWording.needsPerson(task) || !model.saver.isCopying {
                 ProgressRing(task: task, size: 20)
             } else if model.saver.isCopying {
                 CopyRing(fraction: model.saver.fraction ?? 0, size: 20)
+            } else if model.videoImport.busy {
+                CopyRing(fraction: model.videoImport.fraction ?? 0, size: 20, action: "arrow.up")
             } else if SpeechJobs.shared.busy {
                 if let fraction = SpeechJobs.shared.fraction {
                     CopyRing(fraction: fraction, size: 20, action: SpeechJobs.shared.icon)
@@ -788,7 +795,8 @@ struct ActivityButton: View {
     /// "存到手机 45% · 3 个视频 · 下载中 45%".
     private var status: String {
         var parts: [String] = []
-        if SpeechJobs.shared.visible { parts.append(SpeechJobs.shared.title + " · " + SpeechJobs.shared.status) }
+        if model.videoImport.visible { parts.append(model.videoImport.title + " · " + model.videoImport.statusLine) }
+        if model.showsSpeechRow { parts.append(SpeechJobs.shared.title + " · " + SpeechJobs.shared.status) }
         if model.saver.isCopying { parts.append("存至本机 \(Int((model.saver.fraction ?? 0) * 100))%") }
         if let task {
             let count = model.openTasks.count
@@ -865,7 +873,7 @@ private struct SpeechJobRow: View {
     }
 }
 
-private struct TransferLabel: View {
+struct TransferLabel: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var typeSize
     let title: String

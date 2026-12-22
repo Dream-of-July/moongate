@@ -576,6 +576,7 @@ struct ItemMenu: View {
         }
         WatchedButtons(item: item, kind: kind)
         LinkButtons(item: item)
+        if let opener { RemoveFromMacButton(item: item) { opener.action = $0 } }
         if item.isStream {
             Button("重命名", systemImage: "pencil") {
                 opener?.editedTitle = item.title
