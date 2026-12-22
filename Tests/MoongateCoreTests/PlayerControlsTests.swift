@@ -174,7 +174,11 @@ final class PlayerControlsTests: XCTestCase {
         let app = try source("App.swift")
         XCTAssertTrue(app.contains("Window(localizer.t(L.Playback.windowTitle), id: PlayerWindowScene.id)"),
                       "One window scene: there is never a second player")
-        XCTAssertTrue(app.contains(".windowStyle(.hiddenTitleBar)"), "No title bar over the picture")
+        XCTAssertTrue(app.contains(".windowStyle(.titleBar)"), "Keep native top-edge traffic lights")
+        let playerWindow = try source("Player/PlayerWindow.swift")
+        XCTAssertTrue(playerWindow.contains("window.titlebarAppearsTransparent = true"))
+        XCTAssertTrue(playerWindow.contains(".windowToolbarFullScreenVisibility(.onHover)"))
+        XCTAssertFalse(playerWindow.contains(".animator().alphaValue = 0"), "Do not disable the green exit")
         let page = try source("Player/PlayerPage.swift")
         XCTAssertFalse(page.contains(".toolbar {"), "No toolbar: AVKit's bar and the window's own glass")
         XCTAssertTrue(page.contains(".ignoresSafeArea()"), "The picture runs under the window's buttons")
@@ -324,6 +328,40 @@ final class PlayerControlsTests: XCTestCase {
     }
 
 
+    func testFirstPictureClickWhileVisibleStaysHiddenAfterPointerReentry() {
+        let p = CGPoint(x: 120, y: 90)
+        let t = Date(timeIntervalSinceReferenceDate: 10)
+        let chrome = PlayerChrome()
+        chrome.toggleControls(at: p, isPlaying: true, now: t, wasShown: true)
+        XCTAssertTrue(chrome.pictureControlsHidden)
+        chrome.samplePointer(at: p, isPlaying: true, now: t.addingTimeInterval(5))
+        XCTAssertTrue(chrome.pictureControlsHidden)
+        chrome.samplePointer(at: .init(x: 130, y: 90), isPlaying: true, now: t.addingTimeInterval(6))
+        XCTAssertFalse(chrome.pictureControlsHidden)
+    }
+
+    func testOnlyPairedPictureDownsInTheSameWindowToggle() {
+        var router = PlayerPictureDoubleClick()
+        func down(_ count: Int, _ picture: Bool = true, _ window: Int = 1, key: Bool = true) -> Bool {
+            router.down(count: count, eligible: picture, windowNumber: window, windowIsKey: key)
+        }
+        XCTAssertFalse(down(1, key: false)); XCTAssertTrue(down(2, key: true)) // first mouse activates
+        XCTAssertTrue(router.suppressSingle)
+        XCTAssertTrue(router.up(count: 2, windowNumber: 1))
+        XCTAssertFalse(router.up(count: 2, windowNumber: 1)) // no double consumption
+        XCTAssertFalse(down(1)); XCTAssertFalse(router.suppressSingle) // no timeout on the next click
+        XCTAssertFalse(down(2, key: false)) // never toggle a departed window
+        XCTAssertFalse(down(1)); XCTAssertTrue(down(2)) // enter
+        XCTAssertFalse(router.up(count: 2, windowNumber: 2)) // transition moved the up elsewhere
+        XCTAssertFalse(router.up(count: 2, windowNumber: 1)) // no stale capture
+        XCTAssertFalse(down(1)); XCTAssertTrue(down(2)) // exit
+        XCTAssertFalse(router.up(count: 1, windowNumber: 1)) // wrong release
+        XCTAssertFalse(down(2)); XCTAssertFalse(down(3))
+        XCTAssertFalse(down(1, false)); XCTAssertFalse(down(2)) // inspector -> picture
+        XCTAssertFalse(down(1)); XCTAssertFalse(down(2, false)) // picture -> transport
+        XCTAssertFalse(down(1)); XCTAssertFalse(down(2, true, 2)) // other window
+    }
+
     func testPictureClickAndPointerShareOneVisibilityState() {
         let origin = CGPoint(x: 100, y: 80)
         let start = Date(timeIntervalSinceReferenceDate: 1)
@@ -457,11 +495,7 @@ final class PlayerControlsTests: XCTestCase {
             wasShown: false, isShown: true, isPlaying: true, pointerInside: true, windowIsKey: true
         ))
 
-        XCTAssertFalse(PlayerOverlayVisibility.showsWindowButtons(controlsShown: false, isFullScreen: false),
-                       "Close, minimise and zoom fade with the controls, as QuickTime's title bar does")
-        XCTAssertTrue(PlayerOverlayVisibility.showsWindowButtons(controlsShown: true, isFullScreen: false))
-        XCTAssertTrue(PlayerOverlayVisibility.showsWindowButtons(controlsShown: false, isFullScreen: true),
-                      "Full screen has the system's own reveal at the top")
+
     }
 
     func testTheWindowsOwnControlsLeaveNoGlassBehind() throws {

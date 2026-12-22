@@ -285,6 +285,11 @@ struct NativeVideoPlayer: NSViewRepresentable {
                 if type != .keyDown {
                     let point = event.locationInWindow
                     let consumed = MainActor.assumeIsolated { () -> Bool in
+                        if let stable = playerView as? PlayerVideoView,
+                           stable.handleDoubleClick(event, mayBegin: stable.window?.isVisible == true
+                               && !stable.isHiddenOrHasHiddenAncestor && self?.overlay?.chrome.menuIsOpen == false) {
+                            return true
+                        }
                         guard let host = self?.overlay, let playerView, let window = playerView.window,
                               eventWindow == ObjectIdentifier(window), window.attachedSheet == nil,
                               window.isVisible, !playerView.isHiddenOrHasHiddenAncestor, !host.chrome.menuIsOpen
@@ -383,6 +388,36 @@ struct NativeVideoPlayer: NSViewRepresentable {
     }
 }
 
+/// Classifies a system double click only after the first down was also in
+/// this picture. Another window, the inspector or a native button resets it.
+struct PlayerPictureDoubleClick {
+    private var firstWindow: Int?
+    private var consumedDownWindowNumber: Int?
+    // Scoped to the physical pair, never a time-based ban on the next click.
+    private(set) var suppressSingle = false
+
+    mutating func down(count: Int, eligible: Bool, windowNumber: Int, windowIsKey: Bool) -> Bool {
+        consumedDownWindowNumber = nil
+        if count == 1 { suppressSingle = false }
+        // Native first-mouse activation can happen between the first and second
+        // downs. Record geometry on the first; only toggle in the key window.
+        let consumes = count == 2 && eligible && windowIsKey && firstWindow == windowNumber
+        firstWindow = count == 1 && eligible ? windowNumber : nil
+        if consumes {
+            consumedDownWindowNumber = windowNumber
+            suppressSingle = true
+        }
+        return consumes
+    }
+
+    mutating func up(count: Int, windowNumber: Int) -> Bool {
+        // Always clear stale capture even if fullscreen changed the event
+        // window. Never consume an up owned by another window.
+        defer { consumedDownWindowNumber = nil }
+        return count == 2 && consumedDownWindowNumber == windowNumber
+    }
+}
+
 /// Keep one content surface even if AVKit does not yet have an overlay.
 @MainActor
 final class PlayerPictureSurfaceOwner {
@@ -419,6 +454,7 @@ final class PlayerVideoView: AVPlayerView, NSGestureRecognizerDelegate {
     private(set) var isIdleTransportHidden = false
     var isShowingControls: (() -> Bool?)?
     private var shownAtMouseDown: Bool?
+    private var pictureClicks = PlayerPictureDoubleClick()
     private let single = NSClickGestureRecognizer()
     private let double = NSClickGestureRecognizer()
 
@@ -428,11 +464,12 @@ final class PlayerVideoView: AVPlayerView, NSGestureRecognizerDelegate {
         single.action = #selector(toggleControls)
         single.delegate = self
         single.delaysPrimaryMouseButtonEvents = true
+        // AppKit defers the normal single-click action until this recognizer
+        // fails. The monitor owns the *action* for a double before dispatch.
         double.target = self
-        double.action = #selector(toggleFullScreen)
-        double.delegate = self
+        double.action = #selector(ignoreNativeDouble)
         double.numberOfClicksRequired = 2
-        double.delaysPrimaryMouseButtonEvents = true
+        double.delegate = self
         addGestureRecognizer(single)
         addGestureRecognizer(double)
     }
@@ -452,10 +489,11 @@ final class PlayerVideoView: AVPlayerView, NSGestureRecognizerDelegate {
         if let surface, let overlay, surface.superview === overlay,
            hit === surface || hit.isDescendant(of: surface) { return true }
         if hit === player { return true }
+        if hit === overlay, insideVideo { return true }
         // Before AVKit exposes the overlay, allow an evidenced video-rendering
         // descendant, not an arbitrary native child. Do not depend on internal
         // class names or assume that every view in videoBounds is the picture.
-        guard (overlay == nil || surface?.superview !== overlay), insideVideo, let playing else { return false }
+        guard insideVideo, let playing else { return false }
         var node: NSView? = hit
         var videoLayer = false
         while let view = node, view !== player {
@@ -470,10 +508,30 @@ final class PlayerVideoView: AVPlayerView, NSGestureRecognizerDelegate {
         guard let window, event.window === window, window.attachedSheet == nil,
               let parent = superview else { return false }
         let point = event.locationInWindow
-        guard !PlayerWindowButtons.contains(point, in: window) else { return false }
+        guard !PlayerWindowButtons.contains(point, in: window),
+              let content = window.contentView,
+              let top = content.hitTest(content.superview?.convert(point, from: nil) ?? point),
+              top === self || top.isDescendant(of: self) else { return false }
         return Self.isPlainPictureHit(hitTest(parent.convert(point, from: nil)), player: self,
                                      surface: pictureSurface, overlay: contentOverlayView,
                                      insideVideo: videoBounds.contains(convert(point, from: nil)), playing: player)
+    }
+
+    /// The window monitor runs before AVKit dispatch. Both down events must
+    /// belong to this live picture (not the inspector, a menu, or transport).
+    /// Keep the first single on the normal path so dragging still works.
+    func handleDoubleClick(_ event: NSEvent, mayBegin: Bool) -> Bool {
+        if event.type == .leftMouseUp {
+            return pictureClicks.up(count: event.clickCount, windowNumber: event.windowNumber)
+        }
+        guard event.type == .leftMouseDown else { return false }
+        let eligible = mayBegin && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+            && pictureAccepts(event)
+        guard pictureClicks.down(count: event.clickCount, eligible: eligible,
+                                 windowNumber: event.windowNumber, windowIsKey: window?.isKeyWindow == true),
+              let window, let onFullScreenToggle else { return false }
+        onFullScreenToggle(window)
+        return true
     }
 
     // Capture before the same mouse-down wakes idle controls. AppKit may ask
@@ -503,13 +561,11 @@ final class PlayerVideoView: AVPlayerView, NSGestureRecognizerDelegate {
         return owner === self || owner.isDescendant(of: self)
     }
 
-    @objc private func toggleFullScreen() {
-        guard let window else { return }
-        onFullScreenToggle?(window)
-    }
+    @objc private func ignoreNativeDouble() {} // monitor has sole toggle ownership
 
     @objc private func toggleControls() {
-        guard let window, window.isKeyWindow else { return }
+        guard !pictureClicks.suppressSingle,
+              let window, window.isKeyWindow else { return }
         let point = window.convertPoint(toScreen: convert(single.location(in: self), to: nil))
         guard PlayerChrome.isAtClick(NSEvent.mouseLocation, point) else { return }
         onPictureClick?(point, shownAtMouseDown)

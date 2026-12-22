@@ -350,10 +350,12 @@ final class PlayerChrome {
 
     func toggleControls(at point: CGPoint, isPlaying: Bool, now: Date, wasShown: Bool? = nil) {
         let hide = !accessibleControls && (wasShown ?? controlsShown(isPlaying: isPlaying))
-        hiddenAt = hide ? point : nil
+        // A click is a known pointer sample even when focus has just returned
+        // or AVKit has replaced its overlay. Clear old re-entry/pause state
+        // first: sampling after setting hiddenAt could undo this very click.
         lastMoveAt = now
-        wasPlaying = isPlaying
         samplePointer(at: point, isPlaying: isPlaying, now: now)
+        hiddenAt = hide ? point : nil
     }
 }
 

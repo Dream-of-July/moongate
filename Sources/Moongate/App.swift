@@ -145,7 +145,7 @@ struct MoongateApp: App {
             PlayerWindowRoot(model: model, playerWindow: .shared)
                 .environmentObject(localizer)
         }
-        .windowStyle(.hiddenTitleBar)
+        .windowStyle(.titleBar)
         .windowResizability(.contentMinSize)
         .restorationBehavior(.disabled)
         .defaultLaunchBehavior(.suppressed)

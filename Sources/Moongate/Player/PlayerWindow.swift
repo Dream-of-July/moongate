@@ -34,6 +34,7 @@ struct PlayerWindowRoot: View {
         }
         .frame(minWidth: PlayerWindowFrame.minimumSize.width, minHeight: PlayerWindowFrame.minimumSize.height)
         .windowFullScreenBehavior(.enabled)
+        .windowToolbarFullScreenVisibility(.onHover)
         .background(PlayerWindowAccessor(playerWindow: playerWindow))
         .onAppear { playerWindow.windowDidAppear() }
         .onDisappear { playerWindow.windowDidClose() }
@@ -61,9 +62,8 @@ private struct PlayerWindowContent: View {
         // A message about what was done from this window shows here while it
         // is in front, where the person looks (the main window shows it too).
         .overlay(alignment: FeedbackGlass.alignment(on: .player)) {
-            if activeState == .key {
+            if activeState == .key, workspace.toast != nil {
                 FeedbackGlass(workspace: workspace, dropHint: nil)
-                    .allowsHitTesting(workspace.toast != nil)
             }
         }
         .focusedSceneValue(\.browseCommandTarget, BrowseCommandTarget(
@@ -125,6 +125,11 @@ struct PlayerWindowAccessor: NSViewRepresentable {
             guard let window, window !== configured else { return }
             configured = window
             playerWindow.attach(window)
+            // Use a real title bar with native traffic lights. Only its title and
+            // background are hidden; AppKit owns the top-edge reveal in a Space.
+            window.styleMask.insert(.fullSizeContentView)
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
             window.backgroundColor = .black
             Self.enableFullScreen(in: window)
             window.tabbingMode = .disallowed
@@ -283,12 +288,7 @@ enum PlayerOverlayVisibility {
         wasShown && !isShown && isPlaying && pointerInside && windowIsKey
     }
 
-    /// The window's own buttons (close, minimise, zoom) fade with the rest,
-    /// as QuickTime's title bar does, so a playing picture has nothing on it.
-    /// In full screen they live in the system's reveal at the top instead.
-    static func showsWindowButtons(controlsShown: Bool, isFullScreen: Bool) -> Bool {
-        controlsShown || isFullScreen
-    }
+
 }
 
 /// What AVKit's floating bar lacks: the subtitle menu (原文 / 译文 / 双语 /
@@ -355,27 +355,18 @@ struct PlayerWindowControls: View {
             }
             if !shown { isHovered = false }
         }
-        // Also when the window opens: the pointer is usually still over the
-        // main window, so nothing would change to fade them.
-        .onChange(of: isShown, initial: true) { _, shown in
-            fadeWindowButtons(shown: shown)
-        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { note in
             guard note.object as? NSWindow === playerWindow.window else { return }
             chrome.leaveWindow()
             isHovered = false
             restorePointer()
-            fadeWindowButtons(shown: true)
+            if let window = playerWindow.window { PlayerWindowButtons.reveal(in: window) }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
             guard note.object as? NSWindow === playerWindow.window else { return }
             chrome.leaveWindow()
             isHovered = false
             restorePointer()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
-            guard note.object as? NSWindow === playerWindow.window else { return }
-            fadeWindowButtons(shown: isShown)
         }
         // A menu of this window (this one's, AVKit's speed menu, a context
         // menu) keeps them, as AVKit keeps its bar; the menu bar's does not.
@@ -421,27 +412,6 @@ struct PlayerWindowControls: View {
         .padding(.horizontal, Spacing.xs)
         .modifier(PlayerControlsSurface(look: look))
         .onHover { isHovered = $0 }
-    }
-
-    /// Fade out with the picture controls. Reveal without a transition so
-    /// the buttons are already usable when the pointer reaches them.
-    private func fadeWindowButtons(shown: Bool, retry: Bool = true) {
-        guard let window = playerWindow.window else {
-            // The window is attached a moment after the page first appears.
-            if retry { DispatchQueue.main.async { fadeWindowButtons(shown: isShown, retry: false) } }
-            return
-        }
-        let visible = PlayerOverlayVisibility.showsWindowButtons(
-            controlsShown: shown, isFullScreen: window.styleMask.contains(.fullScreen)
-        )
-        if visible {
-            PlayerWindowButtons.reveal(in: window)
-        } else {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = reduceMotion ? 0.15 : 0.3
-                PlayerWindowButtons.buttons(in: window).forEach { $0.animator().alphaValue = 0 }
-            }
-        }
     }
 
     private static func isInMenuBar(_ menu: NSMenu) -> Bool {
