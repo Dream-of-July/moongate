@@ -1,18 +1,21 @@
 import AVFoundation
 import MediaPlayer
+import MoongateRemoteCore
 import SwiftUI
 
 /// Each layout keeps its existing slot. The player owns the native control
 /// only while that slot is visible.
 struct VolumeSlot: View {
     var visible = true
+    /// How much shows while the controls are dragged away.
+    var opacity: Double = 1
     let activity: ControlsActivity
 
     var body: some View {
         Color.clear.frame(height: ControlMetrics.height)
             .allowsHitTesting(false)
             .anchorPreference(key: VolumePosition.self, value: .bounds) {
-                VolumePosition(bounds: $0, visible: visible, activity: activity)
+                VolumePosition(bounds: $0, visible: visible, opacity: opacity, activity: activity)
             }
     }
 }
@@ -20,6 +23,7 @@ struct VolumeSlot: View {
 private struct VolumePosition: PreferenceKey {
     let bounds: Anchor<CGRect>
     let visible: Bool
+    let opacity: Double
     let activity: ControlsActivity
 
     static var defaultValue: Self? { nil }
@@ -35,6 +39,7 @@ extension View {
                 let rect = slot.map { proxy[$0.bounds] } ?? CGRect(x: 0, y: 0, width: 154, height: 44)
                 VolumeBar(compact: compact, placed: slot != nil && rect.width >= 80,
                           controlsVisible: slot?.visible == true,
+                          opacity: slot?.opacity ?? 0,
                           activity: slot?.activity ?? ControlsActivity())
                     .frame(width: max(1, rect.width), height: 44)
                     .position(x: rect.midX, y: rect.midY)
@@ -45,10 +50,13 @@ extension View {
 
 /// Keep the app volume rail in its existing slot. When the controls rest,
 /// leave hardware volume feedback to iOS; never reveal a separate rail.
+/// It takes no timing of its own: whatever moves the controls moves and
+/// fades it with them.
 private struct VolumeBar: View {
     let compact: Bool
     let placed: Bool
     let controlsVisible: Bool
+    let opacity: Double
     let activity: ControlsActivity
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -58,25 +66,26 @@ private struct VolumeBar: View {
     @State private var holdingControls = false
     private var shown: Bool { placed && controlsVisible && scene == .active }
 
-    private var backdropVisible: Bool { shown && compact }
+    private var shownOpacity: Double { shown ? opacity : 0 }
 
     var body: some View {
         HStack(spacing: compact ? 10 : 12) {
             speaker(compact ? "speaker.wave.2.fill" : "speaker.fill", leading: true)
-            VolumeControl(shown: shown, compact: compact,
+            VolumeControl(shown: shown, opacity: shownOpacity, compact: compact,
                           touch: touch, outputChanged: outputChanged)
                 .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
             if !compact { speaker("speaker.wave.3.fill", leading: false) }
         }
         .padding(.horizontal, compact ? 14 : 0)
         .background {
-            Capsule()
-                .fill(reduceTransparency ? Color(white: 0.16) : .clear)
-                .glassEffect(reduceTransparency ? .identity : .clear.tint(.black.opacity(compact ? 0.25 : 0.55)), in: .capsule)
-                .padding(.horizontal, compact ? 0 : -10)
-                .opacity(backdropVisible ? 1 : 0)
-                .animation(fade, value: backdropVisible)
-                .allowsHitTesting(false)
+            // Over the picture only. Upright the row stands on the page.
+            if compact {
+                Capsule()
+                    .fill(reduceTransparency ? Color(white: 0.16) : .clear)
+                    .glassEffect(reduceTransparency ? .identity : .clear.tint(.black.opacity(0.25)), in: .capsule)
+                    .opacity(shownOpacity)
+                    .allowsHitTesting(false)
+            }
         }
         .accessibilityHidden(!shown)
         .allowsHitTesting(shown)
@@ -84,8 +93,6 @@ private struct VolumeBar: View {
         .onChange(of: compact) { clearTouch() }
         .onDisappear { clearTouch() }
     }
-
-    private var fade: Animation? { reduceMotion ? nil : .easeOut(duration: shown ? 0.12 : 0.22) }
 
     private func speaker(_ name: String, leading: Bool) -> some View {
         let distance: CGFloat = pressed && !reduceMotion ? (compact ? 1 : 4) : 0
@@ -96,8 +103,7 @@ private struct VolumeBar: View {
             .scaleEffect(pressed && !reduceMotion ? 1.06 : 1)
             .offset(x: leading == (direction == .leftToRight) ? -distance : distance)
             .animation(reduceMotion ? nil : .easeOut(duration: pressed ? 0.12 : 0.2), value: pressed)
-            .opacity(shown ? 1 : 0)
-            .animation(fade, value: shown)
+            .opacity(shownOpacity)
             .accessibilityHidden(true)
             .allowsHitTesting(false)
     }
@@ -132,6 +138,7 @@ private struct VolumeBar: View {
 /// and VoiceOver. No second rail, value estimate or programmatic volume write.
 private struct VolumeControl: UIViewRepresentable {
     let shown: Bool
+    let opacity: Double
     let compact: Bool
     let touch: (Bool, Bool) -> Void
     let outputChanged: () -> Void
@@ -144,8 +151,9 @@ private struct VolumeControl: UIViewRepresentable {
         view.touch = touch
         view.outputChanged = outputChanged
         view.configure(shown: shown, compact: compact,
-                       active: context.environment.scenePhase == .active,
-                       reduced: context.environment.accessibilityReduceMotion)
+                       active: context.environment.scenePhase == .active)
+        // The animation that moves the controls fades this row too.
+        if view.reveal.alpha != opacity { context.animate { view.reveal.alpha = opacity } }
     }
 
     final class Host: UIView {
@@ -156,7 +164,12 @@ private struct VolumeControl: UIViewRepresentable {
         private var trackingTouch = false
         private var shown = false
         private var active = false
-        private let reveal = CALayer()
+        /// Fades the visible drawing without moving the reserved slot.
+        let reveal = UIView()
+        /// What the rail looked like as the controls began to leave. The
+        /// system view itself goes at once, so a volume key pressed while
+        /// they fade is already answered by iOS and by iOS alone.
+        private var parting: UIView?
         private var compact = false
         private var recheck: Task<Void, Never>?
         var touch: (Bool, Bool) -> Void = { _, _ in }
@@ -165,11 +178,10 @@ private struct VolumeControl: UIViewRepresentable {
         override init(frame: CGRect) {
             super.init(frame: frame)
             setContentHuggingPriority(.defaultLow, for: .horizontal)
-            // Fade the visible drawing without moving the reserved slot.
-            reveal.backgroundColor = UIColor.white.cgColor
+            reveal.backgroundColor = .white
             accessibilityElementsHidden = true
-            reveal.opacity = 0
-            layer.mask = reveal
+            reveal.alpha = 0
+            mask = reveal
             #if targetEnvironment(simulator)
             // Simulator has no system volume. Keep this a noninteractive hint.
             let hint = UILabel(frame: bounds)
@@ -191,15 +203,16 @@ private struct VolumeControl: UIViewRepresentable {
             updateVolumeOwnership()
         }
 
-        private static func ownsRail(shown: Bool, active: Bool, attached: Bool) -> Bool {
-            shown && active && attached
+        private var feedback: VolumeFeedback {
+            VolumeFeedback(rowShown: shown, sceneActive: active, attached: window != nil)
         }
 
         private func updateVolumeOwnership() {
-            let wantsRail = Self.ownsRail(shown: shown, active: active, attached: window != nil)
+            let wantsRail = feedback == .app
             #if !targetEnvironment(simulator)
             if wantsRail {
                 guard volume == nil else { return }
+                dropParting()
                 let volume = MPVolumeView()
                 // Set the image before mounting, including after a wake.
                 let blank = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 7)).image { _ in }
@@ -216,8 +229,7 @@ private struct VolumeControl: UIViewRepresentable {
                 observation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.old, .new]) { [weak self] _, change in
                     guard change.oldValue != change.newValue else { return }
                     Task { @MainActor [weak self] in
-                        guard let self, self.railID == id, !self.trackingTouch,
-                              Self.ownsRail(shown: self.shown, active: self.active, attached: self.window != nil)
+                        guard let self, self.railID == id, !self.trackingTouch, self.feedback == .app
                         else { return }
                         // Visible controls may stay awake; never wake hidden controls.
                         self.outputChanged()
@@ -225,8 +237,24 @@ private struct VolumeControl: UIViewRepresentable {
                 }
                 return
             }
+            // Only the controls leaving fades; any other end is at once.
+            if active, window != nil { keepParting() } else { dropParting() }
             #endif
             discardVolumeRail()
+        }
+
+        private func keepParting() {
+            guard let volume, let picture = volume.snapshotView(afterScreenUpdates: false) else { return }
+            dropParting()
+            picture.frame = volume.frame
+            picture.isUserInteractionEnabled = false
+            addSubview(picture)
+            parting = picture
+        }
+
+        private func dropParting() {
+            parting?.removeFromSuperview()
+            parting = nil
         }
 
         private func discardVolumeRail() {
@@ -265,30 +293,16 @@ private struct VolumeControl: UIViewRepresentable {
             }
         }
 
-        func configure(shown: Bool, compact: Bool, active: Bool, reduced: Bool) {
-            if compact != self.compact { interruptTouch() }
-            let animates = self.shown != shown
+        func configure(shown: Bool, compact: Bool, active: Bool) {
+            if compact != self.compact {
+                interruptTouch()
+                dropParting()
+            }
             self.compact = compact
             self.shown = shown
             self.active = active
             accessibilityElementsHidden = !shown || !active
             updateVolumeOwnership()
-            guard animates else { return }
-            let from = reveal.presentation()?.opacity ?? reveal.opacity
-            let to: Float = shown ? 1 : 0
-            reveal.removeAnimation(forKey: "visibility")
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            reveal.opacity = to
-            CATransaction.commit()
-            if !reduced, window != nil, from != to {
-                let fade = CABasicAnimation(keyPath: "opacity")
-                fade.fromValue = from
-                fade.toValue = to
-                fade.duration = shown ? 0.12 : 0.22
-                fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                reveal.add(fade, forKey: "visibility")
-            }
         }
 
         override func layoutSubviews() {

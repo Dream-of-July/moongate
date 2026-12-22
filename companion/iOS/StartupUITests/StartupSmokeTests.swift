@@ -235,6 +235,218 @@ final class StartupSmokeTests: XCTestCase {
     }
 
     /// Run on a clean simulator with only the normal synthetic kept-video seed.
+    // MARK: Reading along
+    // Need the longer fixture: MakeKeptPlaybackFixture.swift <folder> transcript
+
+    /// Controls that rest, wake, are pulled away by the handle and come back.
+    @MainActor
+    func testTranscriptControlsRestWakeAndPullAway() throws {
+        let app = try openTranscriptClip()
+        defer { app.terminate() }
+        let scrubber = app.descendants(matching: .any)["播放进度"].firstMatch
+        let expand = app.buttons["展开全文"], shrink = app.buttons["收起全文"]
+        XCTAssertTrue(expand.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        XCTAssertGreaterThanOrEqual(expand.frame.height, 44)
+        let placed = try XCTUnwrap(Self.settledLine(in: app))
+        attachTranscriptScreenshot("1-controls")
+
+        // They step aside by themselves and leave nothing to press.
+        XCTAssertTrue(Self.eventually(for: 12) { !scrubber.isHittable && !expand.isHittable }, "The controls never rested.")
+        for name in ["暂停", "前进 10 秒", "字幕稿", "字幕稿设置", "播放到", "展开全文", "收起全文"] {
+            XCTAssertFalse(Self.onPage(app.buttons[name].firstMatch, in: app), "\(name) is still there while the controls rest.")
+        }
+        XCTAssertEqual(try XCTUnwrap(Self.settledLine(in: app)), placed, accuracy: 1, "The playing line moved with the controls.")
+        attachTranscriptScreenshot("2-resting")
+
+        // A touch where the transport was only wakes them.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)).tap()
+        XCTAssertTrue(scrubber.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        XCTAssertEqual(try XCTUnwrap(Self.settledLine(in: app)), placed, accuracy: 1)
+
+        // The whole transcript, from the button.
+        expand.tap()
+        XCTAssertTrue(shrink.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        XCTAssertFalse(scrubber.isHittable)
+        XCTAssertEqual(try XCTUnwrap(Self.settledLine(in: app)), placed, accuracy: 1)
+        attachTranscriptScreenshot("3-reading")
+        let before = try XCTUnwrap(Self.playingLine(in: app))
+        XCTAssertTrue(Self.eventually(for: 8) { (Self.playingLine(in: app) ?? 0) > before }, "Playback stopped while reading.")
+        shrink.tap()
+        XCTAssertTrue(scrubber.wait(for: \.isHittable, toEqual: true, timeout: 4))
+
+        // And by pulling: a short one goes back, a long one stays down.
+        pull(expand, by: 40)
+        XCTAssertTrue(Self.eventually(for: 3) { scrubber.isHittable && expand.isHittable })
+        let menu = app.buttons["字幕稿设置"]
+        XCTAssertTrue(menu.isHittable, "The menu stopped taking touches after an abandoned pull.")
+        menu.tap()
+        XCTAssertTrue(app.buttons["关闭全部字幕"].waitForExistence(timeout: 4))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.3)).tap()
+        XCTAssertTrue(expand.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        pull(expand, by: 220)
+        XCTAssertTrue(shrink.wait(for: \.isHittable, toEqual: true, timeout: 4), "Pulling did not open the whole transcript.")
+        XCTAssertTrue(app.buttons["收起"].exists, "The pull closed the player instead.")
+        pull(shrink, by: -160)
+        XCTAssertTrue(scrubber.wait(for: \.isHittable, toEqual: true, timeout: 4))
+
+        // Between the buttons there is no hidden line to press or to scroll.
+        let row = try XCTUnwrap(Self.settledLine(in: app))
+        let transport = app.buttons["后退 10 秒"].firstMatch.frame
+        let gap = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: transport.minX - 14, dy: transport.midY))
+        let playing = try XCTUnwrap(Self.playingLine(in: app))
+        gap.tap()
+        gap.press(forDuration: 0.05, thenDragTo: gap.withOffset(CGVector(dx: 0, dy: -120)))
+        XCTAssertFalse(app.buttons["回到当前句"].exists, "The controls let a drag through to the transcript.")
+        XCTAssertEqual(try XCTUnwrap(Self.settledLine(in: app)), row, accuracy: 1)
+        XCTAssertLessThan(abs(try XCTUnwrap(Self.playingLine(in: app)) - playing), 8, "The controls let a tap through to a line.")
+    }
+
+    /// 回到当前句, asked for and by itself.
+    @MainActor
+    func testTranscriptReturnsToThePlayingLine() throws {
+        let app = try openTranscriptClip()
+        defer { app.terminate() }
+        let back = app.buttons["回到当前句"], shrink = app.buttons["收起全文"]
+        let placed = try XCTUnwrap(Self.settledLine(in: app))
+        app.buttons["展开全文"].tap()
+        XCTAssertTrue(shrink.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        XCTAssertFalse(back.exists, "Offered with the playing line in sight.")
+
+        // Asked for, from both sides, with playback going on.
+        for (index, up) in [true, true, false].enumerated() {
+            browse(app, up: up, times: up ? 3 : 2)
+            guard back.waitForExistence(timeout: 3) else {
+                // At the top there may be nothing above to go to.
+                XCTAssertFalse(up, "Not offered with the playing line out of sight.")
+                continue
+            }
+            XCTAssertTrue(shrink.exists, "Browsing left the whole transcript.")
+            attachTranscriptScreenshot("4-browsing-\(index)")
+            back.tap()
+            XCTAssertTrue(back.waitForNonExistence(timeout: 2))
+            Thread.sleep(forTimeInterval: 0.7)
+            XCTAssertEqual(try XCTUnwrap(Self.settledLine(in: app)), placed, accuracy: 1, "Return \(index) did not land.")
+        }
+        attachTranscriptScreenshot("5-returned")
+
+        // By itself once idle, without leaving the whole transcript.
+        browse(app, up: true, times: 3)
+        XCTAssertTrue(back.waitForExistence(timeout: 3))
+        let line = try XCTUnwrap(Self.playingLine(in: app) ?? 0)
+        XCTAssertTrue(back.waitForNonExistence(timeout: 14), "Never went back by itself.")
+        Thread.sleep(forTimeInterval: 0.7)
+        XCTAssertEqual(try XCTUnwrap(Self.settledLine(in: app)), placed, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(Self.playingLine(in: app)), line)
+        XCTAssertTrue(shrink.isHittable)
+
+        // Paused it waits to be asked.
+        shrink.tap()
+        let pause = app.buttons["暂停"].firstMatch
+        XCTAssertTrue(pause.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        pause.tap()
+        XCTAssertTrue(app.buttons["播放"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        // Not on a long line, which sits higher than the measure used here.
+        if try XCTUnwrap(Self.playingLine(in: app)) % 6 == 5 { app.buttons["后退 10 秒"].firstMatch.tap() }
+        browse(app, up: true, times: 3)
+        XCTAssertTrue(back.waitForExistence(timeout: 3))
+        XCTAssertFalse(back.waitForNonExistence(timeout: 10), "Went back by itself while paused.")
+        attachTranscriptScreenshot("6-paused-browsing")
+        back.tap()
+        Thread.sleep(forTimeInterval: 0.9)
+        XCTAssertEqual(try XCTUnwrap(Self.settledLine(in: app)), placed, accuracy: 1)
+    }
+
+    @MainActor
+    private func openTranscriptClip() throws -> XCUIApplication {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Dedicated, owned Simulator required")
+        #else
+        guard ProcessInfo.processInfo.environment["MOONGATE_TRANSCRIPT_QA"] == "1" else {
+            throw XCTSkip("Requires an owned Simulator with the transcript fixture")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = []
+        app.launchEnvironment = [:]
+        app.launch()
+        let library = app.tabBars.buttons["资料库"]
+        XCTAssertTrue(library.wait(for: \.isHittable, toEqual: true, timeout: 12))
+        library.tap()
+        let card = app.buttons["Moongate CI Local Clip"]
+        XCTAssertTrue(card.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.25)).tap()
+        XCTAssertTrue(app.buttons["收起"].wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertTrue(Self.eventually(for: 8) { Self.playingLine(in: app) != nil }, "No playing line in the transcript.")
+        return app
+        #endif
+    }
+
+    @MainActor
+    private func attachTranscriptScreenshot(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    @MainActor
+    private func browse(_ app: XCUIApplication, up: Bool, times: Int) {
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.58 : 0.46))
+        let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.44 : 0.58))
+        for _ in 0..<times { from.press(forDuration: 0.02, thenDragTo: to, withVelocity: .fast, thenHoldForDuration: 0) }
+    }
+
+    @MainActor
+    private func pull(_ handle: XCUIElement, by distance: CGFloat) {
+        let from = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+        // Held at the end, so distance alone decides, not a flick.
+        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: distance)),
+                   withVelocity: .default, thenHoldForDuration: 0.3)
+    }
+
+    @MainActor
+    private static func onPage(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
+        element.exists && element.isHittable
+    }
+
+    /// Number of the line marked as playing, from the fixture's text.
+    @MainActor
+    private static func playingLine(in app: XCUIApplication) -> Int? {
+        playingRow(in: app)?.number
+    }
+
+    @MainActor
+    private static func playingRow(in app: XCUIApplication) -> (number: Int, frame: CGRect)? {
+        // One snapshot, so the text and the frame are of the same moment.
+        guard let root = try? app.snapshot() else { return nil }
+        var open: [any XCUIElementSnapshot] = [root]
+        while let next = open.popLast() {
+            if next.isSelected, next.label.hasPrefix("第 "), let number = Int(next.label.dropFirst(2).prefix { $0.isNumber }) {
+                return (number, next.frame)
+            }
+            open += next.children
+        }
+        return nil
+    }
+
+    /// Top of the playing line once two looks agree. Follow puts every line
+    /// at the same height, whichever plays, but the long ones: those move
+    /// up until they fit above the controls.
+    @MainActor
+    private static func settledLine(in app: XCUIApplication) -> CGFloat? {
+        var last: CGFloat?
+        for _ in 0..<20 {
+            let row = playingRow(in: app)
+            let now = row.flatMap { $0.number % 6 == 5 ? nil : $0.frame.minY }
+            if let now, let last, abs(now - last) < 0.5 { return now }
+            last = now
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        return nil
+    }
+
     @MainActor
     func testSearchScopeHintStaysInEmptySearchWithoutCoveringSuggestions() {
         continueAfterFailure = false
