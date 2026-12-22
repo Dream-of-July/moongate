@@ -28,6 +28,8 @@ final class BackgroundPlaybackConversion {
     let generation: Int
     /// The downloaded video being converted.
     let original: URL
+    /// Live owner identity pairs with generation when projecting a task row.
+    let ownerControl: TaskControlToken
     /// A linked child of the run's token: the run's pause and cancel reach it, and it
     /// can be paused and cancelled on its own.
     let control: TaskControlToken
@@ -45,12 +47,16 @@ final class BackgroundPlaybackConversion {
     /// The task was resumed just before the conversion started and is still taking its
     /// download slot back: the slot that comes back is the conversion's.
     var takesResumedSlot = false
+    /// Presentation observes the existing reservation after the parked map is
+    /// consumed and before the async acquire returns.
+    var isReacquiringSlot = false
 
     var isRunning: Bool { outcome == .running }
 
-    init(generation: Int, original: URL, control: TaskControlToken, startedAt: Date) {
+    init(generation: Int, original: URL, ownerControl: TaskControlToken, control: TaskControlToken, startedAt: Date) {
         self.generation = generation
         self.original = original
+        self.ownerControl = ownerControl
         self.control = control
         self.startedAt = startedAt
     }
@@ -74,6 +80,41 @@ extension PipelineRunner {
             return nil
         }
         return handle
+    }
+
+    private func currentPlaybackConversion(for item: QueueItem) -> BackgroundPlaybackConversion? {
+        guard isRunActive(id: item.id, generation: item.generation, control: item.control),
+              let handle = backgroundConversions[item.id],
+              handle.generation == item.generation, handle.ownerControl === item.control,
+              handle.isRunning, !handle.control.isCancelled else { return nil }
+        return handle
+    }
+
+    /// The task badge counts only an independent child that owns its slot
+    /// and is allowed to advance. Its retained fraction says neither.
+    public func independentPlaybackConversionIsWorking(for item: QueueItem) -> Bool {
+        guard let handle = currentPlaybackConversion(for: item), !handle.isForeground,
+              conversionHolding[item.id]?.generation == item.generation else { return false }
+        return !handle.control.isPaused
+    }
+
+    /// The main chain is awaiting this exact conversion. A reserved slot
+    /// still being taken back is waiting, not a running conversion.
+    public func joinedPlaybackConversionIsWaitingForSlot(for item: QueueItem) -> Bool {
+        guard !item.isPaused, let handle = currentPlaybackConversion(for: item), handle.isForeground,
+              handle.control.isPaused,
+              conversionHolding[item.id]?.generation != item.generation else { return false }
+        return conversionResumePool[item.id]?.generation == item.generation
+            || handle.isReacquiringSlot || handle.takesResumedSlot
+    }
+
+    /// Acquiring a child slot need not change a progress amount. Refresh the
+    /// live observer without changing an item or recording a durable job.
+    func publishWorkingConversionForTaskBadge(id: UUID) {
+        guard let current = item(id), let handle = currentPlaybackConversion(for: current),
+              conversionHolding[id]?.generation == current.generation, !handle.control.isPaused,
+              handle.isForeground || current.isWaitingForStageSlot else { return }
+        onChange?(items)
     }
 
     /// The run has a background conversion whose outcome the main chain has not taken yet.
@@ -126,6 +167,7 @@ extension PipelineRunner {
         let handle = BackgroundPlaybackConversion(
             generation: generation,
             original: videoFile,
+            ownerControl: context.control,
             control: context.control.makeLinkedChild(),
             startedAt: Date()
         )
@@ -418,7 +460,9 @@ extension PipelineRunner {
         conversionResumePool.removeValue(forKey: id)
         guard handle.isRunning else { return }
         let control = handle.control
+        handle.isReacquiringSlot = true
         Task { [weak self] in
+            defer { handle.isReacquiringSlot = false }
             do {
                 try await parked.pool.acquire(id: id, control: control, respectPause: false)
             } catch {
@@ -430,6 +474,7 @@ extension PipelineRunner {
             }
             self.conversionHolding[id] = (generation, parked.pool)
             control.resume()
+            self.publishWorkingConversionForTaskBadge(id: id)
         }
     }
 

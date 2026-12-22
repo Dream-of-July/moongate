@@ -408,6 +408,8 @@ extension LocalizationTables {
         L.Library.activity: "Tasks",
         L.Library.activityIdle: "No Tasks",
         L.Library.activityRunning: "Running: %d",
+        L.Library.activityPaused: "Paused: %d",
+        L.Library.activityWaiting: "Waiting: %d",
         L.Library.showAs: "View",
         L.Library.layoutGrid: "Grid",
         L.Library.layoutList: "List",

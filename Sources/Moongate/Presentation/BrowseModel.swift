@@ -30,6 +30,8 @@ struct ItemCard: Identifiable, Equatable {
     /// A link that could not be read: the downloader's own words behind the
     /// card's sentence, for its tooltip only.
     var linkDetail: String? = nil
+    /// Live task state for the toolbar; independent of which rows are visible.
+    var toolbarTask: ToolbarTaskBadge.Lane? = nil
 
     /// The watched line under the cover: not while a task's bar is there.
     var showsWatchedProgress: Bool { activity == nil && (watched?.fraction ?? 0) > 0 }
@@ -43,7 +45,7 @@ struct ItemCard: Identifiable, Equatable {
     }
 
     struct Activity: Equatable {
-        /// The last known amount; totals such as the toolbar's keep using it.
+        /// The last known amount; shownProgress omits it while indeterminate.
         let progress: Double?
         let isPaused: Bool
         /// Speed and remaining time, or empty. The task popover shows it.
@@ -54,6 +56,8 @@ struct ItemCard: Identifiable, Equatable {
         /// The step and the time left, for the line under a cover and the list's
         /// status column (`LibraryDisplay.compactDetail`). Empty: the status says it.
         var compactDetail = ""
+        /// A post-processing export may still be waiting to obtain its slot.
+        var isWaitingForSlot = false
 
         /// What a bar shows: nil animates it.
         var shownProgress: Double? { isIndeterminate ? nil : progress }
@@ -319,7 +323,10 @@ final class BrowseModel: ObservableObject {
     ) -> ItemCard.Activity? {
         workspace.exportJob(for: itemID).map { job in
             let detail = localizer.t(job.isWaitingForSlot ? L.Export.waitingForSlot : L.Export.burning)
-            return ItemCard.Activity(progress: job.progress, isPaused: false, detail: detail, compactDetail: detail)
+            return ItemCard.Activity(
+                progress: job.progress, isPaused: false, detail: detail, compactDetail: detail,
+                isWaitingForSlot: job.isWaitingForSlot
+            )
         }
     }
 
@@ -336,7 +343,9 @@ final class BrowseModel: ObservableObject {
     ) -> ItemCard {
         var status = LibraryDisplay.status(processing, details: details, localizer: localizer)
         var activity: ItemCard.Activity?
-        if let processing, LibraryDisplay.showsProgress(processing) {
+        let hasProgressLane = LibraryDisplay.showsProgress(processing)
+        var exportLane: ToolbarTaskBadge.Lane?
+        if let processing, hasProgressLane {
             let isPaused = details?.isPaused == true
             activity = ItemCard.Activity(
                 progress: processing.progress,
@@ -347,6 +356,9 @@ final class BrowseModel: ObservableObject {
             )
         } else if let exporting {
             activity = exporting
+            exportLane = .export(
+                isWaitingForSlot: exporting.isWaitingForSlot, shownProgress: exporting.shownProgress
+            )
             // Making a video with burned subtitles: not "Completed" while it runs.
             status = LibraryStatusLine(text: exporting.compactDetail, symbol: "captions.bubble", tone: .active)
         }
@@ -378,16 +390,15 @@ final class BrowseModel: ObservableObject {
             note: LibraryDisplay.finishedNote(
                 processing, details: details, version: item.latestVersion, localizer: localizer
             ),
-            watched: watched
+            watched: watched,
+            toolbarTask: exportLane ?? .library(
+                isLive: details != nil, isQueued: processing?.state == .queued,
+                hasProgressLane: hasProgressLane, isPaused: details?.isPaused == true,
+                isWaitingForSlot: details?.isWaitingForSlot == true || details?.isWaitingForStageSlot == true
+                    || details?.isWaitingForJoinedConversionSlot == true,
+                isWaitingForResumeSlot: details?.isWaitingForResumeSlot == true, shownProgress: activity?.shownProgress
+            )
         )
-    }
-
-    /// Progress of all running tasks together, for the toolbar.
-    var runningCards: [ItemCard] { activity.filter { $0.activity != nil } }
-
-    var overallProgress: Double? {
-        let known = runningCards.compactMap(\.activity?.progress)
-        return known.isEmpty ? nil : known.reduce(0, +) / Double(known.count)
     }
 
     // MARK: Selection
