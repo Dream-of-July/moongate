@@ -13,6 +13,17 @@ final class PositionStore {
     /// The saved seconds when a card was hidden; the actual position still resumes.
     private var dismissedAt: [String: Double] = [:]
 
+    /// Only explicit library edits revoke a session's current position writes.
+    /// These tokens are process-local, never part of the stored history format.
+    struct PlaybackGeneration: Equatable {
+        let itemID: String
+        let storeLifetime: UUID
+        fileprivate let edit: UUID?
+    }
+
+    @ObservationIgnored private var historyLifetime = UUID()
+    @ObservationIgnored private var historyEdits: [String: UUID] = [:]
+
     init(key: String = "positions.v1", defaults: UserDefaults = .standard) {
         self.key = key
         self.defaults = defaults
@@ -46,7 +57,17 @@ final class PositionStore {
         return watched.contains(itemID) ? 1 : nil
     }
 
-    func record(itemID: String, seconds: Double, duration: Double) {
+    func playbackGeneration(for itemID: String) -> PlaybackGeneration {
+        PlaybackGeneration(itemID: itemID, storeLifetime: historyLifetime, edit: historyEdits[itemID])
+    }
+
+    func acceptsPlayback(_ generation: PlaybackGeneration) -> Bool {
+        generation == playbackGeneration(for: generation.itemID)
+    }
+
+    func record(playback generation: PlaybackGeneration, seconds: Double, duration: Double) {
+        guard acceptsPlayback(generation) else { return }
+        let itemID = generation.itemID
         switch ResumePolicy.onStop(seconds: seconds, duration: duration) {
         case .save:
             if let baseline = dismissedAt[itemID] {
@@ -73,8 +94,19 @@ final class PositionStore {
         persist()
     }
 
+    /// A late end-of-media notification is still a playback write.
+    func finishPlayback(_ generation: PlaybackGeneration) {
+        guard acceptsPlayback(generation) else { return }
+        storeWatched(generation.itemID)
+    }
+
     /// "标为已看" from a card or the detail page.
     func markWatched(_ itemID: String) {
+        historyEdits[itemID] = UUID()
+        storeWatched(itemID)
+    }
+
+    private func storeWatched(_ itemID: String) {
         positions[itemID] = nil
         watched.insert(itemID)
         dismissedAt[itemID] = nil
@@ -83,6 +115,7 @@ final class PositionStore {
 
     /// "标为未看" or deleting a local link: back to never started.
     func clear(_ itemID: String) {
+        historyEdits[itemID] = UUID()
         positions[itemID] = nil
         watched.remove(itemID)
         dismissedAt[itemID] = nil
@@ -92,6 +125,8 @@ final class PositionStore {
     func isWatched(_ itemID: String) -> Bool { watched.contains(itemID) }
 
     func clearAll() {
+        historyLifetime = UUID()
+        historyEdits.removeAll()
         positions = [:]
         watched = []
         dismissedAt = [:]

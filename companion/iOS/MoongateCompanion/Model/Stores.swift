@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import MoongateRemoteCore
+import Observation
 
 /// The last library the Mac sent, so the app opens on something even when
 /// the Mac is away. Writes and removals go through one queue in the order
