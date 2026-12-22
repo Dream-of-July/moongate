@@ -197,18 +197,101 @@ enum LibraryFileLocation {
     }
 }
 
+struct SubtitleSearchMatch: Equatable, Sendable {
+    let itemID: UUID
+    let text: String
+    let startSeconds: Double
+    let edition: SubtitleSource.SearchEdition
+    let query: String
+    fileprivate let queryID: UUID
+
+    var versionID: UUID { edition.versionID }
+    var formattedTime: String { Transcript.timeLabel(startSeconds) }
+
+    @MainActor func accessibilityLabel(localizer: Localizer) -> String {
+        localizer.t(L.Library.subtitleSearchMatch, formattedTime, text)
+    }
+}
+
+/// Bounded runs of folded lines keep misses a contiguous string scan. Only
+/// lines changed by folding need a second copy for display.
+struct IndexedSubtitle: Sendable {
+    struct Hit: Sendable {
+        let text: String
+        let start: Double
+    }
+
+    private struct Line: Sendable {
+        let end: Int
+        let start: Double
+        let original: String?
+    }
+
+    private struct Chunk: Sendable {
+        var folded = ""
+        var lines: [Line] = []
+    }
+
+    private var chunks: [Chunk] = []
+
+    init(_ document: SubtitleDocument) {
+        var chunk = Chunk()
+        // SubtitleDocument normalizes cue order by start time.
+        for cue in document.cues where cue.start >= 0 && cue.start < Double(Int.max) && cue.end > cue.start {
+            for caption in [cue.shownTranslation, cue.shownOriginal].compactMap({ $0 }) {
+                for line in caption.split(whereSeparator: \.isNewline) {
+                    let original = line.trimmingCharacters(in: .whitespaces)
+                    let folded = LibraryProjection.foldedForSearch(original)
+                    guard !folded.isEmpty else { continue }
+                    chunk.folded.append(folded)
+                    chunk.lines.append(.init(
+                        end: chunk.folded.utf8.count,
+                        start: cue.start,
+                        original: original.utf8.elementsEqual(folded.utf8) ? nil : original
+                    ))
+                    chunk.folded.append("\n")
+                    if chunk.lines.count == 64 {
+                        chunks.append(chunk)
+                        chunk = Chunk()
+                    }
+                }
+            }
+        }
+        if !chunk.lines.isEmpty { chunks.append(chunk) }
+    }
+
+    func firstMatch(for needle: String) -> Hit? {
+        guard !needle.isEmpty, !needle.contains(where: \.isNewline) else { return nil }
+        for chunk in chunks {
+            guard !Task.isCancelled else { return nil }
+            guard let range = chunk.folded.range(of: needle, options: .literal) else { continue }
+            let bytes = chunk.folded.utf8
+            let offset = bytes.distance(from: bytes.startIndex, to: range.lowerBound)
+            var beginning = 0
+            for line in chunk.lines {
+                if offset < line.end {
+                    let text = line.original ?? String(decoding: bytes.dropFirst(beginning).prefix(line.end - beginning),
+                                                       as: UTF8.self)
+                    return Hit(text: text, start: line.start)
+                }
+                beginning = line.end + 1
+            }
+        }
+        return nil
+    }
+}
+
 /// The subtitle text of every item, for library search. Read lazily (only
 /// once someone searches), off the main thread, and once per observed edition.
 /// Matching runs off the main thread too: the main actor only ever receives
-/// a set of matching item ids, so typing never scans subtitle text there.
+/// one hit per item, so typing never scans subtitle text there.
 @MainActor
 final class SubtitleSearchIndex {
     enum Status: Equatable {
         case idle, searching, complete, incomplete
     }
 
-    /// Folded subtitle text per item (see `LibraryProjection.foldedForSearch`).
-    private(set) var texts: [UUID: String] = [:]
+    private(set) var texts: [UUID: IndexedSubtitle] = [:]
     /// The key of what is read or being read, per item.
     private var editions: [UUID: SubtitleSource.SearchEdition] = [:]
     private var sourcesByID: [UUID: SubtitleSource] = [:]
@@ -220,18 +303,20 @@ final class SubtitleSearchIndex {
     private var slots: [UUID: ReadSlot] = [:]
     private var deferred: [UUID: ReadRequest] = [:]
     private var unreadable: Set<UUID> = []
-    private let read: @Sendable (SubtitleSource) -> String?
+    private let read: @Sendable (SubtitleSource) -> SubtitleDocument?
     private let debounce: Duration
 
     /// Bumped whenever `texts` changes, so a finished match knows it is stale.
     private var generation = 0
     /// The query (trimmed) the caller wants matched; empty when not searching.
     private var wantedQuery = ""
+    private var queryID = UUID()
     /// What the running or last match was started for.
     private var scheduled: (query: String, generation: Int)?
     private var matchTask: Task<Void, Never>?
     /// The last finished match, and the query it answers.
-    private var matched: (query: String, generation: Int, ids: Set<UUID>) = ("", -1, [])
+    private var matched: (query: String, queryID: UUID?, generation: Int, hits: [UUID: SubtitleSearchMatch]) =
+        ("", nil, -1, [:])
 
     /// Called on the main actor after new text arrived or a match finished
     /// with a different result.
@@ -241,7 +326,7 @@ final class SubtitleSearchIndex {
 
     init(
         debounce: Duration = .milliseconds(150),
-        read: @escaping @Sendable (SubtitleSource) -> String? = { $0.load()?.searchableText }
+        read: @escaping @Sendable (SubtitleSource) -> SubtitleDocument? = { $0.load() }
     ) {
         self.debounce = debounce
         self.read = read
@@ -320,7 +405,7 @@ final class SubtitleSearchIndex {
             unreadable.remove(id)
             if texts.removeValue(forKey: id) != nil { removedText = true }
         }
-        matched.ids.subtract(retired)
+        for id in retired { matched.hits[id] = nil }
         if removedText {
             generation += 1
             scheduleMatch()
@@ -374,10 +459,10 @@ final class SubtitleSearchIndex {
         let batch = UUID()
         let task = Task { [weak self] in
             let results = await Task.detached(priority: .utility) { [weak self] in
-                var parsed: [(request: ReadRequest, text: String?)] = []
+                var parsed: [(request: ReadRequest, text: IndexedSubtitle?)] = []
                 for request in ready {
                     guard await self?.beginParse(request) == true else { continue }
-                    let text = read(request.source).map(LibraryProjection.foldedForSearch)
+                    let text = read(request.source).map(IndexedSubtitle.init)
                     await self?.endParse(request)
                     parsed.append((request, text))
                 }
@@ -394,7 +479,7 @@ final class SubtitleSearchIndex {
         running[batch] = task
     }
 
-    private func store(_ results: [(request: ReadRequest, text: String?)], batch: UUID) {
+    private func store(_ results: [(request: ReadRequest, text: IndexedSubtitle?)], batch: UUID) {
         let oldStatus = status(for: wantedQuery)
         running[batch] = nil
         var changed = false
@@ -402,10 +487,11 @@ final class SubtitleSearchIndex {
             let id = request.itemID
             guard editions[id] == request.edition, reading[id] == request.token else { continue }
             reading[id] = nil
-            if text == nil { unreadable.insert(id) }
-            if texts[id] != text {
+            if let text {
                 texts[id] = text
                 changed = true
+            } else {
+                unreadable.insert(id)
             }
         }
         if changed {
@@ -428,6 +514,7 @@ final class SubtitleSearchIndex {
                 retireRead(id)
             }
         }
+        if next != wantedQuery { queryID = UUID() }
         wantedQuery = next
         scheduleMatch()
     }
@@ -439,7 +526,7 @@ final class SubtitleSearchIndex {
         guard !query.isEmpty else { return .idle }
         guard !editions.isEmpty else { return .complete }
         guard query == wantedQuery, reading.isEmpty,
-              matched.query == query, matched.generation == generation else { return .searching }
+              matched.queryID == queryID, matched.generation == generation else { return .searching }
         return unreadable.isEmpty ? .complete : .incomplete
     }
 
@@ -457,9 +544,16 @@ final class SubtitleSearchIndex {
     func matches(for query: String) -> Set<UUID> {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty, !matched.query.isEmpty else { return [] }
-        if matched.query == query { return matched.ids }
+        if matched.query == query { return Set(matched.hits.keys) }
         let folded = LibraryProjection.foldedForSearch(query)
-        return LibraryProjection.foldedForSearch(matched.query).contains(folded) ? matched.ids : []
+        return LibraryProjection.foldedForSearch(matched.query).contains(folded) ? Set(matched.hits.keys) : []
+    }
+
+    /// Membership can be reused for a shorter query while it runs. Its first
+    /// line can be different, so only the current query supplies jump targets.
+    var currentHits: [UUID: SubtitleSearchMatch] {
+        guard matched.queryID == queryID else { return [:] }
+        return matched.hits
     }
 
     private func scheduleMatch() {
@@ -473,8 +567,10 @@ final class SubtitleSearchIndex {
         if let scheduled, scheduled.query == query, scheduled.generation == generation { return }
         matchTask?.cancel()
         let generation = generation
+        let queryID = queryID
         scheduled = (query, generation)
         let texts = texts
+        let editions = editions
         let debounce = debounce
         matchTask = Task { [weak self] in
             if debounce > .zero {
@@ -482,26 +578,35 @@ final class SubtitleSearchIndex {
             }
             guard !Task.isCancelled else { return }
             let work = Task.detached(priority: .userInitiated) {
-                LibraryProjection.subtitleMatches(query: query, in: texts)
+                let needle = LibraryProjection.foldedForSearch(query)
+                var hits: [UUID: SubtitleSearchMatch] = [:]
+                for (itemID, text) in texts {
+                    guard !Task.isCancelled else { break }
+                    guard let edition = editions[itemID], let hit = text.firstMatch(for: needle) else { continue }
+                    hits[itemID] = .init(itemID: itemID, text: hit.text, startSeconds: hit.start,
+                                         edition: edition, query: query, queryID: queryID)
+                }
+                return hits
             }
-            let ids = await withTaskCancellationHandler {
+            let hits = await withTaskCancellationHandler {
                 await work.value
             } onCancel: {
                 work.cancel()
             }
             guard !Task.isCancelled else { return }
-            self?.finishMatch(query: query, generation: generation, ids: ids)
+            self?.finishMatch(query: query, queryID: queryID, generation: generation, hits: hits)
         }
     }
 
-    private func finishMatch(query: String, generation: Int, ids: Set<UUID>) {
+    private func finishMatch(query: String, queryID: UUID, generation: Int, hits: [UUID: SubtitleSearchMatch]) {
         // Only the answer to what is wanted now, over the text held now, is kept.
-        guard query == wantedQuery, generation == self.generation else { return }
+        guard query == wantedQuery, queryID == self.queryID, generation == self.generation else { return }
         let oldStatus = status(for: query)
         // Tell the caller only when what it shows for this query changes.
         let shown = matches(for: query)
-        matched = (query, generation, ids)
-        if shown != ids { onChange?() }
+        let previousHits = currentHits
+        matched = (query, queryID, generation, hits)
+        if previousHits != hits || shown != Set(hits.keys) { onChange?() }
         if oldStatus != status(for: query) { onStatusChange?() }
     }
 

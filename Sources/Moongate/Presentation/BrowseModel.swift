@@ -520,6 +520,24 @@ final class BrowseModel: ObservableObject {
     }
 
     func open(_ id: UUID, fromBeginning: Bool = false, upNext: [UUID]? = nil) {
+        workspace.cancelSubtitlePlayback()
+        // Forgotten first, so the player does not go back to it even when it
+        // cannot play here.
+        if fromBeginning { playbackPositions.remove(id) }
+        showForPlayback(id, upNext: upNext, videoURL: workspace.fileStatus(for: id).videoURL)
+        play(id, fromBeginning: fromBeginning)
+    }
+
+    func openSubtitleMatch(_ match: SubtitleSearchMatch) {
+        guard playerWindow.browse === self else { return }
+        guard workspace.canOpenSubtitleMatch(match) else { return }
+        let files = workspace.fileStatus(for: match.itemID)
+        guard files.videoExists, let url = files.videoURL, url.isFileURL else { return }
+        showForPlayback(match.itemID, upNext: nil, videoURL: url)
+        workspace.requestSubtitlePlayback(match)
+    }
+
+    private func showForPlayback(_ id: UUID, upNext: [UUID]?, videoURL: URL?) {
         let row: [UUID]
         if let upNext {
             row = upNext
@@ -530,11 +548,7 @@ final class BrowseModel: ObservableObject {
         } else {
             row = cards.map(\.id)
         }
-        // Forgotten first, so the player does not go back to it even when it
-        // cannot play here.
-        if fromBeginning { playbackPositions.remove(id) }
-        playerWindow.show(id, upNext: row, videoURL: workspace.fileStatus(for: id).videoURL)
-        play(id, fromBeginning: fromBeginning)
+        playerWindow.show(id, upNext: row, videoURL: videoURL)
     }
 
     /// Played from the page of the video already open (its page's Play, the

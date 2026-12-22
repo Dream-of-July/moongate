@@ -286,9 +286,11 @@ final class LibraryWorkspaceModel: ObservableObject {
         let fromBeginning: Bool
 
         let startSeconds: Double?
+        let subtitleMatch: SubtitleSearchMatch?
 
-        init(itemID: UUID, fromBeginning: Bool = false, startSeconds: Double? = nil) {
+        init(itemID: UUID, fromBeginning: Bool = false, startSeconds: Double? = nil, subtitleMatch: SubtitleSearchMatch? = nil) {
             self.startSeconds = startSeconds
+            self.subtitleMatch = subtitleMatch
             requestID = UUID()
             self.itemID = itemID
             self.fromBeginning = fromBeginning
@@ -399,7 +401,12 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// draws, and a file it waits on is examined even when the main window
     /// has selected another video. Set by `PlayerWindowModel`.
     @Published var playerItemID: UUID? {
-        didSet { if playerItemID != oldValue { refreshSelectedFiles() } }
+        didSet {
+            if playerItemID != oldValue {
+                cancelSubtitlePlayback()
+                refreshSelectedFiles()
+            }
+        }
     }
     /// Bound to the library's search field; the Find command sets it.
     @Published var searchPresented = false
@@ -422,6 +429,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     @Published private(set) var unreadableItemCount = 0
     @Published private(set) var liveQueueDetails: [UUID: LiveQueueDetails] = [:]
     @Published private(set) var projectedItems: [LibraryProjectedItem] = []
+    @Published private(set) var subtitleMatches: [UUID: SubtitleSearchMatch] = [:]
     @Published private(set) var subtitleSearchStatus: SubtitleSearchIndex.Status = .idle
     @Published private(set) var sidebarCounts: [LibraryFilter: Int] = [:]
     @Published private(set) var toast: Toast?
@@ -511,6 +519,8 @@ final class LibraryWorkspaceModel: ObservableObject {
     private var restoredExplicitSelection = false
     /// Subtitle text for search, read per item version.
     private let subtitleSearch = SubtitleSearchIndex()
+    private var claimedSubtitleRequestID: UUID?
+    private var playbackIntentID = UUID()
     /// Preparing checks file metadata. Reuse the snapshot while typing or
     /// receiving matches; refresh on a new search, a revision or a disk event.
     private var subtitleSearchNeedsPreparation = true
@@ -1012,6 +1022,14 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// `explainsInPlace`: the caller shows that explanation itself.
     /// `fromBeginning`: the built-in player starts at 0, not where it was left.
     func play(itemID: UUID, explainsInPlace: Bool = false, fromBeginning: Bool = false, at seconds: Double? = nil) {
+        cancelSubtitlePlayback()
+        let intentID = UUID()
+        playbackIntentID = intentID
+        playVideo(itemID: itemID, explainsInPlace: explainsInPlace, fromBeginning: fromBeginning, at: seconds,
+                  intentID: intentID)
+    }
+
+    private func playVideo(itemID: UUID, explainsInPlace: Bool, fromBeginning: Bool, at seconds: Double?, intentID: UUID) {
         let files = fileStatus(for: itemID)
         guard let url = files.videoURL, files.videoExists else {
             showToast(CoreL10n.t(L.Library.embeddedPlaybackUnavailable), style: .warning)
@@ -1030,12 +1048,13 @@ final class LibraryWorkspaceModel: ObservableObject {
                 await examinePlayback(of: url)
                 // The person may have moved on; a file that keeps changing is
                 // not worth chasing either.
-                guard playerItemID == itemID else { return }
+                guard playerItemID == itemID, playbackIntentID == intentID else { return }
                 // Still checking is fine only when the file changed: the clean
                 // original could not play here and the next video is examined.
                 let now = fileStatus(for: itemID)
                 if now.embeddedPlayback == .checking, now.videoURL == url { return }
-                play(itemID: itemID, explainsInPlace: explainsInPlace, fromBeginning: fromBeginning, at: seconds)
+                playVideo(itemID: itemID, explainsInPlace: explainsInPlace, fromBeginning: fromBeginning, at: seconds,
+                          intentID: intentID)
             }
         case .unavailable:
             // The full page offers the default app itself; a file found
@@ -1539,6 +1558,62 @@ final class LibraryWorkspaceModel: ObservableObject {
     func consumePlaybackRequest(id: UUID) {
         guard playbackRequest?.requestID == id else { return }
         playbackRequest = nil
+    }
+
+    func cancelSubtitlePlayback() {
+        if playbackRequest?.subtitleMatch != nil { playbackRequest = nil }
+    }
+
+    func canOpenSubtitleMatch(_ match: SubtitleSearchMatch) -> Bool {
+        guard subtitleMatchIsCurrent(match) else {
+            refreshSubtitleMatches()
+            return false
+        }
+        return true
+    }
+
+    func requestSubtitlePlayback(_ match: SubtitleSearchMatch) {
+        playbackIntentID = UUID()
+        playbackRequest = PlaybackRequest(itemID: match.itemID, startSeconds: match.startSeconds, subtitleMatch: match)
+    }
+
+    /// Called when the local player can seek. Claim before returning so a
+    /// recreated player view cannot apply the same request a second time.
+    func claimSubtitlePlaybackRequest(id: UUID, videoIdentity: PlaybackFileIdentity?) -> Bool {
+        guard let request = playbackRequest, request.requestID == id,
+              let match = request.subtitleMatch, claimedSubtitleRequestID != id,
+              playerItemID == match.itemID else { return false }
+        let files = fileStatus(for: match.itemID)
+        guard let url = files.videoURL, url.isFileURL, files.videoExists,
+              videoIdentity == PlaybackFileIdentity(url) else { return false }
+        claimedSubtitleRequestID = id
+        let isCurrent = subtitleMatchIsCurrent(match)
+        // NativeVideoPlayer can call in a SwiftUI update.
+        Task { @MainActor [weak self] in
+            self?.consumePlaybackRequest(id: id)
+            if !isCurrent { self?.refreshSubtitleMatches() }
+        }
+        return isCurrent
+    }
+
+    private func subtitleMatchIsCurrent(_ match: SubtitleSearchMatch) -> Bool {
+        guard subtitleMatches[match.itemID] == match,
+              !revisingSubtitleItemIDs.contains(match.itemID), !retimingSubtitleItemIDs.contains(match.itemID),
+              let item = libraryItem(id: match.itemID),
+              let source = SubtitleSource(item: item, root: ViewModel.appDownloadsDirectory, modificationDate: { _ in nil })
+        else { return false }
+        return source.searchEdition() == match.edition
+    }
+
+    private func refreshSubtitleMatches() {
+        subtitleSearchNeedsPreparation = true
+        rebuildProjectionCache()
+        clearSelectionIfHiddenByProjection()
+    }
+
+    func invalidateSubtitleSearchContext() {
+        subtitleSearch.search("")
+        refreshSubtitleMatches()
     }
 
     /// Find: moves keyboard focus to the library's search field. In the
@@ -2783,8 +2858,7 @@ final class LibraryWorkspaceModel: ObservableObject {
         rebuildArtifactRoots()
         durableMembershipSignatures = LibraryProjection.membershipSignatures(in: envelope)
         // Subtitles are read only once someone searches, and both reading and
-        // matching run off the main thread: only the matching ids come back,
-        // and items whose hit arrives later appear when it does.
+        // matching run off the main thread; only one hit per item comes back.
         let isSearching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if !isSearching {
             subtitleSearchNeedsPreparation = true
@@ -2805,6 +2879,11 @@ final class LibraryWorkspaceModel: ObservableObject {
             liveProcessing: liveProcessing,
             subtitleMatches: isSearching ? subtitleSearch.matches(for: searchText) : []
         )
+        let currentHits = subtitleSearch.currentHits
+        let visibleHits = Dictionary(uniqueKeysWithValues: projectedItems.compactMap { item in
+            currentHits[item.id].map { (item.id, $0) }
+        })
+        if subtitleMatches != visibleHits { subtitleMatches = visibleHits }
         refreshSubtitleSearchStatus()
         sidebarCounts = LibraryProjection.sidebarCounts(
             in: envelope,

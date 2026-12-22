@@ -468,6 +468,7 @@ public enum L {
         public static let searchingSubtitles = "L.Library.SearchingSubtitles"
         public static let subtitleSearchDelayed = "L.Library.SubtitleSearchDelayed"
         public static let subtitleSearchIncomplete = "L.Library.SubtitleSearchIncomplete"
+        public static let subtitleSearchMatch = "L.Library.SubtitleSearchMatch"
         public static let retrySubtitleSearch = "L.Library.RetrySubtitleSearch"
         public static let startAll = "L.Library.StartAll"
         public static let newDownload = "L.Library.NewDownload"

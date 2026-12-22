@@ -249,6 +249,7 @@ final class PlaybackSession {
             case stored(PlaybackPosition)
             /// The same video was showing in another file.
             case carried
+            case subtitleMatch
         }
 
         let seconds: Double
@@ -258,6 +259,7 @@ final class PlaybackSession {
     @ObservationIgnored private var positions: PlaybackPositionStore?
     @ObservationIgnored private(set) var positionItemID: UUID?
     @ObservationIgnored private var pendingStart: PendingStart?
+    @ObservationIgnored private var pendingSubtitleStart: (seconds: Double, isCurrent: () -> Bool)?
     /// The place carried from a file that closed while the next one is not
     /// playable yet (a new file is checked first): the next file goes on
     /// from there.
@@ -446,6 +448,7 @@ final class PlaybackSession {
             cancelSubtitleRead()
         }
         invalidateStartSeek()
+        pendingSubtitleStart = nil
         attachWebsite(nil)
         detachView()
         // The page is gone: coming back starts from the remembered place,
@@ -517,6 +520,27 @@ final class PlaybackSession {
         }
     }
 
+    /// Wait for the actual file to be ready before claiming the search result.
+    func startPlaybackAtSubtitleMatch(_ seconds: Double, ifCurrent: @escaping () -> Bool) {
+        pendingSubtitleStart = (seconds, ifCurrent)
+        if itemIsReady, prepareSubtitleStart() { seekToPendingStart() }
+    }
+
+    @discardableResult
+    private func prepareSubtitleStart() -> Bool {
+        guard let request = pendingSubtitleStart else { return false }
+        pendingSubtitleStart = nil
+        guard request.isCurrent(), request.seconds.isFinite, request.seconds >= 0,
+              duration.map({ request.seconds < $0 }) ?? true else { return false }
+        invalidateStartSeek()
+        resumeNotice = nil
+        pendingStart = PendingStart(seconds: request.seconds, origin: .subtitleMatch)
+        releaseHeldSeek(playing: false)
+        player?.pause()
+        playsAfterStart = true
+        return true
+    }
+
     /// Forgets where the video was left and plays it from the start.
     func restartFromBeginning() {
         if let positions, let positionItemID { positions.remove(positionItemID) }
@@ -544,7 +568,7 @@ final class PlaybackSession {
             case .discard: if let positions, let positionItemID { positions.remove(positionItemID) }
             case .keep: if let positions, let positionItemID { positions.markLengthUnknown(positionItemID) }
             }
-        case .carried:
+        case .carried, .subtitleMatch:
             target = duration.map { min(pending.seconds, $0) } ?? pending.seconds
         }
         return target
@@ -555,6 +579,7 @@ final class PlaybackSession {
     func itemBecameReady(duration: Double?) {
         itemIsReady = true
         self.duration = duration
+        prepareSubtitleStart()
         startSoftwarePictureIfReady()
         seekToPendingStart()
     }
@@ -578,6 +603,7 @@ final class PlaybackSession {
                 // Keep the pending position so pause/close cannot replace it with zero.
                 // Neither the resume notice nor queued autoplay has been earned.
                 self.playsAfterStart = false
+                if case .subtitleMatch = pending.origin { self.pendingStart = nil }
                 return
             }
             self.updateTime(target)
@@ -612,7 +638,10 @@ final class PlaybackSession {
     /// player that is about to close.
     private func carriedStart() -> PendingStart? {
         guard let player else { return nil }
-        if let pendingStart { return pendingStart }
+        if let pendingStart {
+            if case .subtitleMatch = pendingStart.origin { return nil }
+            return pendingStart
+        }
         let seconds = playerTime(player)
         guard seconds.isFinite, seconds > 0.5 else { return nil }
         // A seek held for the picture is playback too.

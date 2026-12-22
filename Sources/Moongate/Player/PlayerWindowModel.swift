@@ -91,6 +91,10 @@ final class PlayerWindowModel {
     // MARK: Showing a video
 
     func attach(_ browse: BrowseModel) {
+        if let previous = self.browse, previous.workspace !== browse.workspace {
+            previous.workspace.playerItemID = nil
+            previous.workspace.invalidateSubtitleSearchContext()
+        }
         self.browse = browse
         browse.workspace.playerItemID = itemID
     }
