@@ -288,6 +288,7 @@ public struct JobRecord: Codable, Equatable, Sendable {
     /// setup, like a retry.
     public static let keptSettingsKeys: Set<String> = [
         "translationProvider", "translationEngine", "translationModel", "translationFollowsDefault",
+        "localSubtitleSelection", "deferredSubtitlePlanning",
         "aiEngine", "aiModel", "summaryFollowsDefault", "summaryEngine", "summaryModel",
         "subtitleStyle", "subtitleFontScale", "subtitlePosition", "subtitleColor", "maxBurnHeight",
         "encodeBackend", "burnAlwaysH264",

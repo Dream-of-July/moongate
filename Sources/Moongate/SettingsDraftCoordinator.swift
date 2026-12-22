@@ -144,6 +144,7 @@ struct SettingsDraftSnapshot: Equatable {
         }
         retainDraftEdit(\.translationProvider)
         retainDraftEdit(\.translationEngine)
+        retainDraftEdit(\.localSubtitleSelection)
         retainDraftEdit(\.translationBaseURL)
         retainDraftEdit(\.translationModel)
         retainDraftEdit(\.translationAuthToken)

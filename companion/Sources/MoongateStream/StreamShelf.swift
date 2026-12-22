@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+@_exported import MoongateSubtitleTranslation
 
 public enum StreamLink {
     public static func parse(_ text: String) -> URL? {
@@ -66,6 +67,39 @@ public enum StreamLink {
 public enum StreamTranslation: String, Codable, CaseIterable, Sendable {
     case original = "仅原文", local = "系统翻译", deepSeek = "DeepSeek"
     case openAI = "OpenAI", responses = "OpenAI Responses", anthropic = "Anthropic"
+    case automatic = "自动", appleIntelligence = "本机 Apple Intelligence"
+
+    public var preference: SubtitleTranslationPreference? {
+        switch self {
+        case .original: nil
+        case .local: .system
+        case .automatic: .automatic
+        case .appleIntelligence: .appleIntelligence
+        case .deepSeek, .openAI, .responses, .anthropic: .configuredAPI
+        }
+    }
+
+    // Persist the actual protocol on the link. A later change to the default
+    // service must never redirect the link or its locally transcribed speech.
+    public init?(preference: SubtitleTranslationPreference, configuredService: Self?) {
+        switch preference {
+        case .system: self = .local
+        case .automatic: self = .automatic
+        case .appleIntelligence: self = .appleIntelligence
+        case .configuredAPI:
+            guard let configuredService, configuredService.isCloud else { return nil }
+            self = configuredService
+        }
+    }
+
+    public static func rows(source: String?, configuredService: Self?,
+                            runtime: SubtitleTranslationRuntime = .installed(lowLatency: false)) async -> [SubtitleRoutePresentation] {
+        let pair = source.flatMap { SubtitleTranslationPair(from: $0, to: TranslationPackInstallState.targetLanguage) }
+        let readiness: SubtitleTranslationReadiness?
+        if let pair { readiness = await runtime.readiness(pair) } else { readiness = nil }
+        return SubtitleRouteLanguage.zhHans.rows(pair: pair, readiness: readiness,
+                                                 apiConfigured: configuredService?.isCloud == true)
+    }
 }
 
 public struct StreamEntry: Codable, Identifiable, Equatable, Sendable {

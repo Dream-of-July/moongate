@@ -27,6 +27,9 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public var translationProvider: TranslationProvider
     /// 翻译引擎。兼容 API 引擎继续使用旧 provider/base/model/token 字段；Apple 引擎的运行 readiness 另行判断。
     public var translationEngine: TranslationEngine
+    // Keep the existing engine field readable as system translation by older
+    // versions. Never reinterpret the retired appleFoundationOnDevice value.
+    public var localSubtitleSelection: LocalSubtitleSelection?
     /// 翻译服务地址（官方 API 或企业网关），不含 /v1/messages 或 /v1/responses 路径
     public var translationBaseURL: String
     /// 模型名，例如 "claude-haiku-4-5" 或网关侧的模型标识
@@ -367,6 +370,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
     // MARK: 读写
 
     private enum CodingKeys: String, CodingKey {
+        case localSubtitleSelection, deferredSubtitlePlanning
         case translationProvider, translationEngine, translationBaseURL, translationModel, translationAuthToken, subtitleStyle, subtitleFontScale, subtitlePosition, subtitleColor, maxBurnHeight
         case maxConcurrentDownloads, maxConcurrentBurns
         case aiEngine, aiBaseURL, aiModel, aiAuthToken, translationFollowsDefault
@@ -417,6 +421,12 @@ public struct AppSettings: Codable, Sendable, Equatable {
         )
         aiAuthToken = try c.decodeIfPresent(String.self, forKey: .aiAuthToken) ?? translationAuthToken
         translationFollowsDefault = try c.decodeIfPresent(Bool.self, forKey: .translationFollowsDefault) ?? true
+
+        if !translationFollowsDefault, rawEngine == TranslationEngine.appleTranslationLowLatency.rawValue,
+           let selection = try? c.decode(LocalSubtitleSelection.self, forKey: .localSubtitleSelection),
+           selection.preference != .configuredAPI {
+            localSubtitleSelection = selection
+        }
 
         // 总结配置：缺省跟随默认；单独覆盖槽缺省用默认 AI 配置播种。
         // 已移除的引擎里有一个（本机 Apple Intelligence）能生成文字，换成系统翻译后就不能了。
@@ -491,9 +501,11 @@ public struct AppSettings: Codable, Sendable, Equatable {
         onboardingCompleted = try c.decodeIfPresent(Bool.self, forKey: .onboardingCompleted) ?? false
         // 翻译规划靠总结模型写字；模型随已移除的引擎一起没了时，退回普通翻译，
         // 不让每次翻译都因为「规划需要总结模型」而失败。
+        let planningKey: CodingKeys = localSubtitleSelection?.bypassesPlanner == true
+            ? .deferredSubtitlePlanning : .smartTranslationPromptsEnabled
         smartTranslationPromptsEnabled = summaryLostTextGeneration
             ? false
-            : try c.decodeIfPresent(Bool.self, forKey: .smartTranslationPromptsEnabled) ?? false
+            : try c.decodeIfPresent(Bool.self, forKey: planningKey) ?? false
         localASREnabled = try c.decodeIfPresent(Bool.self, forKey: .localASREnabled) ?? false
         localASRRuntimePath = Self.normalizedSingleLineField(
             try c.decodeIfPresent(String.self, forKey: .localASRRuntimePath) ?? ""
@@ -553,6 +565,9 @@ public struct AppSettings: Codable, Sendable, Equatable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(translationProvider.rawValue, forKey: .translationProvider)
         try c.encode(translationEngine.rawValue, forKey: .translationEngine)
+        if !translationFollowsDefault, translationEngine == .appleTranslationLowLatency {
+            try c.encodeIfPresent(localSubtitleSelection, forKey: .localSubtitleSelection)
+        }
         try c.encode(Self.normalizedSingleLineField(translationBaseURL), forKey: .translationBaseURL)
         try c.encode(Self.normalizedSingleLineField(translationModel), forKey: .translationModel)
         try c.encode(translationAuthToken, forKey: .translationAuthToken)
@@ -592,7 +607,12 @@ public struct AppSettings: Codable, Sendable, Equatable {
         try c.encode(subtitleRecognitionMode, forKey: .subtitleRecognitionMode)
         try c.encode(localRecognitionQuality, forKey: .localRecognitionQuality)
         try c.encode(onboardingCompleted, forKey: .onboardingCompleted)
-        try c.encode(smartTranslationPromptsEnabled, forKey: .smartTranslationPromptsEnabled)
+        // Older versions see system translation. Do not let them implicitly
+        // send this edition to an independently configured API for planning.
+        if usesOnDeviceSubtitlePipeline {
+            try c.encode(smartTranslationPromptsEnabled, forKey: .deferredSubtitlePlanning)
+        }
+        try c.encode(!usesOnDeviceSubtitlePipeline && smartTranslationPromptsEnabled, forKey: .smartTranslationPromptsEnabled)
         try c.encode(localASREnabled, forKey: .localASREnabled)
         try c.encode(Self.normalizedSingleLineField(localASRRuntimePath), forKey: .localASRRuntimePath)
         try c.encode(Self.normalizedSingleLineField(localASRModelPath), forKey: .localASRModelPath)
@@ -1079,6 +1099,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
                 : TranslationReadiness(issues: [CoreL10n.issue(.needsConfiguration)])
         case .appleTranslationLowLatency:
             var issues = [CoreL10n.issue(.needsRuntimeVerification)]
+            if usesOnDeviceSubtitlePipeline { return TranslationReadiness(issues: issues) }
             if context.targetLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 issues.append(CoreL10n.issue(.unsupportedLanguagePair))
             } else {
@@ -1096,7 +1117,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
             engine: effectiveTranslationConfig.engine,
             context: context,
             isCloudConfigurationComplete: isTranslationConfigured,
-            fallbackReadiness: translationReadiness(context: context)
+            fallbackReadiness: translationReadiness(context: context),
+            preference: subtitleTranslationPreference
         ))
     }
 

@@ -18,9 +18,8 @@ let package = Package(
         .package(url: "https://github.com/n0-computer/iroh-ffi", exact: "1.2.0"),
     ],
     targets: [
-        .target(name: "MoongateStream"),
+        .target(name: "MoongateStream", dependencies: ["MoongateSubtitleTranslation"]),
         .testTarget(name: "MoongateStreamTests", dependencies: ["MoongateStream"]),
-        // Shared subtitle policy only. Existing products do not link or call it.
         .target(name: "MoongateSubtitleTranslation"),
         .testTarget(name: "MoongateSubtitleTranslationTests", dependencies: ["MoongateSubtitleTranslation"]),
         // Foundation only: messages, framing, pairing, playback and resume
