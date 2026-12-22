@@ -223,13 +223,8 @@ struct CoverBottomEdge<Controls: View>: View {
         case .none:
             EmptyView()
         case .watched(let fraction):
-            // As on Apple TV: a small Play, how far the video was watched
-            // as a thin white line, and how much is left at its end.
+            // The strip is progress, not an action. The hover row owns Play.
             HStack(spacing: Spacing.sm) {
-                Image(systemName: "play.fill")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.6), radius: 2)
                 WatchedProgressLine(fraction: fraction)
                 if let timeLeft {
                     Text(timeLeft)
@@ -241,8 +236,7 @@ struct CoverBottomEdge<Controls: View>: View {
                         .shadow(color: .black.opacity(0.6), radius: 2)
                 }
             }
-            // The Play and the words centre on the line and leave its row
-            // the line's height: the line stays where it always was.
+            // Keep the remaining time centred on the line without raising it.
             .frame(height: WatchedProgressLine.height)
             .padding(.horizontal, Spacing.md)
             .accessibilityHidden(true)
