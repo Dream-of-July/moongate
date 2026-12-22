@@ -873,6 +873,7 @@ public enum L {
         public static let openRecognitionSettings = "L.Import.OpenRecognitionSettings"
         public static let rejectedOne = "L.Import.RejectedOne"
         public static let rejectedSeveral = "L.Import.RejectedSeveral"
+        public static let failed = "L.Import.Failed"
         public static let receiptMixed = "L.Import.ReceiptMixed"
         public static let receiptAllFailed = "L.Import.ReceiptAllFailed"
         public static let receiptDetails = "L.Import.ReceiptDetails"
