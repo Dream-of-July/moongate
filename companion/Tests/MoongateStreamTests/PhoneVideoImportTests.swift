@@ -190,7 +190,9 @@ import XCTest
         XCTAssertTrue(host.uploads.isEmpty)
         XCTAssertEqual(job.state, .failed(.pairingChanged))
         host.onCopy = nil
+        job.location = .cloud
         job.retry(at: .mac)
+        XCTAssertEqual(job.location, .cloud)
         await job.worker?.value
         XCTAssertEqual(host.uploads.count, 1)
         XCTAssertEqual(host.copies, 1)

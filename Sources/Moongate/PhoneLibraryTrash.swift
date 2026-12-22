@@ -14,6 +14,10 @@ enum PhoneLibraryTrash {
         path.hasPrefix("/var/") || path.hasPrefix("/tmp/") ? "/private" + path : path
     }
 
+    private static let rewrittenInPlace: Set<LibraryArtifactRole> = [
+        .sourceSubtitle, .translatedSubtitle, .subtitleDocument, .screenText
+    ]
+
     private struct Identity: Hashable {
         let device: dev_t
         let inode: ino_t
@@ -75,6 +79,11 @@ enum PhoneLibraryTrash {
                 guard info.st_mode & S_IFMT == S_IFREG, EmptyFolderCleanup.realPath(file.path) == physical(file.path),
                       let identity = Identity(file) else { throw Problem.unsafe }
                 guard !protected.contains(identity) else { continue }
+                files[file] = identity
+                folders.formUnion(EmptyFolderCleanup.candidates(for: [file], root: root))
+                // Editing or retiming rewrites these in place and leaves the
+                // recorded size and date as they were.
+                guard !rewrittenInPlace.contains(artifact.role) else { continue }
                 // A file replaced at the recorded path no longer belongs to
                 // this record. Library timestamps are compared at ms precision.
                 let modified = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9
@@ -82,8 +91,6 @@ enum PhoneLibraryTrash {
                 if let date = artifact.modifiedAt, abs(date.timeIntervalSince1970 - modified) >= 0.001 {
                     throw Problem.unsafe
                 }
-                files[file] = identity
-                folders.formUnion(EmptyFolderCleanup.candidates(for: [file], root: root))
             }
         }
 
@@ -97,14 +104,15 @@ enum PhoneLibraryTrash {
         guard outcome.failed.isEmpty else { throw Problem.partial }
 
         // The desktop cleanup uses rmdir. Here the directory itself must go
-        // through the injected Trash operation, and only if actually empty.
+        // through the injected Trash operation, and only if nothing
+        // but Finder's own files is left in it.
         for folder in folders.sorted(by: { $0.path.count > $1.path.count }) {
             guard !sharedFolders.contains(folder.path.lowercased()), !allowed.contains(folder.path) else { continue }
             guard EmptyFolderCleanup.realPath(folder.path) == folder.path,
                   EmptyFolderCleanup.realPath(folder.rootPath) == folder.rootPath,
                   EmptyFolderCleanup.isStrictlyInside(folder.path, folder.rootPath),
                   let contents = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { throw Problem.partial }
-            guard contents.isEmpty else { continue }
+            guard contents.allSatisfy(EmptyFolderCleanup.finderLeftovers.contains) else { continue }
             try check()
             do { try trash(URL(fileURLWithPath: folder.path, isDirectory: true)) }
             catch { throw Problem.partial }

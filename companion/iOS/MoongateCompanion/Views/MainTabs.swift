@@ -206,6 +206,7 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
                 if open { importBeforeAdd = model.videoImport.run }
                 else if importBeforeAdd != model.videoImport.run { showingActivity = true }
             }
+            .modifier(ImportStaysAwake(busy: model.videoImport.busy))
             .sheet(isPresented: $showingActivity, onDismiss: openAddAfterActivity) {
                 ActivityView(onAdd: { addAfterActivity = true })
             }

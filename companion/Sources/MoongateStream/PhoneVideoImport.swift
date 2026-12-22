@@ -114,6 +114,9 @@ public final class PhoneVideoImport {
     private var uploadAttempt: UUID?
     private var awaitingReceipt = false
     private var original: RemoteSubtitles?
+    /// Windows this video's approved service has already answered, so a retry
+    /// after a dropped connection sends only the rest.
+    private var heard: (service: Offer.Kind, windows: [Double: [RemoteCue]])?
     @ObservationIgnored private(set) var worker: Task<Void, Never>?
 
     public init(host: any PhoneImportHost, defaults: UserDefaults = .standard,
@@ -132,6 +135,7 @@ public final class PhoneVideoImport {
         run = UUID()
         video = nil
         original = nil
+        heard = nil
         self.translation = translation
         choice = location
         route = nil
@@ -150,7 +154,7 @@ public final class PhoneVideoImport {
     /// pairing a different Mac. Never reinterpret a retry or a lost receipt.
     public func retry(at destination: PhoneImportLocation) {
         guard canRelocate else { return }
-        location = destination
+        // This video only: the choice for the next one stays as it was.
         choice = destination
         generation = host?.uploadPairing
         requestID = UUID()
@@ -263,7 +267,10 @@ public final class PhoneVideoImport {
                 return
             }
             state = .extracting(0)
-            let result = try await service.transcribe(video) { step in
+            if heard?.service != offer { heard = (offer, [:]) }
+            let result = try await service.transcribe(video, heard: heard?.windows ?? [:], keep: {
+                self.heard?.windows[$0] = $1
+            }) { step in
                 switch step {
                 case .extracting(let fraction): self.state = .extracting(fraction)
                 case .recognizing(let fraction): self.state = .recognizing(fraction)
@@ -271,6 +278,7 @@ public final class PhoneVideoImport {
             }
             try Task.checkCancellation()
             try host.save(result, for: video, replacing: nil)
+            heard = nil
         } else {
             route = .phone
             state = .transcribing(0)

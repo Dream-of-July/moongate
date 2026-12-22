@@ -548,14 +548,9 @@ final class PhoneSaver {
 
     /// The screen stays on while copying: a locked phone would stop it.
     private func holdScreenAwake(_ hold: Bool) {
-        let app = UIApplication.shared
-        if hold, !app.isIdleTimerDisabled {
-            holdsScreen = true
-            app.isIdleTimerDisabled = true
-        } else if !hold, holdsScreen {
-            holdsScreen = false
-            app.isIdleTimerDisabled = false
-        }
+        guard hold != holdsScreen else { return }
+        holdsScreen = hold
+        ScreenAwake.hold(hold)
     }
 
     /// A quick trip to another app leaves the copy going for as long as the
@@ -657,5 +652,16 @@ private final class SaveWriter: @unchecked Sendable {
             try? handle?.close()
             handle = nil
         }
+    }
+}
+
+/// A copy and an import can run at once: the screen may sleep again only when
+/// the last of them is done.
+@MainActor enum ScreenAwake {
+    private static var holders = 0
+
+    static func hold(_ on: Bool) {
+        holders = max(0, holders + (on ? 1 : -1))
+        UIApplication.shared.isIdleTimerDisabled = holders > 0
     }
 }

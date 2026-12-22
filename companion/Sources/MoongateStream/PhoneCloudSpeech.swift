@@ -45,7 +45,11 @@ public struct PhoneCloudSpeech: Sendable {
     private static let bytesPerSecond = 16_000 * 2
     private var verbose: Bool { endpoint.model.lowercased() == "whisper-1" }
 
-    func transcribe(_ video: ImportedVideo, progress: @MainActor @Sendable (Progress) -> Void) async throws -> RemoteSubtitles {
+    /// `heard` holds the windows already answered, by start time: those are
+    /// not sent, or paid for, again. `keep` gets each new one.
+    func transcribe(_ video: ImportedVideo, heard: [Double: [RemoteCue]] = [:],
+                    keep: @MainActor @Sendable (Double, [RemoteCue]) -> Void = { _, _ in },
+                    progress: @MainActor @Sendable (Progress) -> Void) async throws -> RemoteSubtitles {
         try Task.checkCancellation()
         let asset = PhoneVideoCopy.asset(video.url)
         guard let track = try? await asset.loadTracks(withMediaType: .audio).first,
@@ -69,7 +73,13 @@ public struct PhoneCloudSpeech: Sendable {
             guard video.isCurrent else { throw PhoneImportError.changed }
             let duration = Double(pcm.count) / Double(Self.bytesPerSecond)
             await progress(.recognizing(max(0, origin / video.duration)))
-            let rows = try await recognize(pcm, offset: origin, duration: duration, end: video.duration)
+            let rows: [RemoteCue]
+            if let ready = heard[origin] {
+                rows = ready
+            } else {
+                rows = try await recognize(pcm, offset: origin, duration: duration, end: video.duration)
+                await keep(origin, rows)
+            }
             for var cue in rows {
                 cue.start = max(cue.start, cues.last?.end ?? 0)
                 if cue.start < cue.end { cues.append(cue) }
@@ -160,15 +170,16 @@ public struct PhoneCloudSpeech: Sendable {
             var cues: [RemoteCue] = []
             for row in segments {
                 let text = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard row.start >= 0, row.start < duration, row.end > row.start, !text.isEmpty else {
-                    throw PhoneImportError.format
-                }
+                guard row.start >= 0, row.end >= row.start else { throw PhoneImportError.format }
+                // Blank, zero-length and past-the-end segments are ordinary
+                // near silence. One must not cost the rest of the video.
+                guard row.start < duration, row.end > row.start, !text.isEmpty else { continue }
                 let start = max(0, offset + row.start, cues.last?.end ?? 0)
                 let stop = min(end, offset + min(row.end, duration))
-                guard stop > start else { throw PhoneImportError.format }
+                guard stop > start else { continue }
                 cues.append(.init(start: start, end: stop, original: text))
             }
-            if !cues.isEmpty || reply.text?.isEmpty != false { return cues }
+            if !segments.isEmpty || reply.text?.isEmpty != false { return cues }
         }
         guard let text = reply.text?.trimmingCharacters(in: .whitespacesAndNewlines) else { throw PhoneImportError.format }
         guard !text.isEmpty else { return [] }

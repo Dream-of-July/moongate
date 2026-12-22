@@ -108,6 +108,22 @@ final class PhoneLibraryTrashTests: XCTestCase {
         }
     }
 
+    func testEditedSubtitlesAndFinderLeftoversDoNotBlockRemoval() throws {
+        try file("show/a.mp4")
+        try file("show/.DS_Store")
+        var target = try item(["show/a.mp4"])
+        for (name, role) in [("a.srt", LibraryArtifactRole.sourceSubtitle), ("a.zh.srt", .translatedSubtitle),
+                             ("a.subtitles.json", .subtitleDocument), ("a.screen.json", .screenText)] {
+            try file("show/" + name)
+            target.versions[0].artifacts.append(
+                try LibraryArtifact(role: role, relativePath: "show/" + name, size: 99, modifiedAt: .distantPast))
+        }
+        var records = LibraryEnvelope(items: [target])
+        try move(target, in: &records)
+        XCTAssertTrue(records.items.isEmpty)
+        XCTAssertEqual(Set(moved), ["a.mp4", "a.srt", "a.zh.srt", "a.subtitles.json", "a.screen.json", "show"])
+    }
+
     func testFailedFileOrFolderLeavesRecordAndReportsPartial() throws {
         for failure in ["b.mp4", "owned"] {
             let target = try item(["owned/a.mp4", "owned/b.mp4"])

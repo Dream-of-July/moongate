@@ -80,6 +80,28 @@ final class PhoneCloudSpeechTests: XCTestCase {
         XCTAssertEqual(rows, [.init(start: 62.25, end: 63.3, original: "a"), .init(start: 63.3, end: 63.9, original: "b")])
     }
 
+    func testUnusableSegmentsAreSkippedAndKeepTheRest() async throws {
+        let endpoint = try PhoneSpeechEndpoint(address: "https://speech.invalid", model: "whisper-1")
+        let service = PhoneCloudSpeech(endpoint: endpoint, revision: UUID()) { _ in
+            (Data(#"{"text":"a","segments":[{"start":0,"end":1,"text":"a"},{"start":1,"end":1,"text":"b"},{"start":1,"end":1.5,"text":" "},{"start":5,"end":6,"text":"c"}]}"#.utf8), 200)
+        }
+        let rows = try await service.recognize(Data(), offset: 0, duration: 2, end: 2)
+        XCTAssertEqual(rows, [.init(start: 0, end: 1, original: "a")])
+    }
+
+    func testHeardWindowsAreNotSentAgain() async throws {
+        let url = try phoneAudio(seconds: 8.25)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let stub = SpeechStub()
+        let size = Int64(try Data(contentsOf: url).count)
+        let ready = [RemoteCue(start: 0, end: 8, original: "heard")]
+        let transcript = try await stub.service().transcribe(
+            .init(id: "private", url: url, duration: 8.25, size: size), heard: [0: ready]) { _ in }
+        let calls = await stub.calls
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(transcript.cues.map(\.original), ["heard", "synthetic audio"])
+    }
+
     func testErrorCategoriesDoNotExposeResponseBodies() async throws {
         let endpoint = try PhoneSpeechEndpoint(address: "https://speech.invalid", model: "whisper-1")
         for (status, expected) in [(401, PhoneImportError.authorization), (403, .authorization), (413, .tooLarge),

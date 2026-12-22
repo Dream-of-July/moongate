@@ -402,3 +402,37 @@ extension AppModel {
         if !speech.busy, let id, speech.itemID == id { speech.dismissResult() }
     }
 }
+
+/// A locked or suspended phone would drop an upload or a recognition half way.
+/// The screen stays on while an import works, and a quick trip to another app
+/// leaves it going for as long as the system allows.
+struct ImportStaysAwake: ViewModifier {
+    let busy: Bool
+    @State private var hold = Hold()
+
+    func body(content: Content) -> some View {
+        content.onChange(of: busy, initial: true) { hold.set(busy) }
+    }
+
+    @MainActor private final class Hold {
+        private var on = false
+        private var background: UIBackgroundTaskIdentifier = .invalid
+
+        func set(_ hold: Bool) {
+            guard hold != on else { return }
+            on = hold
+            ScreenAwake.hold(hold)
+            if hold {
+                background = UIApplication.shared.beginBackgroundTask(withName: "导入视频") { [weak self] in
+                    MainActor.assumeIsolated { self?.endBackground() }
+                }
+            } else { endBackground() }
+        }
+
+        private func endBackground() {
+            guard background != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(background)
+            background = .invalid
+        }
+    }
+}
