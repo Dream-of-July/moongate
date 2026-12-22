@@ -18,7 +18,7 @@ struct AppleRuntimeReadinessEvaluator: TranslationRuntimeReadinessEvaluating {
         case let .unavailable(issue):
             let kind: TranslationReadinessIssue.Kind
             switch issue {
-            case .explicit(_, .needsLanguageDownload): kind = .needsLanguageDownload
+            case .explicit(_, .needsLanguageDownload), .automatic(.needsLanguageDownload, _): kind = .needsLanguageDownload
             case .explicit(_, .unsupportedPair): kind = .unsupportedLanguagePair
             default: kind = .needsRuntimeVerification
             }

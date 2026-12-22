@@ -119,10 +119,10 @@ final class AppRemoteBridge: RemoteAppBridge {
         } catch PhoneLibraryTrash.Problem.missing { return .missing }
         catch PhoneLibraryTrash.Problem.busy { return .busy }
         catch PhoneLibraryTrash.Problem.unsafe {
-            return .refused(.init(.refused, "无法确认文件归属，请在 Mac 上检查资料库"))
+            return .refused(.unclearOwnership)
         } catch {
             try check()
-            return .partialFailure(.init(.hostError, "部分文件或记录未能移除，请在 Mac 上检查"))
+            return .partialFailure(.partlyRemoved)
         }
     }
 
@@ -142,11 +142,11 @@ final class AppRemoteBridge: RemoteAppBridge {
         model.hydrateCredentials()
         let remembered = AddOptions.load(from: defaults, settings: model.settings)
         guard let recognition = workspace.importRecognition else {
-            throw HostTransferFailure(.refused, "请先在 Mac 上设置字幕识别")
+            throw HostTransferFailure.recognitionNotSetUp
         }
         let choice: AddChoice = remembered.burnsIn ? .burnIn : .subtitleFile
         guard var configuration = remembered.configuration(for: choice, settings: model.settings) else {
-            throw HostTransferFailure(.refused, "Mac 现在无法处理这个视频")
+            throw HostTransferFailure.cannotProcess
         }
         configuration.subtitleSourcePolicy = recognition == .cloudASR ? .cloudASR : .forceLocalASR
         let run = plan(for: configuration)
@@ -165,7 +165,7 @@ final class AppRemoteBridge: RemoteAppBridge {
         guard workspace.accessProblem == nil, root == model.downloadsFolderForNewWork().folder.standardizedFileURL,
               EmptyFolderCleanup.realPath(root.path) == root.path, EmptyFolderCleanup.realPath(file.path) == file.path,
               EmptyFolderCleanup.isStrictlyInside(file.path, root.path) else {
-            throw HostTransferFailure(.refused, "Mac 上的导入目录已更改，请重新上传")
+            throw HostTransferFailure.folderChanged
         }
         let configuration = try uploadConfiguration(upload)
         let settings = model.settings

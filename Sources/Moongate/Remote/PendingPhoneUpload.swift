@@ -43,12 +43,12 @@ struct PendingPhoneUpload: Codable {
         try JSONEncoder().encode(self).write(to: journal(store), options: .atomic)
         guard mkdir(folder.path, 0o700) == 0 else {
             finish(store)
-            throw HostTransferFailure(.hostError, "Mac 无法创建视频目录")
+            throw HostTransferFailure.cannotCreateFolder
         }
         guard renamex_np(file.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
             rmdir(folder.path)
             finish(store)
-            throw HostTransferFailure(.hostError, "Mac 无法保存视频")
+            throw HostTransferFailure.cannotSave
         }
     }
 

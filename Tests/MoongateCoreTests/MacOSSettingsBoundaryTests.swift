@@ -204,21 +204,38 @@ final class MacOSSettingsBoundaryTests: XCTestCase {
         XCTAssertTrue(source.contains("Label(localizer.t(L.Settings.translationService)"))
         XCTAssertTrue(source.contains("ForEach(offeredTranslationProviders)"))
 
-        // 可选项只有三种；Apple PCC / Cloud Pro 这类在这台 Mac 上永远就绪不了的引擎不在其中。
+        // 本机三种（自动、系统翻译、Apple Intelligence）加两种 API；Apple PCC / Cloud Pro 这类在这台 Mac 上永远就绪不了的引擎不在其中。
         let provider = try XCTUnwrap(section(in: source, from: "enum SettingsTranslationProvider", to: "var id: String"))
-        XCTAssertTrue(provider.contains("case apple"))
+        XCTAssertTrue(provider.contains("case automatic\n"))
+        XCTAssertTrue(provider.contains("case apple\n"))
+        XCTAssertTrue(provider.contains("case appleIntelligence\n"))
         XCTAssertTrue(provider.contains("case anthropic"))
         XCTAssertTrue(provider.contains("case openAI"))
         XCTAssertFalse(provider.localizedCaseInsensitiveContains("pcc"))
         XCTAssertFalse(provider.localizedCaseInsensitiveContains("cloudPro"))
 
-        // 系统翻译在本 App 支持的每个系统（macOS 26 起）上都有，所以三种服务总是全部列出。
-        XCTAssertEqual(SettingsTranslationProvider.offered, [.apple, .anthropic, .openAI])
+        // 总是全部列出，能不能用由状态行说明。
+        XCTAssertEqual(SettingsTranslationProvider.offered, [.automatic, .apple, .appleIntelligence, .anthropic, .openAI])
 
-        // 选系统翻译只写入系统翻译引擎，从不写入 PCC / Cloud Pro。
+        // 选本机翻译只写入系统翻译引擎和本机路线，从不写入 PCC / Cloud Pro，也不动已填的 API 服务。
+        for provider in [SettingsTranslationProvider.automatic, .apple, .appleIntelligence] {
+            var settings = AppSettings()
+            settings.aiEngine = .openAICompatible
+            settings.aiBaseURL = "https://api.example/v1"
+            settings.aiModel = "m"
+            settings.aiAuthToken = "test"
+            let before = LLMEndpointConfig(engine: settings.aiEngine, baseURL: settings.aiBaseURL,
+                                           model: settings.aiModel, authToken: settings.aiAuthToken)
+            let preference = try XCTUnwrap(provider.localPreference)
+            XCTAssertTrue(settings.selectSubtitleTranslation(preference))
+            XCTAssertEqual(settings.effectiveTranslationConfig.engine, .appleTranslationLowLatency)
+            XCTAssertEqual(SettingsTranslationProvider(localPreference: settings.subtitleTranslationPreference), provider)
+            XCTAssertEqual(LLMEndpointConfig(engine: settings.aiEngine, baseURL: settings.aiBaseURL,
+                                             model: settings.aiModel, authToken: settings.aiAuthToken), before)
+        }
         let select = try XCTUnwrap(body(of: "selectTranslationProvider", in: source))
-        XCTAssertTrue(select.contains("Self.preferredSystemTranslationEngine"))
-        XCTAssertTrue(source.contains("preferredSystemTranslationEngine: TranslationEngine = .appleTranslationLowLatency"))
+        XCTAssertTrue(select.contains("draft.selectSubtitleTranslation(preference)"))
+        XCTAssertTrue(select.contains("draft.localSubtitleSelection = nil"), "换成 API 服务后不留本机路线")
         XCTAssertFalse(select.contains("appleFoundation"))
 
         // 系统翻译的就绪状态来自真实检测，不是写死的「可用」。

@@ -280,6 +280,18 @@ public enum HostReprocessOutcome: Sendable, Equatable {
     case refused(HostReprocessRefusal)
 }
 
+/// Why the Mac did not remove or take a video, said to the phone in its
+/// language (Chinese), with what to do about it.
+extension RemoteFailure {
+    public static let unclearOwnership = Self(.refused, "无法确认文件归属，请在 Mac 上检查资料库")
+    public static let partlyRemoved = Self(.hostError, "部分文件或记录未能移除，请在 Mac 上检查")
+    public static let recognitionNotSetUp = Self(.refused, "请先在 Mac 上设置字幕识别")
+    public static let cannotProcess = Self(.refused, "Mac 现在无法处理这个视频")
+    public static let folderChanged = Self(.refused, "Mac 上的导入目录已更改，请重新上传")
+    public static let cannotCreateFolder = Self(.hostError, "Mac 无法创建视频目录")
+    public static let cannotSave = Self(.hostError, "Mac 无法保存视频")
+}
+
 /// Why the Mac does not start a new pass the phone asked for. Each is said
 /// to the phone in its language (Chinese), with what to do about it.
 public enum HostReprocessRefusal: Sendable, Equatable {

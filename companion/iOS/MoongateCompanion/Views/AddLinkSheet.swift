@@ -25,6 +25,7 @@ struct AddLinkSheet: View {
     @State private var settings = false
     @State private var savedEndpoint: SubtitleEndpoint?
     private var hasKey: Bool { savedEndpoint != nil }
+    private static let onThisPhone: [StreamTranslation] = [.original, .automatic, .local, .appleIntelligence]
     private var saving: Bool { saveVideo ?? model.can(.add) }
     @State private var parsed = ParsedText()
     @FocusState private var editing: Bool
@@ -151,8 +152,9 @@ struct AddLinkSheet: View {
                 }
                 if !saving {
                     Picker("实时字幕", selection: $translation) {
-                        ForEach(StreamTranslation.allCases, id: \.self) { method in
-                            Text(method.rawValue).tag(method)
+                        ForEach(Self.onThisPhone, id: \.self) { Text($0.rawValue).tag($0) }
+                        Section("API 服务") {
+                            ForEach(StreamTranslation.allCases.filter(\.isCloud), id: \.self) { Text($0.rawValue).tag($0) }
                         }
                     }
                     if translation.isCloud {
@@ -164,8 +166,10 @@ struct AddLinkSheet: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(model.can(.add) ? "只保存链接。" : "在线播，下载需连接 Mac。")
                         if translation.isCloud, let savedEndpoint {
-                            Text("确认后将分批发送字幕到 \(savedEndpoint.origin)，可能收费。每次播放最多 600 次请求。")
-                        } else if translation == .local {
+                            Text("确认后将分批发送字幕到 \(savedEndpoint.origin)，可能产生费用。每次播放最多 600 次请求。")
+                        } else if translation == .automatic {
+                            Text("用本机可用的翻译，不会调用 API。网页视频请先开启网站字幕。")
+                        } else if translation == .local || translation == .appleIntelligence {
                             Text("在本机翻译为中文。网页视频请先开启网站字幕。")
                         }
                     }
