@@ -15,6 +15,8 @@ struct CoverList: View {
     var pendingSelection: Binding<Set<UUID>> = .constant([])
     /// Opens a pending row; false when the id is not one of them.
     var openPending: (UUID) -> Bool = { _ in false }
+    /// What the library search found in each video's subtitles.
+    var matches: [UUID: SubtitleSearchMatch] = [:]
     @EnvironmentObject private var localizer: Localizer
     @State private var typing = TypeSelection()
     /// Quick Look, the same as the grid's.
@@ -80,10 +82,15 @@ struct CoverList: View {
                         .frame(width: Thumbnail.rowWidth, height: Thumbnail.rowHeight)
                         .clipShape(.rect(cornerRadius: Radius.thumbnailRow, style: .continuous))
                         .accessibilityHidden(true)
-                    Text(card.title)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(card.linkHelp)
+                    VStack(alignment: .leading, spacing: Spacing.xxs) {
+                        Text(card.title)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(card.linkHelp)
+                        if let match = matches[card.id] {
+                            SubtitleMatchButton(match: match) { browse.openSubtitleMatch(match) }
+                        }
+                    }
                     if card.isPinned {
                         Image(systemName: "pin.fill")
                             .font(.caption)
@@ -96,6 +103,11 @@ struct CoverList: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(BrowseAccessibility.coverLabel(card))
                 .accessibilityValue(BrowseAccessibility.coverValue(card, localizer: localizer))
+                .accessibilityActions {
+                    if let match = matches[card.id] {
+                        Button(match.accessibilityLabel(localizer: localizer)) { browse.openSubtitleMatch(match) }
+                    }
+                }
             }
             .width(min: 220, ideal: 420)
             TableColumn(localizer.t(L.Library.columnStatus)) { card in
@@ -169,6 +181,14 @@ struct CoverList: View {
             default:
                 return .ignored
             }
+        }
+        if modifiers == .option, press.key == .return {
+            if browse.selection.count == 1, let id = browse.selection.first, let match = matches[id] {
+                browse.openSubtitleMatch(match)
+            } else {
+                NSSound.beep()
+            }
+            return .handled
         }
         guard modifiers.isEmpty || modifiers == .shift else { return .ignored }
         let now = Date()

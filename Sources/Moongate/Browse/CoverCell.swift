@@ -18,6 +18,12 @@ struct CoverCell<Controls: View>: View {
     /// the foot of the picture. Everywhere else the picture and the title
     /// are enough, and the video's page has the rest.
     var showsProgress = false
+    /// While searching: the line that was found, in place of where the video
+    /// came from. A click on it plays from there; the cover still resumes.
+    var match: SubtitleSearchMatch? = nil
+    var openMatch: (SubtitleSearchMatch) -> Void = { _ in }
+    /// Where that line sits in the cell, so the grid lets clicks through to it.
+    var matchFrameChanged: (CGRect) -> Void = { _ in }
     @ViewBuilder let controls: Controls
 
     @EnvironmentObject private var localizer: Localizer
@@ -88,7 +94,12 @@ struct CoverCell<Controls: View>: View {
 
     @ViewBuilder
     private var statusLine: some View {
-        if showsDoneStatus || !card.status.isComplete { statusLabel }
+        if let match {
+            SubtitleMatchButton(match: match) { openMatch(match) }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { matchFrameChanged($0) }
+        } else if showsDoneStatus || !card.status.isComplete {
+            statusLabel
+        }
     }
 
     @ViewBuilder
@@ -123,8 +134,46 @@ extension CoverCell where Controls == EmptyView {
     /// and one of status (11 pt), with a little to spare.
     static func height(forWidth width: CGFloat) -> CGFloat { (width * 9 / 16).rounded() + 66 }
 
-    init(card: ItemCard, isSelected: Bool, isEmphasized: Bool) {
-        self.init(card: card, isSelected: isSelected, isEmphasized: isEmphasized) { EmptyView() }
+    init(
+        card: ItemCard, isSelected: Bool, isEmphasized: Bool, match: SubtitleSearchMatch? = nil,
+        openMatch: @escaping (SubtitleSearchMatch) -> Void = { _ in },
+        matchFrameChanged: @escaping (CGRect) -> Void = { _ in }
+    ) {
+        self.init(
+            card: card, isSelected: isSelected, isEmphasized: isEmphasized, match: match,
+            openMatch: openMatch, matchFrameChanged: matchFrameChanged
+        ) { EmptyView() }
+    }
+}
+
+/// The subtitle line a search found, after its time. One line, the height of
+/// the status it stands in for, so a row of covers stays level.
+struct SubtitleMatchButton: View {
+    let match: SubtitleSearchMatch
+    let action: () -> Void
+    @EnvironmentObject private var localizer: Localizer
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Spacing.sm) {
+                Text(match.formattedTime)
+                    .monospacedDigit()
+                    .fixedSize()
+                    .foregroundStyle(Color.accentColor)
+                Text(match.text.split(whereSeparator: \.isNewline).joined(separator: " "))
+                    .truncationMode(.tail)
+                    .underline(isHovered)
+                    .foregroundStyle(isHovered ? .primary : .secondary)
+            }
+            .font(.subheadline)
+            .lineLimit(1)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(match.accessibilityLabel(localizer: localizer))
+        .accessibilityLabel(match.accessibilityLabel(localizer: localizer))
     }
 }
 

@@ -472,6 +472,8 @@ struct BrowseShell: View {
                 open: { id in
                     if let entry = adds.entry(id) { openPendingAdd(entry) } else { browse.activate(id) }
                 },
+                matches: workspace.subtitleMatches,
+                openMatch: { browse.openSubtitleMatch($0) },
                 remove: { trashSelected(browse) },
                 paste: pasteLinks,
                 fileURL: { adds.contains($0) ? nil : browse.fileURL(for: $0) },
@@ -497,7 +499,8 @@ struct BrowseShell: View {
                     guard let entry = adds.entry(id) else { return false }
                     openPendingAdd(entry)
                     return true
-                }
+                },
+                matches: workspace.subtitleMatches
             )
         }
     }
@@ -650,6 +653,11 @@ struct BrowseShell: View {
                 Button(localizer.t(L.Library.startAll)) { workspace.startAllWaitingTasks() }
             }
         } else {
+            if ids.count == 1, !showsHome, let id = ids.first, let match = workspace.subtitleMatches[id] {
+                Button(match.accessibilityLabel(localizer: localizer)) { browse.openSubtitleMatch(match) }
+                    .keyboardShortcut(.return, modifiers: .option)
+                Divider()
+            }
             BrowseItemMenu(
                 actions: browse.itemActions(for: ids),
                 componentsOutdated: { workspace.componentsAreOutdated(for: $0) },
