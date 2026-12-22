@@ -185,14 +185,112 @@ final class SettingsLayoutTests: XCTestCase {
         XCTAssertTrue(workspace.contains("model.showMainWindowWarning = { [weak self] message in"))
     }
 
-    /// Switching pages clears the bar first and saves second, so a save that fails on the
-    /// switch itself is still said.
-    func testSwitchingPagesKeepsAFailureOfTheSaveItMakes() throws {
+    func testFailedSettingsDraftReopensAndRetriesWithoutLoadingRealSettings() throws {
+        let original = AppSettings()
+        var recovery = SettingsDraftRecovery()
+        var candidate = original
+        candidate.lyricsReferenceEnabled.toggle()
+        var stored = original
+        var attempts = 0
+        func write(_ value: AppSettings) throws {
+            attempts += 1
+            if attempts == 1 { throw CocoaError(.fileWriteUnknown) }
+            stored = value
+        }
+
+        // First Settings window closes as the write fails. A fresh window reads
+        // only the held in-memory editor value; opening does not call the writer.
+        XCTAssertThrowsError(try recovery.save(candidate, current: original, write: write).get())
+        XCTAssertEqual(stored, original)
+        XCTAssertTrue(recovery.hasFailure)
+        let reopened = recovery.editorValue(current: original)
+        XCTAssertEqual(reopened, candidate)
+        XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(try recovery.save(reopened, current: original, write: write).get(), candidate)
+        XCTAssertEqual(stored, candidate)
+        XCTAssertFalse(recovery.hasFailure)
+        XCTAssertNil(try recovery.save(candidate, current: candidate, write: write).get())
+        XCTAssertEqual(attempts, 2, "Unchanged correct state need not touch storage")
+    }
+
+    func testFailedDraftKeepsOnlyDirtyFieldsWhenExternalSettingsChange() throws {
+        let original = AppSettings()
+        var candidate = original
+        candidate.lyricsReferenceEnabled.toggle()
+        candidate.cloudASRAuthToken = "synthetic-test-value"
+        var recovery = SettingsDraftRecovery()
+        XCTAssertThrowsError(try recovery.save(candidate, current: original) { _ in
+            throw CocoaError(.fileWriteUnknown)
+        }.get())
+        var external = original
+        external.completionSoundEnabled.toggle()
+        external.lastSubtitleMode = "synthetic-new-default"
+        external.translationAuthToken = "synthetic-external-value"
+        var expected = candidate
+        expected.completionSoundEnabled = external.completionSoundEnabled
+        expected.lastSubtitleMode = external.lastSubtitleMode
+        expected.translationAuthToken = external.translationAuthToken
+        XCTAssertEqual(recovery.editorValue(current: external), expected)
+
+        XCTAssertThrowsError(try recovery.save(expected, current: external) { _ in
+            throw CocoaError(.fileWriteUnknown)
+        }.get())
+        XCTAssertTrue(recovery.hasFailure)
+        // Even if the running model now equals a previously failed draft,
+        // explicitly retry its write once instead of returning a false success.
+        var writes = 0
+        XCTAssertEqual(try recovery.save(expected, current: expected) { _ in writes += 1 }.get(), expected)
+        XCTAssertEqual(writes, 1)
+        XCTAssertFalse(recovery.hasFailure)
+    }
+
+    func testDiscardClearsOnlyHeldDraft() throws {
+        let original = AppSettings()
+        var edited = original
+        edited.lyricsReferenceEnabled.toggle()
+        var recovery = SettingsDraftRecovery()
+        XCTAssertThrowsError(try recovery.save(edited, current: original) { _ in
+            throw CocoaError(.fileWriteUnknown)
+        }.get())
+        recovery.discard()
+        XCTAssertFalse(recovery.hasFailure)
+        XCTAssertEqual(recovery.editorValue(current: original), original)
+        XCTAssertNil(try recovery.save(original, current: original) { _ in
+            XCTFail("Discard and unchanged reopen do not write")
+        }.get())
+    }
+
+    /// Future settings must not silently revert after a failed draft's retry.
+    func testDraftRebaseCoversEveryStoredSettingsField() {
+        let rebase = settingsSource("SettingsDraftCoordinator.swift")
+        for name in Mirror(reflecting: AppSettings()).children.compactMap(\.label) {
+            XCTAssertTrue(rebase.contains("retainDraftEdit(\\.\(name))"), name)
+        }
+    }
+
+    /// Tabs may clear unrelated notices but never an unresolved draft. A credential
+    /// commit requested by the transition can still fail and show Retry.
+    func testSwitchingPagesKeepsAnUnresolvedDraftActionable() throws {
         let view = settingsSource("SettingsView.swift")
         let handler = try XCTUnwrap(view.components(separatedBy: ".onChange(of: selectedPane) {").dropFirst().first)
-        let clear = try XCTUnwrap(handler.range(of: "model.settingsNotice = nil"))
-        let commit = try XCTUnwrap(handler.range(of: "commitDraftImmediately()"))
+        let clear = try XCTUnwrap(handler.range(of: "if !draftSaveFailed { model.settingsNotice = nil }"))
+        let commit = try XCTUnwrap(handler.range(of: "commitDraftOnNavigation()"))
         XCTAssertLessThan(clear.lowerBound, commit.lowerBound)
+        let bar = view.components(separatedBy: "private var settingsNoticeBar").last ?? ""
+        XCTAssertTrue(bar.contains("draftSaveFailed ? localizer.t(L.Settings.saveFailed)"))
+        XCTAssertTrue(bar.contains("Button(localizer.t(L.Common.retry)) { _ = commitDraftImmediately() }"))
+        XCTAssertTrue(bar.contains("Button(localizer.t(L.Settings.discardDraft), role: .destructive)"))
+        XCTAssertTrue(view.contains("model.settingsDraftRecovery.editorValue(current: draftBaseline)"))
+        XCTAssertTrue(view.contains("if draftSaveFailed, candidateDraft(draft, onto: live) == held { return }"))
+        XCTAssertTrue(view.contains("commitOnNavigation(hasFailedDraft: draftSaveFailed)"))
+        let services = settingsSource("SettingsComponents.swift")
+        let serviceFocus = try XCTUnwrap(services.components(separatedBy: ".onChange(of: authTokenFocused) {").dropFirst().first)
+        XCTAssertTrue(serviceFocus.prefix(200).contains("commitDraftOnFocusLoss()"))
+        XCTAssertTrue(settingsSource("SettingsTranslationPane.swift").contains("commitDraftOnFocusLoss: commitDraftOnNavigation"))
+        let recognition = settingsSource("SettingsRecognitionPane.swift")
+        let cloudFocus = try XCTUnwrap(recognition.components(separatedBy: ".onChange(of: cloudASRAuthTokenFocused) {").dropFirst().first)
+        XCTAssertTrue(cloudFocus.prefix(200).contains("commitDraftOnNavigation()"))
+        XCTAssertTrue(recognition.contains(".onSubmit { _ = commitDraftImmediately() }"))
     }
 
     /// The task's recognition sheet is on the main window; Settings may be closed, so a

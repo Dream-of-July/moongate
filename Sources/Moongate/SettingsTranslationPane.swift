@@ -224,7 +224,8 @@ extension SettingsView {
             resetToken: "main." + draft.aiEngine.rawValue,
             // 检查连接只针对正在编辑的这一组，不会用到另外两组的地址或密钥。
             settingsForRequest: { requestSettings(for: .main) },
-            commitDraft: commitDraftImmediately
+            commitDraft: commitDraftImmediately,
+            commitDraftOnFocusLoss: commitDraftOnNavigation
         )
     }
 
@@ -237,7 +238,8 @@ extension SettingsView {
             baseURLPrompt: baseURLPrompt(for: draft.translationEngine),
             resetToken: "translation." + draft.translationEngine.rawValue,
             settingsForRequest: { requestSettings(for: .translation) },
-            commitDraft: commitDraftImmediately
+            commitDraft: commitDraftImmediately,
+            commitDraftOnFocusLoss: commitDraftOnNavigation
         )
     }
 
