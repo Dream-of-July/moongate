@@ -1,5 +1,6 @@
 import AVFoundation
 import MoongateRemoteCore
+import MoongateStream
 import PhoneWhisper
 import SwiftUI
 
@@ -94,8 +95,16 @@ final class SpeechJobs {
     private struct ModelIssue {
         let model: SpeechModel
         let message: String
+        var isInstallFailure = true
     }
     private var modelIssue: ModelIssue?
+
+    var failedInstall: SpeechModel? { modelIssue?.isInstallFailure == true ? modelIssue?.model : nil }
+
+    func readiness(of model: SpeechModel, language: String) -> SpeechRecognizerStatus {
+        .whisper(installed: installed.contains(model), downloading: downloading == model,
+                 failed: failedInstall == model, supportsLanguage: model != .english || language.hasPrefix("en"))
+    }
 
     func modelError(for model: SpeechModel) -> String? {
         modelIssue?.model == model ? modelIssue?.message : nil
@@ -215,7 +224,7 @@ final class SpeechJobs {
             if modelIssue?.model == model { modelIssue = nil }
             if pendingVideo?.model == model || !failed { dismissResult() }
         } catch {
-            modelIssue = ModelIssue(model: model, message: "移除失败，请重试。")
+            modelIssue = ModelIssue(model: model, message: "移除失败，请重试。", isInstallFailure: false)
         }
     }
 
