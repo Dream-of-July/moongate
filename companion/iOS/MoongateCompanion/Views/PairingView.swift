@@ -53,6 +53,8 @@ struct PairingView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .onAppear { model.setInlinePairingVisible(true) }
+        .onDisappear { model.setInlinePairingVisible(false) }
         .task { await prepareCamera() }
         .onChange(of: scenePhase) { _, phase in
             // Back from Settings with the camera switched on.

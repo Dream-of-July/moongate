@@ -3,6 +3,7 @@ import SwiftUI
 
 struct WelcomeGuide: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppModel.self) private var model
     let add: (() -> Void)?
 
     var body: some View {
@@ -31,6 +32,14 @@ struct WelcomeGuide: View {
                 .padding(.horizontal, 28)
                 .padding(.top, 20)
                 .frame(maxWidth: .infinity)
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if add != nil, let notice = model.externalFirstPairingFeedback.welcomeNotice {
+                    ExternalFirstPairingNotice(notice: notice, onWelcome: true)
+                        .id(notice.id)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 8)
+                }
             }
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 14) {
