@@ -54,6 +54,23 @@ final class StreamTranslationRouteTests: XCTestCase {
         XCTAssertEqual(stream.cues.first?.end, 10.25)
     }
 
+    /// Captions already in Chinese, whatever the script or region tag, are
+    /// shown as they are, with no translation and no "unsupported" notice.
+    @MainActor func testChineseCaptionsAreLeftAloneQuietly() async throws {
+        let looked = expectation(description: "No availability check")
+        looked.isInverted = true
+        let stream = try session(.local, runtime: .init(readiness: { pair in
+            looked.fulfill()
+            return .init(for: pair, system: .selectedStrategy(.unsupportedPair), appleIntelligence: .unsupportedPair)
+        }, engines: .init(system: { _, _ in XCTFail("Translated Chinese"); return [] },
+                          appleIntelligence: { _, _ in XCTFail("Translated Chinese"); return [] })))
+        defer { stream.stop() }
+        stream.receive("這個問題我們稍後會再詳細說明，請大家先記下來。", at: 1)
+        await fulfillment(of: [looked], timeout: 3)
+        XCTAssertEqual(stream.message, "")
+        XCTAssertNil(stream.cues.first?.translation)
+    }
+
     @MainActor func testSpeechFallbackKeepsApprovedAPIAndStopsOnFailure() async throws {
         let stream = try session(.responses, runtime: runtime)
         defer { stream.stop() }

@@ -381,7 +381,12 @@ public final class StreamSession: NSObject, AVPlayerItemLegibleOutputPushDelegat
             message = SubtitleRouteLanguage.zhHans.unknownPair
             return nil
         }
-        if pair.source == pair.target { message = ""; return nil }
+        // Any Chinese is readable here: a script or region tag is not a
+        // reason to translate, nor to say that the pair is unsupported.
+        if Locale.Language(identifier: pair.source).languageCode == Locale.Language(identifier: pair.target).languageCode {
+            message = ""
+            return nil
+        }
         return try await localRuntime.translate(input, pair: pair, preference: preference)
     }
 
