@@ -22,23 +22,30 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
     let subtitleCheckWait: Duration
     let hub = EventHub()
     let summaryJobs = SummaryJobs()
+    /// Summaries written on a phone. Asking this Mac to generate one is
+    /// separate and always needs a confirmed offer.
+    let acceptsSummaryUploads: Bool
     private let feed: ChangeFeed
     private let reindexGate = ReindexGate()
 
     @MainActor
     public convenience init(
         bridge: RemoteAppBridge, hostName: String, fileIDSalt: Data, probe: MediaProbe,
-        subtitleCheckWait: Duration = .seconds(10)
+        subtitleCheckWait: Duration = .seconds(10), acceptsSummaryRequests: Bool = false
     ) {
         self.init(bridge: bridge, hostName: hostName, fileIDSalt: fileIDSalt, probe: probe,
-                  subtitleCheckWait: subtitleCheckWait, capabilities: BetaFeatures.capabilities)
+                  subtitleCheckWait: subtitleCheckWait,
+                  capabilities: acceptsSummaryRequests ? BetaFeatures.summaryRequests : BetaFeatures.capabilities,
+                  acceptsSummaryUploads: BetaFeatures.videoSummary)
     }
 
     @MainActor
     init(
         bridge: RemoteAppBridge, hostName: String, fileIDSalt: Data, probe: MediaProbe,
-        subtitleCheckWait: Duration = .seconds(10), capabilities: Set<HostCapability>
+        subtitleCheckWait: Duration = .seconds(10), capabilities: Set<HostCapability>,
+        acceptsSummaryUploads: Bool = true
     ) {
+        self.acceptsSummaryUploads = acceptsSummaryUploads
         self.capabilities = capabilities
         self.subtitleCheckWait = subtitleCheckWait
         self.hostName = hostName

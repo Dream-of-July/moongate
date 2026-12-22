@@ -106,6 +106,9 @@ extension AppLibrarySource {
 
     public func minutes(itemID: String, action: SummaryAction, device: PairedDevice) async throws -> SummaryState {
         if case let .receive(revision, text) = action {
+            guard acceptsSummaryUploads else {
+                throw RemoteFailure(.unsupported, "这台 Mac 不接收手机上的总结")
+            }
             let snapshot = try await subtitleSnapshot(itemID: itemID)
             return try await receiveSummary(text, revision: revision, snapshot: snapshot)
         }

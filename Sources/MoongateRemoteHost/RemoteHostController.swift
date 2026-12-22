@@ -249,7 +249,8 @@ public final class RemoteHostController: ObservableObject {
             bridge: bridge,
             hostName: hostName(),
             fileIDSalt: KeychainHostStore.fileIDSalt(hostKey: key),
-            probe: MediaProbe(directory: probeDirectory)
+            probe: MediaProbe(directory: probeDirectory),
+            acceptsSummaryRequests: true
         )
         let receipts = LibraryStore.defaultDirectory.appendingPathComponent("RemoteReceipts", isDirectory: true)
         let server = makeServer(key, RemoteRequestHandler(source: source, gate: gate, receiptDirectory: receipts))

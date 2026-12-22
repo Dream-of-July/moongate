@@ -70,7 +70,7 @@ public enum SavedSummaryLookup {
         /// Neither the legacy Mac response nor the existing phone caches bind
         /// an archive to a playable file. A matching caption hash is insufficient.
         case reference(RemoteSummary, Source)
-        case noLocal, reconnect, unsupported, noRemote, differentItem, tooLargeOnMac, retry
+        case noLocal, reconnect, unsupported, noRemote, differentItem, tooLargeOnMac, notPaired, retry
     }
 
     /// Caller supplies only a copy validated against its owning item and selected
@@ -104,6 +104,8 @@ public enum SavedSummaryLookup {
             // Missing/denied is not permission to resurrect a stale synced copy.
             if failure.code == .notFound { return .noRemote }
             if failure.code == .unsupported { return .unsupported }
+            // The network is fine: only pairing again can help.
+            if failure.code == .notPaired { return .notPaired }
             // Only the summary RPC enters this closure. Its source and
             // response cap both use outOfRange for an oversized archive;
             // outOfRange for byte-range reads is not handled here.

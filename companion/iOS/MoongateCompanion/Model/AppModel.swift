@@ -202,7 +202,7 @@ final class AppModel {
 
     // A paused feature must neither start work on reconnect nor prompt an
     // update when a Mac on the same beta also omits that capability.
-    private static let enabledCapabilities = BetaFeatures.capabilities
+    private static let enabledCapabilities = BetaFeatures.summaryRequests
 
     func can(_ capability: HostCapability) -> Bool {
         if capability == .control, taskFeed != .current { return false }
@@ -1037,6 +1037,19 @@ extension AppModel {
         else { UserDefaults.standard.removeObject(forKey: key) }
     }
 
+    /// The same flag for one request, with the Mac's job when it named one.
+    func macSummaryMemory(_ id: String, host: String) -> MacSummaryRequest.Memory {
+        let flag = "pending.summary." + host + "." + id, job = "pending.summaryJob." + host + "." + id
+        return .init {
+            guard UserDefaults.standard.bool(forKey: flag) else { return nil }
+            return UserDefaults.standard.string(forKey: job).flatMap(UUID.init(uuidString:)).map { .job($0) } ?? .sent
+        } write: { [weak self] pending in
+            self?.markMacGeneration(id, host: host, started: pending != nil)
+            if case .job(let value)? = pending { UserDefaults.standard.set(value.uuidString, forKey: job) }
+            else { UserDefaults.standard.removeObject(forKey: job) }
+        }
+    }
+
     func waitingForMacSummary(_ id: String) -> Bool {
         guard let host = pairing?.hostID else { return false }
         return UserDefaults.standard.bool(forKey: "pending.summary." + host + "." + id)
@@ -1078,6 +1091,8 @@ extension AppModel {
     /// The library may be unchanged after a reconnect. Start the drain even
     /// then, and again when a local generation finishes during reconnection.
     func syncMinutes() {
+        // `.minutes` is also how the Mac is asked to generate; uploads stay off.
+        guard BetaFeatures.videoSummary else { return }
         guard let hostID = pairing?.hostID, can(.minutes), let remote = client else { return }
         for id in downloads.pendingMinutes(for: hostID) where uploads[id] == nil {
             guard let item = library?.items.first(where: { $0.id == id }),
