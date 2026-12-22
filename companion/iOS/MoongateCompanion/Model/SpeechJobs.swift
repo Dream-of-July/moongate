@@ -140,6 +140,7 @@ final class SpeechJobs {
     private(set) var job: UUID?
     var busy: Bool { job != nil }
     @ObservationIgnored private var worker: Task<Void, Never>?
+    @ObservationIgnored private var importProgress: (@MainActor (Double) -> Void)?
     @ObservationIgnored private var cancelStream: (() -> Void)?
 
     func cancel() {
@@ -167,6 +168,7 @@ final class SpeechJobs {
     func finish(_ token: UUID, message: String? = nil, error: Bool = false) {
         guard job == token else { return }
         job = nil
+        importProgress = nil
         downloading = nil
         fraction = nil
         worker = nil
@@ -195,6 +197,7 @@ final class SpeechJobs {
     private func advance(_ token: UUID, _ value: Double) {
         guard token == job, value.isFinite else { return }
         fraction = min(1, max(fraction ?? 0, value))
+        if let fraction { importProgress?(fraction) }
         changed?()
     }
 
@@ -280,6 +283,29 @@ final class SpeechJobs {
         } catch {
             modelIssue = ModelIssue(model: model, message: "移除失败，请重试。", isInstallFailure: false)
         }
+    }
+
+    /// The import owns only the decoder it actually started. Never install a
+    /// model here or cancel another job that has since taken over.
+    func transcribeImport(_ id: String, in store: DownloadStore, progress: @escaping @MainActor (Double) -> Void) async throws {
+        try Task.checkCancellation()
+        guard !busy else { throw PhoneImportError.message("本机识别器正在使用中，请稍后重试。") }
+        guard let model = Self.selected else { throw PhoneImportError.message("请先在设置中选择已下载的 Whisper 模型进行文件转写。") }
+        let status = readiness(of: model, language: Self.speechLanguage)
+        guard status == .ready else { throw PhoneImportError.message("本机识别器\(status.text)，请在设置中检查模型和语言。") }
+        guard store.canTranscribe(id) else { throw PhoneImportError.changed }
+        transcribe(id, in: store)
+        guard let token = job, let worker else { throw PhoneImportError.unreadable }
+        importProgress = progress
+        await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+            Task { @MainActor in if self.job == token { self.cancel() } }
+        }
+        if store.download(id)?.subtitles?.cues.isEmpty == false { return }
+        if worker.isCancelled { throw CancellationError() }
+        throw PhoneImportError.message(result ?? "本机转写中断，请重试。")
     }
 
     func transcribe(_ id: String, in store: DownloadStore) {

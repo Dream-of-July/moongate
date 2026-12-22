@@ -90,6 +90,8 @@ final class AppModel {
     let saver = PhoneSaver()
     /// The videos 存到手机 kept here, which play with the Mac away.
     let downloads = DownloadStore()
+    @ObservationIgnored private(set) lazy var videoImport = PhoneVideoImport(host: self)
+    let macRemoval = PhoneMacRemoval()
     @ObservationIgnored private var uploads: [String: Task<Void, Never>] = [:]
     let bridge = LoopbackBridge()
 
@@ -663,6 +665,24 @@ final class AppModel {
     func refreshLibrary() async {
         let task = startLibraryRead(.user) ?? libraryTask
         await task?.value
+    }
+
+    /// Called after the removal alert. A retry can still ask about an item
+    /// that disappeared from the latest snapshot before its receipt arrived.
+    func removeFromMac(_ item: RemoteItem) async {
+        guard isListedOnMac(item) || macRemoval.hasPendingRequest(for: item.id) else { return }
+        await macRemoval.remove(itemID: item.id, current: {
+            guard let id = pairing?.hostID, !isPairing else { return nil }
+            return savePairingGeneration(for: id)
+        }, send: { request in
+            guard let client, isOnline, client.closeReason == nil, client.hostID == pairing?.hostID else { throw NotConnected() }
+            guard can(.removeItem) else { throw RemoteFailure(.unsupported, "这台 Mac 不支持移除视频。") }
+            return try await client.remove(request)
+        }, refresh: {
+            // A read started before the receipt might still list the video.
+            await libraryTask?.value
+            await refreshLibrary()
+        })
     }
 
     private func applyLibrary(_ snapshot: LibrarySnapshot, from client: RemoteClient) {
