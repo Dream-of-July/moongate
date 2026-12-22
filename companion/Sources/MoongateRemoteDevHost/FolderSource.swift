@@ -14,7 +14,7 @@ public final class FolderSource: RemoteHostSource, @unchecked Sendable {
     public let hostVersion = "dev"
     public let capabilities: Set<HostCapability> = [.library, .subtitles, .covers, .events]
 
-    private let cacheDir: URL
+    let cacheDir: URL
     private let lock = NSLock()
     private var snapshot = LibrarySnapshot(revision: "", items: [])
     private var files: [String: ServedFile] = [:]

@@ -56,6 +56,9 @@ public enum RemoteRequest: Codable, Equatable, Sendable {
     /// read files over the local network. A Mac without one fails it as
     /// a request it cannot read; the phone then reads over iroh.
     case lan
+    case removeItem(RemoveItemRequest)
+    /// Only this request is framed. Wait for the host's byteCount before sending raw bytes and FIN.
+    case upload(UploadRequest)
 }
 
 public struct Hello: Codable, Equatable, Sendable {
@@ -128,6 +131,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable {
     case library, subtitles, covers, events, add, control, summary, minutes
     /// 重新处理 from the phone (`reprocessOptions`, `reprocess`).
     case reprocess
+    case removeItem, upload
 
     /// What the first phone app knows. Its reply decoding fails on any
     /// other name, so a phone that does not list what it knows is told

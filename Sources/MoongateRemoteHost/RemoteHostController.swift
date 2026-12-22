@@ -251,7 +251,8 @@ public final class RemoteHostController: ObservableObject {
             fileIDSalt: KeychainHostStore.fileIDSalt(hostKey: key),
             probe: MediaProbe(directory: probeDirectory)
         )
-        let server = makeServer(key, RemoteRequestHandler(source: source, gate: gate))
+        let receipts = LibraryStore.defaultDirectory.appendingPathComponent("RemoteReceipts", isDirectory: true)
+        let server = makeServer(key, RemoteRequestHandler(source: source, gate: gate, receiptDirectory: receipts))
         retry?.cancel()
         transition = Task { [weak self] in
             do {

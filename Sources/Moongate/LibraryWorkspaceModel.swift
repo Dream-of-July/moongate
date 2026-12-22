@@ -1831,6 +1831,35 @@ final class LibraryWorkspaceModel: ObservableObject {
         libraryItem(id: itemID).flatMap { SubtitleSource(item: $0, root: ViewModel.appDownloadsDirectory) }
     }
 
+    /// A confirmed phone request waits for both the Trash moves and the
+    /// library write, so a failed write can never yield a success receipt.
+    func trashFromPhone(
+        id: UUID, check: @escaping @Sendable () throws -> Void,
+        trash: @escaping @Sendable (URL) throws -> Void
+    ) async throws {
+        guard let item = libraryItem(id: id), item.onlinePlayback != true || !item.versions.isEmpty else {
+            throw PhoneLibraryTrash.Problem.missing
+        }
+        guard isLoaded, accessProblem == nil, unreadableItemCount == 0 else { throw PhoneLibraryTrash.Problem.unsafe }
+        guard !isBusyForDeletedFilesCheck(id) else { throw PhoneLibraryTrash.Problem.busy }
+        try check()
+        let defaultRoot = ViewModel.appDownloadsDirectory
+        let chosenRoot = DownloadsFolder.current(for: appModel.settings)
+        suppressedQueueLibraryItemIDs.insert(id)
+        do {
+            try await store.mutate { library in
+                try PhoneLibraryTrash.move(id, in: &library, expected: item, defaultRoot: defaultRoot,
+                                           chosenRoot: chosenRoot, check: check, trash: trash)
+            }
+        } catch {
+            suppressedQueueLibraryItemIDs.remove(id)
+            queueSynchronizationGate.invalidateAfterFailure()
+            throw error
+        }
+        try await reloadLibrary()
+        if selectedItemID == id { selectedItemID = nil }
+    }
+
     /// The one way to delete a video, called only after a confirmation
     /// dialog. Its files that are still there go to the Trash, never deleted,
     /// and its record leaves the library. A video without files (a download

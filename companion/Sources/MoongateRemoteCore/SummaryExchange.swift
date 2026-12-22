@@ -10,7 +10,7 @@ public enum BetaFeatures {
     public static let capabilities = Set(HostCapability.allCases)
         .subtracting(videoSummary ? [] : [.minutes])
     // An older paired Mac can still play normally without serving saved summaries.
-    public static let expectedCapabilities = videoSummary ? capabilities : capabilities.subtracting([.summary])
+    public static let expectedCapabilities = capabilities.subtracting(videoSummary ? [.removeItem, .upload] : [.summary, .removeItem, .upload])
 }
 
 /// Only a confirmed, one-use offer can contact the Mac's model. Receiving
