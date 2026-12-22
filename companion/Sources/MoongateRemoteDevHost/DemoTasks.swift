@@ -11,7 +11,7 @@ public final class DemoTaskSource: RemoteHostSource, @unchecked Sendable {
     private let base: FolderSource
     public var hostName: String { base.hostName }
     public var hostVersion: String { "dev-demo" }
-    public var capabilities: Set<HostCapability> { base.capabilities.union([.add, .control]) }
+    public var capabilities: Set<HostCapability> { base.capabilities.union([.add, .control, .removeItem, .upload]) }
 
     private let lock = NSLock()
     private var tasks: [RemoteTask] = []
@@ -19,16 +19,21 @@ public final class DemoTaskSource: RemoteHostSource, @unchecked Sendable {
     private var ticker: Task<Void, Never>?
     private var askedForPayment = false
     private var addedAt: [String: Date] = [:]
+    private var uploads: [RemoteItem] = []
 
     public init(base: FolderSource) {
         self.base = base
+        VideoUpload.cleanInterrupted(in: base.cacheDir)
     }
 
     // MARK: Library, passed through
 
     public func librarySnapshot() async throws -> LibrarySnapshot {
         let snap = try await base.librarySnapshot()
-        let (working, revision) = lock.withLock { (processingItems(), workRevision()) }
+        let (working, revision) = lock.withLock {
+            let active = Set(tasks.compactMap(\.itemID))
+            return (processingItems() + uploads.filter { !active.contains($0.id) }, workRevision())
+        }
         guard !working.isEmpty else { return snap }
         return LibrarySnapshot(revision: snap.revision + "+" + revision, items: working + snap.items)
     }
@@ -48,7 +53,43 @@ public final class DemoTaskSource: RemoteHostSource, @unchecked Sendable {
     /// Changes as the work moves, in steps of 2 %, so the phone refetches
     /// the library about once a second, not on every tick. Caller holds the lock.
     private func workRevision() -> String {
-        tasks.map { "\($0.id)|\($0.stage.rawValue)|\(Int(($0.progress ?? 0) * 50))" }.joined(separator: ";")
+        (uploads.map(\.id) + tasks.map { "\($0.id)|\($0.stage.rawValue)|\(Int(($0.progress ?? 0) * 50))" }).joined(separator: ";")
+    }
+
+    /// Demo uploads consume the real stream but keep only synthetic metadata.
+    /// The folder served by the dev host remains strictly read-only.
+    public func upload(_ upload: VideoUpload, device: PairedDevice) async throws -> UploadReply {
+        let request = upload.request
+        guard FolderNaming.video(request.fileName) != nil else { throw VideoUpload.invalidVideo }
+        if request.transcribe { try request.approve([.cloudRecognition], service: "演示服务") }
+        return try await upload.receive(in: base.cacheDir) { _ in
+            let id = upload.itemID.uuidString
+            let item = RemoteItem(id: "demo-" + id, title: request.fileName, addedAt: Date(), updatedAt: Date())
+            try lock.withLock {
+                try upload.check()
+                uploads.append(item)
+                if request.transcribe {
+                    var task = RemoteTask(id: id, title: item.title, state: .queued, stage: .recognizing, progress: 0, actions: [.cancel])
+                    task.itemID = item.id
+                    tasks.append(task)
+                }
+            }
+            if request.transcribe { startTicking() }
+            publish()
+            return UploadReply(itemID: item.id, taskID: request.transcribe ? id : nil)
+        }
+    }
+
+    public func remove(_ request: RemoveItemRequest, device: PairedDevice, check: @escaping PairingCheck) async throws -> RemoveItemReply {
+        let result = try lock.withLock { () -> RemoveItemReply in
+            try check()
+            if tasks.contains(where: { $0.itemID == request.itemID }) { return .busy }
+            guard let index = uploads.firstIndex(where: { $0.id == request.itemID }) else { return .missing }
+            uploads.remove(at: index)
+            return .completed
+        }
+        publish()
+        return result
     }
     public func subtitles(itemID: String) async throws -> RemoteSubtitles { try await base.subtitles(itemID: itemID) }
     public func cover(itemID: String, maxPixelWidth: Int) async throws -> Data { try await base.cover(itemID: itemID, maxPixelWidth: maxPixelWidth) }
@@ -198,16 +239,16 @@ public final class DemoTaskSource: RemoteHostSource, @unchecked Sendable {
 
     private func publish() {
         let (list, subs, revision) = lock.withLock {
-            (tasks.map { var t = $0; t.message = nil; return t }, Array(subscribers.values), workRevision())
+            let revision = workRevision()
+            defer { lastPublishedRevision = revision }
+            return (tasks.map { var t = $0; t.message = nil; return t }, Array(subscribers.values),
+                    revision == lastPublishedRevision ? nil : revision)
         }
         for c in subs { c.yield(.tasks(list)) }
-        if revision != lastPublishedRevision {
-            lastPublishedRevision = revision
+        if let revision {
             for c in subs { c.yield(.library(revision: "demo:" + revision)) }
         }
     }
 
-    /// Only touched from `publish`, which the ticker and the handlers call
-    /// one at a time in this dev tool.
     private var lastPublishedRevision = ""
 }

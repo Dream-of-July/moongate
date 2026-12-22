@@ -3,6 +3,11 @@ import MoongateCore
 import MoongateRemoteCore
 
 public typealias HostAddAdmission = AddReply.Admission
+public typealias HostRemoval = RemoveItemReply
+public typealias HostVideoUpload = VideoUpload
+public typealias HostUploadReply = UploadReply
+public typealias HostTransferFailure = RemoteFailure
+public typealias HostPairingCheck = PairingCheck
 
 /// What the phone host needs from the Moongate app, and nothing more. The app's
 /// models (queue, library workspace, add queue) are internal to the app target,
@@ -37,6 +42,10 @@ public protocol RemoteAppBridge: AnyObject {
 
     /// One item of `libraryRecords()`, without building the rest.
     func libraryRecord(id: UUID) -> HostLibraryRecord?
+
+    func removeVideo(id: UUID, check: @escaping HostPairingCheck) async throws -> HostRemoval
+    func prepareUpload(_ upload: HostVideoUpload) throws -> URL
+    func importUpload(_ upload: HostVideoUpload, file: URL, root: URL) async throws -> HostUploadReply
 
     /// The queue's tasks, as facts the task mapper reads.
     func taskFacts() -> [TaskFacts]
@@ -414,6 +423,18 @@ public enum HostQueueAction: String, Sendable, Equatable, CaseIterable {
 }
 
 extension RemoteAppBridge {
+    public func removeVideo(id: UUID, check: @escaping HostPairingCheck) async throws -> HostRemoval {
+        throw RemoteFailure(.unsupported, "这台 Mac 还不支持移除视频")
+    }
+
+    public func prepareUpload(_ upload: HostVideoUpload) throws -> URL {
+        throw RemoteFailure(.unsupported, "这台 Mac 还不支持接收视频")
+    }
+
+    public func importUpload(_ upload: HostVideoUpload, file: URL, root: URL) async throws -> HostUploadReply {
+        throw RemoteFailure(.unsupported, "这台 Mac 还不支持接收视频")
+    }
+
     public func queuedAddLinks(in links: [String]) -> Set<String> { [] }
 
     public func summarySettings(confirmed: Bool) -> AppSettings { addDefaults().settings }

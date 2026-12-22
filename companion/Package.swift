@@ -40,5 +40,8 @@ let package = Package(
         ),
         .testTarget(name: "MoongateRemoteCoreTests", dependencies: ["MoongateRemoteCore"]),
         .testTarget(name: "MoongateRemoteDevHostTests", dependencies: ["MoongateRemoteDevHost"]),
+        .testTarget(name: "MoongateRemoteKitTests", dependencies: [
+            "MoongateRemoteKit", "MoongateRemoteDevHost", .product(name: "IrohLib", package: "iroh-ffi")
+        ]),
     ]
 )

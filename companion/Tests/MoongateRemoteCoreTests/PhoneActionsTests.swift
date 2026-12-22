@@ -98,7 +98,7 @@ final class ReprocessProtocolTests: XCTestCase {
 
     func testTheFirstPhoneKnowsOnlyTheOriginalCapabilities() {
         XCTAssertEqual(HostCapability.firstRelease, [.library, .subtitles, .covers, .events, .add, .control])
-        XCTAssertEqual(Set(HostCapability.allCases).subtracting(HostCapability.firstRelease), [.reprocess, .summary, .minutes])
+        XCTAssertEqual(Set(HostCapability.allCases).subtracting(HostCapability.firstRelease), [.reprocess, .summary, .minutes, .removeItem, .upload])
     }
 }
 

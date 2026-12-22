@@ -64,6 +64,37 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
 
     // MARK: Library
 
+    public func remove(_ request: RemoveItemRequest, device: PairedDevice, check: @escaping PairingCheck) async throws -> RemoveItemReply {
+        guard let id = UUID(uuidString: request.itemID) else { return .missing }
+        return try await box.bridge.removeVideo(id: id, check: check)
+    }
+
+    public func upload(_ upload: VideoUpload, device: PairedDevice) async throws -> UploadReply {
+        let ext = (upload.request.fileName as NSString).pathExtension.lowercased()
+        guard PipelineRunner.videoExtensions.contains(ext) else { throw VideoUpload.invalidVideo }
+        // Recover the narrow crash window between library insertion and receipt.
+        if let existing = await box.bridge.libraryRecord(id: upload.itemID) {
+            let task = await box.tasksByItem()[existing.item.id]
+            guard existing.files.contains(where: { file in
+                guard file.artifact.role == .video, let stamp = FileIndex.stamp(of: file.url),
+                      stamp.size == upload.request.byteCount else { return false }
+                return FileIndex.containedPath(.init(url: file.url, root: file.root, size: stamp.size, modifiedAt: stamp.modifiedAt)) != nil
+            }) else {
+                throw RemoteFailure(.refused, "无法核实已导入的视频，请在 Mac 上检查")
+            }
+            if upload.request.transcribe, task == nil, existing.processing?.state != .completed {
+                throw RemoteFailure(.refused, "视频已导入，但处理未完成，请在 Mac 上检查任务")
+            }
+            return UploadReply(itemID: existing.item.id.uuidString, taskID: task?.id)
+        }
+        let root = try await box.bridge.prepareUpload(upload)
+        return try await upload.receive(in: root) { file in
+            guard await UploadVideoCheck.accepts(file, extension: ext) else { throw VideoUpload.invalidVideo }
+            try upload.check()
+            return try await box.bridge.importUpload(upload, file: file, root: root)
+        }
+    }
+
     public func librarySnapshot() async throws -> LibrarySnapshot {
         let (records, tasks) = await MainActor.run { [box] in (box.bridge.libraryRecords(resolvingFiles: true).filter(\.availableToPhone), box.tasksByItem()) }
         let built = await withTaskGroup(of: (Int, RemoteItem, [String: FileIndex.Entry], [String]).self) { group in

@@ -459,29 +459,8 @@ enum LocalVideoImport {
                 }.value
                 clone = copied
                 let itemID = UUID()
-                let versionID = UUID()
-                let title = title(of: video)
-                let item = try libraryItem(
-                    clone: copied,
-                    root: root,
-                    title: title,
-                    itemID: itemID,
-                    versionID: versionID,
-                    configuration: configuration,
-                    rootPath: rootPath
-                )
-                try await store.insertIfAbsent(item)
-                if let configuration {
-                    startProcessing(
-                        clone: copied,
-                        title: title,
-                        itemID: itemID,
-                        versionID: versionID,
-                        configuration: configuration,
-                        settings: settings,
-                        queue: queue
-                    )
-                }
+                _ = try await admit(copied, root: root, rootPath: rootPath, title: title(of: video), itemID: itemID,
+                                    configuration: configuration, settings: settings, store: store, queue: queue)
                 outcome.imported.append(itemID)
             } catch {
                 // A clone the library does not list would be a stray copy.
@@ -490,6 +469,33 @@ enum LocalVideoImport {
             }
         }
         return outcome
+    }
+
+    /// Both local clones and fully received phone videos enter the same
+    /// record-before-queue path. Freeze the approved settings for that run.
+    static func admit(
+        _ video: URL, root: URL, rootPath: String?, title: String, itemID: UUID,
+        configuration: QueuedProcessingConfiguration?, settings: AppSettings,
+        store: LibraryStore, queue: QueueManager, check: @escaping @Sendable () throws -> Void = {}
+    ) async throws -> UUID? {
+        let versionID = UUID()
+        let item = try libraryItem(clone: video, root: root, title: title, itemID: itemID,
+                                   versionID: versionID, configuration: configuration, rootPath: rootPath)
+        try await store.mutate { library in
+            try check()
+            guard !library.items.contains(where: { $0.id == itemID }) else { throw CocoaError(.fileWriteFileExists) }
+            library.items.append(item)
+        }
+        guard let configuration else { return nil }
+        do { try check() } catch {
+            // Do not leave a queued record for a task that never started.
+            try await store.mutate { library in
+                library.items.removeAll { $0.id == itemID && $0.latestVersion?.id == versionID }
+            }
+            throw error
+        }
+        return startProcessing(clone: video, title: title, itemID: itemID, versionID: versionID,
+                               configuration: configuration, settings: settings, queue: queue)
     }
 
     /// The source a recognized local video gets: the library placeholder,
