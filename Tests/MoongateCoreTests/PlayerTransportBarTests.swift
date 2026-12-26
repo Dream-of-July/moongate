@@ -118,6 +118,57 @@ final class PlayerTransportBarTests: XCTestCase {
         XCTAssertNil(frames.image)
     }
 
+    func testALateOrMissingPictureNeverStandsAtAnotherPlace() async throws {
+        func picture(_ width: Int) -> CGImage? {
+            CGContext(data: nil, width: width, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
+                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
+        }
+        let pictures = [picture(1), picture(2), picture(3)]
+        let asked = Asked()
+        // No picture at 90 and later; the others are as wide as their second.
+        let frames = PlayerPreviewFrames { seconds in
+            await asked.add(seconds)
+            try? await Task.sleep(for: .milliseconds(20))
+            return seconds < 4 ? pictures[Int(seconds) - 1] : nil
+        }
+        func settle() async throws { try await Task.sleep(for: .milliseconds(120)) }
+
+        frames.show(90)
+        frames.show(1)
+        try await settle()
+        XCTAssertEqual(frames.image?.width, 1, "One place without a picture does not end the others")
+        XCTAssertFalse(frames.isUnavailable)
+
+        frames.show(2)
+        frames.show(1)
+        try await settle()
+        XCTAssertEqual(frames.image?.width, 1, "A late picture of a place already left")
+
+        frames.show(91)
+        try await settle()
+        XCTAssertNil(frames.image)
+        XCTAssertTrue(frames.isUnavailable, "The words alone")
+        frames.show(3)
+        try await settle()
+        XCTAssertEqual(frames.image?.width, 3)
+        XCTAssertFalse(frames.isUnavailable)
+    }
+
+    func testAFileWithoutAnyPictureIsNotAskedForever() async throws {
+        let asked = Asked()
+        let frames = PlayerPreviewFrames { seconds in
+            await asked.add(seconds)
+            return nil
+        }
+        for second in 1...8 {
+            frames.show(Double(second))
+            try await Task.sleep(for: .milliseconds(20))
+            XCTAssertTrue(frames.isUnavailable)
+        }
+        let count = await asked.times.count
+        XCTAssertEqual(count, 3)
+    }
+
     func testAFileWithoutPicturesFallsBackToTheWords() async throws {
         let frames = PlayerPreviewFrames(url: URL(fileURLWithPath: "/nonexistent.mp4"))
         frames.show(1)

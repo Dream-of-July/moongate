@@ -4,7 +4,8 @@ import Observation
 
 /// Small pictures of an open file for the scrubber's preview. One is made at
 /// a time and only the newest place waits, so a fast pointer never queues
-/// work; the last picture stays until the next one is ready.
+/// work; the last picture stays until the next one is ready. A place without
+/// a picture shows the words alone, and the next place is tried again.
 @MainActor
 @Observable
 final class PlayerPreviewFrames {
@@ -17,14 +18,19 @@ final class PlayerPreviewFrames {
     private static let maximumSize = CGSize(width: 720, height: 720)
 
     private(set) var image: CGImage?
-    /// This file gives no pictures: the preview shows only the words.
+    /// No picture at this place: the preview shows only the words, until a
+    /// picture is made again.
     private(set) var isUnavailable = false
+    /// This many places without one picture: the file gives none.
+    private static let triesWithoutPicture = 3
     @ObservationIgnored private let make: Maker
     @ObservationIgnored private var made: [Int: CGImage] = [:]
     @ObservationIgnored private var order: [Int] = []
+    @ObservationIgnored private var failed: Set<Int> = []
+    /// The place under the pointer; nil while no preview shows.
+    @ObservationIgnored private var current: Int?
     @ObservationIgnored private var wanted: Int?
     @ObservationIgnored private var isWorking = false
-    @ObservationIgnored private var isShowing = false
 
     init(make: @escaping Maker) { self.make = make }
 
@@ -40,23 +46,30 @@ final class PlayerPreviewFrames {
     }
 
     func show(_ seconds: Double) {
-        guard !isUnavailable, seconds.isFinite, seconds >= 0 else { return }
-        isShowing = true
+        guard seconds.isFinite, seconds >= 0 else { return }
         let key = Int((seconds / Self.step).rounded(.down))
+        current = key
+        wanted = nil
         if let ready = made[key] {
-            wanted = nil
-            image = ready
-            return
+            present(ready)
+        } else if failed.contains(key) || (made.isEmpty && failed.count >= Self.triesWithoutPicture) {
+            present(nil)
+        } else {
+            wanted = key
+            work()
         }
-        wanted = key
-        work()
     }
 
     /// The pointer left: the next preview does not begin with an old picture.
     func hide() {
-        isShowing = false
+        current = nil
         wanted = nil
         image = nil
+    }
+
+    private func present(_ picture: CGImage?) {
+        image = picture
+        isUnavailable = picture == nil
     }
 
     private func work() {
@@ -66,13 +79,13 @@ final class PlayerPreviewFrames {
         Task {
             let picture = await make(Double(key) * Self.step)
             isWorking = false
-            if let picture {
-                keep(picture, key)
-                if isShowing { image = picture }
-            } else if made.isEmpty {
-                isUnavailable = true
-                wanted = nil
-                return
+            if let picture { keep(picture, key) } else { failed.insert(key) }
+            // While the pointer moves on, the pictures on the way still show;
+            // one that comes late does not replace the picture of its place.
+            if key == current {
+                present(picture)
+            } else if let picture, wanted != nil {
+                present(picture)
             }
             work()
         }
