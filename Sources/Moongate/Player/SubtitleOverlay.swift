@@ -186,6 +186,8 @@ struct SubtitleCueLayer: View {
                     alignment: frame.alignsTop ? .top : .bottom
                 )
                 .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: lift)
+                .opacity(controls?.previewing == true ? 0 : 1)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: controls?.previewing)
             }
         }
         .allowsHitTesting(false)

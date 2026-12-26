@@ -76,8 +76,9 @@ struct PlayerPage<Info: View>: View {
                 .overlay { transport }
                 .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                // Edge to edge, under the title bar's band too.
-                .ignoresSafeArea()
+                // Under the title bar's band, but beside the inspector, never
+                // under it: the picture and its bar fit the room that is left.
+                .ignoresSafeArea(edges: .vertical)
             } else if !session.failedToOpen, isPlayable || (files.videoExists && files.embeddedPlayback == .checking) {
                 // Black first: most files open at once, and a spinner would only flash.
                 DelayedProgressView(delay: DelayedProgressView.player)
@@ -165,6 +166,7 @@ struct PlayerPage<Info: View>: View {
                             .menuStyle(.button)
                             .menuIndicator(.hidden)
                     }
+                    .environment(\.playerTransportRoutePlayer, session.player)
                     .background {
                         Color.clear.contentShape(Rectangle())
                             .onTapGesture { controls.wake(now: ProcessInfo.processInfo.systemUptime) }
@@ -200,7 +202,9 @@ struct PlayerPage<Info: View>: View {
                 guard let document = session.document, let index = document.cueIndex(at: seconds) else { return nil }
                 let cue = document.cues[index]
                 let text = session.shownMode.text(for: cue)
-                return text.translation ?? text.original ?? cue.shownTranslation ?? cue.shownOriginal
+                // Subtitles that are off still help to find a place.
+                return PlayerTransportText.line(translation: text.translation, original: text.original)
+                    ?? PlayerTransportText.line(translation: cue.shownTranslation ?? cue.shownOriginal, original: nil)
             }
         )
     }

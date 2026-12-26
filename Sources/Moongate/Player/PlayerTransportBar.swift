@@ -52,7 +52,9 @@ struct PlayerTransportBar<SubtitleControl: View>: View {
         .foregroundStyle(.white)
         .modifier(PlayerTransportSurface(cornerRadius: layout.cornerRadius))
         .overlay(alignment: .bottom) {
-            PlayerTransportPreviewLayer(preview: preview, layout: layout, lineText: actions.lineText)
+            PlayerTransportPreviewLayer(preview: preview, layout: layout, lineText: actions.lineText) { [holds] in
+                holds.set(.preview, $0)
+            }
         }
         .environment(\.colorScheme, .dark)
         .allowsWindowActivationEvents(true)
@@ -194,7 +196,7 @@ struct PlayerTransportBar<SubtitleControl: View>: View {
     private func speed(_ layout: PlayerTransportLayout) -> some View {
         Menu {
             ForEach(AVPlaybackSpeed.systemDefaultSpeeds, id: \.rate) { speed in
-                Toggle(speed.localizedName, isOn: Binding(
+                Toggle(PlayerTransportText.speed(speed.rate), isOn: Binding(
                     get: { state.speed == speed.rate },
                     set: { if $0 { actions.setSpeed(speed.rate) } }
                 ))
@@ -405,6 +407,7 @@ private struct PlayerTransportPreviewLayer: View {
     let preview: PlayerTransportPreview
     let layout: PlayerTransportLayout
     let lineText: (Double) -> String?
+    let shown: (Bool) -> Void
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
@@ -414,6 +417,7 @@ private struct PlayerTransportPreviewLayer: View {
             }
         }
         .frame(width: layout.width, height: layout.height + layout.previewGap, alignment: .bottom)
+        .onChange(of: preview.place != nil) { _, isShown in shown(isShown) }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }

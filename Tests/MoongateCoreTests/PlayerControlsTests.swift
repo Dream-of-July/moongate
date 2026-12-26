@@ -197,7 +197,7 @@ final class PlayerControlsTests: XCTestCase {
         XCTAssertFalse(playerWindow.contains(".animator().alphaValue = 0"), "Do not disable the green exit")
         let page = try source("Player/PlayerPage.swift")
         XCTAssertFalse(page.contains(".toolbar {"), "The player has no extra toolbar")
-        XCTAssertTrue(page.contains(".ignoresSafeArea()"), "The picture runs under the window's buttons")
+        XCTAssertTrue(page.contains(".ignoresSafeArea(edges: .vertical)"), "Under the window's buttons, but never under the inspector")
 
         // The main window no longer pushes a player or folds its sidebar for one.
         let shell = try source("Shell/BrowseShell.swift")

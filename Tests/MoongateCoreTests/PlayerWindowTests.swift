@@ -244,6 +244,8 @@ final class PlayerWindowTests: XCTestCase {
         let app = try source("App.swift")
         XCTAssertTrue(app.contains(".defaultWindowPlacement { _, context in"))
         XCTAssertTrue(app.contains("PlayerWindowModel.shared.placement(in: context.defaultDisplay.visibleRect)"))
+        let scene = try XCTUnwrap(app.components(separatedBy: "PlayerWindowScene.id)").last)
+        XCTAssertTrue(scene.contains(".windowManagerRole(.principal)"), "An auxiliary window cannot leave full screen")
     }
 
     // MARK: Inspector

@@ -179,6 +179,8 @@ final class PlayerSurfaceView: NSView {
             session: session, appearance: appearance, controls: controls
         ))
         host.sizingOptions = []
+        // Laid out on the picture itself, whatever the window puts over it.
+        host.safeAreaRegions = []
         subtitles = host
         addSubview(host)
         session.onVideoSizeChange = { [weak self] in self?.needsLayout = true }
@@ -260,6 +262,9 @@ final class PlayerSurfaceView: NSView {
         syncChrome()
     }
 
+    /// The picture holds the keyboard until something else is chosen; with
+    /// Keyboard Navigation on, the bar would otherwise take it and never hide.
+    override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
 
@@ -366,6 +371,8 @@ final class PlayerSurfaceView: NSView {
             let consumed = MainActor.assumeIsolated { self?.handle(event) == true }
             return consumed ? nil : event
         }
+        window.initialFirstResponder = self
+        if window.firstResponder === window { window.makeFirstResponder(self) }
         resetInput()
     }
 

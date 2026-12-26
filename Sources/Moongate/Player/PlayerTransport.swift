@@ -59,6 +59,8 @@ enum PlayerControlsHold: Hashable {
     case hover
     /// A control is being dragged.
     case drag
+    /// The line at another place shows over the bar, where the subtitle is.
+    case preview
     /// A menu or popover of the player is open.
     case menu
     /// Keyboard focus or VoiceOver is in the controls.

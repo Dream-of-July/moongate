@@ -38,6 +38,22 @@ final class PlayerIdlePolicyTests: XCTestCase {
     }
 
     @MainActor
+    func testTheSubtitleGivesWayWhileALineIsPreviewed() {
+        let model = PlayerControlsModel()
+        model.playback(hasPicture: true, playing: true, now: 0)
+        XCTAssertFalse(model.previewing)
+        model.hold(.preview, true, now: 1)
+        XCTAssertTrue(model.previewing)
+        model.expire(now: 10)
+        XCTAssertTrue(model.isVisible)
+        model.hold(.preview, false, now: 11)
+        XCTAssertFalse(model.previewing)
+        model.hold(.preview, true, now: 12)
+        model.reset(now: 13)
+        XCTAssertFalse(model.previewing, "Full screen or another video must not leave the subtitle hidden")
+    }
+
+    @MainActor
     func testInteractionRestartsClockAfterLastHold() {
         let model = PlayerControlsModel()
         model.playback(hasPicture: true, playing: true, now: 10)

@@ -10,6 +10,8 @@ final class PlayerControlsModel {
     }
     @ObservationIgnored var visibilityChanged: (() -> Void)?
     private(set) var manuallyHidden = false
+    /// The picture's own subtitle gives way to the line under the pointer.
+    private(set) var previewing = false
     private(set) var pointerInside = false
     private(set) var deadline: TimeInterval? {
         didSet { if oldValue != deadline { schedule?(deadline) } }
@@ -79,6 +81,7 @@ final class PlayerControlsModel {
     func hold(_ reason: PlayerControlsHold, _ active: Bool, now: TimeInterval) {
         let changed = active ? holds.insert(reason).inserted : holds.remove(reason) != nil
         if changed { wake(now: now) }
+        if previewing != holds.contains(.preview) { previewing.toggle() }
     }
 
     func menu(_ id: ObjectIdentifier, tracking: Bool, now: TimeInterval) {
@@ -99,7 +102,8 @@ final class PlayerControlsModel {
     }
 
     func reset(now: TimeInterval) {
-        holds.subtract([.hover, .drag, .menu])
+        holds.subtract([.hover, .drag, .menu, .preview])
+        if previewing { previewing = false }
         menus.removeAll()
         overButtons = false
         pointerInside = false

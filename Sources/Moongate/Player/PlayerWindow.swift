@@ -34,6 +34,8 @@ struct PlayerWindowRoot: View {
         }
         .frame(minWidth: PlayerWindowFrame.minimumSize.width, minHeight: PlayerWindowFrame.minimumSize.height)
         .windowFullScreenBehavior(.enabled)
+        // The Window menu has the title; over the picture it would never fade.
+        .toolbar(removing: .title)
         .windowToolbarFullScreenVisibility(.onHover)
         .background(PlayerWindowAccessor(playerWindow: playerWindow))
         .onAppear { playerWindow.windowDidAppear() }
@@ -148,9 +150,9 @@ struct PlayerWindowAccessor: NSViewRepresentable {
         }
 
         /// Keep the system green button (including its tiling menu). SwiftUI
-        /// can reapply scene defaults after attachment or when reopening.
+        /// can reapply scene defaults after attachment, when reopening, and in
+        /// full screen, where an auxiliary window cannot leave it.
         static func enableFullScreen(in window: NSWindow) {
-            guard !window.styleMask.contains(.fullScreen) else { return }
             var behavior = window.collectionBehavior
             behavior.subtract([.fullScreenNone, .fullScreenAuxiliary])
             behavior.insert(.fullScreenPrimary)
@@ -182,7 +184,10 @@ struct PlayerWindowAccessor: NSViewRepresentable {
             }
             let endFullScreen: @Sendable (Notification) -> Void = { [weak self] note in
                 MainActor.assumeIsolated {
-                    if let window = note.object as? NSWindow { self?.playerWindow.windowDidChangeFullScreen(window) }
+                    if let window = note.object as? NSWindow {
+                        self?.playerWindow.windowDidChangeFullScreen(window)
+                        Self.enableFullScreen(in: window)
+                    }
                 }
             }
             let save: @Sendable (Notification) -> Void = { [weak self] note in
