@@ -4,6 +4,18 @@
 
 This project follows semantic versioning (major.minor.patch).
 
+## 1.0.0-beta.5
+
+- The Mac player has new controls. They leave the picture completely when idle, and double-click, F and Esc all leave full screen.
+- Point at the timeline to see the subtitle line at that moment. Volume and mute are remembered.
+- Subtitles move out of the way of the controls, and the transcript no longer covers the picture.
+- Arrow keys skip and change the volume, M mutes, and Space plays or pauses.
+- When iPhone loses the Mac on the cost page, the page stays open. After reconnecting it asks for the cost again and never adds the video by itself.
+- Notes are saved in order. A tag nobody uses any more leaves with its video and comes back if you undo.
+- Restoring a backup no longer mistakes videos in different folders with the same name for duplicates, and a link pasted during an import is kept.
+
+Known issue: selecting text in a paused picture (Live Text) is not available in the new Mac player.
+
 ## 1.0.0-beta.4
 
 - iPhone can import a video from Photos or Files and transcribe it on your Mac, on the iPhone, or with a cloud speech service you set up. Anything that may cost money asks first.
