@@ -4,7 +4,7 @@
 
 通向视频、字幕与本地收藏的入口。
 
-![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-1f1f1f?style=flat-square)
+![platform](https://img.shields.io/badge/platform-macOS%20%7C%20iPhone%20%7C%20Windows-1f1f1f?style=flat-square)
 ![version](https://img.shields.io/badge/version-1.0.0--beta.5-1f1f1f?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-1f1f1f?style=flat-square)
 
@@ -21,7 +21,7 @@
 
 1. **添加** — 按 ⌘V 粘贴链接，或点 ＋（⌘N）。开启「保存视频到 Mac」时，在「添加」旁选择画质和字幕。关闭后，支持的链接会存入资料库，播放时从网站加载。
 2. **看进度** — 在工具栏的「活动」里查看下载和处理进度。
-3. **播放** — 已保存的视频在独立窗口中播放。单击画面可显示或隐藏控件，双击切换全屏。嵌入网页的手势由网站处理。有字幕稿时，点一句就能跳到对应位置。
+3. **播放** — 已保存的视频在独立窗口中播放。单击画面可显示或隐藏控件，双击切换全屏。空格播放或暂停，← → 跳 10 秒，↑ ↓ 调音量，M 静音，F 或 Esc 退出全屏。指向进度条可预览那一刻的画面和台词。嵌入网页的手势由网站处理。有字幕稿时，点一句就能跳到对应位置。
 4. **导出** — 有字幕时，可导出 SRT、VTT 或 TXT，也可另存一份把字幕压进画面的视频。
 
 ## 主要功能

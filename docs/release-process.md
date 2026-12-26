@@ -15,4 +15,4 @@
 - **macOS：**先用已验证的本机包给指定设备试装。公开手动安装以 GitHub Release 实际附带的 DMG 为准；Sparkle 要另核对[更新源](appcast.xml)是否指向该版本的签名 ZIP，不能从标签推断已推送。
 - **Windows：**使用[现有独立安装器流程](WINDOWS.zh-Hans.md)，确认试装结果和 Release 上的实际 EXE，不从 macOS 的状态推断 Windows 已发布。
 - **iPhone：**现有试装走 [Xcode 安装到指定真机](../README.zh-Hans.md#iphone)。模拟器构建不算试装；未核实的 TestFlight、App Store 或比例投放不写成已启用；启用后才记录实际测试组或投放比例。
-- **公开源码和安装包分开记。** [1.0 Beta 3](https://github.com/Dream-of-July/moongate/releases/tag/v1.0.0-beta.3)发布时只公开源码和说明，没有公开二进制附件；指定设备的试装不等于公开下载。
+- **公开源码和安装包分开记。** [1.0 Beta 3](https://github.com/Dream-of-July/moongate/releases/tag/v1.0.0-beta.3)只公开了源码和说明，没有公开二进制附件；之后每一版有没有安装包，以该版 Release 页的实际附件为准。指定设备的试装不等于公开下载。

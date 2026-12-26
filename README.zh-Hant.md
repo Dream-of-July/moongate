@@ -4,7 +4,7 @@
 
 通向影片、字幕與本地收藏的入口。
 
-![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-1f1f1f?style=flat-square)
+![platform](https://img.shields.io/badge/platform-macOS%20%7C%20iPhone%20%7C%20Windows-1f1f1f?style=flat-square)
 ![version](https://img.shields.io/badge/version-1.0.0--beta.5-1f1f1f?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-1f1f1f?style=flat-square)
 
@@ -21,7 +21,7 @@
 
 1. **新增** — 按 ⌘V 貼上連結，或點 ＋（⌘N）。開啟「儲存影片到 Mac」時，在「新增」旁選擇畫質和字幕。關閉後，支援的連結會存入資料庫，播放時從網站載入。
 2. **看進度** — 在工具列的「活動」裡查看下載和處理進度。
-3. **播放** — 已儲存的影片在獨立視窗中播放。按一下畫面可顯示或隱藏控制項，按兩下切換全螢幕。內嵌網頁的手勢由網站處理。有字幕稿時，點一句就能跳到對應位置。
+3. **播放** — 已儲存的影片在獨立視窗中播放。按一下畫面可顯示或隱藏控制項，按兩下切換全螢幕。空白鍵播放或暫停，← → 跳 10 秒，↑ ↓ 調整音量，M 靜音，F 或 Esc 離開全螢幕。指向進度列可預覽那一刻的畫面和台詞。內嵌網頁的手勢由網站處理。有字幕稿時，點一句就能跳到對應位置。
 4. **匯出** — 有字幕時，可匯出 SRT、VTT 或 TXT，也可另存一份把字幕壓進畫面的影片。
 
 ## 主要功能
