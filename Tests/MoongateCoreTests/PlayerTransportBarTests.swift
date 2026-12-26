@@ -1,0 +1,244 @@
+import AppKit
+@testable import Moongate
+import MoongateCore
+import SwiftUI
+import XCTest
+
+@MainActor
+final class PlayerTransportBarTests: XCTestCase {
+    private func layout(_ width: CGFloat, lines: Bool = true, airPlay: Bool = true) -> PlayerTransportLayout {
+        PlayerTransportLayout(availableWidth: width, canStepLines: lines, canAirPlay: airPlay)
+    }
+
+    // MARK: Layout
+
+    func testNothingIsSqueezedAtAnyWidth() {
+        for width in stride(from: CGFloat(220), through: 3200, by: 1) {
+            for (lines, airPlay) in [(true, true), (true, false), (false, true), (false, false)] {
+                let layout = layout(width, lines: lines, airPlay: airPlay)
+                let used = layout.horizontalPadding * 2 + layout.leadingWidth + layout.centerWidth + layout.trailingWidth
+                XCTAssertLessThanOrEqual(used, layout.width, "\(width)")
+                if width >= 292 { XCTAssertLessThanOrEqual(layout.requiredWidth, layout.width, "\(width)") }
+                XCTAssertLessThanOrEqual(layout.width, width - PlayerTransportLayout.margin * 2, "\(width)")
+                for control in [PlayerTransportControl.scrubber, .skipBack, .play, .skipForward, .subtitles, .fullScreen] {
+                    XCTAssertTrue(layout.shows(control), "\(control) at \(width)")
+                }
+                XCTAssertEqual(layout.shows(.previousLine), layout.shows(.nextLine))
+            }
+        }
+    }
+
+    func testEveryTargetIsLargeEnoughToPress() {
+        for width in [CGFloat(260), 480, 720, 3000] {
+            let layout = layout(width)
+            XCTAssertGreaterThanOrEqual(layout.buttonSize, 28)
+            XCTAssertGreaterThanOrEqual(layout.scrubberHeight, 28)
+            XCTAssertGreaterThan(layout.playSize, layout.buttonSize)
+        }
+    }
+
+    func testWhatEachWidthShows() {
+        XCTAssertEqual(layout(720).controls, [
+            .scrubber, .mute, .volume, .previousLine, .skipBack, .play, .skipForward, .nextLine,
+            .subtitles, .speed, .airPlay, .transcript, .fullScreen,
+        ])
+        XCTAssertEqual(layout(480).controls, [
+            .scrubber, .mute, .volume, .skipBack, .play, .skipForward, .subtitles, .speed, .transcript, .fullScreen,
+        ])
+        XCTAssertFalse(layout(1100, lines: false).shows(.nextLine))
+        XCTAssertFalse(layout(1100, airPlay: false).shows(.airPlay))
+    }
+
+    func testBigScreensGetABiggerBarWithALimit() {
+        XCTAssertEqual(layout(1400).width, 800)
+        XCTAssertEqual(layout(1400).scale, 1)
+        XCTAssertEqual(layout(2800).scale, 1.4, accuracy: 0.001)
+        XCTAssertEqual(layout(5000).width, 1120, accuracy: 0.001)
+    }
+
+    // MARK: Text
+
+    func testRemainingTimeAddsUpWithElapsedTime() {
+        XCTAssertEqual(PlayerTransportText.remaining(754.9, of: 2843.4), "\u{2212}34:49")
+        XCTAssertEqual(PlayerTransportText.remaining(4021, of: 9312), "\u{2212}1:28:11")
+        XCTAssertEqual(PlayerTransportText.remaining(100, of: 99), "\u{2212}0:00")
+    }
+
+    func testPreviewLinePutsTheTranslationFirstOnOneLineEach() {
+        XCTAssertEqual(PlayerTransportText.line(translation: "好，\n走吧", original: "OK,\nlet's go"), "好， 走吧\nOK, let's go")
+        XCTAssertEqual(PlayerTransportText.line(translation: nil, original: "OK"), "OK")
+        XCTAssertNil(PlayerTransportText.line(translation: "", original: nil))
+    }
+
+    func testSpeedIsWrittenWithoutTrailingZeros() {
+        XCTAssertEqual([0.5, 1, 1.25, 1.5, 2].map(PlayerTransportText.speed), ["0.5×", "1×", "1.25×", "1.5×", "2×"])
+    }
+
+    // MARK: Preview
+
+    func testPreviewStaysInsideTheBar() {
+        let centre = PlayerTransportPreviewPosition.centre
+        XCTAssertEqual(centre(0, 200, 800), 100)
+        XCTAssertEqual(centre(400, 200, 800), 400)
+        XCTAssertEqual(centre(800, 200, 800), 700)
+        XCTAssertEqual(centre(10, 500, 448), 224)
+    }
+
+    // MARK: Holds
+
+    func testHoldsAreReportedOnceAndAllGivenBack() {
+        var log: [String] = []
+        let holds = PlayerTransportHolds()
+        holds.report = { log.append("\($0) \($1)") }
+        holds.set(.hover, true)
+        holds.set(.hover, true)
+        holds.set(.drag, false)
+        XCTAssertEqual(log, ["hover true"])
+
+        let first = NSObject(), second = NSObject()
+        holds.menu(first, isOpen: true)
+        holds.menu(second, isOpen: true)
+        holds.menu(first, isOpen: false)
+        XCTAssertEqual(log, ["hover true", "menu true"])
+
+        holds.releaseAll()
+        XCTAssertEqual(Set(log.dropFirst(2)), ["hover false", "menu false"])
+        holds.menu(second, isOpen: false)
+        XCTAssertEqual(log.count, 4)
+    }
+
+    // MARK: The bar in a window
+
+    /// Counts as the front window without taking the front.
+    private final class TestWindow: NSWindow {
+        var isFront = false
+        override var isKeyWindow: Bool { isFront }
+    }
+
+    private final class Record {
+        var scrubs: [Double] = []
+        var ends: [Double] = []
+        var volumes: [Double] = []
+        var holds: [String] = []
+        var bodies = 0
+    }
+
+    private func host(_ state: PlayerTransportState, clock: PlayerClock, record: Record) -> TestWindow {
+        let bar = PlayerTransportBar(
+            state: state, clock: clock,
+            actions: PlayerTransportActions(scrub: { record.scrubs.append($0) }, endScrub: { record.ends.append($0) }, setVolume: { record.volumes.append($0) }),
+            availableWidth: 720, hold: { record.holds.append("\($0) \($1)") }
+        ) {
+            let _ = record.bodies += 1
+            Color.clear
+        }
+        let window = TestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 200), styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: bar.environmentObject(Localizer(language: .en)))
+        settle(window)
+        return window
+    }
+
+    private func settle(_ window: NSWindow) {
+        window.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    private func scrubber(in window: NSWindow) throws -> PlayerTransportTrackInput.InputView {
+        try XCTUnwrap(tracks(in: window).last)
+    }
+
+    /// The volume's, then the scrubber's.
+    private func tracks(in window: NSWindow) -> [PlayerTransportTrackInput.InputView] {
+        func all(_ view: NSView) -> [PlayerTransportTrackInput.InputView] {
+            (view as? PlayerTransportTrackInput.InputView).map { [$0] } ?? view.subviews.flatMap(all)
+        }
+        return window.contentView.map { all($0).sorted { $0.bounds.width < $1.bounds.width } } ?? []
+    }
+
+    private func event(_ type: NSEvent.EventType, _ fraction: CGFloat, on view: NSView) throws -> NSEvent {
+        let place = view.convert(NSPoint(x: view.bounds.width * fraction, y: view.bounds.midY), to: nil)
+        return try XCTUnwrap(NSEvent.mouseEvent(
+            with: type, location: place, modifierFlags: [], timestamp: 0, windowNumber: view.window?.windowNumber ?? 0,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+    }
+
+    func testPressSeeksAtOnceDragFollowsAndReleaseLands() throws {
+        let record = Record()
+        let window = host(PlayerTransportState(duration: 1000), clock: PlayerClock(), record: record)
+        let track = try scrubber(in: window)
+        XCTAssertFalse(track.mouseDownCanMoveWindow)
+        XCTAssertTrue(track.acceptsFirstMouse(for: nil))
+
+        track.mouseDown(with: try event(.leftMouseDown, 0.5, on: track))
+        track.mouseDragged(with: try event(.leftMouseDragged, 1.5, on: track))
+        track.mouseUp(with: try event(.leftMouseUp, 0.25, on: track))
+        XCTAssertEqual(record.scrubs.first ?? -1, 500, accuracy: 0.5)
+        XCTAssertEqual(record.scrubs.dropFirst().first ?? -1, 1000, accuracy: 0.5)
+        XCTAssertEqual(record.ends.count, 1)
+        XCTAssertEqual(record.ends.first ?? -1, 250, accuracy: 0.5)
+        XCTAssertEqual(record.holds, ["drag true", "drag false"])
+    }
+
+    func testBarThatGoesDuringADragLandsAndLetsGo() throws {
+        let record = Record()
+        let window = host(PlayerTransportState(duration: 1000), clock: PlayerClock(), record: record)
+        let track = try scrubber(in: window)
+        track.mouseDown(with: try event(.leftMouseDown, 0.5, on: track))
+        window.contentView = nil
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(record.ends.count, 1)
+        XCTAssertEqual(record.holds, ["drag true", "drag false"])
+    }
+
+    func testAMenuKeepsTheControlsOnlyInTheFrontWindow() {
+        let center = NotificationCenter.default
+        let record = Record()
+        let window = host(PlayerTransportState(duration: 1000), clock: PlayerClock(), record: record)
+        let menu = NSMenu()
+        center.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+        XCTAssertEqual(record.holds, [], "another window's menu")
+
+        window.isFront = true
+        center.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+        center.post(name: NSMenu.didEndTrackingNotification, object: menu)
+        XCTAssertEqual(record.holds, ["menu true", "menu false"])
+    }
+
+    func testTurningUpAMutedVolumeStartsFromZero() throws {
+        let record = Record()
+        let window = host(PlayerTransportState(duration: 1000, volume: 0.7, isMuted: true), clock: PlayerClock(), record: record)
+        let track = try XCTUnwrap(tracks(in: window).first)
+        track.mouseDown(with: try event(.leftMouseDown, 0.25, on: track))
+        XCTAssertEqual(record.volumes.first, 0)
+        XCTAssertEqual(record.volumes.last ?? -1, 0.25, accuracy: 0.01)
+        track.mouseUp(with: try event(.leftMouseUp, 0.25, on: track))
+        XCTAssertEqual(record.holds, ["drag true", "drag false"])
+    }
+
+    func testUnknownLengthCannotBeScrubbed() throws {
+        let record = Record()
+        let window = host(PlayerTransportState(duration: nil), clock: PlayerClock(), record: record)
+        let track = try scrubber(in: window)
+        track.mouseDown(with: try event(.leftMouseDown, 0.5, on: track))
+        track.mouseUp(with: try event(.leftMouseUp, 0.5, on: track))
+        XCTAssertTrue(record.scrubs.isEmpty && record.ends.isEmpty && record.holds.isEmpty)
+    }
+
+    func testATickDoesNotRedrawTheBar() {
+        let record = Record()
+        let clock = PlayerClock()
+        let window = host(PlayerTransportState(duration: 1000), clock: clock, record: record)
+        let before = record.bodies
+        XCTAssertGreaterThan(before, 0)
+        for second in 1 ... 5 {
+            clock.seconds = Double(second)
+            settle(window)
+        }
+        XCTAssertEqual(record.bodies, before)
+    }
+}

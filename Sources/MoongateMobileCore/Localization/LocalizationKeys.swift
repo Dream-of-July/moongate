@@ -1237,6 +1237,15 @@ public enum L {
         public static let previousLine = "L.Playback.PreviousLine"
         public static let nextLine = "L.Playback.NextLine"
         public static let speed = "L.Playback.Speed"
+        /// The space bar, as a tooltip names it.
+        public static let spaceKey = "L.Playback.SpaceKey"
+        public static let position = "L.Playback.Position"
+        public static let mute = "L.Playback.Mute"
+        public static let unmute = "L.Playback.Unmute"
+        public static let volume = "L.Playback.Volume"
+        public static let airPlay = "L.Playback.AirPlay"
+        public static let enterFullScreen = "L.Playback.EnterFullScreen"
+        public static let exitFullScreen = "L.Playback.ExitFullScreen"
         /// The player window's name (Window menu, Mission Control).
         public static let windowTitle = "L.Playback.WindowTitle"
     }
