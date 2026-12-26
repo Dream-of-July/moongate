@@ -147,9 +147,9 @@ final class SubtitleMatchTests: XCTestCase {
     }
 
     func testCancelledLongFileScanStopsBeforeReturningTheLastLine() async {
-        let cues = (0..<16_384).map { index in
-            SubtitleDocument.Cue(start: Double(index), end: Double(index + 1),
-                                 original: index == 16_383 ? "needle" : "line \(index)")
+        let cues = (0..<16_384).map { (index: Int) -> SubtitleDocument.Cue in
+            let line: String = index == 16_383 ? "needle" : "line \(index)"
+            return SubtitleDocument.Cue(start: Double(index), end: Double(index + 1), original: line)
         }
         let text = IndexedSubtitle(SubtitleDocument(targetLanguage: nil, style: .originalOnly, cues: cues))
         XCTAssertEqual(text.firstMatch(for: query)?.start, 16_383)
