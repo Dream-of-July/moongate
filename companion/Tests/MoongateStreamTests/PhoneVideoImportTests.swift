@@ -13,6 +13,7 @@ import XCTest
     var copies = 0, localCalls = 0
     var uploads = [(UUID, PhoneVideoImport.MacApproval?)]()
     var uploadError: Error?
+    var sendsWholeFile = true
     var localError: Error?
     var onCopy: (() -> Void)?
     var onProcessing: (() -> Void)?
@@ -46,7 +47,7 @@ import XCTest
                 progress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> UploadReply {
         uploads.append((requestID, approval))
         progress(1, 2)
-        progress(2, 2)
+        if sendsWholeFile { progress(2, 2) }
         await Task.yield()
         onProcessing?()
         try Task.checkCancellation()
@@ -175,6 +176,29 @@ import XCTest
                     if let id { XCTAssertEqual(host.uploads.last?.0, id) }
                 }
             }
+        }
+    }
+
+    func testUnpairedAfterTheWholeFileWasSentNeverStartsASecondRunOnThePhone() async throws {
+        for wholeFile in [true, false] {
+            let host = try ImportHost()
+            defer { host.clean() }
+            host.sendsWholeFile = wholeFile
+            host.uploadError = RemoteFailure(.notPaired, "removed")
+            let job = PhoneVideoImport(host: host, defaults: host.defaults)
+            job.location = .automatic
+            job.start(host.url, translation: .original)
+            await job.worker?.value
+            XCTAssertEqual(host.localCalls, wholeFile ? 0 : 1)
+            guard wholeFile else { continue }
+            XCTAssertEqual(job.state, .failed(.receipt))
+            XCTAssertFalse(job.canRelocate)
+            let id = host.uploads.first?.0
+            host.uploadError = nil
+            job.retry()
+            await job.worker?.value
+            XCTAssertEqual(host.uploads.last?.0, id, "The same request, so the Mac can recognise it")
+            XCTAssertEqual(host.localCalls, 0)
         }
     }
 

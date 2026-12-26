@@ -217,6 +217,7 @@ public final class PhoneVideoImport {
         }
         guard saved == nil else { throw PhoneImportError.changed }
         if choice == .mac || choice == .automatic {
+            let sent = Progress(totalUnitCount: 1)
             do {
                 route = .mac
                 switch host.uploadTarget {
@@ -231,11 +232,12 @@ public final class PhoneVideoImport {
                 uploadAttempt = active
                 defer { uploadAttempt = nil }
                 state = .uploading(0)
-                let reply = try await host.upload(video, requestID: requestID, approval: plan) { [weak self] sent, total in
+                let reply = try await host.upload(video, requestID: requestID, approval: plan) { [weak self] bytes, total in
+                    if total > 0, bytes == total { sent.completedUnitCount = 1 }
                     Task { @MainActor in
                         guard let self, self.uploadAttempt == active, case .uploading(let last) = self.state,
-                              total > 0, sent >= 0, sent <= total else { return }
-                        self.state = sent == total ? .waitingForMac : .uploading(max(last, Double(sent) / Double(total)))
+                              total > 0, bytes >= 0, bytes <= total else { return }
+                        self.state = bytes == total ? .waitingForMac : .uploading(max(last, Double(bytes) / Double(total)))
                     }
                 }
                 guard !reply.itemID.isEmpty else { throw PhoneImportError.receipt }
@@ -247,11 +249,15 @@ public final class PhoneVideoImport {
                 state = .needsConfirmation(Offer(kind: .mac(.init(steps: steps, service: failure.paidService))))
                 return
             } catch {
-                if error as? PhoneImportError == .receipt { awaitingReceipt = true }
+                // The Mac checks the pairing once more after it takes the
+                // video in. Unpaired by then, it may still be processing the
+                // whole file: no second run starts on the phone.
+                let unpairedAfterSending = sent.isFinished && (error as? RemoteFailure)?.code == .notPaired
+                if unpairedAfterSending || error as? PhoneImportError == .receipt { awaitingReceipt = true }
                 try Task.checkCancellation()
                 let code = (error as? RemoteFailure)?.code
                 let issue = error as? PhoneImportError
-                if awaitingReceipt, issue == .offline || issue == .unsupported { throw PhoneImportError.receipt }
+                if awaitingReceipt, unpairedAfterSending || issue == .offline || issue == .unsupported { throw PhoneImportError.receipt }
                 guard !awaitingReceipt else { throw error }
                 guard choice == .automatic, issue == .offline || issue == .unsupported ||
                         code == .unsupported || code == .notPaired else { throw error }
