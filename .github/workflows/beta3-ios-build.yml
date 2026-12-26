@@ -72,34 +72,31 @@ jobs:
           echo 'App and Widget compiled; no simulator launch in this step.'
           printf 'MOONGATE_IOS_SMOKE_DERIVED=%s\n' "$derived" >> "$GITHUB_ENV"
 
-      - name: Run companion core and speech-asset XCTest regressions
+      - name: Run every companion XCTest
         id: core_tests
-        timeout-minutes: 12
+        timeout-minutes: 20
         shell: bash
         run: |
           set -euo pipefail
           result="$RUNNER_TEMP/moongate-companion-tests.xml"
-          swift test --package-path companion --enable-xctest --disable-swift-testing \
-            --parallel --num-workers 2 --xunit-output "$result" \
-            --filter '(^|\.)(ReprocessProtocolTests|ReprocessHandlerTests|SaveToPhoneTests|HandlerTests|SpeechAssetInstallGateTests|AddEntrySourceTests|SummaryEvidenceTests|CaptionTrackTests|AddFormAccessibilitySourceTests|TranscriptPresentationTests|PresentationSizeSampleTests|SummaryMarkdownTests|KeptSpeechSourceTests)/'
-          python3 - "$result" <<'PY'
+          listed="$RUNNER_TEMP/moongate-companion-tests.txt"
+          swift build --package-path companion --build-tests
+          swift test list --package-path companion --skip-build | grep / > "$listed"
+          swift test --package-path companion --skip-build --enable-xctest --disable-swift-testing \
+            --parallel --num-workers 2 --xunit-output "$result"
+          python3 - "$result" "$listed" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
 
-          required = {"ReprocessProtocolTests", "ReprocessHandlerTests", "SaveToPhoneTests",
-                      "HandlerTests", "SpeechAssetInstallGateTests", "AddEntrySourceTests", "SummaryEvidenceTests",
-                      "CaptionTrackTests", "AddFormAccessibilitySourceTests", "TranscriptPresentationTests",
-                      "PresentationSizeSampleTests", "SummaryMarkdownTests", "KeptSpeechSourceTests"}
+          # A new test runs without being named here; one that did not run fails the job.
+          listed = {line.strip().removesuffix("()") for line in open(sys.argv[2]) if line.strip()}
           cases = ET.parse(sys.argv[1]).findall(".//testcase")
-          counts = {suite: 0 for suite in required}
-          for case in cases:
-              suite = case.get("classname", "").rsplit(".", 1)[-1]
-              if suite in counts and case.find("skipped") is None:
-                  counts[suite] += 1
-          missing = sorted(s for s, n in counts.items() if n == 0)
-          if missing:
-              raise SystemExit("No executed XCTest case for: " + ", ".join(missing))
-          print(", ".join(f"{s}: {counts[s]}" for s in sorted(counts)))
+          ran = {f"{c.get('classname')}/{c.get('name')}" for c in cases if c.find("skipped") is None}
+          bad = [c.get("name") for c in cases if c.find("failure") is not None or c.find("error") is not None]
+          missing = sorted(listed - ran)
+          if not listed or missing or bad:
+              raise SystemExit(f"Listed {len(listed)}, ran {len(ran)}. Missing: {missing[:20]}. Failed: {bad[:20]}")
+          print(f"All {len(ran)} companion tests ran and passed")
           PY
 
       - name: Assert normal companion first-run accessibility on a fresh simulator
