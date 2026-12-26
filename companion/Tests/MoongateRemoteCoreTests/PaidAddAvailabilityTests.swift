@@ -40,6 +40,23 @@ final class PaidAddAvailabilityTests: XCTestCase {
         XCTAssertNil(PaidAddAvailability.ready.announcement(after: .connecting))
     }
 
+    func testConnectionChangeRechecksTheOpenPageWithoutSubmitting() throws {
+        let companion = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: companion.appendingPathComponent("iOS/MoongateCompanion/Views/AddLinkSheet.swift"), encoding: .utf8)
+        XCTAssertFalse(source.contains(".onChange(of: model.addConnection) {\n            clearReceipts()"))
+        XCTAssertTrue(source.contains(".onChange(of: paidContext) { connectionChanged() }"))
+        XCTAssertTrue(source.contains(".task(id: paidContext)"))
+        let check = try XCTUnwrap(source.range(of: "private func recheckPaid() async"))
+        let end = try XCTUnwrap(source[check.upperBound...].range(of: "private enum Origin"))
+        let recheck = source[check.upperBound..<end.lowerBound]
+        XCTAssertTrue(recheck.contains("model.previewAdd(check.request, connection: check.connection)"))
+        XCTAssertTrue(recheck.contains("paidSession?.complete(check, in: paidContext, preview: fresh)"))
+        XCTAssertFalse(recheck.contains("model.add("))
+        XCTAssertFalse(recheck.contains("submit("))
+        XCTAssertFalse(recheck.contains("start("))
+    }
+
     func testRealPaidViewRoutesOnlyExplicitCurrentDraftTaps() throws {
         let companion = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
