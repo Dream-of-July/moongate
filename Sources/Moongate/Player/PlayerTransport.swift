@@ -63,6 +63,8 @@ enum PlayerControlsHold: Hashable {
     case preview
     /// A menu or popover of the player is open.
     case menu
-    /// Keyboard focus or VoiceOver is in the controls.
+    /// Keyboard focus is in the controls, which then take some keys themselves.
+    case focus, buttonFocus, volumeFocus
+    /// VoiceOver is in the controls.
     case accessibility
 }

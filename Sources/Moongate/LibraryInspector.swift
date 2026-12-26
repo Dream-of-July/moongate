@@ -443,7 +443,7 @@ struct NoteDraft: Equatable {
     mutating func savedNoteChanged(to note: String?) {
         let preserveTyping = submitted != nil || isEdited
         saved = note ?? ""
-        if !preserveTyping { text = saved }
+        if !preserveTyping { showSaved() }
     }
 
     mutating func saveFinished(_ submission: Submission, saved note: String?, succeeded: Bool) {
@@ -452,7 +452,13 @@ struct NoteDraft: Equatable {
         submitted = nil
         guard succeeded else { return }
         saved = note ?? ""
-        if !wasEdited { text = saved }
+        if !wasEdited { showSaved() }
+    }
+
+    /// Notes are saved trimmed. A line break or space just typed at the end
+    /// stays: the next words go after it.
+    private mutating func showSaved() {
+        if trimmedText != saved.trimmingCharacters(in: .whitespacesAndNewlines) { text = saved }
     }
 }
 

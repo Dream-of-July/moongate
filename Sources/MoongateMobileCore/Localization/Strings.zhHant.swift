@@ -1113,6 +1113,7 @@ extension LocalizationTables {
         L.Playback.skipBack: "倒轉 10 秒",
         L.Playback.skipForward: "快轉 10 秒",
         L.Playback.previousLine: "上一句",
+        L.Playback.audioTrack: "音軌",
         L.Playback.nextLine: "下一句",
         L.Playback.speed: "速度",
         L.Playback.spaceKey: "空白鍵",

@@ -80,6 +80,19 @@ final class BrowsePresentationTests: XCTestCase {
         XCTAssertFalse(note.isEdited)
     }
 
+    func testAPauseInTypingKeepsTheLineBreakJustTyped() throws {
+        var note = NoteDraft(saved: "old")
+        note.text = "first\n"
+        let edit = try XCTUnwrap(note.takeEdit())
+        note.savedNoteChanged(to: "first")
+        note.saveFinished(edit, saved: "first", succeeded: true)
+        note.savedNoteChanged(to: "first")
+        XCTAssertEqual(note.text, "first\n")
+        XCTAssertFalse(note.isEdited)
+        note.savedNoteChanged(to: "from another inspector")
+        XCTAssertEqual(note.text, "from another inspector")
+    }
+
     func testB5F1SaveRevertedToOldAfterEarlierWrite() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

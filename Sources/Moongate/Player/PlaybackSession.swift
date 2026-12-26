@@ -342,16 +342,53 @@ final class PlaybackSession {
     func setVolume(_ value: Double) {
         guard value.isFinite else { return }
         let next = min(1, max(0, value))
-        if isMuted && (next > volume || value > 1) { toggleMute() }
+        if isMuted && (next > volume || value > 1) { setMuted(false) }
         volume = next
         player?.volume = Float(next)
         defaults.set(next, forKey: "player.volume")
     }
 
+    /// No sound, muted or turned all the way down.
+    var isSilent: Bool { isMuted || volume <= 0 }
+
+    /// Unmute is always heard: from a volume of zero it goes to half.
     func toggleMute() {
-        isMuted.toggle()
-        player?.isMuted = isMuted
-        defaults.set(isMuted, forKey: "player.muted")
+        let silent = isSilent
+        setMuted(!silent)
+        if silent, volume <= 0 { setVolume(0.5) }
+    }
+
+    private func setMuted(_ muted: Bool) {
+        isMuted = muted
+        player?.isMuted = muted
+        defaults.set(muted, forKey: "player.muted")
+    }
+
+    // MARK: Audio tracks
+
+    /// The file's own audio tracks, when there is a choice.
+    private(set) var audioTracks: [AVMediaSelectionOption] = []
+    private(set) var audioTrack: AVMediaSelectionOption?
+    @ObservationIgnored private var audioGroup: AVMediaSelectionGroup?
+
+    private func loadAudioTracks(of player: AVPlayer) {
+        audioTracks = []
+        audioTrack = nil
+        audioGroup = nil
+        guard let item = player.currentItem else { return }
+        Task { [weak self, weak player] in
+            guard let group = try? await item.asset.loadMediaSelectionGroup(for: .audible), group.options.count > 1,
+                  let self, let player, self.player === player else { return }
+            audioGroup = group
+            audioTracks = group.options
+            audioTrack = item.currentMediaSelection.selectedMediaOption(in: group)
+        }
+    }
+
+    func selectAudioTrack(_ track: AVMediaSelectionOption) {
+        guard let audioGroup, audioTracks.contains(track) else { return }
+        player?.currentItem?.select(track, in: audioGroup)
+        audioTrack = track
     }
 
     func showClock(_ visible: Bool) {
@@ -373,15 +410,16 @@ final class PlaybackSession {
     }
 
     private final class ScrubState {
-        var resume: Bool
         var pending: ScrubTarget?
         var seeking = false
         var ending = false
-
-        init(resume: Bool) { self.resume = resume }
     }
 
-    @ObservationIgnored private var scrubState: ScrubState?
+    @ObservationIgnored private var scrubState: ScrubState? {
+        didSet { if scrubState == nil, resumesAfterScrub { resumesAfterScrub = false } }
+    }
+    /// Playback goes on once the scrub lands: the button still says Pause.
+    private var resumesAfterScrub = false
     @ObservationIgnored var scrubSeeker: (AVPlayer, Double, CMTime, @escaping @MainActor (Bool) -> Void) -> Void = {
         player, seconds, tolerance, done in
         player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
@@ -401,7 +439,9 @@ final class PlaybackSession {
         guard let player, let duration, seconds.isFinite, website == nil else { return }
         let target = min(duration, max(0, seconds))
         if scrubState == nil {
-            scrubState = ScrubState(resume: togglePauses)
+            let resumes = togglePauses
+            scrubState = ScrubState()
+            resumesAfterScrub = resumes
             playsAfterStart = false
             releaseHeldSeek(playing: false)
             player.pause()
@@ -424,9 +464,10 @@ final class PlaybackSession {
             state.seeking = false
             if state.pending != nil { return self.runScrub(state, player: player) }
             guard target.exact else { return }
+            let resumes = self.resumesAfterScrub
             self.scrubState = nil
             if !finished { self.clock.seconds = self.currentTime }
-            if state.resume {
+            if resumes {
                 self.playsAfterStart = true
                 self.beginPlaybackIfAsked(at: finished ? target.seconds : nil)
             }
@@ -478,6 +519,9 @@ final class PlaybackSession {
         resumeNotice = nil
         guard let url else {
             player = nil
+            audioTracks = []
+            audioTrack = nil
+            audioGroup = nil
             pendingStart = nil
             // Kept with `playsAfterStart` for the file that comes next.
             carriedOverGap = carried
@@ -495,6 +539,7 @@ final class PlaybackSession {
         player.isMuted = isMuted
         player.defaultRate = speed
         self.player = player
+        loadAudioTracks(of: player)
         pendingStart = carried ?? storedStart()
         carriedOverGap = nil
         if pendingStart == nil { playsAfterStart = false }
@@ -924,6 +969,7 @@ final class PlaybackSession {
             applyWebsiteStart()
             return
         }
+        let resumes = resumesAfterScrub
         scrubState = nil
         prepareUserSeek(target)
         // Another seek while one is held moves the hold to the new place.
@@ -935,6 +981,11 @@ final class PlaybackSession {
             toleranceBefore: .zero,
             toleranceAfter: .zero
         )
+        // The scrub it replaces had paused playback.
+        if resumes {
+            playsAfterStart = true
+            beginPlaybackIfAsked(at: target)
+        }
     }
 
     private func prepareUserSeek(_ target: Double) {
@@ -1053,7 +1104,7 @@ final class PlaybackSession {
 
     /// What Play/Pause will do next: Pause while playing, and also while a
     /// play that was asked for waits for the start place.
-    var togglePauses: Bool { isPlaying || playsAfterStart || heldSeekTarget != nil || (player?.rate ?? 0) != 0 }
+    var togglePauses: Bool { isPlaying || playsAfterStart || heldSeekTarget != nil || resumesAfterScrub || (player?.rate ?? 0) != 0 }
 
     /// Play or Pause, as the space bar and the media keys do.
     func togglePlayback() {
@@ -1072,7 +1123,7 @@ final class PlaybackSession {
     }
 
     func pause() {
-        scrubState?.resume = false
+        resumesAfterScrub = false
         website?.pause()
         playsAfterStart = false
         releaseHeldSeek(playing: false)

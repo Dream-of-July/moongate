@@ -31,6 +31,9 @@ final class PlayerControlsModel {
     var playerHeight: CGFloat = 0
     var isFullScreen = false
 
+    var barFocus: PlayerKeys.BarFocus? {
+        holds.contains(.volumeFocus) ? .volume : holds.contains(.buttonFocus) ? .button : nil
+    }
     var menuOpen: Bool { !menus.isEmpty || holds.contains(.menu) }
     private var pinned: Bool { voiceOverEnabled || !holds.isEmpty || !menus.isEmpty || overButtons }
     private var canIdle: Bool { playing && picture && !pinned }

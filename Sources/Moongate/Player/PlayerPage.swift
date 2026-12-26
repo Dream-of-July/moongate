@@ -154,7 +154,7 @@ struct PlayerPage<Info: View>: View {
                     PlayerTransportBar(
                         state: PlayerTransportState(
                             isPlaying: session.togglePauses, duration: session.duration,
-                            volume: session.volume, isMuted: session.isMuted, speed: session.speed,
+                            volume: session.volume, isMuted: session.isSilent, speed: session.speed,
                             canStepLines: session.canStepLines, canAirPlay: !session.decodesInSoftware,
                             isFullScreen: controls.isFullScreen, showsTranscript: playerWindow.showsInspector
                         ),
@@ -761,6 +761,16 @@ struct SubtitleMenu: View {
                 Divider()
                 SubtitleLayerToggles(session: session, localizer: localizer, showsOnlyAvailable: true)
             }
+            if !session.audioTracks.isEmpty {
+                Section(localizer.t(L.Playback.audioTrack)) {
+                    ForEach(session.audioTracks, id: \.self) { track in
+                        Toggle(track.displayName, isOn: Binding(
+                            get: { session.audioTrack == track },
+                            set: { if $0 { session.selectAudioTrack(track) } }
+                        ))
+                    }
+                }
+            }
         } label: {
             Label(localizer.t(L.Subtitles.modePicker), systemImage: "captions.bubble")
         }
@@ -775,7 +785,7 @@ struct SubtitleMenu: View {
 
     /// Something in it can be chosen: a mode of the subtitle, or a layer.
     static func isEnabled(_ session: PlaybackSession) -> Bool {
-        session.canSwitchMode || session.canToggleScreenText || session.canToggleGlosses
+        session.canSwitchMode || session.canToggleScreenText || session.canToggleGlosses || !session.audioTracks.isEmpty
     }
 
     private var reason: String? {

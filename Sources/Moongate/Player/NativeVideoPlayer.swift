@@ -434,7 +434,7 @@ final class PlayerSurfaceView: NSView {
             keyCode: event.keyCode, modifiers: event.modifierFlags, isRepeat: event.isARepeat,
             responder: PlayerKeys.responder(window.firstResponder), windowIsKey: window.isKeyWindow,
             hasSheet: window.attachedSheet != nil, menuOpen: controls.menuOpen,
-            fullScreen: window.styleMask.contains(.fullScreen)
+            fullScreen: window.styleMask.contains(.fullScreen), barFocus: controls.barFocus
         ) else { return false }
         cancelClick()
         controls.wake(now: now)

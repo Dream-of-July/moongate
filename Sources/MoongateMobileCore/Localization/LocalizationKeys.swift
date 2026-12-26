@@ -1235,6 +1235,7 @@ public enum L {
         public static let skipBack = "L.Playback.SkipBack"
         public static let skipForward = "L.Playback.SkipForward"
         public static let previousLine = "L.Playback.PreviousLine"
+        public static let audioTrack = "L.Playback.AudioTrack"
         public static let nextLine = "L.Playback.NextLine"
         public static let speed = "L.Playback.Speed"
         /// The space bar, as a tooltip names it.

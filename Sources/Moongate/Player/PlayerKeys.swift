@@ -5,6 +5,10 @@ enum PlayerKeys {
         case textEditor, control, slider, list, other
     }
 
+    /// The bar's control with the keyboard's focus. SwiftUI's focus does not
+    /// show in the window's first responder.
+    enum BarFocus: Equatable { case button, volume }
+
     enum Action: Equatable {
         case togglePlayback, skip(Double), volume(Double), mute, fullScreen, close, wake
     }
@@ -40,14 +44,17 @@ enum PlayerKeys {
 
     static func action(
         keyCode: UInt16, modifiers: NSEvent.ModifierFlags, isRepeat: Bool, responder: Responder,
-        windowIsKey: Bool, hasSheet: Bool, menuOpen: Bool, fullScreen: Bool
+        windowIsKey: Bool, hasSheet: Bool, menuOpen: Bool, fullScreen: Bool, barFocus: BarFocus? = nil
     ) -> Action? {
         guard windowIsKey, !hasSheet, !menuOpen, responder != .textEditor,
               modifiers.intersection([.command, .control, .option]).isEmpty else { return nil }
         if keyCode == 48 { return .wake } // Tab and Shift-Tab still traverse.
         guard !modifiers.contains(.shift) else { return nil }
+        // Space presses the focused button; the arrows turn the focused volume.
+        if barFocus == .button, keyCode == spaceKeyCode { return nil }
+        if barFocus == .volume, (123...126).contains(keyCode) { return nil }
         if (123...126).contains(keyCode) {
-            guard responder != .slider && responder != .list else { return nil }
+            guard responder != .slider && responder != .list && responder != .control else { return nil }
             switch keyCode {
             case 123: return .skip(-10)
             case 124: return .skip(10)

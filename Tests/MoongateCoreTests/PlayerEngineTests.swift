@@ -40,6 +40,46 @@ final class PlayerEngineTests: XCTestCase {
         XCTAssertEqual(PlayerKeys.responder(NSTableView()), .list)
     }
 
+    func testUnmuteIsHeardAfterTheVolumeWasTurnedToZero() throws {
+        let name = "PlayerEngineTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let session = PlaybackSession(defaults: defaults)
+        session.setVolume(0)
+        XCTAssertTrue(session.isSilent)
+        XCTAssertFalse(session.isMuted)
+        session.toggleMute()
+        XCTAssertEqual(session.volume, 0.5)
+        XCTAssertFalse(session.isSilent)
+        session.toggleMute()
+        XCTAssertTrue(session.isMuted)
+        XCTAssertEqual(session.volume, 0.5, "Muting keeps the volume for later")
+        session.setVolume(0)
+        session.toggleMute()
+        XCTAssertFalse(session.isMuted)
+        XCTAssertEqual(session.volume, 0.5)
+    }
+
+    func testAFocusedControlTakesItsOwnKeys() {
+        func key(_ code: UInt16, _ focus: PlayerKeys.Responder = .other, bar: PlayerKeys.BarFocus?) -> PlayerKeys.Action? {
+            PlayerKeys.action(keyCode: code, modifiers: [], isRepeat: false, responder: focus,
+                              windowIsKey: true, hasSheet: false, menuOpen: false, fullScreen: false, barFocus: bar)
+        }
+        XCTAssertNil(key(49, bar: .button), "Space presses the button")
+        XCTAssertEqual(key(49, bar: .volume), .togglePlayback)
+        for code: UInt16 in 123...126 {
+            XCTAssertNil(key(code, bar: .volume), "The arrows turn the volume")
+            XCTAssertNotNil(key(code, bar: .button))
+            XCTAssertNil(key(code, .control, bar: nil), "The inspector's own controls")
+        }
+        for bar: PlayerKeys.BarFocus in [.button, .volume] {
+            XCTAssertEqual(key(46, bar: bar), .mute)
+            XCTAssertEqual(key(3, bar: bar), .fullScreen)
+            XCTAssertEqual(key(53, bar: bar), .close)
+            XCTAssertEqual(key(48, bar: bar), .wake)
+        }
+    }
+
     func testIdleDeadlinesAndHolds() {
         let model = PlayerControlsModel()
         for (picture, playing) in [(false, true), (true, false), (false, false)] {
@@ -65,7 +105,7 @@ final class PlayerEngineTests: XCTestCase {
         model.expire(now: 67.5)
         XCTAssertTrue(model.isVisible)
         XCTAssertEqual(model.deadline, 69.5)
-        for reason: PlayerControlsHold in [.drag, .hover, .menu, .accessibility] {
+        for reason: PlayerControlsHold in [.drag, .hover, .menu, .focus, .accessibility] {
             model.hold(reason, true, now: 70)
             model.expire(now: 90)
             XCTAssertTrue(model.isVisible)
@@ -180,6 +220,26 @@ final class PlayerEngineTests: XCTestCase {
         XCTAssertEqual(player.rate, 1)
         session.pause()
         session.endScrub(50)
+        finishes.removeFirst()(true)
+        XCTAssertEqual(player.rate, 0)
+        // A jump while the scrub is still landing replaces it and plays on.
+        player.play()
+        session.scrub(51)
+        session.endScrub(52)
+        XCTAssertEqual(player.rate, 0)
+        XCTAssertTrue(session.togglePauses, "The button says Pause: playback is about to go on")
+        session.seek(to: 70)
+        XCTAssertEqual(player.rate, 1)
+        finishes.removeFirst()(true)
+        XCTAssertTrue(finishes.isEmpty)
+        XCTAssertEqual(player.rate, 1)
+        // Pausing in that moment pauses, and a jump then does not play.
+        session.scrub(71)
+        session.endScrub(72)
+        session.togglePlayback()
+        XCTAssertFalse(session.togglePauses)
+        session.seek(to: 73)
+        XCTAssertEqual(player.rate, 0)
         finishes.removeFirst()(true)
         XCTAssertEqual(player.rate, 0)
         player.play()

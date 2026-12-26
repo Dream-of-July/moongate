@@ -1112,6 +1112,7 @@ extension LocalizationTables {
         L.Playback.skipBack: "Skip Back 10 Seconds",
         L.Playback.skipForward: "Skip Forward 10 Seconds",
         L.Playback.previousLine: "Previous Line",
+        L.Playback.audioTrack: "Audio",
         L.Playback.nextLine: "Next Line",
         L.Playback.speed: "Speed",
         L.Playback.spaceKey: "Space",

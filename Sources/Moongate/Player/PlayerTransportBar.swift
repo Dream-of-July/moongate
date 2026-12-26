@@ -60,7 +60,12 @@ struct PlayerTransportBar<SubtitleControl: View>: View {
         .allowsWindowActivationEvents(true)
         .background(PlayerTransportWindowReader(holds: holds))
         .onHover { holds.set(.hover, $0) }
-        .onChange(of: focus != nil || voiceOver != nil) { _, isFocused in holds.set(.accessibility, isFocused) }
+        .onChange(of: focus) { _, focus in
+            holds.set(.focus, focus != nil)
+            holds.set(.volumeFocus, focus == .volume)
+            holds.set(.buttonFocus, focus != nil && focus != .volume && focus != .scrubber)
+        }
+        .onChange(of: voiceOver != nil) { _, isFocused in holds.set(.accessibility, isFocused) }
         // SwiftUI does not say when a `Menu` opens. Any menu while this window
         // is in front is the player's, except the menu bar's.
         .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { note in
