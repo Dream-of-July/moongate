@@ -6,7 +6,7 @@ import SwiftUI
 /// The player's one control bar: a sheet of glass at the bottom of the
 /// picture. The first row is time, the second is sound, playback, and what
 /// the video is watched with. Over the pointer on the scrubber stands the
-/// time there with the line said at it, so a place is found by its words.
+/// picture there with the line said at it, so a place is found by both.
 ///
 /// Only the time row and the preview follow the clock and the pointer; the
 /// rest redraws when `state` changes.
@@ -52,7 +52,7 @@ struct PlayerTransportBar<SubtitleControl: View>: View {
         .foregroundStyle(.white)
         .modifier(PlayerTransportSurface(cornerRadius: layout.cornerRadius))
         .overlay(alignment: .bottom) {
-            PlayerTransportPreviewLayer(preview: preview, layout: layout, lineText: actions.lineText) { [holds] in
+            PlayerTransportPreviewLayer(preview: preview, layout: layout, actions: actions) { [holds] in
                 holds.set(.preview, $0)
             }
         }
@@ -406,30 +406,81 @@ private struct PlayerTransportTimeRow: View {
     }
 }
 
-/// The time under the pointer and the line said then, above the bar. The time
-/// is at the bottom, so it stays still while lines of different lengths pass.
+/// The picture under the pointer with the line said then on it, above the
+/// bar. The time is at the bottom, so it stays still. A file that gives no
+/// pictures shows the line alone.
 private struct PlayerTransportPreviewLayer: View {
     let preview: PlayerTransportPreview
     let layout: PlayerTransportLayout
-    let lineText: (Double) -> String?
+    let actions: PlayerTransportActions
     let shown: (Bool) -> Void
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         PlayerTransportPreviewPlacement(x: preview.place?.x ?? 0, maximumWidth: layout.previewMaximumWidth) {
             if let place = preview.place {
-                card(place)
+                if let frames = actions.frames, !frames.isUnavailable {
+                    picture(place, frames)
+                } else {
+                    words(place)
+                }
             }
         }
         .frame(width: layout.width, height: layout.height + layout.previewGap, alignment: .bottom)
         .onChange(of: preview.place != nil) { _, isShown in shown(isShown) }
+        .onChange(of: preview.place?.seconds) { _, seconds in
+            if let seconds { actions.frames?.show(seconds) } else { actions.frames?.hide() }
+        }
+        .onDisappear { actions.frames?.hide() }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
-    private func card(_ place: PlayerTransportPreview.Place) -> some View {
+    private func picture(_ place: PlayerTransportPreview.Place, _ frames: PlayerPreviewFrames) -> some View {
+        let size = layout.previewPicture(for: actions.pictureSize)
+        let edge = Spacing.xs * layout.scale
+        return VStack(spacing: Spacing.xxs * layout.scale) {
+            ZStack(alignment: .bottom) {
+                Color.black
+                if let image = frames.image {
+                    Image(decorative: image, scale: 1).resizable().scaledToFit()
+                }
+                // A narrow picture has no room for words that can be read.
+                if !actions.pictureHasLine, size.width >= 120 * layout.scale { line(place, width: size.width) }
+            }
+            .frame(width: size.width, height: size.height)
+            .clipShape(RoundedRectangle(cornerRadius: Radius.panel * layout.scale - edge, style: .continuous))
+            time(place).padding(.bottom, Spacing.xxs * layout.scale)
+        }
+        .padding(edge)
+        .foregroundStyle(.white)
+        .modifier(PlayerTransportSurface(cornerRadius: Radius.panel * layout.scale))
+    }
+
+    /// Only the language that is read: a second one is too small here.
+    @ViewBuilder
+    private func line(_ place: PlayerTransportPreview.Place, width: CGFloat) -> some View {
+        if let line = actions.lineText(place.seconds)?.split(separator: "\n").first {
+            Text(line)
+                .font(.system(size: layout.textSize, weight: .medium))
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, Spacing.sm * layout.scale)
+                .padding(.top, Spacing.lg * layout.scale)
+                .padding(.bottom, Spacing.xs * layout.scale)
+                .frame(width: width)
+                .background(LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .init(x: 0.5, y: 0.6)))
+        }
+    }
+
+    private func time(_ place: PlayerTransportPreview.Place) -> some View {
+        Text(Transcript.timeLabel(place.seconds))
+            .font(.system(size: layout.textSize, weight: .semibold).monospacedDigit())
+    }
+
+    private func words(_ place: PlayerTransportPreview.Place) -> some View {
         // The language that is read, then the original under it, a step lower.
-        let lines = (lineText(place.seconds) ?? "").split(separator: "\n").prefix(2)
+        let lines = (actions.lineText(place.seconds) ?? "").split(separator: "\n").prefix(2)
         return VStack(spacing: Spacing.xxs * layout.scale) {
             ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                 Text(line)
@@ -437,9 +488,7 @@ private struct PlayerTransportPreviewLayer: View {
                     .foregroundStyle(.white.opacity(index == 0 || contrast == .increased ? 1 : 0.8))
                     .lineLimit(3)
             }
-            Text(Transcript.timeLabel(place.seconds))
-                .font(.system(size: layout.textSize, weight: .semibold).monospacedDigit())
-                .padding(.top, lines.isEmpty ? 0 : Spacing.xxs * layout.scale)
+            time(place).padding(.top, lines.isEmpty ? 0 : Spacing.xxs * layout.scale)
         }
         .multilineTextAlignment(.center)
         .foregroundStyle(.white)

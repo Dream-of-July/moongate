@@ -51,6 +51,12 @@ struct PlayerTransportActions {
     var toggleFullScreen: () -> Void = {}
     /// The subtitle line at a time, for the scrubber's preview. nil: none.
     var lineText: (Double) -> String? = { _ in nil }
+    /// The picture at a time, for the same preview. nil: the words alone.
+    var frames: PlayerPreviewFrames?
+    /// The picture's proportions, known before its first small picture.
+    var pictureSize: CGSize?
+    /// The words are already in the picture.
+    var pictureHasLine = false
 }
 
 /// Why the controls must stay while playing, whatever the idle clock says.

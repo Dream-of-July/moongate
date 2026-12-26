@@ -205,7 +205,9 @@ struct PlayerPage<Info: View>: View {
                 // Subtitles that are off still help to find a place.
                 return PlayerTransportText.line(translation: text.translation, original: text.original)
                     ?? PlayerTransportText.line(translation: cue.shownTranslation ?? cue.shownOriginal, original: nil)
-            }
+            },
+            frames: session.previewFrames, pictureSize: session.videoSize,
+            pictureHasLine: session.videoHasBurnedSubtitles
         )
     }
 

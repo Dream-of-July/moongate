@@ -76,6 +76,60 @@ final class PlayerTransportBarTests: XCTestCase {
 
     // MARK: Preview
 
+    func testPreviewPictureKeepsTheVideosProportionsAndStaysSmall() {
+        for width: CGFloat in [360, 480, 720, 1200, 2800] {
+            let layout = PlayerTransportLayout(availableWidth: width, canStepLines: true, canAirPlay: true)
+            for video in [CGSize(width: 1920, height: 1080), CGSize(width: 1080, height: 1920), CGSize(width: 2390, height: 1000)] {
+                let size = layout.previewPicture(for: video)
+                XCTAssertEqual(size.width / size.height, video.width / video.height, accuracy: 0.05)
+                XCTAssertLessThanOrEqual(size.height, 176 * layout.scale + 1)
+                XCTAssertLessThanOrEqual(size.width, layout.width)
+            }
+            XCTAssertGreaterThan(layout.previewPicture(for: nil).width, 100)
+        }
+    }
+
+    func testPreviewPicturesSkipToTheNewestPlace() async throws {
+        let picture = try XCTUnwrap(CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage())
+        let asked = Asked()
+        let frames = PlayerPreviewFrames { seconds in
+            await asked.add(seconds)
+            try? await Task.sleep(for: .milliseconds(20))
+            return picture
+        }
+        for seconds in [1.0, 2, 3, 4.1] { frames.show(seconds) }
+        for _ in 0..<100 where await asked.times.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(60))
+        var times = await asked.times
+        XCTAssertEqual(times, [1, 4], "The places passed on the way are not drawn")
+        XCTAssertNotNil(frames.image)
+        frames.hide()
+        XCTAssertNil(frames.image)
+        frames.show(4.3)
+        XCTAssertNotNil(frames.image, "Kept")
+        times = await asked.times
+        XCTAssertEqual(times.count, 2)
+        // Leaving before it is ready shows nothing afterwards.
+        frames.show(9)
+        frames.hide()
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertNil(frames.image)
+    }
+
+    func testAFileWithoutPicturesFallsBackToTheWords() async throws {
+        let frames = PlayerPreviewFrames(url: URL(fileURLWithPath: "/nonexistent.mp4"))
+        frames.show(1)
+        for _ in 0..<200 where !frames.isUnavailable { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(frames.isUnavailable)
+    }
+
+    private actor Asked {
+        var times: [Double] = []
+        func add(_ seconds: Double) { times.append(seconds) }
+    }
+
     func testPreviewStaysInsideTheBar() {
         let centre = PlayerTransportPreviewPosition.centre
         XCTAssertEqual(centre(0, 200, 800), 100)

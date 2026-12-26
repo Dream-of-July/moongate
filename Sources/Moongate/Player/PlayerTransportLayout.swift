@@ -85,6 +85,15 @@ struct PlayerTransportLayout: Equatable {
     var previewGap: CGFloat { Spacing.md * scale }
     var previewMaximumWidth: CGFloat { min(width, 420 * scale) }
 
+    /// The preview's picture in the video's own proportions: about a quarter
+    /// of the bar's width, and never so high that it leaves a small window.
+    func previewPicture(for video: CGSize?) -> CGSize {
+        let limit = CGSize(width: min(max(width * 0.36, 128), 256) * scale, height: min(max(width * 0.24, 84), 176) * scale)
+        let video = video.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil } ?? CGSize(width: 16, height: 9)
+        let fit = min(limit.width / video.width, limit.height / video.height)
+        return CGSize(width: (video.width * fit).rounded(), height: (video.height * fit).rounded())
+    }
+
     // MARK: Fit
 
     var leadingWidth: CGFloat {

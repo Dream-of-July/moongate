@@ -7,7 +7,7 @@ This project follows semantic versioning (major.minor.patch).
 ## 1.0.0-beta.5
 
 - The Mac player has new controls. They leave the picture completely when idle, and double-click, F and Esc all leave full screen.
-- Point at the timeline to see the subtitle line at that moment. Volume and mute are remembered.
+- Point at the timeline, or drag it, to see the picture at that moment with its subtitle. Volume and mute are remembered.
 - Subtitles move out of the way of the controls, and the transcript no longer covers the picture.
 - Arrow keys skip and change the volume, M mutes, and Space plays or pauses.
 - When iPhone loses the Mac on the cost page, the page stays open. After reconnecting it asks for the cost again and never adds the video by itself.

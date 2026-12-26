@@ -47,6 +47,7 @@ final class PlaybackSession {
     private(set) var videoHasBurnedSubtitles = false
     /// The picture's size once AVFoundation knows it.
     private(set) var videoSize: CGSize?
+    private(set) var previewFrames: PlayerPreviewFrames?
     /// The open file could not be played after all (AVPlayerItem failed). The page
     /// says so instead of staying black.
     private(set) var failedToOpen = false
@@ -519,6 +520,7 @@ final class PlaybackSession {
         resumeNotice = nil
         guard let url else {
             player = nil
+            previewFrames = nil
             audioTracks = []
             audioTrack = nil
             audioGroup = nil
@@ -540,6 +542,8 @@ final class PlaybackSession {
         player.defaultRate = speed
         self.player = player
         loadAudioTracks(of: player)
+        // Not for a picture the system cannot decode, nor over the network.
+        previewFrames = decodesInSoftware || !url.isFileURL ? nil : PlayerPreviewFrames(url: url)
         pendingStart = carried ?? storedStart()
         carriedOverGap = nil
         if pendingStart == nil { playsAfterStart = false }
