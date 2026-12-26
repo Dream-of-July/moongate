@@ -285,6 +285,89 @@ final class AddTests: XCTestCase {
         XCTAssertNil(drop.choice)
     }
 
+    func testB5F1LinksOfferedDuringImportWaitAndMerge() {
+        let settings = configuredSettings()
+        for confirm in [false, true] {
+            let importer = AddPopoverModel(files: [URL(fileURLWithPath: "/synthetic/clip.mp4")],
+                                           recognition: nil, settings: settings, defaults: defaults)
+            var presentation = AddPresentation(popover: importer)
+            let owner = presentation.owner
+            let first = AddPopoverModel(links: ["https://example.com/a"], settings: settings, defaults: defaults)
+            let later = AddPopoverModel(links: ["https://example.com/a", "https://example.com/b"],
+                                        settings: settings, defaults: defaults)
+            XCTAssertFalse(presentation.offerPopover(first))
+            XCTAssertFalse(presentation.offerPopover(later))
+            XCTAssertTrue(presentation.popover === importer)
+            XCTAssertTrue(importer.linkText.isEmpty)
+            if confirm { _ = importer.pick(.videoOnly, settings: settings) }
+            XCTAssertTrue(presentation.dismissPopover(ownedBy: owner))
+            presentation.offerDeferredPopoverIfIdle()
+            XCTAssertEqual(presentation.popover?.links, ["https://example.com/a", "https://example.com/b"])
+            XCTAssertNil(presentation.popover?.choice)
+        }
+    }
+
+    func testB5F1DeferredLinksStayNextAfterImportAndMergeDuringDismissal() throws {
+        let settings = configuredSettings()
+        let importer = AddPopoverModel(files: [URL(fileURLWithPath: "/synthetic/selected.mp4")],
+                                       recognition: nil, settings: settings, defaults: defaults)
+        let dropped = AddPopoverModel(files: [URL(fileURLWithPath: "/synthetic/dropped.mp4")],
+                                      recognition: nil, settings: settings, defaults: defaults)
+        func links(_ values: [String]) -> AddPopoverModel {
+            AddPopoverModel(links: values, settings: settings, defaults: defaults)
+        }
+        var presentation = AddPresentation()
+        let picker = try XCTUnwrap(presentation.beginFilePicker())
+        XCTAssertFalse(presentation.offerPopover(dropped, isFinderDrop: true))
+        XCTAssertFalse(presentation.offerPopover(links(["https://example.com/a"])))
+        _ = presentation.finishFilePicker(importer.files, ownedBy: picker, isReadable: { _ in true }) { _ in importer }
+        XCTAssertTrue(presentation.popover === importer)
+        XCTAssertFalse(presentation.offerPopover(links(["https://example.com/b"])))
+        XCTAssertTrue(presentation.dismissPopover(ownedBy: presentation.owner))
+        XCTAssertFalse(presentation.offerPopover(links(["https://example.com/a", "https://example.com/c"])))
+        presentation.offerDeferredPopoverIfIdle()
+        XCTAssertEqual(presentation.popover?.links, ["https://example.com/a", "https://example.com/b", "https://example.com/c"])
+        XCTAssertTrue(presentation.dismissPopover(ownedBy: presentation.owner))
+        presentation.offerDeferredPopoverIfIdle()
+        XCTAssertTrue(presentation.popover === dropped)
+    }
+
+    func testB5F1VisibleSelectionUsesCardFilterAndKeepsStillVisibleIDs() async {
+        var unblock: CheckedContinuation<Void, Never>?
+        let adds = AddQueue(submit: { link, _ in
+            if link.hasSuffix("/b") { await withCheckedContinuation { unblock = $0 } }
+            return NewDownloadResult(issues: [NewDownloadIssue(url: link, host: "example.com", reason: "No",
+                                                               recovery: .retry, keepsLink: true)])
+        }, isBusy: { false }, cancelCurrent: {})
+        adds.add(["https://example.com/a", "https://example.com/b"], configuration: QueuedProcessingConfiguration())
+        while unblock == nil { await Task.yield() }
+        let ids = Set(adds.entries.map(\.id))
+        let failed = Set(adds.entries.filter { $0.failure != nil }.map(\.id))
+        let active = ids.subtracting(failed)
+        adds.selected = ids
+        let localizer = Localizer(language: .en)
+        func visible(_ destination: LibraryWorkspaceModel.SidebarDestination, _ search: String = "") -> Set<UUID> {
+            adds.visibleSelection(in: adds.cards(in: destination, searching: search, localizer: localizer))
+        }
+        XCTAssertEqual(visible(.all), ids)
+        XCTAssertEqual(visible(.active), active)
+        XCTAssertEqual(visible(.needsAttention), failed)
+        adds.selected.formIntersection(visible(.needsAttention))
+        XCTAssertEqual(adds.selected, failed)
+        XCTAssertTrue(visible(.active).isEmpty)
+        XCTAssertEqual(adds.inFlight.count, 1)
+        XCTAssertEqual(adds.failedCount, 1)
+        XCTAssertTrue(visible(.completed).isEmpty)
+        XCTAssertTrue(visible(.pinned).isEmpty)
+        XCTAssertTrue(visible(.tag("Tech")).isEmpty)
+        XCTAssertTrue(visible(.all, "hidden").isEmpty)
+        adds.selected.formIntersection(visible(.all, "hidden"))
+        XCTAssertTrue(adds.selected.isEmpty)
+        XCTAssertTrue(visible(.all).isEmpty)
+        unblock?.resume()
+        await adds.waitUntilIdle()
+    }
+
     // MARK: Remembered options
 
     func testThePanelStartsWithSeparateTranslatedSubtitlesAndRemembersWhatItShows() {

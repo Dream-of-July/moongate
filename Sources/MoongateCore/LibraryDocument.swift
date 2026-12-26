@@ -115,9 +115,16 @@ struct LibraryDocument {
     /// cannot read.
     func isTagUsed(_ name: String, ignoringItems ignoredIDs: Set<UUID>) -> Bool {
         rawItems.contains { element in
-            guard let item = element as? Object,
-                  !(Self.identifier(of: item).map(ignoredIDs.contains) ?? false) else { return false }
-            return (item["tags"] as? [Any] ?? []).contains { $0 as? String == name }
+            guard let item = element as? Object else { return false }
+            let usesTag = (item["tags"] as? [Any] ?? []).contains {
+                guard let tag = $0 as? String else { return false }
+                return LibraryTag.isSameName(tag, name)
+            }
+            guard usesTag else { return false }
+            // An unreadable record is retained even if it shares an id with a
+            // readable one being removed.
+            return !(Self.identifier(of: item).map(ignoredIDs.contains) ?? false)
+                || Self.reencoded(item, as: LibraryItem.self) == nil
         }
     }
 

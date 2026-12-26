@@ -63,6 +63,179 @@ final class BrowsePresentationTests: XCTestCase {
         XCTAssertTrue(note.isEdited, "Clearing it again has to remove the saved text")
     }
 
+    func testB5F1RevertingWhileSaveInFlightPreservesLastInput() throws {
+        var note = NoteDraft(saved: "old")
+        note.text = "new"
+        XCTAssertTrue(note.isEdited)
+        let first = try XCTUnwrap(note.takeEdit())
+        // The save of "new" is already in flight when the user retypes "old".
+        note.text = "old"
+        note.savedNoteChanged(to: "new")
+        XCTAssertEqual(note.text, "old")
+        XCTAssertTrue(note.isEdited)
+        note.saveFinished(first, saved: "new", succeeded: true)
+        let last = try XCTUnwrap(note.takeEdit())
+        XCTAssertEqual(last.text, "old")
+        note.saveFinished(last, saved: "old", succeeded: true)
+        XCTAssertFalse(note.isEdited)
+    }
+
+    func testB5F1SaveRevertedToOldAfterEarlierWrite() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LibraryStore(directory: directory)
+        var item = LibraryItem(title: "Video")
+        item.note = "old"
+        let id = item.id
+        try await store.save(LibraryEnvelope(items: [item]))
+        var draft = NoteDraft(saved: item.note)
+        let queue = NoteSaveQueue()
+        draft.text = "new"
+        let first = try XCTUnwrap(draft.takeEdit())
+        var unblock: CheckedContinuation<Void, Never>?
+        queue.enqueue {
+            await withCheckedContinuation { unblock = $0 }
+            do { try await store.setNote(first.text, itemID: id) }
+            catch { XCTFail("Save failed: \(error)") }
+            draft.savedNoteChanged(to: first.text)
+            draft.saveFinished(first, saved: first.text, succeeded: true)
+        }
+        while unblock == nil { await Task.yield() }
+        draft.text = "old"
+        let closing = try XCTUnwrap(draft.takeEdit())
+        let last = queue.enqueue {
+            do { try await store.setNote(closing.text, itemID: id) }
+            catch { XCTFail("Save failed: \(error)") }
+            draft.savedNoteChanged(to: closing.text)
+            draft.saveFinished(closing, saved: closing.text, succeeded: true)
+        }
+        unblock?.resume()
+        await last.value
+        let loaded = try await store.load()
+        XCTAssertEqual(loaded.items.first?.note, "old")
+        XCTAssertEqual(draft.text, "old")
+        XCTAssertFalse(draft.isEdited)
+    }
+
+    func testB5F1ThirdValueAndCloseSaveInOrderOnDifferentItems() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LibraryStore(directory: directory)
+        var first = LibraryItem(title: "First")
+        first.note = "old"
+        let second = LibraryItem(title: "Second")
+        try await store.save(LibraryEnvelope(items: [first, second]))
+        let queue = NoteSaveQueue()
+        var draft = NoteDraft(saved: first.note)
+        draft.text = "new"
+        let initial = try XCTUnwrap(draft.takeEdit())
+        let firstID = first.id
+        var unblock: CheckedContinuation<Void, Never>?
+        queue.enqueue {
+            await withCheckedContinuation { unblock = $0 }
+            do { try await store.setNote(initial.text, itemID: firstID) }
+            catch { XCTFail("Save failed: \(error)") }
+            draft.savedNoteChanged(to: initial.text)
+            draft.saveFinished(initial, saved: initial.text, succeeded: true)
+        }
+        while unblock == nil { await Task.yield() }
+        draft.text = "old"
+        let reverted = try XCTUnwrap(draft.takeEdit())
+        queue.enqueue {
+            do { try await store.setNote(reverted.text, itemID: firstID) }
+            catch { XCTFail("Save failed: \(error)") }
+            draft.savedNoteChanged(to: reverted.text)
+            draft.saveFinished(reverted, saved: reverted.text, succeeded: true)
+        }
+        draft.text = "third"
+        // Disappearance flushes even when the debounce has not fired yet.
+        let closing = try XCTUnwrap(draft.takeEdit())
+        queue.enqueue {
+            do { try await store.setNote(closing.text, itemID: firstID) }
+            catch { XCTFail("Save failed: \(error)") }
+            draft.savedNoteChanged(to: closing.text)
+            draft.saveFinished(closing, saved: closing.text, succeeded: true)
+        }
+        // A different item starts with its own saved text and follows an
+        // external edit without producing a local write.
+        var other = NoteDraft(saved: second.note)
+        other.savedNoteChanged(to: "external")
+        XCTAssertNil(other.takeEdit())
+        other.text = "second edit"
+        let changed = try XCTUnwrap(other.takeEdit())
+        let last = queue.enqueue {
+            do { try await store.setNote(changed.text, itemID: second.id) }
+            catch { XCTFail("Save failed: \(error)") }
+            other.saveFinished(changed, saved: changed.text, succeeded: true)
+        }
+        XCTAssertTrue(queue.hasPending)
+        unblock?.resume()
+        await last.value
+        let loaded = try await store.load()
+        XCTAssertEqual(loaded.items.first { $0.id == firstID }?.note, "third")
+        XCTAssertEqual(loaded.items.first { $0.id == second.id }?.note, "second edit")
+        XCTAssertEqual(draft.text, "third")
+        XCTAssertFalse(draft.isEdited)
+        XCTAssertFalse(other.isEdited)
+        XCTAssertFalse(queue.hasPending)
+    }
+
+    func testB5F1UntouchedNoteWithWhitespaceFollowsExternalChanges() {
+        var draft = NoteDraft(saved: " old ")
+        XCTAssertNil(draft.takeEdit())
+        draft.savedNoteChanged(to: "external")
+        XCTAssertEqual(draft.text, "external")
+        XCTAssertNil(draft.takeEdit())
+    }
+
+    func testB5F1PendingSelectionWiring() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Moongate")
+        let shell = try String(contentsOf: root.appendingPathComponent("Shell/BrowseShell.swift"), encoding: .utf8)
+        XCTAssertTrue(shell.contains("adds.selected.formIntersection"), "Changing the visible cards must prune selection")
+        let commands = try XCTUnwrap(shell.components(separatedBy: "private var pendingAddCommands:").last)
+            .components(separatedBy: "private func openPendingAdd").first ?? ""
+        XCTAssertTrue(commands.contains("visiblePendingSelection"), "Commands must independently filter hidden cards")
+        XCTAssertTrue(shell.contains("adds.visibleSelection(in: addCards)"))
+        XCTAssertTrue(shell.contains("let pending = visiblePendingSelection"))
+    }
+
+    func testB5F1NoteFlushAndTagFallbackWiring() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Moongate")
+        let inspector = try String(contentsOf: root.appendingPathComponent("LibraryInspector.swift"), encoding: .utf8)
+        XCTAssertTrue(inspector.contains(".onDisappear {\n            flushNote()"))
+        let shell = try String(contentsOf: root.appendingPathComponent("Shell/BrowseShell.swift"), encoding: .utf8)
+        XCTAssertTrue(shell.contains(".id(item.id)"))
+        let workspace = try String(contentsOf: root.appendingPathComponent("LibraryWorkspaceModel.swift"), encoding: .utf8)
+        XCTAssertTrue(workspace.contains("if !noteSaves.hasPending {"))
+        XCTAssertTrue(workspace.contains("oldValue.tags.contains(where: { LibraryTag.isSameName($0.name, name) })"))
+        XCTAssertTrue(workspace.contains("!envelope.tags.contains(where: { LibraryTag.isSameName($0.name, name) }) {\n                sidebarDestination = .all"))
+    }
+
+    func testB5F1ActiveSidebarCountWiring() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Moongate")
+        let sidebar = try String(contentsOf: root.appendingPathComponent("LibrarySidebar.swift"), encoding: .utf8)
+        XCTAssertTrue(sidebar.contains("workspace.activeCount"), "The active sidebar badge includes pending links")
+        let workspace = try String(contentsOf: root.appendingPathComponent("LibraryWorkspaceModel.swift"), encoding: .utf8)
+        XCTAssertTrue(workspace.contains("sidebarCount(for: .active) + adds.inFlight.count"))
+        XCTAssertTrue(workspace.contains("sidebarCounts[filter] ?? 0"))
+    }
+
+    func testB5F1PopoverPasteUsesSameEntryAsWindowDropAndCommands() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Moongate")
+        let shell = try String(contentsOf: root.appendingPathComponent("Shell/BrowseShell.swift"), encoding: .utf8)
+        let popover = try String(contentsOf: root.appendingPathComponent("Add/AddPopover.swift"), encoding: .utf8)
+        XCTAssertTrue(shell.contains("receiveLinks: presentAdd(with:)"))
+        XCTAssertTrue(popover.contains("receiveLinks(links)"))
+    }
+
     // MARK: Order
 
     func testOrders() {

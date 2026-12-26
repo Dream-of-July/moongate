@@ -88,6 +88,7 @@ struct BrowseShell: View {
         .onPasteCommand(of: [.url, .utf8PlainText, .plainText]) { _ in pasteLinks() }
         .modifier(AddRequests(model: model, adds: adds, workspace: workspace, present: presentAdd(with:)))
         .onChange(of: workspace.sidebarDestination) {
+            adds.selected.formIntersection(visiblePendingSelection)
             browse.closeBrowsePage()
             clearSelectionOnHome(browse)
         }
@@ -95,6 +96,7 @@ struct BrowseShell: View {
             if open { browse.invalidateHomeKeyboardReturn() }
         }
         .onChange(of: workspace.searchText) {
+            adds.selected.formIntersection(visiblePendingSelection)
             browse.closeBrowsePage()
             // Clearing a search made from the home page brings the page back.
             clearSelectionOnHome(browse)
@@ -223,6 +225,10 @@ struct BrowseShell: View {
         adds.cards(in: workspace.sidebarDestination, searching: workspace.searchText, localizer: localizer)
     }
 
+    private var visiblePendingSelection: Set<UUID> {
+        adds.visibleSelection(in: addCards)
+    }
+
     private var addIsPresented: Binding<Bool> {
         let owner = addPresentation.owner
         return Binding(
@@ -257,7 +263,8 @@ struct BrowseShell: View {
                     workspace.importVideos(files, configuration: configuration)
                 },
                 chooseFiles: chooseVideosToImport,
-                addOnline: { links in try await workspace.addStreamLinks(links) }
+                addOnline: { links in try await workspace.addStreamLinks(links) },
+                receiveLinks: presentAdd(with:)
             ) { dismissAddPopover(ownedBy: owner) }
                 .environmentObject(localizer)
         }
@@ -267,7 +274,8 @@ struct BrowseShell: View {
     /// library's own "download again". Links come from `text`, or else from
     /// the clipboard. An open popover takes the new links instead.
     private func presentAdd(with text: String?) {
-        if let addPopover = addPresentation.popover, !addPresentation.isChoosingFiles {
+        if let addPopover = addPresentation.popover, !addPresentation.isChoosingFiles,
+           !addPopover.isImportingFiles {
             // ⌘N again while it is open: new links on the clipboard join it.
             if let text = text ?? model.clipboardLinksForNewDownload() { addPopover.append(text) }
             return
@@ -279,7 +287,8 @@ struct BrowseShell: View {
     /// The Video menu's commands for the one link card selected, the same as
     /// its context menu.
     private var pendingAddCommands: PendingAddCommands? {
-        guard browseHolder.selection.isEmpty, adds.selected.count == 1, let id = adds.selected.first,
+        let selected = visiblePendingSelection
+        guard browseHolder.selection.isEmpty, selected.count == 1, let id = selected.first,
               let entry = adds.entry(id) else { return nil }
         var retry: (() -> Void)?
         if case .failed(let issue) = entry.state, PendingAddFix.canRetry(issue) {
@@ -287,7 +296,10 @@ struct BrowseShell: View {
         }
         return PendingAddCommands(
             retry: retry,
-            remove: { adds.remove(id) },
+            remove: {
+                guard visiblePendingSelection.contains(id) else { return }
+                adds.remove(id)
+            },
             copyLink: {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(entry.link, forType: .string)
@@ -684,7 +696,7 @@ struct BrowseShell: View {
     /// Delete: the selected videos are deleted after the Trash confirmation.
     /// Selected links that are still being added are simply dropped.
     private func trashSelected(_ browse: BrowseModel) {
-        let pending = adds.selected
+        let pending = visiblePendingSelection
         pending.forEach(adds.remove)
         if !browse.selection.isEmpty {
             browse.trashSelection { requestTrash($0) }

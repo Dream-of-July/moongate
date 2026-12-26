@@ -21,6 +21,7 @@ struct AddPopover: View {
     /// (File > Import Videos…). Nil leaves the button out.
     var chooseFiles: (() -> Void)?
     var addOnline: (([String]) async throws -> Void)?
+    let receiveLinks: (String?) -> Void
     @State private var savingLink = false
     @State private var failed = false
     let close: () -> Void
@@ -60,7 +61,7 @@ struct AddPopover: View {
         .onChange(of: popover.options) { popover.clearTranslationProblem() }
         .onPasteCommand(of: [.url, .utf8PlainText, .plainText]) { _ in
             // The link field pastes for itself; this is for the rest.
-            if let links = model.clipboardLinksForNewDownload() { popover.append(links) }
+            if let links = model.clipboardLinksForNewDownload() { receiveLinks(links) }
         }
     }
 

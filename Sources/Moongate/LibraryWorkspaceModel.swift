@@ -368,6 +368,11 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     @Published private(set) var envelope = LibraryEnvelope() {
         didSet {
+            if case .tag(let name) = sidebarDestination,
+               oldValue.tags.contains(where: { LibraryTag.isSameName($0.name, name) }),
+               !envelope.tags.contains(where: { LibraryTag.isSameName($0.name, name) }) {
+                sidebarDestination = .all
+            }
             subtitleSearchNeedsPreparation = true
             rebuildProjectionCache()
             clearSelectionIfRemoved()
@@ -466,6 +471,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     private var queueSubscription: AnyCancellable?
     private var notificationSubscriptions = Set<AnyCancellable>()
     private var queueSyncTask: Task<Void, Never>?
+    private let noteSaves = NoteSaveQueue()
     private var queueSyncGeneration = 0
     private var artifactSnapshotCache: [UUID: CachedQueueArtifacts] = [:]
     /// The folder of every artifact that is not in the default downloads
@@ -608,6 +614,11 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     func sidebarCount(for filter: LibraryFilter) -> Int {
         sidebarCounts[filter] ?? 0
+    }
+
+    /// Videos and links still being added, as shown in the active sidebar row.
+    var activeCount: Int {
+        sidebarCount(for: .active) + adds.inFlight.count
     }
 
     /// What Needs Attention lists: videos, and links that could not be read,
@@ -1744,20 +1755,43 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     /// Saves a note only when its text really changed, so opening an item
     /// never rewrites it.
-    func updateNote(_ note: String, itemID: UUID) {
-        guard let item = libraryItem(id: itemID) else { return }
+    func updateNote(
+        _ note: String, itemID: UUID,
+        completion: ((String?, Bool) -> Void)? = nil
+    ) {
+        guard let item = libraryItem(id: itemID), libraryAcceptsChanges() else {
+            completion?(nil, false)
+            return
+        }
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
         let next: String? = trimmed.isEmpty ? nil : trimmed
-        guard next != item.note else { return }
-        guard libraryAcceptsChanges() else { return }
-        saveEdit { try await $0.setNote(next, itemID: itemID) }
+        // The published item is only a safe baseline when no earlier note
+        // write is pending. Otherwise even its current text may need saving.
+        if !noteSaves.hasPending {
+            defer { if next == item.note { completion?(item.note, true) } }
+            guard next != item.note else { return }
+        }
+        noteSaves.enqueue { [weak self] in
+            guard let self else {
+                completion?(nil, false)
+                return
+            }
+            do {
+                try await store.setNote(next, itemID: itemID)
+                try await reloadLibrary()
+                completion?(libraryItem(id: itemID)?.note, true)
+            } catch {
+                libraryOperationFailed(error)
+                completion?(nil, false)
+            }
+        }
     }
 
     func addTag(_ rawTag: String, itemID: UUID) {
         guard let item = libraryItem(id: itemID) else { return }
         let tag = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !tag.isEmpty,
-              !item.tags.contains(where: { $0.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame }) else {
+              !item.tags.contains(where: { LibraryTag.isSameName($0, tag) }) else {
             return
         }
 
@@ -1768,19 +1802,13 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// Removes a tag from one item. A tag that no item uses any more also
     /// leaves the sidebar.
     func removeTag(_ tag: String, itemID: UUID) {
-        guard libraryItem(id: itemID)?.tags.contains(tag) == true,
+        guard libraryItem(id: itemID)?.tags.contains(where: { LibraryTag.isSameName($0, tag) }) == true,
               libraryAcceptsChanges() else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
                 try await store.removeTag(tag, itemID: itemID)
                 try await reloadLibrary()
-                let stillListed = envelope.tags.contains {
-                    $0.name.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame
-                }
-                if !stillListed, sidebarDestination == .tag(tag) {
-                    sidebarDestination = .all
-                }
             } catch {
                 libraryOperationFailed(error)
             }

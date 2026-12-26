@@ -799,6 +799,10 @@ extension AddQueue {
         }
     }
 
+    func visibleSelection(in cards: [ItemCard]) -> Set<UUID> {
+        selected.intersection(cards.map(\.id))
+    }
+
     static func card(
         for entry: Entry,
         localizer: Localizer,

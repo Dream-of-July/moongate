@@ -94,6 +94,7 @@ public actor LibraryStore {
     /// Raw records that left the library or wait to enter it. Undo and restore
     /// use them to bring back fields the model does not hold.
     private var carriedRecords: [UUID: LibraryDocument.Object] = [:]
+    private var carriedItemTags: [UUID: [LibraryTag]] = [:]
 
     /// Videos in the file that this version cannot read, as of the last read
     /// or write.
@@ -131,9 +132,23 @@ public actor LibraryStore {
     }
 
     public func save(_ envelope: LibraryEnvelope) throws {
+        _ = try persist(envelope)
+    }
+
+    private func persist(_ envelope: LibraryEnvelope) throws -> LibraryEnvelope {
         let document = try readDocument()
         var persisted = envelope
         persisted.schemaVersion = LibraryEnvelope.currentSchemaVersion
+        let usedNames = Set(persisted.items.flatMap(\.tags))
+        let removedNames = Set(document.envelope.items.flatMap(\.tags)).subtracting(usedNames)
+        if !removedNames.isEmpty {
+            let readableIDs = Set(document.envelope.items.map(\.id))
+            persisted.tags.removeAll { tag in
+                removedNames.contains { LibraryTag.isSameName($0, tag.name) }
+                    && !usedNames.contains { LibraryTag.isSameName($0, tag.name) }
+                    && !document.isTagUsed(tag.name, ignoringItems: readableIDs)
+            }
+        }
         let merged = try document.merging(persisted, carried: carriedRecords)
         let data = try LibraryDocument.serialized(merged)
 
@@ -142,10 +157,20 @@ public actor LibraryStore {
         }
         try writeAtomically(data)
 
-        let keptIDs = Set(envelope.items.map(\.id))
+        let keptIDs = Set(persisted.items.map(\.id))
         for (id, record) in document.rawRecords(inArray: "items") where !keptIDs.contains(id) {
             carriedRecords[id] = record
         }
+        for item in document.envelope.items where !keptIDs.contains(item.id) {
+            carriedItemTags[item.id] = document.envelope.tags.filter { tag in
+                item.tags.contains { LibraryTag.isSameName($0, tag.name) }
+            }
+        }
+        let keptTagIDs = Set(persisted.tags.map(\.id))
+        for (id, record) in document.rawRecords(inArray: "tags") where !keptTagIDs.contains(id) {
+            carriedRecords[id] = record
+        }
+        return persisted
     }
 
     /// Reads, changes and writes in one step, so a change that was saved in
@@ -157,7 +182,7 @@ public actor LibraryStore {
         var updated = original
         try change(&updated)
         if updated != original {
-            try save(updated)
+            return try persist(updated)
         }
         return updated
     }
@@ -171,6 +196,9 @@ public actor LibraryStore {
             envelope.items[index] = item
         } else {
             envelope.items.append(item)
+            if let tags = carriedItemTags[item.id] {
+                Self.restoreTags(of: item, from: tags, in: &envelope)
+            }
         }
         try save(envelope)
     }
@@ -178,9 +206,22 @@ public actor LibraryStore {
     /// Puts a removed item back. A record that has the same id by now, for
     /// example from a restored backup, is newer and stays as it is.
     public func insertIfAbsent(_ item: LibraryItem) throws {
+        let tags = carriedItemTags[item.id] ?? []
         try mutate { library in
             guard !library.items.contains(where: { $0.id == item.id }) else { return }
             library.items.append(item)
+            Self.restoreTags(of: item, from: tags, in: &library)
+        }
+    }
+
+    private static func restoreTags(of item: LibraryItem, from carried: [LibraryTag], in library: inout LibraryEnvelope) {
+        for name in item.tags where !library.tags.contains(where: { LibraryTag.isSameName($0.name, name) }) {
+            if let tag = carried.first(where: { LibraryTag.isSameName($0.name, name) }),
+               !library.tags.contains(where: { $0.id == tag.id }) {
+                library.tags.append(tag)
+            } else {
+                library.tags.append(LibraryTag(name: name))
+            }
         }
     }
 
@@ -201,9 +242,9 @@ public actor LibraryStore {
     public func addTag(_ tag: String, itemID: UUID) throws {
         try mutate { library in
             guard let index = library.items.firstIndex(where: { $0.id == itemID }),
-                  !library.items[index].tags.contains(where: { Self.isSameTag($0, tag) }) else { return }
+                  !library.items[index].tags.contains(where: { LibraryTag.isSameName($0, tag) }) else { return }
             library.items[index].tags.append(tag)
-            if !library.tags.contains(where: { Self.isSameTag($0.name, tag) }) {
+            if !library.tags.contains(where: { LibraryTag.isSameName($0.name, tag) }) {
                 library.tags.append(LibraryTag(name: tag))
             }
         }
@@ -213,10 +254,7 @@ public actor LibraryStore {
     public func removeTag(_ tag: String, itemID: UUID) throws {
         try mutate { library in
             guard let index = library.items.firstIndex(where: { $0.id == itemID }) else { return }
-            library.items[index].tags.removeAll { $0 == tag }
-            if !library.items.contains(where: { $0.tags.contains { Self.isSameTag($0, tag) } }) {
-                library.tags.removeAll { Self.isSameTag($0.name, tag) }
-            }
+            library.items[index].tags.removeAll { LibraryTag.isSameName($0, tag) }
         }
     }
 
@@ -264,10 +302,6 @@ public actor LibraryStore {
             guard let index = library.items.firstIndex(where: { $0.id == itemID }) else { return }
             change(&library.items[index])
         }
-    }
-
-    private static func isSameTag(_ lhs: String, _ rhs: String) -> Bool {
-        lhs.compare(rhs, options: .caseInsensitive) == .orderedSame
     }
 
     /// Removing an index record intentionally does not touch media files. The
@@ -476,7 +510,7 @@ public actor LibraryStore {
         }
 
         if importedCount > 0 {
-            if !envelope.tags.contains(where: { $0.name == Self.recoveredTagName }) {
+            if !envelope.tags.contains(where: { LibraryTag.isSameName($0.name, Self.recoveredTagName) }) {
                 envelope.tags.append(LibraryTag(name: Self.recoveredTagName))
             }
             try save(envelope)
@@ -569,7 +603,14 @@ public actor LibraryStore {
         try migrate(&restored)
 
         var knownIDs = live.itemIDs
-        let knownPaths = live.artifactPaths
+        let knownLocations = live.artifactLocations
+        func locations(of item: LibraryItem) -> Set<String> {
+            Set(item.versions.flatMap { version in
+                version.artifacts.map {
+                    LibraryDocument.locationKey(rootPath: version.rootPath, relativePath: $0.relativePath)
+                }
+            })
+        }
         let liveRecords = live.rawRecords(inArray: "items")
         var bareIDs = Set(envelope.items.filter { item in
             Self.isBareRecoveredRecord(item)
@@ -578,14 +619,14 @@ public actor LibraryStore {
         var replacedIDs = Set<UUID>()
         var imported: [LibraryItem] = []
         for var item in restored.items where !knownIDs.contains(item.id) {
-            let paths = Set(item.versions.flatMap(\.artifacts).map(\.relativePath))
+            let itemLocations = locations(of: item)
             // Another bare record would add nothing to the one that is there.
             let replaced = Self.isBareRecoveredRecord(item) ? [] : envelope.items.filter { existing in
                 bareIDs.contains(existing.id)
-                    && existing.versions.flatMap(\.artifacts).allSatisfy { paths.contains($0.relativePath) }
+                    && locations(of: existing).isSubset(of: itemLocations)
             }.map(\.id)
             // A record without files has nothing that could already be known.
-            guard !replaced.isEmpty || paths.isEmpty || !paths.isSubset(of: knownPaths) else { continue }
+            guard !replaced.isEmpty || itemLocations.isEmpty || !itemLocations.isSubset(of: knownLocations) else { continue }
             knownIDs.insert(item.id)
             _ = interruptIfRunning(&item, now: now)
             imported.append(item)
@@ -604,8 +645,8 @@ public actor LibraryStore {
         // The sidebar lists envelope tags, so bring the ones now in use.
         let backupTags = backup.rawRecords(inArray: "tags")
         var tagRecords: [UUID: LibraryDocument.Object] = [:]
-        for name in imported.flatMap(\.tags) where !envelope.tags.contains(where: { $0.name == name }) {
-            if let tag = restored.tags.first(where: { $0.name == name }),
+        for name in imported.flatMap(\.tags) where !envelope.tags.contains(where: { LibraryTag.isSameName($0.name, name) }) {
+            if let tag = restored.tags.first(where: { LibraryTag.isSameName($0.name, name) }),
                !envelope.tags.contains(where: { $0.id == tag.id }) {
                 envelope.tags.append(tag)
                 tagRecords[tag.id] = backupTags[tag.id]
@@ -615,9 +656,9 @@ public actor LibraryStore {
         }
 
         if !replacedIDs.isEmpty,
-           !imported.contains(where: { $0.tags.contains(Self.recoveredTagName) }),
+           !imported.contains(where: { $0.tags.contains { LibraryTag.isSameName($0, Self.recoveredTagName) } }),
            !live.isTagUsed(Self.recoveredTagName, ignoringItems: replacedIDs) {
-            envelope.tags.removeAll { $0.name == Self.recoveredTagName }
+            envelope.tags.removeAll { LibraryTag.isSameName($0.name, Self.recoveredTagName) }
         }
 
         let previouslyCarried = carriedRecords
@@ -626,7 +667,13 @@ public actor LibraryStore {
             backup.rawRecords(inArray: "items").filter { importedIDs.contains($0.key) }
         ) { _, record in record }
         carriedRecords.merge(tagRecords) { _, record in record }
-        defer { carriedRecords = previouslyCarried }
+        // The imported raw records were only needed for this write. Keep any
+        // records carried out by the write itself for a subsequent undo.
+        defer {
+            for id in importedIDs.union(tagRecords.keys) {
+                carriedRecords[id] = previouslyCarried[id]
+            }
+        }
         try save(envelope)
         return imported.count
     }

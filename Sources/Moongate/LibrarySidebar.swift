@@ -89,7 +89,11 @@ struct LibrarySidebar: View {
             }
         }
         if let filter = badgeFilter {
-            label.badge(filter == .needsAttention ? workspace.needsAttentionCount : workspace.sidebarCount(for: filter))
+            if filter == .active {
+                label.badge(workspace.activeCount)
+            } else {
+                label.badge(filter == .needsAttention ? workspace.needsAttentionCount : workspace.sidebarCount(for: filter))
+            }
         } else {
             label
         }

@@ -22,6 +22,18 @@ struct AddPresentation {
     /// ahead of a batch already queued for confirmation.
     @discardableResult
     mutating func offerPopover(_ draft: AddPopoverModel, isFinderDrop: Bool = false) -> Bool {
+        if !draft.isImportingFiles,
+           popover?.isImportingFiles == true || (popover == nil && deferredPopovers.first?.isImportingFiles == false) {
+            guard !draft.links.isEmpty else { return false }
+            if let index = deferredPopovers.firstIndex(where: { !$0.isImportingFiles }) {
+                let nextLinks = deferredPopovers.remove(at: index)
+                nextLinks.append(draft.linkText)
+                deferredPopovers.insert(nextLinks, at: 0)
+            } else {
+                deferredPopovers.insert(draft, at: 0)
+            }
+            return false
+        }
         if isChoosingFiles || (isFinderDrop && (popover != nil || !deferredPopovers.isEmpty)) {
             deferredPopovers.append(draft)
             return false
