@@ -268,13 +268,13 @@ final class PlayerDetailsTests: XCTestCase {
         XCTAssertEqual(shown.fittingSize.height, Thumbnail.cardHeight + 2 * UpNextCard.thumbnailInset,
                        "The glass is as far from the thumbnail above and below as at its side")
         XCTAssertTrue(card.contains(".font(.title3.weight(.semibold))"), "A step up from 13 pt")
-        XCTAssertTrue(page.contains(".padding(.bottom, ControlBarClearance.clearance(for: chrome.playerHeight) + Spacing.md)"),
+        XCTAssertTrue(page.contains(".padding(.bottom, (controls.barFrame?.maxY ?? 0) + Spacing.md)"),
                       "Still clear of the playback bar")
     }
 
     func testTheUpNextCardIsWiredAndWordedInEveryLanguage() throws {
         let page = try source("Player/PlayerPage.swift")
-        XCTAssertTrue(page.contains("session.canOfferUpNext, !chrome.pictureControlsHidden"))
+        XCTAssertTrue(page.contains("session.canOfferUpNext, !controls.manuallyHidden"))
         XCTAssertTrue(page.contains("let nextID = browse.upNextItemID"))
         XCTAssertTrue(page.contains("browse.playNext(nextID)"), "It plays only when clicked")
         XCTAssertTrue(page.contains(".buttonStyle(.glass)"), "A system glass button, no new glass surface")
@@ -294,42 +294,39 @@ final class PlayerDetailsTests: XCTestCase {
     // MARK: Clear of the playback bar
 
     func testBottomSubtitlesRiseOnlyAsFarAsTheBarReaches() {
-        let height = ControlBarClearance.clearance(for: 450)
-        XCTAssertEqual(ControlBarClearance.lift(controlsShown: false, alignsTop: false, playerHeight: 450, letterbox: 0, verticalMargin: 20), 0)
-        XCTAssertEqual(
-            ControlBarClearance.lift(controlsShown: true, alignsTop: false, playerHeight: 450, letterbox: 0, verticalMargin: 20), height - 20
-        )
-        XCTAssertEqual(
-            ControlBarClearance.lift(controlsShown: true, alignsTop: false, playerHeight: 450, letterbox: 30, verticalMargin: 20), height - 50,
-            "A letterbox under the picture takes part of it"
-        )
-        XCTAssertEqual(
-            ControlBarClearance.lift(controlsShown: true, alignsTop: false, playerHeight: 450, letterbox: 200, verticalMargin: 20), 0,
-            "The bar sits in the letterbox"
-        )
-        XCTAssertEqual(
-            ControlBarClearance.lift(controlsShown: true, alignsTop: true, playerHeight: 450, letterbox: 0, verticalMargin: 20), 0,
-            "Top subtitles are clear of it"
-        )
+        let bar = CGRect(x: 80, y: 20, width: 300, height: 60)
+        func lift(_ letterbox: CGFloat, top: Bool = false, shown: Bool = true) -> CGFloat {
+            SubtitleClearance.lift(bar: shown ? bar : nil, alignsTop: top, bottom: letterbox + 20, height: 28)
+        }
+        XCTAssertEqual(lift(0, shown: false), 0)
+        XCTAssertEqual(lift(0), 72)
+        XCTAssertEqual(lift(30), 42)
+        XCTAssertEqual(lift(200), 0)
+        XCTAssertEqual(lift(0, top: true), 0)
     }
 
-    func testBottomSubtitlesClearTheMeasuredFloatingBarWithoutExcessiveTravel() {
-        // Actual distance from window bottom to AVKit's top edge, at 2 pt resolution.
-        let measured: [(Double, Double)] = [(302, 140), (450, 170), (648, 208),
-                                            (800, 238), (828, 244), (1080, 292)]
-        for (height, top) in measured {
-            let clearance = ControlBarClearance.clearance(for: height)
-            XCTAssertTrue((8...20).contains(clearance - top))
+    func testBottomSubtitlesClearTheMeasuredBarWithoutExcessiveTravel() {
+        for (height, top) in [(302, 140), (450, 170), (648, 208), (800, 238), (828, 244), (1080, 292)] {
+            let bar = CGRect(x: 10, y: 20, width: 300, height: top - 20)
+            let bottom = CGFloat(height) * 0.1
+            let lift = SubtitleClearance.lift(bar: bar, alignsTop: false, bottom: bottom, height: 26)
+            XCTAssertEqual(lift + bottom - CGFloat(top), 12)
         }
     }
 
-    func testTheBarIsGuessedFromThePointer() {
-        XCTAssertTrue(ControlBarClearance.controlsShown(pointerInside: true, movedRecently: true, isPlaying: true))
-        XCTAssertFalse(ControlBarClearance.controlsShown(pointerInside: true, movedRecently: false, isPlaying: true),
-                       "Resting during playback hides it")
-        XCTAssertTrue(ControlBarClearance.controlsShown(pointerInside: true, movedRecently: false, isPlaying: false),
-                      "Paused, it stays")
-        XCTAssertFalse(ControlBarClearance.controlsShown(pointerInside: false, movedRecently: true, isPlaying: false))
+    @MainActor
+    func testTheBarFollowsPointerAndPause() {
+        let model = PlayerControlsModel()
+        model.playback(hasPicture: true, playing: true, now: 0)
+        model.moved(to: .zero, now: 1)
+        XCTAssertTrue(model.isVisible)
+        model.expire(now: 4)
+        XCTAssertFalse(model.isVisible)
+        model.playback(hasPicture: true, playing: false, now: 5)
+        XCTAssertTrue(model.isVisible)
+        model.exited(now: 6)
+        model.expire(now: 10)
+        XCTAssertTrue(model.isVisible)
     }
 
     func testTheOverlayFollowsTheShownModeAndThePointer() throws {
@@ -338,23 +335,25 @@ final class PlayerDetailsTests: XCTestCase {
         XCTAssertTrue(overlay.contains("frame.verticalMargin + lift"))
         XCTAssertTrue(overlay.contains("override func hitTest(_ point: NSPoint) -> NSView? { nil }"),
                       "The pointer is followed without taking clicks from the player")
-        XCTAssertFalse(overlay.contains("NSTrackingArea"),
-                       "A tracking area inside AVKit's overlay keeps the playback bar from ever hiding")
+        XCTAssertTrue(overlay.contains("controls?.isVisible"))
+        XCTAssertTrue(overlay.contains("reduceMotion ? nil : .smooth(duration: 0.2)"))
+        let surface = try source("Player/NativeVideoPlayer.swift")
+        XCTAssertTrue(surface.contains("NSTrackingArea"))
+        XCTAssertFalse(surface.contains("repeats: true"))
     }
 
-    func testThePointerSamplesSayWhetherItRested() {
-        let now = Date(timeIntervalSinceReferenceDate: 1000)
-        XCTAssertEqual(ControlBarPointer.state(inside: false, lastMoveAt: now, now: now), .init(),
-                       "Outside the player nothing shows")
-        XCTAssertEqual(ControlBarPointer.state(inside: true, lastMoveAt: now.addingTimeInterval(-1), now: now),
-                       .init(inside: true, movedRecently: true))
-        XCTAssertEqual(
-            ControlBarPointer.state(
-                inside: true, lastMoveAt: now.addingTimeInterval(-ControlBarClearance.restSeconds), now: now
-            ),
-            .init(inside: true, movedRecently: false),
-            "Resting as long as AVKit waits counts as rested"
-        )
+    @MainActor
+    func testThePointerRestDeadlineIsInclusive() {
+        let model = PlayerControlsModel()
+        model.playback(hasPicture: true, playing: true, now: 0)
+        model.exited(now: 1)
+        model.expire(now: 1.5)
+        XCTAssertFalse(model.isVisible)
+        model.moved(to: .zero, now: 2)
+        model.expire(now: 3)
+        XCTAssertTrue(model.isVisible)
+        model.expire(now: 4.5)
+        XCTAssertFalse(model.isVisible)
     }
 
     // MARK: Transcript

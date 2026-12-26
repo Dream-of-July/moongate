@@ -1,4 +1,4 @@
-import AVKit
+import AVFoundation
 import Foundation
 import MoongateCore
 import MoongateMobileCore
@@ -114,7 +114,7 @@ final class SubtitleMatchTests: XCTestCase {
             seeks.append(seconds)
             done(true)
         }
-        let view = AVPlayerView()
+        let view = PlayerSurfaceView(frame: .zero)
         view.player = session.player
         let coordinator = NativeVideoPlayer.Coordinator()
         coordinator.session = session

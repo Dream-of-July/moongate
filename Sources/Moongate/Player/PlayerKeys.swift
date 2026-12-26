@@ -1,47 +1,75 @@
 import AppKit
-import SwiftUI
 
-/// The player window's own keys. They are not menu shortcuts: a menu sees a
-/// key before the text field being typed in, so space and the like would be
-/// taken from the transcript's search field and its line editor.
 enum PlayerKeys {
-    /// What has the keyboard when a key comes in.
     enum Responder: Equatable {
-        /// A field or editor being typed in: every key is text there.
-        case textEditor
-        /// A button, a switch or a pop-up reached with the keyboard: space presses it.
-        case control
-        /// The picture, a list, the window itself.
-        case other
+        case textEditor, control, slider, list, other
     }
 
+    enum Action: Equatable {
+        case togglePlayback, skip(Double), volume(Double), mute, fullScreen, close, wake
+    }
+
+    @MainActor
     static func responder(_ responder: NSResponder?) -> Responder {
         if let text = responder as? NSTextView { return text.isEditable ? .textEditor : .other }
-        // Lists and tables are controls to AppKit, but space does nothing in them.
-        if responder is NSTableView { return .other }
+        if let field = responder as? NSTextField, field.isEditable { return .textEditor }
+        if responder is NSTableView || responder is NSCollectionView { return .list }
+        if responder is NSSlider { return .slider }
         if responder is NSControl { return .control }
+        // SwiftUI controls may have a hosting view as their first responder.
+        if let view = responder as? NSView {
+            switch view.accessibilityRole() {
+            case .button, .checkBox, .popUpButton, .radioButton: return .control
+            case .slider: return .slider
+            case .table, .list, .outline: return .list
+            case .textField, .textArea: return .textEditor
+            default: break
+            }
+        }
         return .other
     }
 
     static let spaceKeyCode: UInt16 = 49
 
-    /// Space plays and pauses wherever the keyboard is on the page, except
-    /// where it types or presses a button. Held down, it does not flicker.
     static func spacePlaysOrPauses(
         keyCode: UInt16, modifiers: NSEvent.ModifierFlags, isRepeat: Bool, responder: Responder
     ) -> Bool {
-        guard keyCode == spaceKeyCode, !isRepeat, responder == .other else { return false }
-        return modifiers.intersection([.command, .option, .control, .shift]).isEmpty
+        keyCode == spaceKeyCode && !isRepeat && (responder == .other || responder == .list)
+            && modifiers.intersection([.command, .option, .control, .shift]).isEmpty
+    }
+
+    static func action(
+        keyCode: UInt16, modifiers: NSEvent.ModifierFlags, isRepeat: Bool, responder: Responder,
+        windowIsKey: Bool, hasSheet: Bool, menuOpen: Bool, fullScreen: Bool
+    ) -> Action? {
+        guard windowIsKey, !hasSheet, !menuOpen, responder != .textEditor,
+              modifiers.intersection([.command, .control, .option]).isEmpty else { return nil }
+        if keyCode == 48 { return .wake } // Tab and Shift-Tab still traverse.
+        guard !modifiers.contains(.shift) else { return nil }
+        if (123...126).contains(keyCode) {
+            guard responder != .slider && responder != .list else { return nil }
+            switch keyCode {
+            case 123: return .skip(-10)
+            case 124: return .skip(10)
+            case 125: return .volume(-0.05)
+            default: return .volume(0.05)
+            }
+        }
+        guard !isRepeat else { return nil }
+        switch keyCode {
+        case spaceKeyCode:
+            return spacePlaysOrPauses(keyCode: keyCode, modifiers: modifiers, isRepeat: isRepeat,
+                                      responder: responder) ? .togglePlayback : nil
+        case 46: return .mute
+        case 3: return .fullScreen
+        case 53: return PlayerEscape.decide(isFullScreen: fullScreen) == .exitFullScreen ? .fullScreen : .close
+        default: return nil
+        }
     }
 }
 
-/// What Esc does in the player window: a full-screen window leaves full
-/// screen first; otherwise the window closes, as ⌘W does. Popovers, sheets,
-/// menus and the transcript's search field take their own Esc before it
-/// reaches the window.
 enum PlayerEscape: Equatable {
-    case exitFullScreen
-    case closeWindow
+    case exitFullScreen, closeWindow
 
     static func decide(isFullScreen: Bool) -> PlayerEscape {
         isFullScreen ? .exitFullScreen : .closeWindow

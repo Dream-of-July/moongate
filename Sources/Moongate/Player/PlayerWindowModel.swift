@@ -178,16 +178,6 @@ final class PlayerWindowModel {
 
     var isChangingFullScreen: Bool { fullScreenTransition.isActive(at: ProcessInfo.processInfo.systemUptime) }
 
-    /// A different or departed window does not own this player's style.
-    func idleTransportTransition(in source: NSWindow) -> Bool? {
-        NativeWindowTransportOwnership.transition(owner: window.map(ObjectIdentifier.init),
-                                                  requesting: ObjectIdentifier(source),
-                                                  visible: source.isVisible,
-                                                  changingFullScreen: fullScreenTransition.idleStatus(
-                                                    at: ProcessInfo.processInfo.systemUptime
-                                                  ))
-    }
-
     func windowWillChangeFullScreen(_ source: NSWindow) {
         guard source === window else { return }
         fullScreenTransition.observedWillChange(at: ProcessInfo.processInfo.systemUptime)
@@ -437,13 +427,6 @@ struct PlayerFullScreenTransition {
         case .awaitingWill(let until), .nativeAnimation(let until): now < until
         case nil: false
         }
-    }
-
-    /// Fullscreen's own native callback, not a timer, certifies that AVKit
-    /// can safely change its transport. An incomplete animation goes unknown.
-    func idleStatus(at now: TimeInterval) -> Bool? {
-        if case .nativeAnimation(let until) = phase, now >= until { return nil }
-        return isActive(at: now)
     }
 
     // Keep queued duplicate events out for the dispatch interval, but a

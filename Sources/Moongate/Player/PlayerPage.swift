@@ -3,11 +3,7 @@ import MoongateCore
 import MoongateStream
 import SwiftUI
 
-/// One video filling the player window, edge to edge on black, with soft
-/// subtitles over the clean picture, AVKit's floating controls, the window's
-/// own subtitle and transcript buttons (`PlayerWindowControls`), and the
-/// transcript in the inspector. What cannot play here shows its cover, one
-/// sentence, and the button that helps.
+/// A native picture and transport, a website, or the unavailable-file page.
 struct PlayerPage<Info: View>: View {
     let itemID: UUID
     let browse: BrowseModel
@@ -20,8 +16,8 @@ struct PlayerPage<Info: View>: View {
     @State private var stream: StreamSession?
     @State private var websiteFailed = false
     @State private var nowPlaying = NowPlayingController()
-    /// Where the pointer is over the picture, sampled by the subtitle's host.
-    @State private var chrome = PlayerChrome()
+    @State private var controls = PlayerControlsModel()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var localizer: Localizer
     @Environment(\.undoManager) private var undoManager
 
@@ -36,8 +32,7 @@ struct PlayerPage<Info: View>: View {
             && session.player != nil && !session.failedToOpen
     }
 
-    /// The website handles its own gestures. Only the AVKit branch installs
-    /// the pointer observer that can bring faded window controls back.
+    /// Websites own their input and drawing.
     private var usesNativePlayer: Bool {
         stream?.web == nil && (isPlayable || keepsOpenFileWhileChecking) && !session.failedToOpen && session.player != nil
     }
@@ -65,7 +60,7 @@ struct PlayerPage<Info: View>: View {
                     session: session,
                     player: player,
                     appearance: appearance,
-                    chrome: chrome,
+                    controls: controls,
                     playbackRequestID: playbackRequestID,
                     playsFromBeginning: playbackRequest?.fromBeginning == true,
                     startSeconds: playbackRequest?.startSeconds,
@@ -76,8 +71,11 @@ struct PlayerPage<Info: View>: View {
                         DispatchQueue.main.async { workspace.consumePlaybackRequest(id: requestID) }
                     },
                     onFullScreenToggle: { [playerWindow] window in playerWindow.requestFullScreenToggle(in: window) },
-                    isWindowTransitioning: { [playerWindow] window in playerWindow.idleTransportTransition(in: window) }
+                    onClose: { [playerWindow] in playerWindow.close() }
                 )
+                .overlay { transport }
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // Edge to edge, under the title bar's band too.
                 .ignoresSafeArea()
             } else if !session.failedToOpen, isPlayable || (files.videoExists && files.embeddedPlayback == .checking) {
@@ -86,10 +84,6 @@ struct PlayerPage<Info: View>: View {
             } else {
                 unavailable
             }
-            // Over the picture, not inside AVKit's overlay, so they can be
-            // clicked; below the band of the window's buttons, clear of the
-            // subtitles and of AVKit's bar, which is centred at the bottom.
-            // Only they take clicks; the rest goes through to the picture.
             Color.clear
                 .allowsHitTesting(false)
                 .overlay(alignment: .topLeading) {
@@ -97,13 +91,13 @@ struct PlayerPage<Info: View>: View {
                         .padding(Spacing.xl)
                 }
                 .overlay(alignment: .topTrailing) {
-                    PlayerWindowControls(
-                        session: session, chrome: chrome, playerWindow: playerWindow,
-                        hasPicture: usesNativePlayer, inProgress: subtitlesInProgress?.step
+                    PlayerCornerControls(
+                        session: session, playerWindow: playerWindow,
+                        hasPicture: usesNativePlayer, web: stream?.web != nil, inProgress: subtitlesInProgress?.step
                     )
                     .padding(Spacing.xl)
                 }
-                // In the corner, above the system's playback bar.
+                // In the corner, above the playback bar.
                 .overlay(alignment: .bottomTrailing) { upNext }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -111,7 +105,7 @@ struct PlayerPage<Info: View>: View {
         // The window's name in the Window menu, Mission Control and the Dock's
         // list; the bar over the picture has no title of its own.
         .navigationTitle(item?.title ?? "")
-        .onExitCommand(perform: leaveOnEscape)
+        .onExitCommand(perform: usesNativePlayer ? nil : leaveOnEscape)
         .inspector(isPresented: Bindable(playerWindow).showsInspector) {
             PlayerInspector(
                 session: session, editing: transcriptEditing, screenTextEditing: screenTextEditing,
@@ -151,6 +145,66 @@ struct PlayerPage<Info: View>: View {
         }
     }
 
+    private var transport: some View {
+        GeometryReader { area in
+            let inset: CGFloat = area.size.width < 600 ? 12 : 20
+            ZStack(alignment: .bottom) {
+                if controls.isVisible {
+                    PlayerTransportBar(
+                        state: PlayerTransportState(
+                            isPlaying: session.togglePauses, duration: session.duration,
+                            volume: session.volume, isMuted: session.isMuted, speed: session.speed,
+                            canStepLines: session.canStepLines, canAirPlay: !session.decodesInSoftware,
+                            isFullScreen: controls.isFullScreen, showsTranscript: playerWindow.showsInspector
+                        ),
+                        clock: session.clock, actions: transportActions, availableWidth: area.size.width,
+                        hold: { controls.hold($0, $1, now: ProcessInfo.processInfo.systemUptime) }
+                    ) {
+                        SubtitleMenu(session: session, inProgress: subtitlesInProgress?.step)
+                            .labelStyle(.iconOnly)
+                            .menuStyle(.button)
+                            .menuIndicator(.hidden)
+                    }
+                    .background {
+                        Color.clear.contentShape(Rectangle())
+                            .onTapGesture { controls.wake(now: ProcessInfo.processInfo.systemUptime) }
+                    }
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        let rect = proxy.frame(in: .named("playerSurface"))
+                        return CGRect(x: rect.minX, y: area.size.height - rect.maxY,
+                                      width: rect.width, height: rect.height)
+                    } action: { controls.barFrame = $0 }
+                    .padding(.bottom, inset)
+                    .transition(.opacity)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .coordinateSpace(name: "playerSurface")
+            .allowsHitTesting(controls.isVisible)
+            .accessibilityHidden(!controls.isVisible)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: controls.isVisible)
+            .onChange(of: controls.isVisible, initial: true) { _, visible in session.showClock(visible) }
+        }
+    }
+
+    private var transportActions: PlayerTransportActions {
+        PlayerTransportActions(
+            togglePlayback: session.togglePlayback, skip: session.skip, stepLine: session.stepLine,
+            scrub: session.scrub, endScrub: session.endScrub, setVolume: session.setVolume,
+            toggleMute: session.toggleMute, setSpeed: session.setSpeed,
+            toggleTranscript: { playerWindow.toggleInspector() },
+            toggleFullScreen: {
+                if let window = playerWindow.window { playerWindow.requestFullScreenToggle(in: window) }
+            },
+            lineText: { seconds in
+                guard let document = session.document, let index = document.cueIndex(at: seconds) else { return nil }
+                let cue = document.cues[index]
+                let text = session.shownMode.text(for: cue)
+                return text.translation ?? text.original ?? cue.shownTranslation ?? cue.shownOriginal
+            }
+        )
+    }
+
     /// Esc leaves full screen first, then closes the window, as ⌘W does.
     private func leaveOnEscape() {
         let window = playerWindow.window ?? NSApp.keyWindow
@@ -168,10 +222,10 @@ struct PlayerPage<Info: View>: View {
     @ViewBuilder
     private var upNext: some View {
         ZStack {
-            if session.canOfferUpNext, !chrome.pictureControlsHidden,
+            if session.canOfferUpNext, !controls.manuallyHidden,
                let nextID = browse.upNextItemID, let next = workspace.item(for: nextID) {
                 Group {
-                    if chrome.playerHeight < 400 {
+                    if controls.playerHeight < 400 {
                         Button(localizer.t(L.Playback.upNext), systemImage: "forward.end.fill") {
                             browse.playNext(nextID)
                         }
@@ -187,7 +241,7 @@ struct PlayerPage<Info: View>: View {
                     }
                 }
                     .padding(.trailing, Spacing.xl)
-                    .padding(.bottom, ControlBarClearance.clearance(for: chrome.playerHeight) + Spacing.md)
+                    .padding(.bottom, (controls.barFrame?.maxY ?? 0) + Spacing.md)
                     .transition(.opacity)
             }
         }

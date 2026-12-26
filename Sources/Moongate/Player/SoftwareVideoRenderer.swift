@@ -158,7 +158,7 @@ final class SoftwareVideoRenderer: @unchecked Sendable {
         self.configuration = configuration
         geometry = VideoGeometry(naturalSize: info.naturalSize, preferredTransform: info.preferredTransform)
         containerLayer.masksToBounds = true
-        // Covers whatever AVPlayerView draws for an item without a picture.
+        // Covers the native layer while drawing a software picture.
         containerLayer.backgroundColor = CGColor(gray: 0, alpha: 1)
         containerLayer.addSublayer(displayLayer)
         displayLayer.videoGravity = .resize

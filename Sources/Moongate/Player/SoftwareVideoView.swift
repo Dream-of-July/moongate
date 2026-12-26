@@ -3,7 +3,7 @@ import AVFoundation
 import QuartzCore
 
 /// The picture of a video this app decodes itself (TV4), under the subtitle
-/// overlay inside AVPlayerView's content overlay. Black while the file is
+/// overlay on the player surface. Black while the file is
 /// being checked, so the player's own empty picture never shows; hidden for
 /// every file the system decodes. Clicks go through to the player.
 @MainActor
@@ -37,17 +37,10 @@ final class SoftwareVideoView: NSView {
         }
     }
 
-    /// Only the currently mounted software drawing owns its picture geometry.
-    /// This is the layer's public first-frame readiness, not an enqueue receipt
-    /// and not proof that a captured frame has reached the screen.
-    func transportPictureRect(for current: SoftwareVideoRenderer, in window: NSWindow) -> NSRect? {
-        guard let layer, let renderer, renderer === current, self.window === window,
-              !isHiddenOrHasHiddenAncestor, renderer.containerLayer.superlayer === layer,
-              renderer.displayLayer.superlayer === renderer.containerLayer else { return nil }
-        let fitted = renderer.geometry.videoRect(in: bounds)
-        guard let rect = Self.transportRect(fitted, within: bounds, readyToDisplay: renderer.displayLayer.isReadyForDisplay)
-        else { return nil }
-        return convert(rect, to: nil)
+    var readyRect: CGRect? {
+        guard let renderer, !isHidden else { return nil }
+        return Self.transportRect(renderer.geometry.videoRect(in: bounds), within: bounds,
+                                  readyToDisplay: renderer.displayLayer.isReadyForDisplay)
     }
 
     nonisolated static func transportRect(_ fitted: NSRect, within bounds: NSRect, readyToDisplay: Bool) -> NSRect? {

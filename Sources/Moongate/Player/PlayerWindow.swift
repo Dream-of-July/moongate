@@ -105,7 +105,9 @@ struct PlayerWindowAccessor: NSViewRepresentable {
         AccessorView(playerWindow: playerWindow)
     }
 
-    func updateNSView(_ view: AccessorView, context: Context) {}
+    func updateNSView(_ view: AccessorView, context: Context) {
+        if let window = view.window { AccessorView.configureTitleBar(in: window) }
+    }
 
     final class AccessorView: NSView {
         private let playerWindow: PlayerWindowModel
@@ -127,9 +129,7 @@ struct PlayerWindowAccessor: NSViewRepresentable {
             playerWindow.attach(window)
             // Use a real title bar with native traffic lights. Only its title and
             // background are hidden; AppKit owns the top-edge reveal in a Space.
-            window.styleMask.insert(.fullSizeContentView)
-            window.titleVisibility = .hidden
-            window.titlebarAppearsTransparent = true
+            Self.configureTitleBar(in: window)
             window.backgroundColor = .black
             Self.enableFullScreen(in: window)
             window.tabbingMode = .disallowed
@@ -137,6 +137,14 @@ struct PlayerWindowAccessor: NSViewRepresentable {
             window.acceptsMouseMovedEvents = true
             observe(window)
             restoreFrame(of: window)
+        }
+
+        static func configureTitleBar(in window: NSWindow) {
+            guard !window.styleMask.contains(.fullScreen) else { return }
+            if !window.styleMask.contains(.fullSizeContentView) { window.styleMask.insert(.fullSizeContentView) }
+            if window.titleVisibility != .hidden { window.titleVisibility = .hidden }
+            if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
+            if window.titlebarSeparatorStyle != .none { window.titlebarSeparatorStyle = .none }
         }
 
         /// Keep the system green button (including its tiling menu). SwiftUI
@@ -187,7 +195,10 @@ struct PlayerWindowAccessor: NSViewRepresentable {
                 center.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main, using: endFullScreen),
                 center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak window] _ in
                     MainActor.assumeIsolated {
-                        if let window { Self.enableFullScreen(in: window) }
+                        if let window {
+                            Self.configureTitleBar(in: window)
+                            Self.enableFullScreen(in: window)
+                        }
                     }
                 },
                 center.addObserver(forName: NSWindow.didMoveNotification, object: window, queue: .main, using: save),
@@ -227,8 +238,31 @@ enum PlayerWindowButtons {
     }
 
     static func reveal(in window: NSWindow) {
-        for button in buttons(in: window) where button.alphaValue != 1 {
-            button.alphaValue = 1
+        for button in buttons(in: window) {
+            if button.isHidden { button.isHidden = false }
+            if button.alphaValue != 1 { button.alphaValue = 1 }
+        }
+    }
+
+    static func setVisible(_ visible: Bool, in window: NSWindow) {
+        guard !window.styleMask.contains(.fullScreen) else { return }
+        let target: CGFloat = visible ? 1 : 0
+        for button in buttons(in: window) where button.alphaValue != target || (visible && button.isHidden) {
+            // Change the hit target immediately. Animate only the presentation.
+            let from = button.layer?.presentation()?.opacity ?? Float(button.alphaValue)
+            if visible { button.isHidden = false }
+            button.alphaValue = target
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = from
+            fade.toValue = target
+            fade.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.2
+            button.layer?.add(fade, forKey: "playerVisibility")
+            if !visible {
+                DispatchQueue.main.asyncAfter(deadline: .now() + fade.duration) { [weak button] in
+                    guard let button, button.alphaValue == 0 else { return }
+                    button.isHidden = true
+                }
+            }
         }
     }
 
@@ -238,7 +272,7 @@ enum PlayerWindowButtons {
         // Called for every mouse move. Use the current native frames without
         // allocating a button list or caching coordinates across resizes.
         for kind in kinds {
-            guard let button = window.standardWindowButton(kind), button.window === window, !button.isHidden else { continue }
+            guard let button = window.standardWindowButton(kind), button.window === window else { continue }
             if button.convert(button.bounds, to: nil).contains(point) { return button }
         }
         return nil
@@ -268,55 +302,18 @@ enum PlayerWindowButtons {
     }
 }
 
-/// When the window's own controls show: with AVKit's, whose bar shows while
-/// the pointer moves over the picture and for `ControlBarClearance.restSeconds`
-/// after, and while the video is paused. They also stay while their menu is
-/// open or the pointer is on them, and always while there is no picture
-/// (no bar to go with, and the transcript is still worth opening).
-enum PlayerOverlayVisibility {
-    static func isShown(
-        hasPicture: Bool, pointerInside: Bool, movedRecently: Bool, isPlaying: Bool,
-        menuIsOpen: Bool, isHovered: Bool
-    ) -> Bool {
-        !hasPicture || menuIsOpen || isHovered
-            || ControlBarClearance.controlsShown(pointerInside: pointerInside, movedRecently: movedRecently, isPlaying: isPlaying)
-    }
-
-    /// The pointer goes with them when they fade during playback, as AVKit
-    /// hides it with its bar, until it moves again.
-    static func hidesPointer(wasShown: Bool, isShown: Bool, isPlaying: Bool, pointerInside: Bool, windowIsKey: Bool) -> Bool {
-        wasShown && !isShown && isPlaying && pointerInside && windowIsKey
-    }
-
-
-}
-
-/// What AVKit's floating bar lacks: the subtitle menu (原文 / 译文 / 双语 /
-/// 关闭 and the layers) and the transcript. One small glass capsule in the
-/// top-right corner, below the band of the window's buttons: AVKit's bar is
-/// centred at the bottom, Live Text's button sits at the bottom too, the
-/// window's buttons are at the top left and the resume notice under them.
-/// Monochrome symbols at the size of AVKit's, and the same shape of glass.
-///
-/// It appears and fades with AVKit's bar (`PlayerOverlayVisibility`). Faded,
-/// it is gone from the view tree, glass and all, so nothing stays drawn and
-/// nothing takes clicks. Reduce Transparency draws a solid plate in place of
-/// the glass, and Reduce Motion keeps the fade short (`FeedbackLook`).
-struct PlayerWindowControls: View {
+/// The website keeps its existing menu. An unavailable file still has a transcript.
+struct PlayerCornerControls: View {
     let session: PlaybackSession
-    let chrome: PlayerChrome
     let playerWindow: PlayerWindowModel
     let hasPicture: Bool
-    /// The step of the task still making the subtitles, said instead of "none".
+    let web: Bool
     let inProgress: String?
-    @State private var isHovered = false
-    @State private var cursorHiddenByPlayer = false
     @EnvironmentObject private var localizer: Localizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
-    /// AVKit's floating controls: symbols of about this size in glass this tall.
     static let height: CGFloat = 40
     static let symbolSize: CGFloat = 17
 
@@ -324,78 +321,23 @@ struct PlayerWindowControls: View {
         FeedbackLook(reduceTransparency: reduceTransparency, reduceMotion: reduceMotion, increasedContrast: contrast == .increased)
     }
 
-    private var isShown: Bool {
-        !hasPicture || (!chrome.pictureControlsHidden && (
-            chrome.controlsShown(isPlaying: session.isPlaying)
-                || (chrome.pointerInside && isHovered) || chrome.pointerOverWindowButtons
-        ))
-    }
-
     var body: some View {
-        ZStack {
-            if isShown {
-                buttons
-                    .transition(.opacity)
-            }
+        if !hasPicture {
+            buttons
         }
-        .allowsHitTesting(isShown)
-        .accessibilityHidden(!isShown)
-        .animation(look.animation, value: isShown)
-        .onDisappear(perform: restorePointer)
-        .onChange(of: isShown) { wasShown, shown in
-            let window = playerWindow.window
-            if PlayerOverlayVisibility.hidesPointer(
-                wasShown: wasShown, isShown: shown, isPlaying: session.isPlaying,
-                pointerInside: chrome.pointerInside, windowIsKey: window?.isKeyWindow == true
-            ) {
-                NSCursor.setHiddenUntilMouseMoves(true)
-                cursorHiddenByPlayer = true
-            } else if shown {
-                restorePointer()
-            }
-            if !shown { isHovered = false }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { note in
-            guard note.object as? NSWindow === playerWindow.window else { return }
-            chrome.leaveWindow()
-            isHovered = false
-            restorePointer()
-            if let window = playerWindow.window { PlayerWindowButtons.reveal(in: window) }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
-            guard note.object as? NSWindow === playerWindow.window else { return }
-            chrome.leaveWindow()
-            isHovered = false
-            restorePointer()
-        }
-        // A menu of this window (this one's, AVKit's speed menu, a context
-        // menu) keeps them, as AVKit keeps its bar; the menu bar's does not.
-        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { note in
-            guard let menu = note.object as? NSMenu, !Self.isInMenuBar(menu),
-                  playerWindow.window?.isKeyWindow == true else { return }
-            chrome.menuTrackingChanged(menu, tracking: true)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { note in
-            guard let menu = note.object as? NSMenu else { return }
-            chrome.menuTrackingChanged(menu, tracking: false)
-        }
-    }
-
-    private func restorePointer() {
-        guard cursorHiddenByPlayer else { return }
-        NSCursor.setHiddenUntilMouseMoves(false)
-        cursorHiddenByPlayer = false
     }
 
     private var buttons: some View {
         HStack(spacing: 0) {
-            SubtitleMenu(session: session, inProgress: inProgress)
-                .labelStyle(.iconOnly)
-                .menuStyle(.button)
-                .menuIndicator(.hidden)
-                .buttonStyle(.plain)
-                .frame(width: Self.height, height: Self.height)
-                .contentShape(.circle)
+            if web {
+                SubtitleMenu(session: session, inProgress: inProgress)
+                    .labelStyle(.iconOnly)
+                    .menuStyle(.button)
+                    .menuIndicator(.hidden)
+                    .buttonStyle(.plain)
+                    .frame(width: Self.height, height: Self.height)
+                    .contentShape(.circle)
+            }
 
             let toggle = BrowsePage.player.inspectorToggle(isShown: playerWindow.showsInspector)
             Button(localizer.t(toggle.titleKey), systemImage: toggle.systemImage) {
@@ -411,16 +353,6 @@ struct PlayerWindowControls: View {
         .foregroundStyle(.white)
         .padding(.horizontal, Spacing.xs)
         .modifier(PlayerControlsSurface(look: look))
-        .onHover { isHovered = $0 }
-    }
-
-    private static func isInMenuBar(_ menu: NSMenu) -> Bool {
-        var current: NSMenu? = menu
-        while let menu = current {
-            if menu === NSApp.mainMenu { return true }
-            current = menu.supermenu
-        }
-        return false
     }
 }
 

@@ -39,17 +39,19 @@ final class PlayerWindowTests: XCTestCase {
         return player
     }
 
-    func testCornerControlsAppearWithoutAPictureAndRestWhenPointerLeavesVideo() throws {
+    func testCornerTranscriptOnlyAppearsWithoutAPicture() throws {
         let session = PlaybackSession(defaults: defaults)
         let player = makePlayer(Opener())
-        let chrome = PlayerChrome()
         func controls(_ hasPicture: Bool) -> some View {
-            PlayerWindowControls(session: session, chrome: chrome, playerWindow: player, hasPicture: hasPicture, inProgress: nil)
+            PlayerCornerControls(session: session, playerWindow: player, hasPicture: hasPicture, web: false, inProgress: nil)
                 .environmentObject(Localizer(language: .auto))
         }
         let visible = NSHostingView(rootView: controls(false)).fittingSize
         let hidden = NSHostingView(rootView: controls(true)).fittingSize
-        XCTAssertGreaterThanOrEqual(visible.width, 2 * PlayerWindowControls.height)
+        let web = PlayerCornerControls(session: session, playerWindow: player, hasPicture: false, web: true, inProgress: nil)
+            .environmentObject(Localizer(language: .auto))
+        XCTAssertGreaterThanOrEqual(NSHostingView(rootView: web).fittingSize.width, 2 * PlayerCornerControls.height)
+        XCTAssertGreaterThanOrEqual(visible.width, PlayerCornerControls.height)
         XCTAssertEqual(hidden.width, 0)
         guard let directory = ProcessInfo.processInfo.environment["MOONGATE_PLAYER_SNAPSHOTS"] else { return }
         for hasPicture in [false, true] {
