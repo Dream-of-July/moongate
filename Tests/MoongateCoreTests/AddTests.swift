@@ -95,6 +95,279 @@ final class AddTests: XCTestCase {
         XCTAssertTrue(AddPopoverModel(links: [], settings: settings, defaults: defaults).isEditingLinks)
     }
 
+    // MARK: Native file-picker handoff
+
+    func testNativePickerCancellationRestoresExactDraftWithoutSubmitting() throws {
+        let settings = configuredSettings()
+        let draft = AddPopoverModel(links: [], settings: settings, defaults: defaults)
+        draft.linkText = "  https://example.invalid/kept  \n未输入完的文字"
+        draft.saveVideo = false
+        draft.options.burnsIn = true
+        draft.options.resolution = .upTo720p
+        let options = draft.options
+        var presentation = AddPresentation(popover: draft)
+
+        let originalOwner = presentation.owner
+        let picker = try XCTUnwrap(presentation.beginFilePicker())
+        XCTAssertFalse(presentation.isPopoverPresented)
+        XCTAssertNil(presentation.beginFilePicker(), "Do not open a second native sheet.")
+        XCTAssertFalse(presentation.dismissPopover(ownedBy: originalOwner)) // Hiding it.
+        let report = presentation.finishFilePicker(nil, ownedBy: picker) { _ in
+            XCTFail("Cancel or Esc must not create an import.")
+            return draft
+        }
+        XCTAssertTrue(report.rejected.isEmpty)
+        XCTAssertNil(report.unreadable)
+        XCTAssertTrue(presentation.isPopoverPresented)
+        XCTAssertTrue(presentation.popover === draft)
+        XCTAssertEqual(presentation.popover?.linkText, "  https://example.invalid/kept  \n未输入完的文字")
+        XCTAssertEqual(presentation.popover?.options, options)
+        XCTAssertEqual(presentation.popover?.saveVideo, false)
+        XCTAssertEqual(presentation.popover?.isEditingLinks, true)
+        XCTAssertNil(presentation.popover?.choice, "Restoring an unsent draft must never submit it.")
+    }
+
+    func testNativePickerRejectsEmptyOrUnavailableSelectionsAndLeavesDraft() throws {
+        let settings = configuredSettings()
+        let draft = AddPopoverModel(links: ["https://example.invalid/kept"], settings: settings, defaults: defaults)
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mp4")
+        let notVideo = missing.deletingPathExtension().appendingPathExtension("txt")
+        var presentation = AddPresentation(popover: draft)
+
+        for files in [[], [notVideo], [missing]] {
+            let picker = try XCTUnwrap(presentation.beginFilePicker())
+            let report = presentation.finishFilePicker(files, ownedBy: picker) { _ in
+                XCTFail("An empty or unusable selection cannot replace a draft.")
+                return draft
+            }
+            XCTAssertEqual(report.rejected, files.contains(notVideo) ? [notVideo] : [])
+            XCTAssertEqual(report.unreadable, files.contains(missing) ? missing : nil)
+            XCTAssertTrue(presentation.isPopoverPresented)
+            XCTAssertTrue(presentation.popover === draft)
+            XCTAssertNil(draft.choice)
+        }
+
+        // No previous popover: File > Import Videos → Cancel stays closed.
+        XCTAssertTrue(presentation.dismissPopover(ownedBy: presentation.owner))
+        let picker = try XCTUnwrap(presentation.beginFilePicker())
+        _ = presentation.finishFilePicker(nil, ownedBy: picker) { _ in
+            XCTFail("A cancelled menu command must not open an add popover.")
+            return draft
+        }
+        XCTAssertFalse(presentation.isPopoverPresented)
+    }
+
+    func testNativePickerWithReadableFilesOnlyPreparesExplicitLocalImport() throws {
+        let settings = configuredSettings()
+        let draft = AddPopoverModel(links: ["https://example.invalid/old-draft"], settings: settings, defaults: defaults)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fixture = directory.appendingPathComponent("fixture.mp4")
+        try Data("readable file fixture, not decoded here".utf8).write(to: fixture)
+        let missing = directory.appendingPathComponent("missing.mov")
+        var presentation = AddPresentation(popover: draft)
+        let picker = try XCTUnwrap(presentation.beginFilePicker())
+        let report = presentation.finishFilePicker([fixture, missing, fixture], ownedBy: picker) { files in
+            AddPopoverModel(files: files, recognition: nil, settings: settings, defaults: defaults)
+        }
+        XCTAssertEqual(report.unreadable, missing)
+        XCTAssertTrue(report.rejected.isEmpty)
+        let next = try XCTUnwrap(presentation.popover)
+        XCTAssertTrue(presentation.isPopoverPresented)
+        XCTAssertEqual(next.files, [fixture])
+        XCTAssertTrue(next.links.isEmpty)
+        XCTAssertNil(next.choice, "The native panel only chooses files; it doesn't start an import.")
+        XCTAssertNil(draft.choice, "The old link was never submitted.")
+        next.options.subtitles = false
+        XCTAssertEqual(next.start(settings: settings), .importFiles([fixture], configuration: nil))
+    }
+
+    func testFinderDropFinishingDuringThePickerWaitsForRestoredLinkDraft() throws {
+        let settings = configuredSettings()
+        let draft = AddPopoverModel(links: [], settings: settings, defaults: defaults)
+        draft.linkText = "  https://example.invalid/keep-the-draft  "
+        draft.saveVideo = false
+        draft.options.burnsIn = true
+        let file = URL(fileURLWithPath: "/synthetic/Drop.mp4")
+        let drop = AddPopoverModel(files: [file], recognition: nil, settings: settings, defaults: defaults)
+        var presentation = AddPresentation(popover: draft)
+        let draftOwner = presentation.owner
+        let picker = try XCTUnwrap(presentation.beginFilePicker())
+        let hiddenOwner = presentation.owner
+
+        XCTAssertFalse(presentation.offerPopover(drop, isFinderDrop: true))
+        _ = presentation.finishFilePicker(nil, ownedBy: picker) { _ in
+            XCTFail("The native picker was cancelled, not an import.")
+            return drop
+        }
+        presentation.offerDeferredPopoverIfIdle()
+        XCTAssertTrue(presentation.popover === draft)
+        XCTAssertEqual(presentation.popover?.linkText, "  https://example.invalid/keep-the-draft  ")
+        XCTAssertEqual(presentation.popover?.saveVideo, false)
+        XCTAssertEqual(presentation.popover?.options.burnsIn, true)
+        XCTAssertFalse(presentation.dismissPopover(ownedBy: draftOwner))
+        XCTAssertFalse(presentation.dismissPopover(ownedBy: hiddenOwner))
+        XCTAssertNil(draft.choice, "Neither Cancel nor a late callback submits the link.")
+
+        XCTAssertTrue(presentation.dismissPopover(ownedBy: presentation.owner))
+        presentation.offerDeferredPopoverIfIdle()
+        XCTAssertTrue(presentation.popover === drop)
+        XCTAssertNil(drop.choice, "A deferred drop opens confirmation; it is not imported automatically.")
+    }
+
+    func testLateFinderDropAndStalePickerCannotReplaceTheCurrentDraft() throws {
+        let settings = configuredSettings()
+        let draft = AddPopoverModel(links: ["https://example.invalid/kept"], settings: settings, defaults: defaults)
+        let file = URL(fileURLWithPath: "/synthetic/Drop.mp4")
+        let drop = AddPopoverModel(files: [file], recognition: nil, settings: settings, defaults: defaults)
+        var presentation = AddPresentation(popover: draft)
+        let first = try XCTUnwrap(presentation.beginFilePicker())
+        _ = presentation.finishFilePicker(nil, ownedBy: first) { _ in drop }
+        XCTAssertFalse(presentation.offerPopover(drop, isFinderDrop: true), "A pending provider completing after Cancel should also wait.")
+        let second = try XCTUnwrap(presentation.beginFilePicker())
+        _ = presentation.finishFilePicker([file], ownedBy: first, isReadable: { _ in true }) { _ in
+            XCTFail("A stale native completion cannot make an import during another pick.")
+            return drop
+        }
+        XCTAssertTrue(presentation.ownsFilePicker(second))
+        _ = presentation.finishFilePicker(nil, ownedBy: second) { _ in drop }
+        XCTAssertTrue(presentation.popover === draft)
+    }
+
+    func testOrdinaryFinderDropsKeepTheFirstConfirmationAndPreserveArrivalOrder() {
+        let settings = configuredSettings()
+        func batch(_ name: String) -> AddPopoverModel {
+            AddPopoverModel(files: [URL(fileURLWithPath: "/synthetic/\(name).mov")], recognition: nil, settings: settings, defaults: defaults)
+        }
+        let (first, second, third) = (batch("first"), batch("second"), batch("third"))
+        var presentation = AddPresentation()
+        XCTAssertTrue(presentation.offerPopover(first, isFinderDrop: true))
+        XCTAssertTrue(presentation.isPopoverPresented)
+        let owner = presentation.owner
+        XCTAssertFalse(presentation.offerPopover(second, isFinderDrop: true))
+        XCTAssertTrue(presentation.popover === first, "A second Finder batch must not replace the first, even with the same presentation owner.")
+        XCTAssertTrue(presentation.dismissPopover(ownedBy: owner))
+        // The shell promotes on the next main-loop turn. A drop in that gap
+        // cannot jump ahead simply because no popover is currently visible.
+        XCTAssertFalse(presentation.offerPopover(third, isFinderDrop: true))
+        presentation.offerDeferredPopoverIfIdle()
+        XCTAssertTrue(presentation.popover === second)
+        XCTAssertTrue(presentation.dismissPopover(ownedBy: presentation.owner))
+        presentation.offerDeferredPopoverIfIdle()
+        XCTAssertTrue(presentation.popover === third)
+        XCTAssertNil(first.choice)
+        XCTAssertNil(second.choice)
+        XCTAssertNil(third.choice)
+    }
+
+    func testFinderDropWhileEditingKeepsTheExactUnsubmittedLinkAndOptions() {
+        let settings = configuredSettings()
+        let link = AddPopoverModel(links: [], settings: settings, defaults: defaults)
+        link.linkText = "  https://example.invalid/keep-the-draft  "
+        link.saveVideo = false
+        link.options.resolution = .upTo720p
+        let file = URL(fileURLWithPath: "/synthetic/Drop.mp4")
+        let drop = AddPopoverModel(files: [file], recognition: nil, settings: settings, defaults: defaults)
+        var presentation = AddPresentation(popover: link)
+        let owner = presentation.owner
+
+        XCTAssertFalse(presentation.offerPopover(drop, isFinderDrop: true))
+        XCTAssertEqual(presentation.owner, owner)
+        XCTAssertTrue(presentation.popover === link)
+        XCTAssertEqual(link.linkText, "  https://example.invalid/keep-the-draft  ")
+        XCTAssertFalse(link.saveVideo)
+        XCTAssertEqual(link.options.resolution, .upTo720p)
+        XCTAssertNil(link.choice)
+        XCTAssertTrue(presentation.dismissPopover(ownedBy: owner))
+        presentation.offerDeferredPopoverIfIdle()
+        XCTAssertTrue(presentation.popover === drop)
+        XCTAssertNil(drop.choice)
+    }
+
+    func testB5F1LinksOfferedDuringImportWaitAndMerge() {
+        let settings = configuredSettings()
+        for confirm in [false, true] {
+            let importer = AddPopoverModel(files: [URL(fileURLWithPath: "/synthetic/clip.mp4")],
+                                           recognition: nil, settings: settings, defaults: defaults)
+            var presentation = AddPresentation(popover: importer)
+            let owner = presentation.owner
+            let first = AddPopoverModel(links: ["https://example.com/a"], settings: settings, defaults: defaults)
+            let later = AddPopoverModel(links: ["https://example.com/a", "https://example.com/b"],
+                                        settings: settings, defaults: defaults)
+            XCTAssertFalse(presentation.offerPopover(first))
+            XCTAssertFalse(presentation.offerPopover(later))
+            XCTAssertTrue(presentation.popover === importer)
+            XCTAssertTrue(importer.linkText.isEmpty)
+            if confirm { _ = importer.pick(.videoOnly, settings: settings) }
+            XCTAssertTrue(presentation.dismissPopover(ownedBy: owner))
+            presentation.offerDeferredPopoverIfIdle()
+            XCTAssertEqual(presentation.popover?.links, ["https://example.com/a", "https://example.com/b"])
+            XCTAssertNil(presentation.popover?.choice)
+        }
+    }
+
+    func testB5F1DeferredLinksStayNextAfterImportAndMergeDuringDismissal() throws {
+        let settings = configuredSettings()
+        let importer = AddPopoverModel(files: [URL(fileURLWithPath: "/synthetic/selected.mp4")],
+                                       recognition: nil, settings: settings, defaults: defaults)
+        let dropped = AddPopoverModel(files: [URL(fileURLWithPath: "/synthetic/dropped.mp4")],
+                                      recognition: nil, settings: settings, defaults: defaults)
+        func links(_ values: [String]) -> AddPopoverModel {
+            AddPopoverModel(links: values, settings: settings, defaults: defaults)
+        }
+        var presentation = AddPresentation()
+        let picker = try XCTUnwrap(presentation.beginFilePicker())
+        XCTAssertFalse(presentation.offerPopover(dropped, isFinderDrop: true))
+        XCTAssertFalse(presentation.offerPopover(links(["https://example.com/a"])))
+        _ = presentation.finishFilePicker(importer.files, ownedBy: picker, isReadable: { _ in true }) { _ in importer }
+        XCTAssertTrue(presentation.popover === importer)
+        XCTAssertFalse(presentation.offerPopover(links(["https://example.com/b"])))
+        XCTAssertTrue(presentation.dismissPopover(ownedBy: presentation.owner))
+        XCTAssertFalse(presentation.offerPopover(links(["https://example.com/a", "https://example.com/c"])))
+        presentation.offerDeferredPopoverIfIdle()
+        XCTAssertEqual(presentation.popover?.links, ["https://example.com/a", "https://example.com/b", "https://example.com/c"])
+        XCTAssertTrue(presentation.dismissPopover(ownedBy: presentation.owner))
+        presentation.offerDeferredPopoverIfIdle()
+        XCTAssertTrue(presentation.popover === dropped)
+    }
+
+    func testB5F1VisibleSelectionUsesCardFilterAndKeepsStillVisibleIDs() async {
+        var unblock: CheckedContinuation<Void, Never>?
+        let adds = AddQueue(submit: { link, _ in
+            if link.hasSuffix("/b") { await withCheckedContinuation { unblock = $0 } }
+            return NewDownloadResult(issues: [NewDownloadIssue(url: link, host: "example.com", reason: "No",
+                                                               recovery: .retry, keepsLink: true)])
+        }, isBusy: { false }, cancelCurrent: {})
+        adds.add(["https://example.com/a", "https://example.com/b"], configuration: QueuedProcessingConfiguration())
+        while unblock == nil { await Task.yield() }
+        let ids = Set(adds.entries.map(\.id))
+        let failed = Set(adds.entries.filter { $0.failure != nil }.map(\.id))
+        let active = ids.subtracting(failed)
+        adds.selected = ids
+        let localizer = Localizer(language: .en)
+        func visible(_ destination: LibraryWorkspaceModel.SidebarDestination, _ search: String = "") -> Set<UUID> {
+            adds.visibleSelection(in: adds.cards(in: destination, searching: search, localizer: localizer))
+        }
+        XCTAssertEqual(visible(.all), ids)
+        XCTAssertEqual(visible(.active), active)
+        XCTAssertEqual(visible(.needsAttention), failed)
+        adds.selected.formIntersection(visible(.needsAttention))
+        XCTAssertEqual(adds.selected, failed)
+        XCTAssertTrue(visible(.active).isEmpty)
+        XCTAssertEqual(adds.inFlight.count, 1)
+        XCTAssertEqual(adds.failedCount, 1)
+        XCTAssertTrue(visible(.completed).isEmpty)
+        XCTAssertTrue(visible(.pinned).isEmpty)
+        XCTAssertTrue(visible(.tag("Tech")).isEmpty)
+        XCTAssertTrue(visible(.all, "hidden").isEmpty)
+        adds.selected.formIntersection(visible(.all, "hidden"))
+        XCTAssertTrue(adds.selected.isEmpty)
+        XCTAssertTrue(visible(.all).isEmpty)
+        unblock?.resume()
+        await adds.waitUntilIdle()
+    }
+
     // MARK: Remembered options
 
     func testThePanelStartsWithSeparateTranslatedSubtitlesAndRemembersWhatItShows() {
@@ -294,6 +567,10 @@ final class AddTests: XCTestCase {
         while release == nil { await Task.yield() }
         XCTAssertEqual(adds.inFlight.count, 2, "One being read, one waiting")
         XCTAssertEqual(adds.inFlight.map(\.state), [.waiting, .resolving], "Newest first, as on the cards")
+        let before = adds.entries
+        let duplicates = adds.add(["https://example.com/slow", "https://example.com/next"], configuration: QueuedProcessingConfiguration())
+        XCTAssertEqual(duplicates.map(\.admission), [.alreadyQueued, .alreadyQueued])
+        XCTAssertEqual(adds.entries, before, "Admission does not recreate the pending or resolving entry")
         let localizer = Localizer(language: .en)
         XCTAssertEqual(adds.cards(in: .home, searching: "", localizer: localizer).count, 2)
         XCTAssertTrue(adds.cards(in: .completed, searching: "", localizer: localizer).isEmpty,
@@ -360,10 +637,51 @@ final class AddTests: XCTestCase {
             isBusy: { false },
             cancelCurrent: {}
         )
-        adds.add(["https://example.com/a", "https://example.com/a"], configuration: QueuedProcessingConfiguration())
-        adds.add(["https://example.com/a"], configuration: QueuedProcessingConfiguration())
+        let first = adds.add(["https://example.com/a", "https://example.com/a"], configuration: QueuedProcessingConfiguration())
+        let repeated = adds.add(["https://example.com/a"], configuration: QueuedProcessingConfiguration())
+        XCTAssertEqual(first.map(\.admission), [.added, .alreadyQueued])
+        XCTAssertEqual(repeated.map(\.admission), [.alreadyQueued])
         await adds.waitUntilIdle()
         XCTAssertEqual(attempts, 1)
+    }
+
+    func testASecondAddRetriesOnlyTheFailedLinkAndReportsNewLinksSeparately() async throws {
+        let link = "https://example.com/failed"
+        var reads: [String] = []
+        let queue = AddQueue(submit: { url, _ in
+            reads.append(url)
+            if url == link && reads.count == 1 {
+                return NewDownloadResult(issues: [
+                    NewDownloadIssue(url: url, host: "", reason: "Offline", kind: .network, recovery: .retry, keepsLink: true)
+                ])
+            }
+            return NewDownloadResult(startedCount: 1)
+        }, isBusy: { false }, cancelCurrent: {})
+        queue.add([link], configuration: QueuedProcessingConfiguration())
+        await queue.waitUntilIdle()
+        let failedID = try XCTUnwrap(queue.entries.first?.id)
+        let fresh = "https://example.com/Fresh"
+        let result = queue.add([link, fresh, link, fresh.lowercased()], configuration: QueuedProcessingConfiguration())
+        XCTAssertEqual(result.map(\.admission), [.retried, .added, .alreadyQueued, .added], "Case-distinct paths stay distinct")
+        XCTAssertFalse(queue.contains(failedID))
+        await queue.waitUntilIdle()
+        XCTAssertEqual(reads, [link, link, fresh, fresh.lowercased()])
+    }
+
+    func testExactLiveIntakeDoesNotAddAgainAndUnknownPipelineStaysPending() async {
+        let original = "https://example.com/Original"
+        let unresolved = "https://example.com/original"
+        var read: [String] = []
+        let queue = AddQueue(
+            submit: { link, _ in read.append(link); return NewDownloadResult(startedCount: 1) },
+            isBusy: { false }, cancelCurrent: {}
+        )
+        let active = AddQueue.ActiveIntake(links: [original], includesUntrackedJobs: true)
+        let result = queue.add([original, unresolved], configuration: QueuedProcessingConfiguration(), active: active)
+        XCTAssertEqual(result.map(\.admission), [.alreadyQueued, .pendingResolution])
+        XCTAssertEqual(queue.entries.map(\.link), [unresolved])
+        await queue.waitUntilIdle()
+        XCTAssertEqual(read, [unresolved])
     }
 
     func testABusyReaderIsWaitedForInsteadOfFailing() async {

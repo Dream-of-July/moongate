@@ -28,6 +28,14 @@ struct MainTabs: View {
         .tabBarMinimizeBehavior(PlayerPresenter.shared.inBar != nil ||
             PlayerPresenter.shared.coversPage || PageTop.shared.isOpeningBar ? .never : .onScrollDown)
         .nowPlayingAccessory()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let notice = model.externalFirstPairingFeedback.homeNotice {
+                ExternalFirstPairingNotice(notice: notice)
+                    .id(notice.id)
+                    .padding(.horizontal, Theme.margin)
+                    .padding(.bottom, 8)
+            }
+        }
         .onChange(of: model.openedLibrary) { tab = 1 }
     }
 }
@@ -160,17 +168,21 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
     let lead: Lead
     @State private var showingActivity = false
     @State private var addAfterActivity = false
+    @State private var importBeforeAdd: UUID?
 
     func body(content: Content) -> some View {
         content
             .safeAreaInset(edge: .top, spacing: 0) {
                 // With nothing cached the page itself says the Mac is away.
-                if offlineNotice, !model.items.isEmpty { OfflineNotice() }
+                if !model.items.isEmpty {
+                    if model.libraryNeedsRetry { LibraryRetryNotice() }
+                    else if offlineNotice { OfflineNotice() }
+                }
             }
             .toolbar {
                 // Also expose recovery when the missing task list cannot
                 // give the toolbar a task to show.
-                if model.leadTask != nil || model.saver.isCopying || SpeechJobs.shared.visible ||
+                if model.leadTask != nil || model.saver.isCopying || SpeechJobs.shared.visible || model.videoImport.visible ||
                     model.taskFeed == .needsReconnect {
                     ToolbarItem(placement: .topBarTrailing) {
                         ActivityButton(task: model.leadTask) { showingActivity = true }
@@ -189,6 +201,12 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
                 MacToolbar()
             }
             .sheet(isPresented: $showingAdd) { AddLinkSheet() }
+            .onChange(of: showingAdd) { _, open in
+                // An import started in Add goes on in Tasks, where it asks.
+                if open { importBeforeAdd = model.videoImport.run }
+                else if importBeforeAdd != model.videoImport.run { showingActivity = true }
+            }
+            .modifier(ImportStaysAwake(busy: model.videoImport.busy))
             .sheet(isPresented: $showingActivity, onDismiss: openAddAfterActivity) {
                 ActivityView(onAdd: { addAfterActivity = true })
             }
@@ -205,7 +223,7 @@ private struct BrowseChrome<Lead: View>: ViewModifier {
 private extension AppModel {
     /// Pull to refresh: fetch again, or try to reach the Mac when it is away.
     func pullToRefresh() async {
-        if isOnline { try? await refreshLibrary() } else { connect() }
+        if isOnline { await refreshLibrary() } else { connect() }
     }
 }
 
@@ -226,9 +244,18 @@ private struct LibraryPlaceholder: View {
             }
         case .connecting:
             ProgressView("正在连接 Mac")
+        case .online where model.libraryUnavailable:
+            ContentUnavailableView {
+                Label("资料库未能加载", systemImage: "film.stack")
+            } description: {
+                Text("Mac 已连接，暂时无法读取资料库。")
+            } actions: {
+                Button("重试") { model.retryLibrary() }
+                    .accessibilityLabel("重试加载 Mac 资料库")
+                    .accessibilityIdentifier("library.retry")
+            }
         case .online where model.library == nil:
-            // Connected, the first list is on its way.
-            ProgressView()
+            ProgressView("正在读取 Mac 资料库")
         case .online, .unpaired:
             ContentUnavailableView {
                 Label("还没有视频", systemImage: "film.stack")
@@ -240,7 +267,31 @@ private struct LibraryPlaceholder: View {
                         .primaryButton()
                 }
             }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if model.libraryNeedsRetry { LibraryRetryNotice() }
+            }
         }
+    }
+}
+
+/// The current snapshot and locally saved videos stay usable while reading fails.
+private struct LibraryRetryNotice: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        HStack {
+            Label(model.libraryUnavailable ? "Mac 资料库未能加载" : "Mac 资料库未能更新",
+                  systemImage: "film.stack")
+            Spacer(minLength: 8)
+            Button { model.retryLibrary() } label: {
+                Text("重试").frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("重试加载 Mac 资料库")
+            .accessibilityIdentifier("library.retry")
+            .disabled(model.libraryIsReading)
+        }
+        .font(.footnote)
+        .padding(.horizontal, Theme.margin)
+        .background(.regularMaterial)
     }
 }
 
@@ -275,11 +326,15 @@ private struct HomeShelves {
     init(model: AppModel) {
         let newestFirst = model.items.sorted { $0.addedAt > $1.addedAt }
         let ready = newestFirst.filter { $0.state == .ready }
-        let processing = newestFirst.filter { $0.state != .ready }
+        let processing = model.processingItems.sorted { $0.addedAt > $1.addedAt }
         // Only a real resume point counts, by the player's own rule. A video
         // whose subtitles are being made again stays here: it still plays.
+        // A shelf dismissal leaves that very same resume point available elsewhere.
         let resumable = newestFirst
-            .filter { ($0.state == .ready || $0.canPlayOnPhone) && model.resumePoint(for: $0) != nil }
+            .filter {
+                ($0.state == .ready || $0.canPlayOnPhone) && model.resumePoint(for: $0) != nil
+                    && !model.history(for: $0).isDismissedFromContinueWatching($0.id)
+            }
             .sorted { Self.savedAt($0, model) > Self.savedAt($1, model) }
         self.ready = ready
         self.processing = processing
@@ -351,6 +406,12 @@ struct HomeView: View {
                             ForEach(shelves.rows) { row in
                                 Shelf(title: row.kind.title, items: row.items, total: row.total, kind: row.kind)
                             }
+                            if model.processingUnconfirmed, model.items.contains(where: { $0.state == .processing }) {
+                                Text("处理状态未确认")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, Theme.margin)
+                            }
                         }
                         // A shelf that comes or goes (正在处理 once the last
                         // task is done) fades while the rest close up,
@@ -384,11 +445,16 @@ struct HomeView: View {
         .navigationBarTitleDisplayMode(hasHero ? .inline : .large)
         .browseChrome(showingAdd: $showingAdd, offlineNotice: !hasHero)
         .onAppear {
-            guard !welcomed else { return }
-            if model.pairing != nil || !model.items.isEmpty { welcomed = true }
-            else if model.pendingInvite == nil { guide = true }
+            if !welcomed, model.pairing == nil, model.items.isEmpty, model.pendingInvite == nil {
+                model.setWelcomePairingNoticeVisible(true)
+                guide = true
+            } else {
+                model.setWelcomePairingNoticeVisible(false)
+                if model.pairing != nil || !model.items.isEmpty { welcomed = true }
+            }
         }
         .sheet(isPresented: $guide, onDismiss: {
+            model.setWelcomePairingNoticeVisible(false)
             welcomed = true
             if addAfterGuide { addAfterGuide = false; showingAdd = true }
         }) {
@@ -407,11 +473,22 @@ private struct ShelfPage: View {
 
     var body: some View {
         let items = HomeShelves(model: model).all(kind)
+        let unconfirmed = kind == .processing && model.processingUnconfirmed
         Group {
             if items.isEmpty {
-                ContentUnavailableView("这里没有视频了", systemImage: "film.stack")
+                ContentUnavailableView {
+                    Label(unconfirmed ? "处理状态未确认" : "这里没有视频了",
+                          systemImage: unconfirmed ? "clock" : "film.stack")
+                } actions: {
+                    if unconfirmed, model.canCheckProcessing {
+                        Button("检查状态") { model.checkProcessing() }
+                    }
+                }
             } else {
                 ScrollView {
+                    if unconfirmed {
+                        Text("部分处理状态未确认").font(.footnote).foregroundStyle(.secondary)
+                    }
                     ItemGrid(items: items, sourceKey: "list.\(kind.sourceKey)", kind: kind)
                         .padding(.bottom, Theme.sectionSpacing)
                 }
@@ -429,7 +506,7 @@ private struct ShelfPage: View {
 struct LibraryView: View {
     enum Filter: String, CaseIterable, Identifiable {
         // What a person asks of a library: what is left to watch.
-        case all = "全部", unwatched = "未看", pinned = "置顶", processing = "处理中"
+        case all = "全部", unwatched = "未看", pinned = "置顶", processing = "正在处理"
         var id: String { rawValue }
     }
 
@@ -447,13 +524,17 @@ struct LibraryView: View {
 
     var body: some View {
         let shown = shown
+        let unconfirmed = filter == .processing && model.processingUnconfirmed
         Group {
             if model.items.isEmpty {
                 LibraryPlaceholder { showingAdd = true }
             } else if shown.isEmpty {
                 ContentUnavailableView {
-                    Label(emptyTitle, systemImage: emptySymbol)
+                    Label(unconfirmed ? "处理状态未确认" : emptyTitle, systemImage: unconfirmed ? "clock" : emptySymbol)
                 } actions: {
+                    if unconfirmed, model.canCheckProcessing {
+                        Button("检查状态") { model.checkProcessing() }
+                    }
                     Button("清除筛选") {
                         filter = .all
                         tag = nil
@@ -465,6 +546,9 @@ struct LibraryView: View {
                 }
             } else {
                 ScrollView {
+                    if unconfirmed {
+                        Text("部分处理状态未确认").font(.footnote).foregroundStyle(.secondary)
+                    }
                     // The sort already says what is new; headings would only cut the grid up.
                     ItemGrid(items: shown, sourceKey: "library")
                         .padding(.bottom, Theme.sectionSpacing)
@@ -553,13 +637,13 @@ struct LibraryView: View {
     }
 
     private var shown: [RemoteItem] {
-        let filtered = model.items.filter { item in
+        let candidates = filter == .processing ? model.processingItems : model.items
+        let filtered = candidates.filter { item in
             if let tag, !item.tags.contains(tag) { return false }
             switch filter {
-            case .all: return true
+            case .all, .processing: return true
             case .unwatched: return item.state == .ready && !model.history(for: item).isWatched(item.id)
             case .pinned: return item.isPinned
-            case .processing: return item.state != .ready
             }
         }
         switch sort {
@@ -583,7 +667,7 @@ struct SearchView: View {
             } else if text.isEmpty {
                 if ready.isEmpty {
                     // Nothing ready yet, so nothing to suggest; tags come
-                    // from ready videos too. Keep the field alone.
+                    // from ready videos too. Leave the results area blank.
                     Color.clear
                 } else {
                     // Before typing: the newest videos in the same rows the
@@ -603,6 +687,24 @@ struct SearchView: View {
                     .listStyle(.plain)
                     .scrollDismissesKeyboard(.immediately)
                     .reportsPageTop()
+                }
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                if !model.items.isEmpty, model.libraryNeedsRetry { LibraryRetryNotice() }
+                if text.isEmpty {
+                    // Keep the native field and its VoiceOver prompt. This separate
+                    // line makes the supported fields legible without tinting glass.
+                    Text("可搜标题、来源或标签")
+                        .font(.subheadline)
+                        .foregroundStyle(Color(uiColor: .label))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                        .background(Color(uiColor: .systemBackground), ignoresSafeAreaEdges: [])
+                        .accessibilityIdentifier("search.scope.hint")
                 }
             }
         }

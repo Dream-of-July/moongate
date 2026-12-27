@@ -114,7 +114,7 @@ public enum LibraryProjection {
             return projection.item.isPinned
         case .tag(let tag):
             return projection.item.tags.contains {
-                $0.compare(tag, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+                LibraryTag.isSameName($0, tag)
             }
         }
     }

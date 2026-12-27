@@ -33,6 +33,23 @@ final class AppModel {
     @ObservationIgnored private var savePairingEpoch = UUID()
     private(set) var host: HelloReply?
     private(set) var library: LibrarySnapshot?
+    private var libraryLoad = LibraryLoadState()
+    var libraryPhase: LibraryLoadState.Phase { libraryLoad.phase }
+    var libraryUnavailable: Bool { isOnline && libraryPhase == .failed }
+    var libraryNeedsRetry: Bool { libraryUnavailable || (isOnline && libraryPhase == .stale) }
+    var libraryIsReading: Bool { libraryLoad.isReading }
+    /// Cached library cards are useful offline but don't prove active work.
+    private var hasCurrentLibrarySnapshot = false
+    private var processingReceipt: ContinuousClock.Instant?
+    @ObservationIgnored private var processingExpiry: Task<Void, Never>?
+    @ObservationIgnored private var processingCohorts = PhoneProcessing.Cohorts()
+    @ObservationIgnored private var processingCheckAfterGreeting = false
+    private var processingLibraryCohorts: [String: UUID] = [:]
+    private var processingInventory = PhoneProcessing.Inventory()
+    @ObservationIgnored private var processingReadsInFlight: [UInt64: [String: UUID]] = [:]
+    @ObservationIgnored private var processingChecks = PhoneProcessing.Checks()
+    @ObservationIgnored private var libraryReadOrder: UInt64 = 0
+    @ObservationIgnored private var appliedLibraryRead: UInt64 = 0
     private let downloadActivity = DownloadActivity()
     private(set) var tasks: [RemoteTask] = [] {
         didSet { downloadActivity.sync(tasks) }
@@ -44,7 +61,12 @@ final class AppModel {
     /// Video bytes go straight over the local network (`RemoteClient.joinLan`).
     private(set) var isOnLan = false
     /// One sentence about the last pairing attempt.
-    private(set) var pairingMessage: String?
+    private var latestPairingMessage: String?
+    private(set) var externalFirstPairingFeedback = ExternalFirstPairingFeedback()
+    private(set) var pairingMessage: String? {
+        get { externalFirstPairingFeedback.inlineMessage ?? latestPairingMessage }
+        set { latestPairingMessage = newValue }
+    }
     private(set) var isPairing = false
     /// Set when the Mac said it no longer knows this phone.
     private(set) var wasForgotten = false
@@ -68,22 +90,20 @@ final class AppModel {
     let saver = PhoneSaver()
     /// The videos 存到手机 kept here, which play with the Mac away.
     let downloads = DownloadStore()
+    @ObservationIgnored private(set) lazy var videoImport = PhoneVideoImport(host: self)
+    let macRemoval = PhoneMacRemoval()
     @ObservationIgnored private var uploads: [String: Task<Void, Never>] = [:]
     let bridge = LoopbackBridge()
 
     @ObservationIgnored private var endpoint: Endpoint?
     @ObservationIgnored private var binding: Task<Endpoint, Error>?
     @ObservationIgnored private(set) var client: RemoteClient?
+    private var addConnectionEpoch = UUID()
     @ObservationIgnored private var connectTask: Task<Void, Never>?
     @ObservationIgnored private var eventsTask: Task<Void, Never>?
     @ObservationIgnored private var taskGreetingDeadline: Task<Void, Never>?
     @ObservationIgnored private var routeTask: Task<Void, Never>?
     @ObservationIgnored private var libraryTask: Task<Void, Never>?
-    /// A refetch after the Mac said the library changed. It runs beside the
-    /// events loop so task progress keeps arriving meanwhile.
-    @ObservationIgnored private var refreshTask: Task<Void, Never>?
-    @ObservationIgnored private var refreshAgain = false
-    @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private var checkTask: Task<Void, Never>?
     @ObservationIgnored private var retryDelay = AppModel.firstRetry
     /// The attempt now talking to the network, if any (not one waiting to retry).
@@ -114,11 +134,17 @@ final class AppModel {
         pairing = stored
         library = stored == nil ? nil : LibraryCache.load()
         link = stored == nil ? .unpaired : .connecting
+        libraryLoad.reset(cachedRevision: library?.revision)
         // The bridge must know the files before the first play, which can
         // come before the fresh library does.
         if let library { bridge.update(files: library.items.flatMap(\.files)) }
         downloadActivity.model = self
         covers.fetch = { [weak self] itemID, width in
+            // A video imported here has no Mac to ask.
+            if let self, self.downloads.download(itemID)?.item.coverRevision == PhoneVideoCopy.coverRevision,
+               let url = self.downloads.videoURL(itemID) {
+                return try await PhoneVideoCopy.cover(url, width: width)
+            }
             guard let client = try await self?.connectedClient(for: itemID) else { throw NotConnected() }
             return try await client.cover(itemID: itemID, maxPixelWidth: width)
         }
@@ -149,9 +175,41 @@ final class AppModel {
     func canPlay(_ item: RemoteItem) -> Bool { item.isStream || isOnline || downloads.has(item.id) }
     var isOnline: Bool { link == .online }
 
+    private var processingProjection: PhoneProcessing.Projection? {
+        // A connected older Mac can still supply the library, but without
+        // live task updates there is no honest active shelf. All keeps its cards.
+        guard isOnline, hasCurrentLibrarySnapshot, taskFeed == .current, processingInventory.target == nil,
+              libraryPhase == .loaded,
+              let client, taskSnapshotClient === client, let library,
+              PhoneProcessing.isRecent(processingReceipt) else {
+            return nil
+        }
+        let confirmed = processingCohorts.confirmedItems(by: processingLibraryCohorts)
+        return PhoneProcessing.project(library.items, liveTasks: tasks, confirmedItems: confirmed)
+    }
+
+    var processingItems: [RemoteItem] { processingProjection?.active ?? [] }
+
+    var processingUnconfirmed: Bool {
+        if let processingProjection { return !processingProjection.unconfirmed.isEmpty }
+        return true
+    }
+
+    var canCheckProcessing: Bool {
+        isOnline && !isForgetting && taskFeed != .syncing && host?.capabilities.contains(.events) == true
+    }
+
+    func checkProcessing() {
+        guard canCheckProcessing, let client else { return }
+        // The usual subscription starts with a complete current task list.
+        // A healthy Hello or a library reply alone cannot replace it.
+        startEvents(client)
+        processingCheckAfterGreeting = true
+    }
+
     // A paused feature must neither start work on reconnect nor prompt an
     // update when a Mac on the same beta also omits that capability.
-    private static let enabledCapabilities = BetaFeatures.capabilities
+    private static let enabledCapabilities = BetaFeatures.summaryRequests
 
     func can(_ capability: HostCapability) -> Bool {
         if capability == .control, taskFeed != .current { return false }
@@ -165,7 +223,7 @@ final class AppModel {
     var macNeedsUpdate: Bool {
         guard isOnline, let host else { return false }
         return host.protocolVersion < RemoteProtocol.version
-            || !Self.enabledCapabilities.isSubset(of: host.capabilities)
+            || !BetaFeatures.expectedCapabilities.isSubset(of: host.capabilities)
     }
 
     /// The Mac's app is newer than this one: retrying will not help.
@@ -216,12 +274,15 @@ final class AppModel {
         if client.closeReason != nil {
             dropConnection(reason: Words.lost)
         } else if away > 30 {
+            processingReceipt = nil
             // After a long sleep a dead connection can still look open.
             checkTask?.cancel()
             checkTask = Task {
                 do {
                     let reply = try await client.hello(DeviceInfo.hello, within: 3)
-                    if self.client === client, !reply.paired { forgetLocally(becauseMacForgot: true) }
+                    guard self.client === client, !Task.isCancelled else { return }
+                    if !reply.paired { forgetLocally(becauseMacForgot: true) }
+                    else { checkProcessing() }
                 } catch is CancellationError {
                 } catch let failure as RemoteFailure {
                     // The Mac answered, so the link is alive.
@@ -306,7 +367,9 @@ final class AppModel {
     }
 
     private func adopt(_ client: RemoteClient, hello: HelloReply) {
+        cancelLibraryRead()
         if self.client !== client {
+            addConnectionEpoch = UUID()
             let changedHost = self.client.map { $0.hostID != client.hostID } ?? false
             self.client?.close()
             taskSnapshotClient = nil
@@ -327,7 +390,7 @@ final class AppModel {
         isOnLan = false
         startEvents(client)
         startRouteWatch(client)
-        startLibraryLoad(client)
+        startLibraryRead(.connected)
         joinLan(client)
     }
 
@@ -356,8 +419,7 @@ final class AppModel {
         connectTask?.cancel()
         stopEvents()
         routeTask?.cancel()
-        libraryTask?.cancel()
-        cancelRefresh()
+        cancelLibraryRead()
         checkTask?.cancel()
         noteRoute(nil)
         tasks = []
@@ -387,11 +449,22 @@ final class AppModel {
         taskGreetingDeadline = nil
         taskSnapshotClient = nil
         taskFeed = .unavailable
+        processingExpiry?.cancel()
+        processingExpiry = nil
+        processingReceipt = nil
+        processingCohorts = .init()
+        processingCheckAfterGreeting = false
+        processingLibraryCohorts = [:]
+        processingInventory = .init()
+        processingReadsInFlight.removeAll()
+        processingChecks = .init()
     }
 
     private func startEvents(_ client: RemoteClient, retryingGreeting: Bool = false) {
+        let checking = retryingGreeting && processingCheckAfterGreeting
         stopEvents()
         guard host?.capabilities.contains(.events) == true else { return }
+        processingCheckAfterGreeting = checking
         taskFeed = .syncing
         eventsTask = Task {
             do {
@@ -401,13 +474,23 @@ final class AppModel {
                     guard !Task.isCancelled, self.client === client else { return }
                     switch event {
                     case let .library(revision):
-                        if revision != library?.revision { refreshSoon() }
+                        let verified = hasCurrentLibrarySnapshot ? library?.revision : nil
+                        let changed = processingInventory.announce(revision, verifiedRevision: verified)
+                        // Even a return to the cached revision matters to an
+                        // outstanding read. A repeated idle notice is no retry.
+                        if changed || (libraryIsReading && processingInventory.target == nil) {
+                            startLibraryRead(.revision(revision))
+                            // The List may have reached this revision before
+                            // the notice. It still cannot prove that notice.
+                            if changed && !libraryIsReading { reconcileProcessingIfNeeded() }
+                        }
                     case let .tasks(list):
                         taskSnapshotClient = client
                         taskFeed = .current
                         taskGreetingDeadline?.cancel()
                         taskGreetingDeadline = nil
                         tasks = list
+                        noteProcessingReceipt(client)
                     case .closing:
                         // The Mac's own wording stays off the screen.
                         dropConnection(reason: Words.lost)
@@ -434,6 +517,51 @@ final class AppModel {
                 // including an empty one. Retry the subscription exactly once.
                 startEvents(client, retryingGreeting: true)
             }
+        }
+    }
+
+    private func noteProcessingReceipt(_ client: RemoteClient) {
+        let receipt = ContinuousClock.now
+        // A quiet interval can have hidden an intervening change. Even the
+        // same task shape needs a new proof when the live receipt has expired.
+        if !PhoneProcessing.isRecent(processingReceipt, at: receipt) { processingCohorts = .init() }
+        processingCohorts.record(tasks)
+        processingChecks.retain(Set(processingCohorts.snapshot.values))
+        processingReceipt = receipt
+        processingExpiry?.cancel()
+        processingExpiry = Task { [weak self] in
+            do { try await Task.sleep(until: receipt + PhoneProcessing.evidenceWindow, clock: .continuous) }
+            catch { return }
+            guard let self, self.taskSnapshotClient === client, self.processingReceipt == receipt else { return }
+            self.processingReceipt = nil
+            self.processingChecks = .init()
+        }
+        let explicitCheck = processingCheckAfterGreeting
+        processingCheckAfterGreeting = false
+        reconcileProcessingIfNeeded(explicit: explicitCheck, receipt: receipt)
+    }
+
+    private func reconcileProcessingIfNeeded(explicit: Bool = false, receipt: ContinuousClock.Instant? = nil) {
+        let movingReceipt = receipt.flatMap { PhoneProcessing.hasMovingTaskProof(in: tasks) ? $0 : nil }
+        if let movingReceipt, processingInventory.target != nil {
+            processingInventory.retryFromTaskReceipt(movingReceipt)
+        }
+        let live = processingCohorts.snapshot
+        for item in processingProjection?.checkItemIDs ?? [] {
+            guard let cohort = live[item],
+                  !processingReadsInFlight.values.contains(where: { $0[item] == cohort })
+            else { continue }
+            processingChecks.enqueue(cohort, receipt: receipt)
+        }
+        // Rechecking after a long foreground gap or explicit tap waits for
+        // the complete new greeting before requesting the library.
+        if explicit {
+            startLibraryRead(.user)
+        } else if processingChecks.hasPending || processingInventory.hasPendingRead ||
+                    (libraryNeedsRetry && movingReceipt != nil) {
+            // The first read can fail before either a card or an inventory
+            // notice exists. The lane also bounds that recovery to one frame.
+            startLibraryRead(.processing(receipt: movingReceipt, revision: processingInventory.target?.revision))
         }
     }
 
@@ -468,50 +596,101 @@ final class AppModel {
         if new?.kind != route?.kind { route = new }
     }
 
-    /// Fetches the library for a fresh link. A failure here keeps the link
-    /// (playback and tasks still work) and only the fetch is tried again.
-    private func startLibraryLoad(_ client: RemoteClient) {
-        libraryTask?.cancel()
-        libraryTask = Task {
-            var wait = Self.firstRetry
-            while !Task.isCancelled, self.client === client {
-                if (try? await refreshLibrary()) != nil { return }
-                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
-                wait = min(wait * 2, Self.longestRetry)
+    /// All entry points share one bounded RPC, separate from connection and playback.
+    @discardableResult
+    private func startLibraryRead(_ trigger: LibraryLoadState.Trigger) -> Task<Void, Never>? {
+        guard isOnline, !isForgetting, let client, let flight = libraryLoad.begin(trigger) else { return nil }
+        let epoch = savePairingEpoch
+        libraryReadOrder &+= 1
+        let order = libraryReadOrder
+        let requestCohorts = PhoneProcessing.isRecent(processingReceipt) ? processingCohorts.snapshot : [:]
+        processingReadsInFlight[order] = requestCohorts
+        let inventory = processingInventory.begin(order)
+        processingChecks.begin(order, including: requestCohorts)
+        let task = Task {
+            let snapshot: LibrarySnapshot?
+            var retryable = false
+            do { snapshot = try await client.library() }
+            catch {
+                snapshot = nil
+                if let transport = error as? RemoteTransportError {
+                    switch transport {
+                    case .timeout, .closedEarly: retryable = true
+                    case .badReply: break
+                    }
+                }
+            }
+            guard self.client === client, !Task.isCancelled, order > appliedLibraryRead,
+                  self.savePairingEpoch == epoch,
+                  let completion = libraryLoad.complete(flight, revision: snapshot?.revision,
+                                                        retryAfter: retryable ? .now : nil) else { return }
+            libraryTask = nil
+            // Restarting the subscription retires its proof, without
+            // discarding a valid library response from this connection.
+            let tracked = processingReadsInFlight.removeValue(forKey: order) != nil
+            if let snapshot {
+                appliedLibraryRead = order
+                let provesInventory = tracked && processingInventory.accept(snapshot.revision, through: inventory)
+                let liveCohorts = provesInventory && PhoneProcessing.isRecent(processingReceipt) ? processingCohorts.snapshot : [:]
+                processingLibraryCohorts = requestCohorts.filter { liveCohorts[$0.key] == $0.value }
+                hasCurrentLibrarySnapshot = true
+                applyLibrary(snapshot, from: client)
+            }
+            if tracked {
+                processingChecks.finish(order, including: requestCohorts, retryAfter: retryable ? processingReceipt : nil)
+                processingInventory.finish(order, for: inventory, retryAfter: retryable ? .now : nil)
+            }
+            if let revision = completion.nextRevision {
+                // An in-flight notice equal to the old cache only becomes
+                // outstanding if the response came back with another revision.
+                processingInventory.announce(revision, verifiedRevision: library?.revision)
+                startLibraryRead(snapshot == nil ? .followingFailure(revision) : .revision(revision))
+            } else if snapshot != nil {
+                // Only successful reads can drain checks queued in flight.
+                reconcileProcessingIfNeeded()
             }
         }
+        libraryTask = task
+        return task
     }
 
-    /// One refetch at a time; a change announced while one runs gets one
-    /// more after it.
-    private func refreshSoon() {
-        guard refreshTask == nil else {
-            refreshAgain = true
-            return
-        }
-        refreshGeneration += 1
-        let generation = refreshGeneration
-        refreshTask = Task {
-            repeat {
-                refreshAgain = false
-                try? await refreshLibrary()
-            } while refreshAgain && !Task.isCancelled
-            if refreshGeneration == generation { refreshTask = nil }
-        }
+    private func cancelLibraryRead() {
+        libraryTask?.cancel()
+        libraryTask = nil
+        hasCurrentLibrarySnapshot = false
+        processingReadsInFlight.removeAll()
+        libraryLoad.reset(cachedRevision: library?.revision)
     }
 
-    private func cancelRefresh() {
-        refreshTask?.cancel()
-        refreshTask = nil
-        refreshAgain = false
-        refreshGeneration += 1
+    func retryLibrary() {
+        guard libraryNeedsRetry else { return }
+        startLibraryRead(.user)
     }
 
-    func refreshLibrary() async throws {
-        guard let client else { return }
-        let snapshot = try await client.library()
-        // The Mac may have been forgotten or swapped while this was in flight.
-        guard self.client === client else { return }
+    func refreshLibrary() async {
+        let task = startLibraryRead(.user) ?? libraryTask
+        await task?.value
+    }
+
+    /// Called after the removal alert. A retry can still ask about an item
+    /// that disappeared from the latest snapshot before its receipt arrived.
+    func removeFromMac(_ item: RemoteItem) async {
+        guard isListedOnMac(item) || macRemoval.hasPendingRequest(for: item.id) else { return }
+        await macRemoval.remove(itemID: item.id, current: {
+            guard let id = pairing?.hostID, !isPairing else { return nil }
+            return savePairingGeneration(for: id)
+        }, send: { request in
+            guard let client, isOnline, client.closeReason == nil, client.hostID == pairing?.hostID else { throw NotConnected() }
+            guard can(.removeItem) else { throw RemoteFailure(.unsupported, "这台 Mac 不支持移除视频。") }
+            return try await client.remove(request)
+        }, refresh: {
+            // A read started before the receipt might still list the video.
+            await libraryTask?.value
+            await refreshLibrary()
+        })
+    }
+
+    private func applyLibrary(_ snapshot: LibrarySnapshot, from client: RemoteClient) {
         bridge.update(files: snapshot.items.flatMap(\.files))
         defer { syncMinutes() }
         guard snapshot != library else { return }
@@ -526,7 +705,7 @@ final class AppModel {
     /// replaces this Mac, so it waits for the person's yes
     /// (`pendingInvite`); a link that cannot work says so (`linkMessage`).
     func open(link text: String) {
-        guard pairing != nil else { return pair(with: text) }
+        guard pairing != nil else { return pair(with: text, fromExternalFirstPair: true) }
         guard !isPairing else { return }
         guard let invite = PairingInvite(url: text) else {
             pairingMessage = "这不是月之门的配对二维码"
@@ -552,15 +731,41 @@ final class AppModel {
 
     func dismissLinkMessage() { pairingMessage = nil }
 
-    /// From the camera, a pasted link or the system opening a moongate:// URL.
-    func pair(with text: String) {
+    func setWelcomePairingNoticeVisible(_ visible: Bool) {
+        externalFirstPairingFeedback.setWelcomeVisible(visible)
+    }
+
+    func setInlinePairingVisible(_ visible: Bool) {
+        externalFirstPairingFeedback.setInlineVisible(visible)
+    }
+
+    func claimExternalFirstPairingFocus(id: UInt64, onWelcome: Bool) -> Bool {
+        externalFirstPairingFeedback.claimOutsideFocus(id: id, onWelcome: onWelcome)
+    }
+
+    func dismissExternalFirstPairingNotice(id: UInt64) {
+        externalFirstPairingFeedback.dismissOutside(id: id)
+    }
+
+    private func pairingFailed(_ message: String, fromExternalFirstPair: Bool) {
+        guard fromExternalFirstPair else { pairingMessage = message; return }
+        guard pairing == nil else { return }
+        pairingMessage = nil
+        externalFirstPairingFeedback.show(classified: message)
+    }
+
+    /// From the camera, a pasted link or a confirmed replacement invite.
+    func pair(with text: String) { pair(with: text, fromExternalFirstPair: false) }
+
+    private func pair(with text: String, fromExternalFirstPair: Bool) {
         guard !isPairing else { return }
+        externalFirstPairingFeedback.clear()
         guard let invite = PairingInvite(url: text) else {
-            pairingMessage = "这不是月之门的配对二维码"
+            pairingFailed("这不是月之门的配对二维码", fromExternalFirstPair: fromExternalFirstPair)
             return
         }
         guard invite.expiresAt > Date() else {
-            pairingMessage = Words.codeExpired
+            pairingFailed(Words.codeExpired, fromExternalFirstPair: fromExternalFirstPair)
             return
         }
         isPairing = true
@@ -600,7 +805,11 @@ final class AppModel {
                 }
                 adopt(client, hello: hello)
             } catch {
-                pairingMessage = Self.describePairing(error)
+                if fromExternalFirstPair {
+                    pairingFailed(Self.describePairing(error), fromExternalFirstPair: true)
+                } else {
+                    pairingMessage = Self.describePairing(error)
+                }
             }
         }
     }
@@ -609,6 +818,7 @@ final class AppModel {
     func forgetMac() {
         guard !isForgetting else { return }
         isForgetting = true
+        cancelLibraryRead()
         let client = self.client
         Task {
             // Tell the Mac when it is there, but never keep the person
@@ -625,8 +835,7 @@ final class AppModel {
         connectTask?.cancel()
         stopEvents()
         routeTask?.cancel()
-        libraryTask?.cancel()
-        cancelRefresh()
+        cancelLibraryRead()
         checkTask?.cancel()
         client?.close()
         client = nil
@@ -640,6 +849,7 @@ final class AppModel {
             // `pairing` already gone and keeps what the first one kept.
             if let pairing { StoredPairing.previousHostID = pairing.hostID }
             library = nil
+            libraryLoad.reset(cachedRevision: nil)
             bridge.update(files: [])
         } else {
             // The person's own 解除配对: nothing about that Mac stays.
@@ -654,6 +864,7 @@ final class AppModel {
         route = nil
         isRetrying = false
         pairingMessage = nil
+        externalFirstPairingFeedback.clear()
         wasForgotten = becauseMacForgot
         link = .unpaired
     }
@@ -663,6 +874,7 @@ final class AppModel {
     private func clearMacData() {
         LibraryCache.clear()
         library = nil
+        cancelLibraryRead()
         covers.clearAll()
         positions.clearAll()
         bridge.update(files: [])
@@ -688,19 +900,26 @@ final class AppModel {
         openTasks.first { $0.itemID == id }
     }
 
-    func addOptions() async throws -> AddOptions {
-        guard let client else { throw NotConnected() }
-        return try await client.addOptions()
+    var addConnection: UUID? {
+        guard client != nil, !isPairing, !isForgetting, can(.add) else { return nil }
+        return addConnectionEpoch
     }
 
-    func previewAdd(_ request: AddRequest) async throws -> AddPreview {
-        guard let client else { throw NotConnected() }
-        return try await client.previewAdd(request)
+    private func addClient(for connection: UUID) throws -> RemoteClient {
+        guard addConnection == connection, let client, client.closeReason == nil else { throw CancellationError() }
+        return client
     }
 
-    func add(_ request: AddRequest) async throws -> AddReply {
-        guard let client else { throw NotConnected() }
-        return try await client.add(request)
+    func addOptions(connection: UUID) async throws -> AddOptions {
+        try await addClient(for: connection).addOptions()
+    }
+
+    func previewAdd(_ request: AddRequest, connection: UUID) async throws -> AddPreview {
+        try await addClient(for: connection).previewAdd(request)
+    }
+
+    func add(_ request: AddRequest, connection: UUID) async throws -> AddReply {
+        try await addClient(for: connection).add(request)
     }
 
     func reprocessOptions(itemID: String) async throws -> RemoteReprocessOptions {
@@ -843,6 +1062,19 @@ extension AppModel {
         else { UserDefaults.standard.removeObject(forKey: key) }
     }
 
+    /// The same flag for one request, with the Mac's job when it named one.
+    func macSummaryMemory(_ id: String, host: String) -> MacSummaryRequest.Memory {
+        let flag = "pending.summary." + host + "." + id, job = "pending.summaryJob." + host + "." + id
+        return .init {
+            guard UserDefaults.standard.bool(forKey: flag) else { return nil }
+            return UserDefaults.standard.string(forKey: job).flatMap(UUID.init(uuidString:)).map { .job($0) } ?? .sent
+        } write: { [weak self] pending in
+            self?.markMacGeneration(id, host: host, started: pending != nil)
+            if case .job(let value)? = pending { UserDefaults.standard.set(value.uuidString, forKey: job) }
+            else { UserDefaults.standard.removeObject(forKey: job) }
+        }
+    }
+
     func waitingForMacSummary(_ id: String) -> Bool {
         guard let host = pairing?.hostID else { return false }
         return UserDefaults.standard.bool(forKey: "pending.summary." + host + "." + id)
@@ -884,6 +1116,8 @@ extension AppModel {
     /// The library may be unchanged after a reconnect. Start the drain even
     /// then, and again when a local generation finishes during reconnection.
     func syncMinutes() {
+        // `.minutes` is also how the Mac is asked to generate; uploads stay off.
+        guard BetaFeatures.videoSummary else { return }
         guard let hostID = pairing?.hostID, can(.minutes), let remote = client else { return }
         for id in downloads.pendingMinutes(for: hostID) where uploads[id] == nil {
             guard let item = library?.items.first(where: { $0.id == id }),

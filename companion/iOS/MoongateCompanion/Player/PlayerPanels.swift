@@ -30,9 +30,10 @@ struct CollapseHandle: View {
 /// over the timeline and `PlayerPage` centres the picture in the room above.
 ///
 /// With the transcript on and the video playing, the controls step aside
-/// after a while untouched, slowly, and the transcript takes their room, as
-/// Music's do over lyrics; scrolling, a tap or the picture's controls
-/// bring them back. Not with VoiceOver, which needs them where it found them.
+/// after a while untouched, and the transcript takes their room, as Music's
+/// do over lyrics; scrolling, a tap or the picture's controls bring them
+/// back. Not with VoiceOver, which needs them where it found them. Pulled
+/// down by the handle, they stay away for reading until it brings them back.
 struct PortraitPanel: View {
     @Bindable var controller: PlayerController
     let activity: ControlsActivity
@@ -40,9 +41,11 @@ struct PortraitPanel: View {
     /// The buttons on the picture show: a tap there wakes these too.
     let pictureControlsVisible: Bool
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var resting = false
+    @State private var drawer = PlayerDrawer()
+    @State private var drawerHeight: CGFloat = 0
     @State private var restTask: Task<Void, Never>?
     @State private var isMenuOpen = false
 
@@ -50,36 +53,93 @@ struct PortraitPanel: View {
     static let restDelay: Duration = .seconds(5)
 
     var body: some View {
+        let readsAlong = TranscriptPanel.middle(controller) == .transcript
         VStack(spacing: 0) {
             heading
                 .padding(.horizontal, Theme.margin)
                 .padding(.top, 16)
             if Self.hasMiddle(controller) {
-                TranscriptPanel(controller: controller, resting: resting, wake: wake)
+                TranscriptPanel(controller: controller, cover: cover, resting: drawer.position == .resting, wake: wake)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.top, 10)
+                    // It runs on under the controls, so uncovering it moves
+                    // no line of it.
+                    .padding(.bottom, slidesOver ? -drawerHeight : 0)
                     .transition(.opacity)
             } else {
                 Spacer().frame(height: Self.headingGap)
             }
-            if !resting {
+            VStack(spacing: 0) {
+                if readsAlong {
+                    // Its own slide stops at the screen's edge.
+                    Color.clear.frame(height: TranscriptHandle.height)
+                }
                 controls
-                    .transition(.opacity)
+                    .offset(y: slide)
             }
-        }
-        // Keep the volume slot at the same bottom inset when the transcript
-        // expands. Its native control is hosted once by the player page.
-        .overlay(alignment: .bottom) {
-            VolumeSlot(visible: !resting, activity: panelActivity)
-                .padding(.horizontal, Theme.margin)
-                .padding(.bottom, Self.bottomInset + ControlMetrics.height + Self.bottomRowGap)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { drawerHeight = $0 }
+            .overlay(alignment: .top) {
+                if readsAlong { handle }
+            }
+            .frame(height: !slidesOver && drawer.position == .reading ? TranscriptHandle.height : nil, alignment: .top)
         }
         .onAppear { scheduleRest() }
         .onDisappear { restTask?.cancel() }
         .onChange(of: controller.intendsToPlay) { wake() }
-        .onChange(of: controller.isTranscriptShown) { wake() }
+        .onChange(of: readsAlong) {
+            if !readsAlong { withAnimation(motion) { drawer.reset() } }
+            wake()
+        }
         .onChange(of: voiceOver) { wake() }
         .onChange(of: pictureControlsVisible) { _, visible in if visible { wake() } }
+    }
+
+    // MARK: The drawer
+
+    /// How far the controls go down: until only the handle is left.
+    private var travel: CGFloat { max(0, drawerHeight - TranscriptHandle.height) }
+
+    /// Controls, volume and handle move by this one distance and fade by
+    /// `drawer.progress`, in the same animation, so none leaves before another.
+    private var slide: CGFloat { reduceMotion ? 0 : travel * drawer.progress }
+
+    /// Lines hidden behind the controls would still be read out one by one:
+    /// for those who step through the page the transcript ends above them.
+    private var slidesOver: Bool { !voiceOver && !switchControl }
+
+    private var cover: TranscriptCover {
+        guard slidesOver else { return TranscriptCover() }
+        return TranscriptCover(
+            most: drawerHeight, least: drawer.position == .resting ? 0 : TranscriptHandle.height, progress: drawer.progress
+        )
+    }
+
+    private var motion: Animation { reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.4) }
+
+    private var handle: some View {
+        let reading = drawer.position == .reading
+        let shown = drawer.position != .resting
+        return TranscriptHandle(isReading: reading) {
+            setReading(!reading)
+        } pulled: { pull in
+            switch pull {
+            case let .moved(distance): drawer.hold(translation: distance, height: travel)
+            case let .ended(distance, velocity):
+                withAnimation(motion) { drawer.release(translation: distance, velocity: velocity, height: travel) }
+                panelActivity.interacted()
+            case .cancelled: withAnimation(motion) { drawer.cancelHold() }
+            }
+        }
+        .offset(y: reduceMotion ? (reading ? travel : 0) : travel * drawer.progress)
+        // Without movement it is simply there, at the other end. Its fade
+        // stays outside this, with the controls'.
+        .transaction { if reduceMotion { $0.animation = nil } }
+        .shownWithControls(shown)
+    }
+
+    private func setReading(_ on: Bool) {
+        withAnimation(motion) { drawer.setReading(on) }
+        panelActivity.interacted()
     }
 
     /// Laid out as Music's Now Playing: the timeline, back / play / forward
@@ -87,19 +147,29 @@ struct PortraitPanel: View {
     /// 字幕 in the transport's columns, where Music keeps lyrics, AirPlay and
     /// the queue. That row lifts the block off the screen's bottom edge
     /// rather than the volume line sitting on it.
+    ///
+    /// They stay in the tree while away, below the screen and out of reach,
+    /// so one called back half way down turns round where it is. Each piece
+    /// fades on its own because of the menu (see `PlayerMenu`).
     private var controls: some View {
-        VStack(spacing: 0) {
+        let shown = drawer.showsControls
+        let opacity = 1 - drawer.progress
+        return VStack(spacing: 0) {
             PlayerScrubber(controller: controller, interacted: panelActivity.interacted)
+                .shownWithControls(shown, opacity: opacity)
             TransportRow(controller: controller, interacted: panelActivity.interacted)
+                .shownWithControls(shown, opacity: opacity)
                 .padding(.top, Self.transportGap)
-            Color.clear.frame(height: ControlMetrics.height).allowsHitTesting(false)
+            // The native control is hosted once by the player page.
+            VolumeSlot(visible: shown, opacity: opacity, activity: panelActivity)
                 .padding(.top, Self.volumeGap)
             UnderTransportRow {
                 TranscriptToggle(controller: controller)
+                    .shownWithControls(shown, opacity: opacity)
             } center: {
-                AudioRouteButton(interacted: panelActivity.interacted)
+                AudioRouteButton(isShown: shown, opacity: opacity, interacted: panelActivity.interacted)
             } trailing: {
-                SubtitleMenu(controller: controller, look: .bare, activity: panelActivity)
+                SubtitleMenu(controller: controller, look: .bare, activity: panelActivity, isShown: shown, opacity: opacity)
             }
             .padding(.top, Self.bottomRowGap)
         }
@@ -134,11 +204,13 @@ struct PortraitPanel: View {
 
     private var canRest: Bool {
         controller.isTranscriptShown && controller.intendsToPlay && controller.scrubTime == nil
-            && !voiceOver && !isMenuOpen
+            && !voiceOver && !isMenuOpen && !drawer.isHeld
     }
 
     private func wake() {
-        if resting { withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.35)) { resting = false } }
+        if drawer.position == .resting {
+            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.35)) { drawer.wake() }
+        }
         scheduleRest()
     }
 
@@ -149,7 +221,7 @@ struct PortraitPanel: View {
             try? await Task.sleep(for: Self.restDelay)
             guard !Task.isCancelled, canRest else { return }
             // Slowly, so it reads as making room rather than a change.
-            withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .easeInOut(duration: 0.8)) { resting = true }
+            withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.6)) { drawer.rest() }
         }
     }
 
@@ -221,9 +293,111 @@ struct WidePlayerControls: View {
     }
 }
 
+/// The grabber on top of the controls, as on a sheet: pulled down or tapped
+/// it puts them away and leaves the page to the transcript; at the bottom
+/// it brings them back.
+private struct TranscriptHandle: View {
+    enum Pull {
+        case moved(CGFloat)
+        case ended(CGFloat, velocity: CGFloat)
+        case cancelled
+    }
+
+    let isReading: Bool
+    let toggle: () -> Void
+    let pulled: (Pull) -> Void
+
+    static let height: CGFloat = 32
+    /// Reaches a little over the transcript's faded edge, for a 44 pt target.
+    private static let reach: CGFloat = 12
+    /// Clear of both screen edges, where the system's own swipes begin.
+    private static let width: CGFloat = 120
+
+    var body: some View {
+        Capsule()
+            .fill(.white.opacity(0.4))
+            .frame(width: 36, height: 5)
+            .frame(width: Self.width, height: Self.height)
+            .padding(.top, Self.reach)
+            .contentShape(.rect)
+            // A tap, not a Button: that one also fires at the end of a short
+            // pull that never left it.
+            .onTapGesture(perform: toggle)
+            .gesture(HandlePull(pulled: pulled))
+            .accessibilityElement()
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, toggle)
+            .accessibilityLabel(isReading ? "收起全文" : "展开全文")
+            .padding(.top, -Self.reach)
+    }
+}
+
+/// Up and down on the handle only. There it goes before the cover's own
+/// swipe down; everywhere else that swipe, the scrolling and the edge swipe
+/// never meet it.
+private struct HandlePull: UIGestureRecognizerRepresentable {
+    let pulled: (TranscriptHandle.Pull) -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var lastMove: TimeInterval = 0
+
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer else { return true }
+            let velocity = pan.velocity(in: pan.view?.window)
+            return abs(velocity.y) > abs(velocity.x)
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy other: UIGestureRecognizer
+        ) -> Bool {
+            other is UIPanGestureRecognizer && !(other is UIScreenEdgePanGestureRecognizer)
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        // In the window: the handle itself moves under the finger.
+        let distance = pan.translation(in: pan.view?.window).y
+        switch pan.state {
+        case .began, .changed:
+            context.coordinator.lastMove = ProcessInfo.processInfo.systemUptime
+            pulled(.moved(distance))
+        case .ended:
+            // A finger that stopped sends nothing more, and the recognizer
+            // still tells the speed it had: held still, that is no flick.
+            let stopped = ProcessInfo.processInfo.systemUptime - context.coordinator.lastMove > 0.1
+            pulled(.ended(distance, velocity: stopped ? 0 : pan.velocity(in: pan.view?.window).y))
+        case .cancelled, .failed: pulled(.cancelled)
+        default: break
+        }
+    }
+}
+
+/// How much of the transcript's lower end the controls lie over.
+struct TranscriptCover: Equatable {
+    /// With the controls up. The playing line is placed for this at all
+    /// times, so it does not move when they go.
+    var most: CGFloat = 0
+    var least: CGFloat = 0
+    /// 0 with the controls up … 1 with them away.
+    var progress: Double = 0
+
+    var now: CGFloat { most + (least - most) * progress }
+}
+
 /// The same transcript and retry states below or beside the picture.
 struct TranscriptPanel: View {
     let controller: PlayerController
+    var cover = TranscriptCover()
     var resting = false
     var wake: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -252,11 +426,12 @@ struct TranscriptPanel: View {
 
     @ViewBuilder private var middleContent: some View {
         if controller.isTranscriptShown, let edition = controller.transcript {
-            TranscriptView(controller: controller, edition: edition, controlsResting: resting, interacted: wake)
+            TranscriptView(controller: controller, edition: edition, cover: cover, controlsResting: resting, interacted: wake)
         } else if controller.showsTranscript, controller.isLoadingSubtitles {
             ProgressView()
                 .tint(.white)
                 .accessibilityLabel("正在读取字幕")
+                .padding(.bottom, cover.now)
         } else if controller.showsTranscript, controller.subtitlesFailed {
             VStack(spacing: 14) {
                 Text("字幕没读出来")
@@ -267,24 +442,44 @@ struct TranscriptPanel: View {
                     .controlSize(.large)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.bottom, cover.now)
         }
     }
 }
 
 /// Highlight the cue that has actually started. Browsing lifts the dimming
-/// on the other lines and suspends follow until a seek or a return tap.
+/// on the other lines and suspends follow until a seek or a return, asked
+/// for or by itself once idle. What may move when is `TranscriptFollow`'s.
 private struct TranscriptView: View {
     let controller: PlayerController
     let edition: TranscriptPresentation
     private var subtitles: RemoteSubtitles { edition.subtitles }
     private var isCurrentEdition: Bool { controller.transcript?.id == edition.id }
+    var cover = TranscriptCover()
     var controlsResting = false
     var interacted: () -> Void = {}
+    @Environment(PlayerReading.self) private var reading
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    @State private var following = true
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+    @State private var follow = TranscriptFollow()
     @State private var entered = false
+    /// The last word from a row on whether it can be read where it is. A
+    /// playing cue whose row has said nothing is not on screen.
+    @State private var seen: Seen?
+
+    private struct Seen: Equatable {
+        let index: Int
+        let readable: Bool
+    }
+
+    /// Everything a return by itself waits for: any change starts the wait
+    /// over.
+    private struct Idle: Equatable {
+        let turn: Int
+        let may: Bool
+    }
 
     // Keep the current row's measurement even when browsing takes it off
     // screen. A cached lazy row may reappear without a size change.
@@ -298,6 +493,7 @@ private struct TranscriptView: View {
         let index: Int
         let height: CGFloat
         let top: CGFloat
+        let viewport: CGFloat
         let following: Bool
     }
 
@@ -322,11 +518,20 @@ private struct TranscriptView: View {
         let active = isCurrentEdition ? controller.transcriptIndex : nil
         let index = active ?? 0
         let height = heights[index] ?? 0
-        let room = max(0, viewport.height - height)
+        // Placed for the room above the controls even while they are away.
+        let room = max(0, viewport.height - cover.most - height)
         let top = min(normalTop, max(0, room - 6))
         let bottom = min(40, room - top + 4)
-        let target = Target(index: index, height: height, top: top, following: following)
+        let target = Target(index: index, height: height, top: top, viewport: viewport.height, following: follow.isFollowing)
         let duration = followDuration
+        // The lines dim for reading along only once the way back is over.
+        let readsAlong = follow.isFollowing && !follow.isReturning
+        let currentVisible = seen?.index == index && seen?.readable == true
+        let visibleBottom = viewport.height - (cover.progress < 1 ? cover.most : cover.least)
+        let idle = Idle(turn: follow.turn, may: follow.mayReturnAlone(
+            currentVisible: currentVisible, isPlaying: controller.isPlaying && controller.scrubTime == nil,
+            hasReadingFocus: voiceOver || switchControl || reading.page != nil
+        ))
         let laneInset: CGFloat = viewport.width >= 390
             && controller.subtitleSize != .large && typeSize <= .large ? 12 : 0
         return ScrollViewReader { proxy in
@@ -335,11 +540,12 @@ private struct TranscriptView: View {
                     ForEach(subtitles.cues.indices, id: \.self) { index in
                         let row = edition.row(at: index)
                         let lane = row?.lane ?? .unassigned
+                        let isActive = index == (active ?? 0)
                         TranscriptLine(
                             lines: row.map { controller.transcriptLines(for: $0.cue, in: edition) } ?? [],
                             onRight: lane == .second,
                             inset: lane == .unassigned ? 0 : laneInset,
-                            focus: .init(index: index, active: active, following: following && !voiceOver),
+                            focus: .init(index: index, active: active, following: readsAlong && !voiceOver),
                             duration: duration,
                             size: controller.subtitleSize
                         ) {
@@ -352,14 +558,24 @@ private struct TranscriptView: View {
                             }
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             interacted()
-                            withAnimation(.easeOut(duration: 0.18)) { following = true }
+                            withAnimation(.easeOut(duration: 0.18)) { follow.returnToCurrent() }
                             controller.seek(to: row.cue.start + 0.01)
                         }
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                             guard isCurrentEdition else { return }
                             heights[index] = height
                         }
+                        // Only the playing row reports, and only as it
+                        // comes into reach or leaves it.
+                        .onGeometryChange(for: Seen?.self) { row in
+                            guard isActive else { return nil }
+                            let frame = row.frame(in: .scrollView(axis: .vertical))
+                            return Seen(index: index, readable: TranscriptFollow.isReadable(
+                                top: frame.minY, bottom: frame.maxY, visibleTop: 0, visibleBottom: visibleBottom
+                            ))
+                        } action: { if let next = $0 { seen = next } }
                         .onDisappear {
+                            if seen?.index == index { seen = nil }
                             if isCurrentEdition, index != (controller.transcriptIndex ?? 0) { heights[index] = nil }
                         }
                         .offset(y: entered || reduceMotion ? 0 : 14)
@@ -382,62 +598,104 @@ private struct TranscriptView: View {
             .mask {
                 // The previous group already fades as a unit. A second top fade
                 // would darken the active line when the controls step aside.
-                EdgeFades(top: following ? 0 : 16, bottom: following ? bottom : 16)
-                    .padding(.bottom, following ? 0 : returnInset)
+                let offers = follow.offersReturn(currentVisible: currentVisible)
+                let edges = EdgeFades(top: follow.isFollowing ? 0 : 16, bottom: follow.isFollowing ? bottom : 16)
+                    .padding(.bottom, offers ? returnInset : 0)
+                if reduceMotion {
+                    // Nothing slides: what the controls uncover fades in.
+                    ZStack {
+                        edges.padding(.bottom, cover.most)
+                        edges.padding(.bottom, cover.least).opacity(cover.progress)
+                    }
+                } else {
+                    edges.padding(.bottom, cover.now)
+                }
             }
+            // Lines behind the controls take no touch meant for those.
+            .contentShape(Uncovered(bottom: cover.now))
             .onScrollPhaseChange { _, phase in
-                if phase == .interacting {
+                switch phase {
+                case .tracking: follow.touchBegan(browses: false)
+                case .interacting:
                     interacted()
-                    withAnimation(.easeOut(duration: 0.18)) { following = false }
+                    withAnimation(.easeOut(duration: 0.18)) { follow.touchBegan() }
+                case .decelerating: break
+                case .idle, .animating: follow.touchSettled()
+                @unknown default: follow.touchSettled()
                 }
             }
             .onChange(of: target, initial: true) { previous, current in
-                let distance = abs(previous.index - current.index)
-                // Resume after the return button has gone and the row is back
-                // in follow mode, even when playback is paused on the same cue.
-                let time = !previous.following ? 0.36 : ((1...2).contains(distance) ? duration : nil)
-                align(proxy, target, in: viewport.height, duration: time)
+                align(proxy, current, duration: follow.scrollDuration(
+                    cues: current.index - previous.index, cueDuration: duration, reduceMotion: reduceMotion
+                ))
             }
             .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { before, after in
                 // A collapsing viewport can finish resizing after the parent layout.
-                guard after < before, target.height + normalTop + 6 > after else { return }
+                guard after < before, target.height + normalTop + 6 > after - cover.most else { return }
                 align(proxy, target, in: after)
             }
-            .onChange(of: controller.subtitleSize) { align(proxy, target, in: viewport.height) }
-            .onChange(of: controller.transcriptMode) { align(proxy, target, in: viewport.height) }
-            .onChange(of: typeSize) { align(proxy, target, in: viewport.height) }
+            .onChange(of: controller.subtitleSize) { align(proxy, target) }
+            .onChange(of: controller.transcriptMode) { align(proxy, target) }
+            .onChange(of: typeSize) { align(proxy, target) }
             .onAppear { entered = true }
+            .task(id: follow.turn) {
+                guard follow.isReturning else { return }
+                let turn = follow.turn
+                let wait = reduceMotion ? 0.1 : TranscriptFollow.returnDuration + 0.05
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.18)) { follow.landed(turn) }
+            }
+            .task(id: idle) {
+                guard idle.may else { return }
+                try? await Task.sleep(for: .seconds(TranscriptFollow.idleDelay))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.18)) { follow.returnToCurrent() }
+            }
             .overlay(alignment: .bottom) {
-                if !following {
+                if follow.offersReturn(currentVisible: currentVisible) {
                     Button("回到当前句") {
-                        withAnimation(.easeOut(duration: 0.18)) { following = true }
+                        withAnimation(.easeOut(duration: 0.18)) { follow.returnToCurrent() }
                     }
                     .font(.subheadline.weight(.semibold))
                     .buttonStyle(.glass)
                     .padding(.vertical, 8)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { returnInset = $0 }
+                    .padding(.bottom, cover.now)
                     .transition(.opacity)
                 }
             }
+            .animation(.easeOut(duration: 0.18), value: follow.offersReturn(currentVisible: currentVisible))
         }
     }
 
-    private func align(_ proxy: ScrollViewProxy, _ target: Target, in viewport: CGFloat, duration: Double? = nil) {
+    private func align(_ proxy: ScrollViewProxy, _ target: Target, in container: CGFloat? = nil, duration: Double? = nil) {
         guard isCurrentEdition, target.following, !subtitles.cues.isEmpty else { return }
-        let room = max(0, viewport - target.height)
-        let top = min(normalTop, max(0, room - 6))
-        let animation: Animation? = reduceMotion || target.height == 0 ? nil : duration.map { .smooth(duration: $0) }
-        withAnimation(animation) {
+        let viewport = container ?? target.viewport
+        // A row that has not been on screen has no height yet. It gets one
+        // on the way, and the scroll bends to it.
+        let height = target.height > 0 ? target.height : 60
+        let top = min(normalTop, max(0, viewport - cover.most - height - 6))
+        withAnimation(duration.map { .smooth(duration: $0) }) {
             if target.index == 0 && top == normalTop {
                 // The origin includes the breathing room above the first row.
                 proxy.scrollTo(Edge.start, anchor: .top)
             } else {
                 // Matching fractional points on the row and viewport places
                 // the top at a fixed distance, including variable-height cues.
-                let y = room > 0 && target.height > 0 ? top / room : 0
-                proxy.scrollTo(target.index, anchor: UnitPoint(x: 0.5, y: y))
+                let room = viewport - height
+                proxy.scrollTo(target.index, anchor: UnitPoint(x: 0.5, y: room > 0 ? top / room : 0))
             }
         }
+    }
+}
+
+/// Everything above the controls.
+private struct Uncovered: Shape {
+    let bottom: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: max(0, rect.height - bottom)))
     }
 }
 

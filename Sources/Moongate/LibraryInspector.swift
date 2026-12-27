@@ -72,7 +72,7 @@ struct LibraryInspector: View {
             lyricsReference = lyricsReferenceKey == nil ? nil : await workspace.lyricsReferenceRecord(itemID: item.id)
         }
         .onDisappear {
-            if note.isEdited { workspace.updateNote(note.text, itemID: item.id) }
+            flushNote()
         }
         .accessibilityLabel(localizer.t(L.Library.inspectorAccessibility))
     }
@@ -393,11 +393,17 @@ struct LibraryInspector: View {
     /// Runs again for every edit; only the last one, after a short pause, is
     /// written. An unchanged note returns before waiting.
     private func saveNoteAfterPause() async {
-        let draft = note.text
         guard note.isEdited else { return }
         try? await Task.sleep(nanoseconds: 800_000_000)
         guard !Task.isCancelled else { return }
-        workspace.updateNote(draft, itemID: item.id)
+        flushNote()
+    }
+
+    private func flushNote() {
+        guard let submission = note.takeEdit() else { return }
+        workspace.updateNote(submission.text, itemID: item.id) { saved, succeeded in
+            note.saveFinished(submission, saved: saved, succeeded: succeeded)
+        }
     }
 }
 
@@ -405,19 +411,76 @@ struct LibraryInspector: View {
 /// be open in two inspectors; one that nobody typed in follows the saved note
 /// and never writes its old text back.
 struct NoteDraft: Equatable {
+    struct Submission: Equatable {
+        let id = UUID()
+        let text: String
+    }
+
     var text: String
     private var saved: String
+    private var submitted: Submission?
 
     init(saved: String?) {
         text = saved ?? ""
         self.saved = saved ?? ""
     }
 
-    var isEdited: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines) != saved }
+    private var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var isEdited: Bool {
+        trimmedText != (submitted?.text ?? saved.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// The last requested write is the baseline while its result is pending.
+    /// Returning to the original saved text can therefore require a new write.
+    mutating func takeEdit() -> Submission? {
+        guard isEdited else { return nil }
+        let submission = Submission(text: trimmedText)
+        submitted = submission
+        return submission
+    }
 
     mutating func savedNoteChanged(to note: String?) {
-        let wasEdited = isEdited
+        let preserveTyping = submitted != nil || isEdited
         saved = note ?? ""
-        if !wasEdited { text = saved }
+        if !preserveTyping { showSaved() }
+    }
+
+    mutating func saveFinished(_ submission: Submission, saved note: String?, succeeded: Bool) {
+        guard submitted == submission else { return }
+        let wasEdited = isEdited
+        submitted = nil
+        guard succeeded else { return }
+        saved = note ?? ""
+        if !wasEdited { showSaved() }
+    }
+
+    /// Notes are saved trimmed. A line break or space just typed at the end
+    /// stays: the next words go after it.
+    private mutating func showSaved() {
+        if trimmedText != saved.trimmingCharacters(in: .whitespacesAndNewlines) { text = saved }
+    }
+}
+
+/// Saves from the inspectors are requested on the main actor. Serialize them
+/// through both the store write and reload, including saves on disappearance.
+@MainActor
+final class NoteSaveQueue {
+    private var tail: Task<Void, Never>?
+    private var pendingCount = 0
+
+    var hasPending: Bool { pendingCount > 0 }
+
+    @discardableResult
+    func enqueue(_ save: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = tail
+        pendingCount += 1
+        let task = Task {
+            await previous?.value
+            await save()
+            pendingCount -= 1
+        }
+        tail = task
+        return task
     }
 }

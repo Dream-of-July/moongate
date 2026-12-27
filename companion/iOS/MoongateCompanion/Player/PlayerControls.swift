@@ -129,11 +129,11 @@ struct MoreMenu: View {
                 reading.page = .transcript(subtitles)
             })
         }
-        if BetaFeatures.videoSummary, controller.hasFullTranscript || model.offersSummary(for: item) {
-            documents.append(UIAction(title: "AI 总结", image: UIImage(systemName: "text.document")) { _ in
-                reading.showSummary(on: controller)
-            })
-        }
+        // Same archive reader as Info. Even without subtitles, the paired
+        // host may have a saved edition; the reader explains missing data.
+        documents.append(UIAction(title: "AI 总结", image: UIImage(systemName: "text.document")) { _ in
+            reading.showSummary(on: controller, model: model)
+        })
         if !documents.isEmpty { elements.append(UIMenu(options: .displayInline, children: documents)) }
         // Then the rest of every video's menu, in its order (`ItemMenu`),
         // less two rows that belong to browsing: 信息 opens over the
@@ -206,6 +206,8 @@ struct SubtitleMenu: View {
     let look: Look
     let activity: ControlsActivity
     var isShown = true
+    /// How much shows while the controls are dragged away.
+    var opacity: Double = 1
 
     private var readingTranscript: Bool { look == .bare && controller.isTranscriptShown }
     private var visibleMode: SubtitleMode { readingTranscript ? controller.transcriptMode : controller.subtitleMode }
@@ -220,6 +222,7 @@ struct SubtitleMenu: View {
             isEnabled: controller.canChooseSubtitles,
             // Subtitles in the picture: nothing to choose, so no button.
             isShown: isShown && !controller.subtitlesBurnedIn,
+            opacity: opacity,
             presented: activity.menu,
             items: items
         ) { isPressed in
@@ -494,6 +497,9 @@ struct UnderTransportRow<Leading: View, Center: View, Trailing: View>: View {
 /// so it lists the sound's outputs. The symbol is drawn as its neighbours
 /// are; the system's own picker, under it and unseen, opens the list.
 struct AudioRouteButton: View {
+    var isShown = true
+    /// How much shows while the controls are dragged away.
+    var opacity: Double = 1
     var interacted: () -> Void = {}
     @State private var routedAway = AudioRouteButton.isRoutedAway
     @State private var opens = 0
@@ -504,11 +510,12 @@ struct AudioRouteButton: View {
             Label("播放到", systemImage: "airplay.audio")
         }
         .symbolEffect(.bounce.down, options: .speed(1.5), value: reduceMotion ? 0 : opens)
+        .shownWithControls(isShown, opacity: opacity)
         .frame(width: ControlMetrics.height, height: ControlMetrics.height)
         // The system's picker takes the tap, so the list is the system's,
         // but is not seen: its own symbol and shape are not this row's.
         .overlay {
-            RoutePicker {
+            RoutePicker(isShown: isShown) {
                 opens += 1
                 interacted()
             }
@@ -525,6 +532,7 @@ struct AudioRouteButton: View {
     }
 
     private struct RoutePicker: UIViewRepresentable {
+        let isShown: Bool
         let opened: () -> Void
 
         func makeCoordinator() -> Coordinator { Coordinator() }
@@ -541,6 +549,9 @@ struct AudioRouteButton: View {
 
         func updateUIView(_ view: AVRoutePickerView, context: Context) {
             context.coordinator.opened = opened
+            // Said to UIKit itself, as for a menu (see `PlayerMenu`).
+            view.isUserInteractionEnabled = isShown
+            view.accessibilityElementsHidden = !isShown
         }
 
         final class Coordinator: NSObject, AVRoutePickerViewDelegate {
@@ -657,8 +668,8 @@ extension View {
     /// Comes and goes with the controls: faded out, and out of reach of
     /// touches and VoiceOver while hidden. Only for SwiftUI drawing; a menu
     /// takes `isShown` instead (see `PlayerMenu`).
-    func shownWithControls(_ isShown: Bool) -> some View {
-        opacity(isShown ? 1 : 0)
+    func shownWithControls(_ isShown: Bool, opacity: Double = 1) -> some View {
+        self.opacity(isShown ? opacity : 0)
             .allowsHitTesting(isShown)
             .accessibilityHidden(!isShown)
     }
@@ -681,6 +692,7 @@ struct PlayerMenu<Label: View>: View {
     let symbol: String
     var isEnabled = true
     var isShown = true
+    var opacity: Double = 1
     let presented: (_ isOpen: Bool) -> Void
     let items: () -> [UIMenuElement]
     @ViewBuilder let label: (_ isPressed: Bool) -> Label
@@ -693,7 +705,7 @@ struct PlayerMenu<Label: View>: View {
             // the button's. The UIKit button on top gets it and speaks for it.
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .opacity(isShown ? 1 : 0)
+            .opacity(isShown ? opacity : 0)
             // SwiftUI's own gestures see through UIKit views; this stops the
             // picture's taps here, so a tap on the button only opens the menu.
             .background { Color.clear.contentShape(.rect).allowsHitTesting(isShown) }

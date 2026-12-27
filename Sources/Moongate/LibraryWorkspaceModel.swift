@@ -142,6 +142,12 @@ final class LibraryWorkspaceModel: ObservableObject {
         let isPaused: Bool
         /// Started, but still waiting for a free download slot.
         let isWaitingForSlot: Bool
+        /// A paused attempt requested Resume but has not reacquired its slot.
+        var isWaitingForResumeSlot = false
+        /// The foreground is parked with no independently visible conversion phase.
+        var isWaitingForStageSlot = false
+        /// The foreground joined a conversion still taking back its slot.
+        var isWaitingForJoinedConversionSlot = false
         /// One sanitized line that explains a failure. It lives in memory
         /// only and never contains query strings, credentials or full paths.
         let failureReason: String?
@@ -190,6 +196,13 @@ final class LibraryWorkspaceModel: ObservableObject {
     ) -> Bool {
         guard case .translating = stage, phase == .screenText, !isPaused else { return false }
         return phaseProgress == nil
+    }
+
+    /// A parked step only counts as moving while its independent conversion works.
+    nonisolated static func toolbarStageSlotWait(
+        foregroundParked: Bool, backgroundConversionIsWorking: Bool
+    ) -> Bool {
+        foregroundParked && !backgroundConversionIsWorking
     }
 
     /// The live details the workspace shows for one queue item.
@@ -273,9 +286,11 @@ final class LibraryWorkspaceModel: ObservableObject {
         let fromBeginning: Bool
 
         let startSeconds: Double?
+        let subtitleMatch: SubtitleSearchMatch?
 
-        init(itemID: UUID, fromBeginning: Bool = false, startSeconds: Double? = nil) {
+        init(itemID: UUID, fromBeginning: Bool = false, startSeconds: Double? = nil, subtitleMatch: SubtitleSearchMatch? = nil) {
             self.startSeconds = startSeconds
+            self.subtitleMatch = subtitleMatch
             requestID = UUID()
             self.itemID = itemID
             self.fromBeginning = fromBeginning
@@ -353,6 +368,12 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     @Published private(set) var envelope = LibraryEnvelope() {
         didSet {
+            if case .tag(let name) = sidebarDestination,
+               oldValue.tags.contains(where: { LibraryTag.isSameName($0.name, name) }),
+               !envelope.tags.contains(where: { LibraryTag.isSameName($0.name, name) }) {
+                sidebarDestination = .all
+            }
+            subtitleSearchNeedsPreparation = true
             rebuildProjectionCache()
             clearSelectionIfRemoved()
             refreshSelectedFiles()
@@ -385,7 +406,12 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// draws, and a file it waits on is examined even when the main window
     /// has selected another video. Set by `PlayerWindowModel`.
     @Published var playerItemID: UUID? {
-        didSet { if playerItemID != oldValue { refreshSelectedFiles() } }
+        didSet {
+            if playerItemID != oldValue {
+                cancelSubtitlePlayback()
+                refreshSelectedFiles()
+            }
+        }
     }
     /// Bound to the library's search field; the Find command sets it.
     @Published var searchPresented = false
@@ -408,8 +434,13 @@ final class LibraryWorkspaceModel: ObservableObject {
     @Published private(set) var unreadableItemCount = 0
     @Published private(set) var liveQueueDetails: [UUID: LiveQueueDetails] = [:]
     @Published private(set) var projectedItems: [LibraryProjectedItem] = []
+    @Published private(set) var subtitleMatches: [UUID: SubtitleSearchMatch] = [:]
+    @Published private(set) var subtitleSearchStatus: SubtitleSearchIndex.Status = .idle
     @Published private(set) var sidebarCounts: [LibraryFilter: Int] = [:]
     @Published private(set) var toast: Toast?
+    /// Each failed import remains available until dismissed, even if another
+    /// import finishes or a short notice arrives while the details are open.
+    @Published private(set) var pendingImportReceipts: [MacImportReceipt] = []
     @Published private(set) var selectedFiles = FileStatus()
     /// The player window's video's files (`playerItemID`).
     @Published private(set) var playerFiles = FileStatus()
@@ -440,6 +471,7 @@ final class LibraryWorkspaceModel: ObservableObject {
     private var queueSubscription: AnyCancellable?
     private var notificationSubscriptions = Set<AnyCancellable>()
     private var queueSyncTask: Task<Void, Never>?
+    private let noteSaves = NoteSaveQueue()
     private var queueSyncGeneration = 0
     private var artifactSnapshotCache: [UUID: CachedQueueArtifacts] = [:]
     /// The folder of every artifact that is not in the default downloads
@@ -493,12 +525,26 @@ final class LibraryWorkspaceModel: ObservableObject {
     private var restoredExplicitSelection = false
     /// Subtitle text for search, read per item version.
     private let subtitleSearch = SubtitleSearchIndex()
+    private var claimedSubtitleRequestID: UUID?
+    private var playbackIntentID = UUID()
+    /// Preparing checks file metadata. Reuse the snapshot while typing or
+    /// receiving matches; refresh on a new search, a revision or a disk event.
+    private var subtitleSearchNeedsPreparation = true
     /// The pending look for videos deleted outside the app.
     private var deletedFilesCheck: Task<Void, Never>?
-    /// Watches the download folders for files that go away.
-    private lazy var folderWatcher = LibraryFolderWatcher { [weak self] in
-        self?.checkForDeletedFiles()
-    }
+    /// Uses the same folder watch for deletions and changed subtitle files.
+    private lazy var folderWatcher: LibraryFolderWatcher = {
+        let watcher = LibraryFolderWatcher { [weak self] in
+            self?.checkForDeletedFiles()
+        }
+        watcher.onFilesWritten = { [weak self] paths in
+            guard let self, !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  subtitleSearch.refreshWrittenFiles(paths) else { return }
+            rebuildProjectionCache()
+            clearSelectionIfHiddenByProjection()
+        }
+        return watcher
+    }()
 
     init(model: ViewModel, store: LibraryStore = LibraryStore(), jobStore: JobStore? = nil) {
         self.appModel = model
@@ -513,6 +559,7 @@ final class LibraryWorkspaceModel: ObservableObject {
             self.rebuildProjectionCache()
             self.clearSelectionIfHiddenByProjection()
         }
+        subtitleSearch.onStatusChange = { [weak self] in self?.refreshSubtitleSearchStatus() }
 
         queueSubscription = model.queue.$items
             .sink { [weak self] items in
@@ -567,6 +614,11 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     func sidebarCount(for filter: LibraryFilter) -> Int {
         sidebarCounts[filter] ?? 0
+    }
+
+    /// Videos and links still being added, as shown in the active sidebar row.
+    var activeCount: Int {
+        sidebarCount(for: .active) + adds.inFlight.count
     }
 
     /// What Needs Attention lists: videos, and links that could not be read,
@@ -981,6 +1033,14 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// `explainsInPlace`: the caller shows that explanation itself.
     /// `fromBeginning`: the built-in player starts at 0, not where it was left.
     func play(itemID: UUID, explainsInPlace: Bool = false, fromBeginning: Bool = false, at seconds: Double? = nil) {
+        cancelSubtitlePlayback()
+        let intentID = UUID()
+        playbackIntentID = intentID
+        playVideo(itemID: itemID, explainsInPlace: explainsInPlace, fromBeginning: fromBeginning, at: seconds,
+                  intentID: intentID)
+    }
+
+    private func playVideo(itemID: UUID, explainsInPlace: Bool, fromBeginning: Bool, at seconds: Double?, intentID: UUID) {
         let files = fileStatus(for: itemID)
         guard let url = files.videoURL, files.videoExists else {
             showToast(CoreL10n.t(L.Library.embeddedPlaybackUnavailable), style: .warning)
@@ -999,12 +1059,13 @@ final class LibraryWorkspaceModel: ObservableObject {
                 await examinePlayback(of: url)
                 // The person may have moved on; a file that keeps changing is
                 // not worth chasing either.
-                guard playerItemID == itemID else { return }
+                guard playerItemID == itemID, playbackIntentID == intentID else { return }
                 // Still checking is fine only when the file changed: the clean
                 // original could not play here and the next video is examined.
                 let now = fileStatus(for: itemID)
                 if now.embeddedPlayback == .checking, now.videoURL == url { return }
-                play(itemID: itemID, explainsInPlace: explainsInPlace, fromBeginning: fromBeginning, at: seconds)
+                playVideo(itemID: itemID, explainsInPlace: explainsInPlace, fromBeginning: fromBeginning, at: seconds,
+                          intentID: intentID)
             }
         case .unavailable:
             // The full page offers the default app itself; a file found
@@ -1176,6 +1237,20 @@ final class LibraryWorkspaceModel: ObservableObject {
                 self.toast = nil
             }
         }
+    }
+
+    func presentImportReceipt(_ receipt: MacImportReceipt) {
+        // The banner follows the newest result. An open sheet holds its own
+        // receipt, so its content never changes underneath the reader.
+        pendingImportReceipts.insert(receipt, at: 0)
+        Self.announce(
+            CoreL10n.t(L.Import.newReceiptAnnouncement, receipt.summary(language: CoreL10n.language)),
+            style: .info
+        )
+    }
+
+    func dismissImportReceipt(_ id: MacImportReceipt.ID) {
+        pendingImportReceipts.removeAll { $0.id == id }
     }
 
     /// The notice never takes the keyboard focus, so VoiceOver has to be told.
@@ -1496,6 +1571,62 @@ final class LibraryWorkspaceModel: ObservableObject {
         playbackRequest = nil
     }
 
+    func cancelSubtitlePlayback() {
+        if playbackRequest?.subtitleMatch != nil { playbackRequest = nil }
+    }
+
+    func canOpenSubtitleMatch(_ match: SubtitleSearchMatch) -> Bool {
+        guard subtitleMatchIsCurrent(match) else {
+            refreshSubtitleMatches()
+            return false
+        }
+        return true
+    }
+
+    func requestSubtitlePlayback(_ match: SubtitleSearchMatch) {
+        playbackIntentID = UUID()
+        playbackRequest = PlaybackRequest(itemID: match.itemID, startSeconds: match.startSeconds, subtitleMatch: match)
+    }
+
+    /// Called when the local player can seek. Claim before returning so a
+    /// recreated player view cannot apply the same request a second time.
+    func claimSubtitlePlaybackRequest(id: UUID, videoIdentity: PlaybackFileIdentity?) -> Bool {
+        guard let request = playbackRequest, request.requestID == id,
+              let match = request.subtitleMatch, claimedSubtitleRequestID != id,
+              playerItemID == match.itemID else { return false }
+        let files = fileStatus(for: match.itemID)
+        guard let url = files.videoURL, url.isFileURL, files.videoExists,
+              videoIdentity == PlaybackFileIdentity(url) else { return false }
+        claimedSubtitleRequestID = id
+        let isCurrent = subtitleMatchIsCurrent(match)
+        // NativeVideoPlayer can call in a SwiftUI update.
+        Task { @MainActor [weak self] in
+            self?.consumePlaybackRequest(id: id)
+            if !isCurrent { self?.refreshSubtitleMatches() }
+        }
+        return isCurrent
+    }
+
+    private func subtitleMatchIsCurrent(_ match: SubtitleSearchMatch) -> Bool {
+        guard subtitleMatches[match.itemID] == match,
+              !revisingSubtitleItemIDs.contains(match.itemID), !retimingSubtitleItemIDs.contains(match.itemID),
+              let item = libraryItem(id: match.itemID),
+              let source = SubtitleSource(item: item, root: ViewModel.appDownloadsDirectory, modificationDate: { _ in nil })
+        else { return false }
+        return source.searchEdition() == match.edition
+    }
+
+    private func refreshSubtitleMatches() {
+        subtitleSearchNeedsPreparation = true
+        rebuildProjectionCache()
+        clearSelectionIfHiddenByProjection()
+    }
+
+    func invalidateSubtitleSearchContext() {
+        subtitleSearch.search("")
+        refreshSubtitleMatches()
+    }
+
     /// Find: moves keyboard focus to the library's search field. In the
     /// player window Find searches its transcript (`PlayerWindowModel.presentSearch`).
     func presentSearch() {
@@ -1624,20 +1755,43 @@ final class LibraryWorkspaceModel: ObservableObject {
 
     /// Saves a note only when its text really changed, so opening an item
     /// never rewrites it.
-    func updateNote(_ note: String, itemID: UUID) {
-        guard let item = libraryItem(id: itemID) else { return }
+    func updateNote(
+        _ note: String, itemID: UUID,
+        completion: ((String?, Bool) -> Void)? = nil
+    ) {
+        guard let item = libraryItem(id: itemID), libraryAcceptsChanges() else {
+            completion?(nil, false)
+            return
+        }
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
         let next: String? = trimmed.isEmpty ? nil : trimmed
-        guard next != item.note else { return }
-        guard libraryAcceptsChanges() else { return }
-        saveEdit { try await $0.setNote(next, itemID: itemID) }
+        // The published item is only a safe baseline when no earlier note
+        // write is pending. Otherwise even its current text may need saving.
+        if !noteSaves.hasPending {
+            defer { if next == item.note { completion?(item.note, true) } }
+            guard next != item.note else { return }
+        }
+        noteSaves.enqueue { [weak self] in
+            guard let self else {
+                completion?(nil, false)
+                return
+            }
+            do {
+                try await store.setNote(next, itemID: itemID)
+                try await reloadLibrary()
+                completion?(libraryItem(id: itemID)?.note, true)
+            } catch {
+                libraryOperationFailed(error)
+                completion?(nil, false)
+            }
+        }
     }
 
     func addTag(_ rawTag: String, itemID: UUID) {
         guard let item = libraryItem(id: itemID) else { return }
         let tag = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !tag.isEmpty,
-              !item.tags.contains(where: { $0.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame }) else {
+              !item.tags.contains(where: { LibraryTag.isSameName($0, tag) }) else {
             return
         }
 
@@ -1648,19 +1802,13 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// Removes a tag from one item. A tag that no item uses any more also
     /// leaves the sidebar.
     func removeTag(_ tag: String, itemID: UUID) {
-        guard libraryItem(id: itemID)?.tags.contains(tag) == true,
+        guard libraryItem(id: itemID)?.tags.contains(where: { LibraryTag.isSameName($0, tag) }) == true,
               libraryAcceptsChanges() else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
                 try await store.removeTag(tag, itemID: itemID)
                 try await reloadLibrary()
-                let stillListed = envelope.tags.contains {
-                    $0.name.compare(tag, options: String.CompareOptions.caseInsensitive) == .orderedSame
-                }
-                if !stillListed, sidebarDestination == .tag(tag) {
-                    sidebarDestination = .all
-                }
             } catch {
                 libraryOperationFailed(error)
             }
@@ -1784,6 +1932,35 @@ final class LibraryWorkspaceModel: ObservableObject {
     /// Where the player and search read this item's subtitle from.
     func subtitleSource(for itemID: UUID) -> SubtitleSource? {
         libraryItem(id: itemID).flatMap { SubtitleSource(item: $0, root: ViewModel.appDownloadsDirectory) }
+    }
+
+    /// A confirmed phone request waits for both the Trash moves and the
+    /// library write, so a failed write can never yield a success receipt.
+    func trashFromPhone(
+        id: UUID, check: @escaping @Sendable () throws -> Void,
+        trash: @escaping @Sendable (URL) throws -> Void
+    ) async throws {
+        guard let item = libraryItem(id: id), item.onlinePlayback != true || !item.versions.isEmpty else {
+            throw PhoneLibraryTrash.Problem.missing
+        }
+        guard isLoaded, accessProblem == nil, unreadableItemCount == 0 else { throw PhoneLibraryTrash.Problem.unsafe }
+        guard !isBusyForDeletedFilesCheck(id) else { throw PhoneLibraryTrash.Problem.busy }
+        try check()
+        let defaultRoot = ViewModel.appDownloadsDirectory
+        let chosenRoot = DownloadsFolder.current(for: appModel.settings)
+        suppressedQueueLibraryItemIDs.insert(id)
+        do {
+            try await store.mutate { library in
+                try PhoneLibraryTrash.move(id, in: &library, expected: item, defaultRoot: defaultRoot,
+                                           chosenRoot: chosenRoot, check: check, trash: trash)
+            }
+        } catch {
+            suppressedQueueLibraryItemIDs.remove(id)
+            queueSynchronizationGate.invalidateAfterFailure()
+            throw error
+        }
+        try await reloadLibrary()
+        if selectedItemID == id { selectedItemID = nil }
     }
 
     /// The one way to delete a video, called only after a confirmation
@@ -2034,6 +2211,11 @@ final class LibraryWorkspaceModel: ObservableObject {
         deletedFilesCheck = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
             guard !Task.isCancelled, let self else { return }
+            self.subtitleSearchNeedsPreparation = true
+            if !self.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.rebuildProjectionCache()
+                self.clearSelectionIfHiddenByProjection()
+            }
             await removeRecordsOfDeletedVideos()
         }
     }
@@ -2717,16 +2899,34 @@ final class LibraryWorkspaceModel: ObservableObject {
         }
     }
 
+    func retrySubtitleSearch() {
+        guard subtitleSearchStatus == .incomplete else { return }
+        subtitleSearch.allowRetryForUnreadableFiles()
+        subtitleSearchNeedsPreparation = true
+        rebuildProjectionCache()
+    }
+
+    private func refreshSubtitleSearchStatus() {
+        let status = subtitleSearch.status(for: searchText)
+        if subtitleSearchStatus != status { subtitleSearchStatus = status }
+    }
+
     private func rebuildProjectionCache() {
         rebuildArtifactRoots()
         durableMembershipSignatures = LibraryProjection.membershipSignatures(in: envelope)
         // Subtitles are read only once someone searches, and both reading and
-        // matching run off the main thread: only the matching ids come back,
-        // and items whose hit arrives later appear when it does.
+        // matching run off the main thread; only one hit per item comes back.
         let isSearching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if isSearching {
+        if !isSearching {
+            subtitleSearchNeedsPreparation = true
+        } else if subtitleSearchNeedsPreparation {
+            subtitleSearchNeedsPreparation = false
             let root = ViewModel.appDownloadsDirectory
-            subtitleSearch.prepare(envelope.items.compactMap { SubtitleSource(item: $0, root: root) })
+            // The legacy transcript key tracks separate screen-text files;
+            // search ignores those and fingerprints only subtitle candidates.
+            subtitleSearch.prepare(envelope.items.compactMap {
+                SubtitleSource(item: $0, root: root, modificationDate: { _ in nil })
+            })
         }
         subtitleSearch.search(searchText)
         projectedItems = LibraryProjection.items(
@@ -2736,6 +2936,12 @@ final class LibraryWorkspaceModel: ObservableObject {
             liveProcessing: liveProcessing,
             subtitleMatches: isSearching ? subtitleSearch.matches(for: searchText) : []
         )
+        let currentHits = subtitleSearch.currentHits
+        let visibleHits = Dictionary(uniqueKeysWithValues: projectedItems.compactMap { item in
+            currentHits[item.id].map { (item.id, $0) }
+        })
+        if subtitleMatches != visibleHits { subtitleMatches = visibleHits }
+        refreshSubtitleSearchStatus()
         sidebarCounts = LibraryProjection.sidebarCounts(
             in: envelope,
             liveProcessing: liveProcessing
@@ -2809,13 +3015,22 @@ final class LibraryWorkspaceModel: ObservableObject {
         // would otherwise trap on the intentional shared library item id.
         var latestProcessing: [UUID: ProcessingSummary] = [:]
         var latestDetails: [UUID: LiveQueueDetails] = [:]
-        for snapshot in snapshots {
+        for (item, snapshot) in zip(items, snapshots) {
             let current = latestProcessing[snapshot.libraryItemID]
             if current == nil
                 || !current!.state.isActive
                 || snapshot.processing.state.isActive {
                 latestProcessing[snapshot.libraryItemID] = snapshot.processing
-                latestDetails[snapshot.libraryItemID] = LiveQueueDetails(snapshot)
+                var details = LiveQueueDetails(snapshot)
+                if details.isWaitingForStageSlot {
+                    details.isWaitingForStageSlot = Self.toolbarStageSlotWait(
+                        foregroundParked: true,
+                        backgroundConversionIsWorking: appModel.queue.runner.independentPlaybackConversionIsWorking(for: item)
+                    )
+                }
+                details.isWaitingForJoinedConversionSlot =
+                    appModel.queue.runner.joinedPlaybackConversionIsWaitingForSlot(for: item)
+                latestDetails[snapshot.libraryItemID] = details
             }
         }
         scheduleLiveOverlayRefresh(processing: latestProcessing, details: latestDetails)
@@ -3125,6 +3340,8 @@ private struct QueueLibrarySnapshot: Sendable {
     let isEstimatingRemaining: Bool
     let isPaused: Bool
     let isWaitingForSlot: Bool
+    let isWaitingForResumeSlot: Bool
+    let isWaitingForStageSlot: Bool
     let failureReason: String?
     let failureKind: LinkFailureKind?
     let classifiedFailure: MoongateCore.Failure?
@@ -3159,6 +3376,8 @@ private struct QueueLibrarySnapshot: Sendable {
         isEstimatingRemaining = item.isEstimatingRemaining
         isPaused = item.isPaused && item.stage != .cancelling
         isWaitingForSlot = item.stage == .queued && !item.isDeferredDraft && !item.isPaused
+        isWaitingForResumeSlot = item.isWaitingForResumeSlot
+        isWaitingForStageSlot = item.isWaitingForStageSlot
         let shownFailure = Self.failure(for: item)
         failureReason = shownFailure?.reason
         failureKind = shownFailure?.kind
@@ -3437,6 +3656,8 @@ private extension LibraryWorkspaceModel.LiveQueueDetails {
             isEstimatingRemaining: snapshot.isEstimatingRemaining,
             isPaused: snapshot.isPaused,
             isWaitingForSlot: snapshot.isWaitingForSlot,
+            isWaitingForResumeSlot: snapshot.isWaitingForResumeSlot,
+            isWaitingForStageSlot: snapshot.isWaitingForStageSlot,
             failureReason: snapshot.failureReason,
             failureKind: snapshot.failureKind,
             classifiedFailure: snapshot.classifiedFailure,

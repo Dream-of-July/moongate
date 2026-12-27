@@ -1,5 +1,6 @@
 import Foundation
 import MoongateRemoteCore
+import MoongateStream
 
 /// Videos kept on this phone with 存到手机: each with its subtitles and
 /// what the library said about it, so it plays, reads and shows the same
@@ -25,6 +26,7 @@ final class DownloadStore {
 
     init(root: URL? = nil) {
         self.root = root ?? Self.defaultRoot()
+        PhoneVideoCopy.cleanInterrupted(in: self.root)
         downloads = Self.load(from: self.root)
     }
 
@@ -56,6 +58,15 @@ final class DownloadStore {
     var availableCapacity: Int64 {
         (try? root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
             .volumeAvailableCapacityForImportantUsage ?? 0
+    }
+
+    func importVideo(_ source: URL, progress: @MainActor @Sendable (PhoneVideoCopy.Progress) -> Void) async throws -> ImportedVideo {
+        try await PhoneVideoCopy.run(source, root: root, available: availableCapacity, progress: progress) { item, file, folder in
+            guard !FileManager.default.fileExists(atPath: self.folder(for: item.id).path) else { throw PhoneImportError.save }
+            let saved = Download(item: item, file: file, fileName: file.name, savedAt: item.addedAt)
+            try self.keep(saved, from: folder)
+            return self.folder(for: item.id).appendingPathComponent(file.name)
+        }
     }
 
     /// Keeps a finished copy: `partial` holds the video named `fileName`.

@@ -576,6 +576,7 @@ struct ItemMenu: View {
         }
         WatchedButtons(item: item, kind: kind)
         LinkButtons(item: item)
+        if let opener { RemoveFromMacButton(item: item) { opener.action = $0 } }
         if item.isStream {
             Button("重命名", systemImage: "pencil") {
                 opener?.editedTitle = item.title
@@ -614,15 +615,19 @@ struct WatchedButtons: View {
     var kind: ShelfKind? = nil
 
     var body: some View {
-        if item.state == .ready {
+        if item.state == .ready || kind == .continueWatching {
             Section {
-                if model.history(for: item).isWatched(item.id) {
-                    Button("标为未看", systemImage: "circle") { model.history(for: item).clear(item.id) }
-                } else {
-                    Button("标为已看", systemImage: "checkmark.circle") { model.history(for: item).markWatched(item.id) }
+                if item.state == .ready {
+                    if model.history(for: item).isWatched(item.id) {
+                        Button("标为未看", systemImage: "circle") { model.history(for: item).clear(item.id) }
+                    } else {
+                        Button("标为已看", systemImage: "checkmark.circle") { model.history(for: item).markWatched(item.id) }
+                    }
                 }
                 if kind == .continueWatching {
-                    Button("从继续观看中移除", systemImage: "minus.circle") { model.history(for: item).clear(item.id) }
+                    Button("从继续观看中移除", systemImage: "minus.circle") {
+                        model.history(for: item).dismissFromContinueWatching(item.id)
+                    }
                 }
             }
         }
@@ -648,6 +653,13 @@ struct ItemRow: View {
     private var radius: CGFloat { typeSize.isAccessibilitySize ? Theme.cardRadius : 8 }
 
     var body: some View {
+        HStack(alignment: typeSize.isAccessibilitySize ? .top : .center, spacing: 8) {
+            openButton
+            if let opener { infoButton(opener) }
+        }
+    }
+
+    private var openButton: some View {
         Button {
             opener?.open(item, from: sourceID, model: model)
         } label: {
@@ -681,10 +693,28 @@ struct ItemRow: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(.rect)
         }
+        // In a List, keep the primary action from capturing the sibling Info target.
+        .buttonStyle(.plain)
         .contextMenu { ItemMenu(item: item, sourceID: sourceID) }
         .accessibilityHint(item.canPlayOnPhone ? "播放" : "查看信息")
+    }
+
+    private func infoButton(_ opener: ItemOpener) -> some View {
+        Button {
+            opener.showInfo(item, from: sourceID)
+        } label: {
+            Image(systemName: "info.circle")
+                .font(.body.weight(.medium))
+                .foregroundStyle(.primary)
+                .frame(minWidth: ControlMetrics.height, minHeight: ControlMetrics.height)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("信息：\(item.title)")
+        .accessibilityIdentifier("\(sourceID).info")
     }
 }
 

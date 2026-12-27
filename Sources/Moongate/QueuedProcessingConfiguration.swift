@@ -150,6 +150,7 @@ struct QueuedProcessingConfiguration: Equatable, Sendable {
 
         refreshed.translationProvider = current.translationProvider
         refreshed.translationEngine = current.translationEngine
+        refreshed.localSubtitleSelection = current.localSubtitleSelection
         refreshed.translationBaseURL = current.translationBaseURL
         refreshed.translationModel = current.translationModel
         refreshed.translationAuthToken = current.translationAuthToken

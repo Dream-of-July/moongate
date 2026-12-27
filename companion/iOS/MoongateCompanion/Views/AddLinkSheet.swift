@@ -25,6 +25,7 @@ struct AddLinkSheet: View {
     @State private var settings = false
     @State private var savedEndpoint: SubtitleEndpoint?
     private var hasKey: Bool { savedEndpoint != nil }
+    private static let onThisPhone: [StreamTranslation] = [.original, .automatic, .local, .appleIntelligence]
     private var saving: Bool { saveVideo ?? model.can(.add) }
     @State private var parsed = ParsedText()
     @FocusState private var editing: Bool
@@ -40,6 +41,7 @@ struct AddLinkSheet: View {
 
     @State private var options: AddOptions?
     @State private var optionsFailed = false
+    @State private var optionsConnection: UUID?
     @State private var choice = SubtitleChoice.translated
     @State private var targetLanguage = "zh-Hans"
     @State private var resolution: String?
@@ -51,11 +53,25 @@ struct AddLinkSheet: View {
     /// so it does not ask.
     @State private var burnIn = false
 
+    @State private var draftRevision = UUID()
+    @State private var isPresented = true
     @State private var verdict: Verdict?
-    @State private var confirmation: PaidConfirmation?
-    @State private var omitted: Set<AddPreview.PaidStep> = []
-    @State private var sending: Origin?
+    @State private var submission: Submission?
+    @State private var paidSession: PaidAddSession?
+    private var confirmation: PaidConfirmation? { paidSession?.quote }
+    private var paidPage: Binding<UUID?> {
+        Binding(get: { paidSession?.id }, set: { page in
+            if page == nil { discardPaidQuote() }
+        })
+    }
+    private var paidContext: PaidAddSession.Context {
+        .init(pairing: model.pairing.map { .init(hostID: $0.hostID, pairedAt: $0.pairedAt) },
+              connection: model.addConnection)
+    }
+    @State private var activeSend: ActiveSend?
+    private var sending: Origin? { activeSend?.origin }
     @State private var message: String?
+    @State private var importing: URL?
     @State private var detent = PresentationDetent.medium
     private var availableDetents: Set<PresentationDetent> {
         typeSize.isAccessibilitySize ? [.large] : [.medium, .large]
@@ -74,7 +90,10 @@ struct AddLinkSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(role: .close) { dismiss() }
+                        Button(role: .close) {
+                            isPresented = false
+                            dismiss()
+                        }
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         if sending == .send {
@@ -85,7 +104,15 @@ struct AddLinkSheet: View {
                         }
                     }
                 }
-                .navigationDestination(item: $confirmation) { confirmStep($0) }
+                .navigationDestination(item: paidPage) { page in
+                    if let confirmation, paidSession?.id == page { confirmStep(confirmation) }
+                }
+                .navigationDestination(item: $importing) { url in
+                    ImportOptionsPage(url: url) {
+                        isPresented = false
+                        dismiss()
+                    }
+                }
         }
         // The cursor, the confirm button and the menus in white, never the
         // system blue.
@@ -103,10 +130,8 @@ struct AddLinkSheet: View {
         .onChange(of: translation, initial: true) { _, method in savedEndpoint = PhoneKey.saved(method) }
         // The system's Liquid Glass sheet: no painted ground over it.
         .interactiveDismissDisabled(sending != nil)
-        .onChange(of: text, initial: true) {
-            parsed = Self.parse(text)
-            message = nil
-        }
+        .onChange(of: paidContext) { connectionChanged() }
+        .onDisappear { isPresented = false }
         .onChange(of: editing) { _, now in
             if !now { revising = false }
         }
@@ -127,7 +152,10 @@ struct AddLinkSheet: View {
         }
         // Read again whenever the connection changes, so a failed read
         // mends itself once the Mac is back.
-        .task(id: OptionsKey(link: model.link, canAdd: model.can(.add))) { await loadOptions() }
+        .task(id: paidContext) {
+            await loadOptions()
+            await recheckPaid()
+        }
     }
 
     // MARK: Form
@@ -135,40 +163,57 @@ struct AddLinkSheet: View {
     private var form: some View {
         Form {
             linksSection
-            Section {
-                if model.can(.add) || saving {
-                    Toggle("保存视频到 Mac", isOn: Binding(get: { saving }, set: { saveVideo = $0; message = nil }))
-                        .tint(.green)
+            if text.isEmpty {
+                ImportEntrySection { url in
+                    editing = false
+                    importing = url
                 }
-                if !saving {
-                    Picker("实时字幕", selection: $translation) {
-                        ForEach(StreamTranslation.allCases, id: \.self) { method in
-                            Text(method.rawValue).tag(method)
-                        }
-                    }
-                    if translation.isCloud {
-                        Button(hasKey ? "管理翻译服务" : "设置 \(translation.rawValue) 密钥") { settings = true }
-                    }
-                }
-            } footer: {
-                if !saving {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(model.can(.add) ? "只保存链接。" : "在线播，下载需连接 Mac。")
-                        if translation.isCloud, let savedEndpoint {
-                            Text("确认后将分批发送字幕到 \(savedEndpoint.origin)，可能收费。每次播放最多 600 次请求。")
-                        } else if translation == .local {
-                            Text("在本机翻译为中文。网页视频请先开启网站字幕。")
-                        }
-                    }
-                }
-            }
-            if saving {
-                connectionSection
-                if model.can(.add) { optionsSection }
+            } else {
+                // Choices for a link: with none there is nothing to choose.
+                linkChoices
             }
         }
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
+    }
+
+    @ViewBuilder private var linkChoices: some View {
+        Section {
+            if model.can(.add) || saving {
+                Toggle("保存视频到 Mac", isOn: Binding(get: { saving }, set: { value in
+                    editDraft { saveVideo = value }
+                }))
+                    .tint(.green)
+            }
+            if !saving {
+                Picker("实时字幕", selection: $translation) {
+                    ForEach(Self.onThisPhone, id: \.self) { Text($0.rawValue).tag($0) }
+                    Section("API 服务") {
+                        ForEach(StreamTranslation.allCases.filter(\.isCloud), id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                }
+                if translation.isCloud {
+                    Button(hasKey ? "管理翻译服务" : "设置 \(translation.rawValue) 密钥") { settings = true }
+                }
+            }
+        } footer: {
+            if !saving {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.can(.add) ? "只保存链接。" : "在线播，下载需连接 Mac。")
+                    if translation.isCloud, let savedEndpoint {
+                        Text("确认后将分批发送字幕到 \(savedEndpoint.origin)，可能产生费用。每次播放最多 600 次请求。")
+                    } else if translation == .automatic {
+                        Text("用本机可用的翻译，不会调用 API。网页视频请先开启网站字幕。")
+                    } else if translation == .local || translation == .appleIntelligence {
+                        Text("在本机翻译为中文。网页视频请先开启网站字幕。")
+                    }
+                }
+            }
+        }
+        if saving {
+            connectionSection
+            if model.can(.add) { optionsSection }
+        }
     }
 
     /// Why 添加 cannot work now, and the way out; nothing when all is well.
@@ -212,7 +257,7 @@ struct AddLinkSheet: View {
             if showsField {
                 field
                 // What was recognised, while typing.
-                ForEach(lines) { LinkRow(line: $0, compact: lines.count == 1 && $0.problem == nil) }
+                ForEach(lines) { LinkRow(line: $0, compact: lines.count == 1 && $0.problem == nil && $0.note == nil) }
             } else {
                 ForEach(lines) { line in
                     LinkCard(line: line, remove: line.inText ? { remove(line) } : nil, edit: revise)
@@ -243,7 +288,7 @@ struct AddLinkSheet: View {
                     .frame(width: Self.iconWidth)
                     .accessibilityHidden(true)
             }
-            TextField("粘贴或输入视频链接", text: $text, axis: .vertical)
+            TextField("粘贴或输入视频链接", text: Binding(get: { text }, set: replaceText), axis: .vertical)
                 .lineLimit(1...5)
                 .keyboardType(.URL)
                 .textContentType(.URL)
@@ -252,7 +297,7 @@ struct AddLinkSheet: View {
                 .focused($editing)
             if !text.isEmpty {
                 Button {
-                    text = ""
+                    replaceText("")
                 } label: {
                     Label("清空", systemImage: "xmark.circle.fill")
                         .labelStyle(.iconOnly)
@@ -349,7 +394,7 @@ struct AddLinkSheet: View {
     // MARK: Paid step
 
     @ViewBuilder private func paidRow(_ step: AddPreview.PaidStep) -> some View {
-        let selected = !omitted.contains(step)
+        let selected = paidSession?.omitted.contains(step) != true
         let row = HStack(spacing: 10) {
             Label {
                 Text(RemoteWording.paidStep(step))
@@ -370,7 +415,7 @@ struct AddLinkSheet: View {
 
         if step.isOptionalForAdd {
             Button {
-                if selected { omitted.insert(step) } else { omitted.remove(step) }
+                paidSession?.toggle(step)
                 message = nil
             } label: { row }
             .accessibilityValue(selected ? "已选" : "未选")
@@ -380,8 +425,12 @@ struct AddLinkSheet: View {
         }
     }
 
-    private func confirmStep(_ paid: PaidConfirmation) -> some View {
-        List {
+    private func confirmStep(_ original: PaidConfirmation) -> some View {
+        // Navigation keeps its identity while a new quote replaces its contents.
+        let paid = confirmation ?? original
+        let availability = paidAddAvailability
+        let current = confirmation?.id == paid.id
+        return List {
             // Who is paid, written over the steps it does.
             Section {
                 ForEach(paid.steps, id: \.self) { step in
@@ -405,29 +454,161 @@ struct AddLinkSheet: View {
         .safeAreaBar(edge: .bottom) {
             // Same size, told apart by style: the white one is the yes.
             VStack(spacing: 10) {
+                paidConnectionNotice(availability, for: paid)
+                paidReviewNotice
                 if let message { footnote(message) }
-                Button { start(.confirmPaid) } label: {
+                Button { performPaidAction(.confirm, draftID: paid.id) } label: {
                     busyLabel("确认并添加", busy: sending == .confirmPaid)
                 }
                 .buttonStyle(ActionCapsuleStyle(kind: .prominent))
-                Button { start(.videoOnly) } label: {
+                .disabled(!availability.allows(.confirm, sending: sending != nil, currentDraft: current) || !canUsePaidQuote)
+                Button { performPaidAction(.videoOnly, draftID: paid.id) } label: {
                     busyLabel(paid.steps.contains(.translation) ? "不翻译，只下载视频" : "只下载视频", busy: sending == .videoOnly)
                 }
                 .buttonStyle(ActionCapsuleStyle(kind: .plain))
+                .disabled(!availability.allows(.videoOnly, sending: sending != nil, currentDraft: current) || !canUsePaidQuote)
             }
             .frame(maxWidth: Theme.maxButtonWidth)
-            .disabled(sending != nil || !model.can(.add))
             .padding(.horizontal, Theme.margin)
             .padding(.vertical, 8)
+        }
+        .onChange(of: availability) { previous, current in
+            guard confirmation?.id == paid.id, UIAccessibility.isVoiceOverRunning,
+                  let announcement = current.announcement(after: previous) else { return }
+            UIAccessibility.post(notification: .announcement, argument: announcement)
+        }
+    }
+
+    private var paidAddAvailability: PaidAddAvailability {
+        let link: PaidAddAvailability.Link
+        switch model.link {
+        case .unpaired: link = .unpaired
+        case .connecting: link = .connecting
+        case .offline:
+            link = .offline(paired: model.pairing != nil, retrying: model.isRetrying,
+                            needsPhoneUpdate: !model.canRetry)
+        case .online: link = .online(supportsAdd: model.can(.add))
+        }
+        return PaidAddAvailability(link: link)
+    }
+
+    @ViewBuilder private func paidConnectionNotice(_ availability: PaidAddAvailability, for paid: PaidConfirmation) -> some View {
+        if let text = availability.message {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                Text(text)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("add.paid.connectionStatus")
+                if availability.allows(.reconnect, sending: sending != nil, currentDraft: confirmation?.id == paid.id) {
+                    Button("重新连接 Mac") { performPaidAction(.reconnect, draftID: paid.id) }
+                        .buttonStyle(ActionCapsuleStyle(kind: .plain, compact: true))
+                        .accessibilityHint("只连接 Mac，不添加视频")
+                        .accessibilityIdentifier("add.paid.reconnect")
+                }
+            }
+        }
+    }
+
+    private func performPaidAction(_ action: PaidAddAvailability.Action, draftID: UUID) {
+        // State may change between drawing and tapping a button. A past
+        // preview's action may not confirm a replacement preview.
+        guard paidAddAvailability.allows(action, sending: sending != nil,
+                                         currentDraft: confirmation?.id == draftID),
+              paidSession?.belongs(to: paidContext.pairing) == true else { return }
+        if action != .reconnect, !canUsePaidQuote { return }
+        switch action {
+        case .reconnect: model.connect()
+        case .confirm: start(.confirmPaid)
+        case .videoOnly: start(.videoOnly)
         }
     }
 
     // MARK: Sending
 
+    private var canUsePaidQuote: Bool {
+        guard let confirmation, stillCurrent(confirmation.draft) else { return false }
+        return paidSession?.canSubmit(in: paidContext) == true
+    }
+
+    @ViewBuilder private var paidReviewNotice: some View {
+        if paidAddAvailability == .ready, let session = paidSession {
+            switch session.phase {
+            case .waiting, .checking:
+                footnote("正在重新检查费用")
+            case let .failed(reason):
+                footnote(reason)
+                Button("重试") { Task { await recheckPaid() } }
+                    .buttonStyle(ActionCapsuleStyle(kind: .plain, compact: true))
+            default: EmptyView()
+            }
+        }
+        if paidSession?.interruptedSubmission == true {
+            footnote("上次添加结果未确认，请检查 Mac 队列。")
+        }
+    }
+
+    private func connectionChanged() {
+        if let activeSend, activeSend.origin != .send, activeSend.context != paidContext {
+            self.activeSend = nil
+        }
+        guard paidSession?.synchronize(paidContext) == true else {
+            clearReceipts()
+            return
+        }
+        submission = nil
+        message = nil
+    }
+
+    private func recheckPaid() async {
+        guard !Task.isCancelled, isPresented, saving, let paid = confirmation,
+              draftRevision == paid.draft.revision, request(for: parsed.links) == paid.draft.key,
+              paidSession?.synchronize(paidContext) == true,
+              let check = paidSession?.beginCheck(in: paidContext) else { return }
+        let previous = verdict?.preview
+        do {
+            let fresh = try await model.previewAdd(check.request, connection: check.connection)
+            guard !Task.isCancelled, isPresented, saving, draftRevision == paid.draft.revision,
+                  request(for: parsed.links) == paid.draft.key else { return }
+            let scoped = check.request.links != paid.draft.key.links
+            if scoped { try checkScope(of: fresh, in: check.request.links) }
+            guard let result = paidSession?.complete(check, in: paidContext, preview: fresh),
+                  result != .ignored else { return }
+            let draft = Draft(key: paid.draft.key, revision: paid.draft.revision, connection: check.connection)
+            verdict = Verdict(draft: draft, preview: combiningPreview(fresh, previous: scoped ? previous : nil))
+            switch result {
+            case let .paid(changed):
+                message = changed ? "费用范围已变化，请重新确认。" : nil
+            case .reviewed:
+                if paidSession?.interruptedSubmission == true {
+                    message = "上次添加结果未确认，请检查 Mac 队列。"
+                } else {
+                    message = nil
+                }
+                discardPaidQuote()
+            case .ignored: break
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            let reason = error is CancellationError ? "未能重新检查费用，请重试。" : Self.explain(error)
+            paidSession?.fail(check, in: paidContext, reason: reason)
+        }
+    }
+
     private enum Origin { case send, confirmPaid, videoOnly }
 
+    private struct ActiveSend {
+        let id = UUID()
+        let origin: Origin
+        let context: PaidAddSession.Context
+    }
+
     private enum Outcome {
-        case sent
+        case received(AddReply, checkedAtPreview: Set<String>)
         case confirm(PaidConfirmation)
         /// The Mac turned links down; the rows say why.
         case stopped
@@ -445,67 +626,129 @@ struct AddLinkSheet: View {
             catch { message = "未能保存链接，请检查储存空间" }
             return
         }
-        if origin == .videoOnly { choice = .off }
-        sending = origin
+        guard let connection = model.addConnection else { return }
+        let chosenPaid = confirmation
+        let context = paidContext
+        let approval: PaidAddSession.Submission?
+        if origin == .send {
+            guard canSend, chosenPaid == nil else { return }
+            approval = nil
+        } else {
+            guard canUsePaidQuote,
+                  let action = paidSession?.beginSubmission(origin == .confirmPaid ? .confirm : .videoOnly, in: context)
+            else { return }
+            approval = action
+        }
+        let previousPreview = verdict?.draft == chosenPaid?.draft ? verdict?.preview : nil
+        let initialDraft = Draft(key: request(for: parsed.links), revision: draftRevision, connection: connection)
+        let send = ActiveSend(origin: origin, context: context)
+        activeSend = send
         message = nil
         Task {
-            defer { sending = nil }
+            defer {
+                if activeSend?.id == send.id { activeSend = nil }
+                if let approval { paidSession?.finishSubmission(approval, in: paidContext) }
+            }
             do {
+                var draft = initialDraft
+                guard stillCurrent(draft, approval: approval), paidContext == context else { return }
                 let outcome: Outcome
                 switch origin {
-                case .send, .videoOnly:
-                    outcome = try await review()
+                case .send:
+                    outcome = try await review(draft)
+                case .videoOnly:
+                    guard let approval else { return }
+                    // The alternative belongs to this quote's links, including
+                    // no paid approval. Review it before any add.
+                    outcome = try await review(draft, scopedTo: approval.request, keeping: previousPreview, approval: approval)
                 case .confirmPaid:
-                    guard let paid = confirmation else { return }
-                    let selected = paid.request.confirming(paid.steps, service: paid.service, excluding: omitted)
-                    outcome = try await submit(selected, key: paid.key)
+                    guard let approval else { return }
+                    outcome = try await submit(approval.request, draft: draft, approval: approval)
+                }
+                guard stillCurrent(draft, approval: approval), paidContext == context else { return }
+                if origin == .videoOnly {
+                    // Keep the original quote and choices until the alternative
+                    // answers on this connection; a disconnect is not success.
+                    choice = .off
+                    draftRevision = UUID()
+                    draft = Draft(key: request(for: parsed.links), revision: draftRevision, connection: connection)
+                    if let verdict, verdict.draft == initialDraft {
+                        self.verdict = Verdict(draft: draft, preview: verdict.preview)
+                    }
                 }
                 switch outcome {
-                case .sent:
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    dismiss()
+                case let .received(result, checkedAtPreview):
+                    discardPaidQuote()
+                    if result.confirmedWholeSubmission(draft.key.links) {
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                        dismiss()
+                    } else {
+                        submission = Submission(draft: draft, reply: result, checkedAtPreview: checkedAtPreview)
+                    }
                 case let .confirm(paid):
-                    if origin != .confirmPaid { omitted = [] }
-                    confirmation = paid
+                    var paid = paid
+                    paid.draft = draft
+                    if paidSession != nil {
+                        paidSession?.replaceQuote(paid, keepingOmissions: origin == .confirmPaid)
+                    } else {
+                        paidSession = PaidAddSession(quote: paid, context: context)
+                    }
                 case .stopped:
-                    confirmation = nil
+                    discardPaidQuote()
                 }
             } catch is CancellationError {
             } catch {
-                message = Self.explain(error)
+                if stillCurrent(initialDraft, approval: approval) { message = Self.explain(error) }
             }
         }
     }
 
     /// Asks the Mac what it would do with the links, then sends them, or
     /// stops at the paid step or at links it turned down.
-    private func review() async throws -> Outcome {
-        let key = request(for: parsed.links)
+    private func review(
+        _ draft: Draft, scopedTo alternative: AddRequest? = nil, keeping previous: AddPreview? = nil,
+        approval: PaidAddSession.Submission? = nil
+    ) async throws -> Outcome {
         let preview: AddPreview
-        if let verdict, verdict.key == key {
+        if alternative == nil, let verdict, verdict.draft == draft {
             // The person saw the turned-down links and now sends the rest.
             preview = verdict.preview
         } else {
-            preview = try await model.previewAdd(key)
-            verdict = Verdict(key: key, preview: preview)
-            if !preview.rejected.isEmpty { return .stopped }
+            let asking = alternative ?? draft.key
+            let fresh = try await model.previewAdd(asking, connection: draft.connection)
+            guard stillCurrent(draft, approval: approval) else { return .stopped }
+            if alternative != nil { try checkScope(of: fresh, in: asking.links) }
+            preview = combiningPreview(fresh, previous: previous)
+            verdict = Verdict(draft: draft, preview: preview)
+            if !fresh.rejected.isEmpty { return .stopped }
         }
-        guard !preview.links.isEmpty else { return .stopped }
-        var accepted = key
-        accepted.links = preview.links
+        let fresh = preview.linksNeedingSubmission
+        guard !fresh.isEmpty else {
+            return preview.queuedLinks.isEmpty ? .stopped : receipt(.init(started: []), keeping: preview)
+        }
+        var accepted = alternative ?? draft.key
+        accepted.links = fresh
         guard preview.paidSteps.isEmpty else {
-            return .confirm(PaidConfirmation(request: accepted, key: key, steps: preview.paidSteps, service: preview.paidService))
+            return .confirm(PaidConfirmation(request: accepted, draft: draft, steps: preview.paidSteps,
+                                             service: preview.paidService, previewRequest: alternative ?? draft.key))
         }
-        return try await submit(accepted, key: key)
+        return try await submit(accepted, draft: draft, approval: approval)
     }
 
-    private func submit(_ request: AddRequest, key: AddRequest) async throws -> Outcome {
+    private func submit(_ request: AddRequest, draft: Draft, approval: PaidAddSession.Submission? = nil) async throws -> Outcome {
+        guard stillCurrent(draft, approval: approval) else { return .stopped }
+        let preview = verdict?.draft == draft ? verdict?.preview : nil
         do {
-            let reply = try await model.add(request)
-            guard reply.started.isEmpty else { return .sent }
-            if reply.rejected.isEmpty { message = "Mac 没有接受这些链接" }
-            verdict = Verdict(key: key, preview: AddPreview(links: [], rejected: reply.rejected))
-            return .stopped
+            let reply = try await model.add(request, connection: draft.connection)
+            let sent = Set(request.links)
+            // A malformed receipt cannot turn an unsent duplicate or a
+            // rejected link into a fresh success on the phone.
+            guard reply.started.allSatisfy(sent.contains),
+                  reply.admissions?.allSatisfy({ sent.contains($0.link) }) != false,
+                  reply.rejected.allSatisfy({ sent.contains($0.link) }) else {
+                return receipt(.init(started: []), keeping: preview)
+            }
+            return receipt(reply, keeping: preview)
         } catch let failure as RemoteFailure where failure.code == .needsPaidConfirmation {
             // The Mac's settings changed after the preview (or would now pay
             // for more than was confirmed): show what costs money now and ask.
@@ -513,11 +756,95 @@ struct AddLinkSheet: View {
             request.paidStepsConfirmed = false
             request.confirmedPaidSteps = []
             request.confirmedPaidService = nil
-            let fresh = try await model.previewAdd(request)
-            guard !fresh.paidSteps.isEmpty, !fresh.links.isEmpty else { throw failure }
-            request.links = fresh.links
-            return .confirm(PaidConfirmation(request: request, key: key, steps: fresh.paidSteps, service: fresh.paidService))
+            guard stillCurrent(draft, approval: approval) else { return .stopped }
+            let fresh = try await model.previewAdd(request, connection: draft.connection)
+            guard stillCurrent(draft, approval: approval) else { return .stopped }
+            try checkScope(of: fresh, in: request.links)
+            let remaining = fresh.linksNeedingSubmission
+            if remaining.isEmpty, !fresh.queuedLinks.isEmpty {
+                return receipt(.init(started: []), keeping: combiningPreview(fresh, previous: preview))
+            }
+            guard !fresh.paidSteps.isEmpty, !remaining.isEmpty else { throw failure }
+            verdict = Verdict(draft: draft, preview: combiningPreview(fresh, previous: preview))
+            let previewRequest = request
+            request.links = remaining
+            return .confirm(PaidConfirmation(request: request, draft: draft, steps: fresh.paidSteps,
+                                             service: fresh.paidService, previewRequest: previewRequest))
         }
+    }
+
+    private func checkScope(of preview: AddPreview, in links: [String]) throws {
+        let scope = Set(links)
+        guard preview.links.allSatisfy(scope.contains),
+              preview.rejected.allSatisfy({ scope.contains($0.link) }),
+              preview.alreadyQueued?.allSatisfy(scope.contains) != false else {
+            throw RemoteFailure(.hostError, "Mac 返回了本次未选择的链接，请重新检查")
+        }
+    }
+
+    /// Keep checked no-op rows and rejected links that were deliberately not
+    /// sent again. A newer exact receipt always takes precedence.
+    private func receipt(_ response: AddReply, keeping preview: AddPreview?) -> Outcome {
+        guard let preview else { return .received(response, checkedAtPreview: []) }
+        var reply = response
+        var seen = Set(reply.rejected.map(\.link))
+        reply.rejected += preview.rejected.filter { seen.insert($0.link).inserted }
+        seen.formUnion(reply.started)
+        let queued = preview.queuedLinks
+        let existing = preview.links.filter { queued.contains($0) && seen.insert($0).inserted }
+        if !existing.isEmpty {
+            reply.started += existing
+            reply.admissions = (reply.admissions ?? []) + existing.map { .init(link: $0, disposition: .alreadyQueued) }
+        }
+        return .received(reply, checkedAtPreview: Set(existing))
+    }
+
+    private func combiningPreview(_ fresh: AddPreview, previous: AddPreview?) -> AddPreview {
+        guard let previous else { return fresh }
+        var combined = fresh
+        let known = Set(fresh.links).union(fresh.rejected.map(\.link))
+        let previouslyQueued = previous.queuedLinks
+        let carried = previous.links.filter { !known.contains($0) && previouslyQueued.contains($0) }
+        combined.links += carried
+        combined.alreadyQueued = (fresh.alreadyQueued ?? []) + carried
+        combined.rejected += previous.rejected.filter { !known.contains($0.link) }
+        return combined
+    }
+
+    private func stillCurrent(_ draft: Draft, approval: PaidAddSession.Submission? = nil) -> Bool {
+        guard isPresented && saving && draftRevision == draft.revision
+            && model.addConnection == draft.connection && request(for: parsed.links) == draft.key else { return false }
+        if let approval { return paidSession?.accepts(approval, in: paidContext) == true }
+        return true
+    }
+
+    private func replaceText(_ value: String) {
+        editDraft {
+            text = value
+            parsed = Self.parse(value)
+        }
+    }
+
+    /// Invalidate at the edit itself, not in a later render. A→B→A is an
+    /// edit even if the final request has the same links and choices.
+    private func editDraft(_ edit: () -> Void) {
+        let before = (text, saving, request(for: parsed.links))
+        edit()
+        guard (text, saving, request(for: parsed.links)) != before else { return }
+        draftRevision = UUID()
+        clearReceipts()
+    }
+
+    private func discardPaidQuote() {
+        paidSession?.invalidate()
+        paidSession = nil
+    }
+
+    private func clearReceipts() {
+        verdict = nil
+        submission = nil
+        discardPaidQuote()
+        message = nil
     }
 
     private static let cannotAdd = "请更新 Mac 上的月之门，才能从本机添加视频"
@@ -532,7 +859,7 @@ struct AddLinkSheet: View {
     /// What the form would send now. Screen text and word notes follow the
     /// Mac's remembered choice, and only when translating.
     private func request(for links: [String]) -> AddRequest {
-        let defaults = shownOptions?.defaults ?? Self.fallbackOptions.defaults
+        let defaults = options?.defaults ?? Self.fallbackOptions.defaults
         let translated = choice == .translated
         return AddRequest(
             links: links,
@@ -547,30 +874,37 @@ struct AddLinkSheet: View {
     private var canSend: Bool {
         guard sending == nil, !parsed.links.isEmpty else { return false }
         if !saving { return !translation.isCloud || hasKey }
-        guard model.can(.add) else { return false }
+        guard model.addConnection != nil, currentSubmission == nil else { return false }
         // Wait for the Mac's own choices, unless they could not be read.
         guard shownOptions != nil else { return false }
-        if let preview = currentVerdict, preview.links.isEmpty { return false }
+        if let preview = currentVerdict, preview.linksNeedingSubmission.isEmpty { return false }
         return true
     }
 
     /// When the Mac turned some links down, 添加 sends the rest; say so.
     private var remainderNote: String? {
-        guard let preview = currentVerdict, !preview.rejected.isEmpty, !preview.links.isEmpty else { return nil }
-        return "添加其余 \(preview.links.count) 个"
+        guard currentSubmission == nil, let preview = currentVerdict,
+              !preview.rejected.isEmpty, !preview.linksNeedingSubmission.isEmpty else { return nil }
+        return "添加其余 \(preview.linksNeedingSubmission.count) 个"
     }
 
     /// The Mac's answer, while the links and choices are still the ones it
     /// answered for.
     private var currentVerdict: AddPreview? {
-        guard saving, let verdict, verdict.key == request(for: parsed.links) else { return nil }
+        guard let verdict, stillCurrent(verdict.draft) else { return nil }
         return verdict.preview
+    }
+
+    private var currentSubmission: Submission? {
+        guard let submission, stillCurrent(submission.draft) else { return nil }
+        return submission
     }
 
     // MARK: Options
 
     private var shownOptions: AddOptions? {
-        options ?? (optionsFailed ? Self.fallbackOptions : nil)
+        guard let connection = model.addConnection, optionsConnection == connection else { return nil }
+        return options ?? (optionsFailed ? Self.fallbackOptions : nil)
     }
 
     /// Used when the Mac's choices cannot be read: Chinese subtitles, the
@@ -584,31 +918,50 @@ struct AddLinkSheet: View {
     )
 
     private func loadOptions() async {
-        guard model.can(.add), options == nil else { return }
-        let kept = (choice: choice, language: targetLanguage, quality: resolution)
-        optionsFailed = false
+        guard let connection = model.addConnection, optionsConnection != connection || options == nil else { return }
+        if paidSession?.belongs(to: paidContext.pairing) == true {
+            // A reconnect must use the exact draft already shown, including
+            // defaults that were implicit in it. The next preview checks costs.
+            optionsConnection = connection
+            return
+        }
         do {
-            let loaded = try await model.addOptions()
-            options = loaded
-            apply(loaded)
-            // What the person already picked wins over the Mac's defaults,
-            // where the Mac offers it.
-            if touched.contains(.subtitles), choices(loaded).contains(kept.choice) { choice = kept.choice }
-            if touched.contains(.language), loaded.languages.contains(where: { $0.code == kept.language }) {
-                targetLanguage = kept.language
-            }
-            if touched.contains(.quality), let quality = kept.quality, loaded.resolutions.contains(quality) {
-                resolution = quality
+            let loaded = try await model.addOptions(connection: connection)
+            guard !Task.isCancelled, model.addConnection == connection else { return }
+            let kept = (choice: choice, language: targetLanguage, quality: resolution)
+            editDraft {
+                optionsConnection = connection
+                options = loaded
+                optionsFailed = false
+                apply(loaded)
+                // A person’s choice wins over the Mac’s defaults where offered.
+                if touched.contains(.subtitles), choices(loaded).contains(kept.choice) { choice = kept.choice }
+                if touched.contains(.language), loaded.languages.contains(where: { $0.code == kept.language }) {
+                    targetLanguage = kept.language
+                }
+                if touched.contains(.quality), let quality = kept.quality, loaded.resolutions.contains(quality) {
+                    resolution = quality
+                }
             }
         } catch is CancellationError {
         } catch {
-            optionsFailed = true
+            guard !Task.isCancelled, model.addConnection == connection else { return }
+            editDraft {
+                optionsConnection = connection
+                options = nil
+                optionsFailed = true
+            }
         }
     }
 
     /// A picker binding that remembers the person chose this one.
     private func picked<Value>(_ value: Binding<Value>, _ field: Choice) -> Binding<Value> {
-        Binding(get: { value.wrappedValue }, set: { value.wrappedValue = $0; touched.insert(field) })
+        Binding(get: { value.wrappedValue }, set: { picked in
+            editDraft {
+                value.wrappedValue = picked
+                touched.insert(field)
+            }
+        })
     }
 
     /// The subtitle menu's one selection, over `choice` and `targetLanguage`.
@@ -622,14 +975,16 @@ struct AddLinkSheet: View {
                 }
             },
             set: { pick in
-                touched.insert(.subtitles)
-                switch pick {
-                case let .translated(code):
-                    choice = .translated
-                    targetLanguage = code
-                    touched.insert(.language)
-                case .original: choice = .original
-                case .off: choice = .off
+                editDraft {
+                    touched.insert(.subtitles)
+                    switch pick {
+                    case let .translated(code):
+                        choice = .translated
+                        targetLanguage = code
+                        touched.insert(.language)
+                    case .original: choice = .original
+                    case .off: choice = .off
+                    }
                 }
             }
         )
@@ -674,13 +1029,37 @@ struct AddLinkSheet: View {
     // MARK: Links
 
     private var linkLines: [LinkLine] {
-        let rejected = currentVerdict?.rejected ?? []
+        if let result = currentSubmission {
+            let reply = result.reply
+            var known = Set(parsed.links)
+            let extra = reply.rejected.filter { known.insert($0.link).inserted }.map(\.link)
+            return (parsed.links + extra).map { link in
+                var line = LinkLine(link: link, problem: nil, title: parsed.titles[link], inText: parsed.links.contains(link))
+                switch reply.outcome(for: link) {
+                case .admitted(.added): line.note = "已加入 Mac 队列"
+                case .admitted(.retried): line.note = "已重新加入 Mac 队列"
+                case .admitted(.alreadyQueued):
+                    line.note = result.checkedAtPreview.contains(link) ? "检查时已在任务中" : "已在任务中"
+                case .admitted(.pendingResolution): line.note = "Mac 已收到，尚未确认新任务"
+                case let .rejected(reason): line.problem = reason
+                case .unknown: line.note = "Mac 未回报是否新建任务"
+                }
+                return line
+            }
+        }
+        let preview = currentVerdict
+        let rejected = preview?.rejected ?? []
+        let queued = preview?.queuedLinks ?? []
         var lines = parsed.links.map { link in
-            LinkLine(link: link, problem: rejected.first { LinkLine.same($0.link, link) }?.reason,
-                     title: parsed.titles[link], inText: true)
+            let problem = rejected.first { $0.link == link }?.reason
+                ?? (queued.contains(link) ? nil : rejected.first { LinkLine.same($0.link, link) }?.reason)
+            return LinkLine(link: link, problem: problem, note: problem == nil && queued.contains(link) ? "检查时已在任务中" : nil,
+                            title: parsed.titles[link], inText: true)
         }
         // Turned-down links the Mac wrote differently still get a row.
-        for rejection in rejected where !lines.contains(where: { LinkLine.same($0.link, rejection.link) }) {
+        for rejection in rejected where !lines.contains(where: {
+            $0.link == rejection.link || (!queued.contains($0.link) && LinkLine.same($0.link, rejection.link))
+        }) {
             lines.append(LinkLine(link: rejection.link, problem: rejection.reason, title: nil, inText: false))
         }
         return lines
@@ -701,7 +1080,7 @@ struct AddLinkSheet: View {
         guard !pasted.isEmpty else { return }
         let current = text.trimmingCharacters(in: .whitespacesAndNewlines)
         withAnimation(reduceMotion ? nil : .default) {
-            text = current.isEmpty ? pasted : current + "\n" + pasted
+            replaceText(current.isEmpty ? pasted : current + "\n" + pasted)
         }
         editing = false
     }
@@ -712,7 +1091,7 @@ struct AddLinkSheet: View {
             !Self.links(in: String(row)).contains { LinkLine.same($0, line.link) }
         }
         withAnimation(reduceMotion ? nil : .default) {
-            text = kept.joined(separator: "\n")
+            replaceText(kept.joined(separator: "\n"))
         }
     }
 
@@ -818,34 +1197,28 @@ private enum SubtitlePick: Hashable {
     case off
 }
 
-/// What the options read depends on: retried whenever either changes.
-private struct OptionsKey: Equatable {
-    let link: AppModel.Link
-    let canAdd: Bool
-}
+/// One version of the form, on one actual Mac connection.
+private typealias Draft = PaidAddDraft
 
 /// The Mac's answer to a preview, kept with the request it answered.
 private struct Verdict {
-    let key: AddRequest
+    let draft: Draft
     let preview: AddPreview
 }
 
-/// The paid step: what the person agrees to, sent exactly as shown.
-private struct PaidConfirmation: Identifiable, Hashable {
-    let id = UUID()
-    let request: AddRequest
-    /// The form's request, so a later answer from the Mac lands on its rows.
-    let key: AddRequest
-    let steps: [AddPreview.PaidStep]
-    let service: String?
-
-    static func == (a: Self, b: Self) -> Bool { a.id == b.id }
-    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+private struct Submission {
+    let draft: Draft
+    let reply: AddReply
+    let checkedAtPreview: Set<String>
 }
+
+/// The paid step: what the person agrees to, sent exactly as shown.
+private typealias PaidConfirmation = PaidAddQuote
 
 private struct LinkLine: Identifiable {
     let link: String
-    let problem: String?
+    var problem: String?
+    var note: String? = nil
     /// From the pasted words, when they named the video.
     let title: String?
     /// The link is in the field, so taking it out edits the field.
@@ -927,6 +1300,8 @@ private struct LinkRow: View {
                         Text(problem)
                             .font(.footnote)
                             .foregroundStyle(.orange)
+                    } else if let note = line.note {
+                        Text(note).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -958,6 +1333,8 @@ private struct LinkCard: View {
                     Text(problem)
                         .font(.footnote)
                         .foregroundStyle(.orange)
+                } else if let note = line.note {
+                    Text(note).font(.footnote).foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

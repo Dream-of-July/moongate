@@ -47,6 +47,7 @@ final class PlaybackSession {
     private(set) var videoHasBurnedSubtitles = false
     /// The picture's size once AVFoundation knows it.
     private(set) var videoSize: CGSize?
+    private(set) var previewFrames: PlayerPreviewFrames?
     /// The open file could not be played after all (AVPlayerItem failed). The page
     /// says so instead of staying black.
     private(set) var failedToOpen = false
@@ -249,6 +250,7 @@ final class PlaybackSession {
             case stored(PlaybackPosition)
             /// The same video was showing in another file.
             case carried
+            case subtitleMatch
         }
 
         let seconds: Double
@@ -258,6 +260,7 @@ final class PlaybackSession {
     @ObservationIgnored private var positions: PlaybackPositionStore?
     @ObservationIgnored private(set) var positionItemID: UUID?
     @ObservationIgnored private var pendingStart: PendingStart?
+    @ObservationIgnored private var pendingSubtitleStart: (seconds: Double, isCurrent: () -> Bool)?
     /// The place carried from a file that closed while the next one is not
     /// playable yet (a new file is checked first): the next file goes on
     /// from there.
@@ -276,7 +279,7 @@ final class PlaybackSession {
     @ObservationIgnored private var isSeekingStart = false
     @ObservationIgnored private var itemIsReady = false
     /// The open file's length, once AVFoundation knows it.
-    @ObservationIgnored private(set) var duration: Double?
+    private(set) var duration: Double?
     @ObservationIgnored private var lastTime: Double = 0
     /// Where playback reached the end, until it moves back from there.
     private var endedAt: Double?
@@ -321,9 +324,155 @@ final class PlaybackSession {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        let saved = defaults.object(forKey: "player.volume") as? Double ?? 1
+        volume = saved.isFinite ? min(1, max(0, saved)) : 1
+        isMuted = defaults.bool(forKey: "player.muted")
         // Both layers are on until the person turns them off.
         showsScreenText = defaults.object(forKey: Self.screenTextKey) as? Bool ?? true
         showsGlosses = defaults.object(forKey: Self.glossesKey) as? Bool ?? true
+    }
+
+    // MARK: Transport
+
+    let clock = PlayerClock()
+    private(set) var volume: Double
+    private(set) var isMuted: Bool
+    @ObservationIgnored private var clockVisible = false
+    @ObservationIgnored private var lastClockUpdate = -TimeInterval.infinity
+
+    func setVolume(_ value: Double) {
+        guard value.isFinite else { return }
+        let next = min(1, max(0, value))
+        if isMuted && (next > volume || value > 1) { setMuted(false) }
+        volume = next
+        player?.volume = Float(next)
+        defaults.set(next, forKey: "player.volume")
+    }
+
+    /// No sound, muted or turned all the way down.
+    var isSilent: Bool { isMuted || volume <= 0 }
+
+    /// Unmute is always heard: from a volume of zero it goes to half.
+    func toggleMute() {
+        let silent = isSilent
+        setMuted(!silent)
+        if silent, volume <= 0 { setVolume(0.5) }
+    }
+
+    private func setMuted(_ muted: Bool) {
+        isMuted = muted
+        player?.isMuted = muted
+        defaults.set(muted, forKey: "player.muted")
+    }
+
+    // MARK: Audio tracks
+
+    /// The file's own audio tracks, when there is a choice.
+    private(set) var audioTracks: [AVMediaSelectionOption] = []
+    private(set) var audioTrack: AVMediaSelectionOption?
+    @ObservationIgnored private var audioGroup: AVMediaSelectionGroup?
+
+    private func loadAudioTracks(of player: AVPlayer) {
+        audioTracks = []
+        audioTrack = nil
+        audioGroup = nil
+        guard let item = player.currentItem else { return }
+        Task { [weak self, weak player] in
+            guard let group = try? await item.asset.loadMediaSelectionGroup(for: .audible), group.options.count > 1,
+                  let self, let player, self.player === player else { return }
+            audioGroup = group
+            audioTracks = group.options
+            audioTrack = item.currentMediaSelection.selectedMediaOption(in: group)
+        }
+    }
+
+    func selectAudioTrack(_ track: AVMediaSelectionOption) {
+        guard let audioGroup, audioTracks.contains(track) else { return }
+        player?.currentItem?.select(track, in: audioGroup)
+        audioTrack = track
+    }
+
+    func showClock(_ visible: Bool) {
+        clockVisible = visible
+        if visible, scrubState == nil { clock.seconds = currentTime }
+    }
+
+    private func tickClock(_ seconds: Double) {
+        guard clockVisible, scrubState == nil, seconds.isFinite else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastClockUpdate >= 0.095 || !isPlaying || abs(clock.seconds - seconds) > 1 else { return }
+        lastClockUpdate = now
+        clock.seconds = seconds
+    }
+
+    private struct ScrubTarget {
+        let seconds: Double
+        let exact: Bool
+    }
+
+    private final class ScrubState {
+        var pending: ScrubTarget?
+        var seeking = false
+        var ending = false
+    }
+
+    @ObservationIgnored private var scrubState: ScrubState? {
+        didSet { if scrubState == nil, resumesAfterScrub { resumesAfterScrub = false } }
+    }
+    /// Playback goes on once the scrub lands: the button still says Pause.
+    private var resumesAfterScrub = false
+    @ObservationIgnored var scrubSeeker: (AVPlayer, Double, CMTime, @escaping @MainActor (Bool) -> Void) -> Void = {
+        player, seconds, tolerance, done in
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
+                    toleranceBefore: tolerance, toleranceAfter: tolerance) { finished in
+            Task { @MainActor in done(finished) }
+        }
+    }
+
+    func scrub(_ seconds: Double) { queueScrub(seconds, exact: false) }
+    func endScrub(_ seconds: Double) { queueScrub(seconds, exact: true) }
+
+    func finishInterruptedScrub() {
+        if scrubState?.ending == false { endScrub(clock.seconds) }
+    }
+
+    private func queueScrub(_ seconds: Double, exact: Bool) {
+        guard let player, let duration, seconds.isFinite, website == nil else { return }
+        let target = min(duration, max(0, seconds))
+        if scrubState == nil {
+            let resumes = togglePauses
+            scrubState = ScrubState()
+            resumesAfterScrub = resumes
+            playsAfterStart = false
+            releaseHeldSeek(playing: false)
+            player.pause()
+        }
+        guard let state = scrubState else { return }
+        clock.seconds = target
+        prepareUserSeek(target)
+        state.ending = exact
+        state.pending = ScrubTarget(seconds: target, exact: exact)
+        runScrub(state, player: player)
+    }
+
+    private func runScrub(_ state: ScrubState, player: AVPlayer) {
+        guard !state.seeking, let target = state.pending else { return }
+        state.pending = nil
+        state.seeking = true
+        let tolerance = target.exact ? CMTime.zero : CMTime(seconds: 0.5, preferredTimescale: 600)
+        scrubSeeker(player, target.seconds, tolerance) { [weak self, weak player] finished in
+            guard let self, let player, self.player === player, self.scrubState === state else { return }
+            state.seeking = false
+            if state.pending != nil { return self.runScrub(state, player: player) }
+            guard target.exact else { return }
+            let resumes = self.resumesAfterScrub
+            self.scrubState = nil
+            if !finished { self.clock.seconds = self.currentTime }
+            if resumes {
+                self.playsAfterStart = true
+                self.beginPlaybackIfAsked(at: finished ? target.seconds : nil)
+            }
+        }
     }
 
     // MARK: Video
@@ -348,6 +497,8 @@ final class PlaybackSession {
         guard url != self.url || reopens else { return }
         // Another file of the same video goes on where this one was, also
         // when there was a moment without a playable file in between.
+        scrubState = nil
+        clock.seconds = 0
         let carried = carriedStart() ?? carriedOverGap
         savePosition(commits: true)
         removeTimeObserver()
@@ -369,6 +520,10 @@ final class PlaybackSession {
         resumeNotice = nil
         guard let url else {
             player = nil
+            previewFrames = nil
+            audioTracks = []
+            audioTrack = nil
+            audioGroup = nil
             pendingStart = nil
             // Kept with `playsAfterStart` for the file that comes next.
             carriedOverGap = carried
@@ -382,8 +537,13 @@ final class PlaybackSession {
         gapStartedAt = nil
         let player = AVPlayer(url: url)
         // Another file of the same video keeps the speed it was watched at.
+        player.volume = Float(volume)
+        player.isMuted = isMuted
         player.defaultRate = speed
         self.player = player
+        loadAudioTracks(of: player)
+        // Not for a picture the system cannot decode, nor over the network.
+        previewFrames = decodesInSoftware || !url.isFileURL ? nil : PlayerPreviewFrames(url: url)
         pendingStart = carried ?? storedStart()
         carriedOverGap = nil
         if pendingStart == nil { playsAfterStart = false }
@@ -428,6 +588,8 @@ final class PlaybackSession {
     /// The picture left the screen: stop and stop following.
     func detachView() {
         viewIsAttached = false
+        scrubState = nil
+        clockVisible = false
         savePosition(commits: true)
         player?.pause()
         removeTimeObserver()
@@ -446,6 +608,7 @@ final class PlaybackSession {
             cancelSubtitleRead()
         }
         invalidateStartSeek()
+        pendingSubtitleStart = nil
         attachWebsite(nil)
         detachView()
         // The page is gone: coming back starts from the remembered place,
@@ -462,7 +625,7 @@ final class PlaybackSession {
         timeObserver = player.addPeriodicTimeObserver(forInterval: Self.observerInterval, queue: .main) { [weak self, weak player] _ in
             // Delivered on the main queue, as requested above.
             MainActor.assumeIsolated {
-                guard let self, let player else { return }
+                guard let self, let player, self.player === player else { return }
                 self.updateTime(self.playerTime(player))
             }
         }
@@ -517,6 +680,27 @@ final class PlaybackSession {
         }
     }
 
+    /// Wait for the actual file to be ready before claiming the search result.
+    func startPlaybackAtSubtitleMatch(_ seconds: Double, ifCurrent: @escaping () -> Bool) {
+        pendingSubtitleStart = (seconds, ifCurrent)
+        if itemIsReady, prepareSubtitleStart() { seekToPendingStart() }
+    }
+
+    @discardableResult
+    private func prepareSubtitleStart() -> Bool {
+        guard let request = pendingSubtitleStart else { return false }
+        pendingSubtitleStart = nil
+        guard request.isCurrent(), request.seconds.isFinite, request.seconds >= 0,
+              duration.map({ request.seconds < $0 }) ?? true else { return false }
+        invalidateStartSeek()
+        resumeNotice = nil
+        pendingStart = PendingStart(seconds: request.seconds, origin: .subtitleMatch)
+        releaseHeldSeek(playing: false)
+        player?.pause()
+        playsAfterStart = true
+        return true
+    }
+
     /// Forgets where the video was left and plays it from the start.
     func restartFromBeginning() {
         if let positions, let positionItemID { positions.remove(positionItemID) }
@@ -544,7 +728,7 @@ final class PlaybackSession {
             case .discard: if let positions, let positionItemID { positions.remove(positionItemID) }
             case .keep: if let positions, let positionItemID { positions.markLengthUnknown(positionItemID) }
             }
-        case .carried:
+        case .carried, .subtitleMatch:
             target = duration.map { min(pending.seconds, $0) } ?? pending.seconds
         }
         return target
@@ -555,6 +739,7 @@ final class PlaybackSession {
     func itemBecameReady(duration: Double?) {
         itemIsReady = true
         self.duration = duration
+        prepareSubtitleStart()
         startSoftwarePictureIfReady()
         seekToPendingStart()
     }
@@ -578,6 +763,7 @@ final class PlaybackSession {
                 // Keep the pending position so pause/close cannot replace it with zero.
                 // Neither the resume notice nor queued autoplay has been earned.
                 self.playsAfterStart = false
+                if case .subtitleMatch = pending.origin { self.pendingStart = nil }
                 return
             }
             self.updateTime(target)
@@ -612,7 +798,10 @@ final class PlaybackSession {
     /// player that is about to close.
     private func carriedStart() -> PendingStart? {
         guard let player else { return nil }
-        if let pendingStart { return pendingStart }
+        if let pendingStart {
+            if case .subtitleMatch = pendingStart.origin { return nil }
+            return pendingStart
+        }
         let seconds = playerTime(player)
         guard seconds.isFinite, seconds > 0.5 else { return nil }
         // A seek held for the picture is playback too.
@@ -740,6 +929,7 @@ final class PlaybackSession {
 
     /// Moves the current cue; it changes only when another cue starts or ends.
     func updateTime(_ seconds: Double) {
+        tickClock(seconds)
         let next = document?.cueIndex(at: seconds)
         if next != currentCueIndex { currentCueIndex = next }
         updateScreenLabels(at: seconds)
@@ -783,6 +973,26 @@ final class PlaybackSession {
             applyWebsiteStart()
             return
         }
+        let resumes = resumesAfterScrub
+        scrubState = nil
+        prepareUserSeek(target)
+        // Another seek while one is held moves the hold to the new place.
+        if let player, heldSeekTarget != nil || (softwareRenderer != nil && player.rate != 0) {
+            holdForPicture(at: target, player: player)
+        }
+        player?.seek(
+            to: CMTime(seconds: target, preferredTimescale: 600),
+            toleranceBefore: .zero,
+            toleranceAfter: .zero
+        )
+        // The scrub it replaces had paused playback.
+        if resumes {
+            playsAfterStart = true
+            beginPlaybackIfAsked(at: target)
+        }
+    }
+
+    private func prepareUserSeek(_ target: Double) {
         // A place the person picked wins over the one playback would start at.
         if pendingStart != nil {
             pendingStart = nil
@@ -795,15 +1005,6 @@ final class PlaybackSession {
         }
         resumeNotice = nil
         updateTime(target)
-        // Another seek while one is held moves the hold to the new place.
-        if let player, heldSeekTarget != nil || (softwareRenderer != nil && player.rate != 0) {
-            holdForPicture(at: target, player: player)
-        }
-        player?.seek(
-            to: CMTime(seconds: target, preferredTimescale: 600),
-            toleranceBefore: .zero,
-            toleranceAfter: .zero
-        )
     }
 
     func seek(toCue index: Int) {
@@ -907,7 +1108,7 @@ final class PlaybackSession {
 
     /// What Play/Pause will do next: Pause while playing, and also while a
     /// play that was asked for waits for the start place.
-    var togglePauses: Bool { isPlaying || playsAfterStart || heldSeekTarget != nil || (player?.rate ?? 0) != 0 }
+    var togglePauses: Bool { isPlaying || playsAfterStart || heldSeekTarget != nil || resumesAfterScrub || (player?.rate ?? 0) != 0 }
 
     /// Play or Pause, as the space bar and the media keys do.
     func togglePlayback() {
@@ -926,6 +1127,7 @@ final class PlaybackSession {
     }
 
     func pause() {
+        resumesAfterScrub = false
         website?.pause()
         playsAfterStart = false
         releaseHeldSeek(playing: false)

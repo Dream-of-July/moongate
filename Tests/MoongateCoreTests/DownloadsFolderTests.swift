@@ -183,6 +183,69 @@ final class DownloadsFolderTests: XCTestCase {
         XCTAssertEqual(choice(directory.path).folder, fallback, "A stored folder holding the default one is not used")
     }
 
+    func testRevealOfMovedCustomFolderNeitherRecreatesItNorOpensTheDefault() throws {
+        let fallback = directory.appendingPathComponent("Default", isDirectory: true)
+        let custom = directory.appendingPathComponent("Choice/Videos", isDirectory: true)
+        let elsewhere = directory.appendingPathComponent("Elsewhere", isDirectory: true)
+        try FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: custom.deletingLastPathComponent(), to: elsewhere)
+        var settings = AppSettings()
+        settings.downloadsFolderPath = custom.path
+
+        let before = DownloadsFolder.folderForNewWork(settings: settings, reserved: [], defaultURL: fallback)
+        XCTAssertEqual(before.folder, fallback)
+        XCTAssertEqual(before.unavailable, custom)
+        for _ in 0..<3 {
+            XCTAssertEqual(DownloadsFolder.revealDecision(for: settings, defaultURL: fallback), .chosenUnavailable)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: custom.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: custom.deletingLastPathComponent().path))
+        XCTAssertEqual(settings.downloadsFolderPath, custom.path)
+        let after = DownloadsFolder.folderForNewWork(settings: settings, reserved: [], defaultURL: fallback)
+        XCTAssertEqual(after.folder, before.folder)
+        XCTAssertEqual(after.unavailable, before.unavailable)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: elsewhere.appendingPathComponent("Videos").path))
+    }
+
+    func testRevealUsesAnExistingDirectoryWithoutCreatingAnAbsentDefault() throws {
+        let fallback = directory.appendingPathComponent("Default", isDirectory: true)
+        var settings = AppSettings()
+        XCTAssertEqual(DownloadsFolder.revealDecision(for: settings, defaultURL: fallback), .defaultUnavailable)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fallback.path))
+
+        try FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: false)
+        XCTAssertEqual(DownloadsFolder.revealDecision(for: settings, defaultURL: fallback), .show(fallback))
+
+        let custom = directory.appendingPathComponent("Custom", isDirectory: true)
+        try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: custom.path)
+        settings.downloadsFolderPath = custom.path
+        XCTAssertEqual(DownloadsFolder.revealDecision(for: settings, defaultURL: fallback), .show(custom),
+                       "Read-only storage is still fine to show in Finder")
+
+        let file = directory.appendingPathComponent("Regular File")
+        try Data([0x2A]).write(to: file)
+        settings.downloadsFolderPath = file.path
+        XCTAssertEqual(DownloadsFolder.revealDecision(for: settings, defaultURL: fallback), .chosenUnavailable)
+        XCTAssertEqual(try Data(contentsOf: file), Data([0x2A]))
+
+        settings.downloadsFolderPath = "relative/invalid"
+        XCTAssertEqual(DownloadsFolder.revealDecision(for: settings, defaultURL: fallback), .chosenUnavailable,
+                       "A bad configured value doesn't silently show the healthy default")
+    }
+
+    func testTheRevealNoticesAreDifferentAndLocalized() {
+        for language in [AppLanguage.en, .zhHans, .zhHant] {
+            let localizer = Localizer(language: language)
+            let unavailable = L.Settings.downloadsFolderDefaultUnavailable
+            let chosen = L.Settings.downloadsFolderChosenUnavailable
+            XCTAssertNotEqual(localizer.t(unavailable), unavailable)
+            XCTAssertNotEqual(localizer.t(chosen), chosen)
+            XCTAssertNotEqual(localizer.t(unavailable), localizer.t(chosen))
+        }
+    }
+
     func testTheSaveLocationNoticeNamesTheFolderInEveryLanguage() {
         for language in [AppLanguage.en, .zhHans, .zhHant] {
             let text = Localizer(language: language).t(L.Download.noticeSaveLocationUnavailable, "~/Ext")

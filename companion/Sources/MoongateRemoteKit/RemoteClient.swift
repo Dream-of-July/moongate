@@ -8,8 +8,10 @@ public final class RemoteClient: @unchecked Sendable {
     public let connection: Connection
     public let hostID: String
     private let lan = LanState()
+    private let capabilityLock = NSLock()
+    private var negotiated = Set<HostCapability>()
 
-    private init(connection: Connection, hostID: String) {
+    init(connection: Connection, hostID: String) {
         self.connection = connection
         self.hostID = hostID
     }
@@ -73,7 +75,9 @@ public final class RemoteClient: @unchecked Sendable {
     }
 
     public func hello(_ hello: Hello) async throws -> HelloReply {
-        try await call(.hello(hello))
+        let reply: HelloReply = try await call(.hello(hello))
+        capabilityLock.withLock { negotiated = hello.understood(reply.capabilities) }
+        return reply
     }
 
     /// A hello that answers or fails within `seconds`, to check that a
@@ -217,6 +221,95 @@ public final class RemoteClient: @unchecked Sendable {
 
     public func reprocess(_ request: RemoteReprocessRequest) async throws -> ReprocessReply {
         try await call(.reprocess(request), timeout: 60)
+    }
+
+    public func remove(_ request: RemoveItemRequest) async throws -> RemoveItemReply {
+        try Task.checkCancellation()
+        guard capabilityLock.withLock({ negotiated.contains(.removeItem) }) else {
+            throw RemoteFailure(.unsupported, "这台 Mac 还不支持移除视频")
+        }
+        return try await call(.removeItem(request), timeout: 60)
+    }
+
+    /// Progress reports bytes sent and declared length. Only the final
+    /// receipt means the Mac admitted the video, even after reaching 100%.
+    public func upload(
+        fileURL: URL, requestID: UUID = UUID(), transcribe: Bool = false,
+        paidStepsConfirmed: Bool = false, confirmedPaidSteps: [AddPreview.PaidStep] = [],
+        confirmedPaidService: String? = nil,
+        progress: @escaping @Sendable (Int64, Int64) -> Void = { _, _ in }
+    ) async throws -> UploadReply {
+        try Task.checkCancellation()
+        guard capabilityLock.withLock({ negotiated.contains(.upload) }) else {
+            throw RemoteFailure(.unsupported, "这台 Mac 还不支持接收视频")
+        }
+        guard fileURL.isFileURL, try fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw RemoteFailure(.badRequest, "请选择本地视频文件")
+        }
+        let file = try FileHandle(forReadingFrom: fileURL)
+        defer { try? file.close() }
+        let length = try file.seekToEnd()
+        guard length > 0, length <= UploadRequest.maximumBytes else {
+            throw RemoteFailure(.outOfRange, "视频不能为空或超过 20 GB")
+        }
+        try file.seek(toOffset: 0)
+        let request = UploadRequest(fileName: fileURL.lastPathComponent, byteCount: Int64(length), requestID: requestID,
+                                    transcribe: transcribe, paidStepsConfirmed: paidStepsConfirmed,
+                                    confirmedPaidSteps: confirmedPaidSteps, confirmedPaidService: confirmedPaidService)
+        let bi = try await withHardDeadline(20, "连接 Mac") { try await self.connection.openBi() }
+        let send = bi.send()
+        let reader = FrameReader(bi.recv())
+        do {
+            let header = try await withHardDeadline(30, "等待 Mac 接收") {
+                try Task.checkCancellation()
+                try await send.writeAll(buf: Frame.encode(RemoteRequest.upload(request)))
+                return try await reader.header()
+            }
+            if let count = header.byteCount {
+                guard count == request.byteCount else { throw RemoteTransportError.badReply }
+                var sent: Int64 = 0
+                while true {
+                    try Task.checkCancellation()
+                    guard let chunk = try file.read(upToCount: RemoteProtocol.chunkSize), !chunk.isEmpty else { break }
+                    guard chunk.count <= count - sent else { throw RemoteTransportError.badReply }
+                    do {
+                        try await withHardDeadline(VideoUpload.idleSeconds, "发送视频") {
+                            try await send.writeAll(buf: chunk)
+                        }
+                    } catch {
+                        try Task.checkCancellation()
+                        // The host may have stopped reading after a disk or
+                        // pairing failure. Prefer its actionable explanation.
+                        do { _ = try await withHardDeadline(2, "等待错误说明") { try await reader.header() } }
+                        catch let failure as RemoteFailure { throw failure }
+                        catch {}
+                        throw error
+                    }
+                    sent += Int64(chunk.count)
+                    progress(sent, count)
+                }
+                guard sent == count else { throw RemoteTransportError.closedEarly }
+                try Task.checkCancellation()
+                try await send.finish()
+            } else {
+                // Previously admitted request, no bytes needed.
+                try? await send.finish()
+            }
+            return try await withHardDeadline(60, "等待 Mac 导入") {
+                if header.byteCount != nil { _ = try await reader.header() }
+                guard let data = try await reader.nextFrame(),
+                      let receipt = try? RemoteJSON.decoder.decode(UploadReply.self, from: data),
+                      !receipt.itemID.isEmpty else { throw RemoteTransportError.badReply }
+                return receipt
+            }
+        } catch {
+            // Reset, never FIN: even cancellation just after the last chunk
+            // must not tell the host that a complete file was delivered.
+            Task { try? await send.reset(errorCode: 1) }
+            Task { await reader.stop() }
+            try Task.checkCancellation()
+            throw error
+        }
     }
 
     public func unpair() async throws {

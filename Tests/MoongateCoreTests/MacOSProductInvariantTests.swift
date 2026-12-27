@@ -125,12 +125,13 @@ final class MacOSProductInvariantTests: XCTestCase {
     }
 
     /// The app calls itself 月之门 / Moongate, never "App", "本 App", "应用" or "the app".
-    /// Other apps may still be called that ("默认 App", "其他 App"), and 应用到 means "apply to".
+    /// Other apps may still be called that ("默认 App", "其他 App"), 应用到 means "apply to",
+    /// and Apple Intelligence is a product name.
     func testTheTablesNameTheAppOneWay() throws {
         let rules: [(table: String, otherApps: [String], selfNames: [String])] = [
             ("Strings.en.swift", ["Default App", "Another App"], [#"(?i)\bapp\b"#]),
-            ("Strings.zhHans.swift", ["默认 App", "其他 App"], ["App", "应用(?![到于])"]),
-            ("Strings.zhHant.swift", ["預設 App", "其他 App"], ["App", "應用(?![到於])"]),
+            ("Strings.zhHans.swift", ["默认 App", "其他 App"], ["App(?!le)", "应用(?![到于])"]),
+            ("Strings.zhHant.swift", ["預設 App", "其他 App"], ["App(?!le)", "應用(?![到於])"]),
         ]
         let entry = try NSRegularExpression(pattern: #"^\s*(L\.[A-Za-z0-9_.]+): "(.*)",$"#, options: [.anchorsMatchLines])
         for rule in rules {

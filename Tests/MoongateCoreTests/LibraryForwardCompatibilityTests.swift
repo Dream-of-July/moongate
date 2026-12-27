@@ -592,6 +592,130 @@ final class LibraryForwardCompatibilityTests: XCTestCase {
         XCTAssertEqual(restored.latestVersion?.processing.attention?.primaryAction, .restart)
     }
 
+    func testB5F1BackupUsesCompleteLocationsIncludingUnreadableRecords() async throws {
+        let store = LibraryStore(directory: directory)
+        let firstRoot = "/synthetic/one"
+        let secondRoot = "/synthetic/two"
+        let path = "clip.mp4"
+        func at(_ root: String) -> Object {
+            var v = version(artifacts: [artifact(path: path)])
+            v["rootPath"] = root
+            return v
+        }
+        try write(library(items: [
+            item(id: itemA, versions: [at(firstRoot)]),
+            ["id": itemB, "versions": [at(secondRoot)]],
+        ]))
+        let different = UUID().uuidString
+        let unreadableDuplicate = UUID().uuidString
+        let defaultLocation = UUID().uuidString
+        try write(library(items: [
+            item(id: different, versions: [at("/synthetic/three")]),
+            item(id: unreadableDuplicate, versions: [at(secondRoot)]),
+            item(id: defaultLocation, versions: [at("")]),
+        ]), name: "library.old.json")
+        let url = directory.appendingPathComponent("library.old.json")
+        let count = try await store.importBackup(at: url)
+        XCTAssertEqual(count, 2)
+        let loaded = try await store.load()
+        XCTAssertEqual(Set(loaded.items.map(\.id.uuidString)), [itemA, different, defaultLocation])
+        let repeated = try await store.importBackup(at: url)
+        XCTAssertEqual(repeated, 0)
+    }
+
+    func testB5F1BackupReplacesOnlyBareRecordAtSameLocation() async throws {
+        let store = LibraryStore(directory: directory)
+        let path = "clip.mp4"
+        let roots = ["/synthetic/one", "/synthetic/two"]
+        try await store.importRecovered(roots.map {
+            LibraryRecoveredCandidate(title: "clip", relativePath: path, size: nil, modifiedAt: nil, rootPath: $0)
+        })
+        var v = version(artifacts: [artifact(path: path)])
+        v["rootPath"] = roots[0]
+        var rich = item(id: itemA, versions: [v])
+        rich["note"] = "Restored"
+        try write(library(items: [rich]), name: "library.old.json")
+        let url = directory.appendingPathComponent("library.old.json")
+        let count = try await store.importBackup(at: url)
+        XCTAssertEqual(count, 1)
+        let loaded = try await store.load()
+        XCTAssertEqual(Set(loaded.items.compactMap { $0.latestVersion?.rootPath }), Set(roots))
+        XCTAssertEqual(loaded.items.count, 2)
+        let repeated = try await store.importBackup(at: url)
+        XCTAssertEqual(repeated, 0)
+    }
+
+    func testB5F1RemovalPrunesLastUserAndUndoRestoresOriginalTag() async throws {
+        var original = libraryWithUnknownFields()
+        let tag = try XCTUnwrap((original["tags"] as? [Object])?.first)
+        var a = items(in: original)[0]
+        a["tags"] = ["tech"]
+        original["items"] = [a]
+        try write(original)
+        let store = LibraryStore(directory: directory)
+        let removed = try await store.remove(itemID: UUID(uuidString: itemA)!)
+        let empty = try await store.load()
+        XCTAssertEqual(empty.tags, [])
+        try await store.insertIfAbsent(XCTUnwrap(removed))
+        let restored = try XCTUnwrap((try read()["tags"] as? [Object])?.first)
+        XCTAssertEqual(try differingPaths(tag, restored), [])
+    }
+
+    func testB5F1BatchRemovalKeepsTagsOfUnreadableRecordsAndRestoresOthers() async throws {
+        var a = item(id: itemA)
+        a["tags"] = ["Solo", "Shared"]
+        var b = item(id: itemB)
+        b["tags"] = ["solo"]
+        let solo = LibraryTag(name: "Solo")
+        let shared = LibraryTag(name: "Shared")
+        var original = library(items: [a, b, ["id": itemC, "tags": ["shared"]]])
+        original["tags"] = [try LibraryDocument.encodedObject(solo), try LibraryDocument.encodedObject(shared)]
+        try write(original)
+        let store = LibraryStore(directory: directory)
+        let removal = await LibraryWorkspaceModel.removeRecords(
+            [UUID(uuidString: itemA)!, UUID(uuidString: itemB)!], from: store
+        )
+        XCTAssertNil(removal.error)
+        let remaining = try await store.load()
+        XCTAssertEqual(remaining.tags, [shared])
+        for item in removal.removed { try await store.insertIfAbsent(item) }
+        let restored = try await store.load()
+        XCTAssertEqual(Set(restored.tags.map(\.id)), [solo.id, shared.id])
+    }
+
+    func testB5F1RemoveTagKeepsUnreadableUser() async throws {
+        var a = item(id: itemA)
+        a["tags"] = ["Tech"]
+        let tag = LibraryTag(name: "Tech")
+        var original = library(items: [a, ["id": itemB, "tags": ["tech"]]])
+        original["tags"] = [try LibraryDocument.encodedObject(tag)]
+        try write(original)
+        let store = LibraryStore(directory: directory)
+        try await store.removeTag("Tech", itemID: UUID(uuidString: itemA)!)
+        let loaded = try await store.load()
+        XCTAssertEqual(loaded.tags, [tag])
+    }
+
+    func testB5F1TrashMutationPrunesTagsAndReturnsPersistedEnvelope() async throws {
+        let store = LibraryStore(directory: directory)
+        let tag = LibraryTag(name: "Tech")
+        let item = LibraryItem(title: "Video", tags: ["tech"])
+        try await store.save(LibraryEnvelope(tags: [tag], items: [item]))
+        let updated = try await store.mutate { library in
+            try PhoneLibraryTrash.move(item.id, in: &library, expected: item,
+                                       defaultRoot: URL(fileURLWithPath: "/synthetic"),
+                                       chosenRoot: URL(fileURLWithPath: "/synthetic"),
+                                       check: {}, trash: { _ in XCTFail("No file should move") })
+        }
+        XCTAssertEqual(updated.items, [])
+        XCTAssertEqual(updated.tags, [])
+        let loaded = try await store.load()
+        XCTAssertEqual(loaded.tags, [])
+        try await store.upsert(item)
+        let restored = try await store.load()
+        XCTAssertEqual(restored.tags, [tag])
+    }
+
     // MARK: Restore after a disk scan
 
     func testRestoreReplacesBareScanRecordsWithTheBackupsRecord() async throws {

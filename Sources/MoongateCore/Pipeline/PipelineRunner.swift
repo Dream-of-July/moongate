@@ -18,6 +18,13 @@ public final class PipelineRunner {
         case failed(String)
         case cancelled
 
+        public var isOpen: Bool {
+            switch self {
+            case .queued, .cancelling, .downloading, .translating, .burning: true
+            case .done, .failed, .cancelled: false
+            }
+        }
+
         public var isFailed: Bool {
             if case .failed = self { return true }
             return false
@@ -113,6 +120,29 @@ public final class PipelineRunner {
         /// library records the version as `"off"`, so its reprocesses do the same.
         public var declinesLyricsReference = false
         public var isPaused: Bool
+        /// In memory only. A resumed row can remain parked on its old stage
+        /// while the same attempt waits to take back the slot it released.
+        var resumeSlotWaitGeneration: Int? = nil
+
+        public var isWaitingForResumeSlot: Bool {
+            guard resumeSlotWaitGeneration == generation, !isPaused, !control.isCancelled else { return false }
+            switch stage {
+            case .queued, .downloading, .translating, .burning: return true
+            case .cancelling, .done, .failed, .cancelled: return false
+            }
+        }
+        /// The ordinary foreground acquire has registered a waiter. Kept
+        /// separately from taking a released slot back after explicit Resume.
+        var stageSlotWait: (generation: Int, receipt: UUID)? = nil
+
+        public var isWaitingForStageSlot: Bool {
+            guard stageSlotWait?.generation == generation, !isPaused, !control.isCancelled else { return false }
+            switch stage {
+            case .queued, .downloading, .translating, .burning: return true
+            case .cancelling, .done, .failed, .cancelled: return false
+            }
+        }
+
         /// 下载已 100%、正在合并/转码/字幕转换（progress 为 nil 但仍处于 .downloading）。
         /// UI 据此显示「处理中…」而非「下载中…」（避免像卡死）。
         public var isPostDownloadProcessing: Bool = false
@@ -584,6 +614,8 @@ public final class PipelineRunner {
         update(id, generation: generation) {
             $0.stage = .cancelled
             $0.isPaused = false
+            $0.resumeSlotWaitGeneration = nil
+            $0.stageSlotWait = nil
             $0.clearProgress()
             $0.statusText = $0.resultFiles.isEmpty
                 ? CoreL10n.t(L.Queue.cancelled)
@@ -610,7 +642,20 @@ public final class PipelineRunner {
         if !pool.hasFreeSlot {
             update(context.id, generation: context.generation) { $0.statusText = waitingText }
         }
-        try await pool.acquire(id: context.id, control: context.control)
+        let receipt = UUID()
+        defer {
+            // A thrown acquire may be older than the currently observed wait.
+            if let current = item(context.id), current.generation == context.generation,
+               current.control === context.control, current.stageSlotWait?.receipt == receipt {
+                update(context.id, generation: context.generation) { $0.stageSlotWait = nil }
+            }
+        }
+        try await pool.acquire(id: context.id, control: context.control) {
+            guard self.ensureRunActive(context) else { return }
+            self.update(context.id, generation: context.generation) {
+                $0.stageSlotWait = (context.generation, receipt)
+            }
+        }
         // 等待期间可能已被 retry / remove / cancel：旧代际拿到的槽立即归还，避免错记。
         guard ensureRunActive(context) else {
             pool.release()
@@ -624,6 +669,7 @@ public final class PipelineRunner {
         }
         holdingPool[context.id] = (context.generation, pool)
         update(context.id, generation: context.generation) {
+            if $0.stageSlotWait?.receipt == receipt { $0.stageSlotWait = nil }
             if $0.statusText == waitingText { $0.statusText = nil }
         }
     }
@@ -660,12 +706,7 @@ public final class PipelineRunner {
     }
 
     private static func isOpen(_ stage: ItemStage) -> Bool {
-        switch stage {
-        case .queued, .cancelling, .downloading, .translating, .burning:
-            return true
-        case .done, .failed, .cancelled:
-            return false
-        }
+        stage.isOpen
     }
 
     /// 存在已到终态（done/failed/cancelled）的项，「清除已完成」入口据此显示。
@@ -2761,7 +2802,10 @@ public final class PipelineRunner {
         }
         // A playback conversion behind the steps in front gives up its slot too.
         pauseConversionLane(id, generation: target.generation)
-        update(id) { $0.isPaused = true }
+        update(id) {
+            $0.isPaused = true
+            $0.resumeSlotWaitGeneration = nil
+        }
         return true
     }
 
@@ -2775,7 +2819,10 @@ public final class PipelineRunner {
               parked.generation == target.generation else {
             // 没让过位（翻译阶段 / 排队中暂停）：直接恢复，acquire 循环或 gate 会接着走。
             guard target.control.resume() else { return false }
-            update(id) { $0.isPaused = false }
+            update(id) {
+                $0.isPaused = false
+                $0.resumeSlotWaitGeneration = nil
+            }
             // The steps in front go on now; a background conversion once it has its slot.
             resumeConversionLane(id, generation: target.generation)
             return true
@@ -2784,8 +2831,11 @@ public final class PipelineRunner {
         guard target.control.isPaused else { return false }
         let control = target.control
         let generation = target.generation
-        update(id) { $0.isPaused = false }
-        update(id, generation: generation) { $0.statusText = CoreL10n.t(L.Queue.waitingSlotResume) }
+        update(id, generation: generation) {
+            $0.isPaused = false
+            $0.resumeSlotWaitGeneration = generation
+            $0.statusText = CoreL10n.t(L.Queue.waitingSlotResume)
+        }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -2798,9 +2848,11 @@ public final class PipelineRunner {
                     self.holdingPool[id] = (generation, parked.pool)
                 }
                 self.update(id, generation: generation) {
+                    $0.resumeSlotWaitGeneration = nil
                     if $0.statusText == CoreL10n.t(L.Queue.waitingSlotResume) { $0.statusText = nil }
                 }
                 control.resume()
+                self.publishWorkingConversionForTaskBadge(id: id)
             } catch {
                 // 等槽期间被取消：流水线任务自会收敛，这里不动状态。
             }
@@ -2819,6 +2871,8 @@ public final class PipelineRunner {
         update(id, generation: target.generation) {
             $0.stage = .cancelling
             $0.isPaused = false
+            $0.resumeSlotWaitGeneration = nil
+            $0.stageSlotWait = nil
             $0.clearProgress()
             $0.statusText = CoreL10n.text(
                 en: "Cancelling…", zhHans: "正在取消…", zhHant: "正在取消…"
@@ -3105,6 +3159,7 @@ public final class PipelineRunner {
 
     /// Apple Translation (and an on-device planner) cost nothing; an LLM service does.
     public nonisolated static func translationCostsMoney(_ settings: AppSettings) -> Bool {
+        if settings.usesOnDeviceSubtitlePipeline { return false }
         if settings.effectiveTranslationConfig.engine.requiresCloudConfiguration { return true }
         return settings.smartTranslationPromptsEnabled
             && settings.effectiveSummaryConfig.engine.requiresCloudConfiguration

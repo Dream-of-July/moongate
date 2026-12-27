@@ -40,6 +40,15 @@ final class LibraryProjectionTests: XCTestCase {
         XCTAssertEqual(tag.map(\.id), [item.id])
     }
 
+    func testB5F1TagFilterDistinguishesAccentsButSearchDoesNot() {
+        let plain = makeItem(title: "Cafe", state: .completed, tags: ["Cafe"], timestamp: 1)
+        let accented = makeItem(title: "Café", state: .completed, tags: ["Café"], timestamp: 2)
+        let library = LibraryEnvelope(items: [plain, accented])
+        XCTAssertEqual(LibraryProjection.items(in: library, filter: .tag("cafe")).map(\.id), [plain.id])
+        XCTAssertEqual(LibraryProjection.items(in: library, filter: .tag("CAFÉ")).map(\.id), [accented.id])
+        XCTAssertEqual(Set(LibraryProjection.items(in: library, searchQuery: "cafe").map(\.id)), [plain.id, accented.id])
+    }
+
     func testLargeLibraryRemainsSearchableAndReturnsOneRecordPerLibraryItem() {
         let items = (0 ..< 1_000).map { index in
             makeItem(

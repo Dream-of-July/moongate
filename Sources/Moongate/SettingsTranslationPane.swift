@@ -8,8 +8,12 @@ import MoongateCore
 
 /// 设置里的「翻译服务」只有这几种选择。更细的引擎区分由 App 自己决定，不让人去选。
 enum SettingsTranslationProvider: String, CaseIterable, Identifiable {
+    /// 在这台 Mac 上已确认可用的翻译里选，从不调用 API。
+    case automatic
     /// 这台 Mac 自带的系统翻译，不需要账号。
     case apple
+    /// 这台 Mac 上的 Apple Intelligence 模型，不需要账号。
+    case appleIntelligence
     /// 使用 Anthropic 接口的 API 服务。
     case anthropic
     /// 使用 OpenAI 接口的 API 服务。
@@ -17,23 +21,43 @@ enum SettingsTranslationProvider: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    /// 设置里列出的服务。系统翻译在本 App 支持的每个系统上都有，所以总在其中。
-    static let offered: [SettingsTranslationProvider] = [.apple, .anthropic, .openAI]
+    /// 设置里列出的服务。本机的几种总在其中：能不能用由下面那行状态如实说明。
+    static let offered: [SettingsTranslationProvider] = [.automatic, .apple, .appleIntelligence, .anthropic, .openAI]
 
     var localizationKey: String {
         switch self {
+        case .automatic: return L.Settings.translationProviderAutomatic
         case .apple: return L.Settings.translationProviderApple
+        case .appleIntelligence: return L.Settings.translationProviderAppleIntelligence
         case .anthropic: return L.Settings.translationProviderAnthropic
         case .openAI: return L.Settings.translationProviderOpenAI
         }
     }
 
-    /// API 服务对应的引擎；系统翻译没有。
+    /// API 服务对应的引擎；本机的几种没有。
     var apiEngine: TranslationEngine? {
         switch self {
-        case .apple: return nil
+        case .automatic, .apple, .appleIntelligence: return nil
         case .anthropic: return .anthropicCompatible
         case .openAI: return .openAICompatible
+        }
+    }
+
+    /// 本机翻译对应的路线；API 服务没有。
+    var localPreference: SubtitleTranslationPreference? {
+        switch self {
+        case .automatic: return .automatic
+        case .apple: return .system
+        case .appleIntelligence: return .appleIntelligence
+        case .anthropic, .openAI: return nil
+        }
+    }
+
+    init(localPreference: SubtitleTranslationPreference) {
+        switch localPreference {
+        case .automatic: self = .automatic
+        case .appleIntelligence: self = .appleIntelligence
+        case .system, .configuredAPI: self = .apple
         }
     }
 
@@ -79,7 +103,7 @@ extension SettingsView {
             } label: {
                 Label(localizer.t(L.Settings.translationService), systemImage: "character.bubble")
             }
-            if selectedTranslationProvider == .apple {
+            if selectedTranslationProvider.apiEngine == nil {
                 appleTranslationStatusRow
             } else {
                 primaryServiceEditor
@@ -88,15 +112,14 @@ extension SettingsView {
         } header: {
             Text(localizer.t(L.Settings.translationSection))
         } footer: {
-            // 系统翻译不用说明（选项名已经写着「本机」）；API 服务说一句密钥存在哪里。
-            if selectedTranslationProvider != .apple {
+            // 本机翻译不用说明（选项名已经写着「本机」）；「自动」说清它不会用 API，API 服务说一句密钥存在哪里。
+            if selectedTranslationProvider == .automatic {
+                Text(localizer.t(L.Settings.translationAutomaticFooter))
+            } else if selectedTranslationProvider.apiEngine != nil {
                 Text(localizer.t(L.Settings.translationServiceFooter))
             }
         }
     }
-
-    /// 选「系统翻译」时写入的引擎，与欢迎页一致。已保存的其他系统引擎不会被改写。
-    static let preferredSystemTranslationEngine: TranslationEngine = .appleTranslationLowLatency
 
     var offeredTranslationProviders: [SettingsTranslationProvider] { SettingsTranslationProvider.offered }
 
@@ -120,7 +143,9 @@ extension SettingsView {
 
     var selectedTranslationProvider: SettingsTranslationProvider {
         let effectiveEngine: TranslationEngine = draft.effectiveTranslationConfig.engine
-        guard effectiveEngine.requiresCloudConfiguration else { return .apple }
+        guard effectiveEngine.requiresCloudConfiguration else {
+            return SettingsTranslationProvider(localPreference: draft.subtitleTranslationPreference)
+        }
         let primaryEngine: TranslationEngine = primaryServiceSlot == .translation
             ? draft.translationEngine
             : draft.aiEngine
@@ -139,6 +164,7 @@ extension SettingsView {
     func selectTranslationProvider(_ provider: SettingsTranslationProvider) {
         guard provider != selectedTranslationProvider else { return }
         if let engine = provider.apiEngine {
+            draft.localSubtitleSelection = nil
             if primaryServiceSlot == .translation {
                 setEngine(engine, for: .translation)
             } else if !draft.translationEngine.requiresCloudConfiguration,
@@ -157,10 +183,9 @@ extension SettingsView {
                     draft.translationFollowsDefault = true
                 }
             }
-        } else {
-            // 系统翻译只接管字幕翻译。已保存的 API 服务原样保留，总结等功能继续用它。
-            draft.translationEngine = Self.preferredSystemTranslationEngine
-            draft.translationFollowsDefault = false
+        } else if let preference = provider.localPreference {
+            // 本机翻译只接管字幕翻译。已保存的 API 服务原样保留，总结等功能继续用它。
+            draft.selectSubtitleTranslation(preference)
         }
         refreshDraftRuntimeReadiness()
     }
@@ -224,7 +249,8 @@ extension SettingsView {
             resetToken: "main." + draft.aiEngine.rawValue,
             // 检查连接只针对正在编辑的这一组，不会用到另外两组的地址或密钥。
             settingsForRequest: { requestSettings(for: .main) },
-            commitDraft: commitDraftImmediately
+            commitDraft: commitDraftImmediately,
+            commitDraftOnFocusLoss: commitDraftOnNavigation
         )
     }
 
@@ -237,7 +263,8 @@ extension SettingsView {
             baseURLPrompt: baseURLPrompt(for: draft.translationEngine),
             resetToken: "translation." + draft.translationEngine.rawValue,
             settingsForRequest: { requestSettings(for: .translation) },
-            commitDraft: commitDraftImmediately
+            commitDraft: commitDraftImmediately,
+            commitDraftOnFocusLoss: commitDraftOnNavigation
         )
     }
 
@@ -418,13 +445,20 @@ extension SettingsView {
             // 「自动（推荐）」已经说明什么时候不用改，不再另写一行。
             Text(localizer.t(L.Settings.defaultSourceLanguage))
         }
-        Toggle(isOn: $draft.smartTranslationPromptsEnabled) {
-            Text(localizer.t(L.Settings.smartTranslationPrompts))
-            Text(localizer.t(summaryCanGenerateText
-                ? L.Settings.translationPlanningHelp
-                : L.Settings.translationPlanningNeedsService))
+        if usesTranslationPlanning {
+            Toggle(isOn: $draft.smartTranslationPromptsEnabled) {
+                Text(localizer.t(L.Settings.smartTranslationPrompts))
+                Text(localizer.t(summaryCanGenerateText
+                    ? L.Settings.translationPlanningHelp
+                    : L.Settings.translationPlanningNeedsService))
+            }
+            .disabled(!summaryCanGenerateText && !draft.smartTranslationPromptsEnabled)
         }
-        .disabled(!summaryCanGenerateText && !draft.smartTranslationPromptsEnabled)
+    }
+
+    /// 「自动」和 Apple Intelligence 只在本机逐句翻译，从不用翻译规划；开关留着原来的值。
+    private var usesTranslationPlanning: Bool {
+        ![.automatic, .appleIntelligence].contains(draft.subtitleTranslationPreference)
     }
 
     /// 翻译规划和内容总结都要能生成文本的服务；系统翻译做不到。
@@ -447,12 +481,12 @@ extension SettingsView {
     }
 
     private var showsSeparateTranslationNotice: Bool {
-        selectedTranslationProvider != .apple && primaryServiceSlot == .main && hasSeparateTranslationService
+        selectedTranslationProvider.apiEngine != nil && primaryServiceSlot == .main && hasSeparateTranslationService
     }
 
     /// 只在翻译规划开着时才有意义：它是唯一用到这组服务的地方。
     private var showsSeparateSummaryNotice: Bool {
-        !draft.summaryFollowsDefault && draft.smartTranslationPromptsEnabled
+        !draft.summaryFollowsDefault && draft.smartTranslationPromptsEnabled && usesTranslationPlanning
     }
 
     @ViewBuilder

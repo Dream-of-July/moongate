@@ -30,6 +30,8 @@ public protocol RemoteHostSource: AnyObject, Sendable {
     func previewAdd(_ request: AddRequest, device: PairedDevice) async throws -> AddPreview
     func add(_ request: AddRequest, device: PairedDevice) async throws -> AddReply
     func control(_ request: ControlRequest, device: PairedDevice) async throws
+    func remove(_ request: RemoveItemRequest, device: PairedDevice, check: @escaping PairingCheck) async throws -> RemoveItemReply
+    func upload(_ upload: VideoUpload, device: PairedDevice) async throws -> UploadReply
     /// The current state of one task, for the checks the handler makes
     /// before passing a control on.
     func task(id: String) async -> RemoteTask?
@@ -45,6 +47,14 @@ public protocol RemoteHostSource: AnyObject, Sendable {
 public typealias ReprocessApproval = @Sendable (_ paidSteps: [AddPreview.PaidStep], _ service: String?) throws -> Void
 
 extension RemoteHostSource {
+    public func remove(_ request: RemoveItemRequest, device: PairedDevice, check: @escaping PairingCheck) async throws -> RemoveItemReply {
+        throw RemoteFailure(.unsupported, "这台 Mac 还不支持移除视频")
+    }
+
+    public func upload(_ upload: VideoUpload, device: PairedDevice) async throws -> UploadReply {
+        throw RemoteFailure(.unsupported, "这台 Mac 还不支持接收视频")
+    }
+
     public func minutes(itemID: String, action: SummaryAction, device: PairedDevice) async throws -> SummaryState {
         throw RemoteFailure(.unsupported, "请更新 Mac 上的月之门")
     }
@@ -94,10 +104,12 @@ public enum RemoteReply: Sendable {
 public final class RemoteRequestHandler: Sendable {
     public let source: RemoteHostSource
     public let gate: PairingGate
+    private let receipts: MutationReceipts
 
-    public init(source: RemoteHostSource, gate: PairingGate) {
+    public init(source: RemoteHostSource, gate: PairingGate, receiptDirectory: URL? = nil) {
         self.source = source
         self.gate = gate
+        receipts = MutationReceipts(directory: receiptDirectory)
     }
 
     public func handle(_ request: RemoteRequest, from deviceID: String) async -> RemoteReply {
@@ -158,6 +170,11 @@ public final class RemoteRequestHandler: Sendable {
             guard data.count <= RemoteProtocol.maxFrameBytes else {
                 throw RemoteFailure(.outOfRange, "这份总结包含的图片较多，请在 Mac 上查看")
             }
+            // The read awaits stock library work. Do not disclose a saved
+            // archive if this pairing was removed or replaced in the meantime.
+            guard gate.pairedDevices.contains(where: { $0.id == deviceID && $0.pairedAt == device.pairedAt }) else {
+                throw RemoteFailure(.notPaired, "这台手机还没和 Mac 配对")
+            }
             return .json(data)
 
         case let .subtitles(itemID):
@@ -186,11 +203,15 @@ public final class RemoteRequestHandler: Sendable {
 
         case let .previewAdd(add):
             try require(.add)
-            return try json(try await source.previewAdd(try validated(add), device: device))
+            let input = try validated(add)
+            var preview = try await source.previewAdd(input.request, device: device)
+            preview.rejected += input.rejected
+            return try json(preview)
 
         case let .add(add):
             try require(.add)
-            let add = try validated(add)
+            let input = try validated(add)
+            let add = input.request
             // Never trust the phone's flag alone: ask what would be paid now,
             // with the Mac's settings at this moment.
             let preview = try await source.previewAdd(add, device: device)
@@ -200,7 +221,9 @@ public final class RemoteRequestHandler: Sendable {
             if !add.covers(preview) {
                 throw RemoteFailure(.needsPaidConfirmation, "这次可能产生费用，需要在手机上单独确认")
             }
-            return try json(try await source.add(add, device: device))
+            var reply = try await source.add(add, device: device)
+            reply.rejected += input.rejected
+            return try json(reply)
 
         case let .control(control):
             try require(.control)
@@ -236,6 +259,29 @@ public final class RemoteRequestHandler: Sendable {
             try await source.control(control, device: device)
             return try json(task)
 
+        case .upload:
+            try require(.upload)
+            throw RemoteFailure(.badRequest, "请使用视频上传通道")
+
+        case let .removeItem(request):
+            try require(.removeItem)
+            _ = try validated(itemID: request.itemID)
+            guard !request.itemID.contains("/"), !request.itemID.contains("\\") else {
+                throw RemoteFailure(.badRequest, "请提供资料库项目编号")
+            }
+            let check = pairingCheck(device)
+            do {
+                let result = try await receipts.remove(request, device: device) { [source] in
+                    try check()
+                    return try await source.remove(request, device: device, check: check)
+                }
+                try check()
+                return try json(result)
+            } catch {
+                try check()
+                throw error as? RemoteFailure ?? RemoteFailure(.hostError, "Mac 无法确认移除结果，请刷新资料库")
+            }
+
         case .unpair:
             gate.forget(deviceID)
             return try json(PairReply(hostName: source.hostName))
@@ -257,18 +303,62 @@ public final class RemoteRequestHandler: Sendable {
         }
     }
 
+    private func pairingCheck(_ device: PairedDevice) -> PairingCheck {
+        { [gate] in
+            try Task.checkCancellation()
+            guard gate.pairedDevices.contains(where: { $0.id == device.id && $0.pairedAt == device.pairedAt }) else {
+                throw RemoteFailure(.notPaired, "配对已失效，请重新配对")
+            }
+        }
+    }
+
+    public func handleUpload(
+        _ request: UploadRequest, from deviceID: String,
+        ready: @escaping @Sendable () async throws -> Void,
+        read: @escaping @Sendable (@escaping PairingCheck) async throws -> Data
+    ) async -> RemoteReply {
+        guard let device = gate.pairedDevices.first(where: { $0.id == deviceID }) else {
+            return .failure(RemoteFailure(.notPaired, "这台手机还没和 Mac 配对"))
+        }
+        let check = pairingCheck(device)
+        do {
+            try require(.upload)
+            let request = try request.validated()
+            let result = try await receipts.upload(request, device: device) { itemID in
+                try check()
+                let upload = VideoUpload(request: request, itemID: itemID, check: check, ready: ready, read: { try await read(check) })
+                return try await source.upload(upload, device: device)
+            }
+            try check()
+            return try json(result)
+        } catch {
+            if !gate.pairedDevices.contains(where: { $0.id == device.id && $0.pairedAt == device.pairedAt }) {
+                return .failure(RemoteFailure(.notPaired, "配对已失效，请重新配对"))
+            }
+            return .failure(error as? RemoteFailure ?? RemoteFailure(.hostError, "视频上传中断，请重新上传"))
+        }
+    }
+
     /// A new pass that would pay for something runs only when the phone
     /// showed those steps and the person said yes to them. Otherwise the
     /// failure names them, so the phone can ask.
     public static func approve(_ request: RemoteReprocessRequest, paidSteps: [AddPreview.PaidStep], service: String?) throws {
-        guard !request.covers(steps: paidSteps, service: service) else { return }
+        try approve(paidSteps: paidSteps, service: service, confirmed: request.paidStepsConfirmed,
+                    confirmedSteps: request.confirmedPaidSteps, confirmedService: request.confirmedPaidService)
+    }
+
+    static func approve(paidSteps: [AddPreview.PaidStep], service: String?, confirmed: Bool,
+                        confirmedSteps: [AddPreview.PaidStep], confirmedService: String?) throws {
+        guard !paidSteps.isEmpty else { return }
         let message: String
-        if !request.paidStepsConfirmed {
+        if !confirmed {
             message = "这次可能产生费用，需要在手机上单独确认"
-        } else if !Set(paidSteps).isSubset(of: Set(request.confirmedPaidSteps)) {
+        } else if !Set(paidSteps).isSubset(of: Set(confirmedSteps)) {
             message = "会产生费用的步骤变了，请在手机上重新确认"
-        } else {
+        } else if let service, service != confirmedService {
             message = "用到的服务换了，请在手机上重新确认"
+        } else {
+            return
         }
         throw RemoteFailure(.needsPaidConfirmation, message, paidSteps: paidSteps, paidService: service)
     }
@@ -301,20 +391,25 @@ public final class RemoteRequestHandler: Sendable {
         }
     }
 
-    /// http(s) links only, at most 50, trimmed and de-duplicated in order.
-    func validated(_ request: AddRequest) throws -> AddRequest {
-        var seen = Set<String>(), links: [String] = []
+    /// http(s) links only, at most 50 admitted for processing. Keep a
+    /// reason for input the existing normalisation would have dropped.
+    private func validated(_ request: AddRequest) throws -> (request: AddRequest, rejected: [Rejection]) {
+        var seen = Set<String>(), links: [String] = [], rejected: [Rejection] = []
         for raw in request.links {
             let link = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard seen.insert(link).inserted else { continue }
             guard let url = URL(string: link), let scheme = url.scheme?.lowercased(),
-                  scheme == "http" || scheme == "https", url.host?.isEmpty == false else { continue }
-            if seen.insert(link).inserted { links.append(link) }
+                  scheme == "http" || scheme == "https", url.host?.isEmpty == false else {
+                rejected.append(Rejection(link: link, reason: "不是可添加的网页链接"))
+                continue
+            }
+            links.append(link)
         }
         guard !links.isEmpty else { throw RemoteFailure(.badRequest, "没有可以添加的链接") }
         guard links.count <= 50 else { throw RemoteFailure(.badRequest, "一次最多添加 50 个链接") }
         var out = request
         out.links = links
-        return out
+        return (out, rejected)
     }
 
     private func validated(itemID: String) throws -> String {

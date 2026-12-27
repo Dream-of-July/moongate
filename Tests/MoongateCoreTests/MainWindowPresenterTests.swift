@@ -1,5 +1,5 @@
 import AppKit
-import AVKit
+import AVFoundation
 import XCTest
 @testable import Moongate
 
@@ -176,7 +176,7 @@ final class MainWindowPresenterTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let session = PlaybackSession(defaults: defaults)
         session.setVideo(URL(fileURLWithPath: "/nonexistent.mp4"), hasBurnedSubtitles: false)
-        let view = AVPlayerView()
+        let view = PlayerSurfaceView(frame: .zero)
         view.player = session.player
         NativeVideoPlayer.Coordinator().handle(UUID(), in: view, onHandled: { _ in })
         let player = try XCTUnwrap(view.player)

@@ -5,6 +5,8 @@ import MoongateCore
 /// reason. Nil while there is something to show, or before the library has
 /// been read.
 enum BrowseEmptyState: Equatable {
+    case searching(String)
+    case incompleteSearch
     /// The search matches nothing.
     case search(String)
     /// The sidebar choice matches nothing in a library that has videos.
@@ -23,14 +25,23 @@ enum BrowseEmptyState: Equatable {
         destination: LibraryWorkspaceModel.SidebarDestination,
         isLibraryEmpty: Bool,
         accessProblem: LibraryWorkspaceModel.AccessProblem?,
-        unreadableItemCount: Int
+        unreadableItemCount: Int,
+        subtitleSearchStatus: SubtitleSearchIndex.Status = .complete
     ) -> BrowseEmptyState? {
         guard isLoaded, !hasCards else { return nil }
+        if isLibraryEmpty {
+            if let accessProblem { return .cannotOpen(accessProblem) }
+            if unreadableItemCount > 0 { return .unreadable(count: unreadableItemCount) }
+        }
         let search = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !search.isEmpty { return .search(search) }
+        if !search.isEmpty {
+            switch subtitleSearchStatus {
+            case .searching: return .searching(search)
+            case .incomplete: return .incompleteSearch
+            case .complete, .idle: return .search(search)
+            }
+        }
         if !isLibraryEmpty { return .filter(destination) }
-        if let accessProblem { return .cannotOpen(accessProblem) }
-        if unreadableItemCount > 0 { return .unreadable(count: unreadableItemCount) }
         return .emptyLibrary
     }
 
@@ -38,6 +49,12 @@ enum BrowseEmptyState: Equatable {
     /// videos. The home page already searches all of them.
     static func offersSearchInAll(destination: LibraryWorkspaceModel.SidebarDestination) -> Bool {
         destination != .all && destination != .home
+    }
+
+    /// With real cards, keep the query results visible and put a partial
+    /// subtitle failure in the notice bar instead of an empty-state overlay.
+    static func showsIncompleteSearchNotice(hasCards: Bool, status: SubtitleSearchIndex.Status) -> Bool {
+        hasCards && status == .incomplete
     }
 
     /// A sidebar choice other than All offers the way back to all videos.

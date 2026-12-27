@@ -1,79 +1,28 @@
 import Foundation
-#if canImport(Translation)
-import Translation
-#endif
-#if canImport(MoongateCore)
 import MoongateCore
-#endif
 
 struct AppleRuntimeReadinessEvaluator: TranslationRuntimeReadinessEvaluating {
+    var runtime: SubtitleTranslationRuntime = .installed(lowLatency: true)
+
     func readiness(for request: TranslationRuntimeReadinessRequest) async -> TranslationReadiness {
-        switch request.engine {
-        case .anthropicCompatible, .openAICompatible:
-            return request.fallbackReadiness
-        case .appleTranslationLowLatency:
-            return await appleTranslationReadiness(for: request)
+        guard !request.engine.requiresCloudConfiguration else { return request.fallbackReadiness }
+        guard let pair = request.context.subtitlePair else {
+            let missingTarget = request.context.targetLanguage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return .init(issues: [.init(kind: missingTarget ? .unsupportedLanguagePair : .needsRuntimeVerification,
+                                       message: CoreL10n.language.subtitleRouteLanguage.unknownPair)])
         }
-    }
-
-    private func appleTranslationReadiness(
-        for request: TranslationRuntimeReadinessRequest
-    ) async -> TranslationReadiness {
-        #if canImport(Translation)
-        guard #available(macOS 26.0, iOS 26.0, *) else {
-            return TranslationReadiness(issues: [
-                TranslationReadinessIssue(
-                    kind: .needsRuntimeVerification,
-                    message: CoreL10n.t(L.Core.appleTranslationUnsupportedOS)
-                )
-            ])
+        let evidence = await runtime.readiness(pair)
+        switch SubtitleTranslationPolicy.resolve(request.preference, pair: pair, readiness: evidence) {
+        case .unchanged, .local: return .ready
+        case .configuredAPIRequiresAuthorization: return request.fallbackReadiness
+        case let .unavailable(issue):
+            let kind: TranslationReadinessIssue.Kind
+            switch issue {
+            case .explicit(_, .needsLanguageDownload), .automatic(.needsLanguageDownload, _): kind = .needsLanguageDownload
+            case .explicit(_, .unsupportedPair): kind = .unsupportedLanguagePair
+            default: kind = .needsRuntimeVerification
+            }
+            return .init(issues: [.init(kind: kind, message: CoreL10n.language.subtitleRouteLanguage.failure(issue))])
         }
-        guard let source = request.context.sourceLanguage.flatMap(language(from:)) else {
-            return TranslationReadiness(issues: [
-                TranslationReadinessIssue(
-                    kind: .needsRuntimeVerification,
-                    message: CoreL10n.t(L.Core.appleTranslationNeedsSourceLanguage)
-                )
-            ])
-        }
-        guard let target = language(from: request.context.targetLanguage) else {
-            return TranslationReadiness(issues: [
-                TranslationReadinessIssue(kind: .unsupportedLanguagePair)
-            ])
-        }
-        let availability = LanguageAvailability()
-        let status = await availability.status(from: source, to: target)
-
-        switch status {
-        case .installed:
-            return .ready
-        case .supported:
-            return TranslationReadiness(issues: [
-                TranslationReadinessIssue(
-                    kind: .needsLanguageDownload,
-                    message: CoreL10n.t(L.Core.appleTranslationNeedsLanguageDownload)
-                )
-            ])
-        case .unsupported:
-            return TranslationReadiness(issues: [
-                CoreL10n.issue(.unsupportedLanguagePair)
-            ])
-        @unknown default:
-            return request.fallbackReadiness
-        }
-        #else
-        return TranslationReadiness(issues: [
-            TranslationReadinessIssue(
-                kind: .needsRuntimeVerification,
-                message: CoreL10n.t(L.Core.appleTranslationFrameworkMissing)
-            )
-        ])
-        #endif
-    }
-
-    private func language(from identifier: String) -> Locale.Language? {
-        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        return Locale.Language(identifier: trimmed)
     }
 }

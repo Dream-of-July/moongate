@@ -72,7 +72,7 @@ struct ControlsActivity {
 @Observable @MainActor final class PlayerReading {
     enum Page: Identifiable {
         case transcript(RemoteSubtitles)
-        case summary(RemoteSubtitles?, PlayerSummaryCaptionRoute?)
+        case summary(RemoteSubtitles?, PlayerSummaryCaptionRoute?, SummaryArchiveSelection)
 
         var id: String {
             switch self {
@@ -84,9 +84,10 @@ struct ControlsActivity {
 
     var page: Page?
 
-    func showSummary(on controller: PlayerController) {
+    func showSummary(on controller: PlayerController, model: AppModel) {
         let track = controller.hasFullTranscript ? controller.subtitles : nil
-        page = .summary(track, PlayerSummaryCaptionRoute(controller, track: track))
+        page = .summary(track, PlayerSummaryCaptionRoute(controller, track: track),
+                        SummaryArchiveSelection(model: model, item: controller.item, playing: controller.file))
     }
 
     static func jump(to seconds: Double, on controller: PlayerController) {
@@ -331,8 +332,8 @@ private struct PlayerPage: View {
                     }
             }
             .presentationBackground(Color.black)
-        case let .summary(subtitles, route):
-            PhoneSummaryPage(item: controller.item, subtitles: subtitles, media: controller.summaryMedia,
+        case let .summary(subtitles, route, selection):
+            PhoneSummaryPage(item: controller.item, archiveSelection: selection, subtitles: subtitles, media: controller.summaryMedia,
                              currentExportTrack: { controller.hasFullTranscript ? controller.subtitles : nil }, play: jump,
                              pictureCaptionControl: route.map { route in
                 SummaryPictureCaptionControl(
@@ -353,7 +354,7 @@ private struct PlayerPage: View {
     private func pictureCaptionDestination(
         _ cue: RemoteSummary.CueReference, route: PlayerSummaryCaptionRoute
     ) -> Double? {
-        guard summaryOwnerMounted, case let .summary(_, activeRoute)? = reading.page,
+        guard summaryOwnerMounted, case let .summary(_, activeRoute, _)? = reading.page,
               activeRoute === route else { return nil }
         return route.destination(cue, on: controller)
     }

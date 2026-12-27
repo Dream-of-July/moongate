@@ -1,4 +1,4 @@
-import AVKit
+import AVFoundation
 import MoongateCore
 import MoongateMobileCore
 import XCTest
@@ -40,7 +40,7 @@ final class MainWindowTests: XCTestCase {
     func testThePlayerPlaysAnExplicitRequestExactlyOnce() throws {
         let (session, defaults, suite) = playerSession()
         defer { defaults.removePersistentDomain(forName: suite) }
-        let view = AVPlayerView()
+        let view = PlayerSurfaceView(frame: .zero)
         let coordinator = NativeVideoPlayer.Coordinator()
         let url = URL(fileURLWithPath: "/nonexistent.mp4")
         let request = UUID()
@@ -70,7 +70,7 @@ final class MainWindowTests: XCTestCase {
     func testThePlayerStopsWhenItsViewGoesAway() throws {
         let (session, defaults, suite) = playerSession()
         defer { defaults.removePersistentDomain(forName: suite) }
-        let view = AVPlayerView()
+        let view = PlayerSurfaceView(frame: .zero)
         let coordinator = NativeVideoPlayer.Coordinator()
         session.setVideo(URL(fileURLWithPath: "/nonexistent.mp4"), hasBurnedSubtitles: false)
         let player = try XCTUnwrap(session.player)

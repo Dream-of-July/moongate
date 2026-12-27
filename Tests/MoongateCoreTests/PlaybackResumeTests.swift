@@ -1,5 +1,5 @@
 import AppKit
-import AVKit
+import AVFoundation
 import MoongateCore
 import MoongateMobileCore
 import XCTest
@@ -408,6 +408,29 @@ final class PlaybackResumeSessionTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(session.player).rate, 1)
     }
 
+    func testScrubbingSupersedesResumeAndLateStartupCompletion() throws {
+        leftAt(90)
+        let (session, clock) = makeSession()
+        var startup: (@MainActor (Bool) -> Void)?
+        session.startSeeker = { _, _, done in startup = done }
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.startPlayback()
+        session.itemBecameReady(duration: 600)
+        XCTAssertNotNil(startup)
+        session.scrubSeeker = { _, seconds, _, done in
+            clock.time = seconds
+            done(true)
+        }
+        session.scrub(15)
+        startup?(true)
+        XCTAssertNil(session.resumeNotice)
+        session.endScrub(30)
+        XCTAssertEqual(clock.time, 30)
+        XCTAssertEqual(session.player?.rate, 1)
+        session.savePosition(commits: true)
+        XCTAssertEqual(store.position(for: itemID)?.seconds, 30)
+    }
+
     func testASkipBeforeTheResumePointIsReachedGoesFromThere() throws {
         leftAt(90)
         let (session, _) = makeSession()
@@ -480,7 +503,7 @@ final class PlaybackResumeSessionTests: XCTestCase {
         leftAt(90)
         let (session, clock) = makeSession()
         session.setVideo(url, hasBurnedSubtitles: false)
-        let view = AVPlayerView()
+        let view = PlayerSurfaceView(frame: .zero)
         view.player = session.player
         let coordinator = NativeVideoPlayer.Coordinator()
         coordinator.session = session
@@ -489,6 +512,18 @@ final class PlaybackResumeSessionTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(session.player).rate, 1)
         session.itemBecameReady(duration: 600)
         XCTAssertEqual(clock.seeks, [], "Stays at the beginning")
+        XCTAssertNil(session.resumeNotice)
+    }
+
+    func testSubtitleMatchOverridesStoredResumeWithOneSeekAtReadiness() {
+        leftAt(90)
+        let (session, clock) = makeSession()
+        session.setVideo(url, hasBurnedSubtitles: false)
+        session.startPlaybackAtSubtitleMatch(42.5, ifCurrent: { true })
+        XCTAssertEqual(clock.seeks, [])
+        session.itemBecameReady(duration: 600)
+        session.itemBecameReady(duration: 600)
+        XCTAssertEqual(clock.seeks, [42.5])
         XCTAssertNil(session.resumeNotice)
     }
 

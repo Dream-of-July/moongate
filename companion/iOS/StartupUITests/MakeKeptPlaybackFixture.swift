@@ -5,7 +5,12 @@ import Foundation
 
 // Host-side synthetic fixture only; not a member of any app or UI-test target.
 private enum FixtureError: Error { case setup, encode, end, unexpectedMedia }
-private let width = 320, height = 180, fps: Int32 = 24, duration = 36
+private let width = 320, height = 180
+/// `transcript` as a second argument: a longer clip with a bilingual
+/// transcript, for the tests of reading along.
+private let withTranscript = CommandLine.arguments.dropFirst(2).first == "transcript"
+private let fps: Int32 = withTranscript ? 8 : 24
+private let duration = withTranscript ? 180 : 59
 private let epoch: Double = 1_735_689_600
 
 private struct KeptVideo: Encodable {
@@ -36,13 +41,32 @@ private struct KeptVideo: Encodable {
         let state = State.ready
         let files: [File]
         struct SubtitleTrack: Encodable { let originalLanguage: String?; let targetLanguage: String? }
-        let subtitleTracks: [SubtitleTrack] = []
+        let subtitleTracks: [SubtitleTrack] = withTranscript ? [.init(originalLanguage: "en", targetLanguage: "zh-Hans")] : []
         let hasScreenText = false
+    }
+    struct Subtitles: Encodable {
+        struct Cue: Encodable { let start: Double; let end: Double; let original: String; let translation: String }
+        let originalLanguage = "en"
+        let targetLanguage = "zh-Hans"
+        let cues: [Cue]
     }
     let item: Item
     let file: File
+    let subtitles: Subtitles?
     let fileName = "fixture.mp4"
     let savedAt = epoch // RemoteJSON uses secondsSince1970.
+}
+
+/// A cue every two seconds, each numbered, every sixth long enough to wrap.
+private func numberedCues() -> KeptVideo.Subtitles {
+    .init(cues: (0..<duration / 2).map { index in
+        let long = index % 6 == 5
+        return .init(
+            start: Double(index * 2), end: Double(index * 2) + 1.8,
+            original: "Line \(index)" + (long ? " goes on for a good while so that it has to wrap over several lines of the page" : " of the clip"),
+            translation: "第 \(index) 句" + (long ? "，这一句特意写得很长，好让它在竖屏的字幕稿里折成好几行来检查位置" : "字幕")
+        )
+    })
 }
 
 private func bars(_ order: [Int]) throws -> CVPixelBuffer {
@@ -99,7 +123,8 @@ private func generate(in output: URL) throws {
             Thread.sleep(forTimeInterval: 0.005)
         }
         // Pause at 2–9 seconds, then each +10 lands well inside its own phase.
-        let picture = frame < 252 ? early : frame < 492 ? middle : late
+        let second = Double(frame) / Double(fps)
+        let picture = second < 10.5 ? early : second < 20.5 ? middle : late
         guard writer.status == .writing, ProcessInfo.processInfo.systemUptime < deadline,
               adaptor.append(picture, withPresentationTime: CMTime(value: Int64(frame), timescale: fps)) else {
             writer.cancelWriting()
@@ -126,11 +151,11 @@ private func generate(in output: URL) throws {
     let item = KeptVideo.Item(duration: Double(duration), files: [file])
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
-    try encoder.encode(KeptVideo(item: item, file: file)).write(to: record, options: .withoutOverwriting)
+    try encoder.encode(KeptVideo(item: item, file: file, subtitles: withTranscript ? numberedCues() : nil)).write(to: record, options: .withoutOverwriting)
 }
 
 do {
-    guard CommandLine.arguments.count == 2 else { throw FixtureError.setup }
+    guard CommandLine.arguments.count == (withTranscript ? 3 : 2) else { throw FixtureError.setup }
     try generate(in: URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true))
 } catch {
     FileHandle.standardError.write(Data("Could not generate the bounded synthetic playback clip: \(error)\n".utf8))

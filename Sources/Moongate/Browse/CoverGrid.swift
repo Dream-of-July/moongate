@@ -11,6 +11,9 @@ struct CoverGrid: NSViewRepresentable {
     /// The narrowest a cover may be; Command-Plus and Command-Minus change it.
     var minimumWidth: CGFloat = CoverCell.minimumWidth
     let open: (UUID) -> Void
+    /// What the library search found in each video's subtitles.
+    var matches: [UUID: SubtitleSearchMatch] = [:]
+    var openMatch: (SubtitleSearchMatch) -> Void = { _ in }
     let remove: () -> Void
     let paste: () -> Void
     /// Files for Quick Look.
@@ -71,8 +74,10 @@ struct CoverGrid: NSViewRepresentable {
             let localizer = grid.localizer
             source = NSCollectionViewDiffableDataSource(collectionView: collection) { [weak self] view, path, id in
                 let item = view.makeItem(withIdentifier: CoverItem.identifier, for: path)
-                if let item = item as? CoverItem, let card = self?.cards[id] {
-                    item.show(card, localizer: localizer)
+                if let self, let item = item as? CoverItem, let card = self.cards[id] {
+                    item.show(card, match: self.grid.matches[id], localizer: localizer) { [weak self] in
+                        self?.grid.openMatch($0)
+                    }
                 }
                 return item
             }
@@ -107,7 +112,9 @@ struct CoverGrid: NSViewRepresentable {
             for case let item as CoverItem in collection.visibleItems() {
                 guard let path = collection.indexPath(for: item), let id = source.itemIdentifier(for: path),
                       let card = cards[id] else { continue }
-                item.show(card, localizer: grid.localizer)
+                item.show(card, match: grid.matches[id], localizer: grid.localizer) { [weak self] in
+                    self?.grid.openMatch($0)
+                }
             }
             applySelection()
         }
@@ -166,6 +173,12 @@ extension CoverGrid.Coordinator: CoverCollectionActions {
     func openSelection() {
         guard grid.selection.count == 1, let id = grid.selection.first else { return NSSound.beep() }
         grid.open(id)
+    }
+
+    func openSelectedMatch() {
+        guard grid.selection.count == 1, let id = grid.selection.first,
+              let match = grid.matches[id] else { return NSSound.beep() }
+        grid.openMatch(match)
     }
 
     func typeSelect(_ characters: String) -> Bool {
@@ -249,6 +262,8 @@ final class CoverLayout: NSCollectionViewFlowLayout {
 protocol CoverCollectionActions: AnyObject {
     func openItem(at path: IndexPath)
     func openSelection()
+    /// Plays the selected video from the subtitle line the search found.
+    func openSelectedMatch()
     /// Handles typed characters as a search; false when they are not one.
     func typeSelect(_ characters: String) -> Bool
     func cancelTypeSelect()
@@ -286,6 +301,8 @@ final class CoverCollectionView: NSCollectionView {
         case ([], .carriageReturn?), ([], .enter?), (.command, .downArrow?):
             // A held key opens or removes once, not again with every repeat.
             if !event.isARepeat { actions?.openSelection() }
+        case (.option, .carriageReturn?), (.option, .enter?):
+            if !event.isARepeat { actions?.openSelectedMatch() }
         case ([], .delete?), ([], .deleteForward?), ([], .backspace?), (.command, .delete?), (.command, .backspace?):
             if !event.isARepeat { actions?.removeSelection() }
         case (.command, nil) where ["=", "+"].contains(event.charactersIgnoringModifiers),
@@ -351,8 +368,10 @@ final class CoverCollectionView: NSCollectionView {
 final class CoverItem: NSCollectionViewItem {
     static let identifier = NSUserInterfaceItemIdentifier("cover")
     private var card: ItemCard?
+    private var match: SubtitleSearchMatch?
+    private var openMatch: (SubtitleSearchMatch) -> Void = { _ in }
     private var localizer: Localizer?
-    private var shown: (card: ItemCard, isSelected: Bool, isEmphasized: Bool)?
+    private var shown: (card: ItemCard, match: SubtitleSearchMatch?, isSelected: Bool, isEmphasized: Bool)?
 
     override func loadView() { view = CoverItemView() }
 
@@ -360,8 +379,13 @@ final class CoverItem: NSCollectionViewItem {
 
     override var highlightState: NSCollectionViewItem.HighlightState { didSet { refresh() } }
 
-    func show(_ card: ItemCard, localizer: Localizer) {
+    func show(
+        _ card: ItemCard, match: SubtitleSearchMatch? = nil, localizer: Localizer,
+        openMatch: @escaping (SubtitleSearchMatch) -> Void = { _ in }
+    ) {
         self.card = card
+        self.match = match
+        self.openMatch = openMatch
         self.localizer = localizer
         refresh()
     }
@@ -369,22 +393,37 @@ final class CoverItem: NSCollectionViewItem {
     override func prepareForReuse() {
         super.prepareForReuse()
         card = nil
+        match = nil
     }
 
     func refresh() {
         guard let card, let localizer else { return }
         let looksSelected = isSelected ? highlightState != .forDeselection : highlightState == .forSelection
         let isEmphasized = collectionView.map { $0.window?.firstResponder === $0 } ?? false
-        if let shown, shown == (card, looksSelected, isEmphasized) { return }
-        shown = (card, looksSelected, isEmphasized)
+        if let shown, shown == (card, match, looksSelected, isEmphasized) { return }
+        shown = (card, match, looksSelected, isEmphasized)
         // The SwiftUI cell is hidden from VoiceOver; the item speaks for it.
         view.setAccessibilityLabel(BrowseAccessibility.coverLabel(card))
         view.setAccessibilityValue(BrowseAccessibility.coverValue(card, localizer: localizer))
         view.setAccessibilitySelected(looksSelected)
+        // Pressing the item resumes the video; the found line is its action.
+        view.setAccessibilityCustomActions(match.map { match in
+            [NSAccessibilityCustomAction(name: match.accessibilityLabel(localizer: localizer)) { [weak self] in
+                self?.openMatch(match)
+                return true
+            }]
+        } ?? [])
         let cell = AnyView(
-            CoverCell(card: card, isSelected: looksSelected, isEmphasized: isEmphasized)
-                .environmentObject(localizer)
+            CoverCell(
+                card: card, isSelected: looksSelected, isEmphasized: isEmphasized, match: match,
+                openMatch: { [weak self] in self?.openMatch($0) },
+                matchFrameChanged: { [weak self] frame in
+                    (self?.view.subviews.first as? CoverHostingView)?.matchFrame = frame
+                }
+            )
+            .environmentObject(localizer)
         )
+        if match == nil { (view.subviews.first as? CoverHostingView)?.matchFrame = nil }
         if let host = view.subviews.first as? CoverHostingView {
             host.rootView = cell
         } else {
@@ -423,10 +462,18 @@ final class CoverItemView: NSView {
     }
 }
 
-/// Lets the collection view handle every click, drag and menu, and leaves
-/// VoiceOver to the item around it.
+/// Lets the collection view handle every click, drag and menu except a click
+/// on the found subtitle line, and leaves VoiceOver to the item around it.
 private final class CoverHostingView: NSHostingView<AnyView> {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    /// The found line, in this view's own (flipped) coordinates.
+    var matchFrame: CGRect?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let matchFrame, matchFrame.contains(convert(point, from: superview)),
+              NSApp.currentEvent.map({ $0.type != .rightMouseDown && !$0.modifierFlags.contains(.control) }) ?? true
+        else { return nil }
+        return super.hitTest(point)
+    }
     override func isAccessibilityElement() -> Bool { false }
     override func accessibilityChildren() -> [Any]? { [] }
 }

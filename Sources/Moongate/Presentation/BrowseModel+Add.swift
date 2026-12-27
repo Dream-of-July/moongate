@@ -156,8 +156,7 @@ struct AddOptions: Equatable {
 
 // MARK: Popover
 
-/// One opening of the add popover. A new one is made every time; what it
-/// shows comes from its own remembered options.
+/// One add draft, which the native file picker can temporarily hide.
 @MainActor
 @Observable
 final class AddPopoverModel {
@@ -183,6 +182,8 @@ final class AddPopoverModel {
     let importRecognition: SubtitleSourceKind?
 
     var linkText: String
+    /// A per-draft choice, not a default for the next add popover.
+    var saveVideo = true
     /// Links that came with the popover are shown, not edited, so number keys
     /// pick a choice straight away.
     var isEditingLinks: Bool
@@ -395,6 +396,15 @@ final class AddQueue {
         /// changed meanwhile (for example the daily check updated it during the read).
         var componentVersions: [ManagedComponentID: String] = [:]
 
+        /// Link reads have no elapsed fraction; waiting links are not working.
+        var toolbarTask: ToolbarTaskBadge.Lane? {
+            switch state {
+            case .waiting: .waiting
+            case .preparingComponents, .resolving, .updatingComponents: .working(nil)
+            case .failed: nil
+            }
+        }
+
         /// Why the link could not be read, or nil while it waits or is read.
         var failure: NewDownloadIssue? {
             if case .failed(let issue) = state { return issue }
@@ -516,28 +526,46 @@ final class AddQueue {
         }
     }
 
-    func add(_ links: [String], configuration: QueuedProcessingConfiguration, now: Date = Date()) {
+    enum Admission: Equatable { case added, retried, alreadyQueued, pendingResolution }
+
+    struct ActiveIntake {
+        var links: Set<String> = []
+        var includesUntrackedJobs = false
+    }
+
+    /// Reports intake, not download success. A matching live job can only be
+    /// identified by the original link, not by what the downloader resolved.
+    @discardableResult
+    func add(
+        _ links: [String], configuration: QueuedProcessingConfiguration, now: Date = Date(),
+        active: ActiveIntake = ActiveIntake()
+    ) -> [(link: String, admission: Admission)] {
         // Links from the last run come first, so adding never writes over them.
         restorePending()
-        for link in links {
+        let result: [(link: String, admission: Admission)] = links.map { link in
+            if active.links.contains(link) { return (link, .alreadyQueued) }
+            var admission = Admission.added
             if let index = entries.firstIndex(where: { $0.link == link }) {
                 // Already waiting or being read: once is enough. A failed one
                 // is tried again with the new choice.
-                guard case .failed = entries[index].state else { continue }
+                guard case .failed = entries[index].state else { return (link, .alreadyQueued) }
                 entries.remove(at: index)
+                admission = .retried
             }
             entries.insert(
                 Entry(id: UUID(), link: link, configuration: configuration, addedAt: now, state: .waiting),
                 at: 0
             )
+            return (link, active.includesUntrackedJobs ? .pendingResolution : admission)
         }
         startReading()
+        return result
     }
 
     func entry(_ id: UUID) -> Entry? { entries.first { $0.id == id } }
 
-    /// Links waiting, being read or waiting for components: the task ring
-    /// counts them and its popover lists them, whatever the window shows.
+    /// Links waiting, being read or waiting for components: the task popover
+    /// lists them, whatever the window shows.
     var inFlight: [Entry] { entries.filter { $0.failure == nil } }
 
     /// Links that could not be read: Needs Attention lists them.
@@ -769,6 +797,10 @@ extension AddQueue {
             }
             return Self.card(for: entry, localizer: localizer, componentActivity: componentActivity)
         }
+    }
+
+    func visibleSelection(in cards: [ItemCard]) -> Set<UUID> {
+        selected.intersection(cards.map(\.id))
     }
 
     static func card(

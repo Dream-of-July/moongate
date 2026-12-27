@@ -1,4 +1,5 @@
 import Foundation
+@_exported import MoongateSubtitleTranslation
 
 /// 视频编码后端。决定烧录 / 转码时用硬件媒体引擎还是软件编码器。
 public enum EncodeBackend: String, Codable, Sendable, Equatable, CaseIterable {
@@ -510,17 +511,20 @@ public struct TranslationRuntimeReadinessRequest: Sendable, Equatable {
     public var context: TranslationContext
     public var isCloudConfigurationComplete: Bool
     public var fallbackReadiness: TranslationReadiness
+    public let preference: SubtitleTranslationPreference
 
     public init(
         engine: TranslationEngine,
         context: TranslationContext = TranslationContext(),
         isCloudConfigurationComplete: Bool,
-        fallbackReadiness: TranslationReadiness
+        fallbackReadiness: TranslationReadiness,
+        preference: SubtitleTranslationPreference? = nil
     ) {
         self.engine = engine
         self.context = context
         self.isCloudConfigurationComplete = isCloudConfigurationComplete
         self.fallbackReadiness = fallbackReadiness
+        self.preference = preference ?? (engine.requiresCloudConfiguration ? .configuredAPI : .system)
     }
 }
 

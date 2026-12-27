@@ -5,8 +5,17 @@ import Foundation
 /// Only enabled features are offered, requested or expected at handshake.
 public enum BetaFeatures {
     public static let videoSummary = false
+    // Reading an archive uses only the paired, authenticated .summary RPC.
+    // .minutes covers generation AND uploads. Without `videoSummary` no upload
+    // is sent or accepted; see `summaryRequests` for generation on the Mac.
     public static let capabilities = Set(HostCapability.allCases)
-        .subtracting(videoSummary ? [] : [.summary, .minutes])
+        .subtracting(videoSummary ? [] : [.minutes])
+    /// What the apps use: the set above, plus asking the Mac to generate one
+    /// saved summary after the person confirms its offer. A host has to opt
+    /// in (`AppLibrarySource.init(acceptsSummaryRequests:)`).
+    public static let summaryRequests = capabilities.union([.minutes])
+    // An older paired Mac can still play normally without serving saved summaries.
+    public static let expectedCapabilities = capabilities.subtracting(videoSummary ? [.removeItem, .upload] : [.summary, .removeItem, .upload])
 }
 
 /// Only a confirmed, one-use offer can contact the Mac's model. Receiving

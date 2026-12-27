@@ -8,7 +8,26 @@ import UniformTypeIdentifiers
 extension AppModel {
     /// Mac may already have a summary even if its transcript hasn't arrived yet.
     func offersSummary(for item: RemoteItem) -> Bool {
-        (can(.summary) || can(.minutes)) && summaryRoute(item) == .mac && !item.subtitleTracks.isEmpty
+        (can(.summary) || can(.minutes)) && summaryRoute(item) == .mac
+    }
+}
+
+/// Freeze the exact item, file and pairing when the person opens the reader.
+@MainActor
+struct SummaryArchiveSelection {
+    let hostID: String?
+    let generation: SaveToPhone.PairingGeneration?
+    let media: SavedSummaryLookup.Media?
+
+    init(model: AppModel, item: RemoteItem, playing: RemoteFile? = nil) {
+        hostID = model.pairing?.hostID
+        generation = hostID.flatMap { model.savePairingGeneration(for: $0) }
+        media = item.isStream ? nil : .init(item: item, playing: playing)
+    }
+
+    func currentGeneration(_ model: AppModel) -> SaveToPhone.PairingGeneration? {
+        guard let hostID, let generation, model.savePairingGeneration(for: hostID) == generation else { return nil }
+        return generation
     }
 }
 
@@ -18,10 +37,12 @@ struct SummaryPictureCaptionControl {
     let jump: @MainActor (RemoteSummary.CueReference) -> Void
 }
 
-/// Opening the reader only looks up an existing edition. A model request
-/// starts exclusively from the confirmation button and never from a view task.
+/// Opening the reader only looks up an existing edition, and picks up a job
+/// the person already confirmed. A model request starts exclusively from the
+/// confirmation button and never from a view task.
 struct PhoneSummaryPage: View {
     let item: RemoteItem
+    let archiveSelection: SummaryArchiveSelection
     /// Only a complete track can be sent. A web player's running fragments
     /// remain readable in the transcript, never as a full-video summary.
     let subtitles: RemoteSubtitles?
@@ -54,81 +75,73 @@ struct PhoneSummaryPage: View {
     @State private var showingExporter = false
     @State private var exportFailed = false
     @State private var exportIssue = ""
+    @State private var archive: (scope: ArchiveScope, contents: ArchiveContents)?
+    @State private var pairingAgain = false
+    @State private var macRequest = MacSummaryRequest()
+    /// The running question to the Mac, and the connection it went out on.
+    @State private var macTask: (task: Task<Void, Never>, connection: ObjectIdentifier?)?
 
+    // A late reply, a changed track or a different pairing must never become
+    // a result for the newly selected item. Keep UI and task on the same key.
+    private struct ArchiveScope: Equatable {
+        let itemID: String
+        let updatedAt: Date
+        let hostID: String?
+        let pairingGeneration: SaveToPhone.PairingGeneration?
+        let connection: ObjectIdentifier?
+        let ownerID: String?
+        let origin: SavedSummaryLookup.Origin?
+        let route: SummaryRoute
+        let mayRead: Bool
+        let pendingOnMac: Bool
+        let track: RemoteSubtitles?
+        let status: DownloadStore.MinutesStatus?
+        let retry: Int
+    }
+    private enum ArchiveContents {
+        case reference(RemoteSummary, source: String)
+        case missing(String)
+        /// The paired Mac has this video, its summary is not made yet.
+        case notMade
+        case waitingForMac
+        case notPaired
+        case tooLargeOnMac
+        case retry(String)
+    }
+    private var archiveOrigin: SavedSummaryLookup.Origin? {
+        guard archiveSelection.currentGeneration(model) != nil else { return nil }
+        let kept = model.downloads.download(item.id)
+        return .prove(host: archiveSelection.hostID, media: archiveSelection.media,
+                      listing: model.library?.items.first { $0.id == item.id },
+                      kept: kept?.file, storedHost: kept?.sourceHost)
+    }
+    private var archiveScope: ArchiveScope {
+        let generation = archiveSelection.currentGeneration(model)
+        return .init(itemID: item.id, updatedAt: item.updatedAt, hostID: archiveSelection.hostID,
+              pairingGeneration: generation, connection: model.client.map(ObjectIdentifier.init),
+              ownerID: generation == nil ? nil : model.summaryOwner(item), origin: archiveOrigin, route: route,
+              mayRead: generation != nil && model.can(.summary),
+              pendingOnMac: model.waitingForMacSummary(item.id), track: subtitles,
+              status: model.downloads.download(item.id)?.minutesStatus, retry: attempt)
+    }
+    private var currentArchive: ArchiveContents? {
+        guard let archive, archive.scope == archiveScope else { return nil }
+        return archive.contents
+    }
     private var route: SummaryRoute { model.summaryRoute(item) }
 
     var body: some View {
         NavigationStack {
-            Group {
-                if let result {
-                    let selected = readingTrack()
-                    let evidence = result.evidence(in: selected)
-                    SummaryReader(item: item, summary: result, evidence: evidence, hasSelectedTrack: selected != nil,
-                                  play: readerNavigation, canSeekCitation: canSeekCitation, offlineEdition: offlineEdition,
-                                  pictureCaptionControl: currentPictureCaptionControl(for: result, evidence: evidence))
-                } else if busyOnMac {
-                    VStack(spacing: 12) {
-                        ProgressView("Mac 正在生成总结…")
-                        Text("关闭后仍会继续").font(.footnote).foregroundStyle(.secondary)
-                    }
-                } else if waiting && route != .mac {
-                    ContentUnavailableView("等待 Mac 重连", systemImage: "laptopcomputer",
-                                           description: Text("Mac 可能仍在生成，重连后会自动检查。"))
-                } else if reading {
-                    ProgressView("正在读取总结…")
-                } else if generation != nil {
-                    VStack(spacing: 20) {
-                        ProgressView("正在生成总结…")
-                        Button("停止生成", role: .cancel) { stop() }
-                    }
-                } else if case let .offer(id, service, name, count) = macState, route == .mac {
-                    offer(service: service, name: name, count: count, mac: true) {
-                        guard let sourceHost, sourceHost == model.pairing?.hostID else { attempt += 1; return }
-                        model.markMacGeneration(item.id, host: sourceHost, started: true)
-                        waiting = true
-                        generation = Task {
-                            await requestMac(.generate(offer: id), host: sourceHost)
-                            if !Task.isCancelled {
-                                generation = nil
-                                if result == nil && route != .mac { attempt += 1 }
-                            }
-                        }
-                    }
-                } else if let subtitles, !subtitles.cues.isEmpty, route == .phone || route == .offlineCopy {
-                    if let approval {
-                        offer(service: approval.endpoint.origin, name: approval.endpoint.model,
-                              count: subtitles.cues.count, mac: false) {
-                            generate(subtitles, approval: approval)
-                        }
-                    } else {
-                        ContentUnavailableView {
-                            Label("选择 AI 服务", systemImage: "key")
-                        } description: {
-                            Text("在这台设备上添加 API 密钥。")
-                        } actions: { editor }
-                    }
-                } else {
-                    ContentUnavailableView {
-                        Label("暂时无法生成总结", systemImage: "text.document")
-                    } description: {
-                        Text(problem ?? "需要完整字幕才能生成总结。")
-                    } actions: {
-                        if model.offersSummary(for: item) { Button("重试") { attempt += 1 } }
-                    }
-                }
-            }
-            .navigationTitle("AI 总结")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if let result {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("存储总结", systemImage: "square.and.arrow.down") { prepareExport(result) }
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(role: .close) { stop(); dismiss() }
-                }
-            }
+            pageContent
+                .navigationTitle("AI 总结")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { pageToolbar }
+                // Held here, not in the button: a re-read must not close the
+                // scanner under the person.
+                .navigationDestination(isPresented: $pairingAgain) { PairingView() }
+        }
+        .onChange(of: model.pairing?.pairedAt) { _, paired in
+            if paired != nil { pairingAgain = false }
         }
         .fileExporter(isPresented: $showingExporter, document: exportDocument, contentType: .zip,
                       defaultFilename: "AI 总结") { outcome in
@@ -141,10 +154,341 @@ struct PhoneSummaryPage: View {
         .alert("无法存储总结", isPresented: $exportFailed) {} message: {
             Text(exportIssue)
         }
-        .task(id: attempt) { await readExisting() }
-        .onChange(of: route) { if generation == nil && result == nil { attempt += 1 } }
-        .onChange(of: model.pairing?.hostID) { if generation == nil && result == nil { attempt += 1 } }
-        .onDisappear { stop() }
+        .task(id: archiveScope) {
+            guard !BetaFeatures.videoSummary else { return }
+            let scope = archiveScope
+            let contents = await readArchive(scope)
+            if !Task.isCancelled, scope == archiveScope {
+                archive = (scope, contents)
+                archiveChanged(contents, scope: scope)
+            }
+        }
+        .onChange(of: macRequest.phase) { _, phase in
+            if phase == .finished { attempt += 1 }
+        }
+        .onChange(of: archiveSelection.currentGeneration(model) == nil) { _, changed in
+            if changed { dropMacRequest() }
+        }
+        .task(id: attempt) { if BetaFeatures.videoSummary { await readExisting() } }
+        .onChange(of: route) { if BetaFeatures.videoSummary && generation == nil && result == nil { attempt += 1 } }
+        .onChange(of: model.pairing?.hostID) { if BetaFeatures.videoSummary && generation == nil && result == nil { attempt += 1 } }
+        .onDisappear {
+            stop()
+            // The Mac carries on; opening the page again picks the job up.
+            dropMacRequest()
+        }
+    }
+
+    @ViewBuilder private var pageContent: some View {
+        if BetaFeatures.videoSummary {
+            if let result { experimentalReader(for: result) } else { generationStatus }
+        } else if case let .reference(value, source)? = currentArchive {
+            referenceReader(for: value, source: source)
+        } else {
+            archiveStatus
+        }
+    }
+
+    private func referenceReader(for summary: RemoteSummary, source: String) -> SummaryReader {
+        // A successful archive response and matching subtitles do not prove
+        // the currently mounted file. Do not attach any live player controls
+        // (including chapter times, picture hints or extractable citations).
+        SummaryReader(
+            item: item, summary: summary, evidence: nil, hasSelectedTrack: false,
+            play: nil, canSeekCitation: { _ in false }, archiveLabel: source, referenceOnly: true
+        )
+    }
+
+    private func experimentalReader(for summary: RemoteSummary) -> SummaryReader {
+        let selected = readingTrack()
+        let evidence = summary.evidence(in: selected)
+        return SummaryReader(
+            item: item, summary: summary, evidence: evidence, hasSelectedTrack: selected != nil,
+            play: readerNavigation, canSeekCitation: canSeekCitation, offlineEdition: offlineEdition,
+            pictureCaptionControl: currentPictureCaptionControl(for: summary, evidence: evidence)
+        )
+    }
+
+    @ToolbarContentBuilder private var pageToolbar: some ToolbarContent {
+        if BetaFeatures.videoSummary, let result {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("存储总结", systemImage: "square.and.arrow.down") { prepareExport(result) }
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button(role: .close) { stop(); dismiss() }
+        }
+    }
+
+    @ViewBuilder private var generationStatus: some View {
+        if busyOnMac {
+            VStack(spacing: 12) {
+                ProgressView("Mac 正在生成总结…")
+                Text("关闭后仍会继续").font(.footnote).foregroundStyle(.secondary)
+            }
+        } else if waiting && route != .mac {
+            ContentUnavailableView("等待 Mac 重连", systemImage: "laptopcomputer",
+                                   description: Text("Mac 可能仍在生成，重连后会自动检查。"))
+        } else if reading {
+            ProgressView("正在读取总结…")
+        } else if generation != nil {
+            VStack(spacing: 20) {
+                ProgressView("正在生成总结…")
+                Button("停止生成", role: .cancel) { stop() }
+            }
+        } else if case let .offer(id, service, name, count) = macState, route == .mac {
+            offer(service: service, name: name, count: count, mac: true) {
+                guard let sourceHost, sourceHost == model.pairing?.hostID else { attempt += 1; return }
+                model.markMacGeneration(item.id, host: sourceHost, started: true)
+                waiting = true
+                generation = Task {
+                    await requestMac(.generate(offer: id), host: sourceHost)
+                    if !Task.isCancelled {
+                        generation = nil
+                        if result == nil && route != .mac { attempt += 1 }
+                    }
+                }
+            }
+        } else if let subtitles, !subtitles.cues.isEmpty, route == .phone || route == .offlineCopy {
+            if let approval {
+                offer(service: approval.endpoint.origin, name: approval.endpoint.model,
+                      count: subtitles.cues.count, mac: false) {
+                    generate(subtitles, approval: approval)
+                }
+            } else {
+                ContentUnavailableView {
+                    Label("选择 AI 服务", systemImage: "key")
+                } description: {
+                    Text("在这台设备上添加 API 密钥。")
+                } actions: { editor }
+            }
+        } else {
+            ContentUnavailableView {
+                Label("暂时无法生成总结", systemImage: "text.document")
+            } description: {
+                Text(problem ?? "需要完整字幕才能生成总结。")
+            } actions: {
+                if model.offersSummary(for: item) { Button("重试") { attempt += 1 } }
+            }
+        }
+    }
+
+    /// Finished here means the Mac has it: the archive read that follows
+    /// decides what to show.
+    private var showsMacRequest: Bool {
+        guard route == .mac, archiveSelection.currentGeneration(model) != nil else { return false }
+        if macRequest.phase == .idle || macRequest.phase == .finished { return false }
+        return switch currentArchive {
+        case .none, .notMade: true
+        default: false
+        }
+    }
+
+    @ViewBuilder private var macRequestStatus: some View {
+        switch macRequest.phase {
+        case .offer(let ask):
+            offer(service: ask.service, name: ask.model, count: ask.lines, mac: true) { confirmOnMac(ask) }
+        case .starting, .working:
+            VStack(spacing: 12) {
+                ProgressView("Mac 正在生成总结…")
+                Text("关闭后仍会继续").font(.footnote).foregroundStyle(.secondary)
+            }
+        case .failed(.notPaired):
+            pairAgain
+        case .failed(let problem):
+            ContentUnavailableView {
+                Label("总结未生成", systemImage: "exclamationmark.circle")
+            } description: { Text(problem.message) } actions: {
+                Button("重试") { askMac() }
+            }
+        case .idle, .checking, .finished:
+            ProgressView("正在询问 Mac…")
+        }
+    }
+
+    /// The same page as 设置 → 连接 Mac. Nothing is unpaired from here.
+    private var pairAgain: some View {
+        ContentUnavailableView {
+            Label("需要重新配对", systemImage: "laptopcomputer.slash")
+        } description: {
+            Text(MacSummaryRequest.Problem.notPaired.message)
+        } actions: {
+            Button("重新配对") { pairingAgain = true }.primaryButton()
+        }
+    }
+
+    @ViewBuilder private var archiveStatus: some View {
+        if showsMacRequest { macRequestStatus } else { savedStatus }
+    }
+
+    @ViewBuilder private var savedStatus: some View {
+        switch currentArchive {
+        case .missing(let message):
+            ContentUnavailableView("暂无可读的总结", systemImage: "text.document", description: Text(message))
+        case .notMade where macRequest.phase == .finished:
+            ContentUnavailableView {
+                Label("未能读取总结", systemImage: "text.document")
+            } description: { Text("Mac 已处理完，但总结暂时读不到。") } actions: { Button("重试") { attempt += 1 } }
+        case .notMade:
+            ContentUnavailableView {
+                Label("暂无可读的总结", systemImage: "text.document")
+            } description: { Text("可以让 Mac 生成一份。") } actions: {
+                Button("生成") { askMac() }.primaryButton()
+            }
+        case .waitingForMac:
+            ContentUnavailableView("等待 Mac 重连", systemImage: "laptopcomputer",
+                                   description: Text("Mac 可能仍在生成，重连后会自动检查。"))
+        case .notPaired:
+            pairAgain
+        case .tooLargeOnMac:
+            ContentUnavailableView("请在 Mac 上查看总结", systemImage: "laptopcomputer",
+                                   description: Text("这份总结太大，无法在 iPhone 上打开。"))
+        case .retry(let message):
+            ContentUnavailableView {
+                Label("未能读取总结", systemImage: "wifi.exclamationmark")
+            } description: { Text(message) } actions: { Button("重试") { attempt += 1 } }
+        case .none, .reference:
+            ProgressView("正在读取总结…")
+        }
+    }
+
+    // MARK: Asking the Mac
+
+    /// What the archive read found decides whether an earlier yes still
+    /// needs following. A readable summary always wins.
+    private func archiveChanged(_ contents: ArchiveContents, scope: ArchiveScope) {
+        guard let host = scope.hostID, scope.pairingGeneration != nil else { return dropMacRequest() }
+        switch contents {
+        case .reference:
+            dropMacRequest()
+            if scope.route == .mac, scope.pendingOnMac { model.macSummaryMemory(item.id, host: host).write(nil) }
+        case .notMade where scope.pendingOnMac:
+            switch macRequest.phase {
+            case .checking, .starting, .working:
+                // Still waiting for its answer on this same connection.
+                if macTask?.connection == scope.connection { return }
+            case .idle, .offer, .finished, .failed: break
+            }
+            runMac { await $0.resume(memory: $1, send: $2) }
+        default: break
+        }
+    }
+
+    private func askMac() {
+        runMac { await $0.prepare(memory: $1, send: $2) }
+    }
+
+    private func confirmOnMac(_ offer: MacSummaryRequest.Offer) {
+        // A second tap must not cancel the first one's request.
+        guard macRequest.phase == .offer(offer), macTask == nil else { return }
+        runMac { await $0.confirm(offer, memory: $1, send: $2) }
+    }
+
+    private func runMac(
+        _ body: @escaping @MainActor (MacSummaryRequest, MacSummaryRequest.Memory, @escaping MacSummaryRequest.Send) async -> Void
+    ) {
+        guard let host = archiveSelection.hostID, let generation = archiveSelection.currentGeneration(model),
+              let origin = archiveOrigin, model.can(.minutes) else { return }
+        let memory = model.macSummaryMemory(item.id, host: host)
+        let connection = model.client.map(ObjectIdentifier.init)
+        // The same pairing and the same file as when the page opened, before
+        // the question and again before its answer counts.
+        func unchanged() throws {
+            guard archiveSelection.currentGeneration(model) == generation, archiveOrigin == origin else { throw CancellationError() }
+        }
+        macTask?.task.cancel()
+        let task = Task { @MainActor in
+            await body(macRequest, memory) { action in
+                try unchanged()
+                let state = try await model.summaryState(item.id, action: action, hostID: host)
+                try unchanged()
+                return state
+            }
+            if !Task.isCancelled { macTask = nil }
+        }
+        macTask = (task, connection)
+    }
+
+    private func dropMacRequest() {
+        macTask?.task.cancel()
+        macTask = nil
+        macRequest.reset()
+    }
+
+    /// No provider, keychain, generation, upload, or sync. Only a paired Mac
+    /// that owns and lists this item may be asked for its already saved edition.
+    private func readArchive(_ scope: ArchiveScope) async -> ArchiveContents {
+        if scope.hostID != nil, scope.pairingGeneration == nil,
+           scope.route == .mac || scope.route == .offlineCopy {
+            return .missing("配对已更改，请重新打开总结。")
+        }
+        // The Mac let this phone go, here or before the page opened.
+        let letGo = !item.isStream && model.pairing == nil && (scope.hostID != nil || model.wasForgotten)
+        let revision = try? scope.track?.summaryRevision()
+        let local: (RemoteSummary, SavedSummaryLookup.Copy)?
+        if let track = scope.track, !track.cues.isEmpty, let revision,
+           let owner = scope.ownerID, let saved = model.downloads.minutes(scope.itemID),
+           owner == saved.hostID, saved.revision == revision,
+           saved.result.sourceRevision == nil || saved.result.sourceRevision == revision {
+            let state: SavedSummaryLookup.Copy = switch scope.status {
+            case .synced: .synced
+            case .conflict: .conflict
+            case .changed: .changed
+            default: .unsynced
+            }
+            local = (saved.result, state)
+        } else if let track = scope.track, !track.cues.isEmpty,
+                  scope.route == .phone || scope.route == .offlineCopy,
+                  let cached = PhoneMinutes.cached(item: item, subtitles: track),
+                  cached.sourceRevision == nil || cached.sourceRevision == revision {
+            local = (cached, .phone)
+        } else { local = nil }
+
+        do {
+            let selection = try await SavedSummaryLookup.resolve(
+                route: scope.route, mayRead: scope.mayRead, local: local, selectedRevision: revision, originVerified: scope.origin != nil
+            ) {
+                guard let host = scope.hostID, let generation = scope.pairingGeneration,
+                      archiveSelection.currentGeneration(model) == generation,
+                      model.summaryRoute(item) == .mac, let owner = scope.origin, archiveOrigin == owner else { throw CancellationError() }
+                let client = try model.connectedClient(for: scope.itemID)
+                guard client.hostID == host else { throw CancellationError() }
+                let value: RemoteSummary = try await client.call(.summary(itemID: scope.itemID), timeout: 45)
+                try Task.checkCancellation()
+                guard client === model.client, archiveSelection.currentGeneration(model) == generation,
+                      model.summaryRoute(item) == .mac, archiveOrigin == owner else { throw CancellationError() }
+                return value
+            }
+            switch selection {
+            case .reference(let value, let source):
+                let label = switch source {
+                case .mac: "Mac 存档"
+                case .legacyMac: "Mac 存档 · 字幕版本未核实"
+                case .local(.phone), .local(.synced): "本机存档"
+                case .local(.unsynced): "本机存档 · 尚未同步"
+                case .local(.conflict): "本机存档 · 与 Mac 版本冲突"
+                case .local(.changed): "本机存档 · Mac 字幕已更改"
+                case .connectionFallback: "未能连接 Mac，显示本机存档"
+                case .differentMacFile: "来源文件不同，显示本机存档"
+                case .unlinkedMacEdition: "Mac 存档 · 与当前字幕不同"
+                case .differentMacTrack: "Mac 字幕版本不同，显示本机存档"
+                }
+                return .reference(value, source: label)
+            case .noLocal: return letGo ? .notPaired : .missing("本机没有已保存的总结。")
+            case .reconnect:
+                if letGo { return .notPaired }
+                return scope.pendingOnMac ? .waitingForMac
+                    : .missing("Mac 未连接。连接后可查看或生成总结。")
+            case .unsupported: return .missing("当前连接的 Mac 不支持读取已保存的总结。")
+            case .differentItem: return .missing("无法确认是同一份视频，请重新打开总结。")
+            case .noRemote:
+                return model.can(.minutes) ? .notMade
+                    : .missing("Mac 上没有这条视频的总结。更新 Mac 上的月之门后，可从这里生成。")
+            case .tooLargeOnMac: return .tooLargeOnMac
+            case .notPaired: return .notPaired
+            case .retry: return .retry("请检查与 Mac 的连接，然后重试。")
+            }
+        } catch { return .retry("连接已更改，请重试。") }
     }
 
     private func readingTrack() -> RemoteSubtitles? { currentReadingTrack?() }
@@ -183,6 +527,7 @@ struct PhoneSummaryPage: View {
     }
 
     private func prepareExport(_ summary: RemoteSummary) {
+        guard BetaFeatures.videoSummary else { return }
         do {
             let snapshot = try SummaryMarkdown(title: item.title, summary: summary, selectedTrack: currentExportTrack())
             exportDocument = SummaryFileExport(snapshot: snapshot)
@@ -213,7 +558,7 @@ struct PhoneSummaryPage: View {
                 Text(item.title).font(.title2.bold())
                 Label(mac ? "Mac · \(name)" : "本机 · \(name)", systemImage: mac ? "laptopcomputer" : "iphone")
                     .font(.headline)
-                Text("将标题和 \(count) 条字幕发送至 \(service)，可能产生费用。")
+                Text("将标题和 \(count) 条字幕文字发送至 \(service)，可能产生费用。")
                     .foregroundStyle(.secondary)
                 if !mac, route == .offlineCopy, model.summaryOwner(item) != nil {
                     Text("Mac 已离线，重连后自动同步总结。").font(.footnote).foregroundStyle(.secondary)
@@ -352,23 +697,6 @@ struct PhoneSummaryPage: View {
     }
 }
 
-
-private extension SummaryState.Issue {
-    var message: String {
-        switch self {
-        case .settings: "请在 Mac 设置中检查 AI 服务和密钥。"
-        case .subtitles: "Mac 上还没有完整字幕。"
-        case .changed: "字幕或服务已更改，请重新确认。"
-        case .format: "总结格式有误，请检查 Mac 上的模型。"
-        case .image: "Mac 无法截取画面，请检查视频和 FFmpeg。"
-        case .failed: "生成失败，请检查 Mac 上的服务和网络。"
-        case .conflict: "Mac 已有总结，请重新读取。"
-        case .busy: "Mac 正在处理这份总结，请稍后再试。"
-        case .tooLarge: "总结过大，请在 Mac 上查看。"
-        }
-    }
-}
-
 private struct SummaryReader: View {
     let item: RemoteItem
     let summary: RemoteSummary
@@ -377,7 +705,9 @@ private struct SummaryReader: View {
     let play: (@MainActor (RemoteSummary.ReadingJump) -> Void)?
     let canSeekCitation: @MainActor (RemoteSummary.CueReference) -> Bool
     var offlineEdition = false
+    var archiveLabel: String? = nil
     var pictureCaptionControl: SummaryPictureCaptionControl? = nil
+    var referenceOnly = false
     @Environment(AppModel.self) private var model
 
     @ViewBuilder private var syncNote: some View {
@@ -400,37 +730,46 @@ private struct SummaryReader: View {
 
     /// Some editions use the chapter leads as their overview and the title
     /// as a common root. Show those branches once, as the timed chapter map.
-    private var chapterMapOnly: Bool {
-        summary.relations.map(\.to) == summary.chapters.map(\.title)
-            && summary.relations.allSatisfy { $0.label.isEmpty && $0.from == String(item.title.prefix(60)) }
-    }
+    private var chapterMapOnly: Bool { summary.onlyRepeatsChapterTitles(videoTitle: item.title) }
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
-                Text(item.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Text(referenceOnly ? "已保存的总结" : item.title)
+                    .font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("添加于 \(item.addedAt.formatted(date: .abbreviated, time: .shortened))")
-                    Text("基于 \(summary.cueCount) 条字幕")
-                    if offlineEdition { syncNote }
+                    if referenceOnly {
+                        Text("仅供参考 · 未核实与当前视频对应")
+                        if let archiveLabel { Text(archiveLabel) }
+                    } else {
+                        Text("添加于 \(item.addedAt.formatted(date: .abbreviated, time: .shortened))")
+                        Text("基于 \(summary.cueCount) 条字幕")
+                        if offlineEdition { syncNote }
+                    }
                 }
                 .font(.footnote).foregroundStyle(.secondary)
                 if summary.overview != summary.chapters.map(\.lead).joined(separator: "\n") {
-                    Text(summary.overview).font(.title3).textSelection(.enabled)
+                    selectable(Text(summary.overview).font(.title3))
                 }
                 if !chapterMapOnly { SummaryRelations(edges: summary.relations, evidence: evidence) }
                 if summary.chapters.count > 1 {
                     Text("章节地图").font(.title3.bold()).accessibilityAddTraits(.isHeader)
-                    ForEach(summary.chapters.indices, id: \.self) { index in
-                        let chapter = summary.chapters[index]
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            jump(chapter.seconds, citing: chapter.evidence)
-                            Text(chapter.title).font(.headline)
+                    // Only one ForEach may number the lazy stack's own rows:
+                    // rows sharing an ID with another list were left blank.
+                    VStack(alignment: .leading, spacing: 18) {
+                        ForEach(summary.chapters.indices, id: \.self) { index in
+                            let chapter = summary.chapters[index]
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                jump(chapter.seconds, citing: chapter.evidence)
+                                Text(chapter.title).font(.headline)
+                            }
                         }
                     }
                 }
                 ForEach(summary.chapters.indices, id: \.self) { index in
-                    chapter(summary.chapters[index], evidence: evidence)
+                    VStack(alignment: .leading, spacing: 18) {
+                        chapter(summary.chapters[index], evidence: evidence)
+                    }
                 }
             }
             .frame(maxWidth: 680, alignment: .leading)
@@ -450,7 +789,7 @@ private struct SummaryReader: View {
             Text(summaryCitationLabel(cue)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
         if !chapter.lead.isEmpty {
-            Text(chapter.lead).font(.title3).textSelection(.enabled)
+            selectable(Text(chapter.lead).font(.title3))
         }
         if let picture = chapter.pictureReference(in: evidence), let image = UIImage(data: chapter.jpeg) {
             Image(uiImage: image).resizable().scaledToFit()
@@ -492,15 +831,14 @@ private struct SummaryReader: View {
                 }
                 if paragraph.kind == "代码" || paragraph.kind == "code" {
                     ScrollView(.horizontal) {
-                        Text(verbatim: paragraph.text)
+                        selectable(Text(verbatim: paragraph.text)
                             .font(.system(.callout, design: .monospaced))
-                            .fixedSize(horizontal: true, vertical: true)
-                            .textSelection(.enabled)
+                            .fixedSize(horizontal: true, vertical: true))
                             .padding(12)
                     }
                     .background(.quaternary, in: .rect(cornerRadius: 10))
                 } else {
-                    Text(paragraph.text).textSelection(.enabled).lineSpacing(4)
+                    selectable(Text(paragraph.text).lineSpacing(4))
                 }
             }
         }
@@ -512,15 +850,19 @@ private struct SummaryReader: View {
         case "example": "案例"
         case "question": "待解问题"
         case "suggestion": "总结者建议"
-        case "explanation": "讲者原意"
+        case "explanation": referenceOnly ? "解释" : "讲者原意"
         case "code": "代码"
         case "代码", "案例", "行动", "画面", "要点", "问题": kind
         default: "正文"
         }
     }
 
+    @ViewBuilder private func selectable<V: View>(_ content: V) -> some View {
+        if referenceOnly { content } else { content.textSelection(.enabled) }
+    }
+
     @ViewBuilder private func jump(_ seconds: Double, citing cue: RemoteSummary.CueReference?) -> some View {
-        if seconds.isFinite, seconds >= 0, seconds < Double(Int.max) {
+        if !referenceOnly, seconds.isFinite, seconds >= 0, seconds < Double(Int.max) {
             let navigation = RemoteSummary.ReadingJump.resolve(seconds, citing: cue, evidence: evidence)
             let stamp = Text(Format.clock(seconds)).font(.subheadline.monospacedDigit()).fixedSize()
             if let navigation, let play, cue.map({ canSeekCitation($0) }) ?? true {

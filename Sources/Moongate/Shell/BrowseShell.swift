@@ -23,8 +23,8 @@ struct BrowseShell: View {
     @State private var isDropTargeted = false
     /// Files from Finder are over the window; they are imported, not downloaded.
     @State private var isFileDropTargeted = false
-    /// The open add popover; a fresh one each time, so nothing is preselected.
-    @State private var addPopover: AddPopoverModel?
+    /// The add popover and its temporary native file picker.
+    @State private var addPresentation = AddPresentation()
     /// The home page is on for this window (`HomeSwitch`).
     private let homeEnabled = HomeSwitch.isOn
     /// Notices that arrived while a link was being read.
@@ -66,7 +66,8 @@ struct BrowseShell: View {
             .overlay(alignment: FeedbackGlass.alignment(on: browse.page)) {
                 FeedbackGlass(
                     workspace: workspace,
-                    dropHint: DropHint.current(isLinkTargeted: isDropTargeted, isFileTargeted: isFileDropTargeted)
+                    dropHint: DropHint.current(isLinkTargeted: isDropTargeted, isFileTargeted: isFileDropTargeted),
+                    offersImportReceipts: true
                 )
             }
         }
@@ -87,6 +88,7 @@ struct BrowseShell: View {
         .onPasteCommand(of: [.url, .utf8PlainText, .plainText]) { _ in pasteLinks() }
         .modifier(AddRequests(model: model, adds: adds, workspace: workspace, present: presentAdd(with:)))
         .onChange(of: workspace.sidebarDestination) {
+            adds.selected.formIntersection(visiblePendingSelection)
             browse.closeBrowsePage()
             clearSelectionOnHome(browse)
         }
@@ -94,6 +96,7 @@ struct BrowseShell: View {
             if open { browse.invalidateHomeKeyboardReturn() }
         }
         .onChange(of: workspace.searchText) {
+            adds.selected.formIntersection(visiblePendingSelection)
             browse.closeBrowsePage()
             // Clearing a search made from the home page brings the page back.
             clearSelectionOnHome(browse)
@@ -147,6 +150,13 @@ struct BrowseShell: View {
 
     /// File > Import Videos…: the system open panel, then the add popover.
     private func chooseVideosToImport() {
+        guard let owner = addPresentation.beginFilePicker() else { return }
+        // Let the toolbar popover close before attaching to the main window.
+        DispatchQueue.main.async { showImportPicker(ownedBy: owner) }
+    }
+
+    private func showImportPicker(ownedBy owner: UUID) {
+        guard addPresentation.ownsFilePicker(owner) else { return }
         let panel = NSOpenPanel()
         panel.title = localizer.t(L.Import.panelTitle)
         panel.prompt = localizer.t(L.Import.panelPrompt)
@@ -154,8 +164,9 @@ struct BrowseShell: View {
         panel.canChooseDirectories = false
         panel.allowedContentTypes = LocalVideoImport.openPanelTypes
         let handler: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK else { return }
-            presentImport(panel.urls)
+            let selection = response == .OK ? panel.urls : nil
+            // Restore the draft only after the native sheet gives up focus.
+            DispatchQueue.main.async { finishImportPicker(selection, ownedBy: owner) }
         }
         // The main window first: from ＋ the add popover, which held the
         // keyboard, may still be closing and would carry the panel away.
@@ -166,13 +177,28 @@ struct BrowseShell: View {
         }
     }
 
-    /// Files dropped or chosen: anything that is not a video is turned away
+    private func finishImportPicker(_ selection: [URL]?, ownedBy owner: UUID) {
+        let result = addPresentation.finishFilePicker(selection, ownedBy: owner, makeImport: makeImportPopover)
+        if let unreadable = result.unreadable {
+            workspace.showToast(localizer.t(L.Import.failed, unreadable.lastPathComponent), style: .warning)
+        } else {
+            workspace.rejectNonVideos(result.rejected)
+        }
+    }
+
+    private func makeImportPopover(_ videos: [URL]) -> AddPopoverModel {
+        AddPopoverModel(files: videos, recognition: workspace.importRecognition, settings: model.settings)
+    }
+
+    /// Files dropped: anything that is not a video is turned away
     /// in one line, and the videos wait in the add popover for a choice.
     private func presentImport(_ urls: [URL]) {
         let (videos, rejected) = LocalVideoImport.partition(urls)
         workspace.rejectNonVideos(rejected)
         guard !videos.isEmpty else { return }
-        addPopover = AddPopoverModel(files: videos, recognition: workspace.importRecognition, settings: model.settings)
+        if !addPresentation.offerPopover(makeImportPopover(videos), isFinderDrop: true), rejected.isEmpty {
+            workspace.showToast(localizer.t(L.Import.waitsForDraft))
+        }
     }
 
     private func receiveDroppedFiles(_ providers: [NSItemProvider]) -> Bool {
@@ -199,8 +225,22 @@ struct BrowseShell: View {
         adds.cards(in: workspace.sidebarDestination, searching: workspace.searchText, localizer: localizer)
     }
 
+    private var visiblePendingSelection: Set<UUID> {
+        adds.visibleSelection(in: addCards)
+    }
+
     private var addIsPresented: Binding<Bool> {
-        Binding(get: { addPopover != nil }, set: { if !$0 { addPopover = nil } })
+        let owner = addPresentation.owner
+        return Binding(
+            get: { addPresentation.owner == owner && addPresentation.isPopoverPresented },
+            set: { if !$0 { dismissAddPopover(ownedBy: owner) } }
+        )
+    }
+
+    private func dismissAddPopover(ownedBy owner: UUID) {
+        guard addPresentation.dismissPopover(ownedBy: owner) else { return }
+        // Do not present the next popover during the previous one's dismissal.
+        DispatchQueue.main.async { addPresentation.offerDeferredPopoverIfIdle() }
     }
 
     /// The home page selects nothing and its toolbar has no inspector button,
@@ -215,20 +255,17 @@ struct BrowseShell: View {
 
     @ViewBuilder
     private func addContent() -> some View {
-        if let addPopover {
+        if let addPopover = addPresentation.popover {
+            let owner = addPresentation.owner
             AddPopover(
                 popover: addPopover, adds: adds, model: model,
                 importFiles: { files, configuration in
                     workspace.importVideos(files, configuration: configuration)
                 },
-                chooseFiles: {
-                    self.addPopover = nil
-                    // Once the popover is gone, so the open panel
-                    // hangs from the window itself.
-                    DispatchQueue.main.async { chooseVideosToImport() }
-                },
-                addOnline: { links in try await workspace.addStreamLinks(links) }
-            ) { self.addPopover = nil }
+                chooseFiles: chooseVideosToImport,
+                addOnline: { links in try await workspace.addStreamLinks(links) },
+                receiveLinks: presentAdd(with:)
+            ) { dismissAddPopover(ownedBy: owner) }
                 .environmentObject(localizer)
         }
     }
@@ -237,19 +274,21 @@ struct BrowseShell: View {
     /// library's own "download again". Links come from `text`, or else from
     /// the clipboard. An open popover takes the new links instead.
     private func presentAdd(with text: String?) {
-        if let addPopover {
+        if let addPopover = addPresentation.popover, !addPresentation.isChoosingFiles,
+           !addPopover.isImportingFiles {
             // ⌘N again while it is open: new links on the clipboard join it.
             if let text = text ?? model.clipboardLinksForNewDownload() { addPopover.append(text) }
             return
         }
         let links = ViewModel.extractURLs(from: text ?? model.clipboardLinksForNewDownload() ?? "")
-        addPopover = AddPopoverModel(links: links, settings: model.settings)
+        addPresentation.offerPopover(AddPopoverModel(links: links, settings: model.settings))
     }
 
     /// The Video menu's commands for the one link card selected, the same as
     /// its context menu.
     private var pendingAddCommands: PendingAddCommands? {
-        guard browseHolder.selection.isEmpty, adds.selected.count == 1, let id = adds.selected.first,
+        let selected = visiblePendingSelection
+        guard browseHolder.selection.isEmpty, selected.count == 1, let id = selected.first,
               let entry = adds.entry(id) else { return nil }
         var retry: (() -> Void)?
         if case .failed(let issue) = entry.state, PendingAddFix.canRetry(issue) {
@@ -257,7 +296,10 @@ struct BrowseShell: View {
         }
         return PendingAddCommands(
             retry: retry,
-            remove: { adds.remove(id) },
+            remove: {
+                guard visiblePendingSelection.contains(id) else { return }
+                adds.remove(id)
+            },
             copyLink: {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(entry.link, forType: .string)
@@ -442,6 +484,8 @@ struct BrowseShell: View {
                 open: { id in
                     if let entry = adds.entry(id) { openPendingAdd(entry) } else { browse.activate(id) }
                 },
+                matches: workspace.subtitleMatches,
+                openMatch: { browse.openSubtitleMatch($0) },
                 remove: { trashSelected(browse) },
                 paste: pasteLinks,
                 fileURL: { adds.contains($0) ? nil : browse.fileURL(for: $0) },
@@ -467,16 +511,19 @@ struct BrowseShell: View {
                     guard let entry = adds.entry(id) else { return false }
                     openPendingAdd(entry)
                     return true
-                }
+                },
+                matches: workspace.subtitleMatches
             )
         }
     }
 
     private func subtitle(_ browse: BrowseModel) -> String {
-        LibrarySubtitleWording.subtitle(
+        let resultCount = workspace.projectedItems.count
+        if resultCount == 0, workspace.subtitleSearchStatus != .complete { return "" }
+        return LibrarySubtitleWording.subtitle(
             selectionCount: browse.selection.count,
             isSearching: !workspace.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            resultCount: browse.cards.count,
+            resultCount: resultCount,
             localizer: localizer
         )
     }
@@ -618,6 +665,11 @@ struct BrowseShell: View {
                 Button(localizer.t(L.Library.startAll)) { workspace.startAllWaitingTasks() }
             }
         } else {
+            if ids.count == 1, !showsHome, let id = ids.first, let match = workspace.subtitleMatches[id] {
+                Button(match.accessibilityLabel(localizer: localizer)) { browse.openSubtitleMatch(match) }
+                    .keyboardShortcut(.return, modifiers: .option)
+                Divider()
+            }
             BrowseItemMenu(
                 actions: browse.itemActions(for: ids),
                 componentsOutdated: { workspace.componentsAreOutdated(for: $0) },
@@ -644,7 +696,7 @@ struct BrowseShell: View {
     /// Delete: the selected videos are deleted after the Trash confirmation.
     /// Selected links that are still being added are simply dropped.
     private func trashSelected(_ browse: BrowseModel) {
-        let pending = adds.selected
+        let pending = visiblePendingSelection
         pending.forEach(adds.remove)
         if !browse.selection.isEmpty {
             browse.trashSelection { requestTrash($0) }
@@ -714,29 +766,47 @@ struct BrowseShell: View {
     }
 
     private var notices: some View {
-        LibraryNotices(
-            notSavingProblem: workspace.isLibraryEmpty ? nil : workspace.accessProblem,
-            updater: workspace.updater,
-            checkForUpdates: { workspace.checkForUpdates() },
-            retry: { workspace.retryOpeningLibrary() },
-            hasDamagedFile: workspace.damagedFileURL != nil,
-            // When nothing can be read the empty state already says so.
-            unreadableItemCount: emptyStateKind == .unreadable(count: workspace.unreadableItemCount)
-                ? 0 : workspace.unreadableItemCount,
-            restoreFromBackup: { workspace.presentBackups() },
-            dismissDamagedFile: { workspace.dismissDamagedFileNotice() }
-        )
+        VStack(spacing: 0) {
+            LibraryNotices(
+                notSavingProblem: workspace.isLibraryEmpty ? nil : workspace.accessProblem,
+                updater: workspace.updater,
+                checkForUpdates: { workspace.checkForUpdates() },
+                retry: { workspace.retryOpeningLibrary() },
+                hasDamagedFile: workspace.damagedFileURL != nil,
+                // When nothing can be read the empty state already says so.
+                unreadableItemCount: emptyStateKind == .unreadable(count: workspace.unreadableItemCount)
+                    ? 0 : workspace.unreadableItemCount,
+                restoreFromBackup: { workspace.presentBackups() },
+                dismissDamagedFile: { workspace.dismissDamagedFileNotice() }
+            )
+            if BrowseEmptyState.showsIncompleteSearchNotice(hasCards: hasLibraryCards, status: workspace.subtitleSearchStatus) {
+                HStack(spacing: Spacing.md) {
+                    Text(localizer.t(L.Library.subtitleSearchIncomplete))
+                    Spacer(minLength: 0)
+                    retrySubtitleSearchButton.controlSize(.small)
+                }
+                .padding(Spacing.lg)
+            }
+        }
+    }
+
+    private var hasLibraryCards: Bool { !workspace.projectedItems.isEmpty || !addCards.isEmpty }
+
+    private var retrySubtitleSearchButton: some View {
+        Button(localizer.t(L.Library.retrySubtitleSearch)) { workspace.retrySubtitleSearch() }
+            .accessibilityIdentifier("library.search.retry")
     }
 
     private var emptyStateKind: BrowseEmptyState? {
         BrowseEmptyState.decide(
             isLoaded: workspace.isLoaded,
-            hasCards: !workspace.projectedItems.isEmpty || !addCards.isEmpty,
+            hasCards: hasLibraryCards,
             searchText: workspace.searchText,
             destination: workspace.sidebarDestination,
             isLibraryEmpty: workspace.isLibraryEmpty,
             accessProblem: workspace.accessProblem,
-            unreadableItemCount: workspace.unreadableItemCount
+            unreadableItemCount: workspace.unreadableItemCount,
+            subtitleSearchStatus: workspace.subtitleSearchStatus
         )
     }
 
@@ -750,6 +820,19 @@ struct BrowseShell: View {
             // so a slow read does not look like an empty library.
             if !workspace.isLoaded {
                 DelayedProgressView(delay: DelayedProgressView.library)
+            }
+        case .searching(let query):
+            SubtitleSearchWaiting(
+                searching: localizer.t(L.Library.searchingSubtitles),
+                delayed: localizer.t(L.Library.subtitleSearchDelayed)
+            )
+            .id(query)
+            .allowsHitTesting(false)
+        case .incompleteSearch:
+            ContentUnavailableView {
+                Label(localizer.t(L.Library.subtitleSearchIncomplete), systemImage: "magnifyingglass")
+            } actions: {
+                retrySubtitleSearchButton
             }
         case .search(let text):
             if BrowseEmptyState.offersSearchInAll(destination: workspace.sidebarDestination) {
@@ -802,6 +885,29 @@ struct BrowseShell: View {
                 .buttonStyle(.bordered)
                 .controlSize(.large)
             }
+        }
+    }
+}
+
+/// A slow file read can stay in flight. Keep typing usable and replace the
+/// spinner with an honest status instead of pretending the search finished.
+private struct SubtitleSearchWaiting: View {
+    let searching: String
+    let delayed: String
+    @State private var isDelayed = false
+
+    var body: some View {
+        Group {
+            if isDelayed {
+                Text(delayed)
+            } else {
+                ProgressView(searching)
+            }
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            isDelayed = true
         }
     }
 }

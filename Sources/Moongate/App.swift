@@ -145,8 +145,11 @@ struct MoongateApp: App {
             PlayerWindowRoot(model: model, playerWindow: .shared)
                 .environmentObject(localizer)
         }
-        .windowStyle(.hiddenTitleBar)
+        .windowStyle(.titleBar)
         .windowResizability(.contentMinSize)
+        // As an auxiliary window, SwiftUI's default for this scene, the system
+        // refuses to take it out of full screen again.
+        .windowManagerRole(.principal)
         .restorationBehavior(.disabled)
         .defaultLaunchBehavior(.suppressed)
         .defaultWindowPlacement { _, context in

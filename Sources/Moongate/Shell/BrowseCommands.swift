@@ -389,7 +389,7 @@ struct PlaybackMenuItems: View {
         // The speeds of the system's playback bar, under its own names.
         Menu(localizer.t(L.Playback.speed)) {
             ForEach(AVPlaybackSpeed.systemDefaultSpeeds, id: \.rate) { speed in
-                Toggle(speed.localizedName, isOn: Binding(
+                Toggle(PlayerTransportText.speed(speed.rate), isOn: Binding(
                     get: { session?.speed == speed.rate },
                     set: { if $0 { session?.setSpeed(speed.rate) } }
                 ))

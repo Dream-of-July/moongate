@@ -20,17 +20,26 @@ final class AppRemoteBridge: RemoteAppBridge {
     private let workspace: LibraryWorkspaceModel
     private let adds: AddQueue
     private let defaults: UserDefaults
+    private let trash: @Sendable (URL) throws -> Void
     private var handler: (@MainActor (HostChange) -> Void)?
     private var subscriptions: Set<AnyCancellable> = []
     /// One time check per item: a phone that asks again while it runs (the
     /// player retries) waits for the same one.
     private var subtitleChecks: [UUID: Task<Void, Never>] = [:]
 
-    init(model: ViewModel, workspace: LibraryWorkspaceModel, adds: AddQueue, defaults: UserDefaults = .standard) {
+    convenience init(model: ViewModel, workspace: LibraryWorkspaceModel, adds: AddQueue, defaults: UserDefaults = .standard) {
+        self.init(model: model, workspace: workspace, adds: adds, defaults: defaults) {
+            _ = try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+        }
+    }
+
+    init(model: ViewModel, workspace: LibraryWorkspaceModel, adds: AddQueue, defaults: UserDefaults = .standard,
+         trash: @escaping @Sendable (URL) throws -> Void) {
         self.model = model
         self.workspace = workspace
         self.adds = adds
         self.defaults = defaults
+        self.trash = trash
     }
 
     var hostVersion: String { model.updater.currentVersion }
@@ -57,7 +66,13 @@ final class AppRemoteBridge: RemoteAppBridge {
                 return false
             }
         }
-        return await workspace.jobStore.claimOwnership()
+        guard await workspace.jobStore.claimOwnership() else { return false }
+        let roots = Set([ViewModel.appDownloadsDirectory, model.downloadsDirectory])
+        for root in roots { HostVideoUpload.cleanInterrupted(in: root) }
+        if workspace.accessProblem == nil, workspace.unreadableItemCount == 0, workspace.damagedFileURL == nil {
+            PendingPhoneUpload.recoverAll(workspace.store, items: workspace.envelope.items)
+        }
+        return true
     }
 
     // MARK: Changes
@@ -96,6 +111,88 @@ final class AppRemoteBridge: RemoteAppBridge {
     }
 
     // MARK: Library
+
+    func removeVideo(id: UUID, check: @escaping HostPairingCheck) async throws -> HostRemoval {
+        do {
+            try await workspace.trashFromPhone(id: id, check: check, trash: trash)
+            return .completed
+        } catch PhoneLibraryTrash.Problem.missing { return .missing }
+        catch PhoneLibraryTrash.Problem.busy { return .busy }
+        catch PhoneLibraryTrash.Problem.unsafe {
+            return .refused(.unclearOwnership)
+        } catch {
+            try check()
+            return .partialFailure(.partlyRemoved)
+        }
+    }
+
+    func prepareUpload(_ upload: HostVideoUpload) throws -> URL {
+        try upload.check()
+        guard workspace.isLoaded, workspace.accessProblem == nil else {
+            throw HostTransferFailure(.refused, HostReprocessRefusal.libraryUnavailable.message)
+        }
+        _ = try uploadConfiguration(upload)
+        return model.downloadsFolderForNewWork().folder.standardizedFileURL
+    }
+
+    /// Rebuild after transfer as the Mac's settings may have changed. Use
+    /// the local import popover's recognition policy and remembered options.
+    private func uploadConfiguration(_ upload: HostVideoUpload) throws -> QueuedProcessingConfiguration? {
+        guard upload.request.transcribe else { return nil }
+        model.hydrateCredentials()
+        let remembered = AddOptions.load(from: defaults, settings: model.settings)
+        guard let recognition = workspace.importRecognition else {
+            throw HostTransferFailure.recognitionNotSetUp
+        }
+        let choice: AddChoice = remembered.burnsIn ? .burnIn : .subtitleFile
+        guard var configuration = remembered.configuration(for: choice, settings: model.settings) else {
+            throw HostTransferFailure.cannotProcess
+        }
+        configuration.subtitleSourcePolicy = recognition == .cloudASR ? .cloudASR : .forceLocalASR
+        let run = plan(for: configuration)
+        let options = HostAddChoice(output: Self.output(choice), targetLanguage: remembered.targetLanguage,
+                                    screenText: remembered.screenText, glosses: remembered.glosses)
+        if let problem = PaidStepPlanner.problem(with: run, choice: options) {
+            throw HostTransferFailure(.refused, problem)
+        }
+        let paid = run.paidPlan
+        try upload.request.approve(paid.steps, service: paid.service)
+        return configuration
+    }
+
+    func importUpload(_ upload: HostVideoUpload, file: URL, root: URL) async throws -> HostUploadReply {
+        try upload.check()
+        guard workspace.accessProblem == nil, root == model.downloadsFolderForNewWork().folder.standardizedFileURL,
+              EmptyFolderCleanup.realPath(root.path) == root.path, EmptyFolderCleanup.realPath(file.path) == file.path,
+              EmptyFolderCleanup.isStrictlyInside(file.path, root.path) else {
+            throw HostTransferFailure.folderChanged
+        }
+        let configuration = try uploadConfiguration(upload)
+        let settings = model.settings
+        let name = upload.request.fileName as NSString
+        let pending = try PendingPhoneUpload(file: file, id: upload.itemID, root: root,
+                                             ext: name.pathExtension.lowercased(), byteCount: upload.request.byteCount)
+        try upload.check()
+        try pending.promote(file, store: workspace.store)
+        let taskID: UUID?
+        do {
+            taskID = try await LocalVideoImport.admit(
+                pending.destination, root: root, rootPath: DownloadsFolder.storedPath(for: root),
+                title: name.deletingPathExtension, itemID: upload.itemID, configuration: configuration,
+                settings: settings, store: workspace.store, queue: model.queue, check: upload.check
+            )
+        } catch {
+            // A failed rollback may still have a record. Keep its file.
+            if let saved = try? await workspace.store.load(), await workspace.store.unreadableItemCount == 0,
+               await workspace.store.damagedFileURL == nil {
+                pending.recover(workspace.store, items: saved.items)
+            }
+            throw error
+        }
+        pending.finish(workspace.store)
+        try await workspace.reloadLibrary()
+        return HostUploadReply(itemID: upload.itemID.uuidString, taskID: taskID.map { HostTaskRef.queue($0).id })
+    }
 
     func libraryRecords(resolvingFiles: Bool) -> [HostLibraryRecord] {
         workspace.envelope.items.map { record(for: $0, resolvingFiles: resolvingFiles) }
@@ -207,12 +304,25 @@ final class AppRemoteBridge: RemoteAppBridge {
         return configuration(for: choice).map(plan(for:))
     }
 
-    func submitAdd(links: [String], choice: HostAddChoice) -> Bool {
+    func queuedAddLinks(in links: [String]) -> Set<String> {
+        guard adds.isRestored else { return [] }
+        let known = model.queue.activeAddIntake().links.union(adds.inFlight.map(\.link))
+        return known.intersection(links)
+    }
+
+    func submitAdd(links: [String], choice: HostAddChoice) -> [HostAddAdmission]? {
         // Before the links from the last run are back, an add would read
         // their file itself, in a copy of the app that may not own it.
-        guard adds.isRestored, !links.isEmpty, let configuration = configuration(for: choice) else { return false }
-        adds.add(links, configuration: configuration)
-        return true
+        guard adds.isRestored, !links.isEmpty, let configuration = configuration(for: choice) else { return nil }
+        return adds.add(links, configuration: configuration, active: model.queue.activeAddIntake()).map { row in
+            let disposition: HostAddAdmission.Disposition = switch row.admission {
+            case .added: .added
+            case .retried: .retried
+            case .alreadyQueued: .alreadyQueued
+            case .pendingResolution: .pendingResolution
+            }
+            return HostAddAdmission(link: row.link, disposition: disposition)
+        }
     }
 
     /// The task configuration the add popover would make for the same

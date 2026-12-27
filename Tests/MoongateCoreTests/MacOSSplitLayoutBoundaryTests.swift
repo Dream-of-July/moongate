@@ -106,8 +106,12 @@ final class MacOSSplitLayoutBoundaryTests: XCTestCase {
         let model = try source("LibraryWorkspaceModel.swift")
         // The request also says whether to start from the beginning (续播).
         XCTAssertTrue(model.contains("playbackRequest = PlaybackRequest(itemID: itemID, fromBeginning: fromBeginning, startSeconds: seconds)"))
-        XCTAssertTrue(model.contains("play(itemID: itemID, explainsInPlace: explainsInPlace, fromBeginning: fromBeginning, at: seconds)"),
+        let deferred = try XCTUnwrap(slice(model, from: "await examinePlayback(of: url)\n                // The person", to: "case .unavailable:"))
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        XCTAssertTrue(deferred.contains("playVideo(itemID: itemID, explainsInPlace: explainsInPlace, fromBeginning: fromBeginning, at: seconds, intentID: intentID)"),
                       "A deferred playback check must preserve the chapter time and restart flag")
+        XCTAssertTrue(deferred.contains("guard playerItemID == itemID, playbackIntentID == intentID else { return }"),
+                      "A deferred check must not override a later request")
     }
 
     // MARK: 检查器

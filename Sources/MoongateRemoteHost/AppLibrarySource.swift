@@ -22,23 +22,30 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
     let subtitleCheckWait: Duration
     let hub = EventHub()
     let summaryJobs = SummaryJobs()
+    /// Summaries written on a phone. Asking this Mac to generate one is
+    /// separate and always needs a confirmed offer.
+    let acceptsSummaryUploads: Bool
     private let feed: ChangeFeed
     private let reindexGate = ReindexGate()
 
     @MainActor
     public convenience init(
         bridge: RemoteAppBridge, hostName: String, fileIDSalt: Data, probe: MediaProbe,
-        subtitleCheckWait: Duration = .seconds(10)
+        subtitleCheckWait: Duration = .seconds(10), acceptsSummaryRequests: Bool = false
     ) {
         self.init(bridge: bridge, hostName: hostName, fileIDSalt: fileIDSalt, probe: probe,
-                  subtitleCheckWait: subtitleCheckWait, capabilities: BetaFeatures.capabilities)
+                  subtitleCheckWait: subtitleCheckWait,
+                  capabilities: acceptsSummaryRequests ? BetaFeatures.summaryRequests : BetaFeatures.capabilities,
+                  acceptsSummaryUploads: BetaFeatures.videoSummary)
     }
 
     @MainActor
     init(
         bridge: RemoteAppBridge, hostName: String, fileIDSalt: Data, probe: MediaProbe,
-        subtitleCheckWait: Duration = .seconds(10), capabilities: Set<HostCapability>
+        subtitleCheckWait: Duration = .seconds(10), capabilities: Set<HostCapability>,
+        acceptsSummaryUploads: Bool = true
     ) {
+        self.acceptsSummaryUploads = acceptsSummaryUploads
         self.capabilities = capabilities
         self.subtitleCheckWait = subtitleCheckWait
         self.hostName = hostName
@@ -63,6 +70,37 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
     }
 
     // MARK: Library
+
+    public func remove(_ request: RemoveItemRequest, device: PairedDevice, check: @escaping PairingCheck) async throws -> RemoveItemReply {
+        guard let id = UUID(uuidString: request.itemID) else { return .missing }
+        return try await box.bridge.removeVideo(id: id, check: check)
+    }
+
+    public func upload(_ upload: VideoUpload, device: PairedDevice) async throws -> UploadReply {
+        let ext = (upload.request.fileName as NSString).pathExtension.lowercased()
+        guard PipelineRunner.videoExtensions.contains(ext) else { throw VideoUpload.invalidVideo }
+        // Recover the narrow crash window between library insertion and receipt.
+        if let existing = await box.bridge.libraryRecord(id: upload.itemID) {
+            let task = await box.tasksByItem()[existing.item.id]
+            guard existing.files.contains(where: { file in
+                guard file.artifact.role == .video, let stamp = FileIndex.stamp(of: file.url),
+                      stamp.size == upload.request.byteCount else { return false }
+                return FileIndex.containedPath(.init(url: file.url, root: file.root, size: stamp.size, modifiedAt: stamp.modifiedAt)) != nil
+            }) else {
+                throw RemoteFailure(.refused, "无法核实已导入的视频，请在 Mac 上检查")
+            }
+            if upload.request.transcribe, task == nil, existing.processing?.state != .completed {
+                throw RemoteFailure(.refused, "视频已导入，但处理未完成，请在 Mac 上检查任务")
+            }
+            return UploadReply(itemID: existing.item.id.uuidString, taskID: task?.id)
+        }
+        let root = try await box.bridge.prepareUpload(upload)
+        return try await upload.receive(in: root) { file in
+            guard await UploadVideoCheck.accepts(file, extension: ext) else { throw VideoUpload.invalidVideo }
+            try upload.check()
+            return try await box.bridge.importUpload(upload, file: file, root: root)
+        }
+    }
 
     public func librarySnapshot() async throws -> LibrarySnapshot {
         let (records, tasks) = await MainActor.run { [box] in (box.bridge.libraryRecords(resolvingFiles: true).filter(\.availableToPhone), box.tasksByItem()) }
@@ -386,15 +424,21 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
 
     public func previewAdd(_ request: AddRequest, device: PairedDevice) async throws -> AddPreview {
         let choice = try Self.choice(from: request)
-        let plan = await MainActor.run { [box] in box.bridge.addPlan(for: choice) }
-        guard let plan else {
-            return AddPreview(links: [], rejected: request.links.map { Rejection(link: $0, reason: Self.cannotAdd) })
+        return await MainActor.run { [box] in
+            let intake = AddIntake(request.links, queued: box.bridge.queuedAddLinks(in: request.links))
+            func rejecting(_ reason: String) -> AddPreview {
+                AddPreview(links: intake.duplicates, rejected: intake.fresh.map { Rejection(link: $0, reason: reason) },
+                           alreadyQueued: intake.previewDuplicates)
+            }
+            guard !intake.fresh.isEmpty else {
+                return AddPreview(links: intake.duplicates, alreadyQueued: intake.previewDuplicates)
+            }
+            guard let plan = box.bridge.addPlan(for: choice) else { return rejecting(Self.cannotAdd) }
+            if let problem = PaidStepPlanner.problem(with: plan, choice: choice) { return rejecting(problem) }
+            let paid = plan.paidPlan
+            return AddPreview(links: request.links, paidSteps: paid.steps, paidService: paid.service,
+                              alreadyQueued: intake.previewDuplicates)
         }
-        if let problem = PaidStepPlanner.problem(with: plan, choice: choice) {
-            return AddPreview(links: [], rejected: request.links.map { Rejection(link: $0, reason: problem) })
-        }
-        let paid = plan.paidPlan
-        return AddPreview(links: request.links, paidSteps: paid.steps, paidService: paid.service)
     }
 
     /// The handler has asked `previewAdd` a hop earlier; the Mac's settings
@@ -403,22 +447,55 @@ public final class AppLibrarySource: RemoteHostSource, @unchecked Sendable {
     public func add(_ request: AddRequest, device: PairedDevice) async throws -> AddReply {
         let choice = try Self.choice(from: request)
         return try await MainActor.run { [box] in
-            guard let plan = box.bridge.addPlan(for: choice) else {
-                return AddReply(started: [], rejected: request.links.map { Rejection(link: $0, reason: Self.cannotAdd) })
-            }
-            if let problem = PaidStepPlanner.problem(with: plan, choice: choice) {
-                return AddReply(started: [], rejected: request.links.map { Rejection(link: $0, reason: problem) })
-            }
+            // Partition again in the ownership turn. A job may have ended
+            // since preview, and then its link is subject to the paid check.
+            let intake = AddIntake(request.links, queued: box.bridge.queuedAddLinks(in: request.links))
+            guard !intake.fresh.isEmpty else { return intake.reply() }
+            guard let plan = box.bridge.addPlan(for: choice) else { return intake.rejecting(Self.cannotAdd) }
+            if let problem = PaidStepPlanner.problem(with: plan, choice: choice) { return intake.rejecting(problem) }
             try Self.checkPaidConfirmation(plan.paidPlan, request: request)
-            guard box.bridge.submitAdd(links: request.links, choice: choice) else {
+            guard let admissions = box.bridge.submitAdd(links: intake.fresh, choice: choice) else {
                 throw RemoteFailure(.refused, Self.notReady)
             }
-            let paid = plan.paidPlan
-            DiagnosticLog.shared.info(
-                RemoteAudit.added(request.links.count, by: device.id, paid: paid.steps, service: paid.service),
-                category: "remote"
-            )
-            return AddReply(started: request.links)
+            let queued = admissions.filter { $0.disposition != .alreadyQueued }.count
+            if queued > 0 {
+                let paid = plan.paidPlan
+                DiagnosticLog.shared.info(
+                    RemoteAudit.added(queued, by: device.id, paid: paid.steps, service: paid.service),
+                    category: "remote"
+                )
+            }
+            return intake.reply(with: admissions)
+        }
+    }
+
+    private struct AddIntake {
+        let links: [String]
+        let duplicates: [String]
+        let fresh: [String]
+
+        init(_ links: [String], queued: Set<String>) {
+            self.links = links
+            duplicates = links.filter(queued.contains)
+            fresh = links.filter { !queued.contains($0) }
+        }
+
+        var previewDuplicates: [String]? { duplicates.isEmpty ? nil : duplicates }
+
+        func rejecting(_ reason: String) -> AddReply {
+            var reply = self.reply()
+            reply.rejected = fresh.map { Rejection(link: $0, reason: reason) }
+            return reply
+        }
+
+        func reply(with admissions: [HostAddAdmission] = []) -> AddReply {
+            let order = Dictionary(links.enumerated().map { ($0.element, $0.offset) },
+                                   uniquingKeysWith: { first, _ in first })
+            let existing = duplicates.map { HostAddAdmission(link: $0, disposition: .alreadyQueued) }
+            let ordered = (existing + admissions).sorted {
+                (order[$0.link] ?? links.count) < (order[$1.link] ?? links.count)
+            }
+            return AddReply(started: ordered.map(\.link), admissions: ordered)
         }
     }
 

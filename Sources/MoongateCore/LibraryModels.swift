@@ -1159,6 +1159,11 @@ public struct LibraryTag: Codable, Sendable, Equatable, Identifiable {
     public let id: UUID
     public var name: String
 
+    /// Tag identity ignores case, while preserving differences in accents.
+    public static func isSameName(_ lhs: String, _ rhs: String) -> Bool {
+        lhs.compare(rhs, options: .caseInsensitive) == .orderedSame
+    }
+
     public init(id: UUID = UUID(), name: String) {
         self.id = id
         self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)

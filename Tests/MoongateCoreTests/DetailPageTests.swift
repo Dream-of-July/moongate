@@ -417,7 +417,10 @@ final class DetailPageTests: XCTestCase {
         let player = try source("Player/PlayerPage.swift")
         // Esc leaves full screen first, then closes the player window, which
         // is not a page of the main window any more (PlayerControlsTests).
-        XCTAssertTrue(player.contains(".onExitCommand(perform: leaveOnEscape)"))
+        // The picture takes the key itself; the pages without one use the command.
+        XCTAssertTrue(player.contains(".onExitCommand(perform: usesNativePlayer ? nil : leaveOnEscape)"))
+        XCTAssertTrue(player.contains("onClose: { [playerWindow] in playerWindow.close() }"))
+        XCTAssertTrue(try source("Player/NativeVideoPlayer.swift").contains("case .close: onClose()"))
         XCTAssertTrue(player.contains("case .closeWindow: playerWindow.close()"), "Esc closes the player window")
         XCTAssertFalse(player.contains("browse.goBack()"), "The main window's page stays where it is")
 

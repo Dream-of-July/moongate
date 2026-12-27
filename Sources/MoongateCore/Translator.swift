@@ -3337,6 +3337,13 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         guard !parsed.isEmpty else {
             throw MoongateError.translateFailed(TranslatorL10n.emptySubtitle)
         }
+        // The new local routes own only the translated text. In particular,
+        // never send their input to the independently configured cloud planner
+        // or resegment, merge, renumber or retime the selected subtitle edition.
+        if settings.usesOnDeviceSubtitlePipeline {
+            let lines = try await translateOriginalCues(parsed, context: context, control: control, progress: progress)
+            return try Self.writeTranslation(parsed, translatedLines: lines, style: style, context: context, srtFile: srtFile)
+        }
         // 翻译前清洗：消除 YouTube 自动字幕的重叠滚动碎句、按句合并，减少疯狂刷新。
         let sourceLooksLikeAutoCaption = Self.looksLikeAutoCaption(parsed)
         var cues = cleanCues(parsed)
@@ -3603,6 +3610,46 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         cues = readable.cues
         translatedLines = readable.translatedLines
 
+        return try Self.writeTranslation(cues, translatedLines: translatedLines, style: style, context: context,
+                                         srtFile: srtFile, lyricsContext: lyricsContext, lyricsCorrections: lyricsCorrections)
+    }
+
+    private func translateOriginalCues(
+        _ cues: [SubtitleCue], context: TranslationContext, control: TaskControlToken?,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> [(text: String, usedSourceFallback: Bool)] {
+        guard Set(cues.map(\.index)).count == cues.count else {
+            throw MoongateError.translateFailed(TranslatorL10n.missingTranslatedLine)
+        }
+        var lines: [(text: String, usedSourceFallback: Bool)] = []
+        for start in stride(from: 0, to: cues.count, by: Self.chunkSize) {
+            try await control?.gate()
+            if Task.isCancelled { throw MoongateError.cancelled }
+            let batch = cues[start...].prefix(Self.chunkSize)
+            let result = try await appleTranslationExecutor.translate(.init(
+                engine: settings.translationEngine, context: context,
+                segments: batch.map { .init(number: $0.index, text: Self.flattened($0.text)) },
+                preference: settings.subtitleTranslationPreference
+            ))
+            guard result.count == batch.count else { throw MoongateError.translateFailed(TranslatorL10n.missingTranslatedLine) }
+            for cue in batch {
+                let text = Self.flattened(result[cue.index] ?? "")
+                guard !text.isEmpty else { throw MoongateError.translateFailed(TranslatorL10n.missingTranslatedLine) }
+                lines.append((text, false))
+            }
+            progress(Double(lines.count) / Double(cues.count))
+        }
+        try await control?.gate()
+        if Task.isCancelled { throw MoongateError.cancelled }
+        return lines
+    }
+
+    private static func writeTranslation(
+        _ cues: [SubtitleCue], translatedLines: [(text: String, usedSourceFallback: Bool)],
+        style: SubtitleStyle, context: TranslationContext, srtFile: URL,
+        lyricsContext: LyricsTranslationContext? = nil,
+        lyricsCorrections: [Int: (recognized: String, confidence: Double)] = [:]
+    ) throws -> URL {
         var output = cues
         for cueIndex in 0..<cues.count {
             let sourceText = cues[cueIndex].text
@@ -4022,7 +4069,7 @@ public struct ConfiguredTranslator: LyricsReferenceAwareTranslator {
         context: TranslationContext,
         lyricsReference: AcceptedLyricsReference? = nil
     ) async throws -> TranslationPromptAdvice? {
-        guard settings.smartTranslationPromptsEnabled else { return nil }
+        guard settings.smartTranslationPromptsEnabled, !settings.usesOnDeviceSubtitlePipeline else { return nil }
         let config = settings.effectiveSummaryConfig
         guard config.engine.canGenerateText else {
             throw MoongateError.translateFailed(TranslatorL10n.smartPromptNeedsSummaryModel)

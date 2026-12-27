@@ -28,6 +28,24 @@ enum DropHint: Equatable {
     }
 }
 
+/// Resolve the overlay once. Import actions are for the main Browse window,
+/// not the player (which only enables interaction for stock notices).
+enum FeedbackContent: Equatable {
+    case drop(DropHint)
+    case toast(LibraryWorkspaceModel.Toast)
+    case importReceipt(MacImportReceipt)
+
+    static func visible(
+        dropHint: DropHint?, toast: LibraryWorkspaceModel.Toast?, importReceipt: MacImportReceipt?,
+        offersImportReceipts: Bool
+    ) -> Self? {
+        if let dropHint { return .drop(dropHint) }
+        if let toast { return .toast(toast) }
+        if offersImportReceipts, let importReceipt { return .importReceipt(importReceipt) }
+        return nil
+    }
+}
+
 /// The short message and the hint while a link is dragged over the window: the
 /// one non-interrupting feedback the window has. They share one glass
 /// container, so one turns into the other. The buttons over pictures (home,
@@ -42,7 +60,9 @@ struct FeedbackGlass: View {
     @ObservedObject var workspace: LibraryWorkspaceModel
     /// What a drop over the window would do, or nil when nothing is dragged.
     let dropHint: DropHint?
+    var offersImportReceipts = false
     @Namespace private var namespace
+    @State private var expandedImportReceipt: MacImportReceipt?
     @EnvironmentObject private var localizer: Localizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -54,25 +74,68 @@ struct FeedbackGlass: View {
 
     var body: some View {
         GlassEffectContainer(spacing: Spacing.xl) {
-            if let dropHint {
+            switch FeedbackContent.visible(
+                dropHint: dropHint, toast: workspace.toast, importReceipt: workspace.pendingImportReceipts.first,
+                offersImportReceipts: offersImportReceipts
+            ) {
+            case let .drop(dropHint):
                 Label(localizer.t(dropHint.titleKey), systemImage: dropHint.symbol)
                     .font(.title3.weight(.semibold))
                     .padding(.horizontal, Spacing.xxl)
                     .padding(.vertical, Spacing.lg)
                     .modifier(FeedbackSurface(look: look, shape: .capsule, id: "feedback", namespace: namespace))
                     .allowsHitTesting(false)
-            } else if let toast = workspace.toast {
+            case let .toast(toast):
                 message(toast)
                     .modifier(FeedbackSurface(
                         look: look, shape: .rect(cornerRadius: Radius.toast, style: .continuous),
                         id: "feedback", namespace: namespace
                     ))
                     .accessibilityElement(children: .contain)
+            case let .importReceipt(receipt):
+                importNotice(receipt)
+                    .modifier(FeedbackSurface(
+                        look: look, shape: .rect(cornerRadius: Radius.toast, style: .continuous),
+                        id: "feedback", namespace: namespace
+                    ))
+                    .accessibilityElement(children: .contain)
+            case nil:
+                EmptyView()
+            }
+        }
+        .sheet(item: $expandedImportReceipt) { receipt in
+            ImportReceiptSheet(receipt: receipt) {
+                workspace.dismissImportReceipt(receipt.id)
+                expandedImportReceipt = nil
             }
         }
         .padding(Spacing.xxl)
         .animation(look.animation, value: workspace.toast)
         .animation(look.animation, value: dropHint)
+    }
+
+    private func importNotice(_ receipt: MacImportReceipt) -> some View {
+        HStack(spacing: Spacing.lg) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            WidthCap(width: 300) {
+                Text(receipt.summary(language: localizer.resolved))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button(localizer.t(L.Import.receiptDetails)) { expandedImportReceipt = receipt }
+                .buttonStyle(.bordered)
+            Button(localizer.t(L.Library.dismissNotice), systemImage: "xmark") {
+                workspace.dismissImportReceipt(receipt.id)
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .help(localizer.t(L.Library.dismissNotice))
+        }
+        .font(.callout)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 
     private func message(_ toast: LibraryWorkspaceModel.Toast) -> some View {

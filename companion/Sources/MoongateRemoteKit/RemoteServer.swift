@@ -8,14 +8,24 @@ public final class RemoteServer: @unchecked Sendable {
     public let handler: RemoteRequestHandler
     private let secretKey: Data
     private let log: @Sendable (String) -> Void
+    private let uploadIdleSeconds: Double
+    private let handshakeFailures: HandshakeFailureLog
     private var endpoint: Endpoint?
     private var acceptTask: Task<Void, Never>?
     private let activity = ConnectionActivity()
     private var lan: LanServer?
 
-    public init(secretKey: Data, handler: RemoteRequestHandler, log: @escaping @Sendable (String) -> Void = { _ in }) {
+    public convenience init(secretKey: Data, handler: RemoteRequestHandler, log: @escaping @Sendable (String) -> Void = { _ in }) {
+        self.init(secretKey: secretKey, handler: handler, uploadIdleSeconds: VideoUpload.idleSeconds, log: log)
+    }
+
+    init(secretKey: Data, handler: RemoteRequestHandler, uploadIdleSeconds: Double,
+         failureLogNow: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         log: @escaping @Sendable (String) -> Void) {
         self.secretKey = secretKey
         self.handler = handler
+        self.uploadIdleSeconds = uploadIdleSeconds
+        self.handshakeFailures = HandshakeFailureLog(now: failureLogNow)
         self.log = log
     }
 
@@ -59,12 +69,12 @@ public final class RemoteServer: @unchecked Sendable {
         }
     }
 
-    private func serve(_ incoming: Incoming) async {
+    func serve(_ incoming: Incoming) async {
         let connection: Connection
         do {
             connection = try await incoming.accept().connect()
         } catch {
-            log("连接失败：\(error)")
+            if let message = handshakeFailures.record(error) { log(message) }
             return
         }
         let peer = connection.remoteId().description
@@ -104,17 +114,29 @@ public final class RemoteServer: @unchecked Sendable {
 
     private func handle(_ bi: BiStream, peer: String, short: String, reads: ReadTally, tickets: IssuedTickets) async {
         let send = bi.send()
+        let recv = bi.recv()
         let request: RemoteRequest
         do {
-            let raw = try await bi.recv().readToEnd(sizeLimit: UInt32(RemoteProtocol.maxRequestBytes))
-            request = try RemoteJSON.decoder.decode(RemoteRequest.self, from: raw)
+            request = try await withHardDeadline(VideoUpload.idleSeconds, "读取请求") {
+                try await Self.readRequest(recv)
+            }
         } catch {
             await write(send, .failed(RemoteFailure(.badRequest, "请求格式不对")), finish: true)
+            Task { try? await recv.stop(errorCode: 1) }
             return
+        }
+        defer {
+            if case .upload = request { Task { try? await recv.stop(errorCode: 1) } }
         }
         let reply: RemoteReply
         if case .lan = request {
             reply = lanTicket(for: peer, tickets: tickets)
+        } else if case let .upload(upload) = request {
+            reply = await handler.handleUpload(upload, from: peer) {
+                try await send.writeAll(buf: Frame.encode(ReplyHeader(ok: true, byteCount: upload.byteCount)))
+            } read: { [uploadIdleSeconds] check in
+                try await Self.readUpload(recv, check: check, timeout: uploadIdleSeconds)
+            }
         } else {
             reply = await handler.handle(request, from: peer)
         }
@@ -162,6 +184,53 @@ public final class RemoteServer: @unchecked Sendable {
             }
         } catch {
             try? await send.reset(errorCode: 2)
+        }
+    }
+
+    /// The high byte of a bounded frame is zero, which cannot start a JSON
+    /// request. All earlier RPCs still use their original JSON followed by FIN.
+    private static func readRequest(_ recv: RecvStream) async throws -> RemoteRequest {
+        let first = try await recv.readExact(size: 1)
+        let framed = first.first == 0
+        let raw: Data
+        if framed {
+            let size = try await recv.readExact(size: 3).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            guard size > 0, size <= RemoteProtocol.maxRequestBytes else { throw RemoteTransportError.badReply }
+            raw = try await recv.readExact(size: size)
+        } else {
+            raw = try await first + recv.readToEnd(sizeLimit: UInt32(RemoteProtocol.maxRequestBytes - 1))
+        }
+        let request = try RemoteJSON.decoder.decode(RemoteRequest.self, from: raw)
+        if case .upload = request {
+            guard framed else { throw RemoteTransportError.badReply }
+        } else if framed {
+            throw RemoteTransportError.badReply
+        }
+        return request
+    }
+
+    /// A revoked pairing must also interrupt a phone that stopped sending.
+    /// A hard deadline releases the staging file even if iroh ignores cancel.
+    private static func readUpload(_ recv: RecvStream, check: @escaping PairingCheck, timeout: Double) async throws -> Data {
+        try await withThrowingTaskGroup(of: Data.self) { group in
+            group.addTask {
+                do {
+                    return try await withHardDeadline(timeout, "接收视频") {
+                        try await recv.read(sizeLimit: UInt32(RemoteProtocol.chunkSize))
+                    }
+                } catch RemoteTransportError.timeout {
+                    throw RemoteFailure(.refused, "上传超时，请重新上传")
+                }
+            }
+            group.addTask {
+                while true {
+                    try await Task.sleep(for: .milliseconds(500))
+                    try check()
+                }
+            }
+            defer { group.cancelAll() }
+            guard let bytes = try await group.next() else { throw RemoteTransportError.closedEarly }
+            return bytes
         }
     }
 
@@ -224,7 +293,65 @@ public final class RemoteServer: @unchecked Sendable {
         case .reprocessOptions: return "reprocessOptions"
         case .reprocess: return "reprocess"
         case .lan: return "lan"
+        case .removeItem: return "removeItem"
+        case .upload: return "upload"
         }
+    }
+}
+
+/// One first failure and then at most one counted entry every ten minutes
+/// per failure type. No peer-supplied text is used as a key or logged.
+private final class HandshakeFailureLog: @unchecked Sendable {
+    private struct Entry {
+        var lastLogged: TimeInterval = -.infinity
+        var count = 0
+    }
+
+    private let lock = NSLock()
+    private let now: @Sendable () -> TimeInterval
+    private var entries: [String: Entry] = [:]
+
+    init(now: @escaping @Sendable () -> TimeInterval) {
+        self.now = now
+    }
+
+    func record(_ error: Error) -> String? {
+        let kind = Self.kind(of: error)
+        return lock.withLock {
+            let time = now()
+            var entry = entries[kind] ?? Entry()
+            defer { entries[kind] = entry }
+            entry.count += 1
+            guard time - entry.lastLogged >= 10 * 60 else { return nil }
+            let count = entry.count
+            entry.count = 0
+            entry.lastLogged = time
+            return "连接失败：\(kind)（\(count) 次）"
+        }
+    }
+
+    private static func kind(of error: Error) -> String {
+        guard let error = error as? IrohError else {
+            return error is CancellationError ? "cancelled" : "unknown"
+        }
+        // iroh-ffi 1.2.0 flattens Accepting.connect() errors into an
+        // Internal error with Rust's debug text. Recognize fixed QUIC
+        // categories for diagnostics only; never return the raw reason.
+        let detail = error.message()
+        if detail.contains("PROTOCOL_VIOLATION"), detail.contains("authentication failed") {
+            return "PROTOCOL_VIOLATION (authentication failed)"
+        }
+        let transportKinds = [
+            "PROTOCOL_VIOLATION", "CONNECTION_REFUSED", "CRYPTO_ERROR",
+            "FLOW_CONTROL_ERROR", "STREAM_LIMIT_ERROR", "STREAM_STATE_ERROR",
+            "FINAL_SIZE_ERROR", "FRAME_ENCODING_ERROR", "TRANSPORT_PARAMETER_ERROR",
+            "CONNECTION_ID_LIMIT_ERROR", "INVALID_TOKEN", "KEY_UPDATE_ERROR",
+            "AEAD_LIMIT_REACHED", "NO_VIABLE_PATH",
+            "TimedOut", "ConnectionClosed", "ApplicationClosed", "LocallyClosed",
+            "Reset", "VersionMismatch", "CidsExhausted", "TransportError",
+        ]
+        if let kind = transportKinds.first(where: { detail.contains($0) }) { return kind }
+        return "iroh.\(error.kind())"
     }
 }
 

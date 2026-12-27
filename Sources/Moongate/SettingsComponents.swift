@@ -188,6 +188,7 @@ struct SettingsServiceEditor: View {
     let settingsForRequest: () -> AppSettings
     /// 保存密钥、检查连接都是明确的提交边界；由设置窗口统一完成持久化。
     let commitDraft: () -> Bool
+    let commitDraftOnFocusLoss: () -> Void
 
     @State private var checkState: SettingsServiceCheckState = .idle
     @State private var checkTask: Task<Void, Never>?
@@ -228,8 +229,8 @@ struct SettingsServiceEditor: View {
             }
         }
         .onChange(of: authTokenFocused) { wasFocused, isFocused in
-            guard wasFocused, !isFocused else { return }
-            saveKey()
+            guard wasFocused, !isFocused, authToken != savedAuthToken else { return }
+            commitDraftOnFocusLoss()
         }
         .onChange(of: authToken) { resetCheck(forgetModels: true) }
     }

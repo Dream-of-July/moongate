@@ -9,6 +9,7 @@ let package = Package(
     platforms: [.macOS("14.5"), .iOS("26.0")],
     products: [
         .library(name: "MoongateStream", targets: ["MoongateStream"]),
+        .library(name: "MoongateSubtitleTranslation", targets: ["MoongateSubtitleTranslation"]),
         .library(name: "MoongateRemoteCore", targets: ["MoongateRemoteCore"]),
         .library(name: "MoongateRemoteKit", targets: ["MoongateRemoteKit"]),
         .executable(name: "moongate-remote-host", targets: ["moongate-remote-host"]),
@@ -17,8 +18,10 @@ let package = Package(
         .package(url: "https://github.com/n0-computer/iroh-ffi", exact: "1.2.0"),
     ],
     targets: [
-        .target(name: "MoongateStream"),
-        .testTarget(name: "MoongateStreamTests", dependencies: ["MoongateStream"]),
+        .target(name: "MoongateStream", dependencies: ["MoongateSubtitleTranslation", "MoongateRemoteCore"]),
+        .testTarget(name: "MoongateStreamTests", dependencies: ["MoongateStream", "MoongateRemoteCore"]),
+        .target(name: "MoongateSubtitleTranslation"),
+        .testTarget(name: "MoongateSubtitleTranslationTests", dependencies: ["MoongateSubtitleTranslation"]),
         // Foundation only: messages, framing, pairing, playback and resume
         // rules, and the request handler. Everything here is unit-tested
         // without a network.
@@ -36,5 +39,8 @@ let package = Package(
         ),
         .testTarget(name: "MoongateRemoteCoreTests", dependencies: ["MoongateRemoteCore"]),
         .testTarget(name: "MoongateRemoteDevHostTests", dependencies: ["MoongateRemoteDevHost"]),
+        .testTarget(name: "MoongateRemoteKitTests", dependencies: [
+            "MoongateRemoteKit", "MoongateRemoteDevHost", .product(name: "IrohLib", package: "iroh-ffi")
+        ]),
     ]
 )

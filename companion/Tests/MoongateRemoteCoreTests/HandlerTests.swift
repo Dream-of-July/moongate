@@ -8,6 +8,7 @@ final class FakeSource: RemoteHostSource, @unchecked Sendable {
     var paid: [AddPreview.PaidStep] = []
     var tasks: [String: RemoteTask] = [:]
     var added: [AddRequest] = []
+    var addAdmissions: [AddReply.Admission]?
     var controls: [ControlRequest] = []
 
     func librarySnapshot() async throws -> LibrarySnapshot { LibrarySnapshot(revision: "r1", items: []) }
@@ -17,6 +18,15 @@ final class FakeSource: RemoteHostSource, @unchecked Sendable {
         guard id == "f1" else { throw RemoteFailure(.notFound, "no") }
         return ServedFile(url: URL(fileURLWithPath: "/dev/null"), size: 100)
     }
+    var savedSummary: RemoteSummary?
+    var archiveReads = [String]()
+    var beforeArchiveReply: (() async -> Void)?
+    func summary(itemID: String) async throws -> RemoteSummary {
+        archiveReads.append(itemID)
+        await beforeArchiveReply?()
+        guard let savedSummary else { throw RemoteFailure(.notFound, "No saved edition") }
+        return savedSummary
+    }
     var eventStream: AsyncStream<RemoteEvent>?
     func events() -> AsyncStream<RemoteEvent> { eventStream ?? AsyncStream { $0.finish() } }
     func previewAdd(_ request: AddRequest, device: PairedDevice) async throws -> AddPreview {
@@ -24,7 +34,7 @@ final class FakeSource: RemoteHostSource, @unchecked Sendable {
     }
     func add(_ request: AddRequest, device: PairedDevice) async throws -> AddReply {
         added.append(request)
-        return AddReply(started: request.links)
+        return AddReply(started: request.links, admissions: addAdmissions)
     }
     func control(_ request: ControlRequest, device: PairedDevice) async throws { controls.append(request) }
     func task(id: String) async -> RemoteTask? { tasks[id] }
@@ -111,6 +121,54 @@ final class HandlerTests: XCTestCase {
         XCTAssertEqual(failureCode(unsupported), .unsupported)
     }
 
+    func testBeta4OnlyPairsCanReadASavedEditionAndNoMinutesOperationIsEnabled() async throws {
+        source.capabilities = BetaFeatures.capabilities
+        XCTAssertFalse(BetaFeatures.videoSummary)
+        XCTAssertTrue(source.capabilities.contains(.summary))
+        XCTAssertFalse(BetaFeatures.expectedCapabilities.contains(.summary))
+        XCTAssertFalse(source.capabilities.contains(.minutes))
+        let saved = RemoteSummary(cueCount: 2, overview: "Existing edition", relations: [], chapters: [])
+        source.savedSummary = saved
+        let blocked = await handler.handle(.summary(itemID: "fixture"), from: "other")
+        XCTAssertEqual(failureCode(blocked), .notPaired)
+        XCTAssertEqual(source.archiveReads, [])
+        await pairPhone()
+        guard case let .json(bytes) = await handler.handle(.summary(itemID: "fixture"), from: "phone") else {
+            return XCTFail("A paired phone could not read the saved edition")
+        }
+        XCTAssertEqual(try RemoteJSON.decoder.decode(RemoteSummary.self, from: bytes), saved)
+        for action in [SummaryAction.inspect, .generate(offer: UUID()), .progress(job: UUID()),
+                       .receive(revision: "test", text: saved)] {
+            let blocked = await handler.handle(.minutes(itemID: "fixture", action: action), from: "phone")
+            XCTAssertEqual(failureCode(blocked), .unsupported)
+        }
+        XCTAssertEqual(source.archiveReads, ["fixture"])
+    }
+
+    func testSavedSummaryDoesNotReturnAfterPairingIsRemovedDuringRead() async {
+        source.capabilities = BetaFeatures.capabilities
+        source.savedSummary = RemoteSummary(cueCount: 2, overview: "Saved fixture", relations: [], chapters: [])
+        await pairPhone()
+        source.beforeArchiveReply = { [gate] in
+            if let gate { gate.forget("phone") }
+        }
+        let reply = await handler.handle(.summary(itemID: "fixture"), from: "phone")
+        XCTAssertEqual(source.archiveReads, ["fixture"])
+        XCTAssertEqual(failureCode(reply), .notPaired)
+    }
+
+    func testStockSummaryFrameCapReturnsTypedArchiveSizeFailure() async throws {
+        let overview = String(repeating: "a", count: RemoteProtocol.maxFrameBytes)
+        source.savedSummary = RemoteSummary(cueCount: 1, overview: overview, relations: [], chapters: [])
+        await pairPhone()
+        let reply = await handler.handle(.summary(itemID: "fixture"), from: "phone")
+        guard case let .failure(error) = reply else { return XCTFail("Oversized archive must not return JSON") }
+        XCTAssertEqual(error.code, .outOfRange)
+        let decoded = try RemoteJSON.decoder.decode(RemoteFailure.self, from: RemoteJSON.encoder.encode(error))
+        XCTAssertEqual(decoded.code, .outOfRange)
+        XCTAssertEqual(source.archiveReads, ["fixture"])
+    }
+
     func testMissingCapabilityIsUnsupported() async {
         await pairPhone()
         source.capabilities = [.library]
@@ -174,6 +232,25 @@ final class HandlerTests: XCTestCase {
             return XCTFail("add")
         }
         XCTAssertEqual(source.added.count, 1)
+    }
+
+    func testMixedAddKeepsRejectedInputAndExactAdmissionsWithoutAnotherQueueCall() async throws {
+        await pairPhone()
+        let queued = "https://example.com/Queued", fresh = "https://example.com/queued", invalid = "ftp://example.com/no"
+        source.addAdmissions = [.init(link: queued, disposition: .alreadyQueued), .init(link: fresh, disposition: .added)]
+        let request = AddRequest(links: [queued, invalid, fresh, " \(queued) "], output: .videoOnly, targetLanguage: nil)
+        guard case let .json(previewData) = await handler.handle(.previewAdd(request), from: "phone") else { return XCTFail("preview") }
+        let preview = try RemoteJSON.decoder.decode(AddPreview.self, from: previewData)
+        XCTAssertEqual(preview.links, [queued, fresh])
+        XCTAssertEqual(preview.rejected.map(\.link), [invalid])
+        XCTAssertTrue(source.added.isEmpty)
+        guard case let .json(data) = await handler.handle(.add(request), from: "phone") else { return XCTFail("add") }
+        let reply = try RemoteJSON.decoder.decode(AddReply.self, from: data)
+        XCTAssertEqual(reply.outcome(for: queued), .admitted(.alreadyQueued))
+        XCTAssertEqual(reply.outcome(for: fresh), .admitted(.added))
+        XCTAssertEqual(reply.outcome(for: invalid), .rejected("不是可添加的网页链接"))
+        XCTAssertFalse(reply.confirmedWholeSubmission([queued, fresh, invalid]))
+        XCTAssertEqual(source.added.map(\.links), [[queued, fresh]])
     }
 
     func testResumeNeverApprovesPayment() async {
@@ -340,7 +417,7 @@ final class HandlerTests: XCTestCase {
         XCTAssertTrue(activity.contains(".accessibilityValue(model.taskFeed == .needsReconnect ? taskFeedInterrupted : status)"))
         let toolbar = try siblingSwiftSource("iOS/MoongateCompanion/Views/MainTabs.swift")
         XCTAssertTrue(toolbar.contains(
-            "if model.leadTask != nil || model.saver.isCopying || SpeechJobs.shared.visible ||\n                    model.taskFeed == .needsReconnect {"
+            "if model.leadTask != nil || model.saver.isCopying || SpeechJobs.shared.visible || model.videoImport.visible ||\n                    model.taskFeed == .needsReconnect {"
         ), "only a terminal greeting failure may show Tasks without an existing local or Mac task")
         let transport = try siblingSwiftSource("Sources/MoongateRemoteKit/RemoteClient.swift")
         let open = try XCTUnwrap(transport.range(of: "let reader = try await self.open(.subscribe)"))
@@ -352,16 +429,34 @@ final class HandlerTests: XCTestCase {
 
     func testPhoneTasksRechecksLocalDismissalAfterDelayedEmptyGreeting() throws {
         let activity = try siblingSwiftSource("iOS/MoongateCompanion/Views/Activity.swift")
-        XCTAssertTrue(activity.contains("LocalAndFeedState(localVisible: SpeechJobs.shared.visible || model.saver.isCopying,"))
-        XCTAssertTrue(activity.contains("feedStatusVisible: showsTaskFeedStatus"))
-        let observation = try XCTUnwrap(activity.range(of: ".onChange(of: localAndFeedState, initial: true)"))
+        XCTAssertTrue(activity.contains("switch model.taskFeed {"))
+        XCTAssertTrue(activity.contains("case .syncing: return .syncing"))
+        XCTAssertTrue(activity.contains("case .needsReconnect: return .needsReconnect"))
+        XCTAssertTrue(activity.contains("case .current: return .current"))
+        XCTAssertTrue(activity.contains("PhoneTaskPanelPresentation(mac: macQueue,"))
+        XCTAssertTrue(activity.contains("hasLocalWork: SpeechJobs.shared.visible || model.saver.isCopying || model.videoImport.visible,"))
+        XCTAssertTrue(activity.contains("hasMacRows: !model.openTasks.isEmpty"))
+        let observation = try XCTUnwrap(activity.range(of: ".onChange(of: presentation, initial: true)"))
         let remainder = activity[observation.upperBound...]
         let disappear = try XCTUnwrap(remainder.range(of: ".onDisappear"))
-        let callback = remainder[..<disappear.lowerBound]
-        XCTAssertTrue(callback.contains("if state.localVisible { showedLocal = true }"))
+        let callback = remainder[..<disappear.lowerBound].split(whereSeparator: \.isWhitespace).joined(separator: " ")
         XCTAssertTrue(callback.contains(
-            "else if showedLocal, model.openTasks.isEmpty, !state.feedStatusVisible { dismiss() }"
-        ), "a delayed empty greeting may close only a sheet that showed local work")
+            "if state.hasLocalWork { showedLocal = true waitingOnLocalFinish = true } else if waitingOnLocalFinish { " +
+            "switch state.afterLocalWork { case .waitForConfirmation: break case .stayOpen:"
+        ))
+        XCTAssertTrue(callback.contains(
+            "waitingOnLocalFinish = false case .dismiss: waitingOnLocalFinish = false dismiss()"
+        ))
+        XCTAssertEqual(callback.components(separatedBy: "dismiss()").count, 2,
+                       "a delayed empty greeting may close only a sheet that showed local work")
+
+        func finish(_ mac: PhoneTaskPanelPresentation.MacQueue, rows: Bool) -> PhoneTaskPanelPresentation.AfterLocalWork {
+            PhoneTaskPanelPresentation(mac: mac, hasLocalWork: false, hasMacRows: rows).afterLocalWork
+        }
+        XCTAssertEqual(finish(.syncing, rows: false), .waitForConfirmation)
+        XCTAssertEqual(finish(.needsReconnect, rows: false), .waitForConfirmation)
+        XCTAssertEqual(finish(.current, rows: true), .stayOpen)
+        XCTAssertEqual(finish(.current, rows: false), .dismiss)
     }
 
     private func siblingSwiftSource(_ path: String) throws -> String {

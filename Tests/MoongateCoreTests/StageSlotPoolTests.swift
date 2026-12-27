@@ -37,6 +37,44 @@ final class StageSlotPoolTests: XCTestCase {
         _ = try await waiter.value
     }
 
+    func testWaitObserverFiresOnlyForActualFirstRegistration() async throws {
+        let pool = StageSlotPool(capacity: { 1 })
+        try await pool.acquire(id: UUID(), control: TaskControlToken()) {
+            XCTFail("An immediate acquire must not report a wait")
+        }
+        let observed = expectation(description: "the second acquire registered a waiter")
+        let acquired = expectation(description: "the waiter acquired after release")
+        let id = UUID(), control = TaskControlToken()
+        var waits = 0
+        let waiter = Task { @MainActor in
+            try await pool.acquire(id: id, control: control) {
+                waits += 1
+                XCTAssertFalse(pool.hasFreeSlot)
+                if waits == 1 {
+                    // Re-wake while the slot is still held. The observer is
+                    // after registration and does not run again on a repark.
+                    pool.wake(id: id)
+                    observed.fulfill()
+                }
+            }
+            acquired.fulfill()
+        }
+        defer {
+            control.cancel()
+            waiter.cancel()
+            pool.wake(id: id)
+        }
+        await fulfillment(of: [observed], timeout: 2)
+        for _ in 0..<16 { await Task.yield() }
+        XCTAssertEqual(waits, 1)
+        pool.release()
+        await fulfillment(of: [acquired], timeout: 2)
+        try await waiter.value
+        XCTAssertEqual(waits, 1)
+        pool.release()
+        XCTAssertTrue(pool.hasFreeSlot)
+    }
+
     /// 已取消的 control 让 acquire 立即抛 cancelled（即便有空槽也先查取消）。
     func testAcquireWithCancelledControlThrows() async {
         let pool = StageSlotPool(capacity: { 4 })

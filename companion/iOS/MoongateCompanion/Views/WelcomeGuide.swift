@@ -3,6 +3,7 @@ import SwiftUI
 
 struct WelcomeGuide: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppModel.self) private var model
     let add: (() -> Void)?
 
     var body: some View {
@@ -22,7 +23,7 @@ struct WelcomeGuide: View {
                         .font(.title3).foregroundStyle(.secondary).padding(.top, 6)
                     VStack(alignment: .leading, spacing: 25) {
                         step("link", "粘贴视频链接", "点首页右上角的 ＋，添加视频。")
-                        step("captions.bubble", "选择字幕", "可看原文或用系统翻译。在线翻译会先确认费用。")
+                        step("captions.bubble", "选择字幕", "原文或系统翻译。在线翻译先确认费用。")
                         step("play.rectangle.on.rectangle", "在资料库播放", "在线观看无需配对。下载视频时再连接 Mac。")
                     }
                     .padding(.vertical, 36)
@@ -31,6 +32,14 @@ struct WelcomeGuide: View {
                 .padding(.horizontal, 28)
                 .padding(.top, 20)
                 .frame(maxWidth: .infinity)
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if add != nil, let notice = model.externalFirstPairingFeedback.welcomeNotice {
+                    ExternalFirstPairingNotice(notice: notice, onWelcome: true)
+                        .id(notice.id)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 8)
+                }
             }
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 14) {

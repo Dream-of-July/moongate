@@ -1,5 +1,13 @@
 import Foundation
 import MoongateCore
+import MoongateRemoteCore
+
+public typealias HostAddAdmission = AddReply.Admission
+public typealias HostRemoval = RemoveItemReply
+public typealias HostVideoUpload = VideoUpload
+public typealias HostUploadReply = UploadReply
+public typealias HostTransferFailure = RemoteFailure
+public typealias HostPairingCheck = PairingCheck
 
 /// What the phone host needs from the Moongate app, and nothing more. The app's
 /// models (queue, library workspace, add queue) are internal to the app target,
@@ -35,6 +43,10 @@ public protocol RemoteAppBridge: AnyObject {
     /// One item of `libraryRecords()`, without building the rest.
     func libraryRecord(id: UUID) -> HostLibraryRecord?
 
+    func removeVideo(id: UUID, check: @escaping HostPairingCheck) async throws -> HostRemoval
+    func prepareUpload(_ upload: HostVideoUpload) throws -> URL
+    func importUpload(_ upload: HostVideoUpload, file: URL, root: URL) async throws -> HostUploadReply
+
     /// The queue's tasks, as facts the task mapper reads.
     func taskFacts() -> [TaskFacts]
 
@@ -63,10 +75,12 @@ public protocol RemoteAppBridge: AnyObject {
     /// how long a phone waits for it.
     func prepareSubtitlesForPhone(itemID: UUID) async
 
-    /// Hands links to the app's own add queue (parsing, de-duplication and
-    /// the format choice stay the app's). False when the queue is not ready.
-    @discardableResult
-    func submitAdd(links: [String], choice: HostAddChoice) -> Bool
+    /// Read-only exact links from this input already active in this Mac.
+    func queuedAddLinks(in links: [String]) -> Set<String>
+
+    /// Hands links to the app's own add queue and returns its synchronous
+    /// admission decisions. Nil when the queue is not ready.
+    func submitAdd(links: [String], choice: HostAddChoice) -> [HostAddAdmission]?
 
     /// Runs one task control. The host has checked the paid and attention
     /// rules in the same main-actor turn; the app checks them again: resume
@@ -266,6 +280,18 @@ public enum HostReprocessOutcome: Sendable, Equatable {
     case refused(HostReprocessRefusal)
 }
 
+/// Why the Mac did not remove or take a video, said to the phone in its
+/// language (Chinese), with what to do about it.
+extension RemoteFailure {
+    public static let unclearOwnership = Self(.refused, "无法确认文件归属，请在 Mac 上检查资料库")
+    public static let partlyRemoved = Self(.hostError, "部分文件或记录未能移除，请在 Mac 上检查")
+    public static let recognitionNotSetUp = Self(.refused, "请先在 Mac 上设置字幕识别")
+    public static let cannotProcess = Self(.refused, "Mac 现在无法处理这个视频")
+    public static let folderChanged = Self(.refused, "Mac 上的导入目录已更改，请重新上传")
+    public static let cannotCreateFolder = Self(.hostError, "Mac 无法创建视频目录")
+    public static let cannotSave = Self(.hostError, "Mac 无法保存视频")
+}
+
 /// Why the Mac does not start a new pass the phone asked for. Each is said
 /// to the phone in its language (Chinese), with what to do about it.
 public enum HostReprocessRefusal: Sendable, Equatable {
@@ -409,6 +435,20 @@ public enum HostQueueAction: String, Sendable, Equatable, CaseIterable {
 }
 
 extension RemoteAppBridge {
+    public func removeVideo(id: UUID, check: @escaping HostPairingCheck) async throws -> HostRemoval {
+        throw RemoteFailure(.unsupported, "这台 Mac 还不支持移除视频")
+    }
+
+    public func prepareUpload(_ upload: HostVideoUpload) throws -> URL {
+        throw RemoteFailure(.unsupported, "这台 Mac 还不支持接收视频")
+    }
+
+    public func importUpload(_ upload: HostVideoUpload, file: URL, root: URL) async throws -> HostUploadReply {
+        throw RemoteFailure(.unsupported, "这台 Mac 还不支持接收视频")
+    }
+
+    public func queuedAddLinks(in links: [String]) -> Set<String> { [] }
+
     public func summarySettings(confirmed: Bool) -> AppSettings { addDefaults().settings }
 
     public func resolveSummaryService(_ offer: VideoSummaryOffer) async throws -> AppSettings {
