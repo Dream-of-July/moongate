@@ -4,7 +4,7 @@
 
 A gateway to video, subtitles, and your local collection.
 
-![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-1f1f1f?style=flat-square)
+![platform](https://img.shields.io/badge/platform-macOS%20%7C%20iPhone%20%7C%20Windows-1f1f1f?style=flat-square)
 ![version](https://img.shields.io/badge/version-1.0.0--beta.5-1f1f1f?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-1f1f1f?style=flat-square)
 
@@ -21,7 +21,7 @@ Paste a video link, pick how you want subtitles, and the download starts. Finish
 
 1. **Add** — Paste a link with ⌘V or click ＋ (⌘N). Leave **Save video on Mac** on to choose the quality and subtitle options next to **Add**. Turn it off to keep a supported link in the library and stream it from the website.
 2. **Watch progress** — Open Activity in the toolbar to follow downloads and processing.
-3. **Play** — Open a saved video in its own window. Click the picture to hide or show the controls and double-click for full screen. Embedded websites handle their own gestures. When a transcript is available, click a line to jump to it.
+3. **Play** — Open a saved video in its own window. Click the picture to hide or show the controls and double-click for full screen. Space plays or pauses, ← and → skip 10 seconds, ↑ and ↓ change the volume, M mutes, and F or Esc leaves full screen. Point at the timeline to see the picture and subtitle there. Embedded websites handle their own gestures. When a transcript is available, click a line to jump to it.
 4. **Export** — Export available subtitles as SRT, VTT or TXT, or save a copy of the video with subtitles burned in.
 
 ## Features
