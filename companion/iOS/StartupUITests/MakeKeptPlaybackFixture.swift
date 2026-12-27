@@ -10,7 +10,7 @@ private let width = 320, height = 180
 /// transcript, for the tests of reading along.
 private let withTranscript = CommandLine.arguments.dropFirst(2).first == "transcript"
 private let fps: Int32 = withTranscript ? 8 : 24
-private let duration = withTranscript ? 180 : 36
+private let duration = withTranscript ? 180 : 59
 private let epoch: Double = 1_735_689_600
 
 private struct KeptVideo: Encodable {
@@ -123,7 +123,8 @@ private func generate(in output: URL) throws {
             Thread.sleep(forTimeInterval: 0.005)
         }
         // Pause at 2–9 seconds, then each +10 lands well inside its own phase.
-        let picture = frame < 252 ? early : frame < 492 ? middle : late
+        let second = Double(frame) / Double(fps)
+        let picture = second < 10.5 ? early : second < 20.5 ? middle : late
         guard writer.status == .writing, ProcessInfo.processInfo.systemUptime < deadline,
               adaptor.append(picture, withPresentationTime: CMTime(value: Int64(frame), timescale: fps)) else {
             writer.cancelWriting()

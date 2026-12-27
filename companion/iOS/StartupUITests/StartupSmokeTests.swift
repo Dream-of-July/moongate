@@ -617,7 +617,7 @@ final class StartupSmokeTests: XCTestCase {
             // The stock scrubber seeks by relative drag, not by absolute tap.
             // A displayed second is rounded; aim for 5s, centered in the
             // fixture's safe 2–9s window, and verify it after the gesture.
-            let shift = CGFloat(Double(5 - held) / 36)
+            let shift = CGFloat(Double(5 - held) / Double(Self.clipSeconds))
             let startX: CGFloat = shift < 0 ? 0.94 : 0.12
             let endX = startX + shift
             XCTAssertTrue(clock.isHittable && clock.frame.width >= 100 && (0.05...0.95).contains(endX),
@@ -703,7 +703,7 @@ final class StartupSmokeTests: XCTestCase {
         XCTAssertTrue(Self.eventually(for: 5) { pause() != nil })
         XCTAssertTrue(Self.eventually(for: 5) {
             guard let seconds = Self.heardSecond(clock) else { return false }
-            return seconds >= seekFrom + 2 && seconds <= 35
+            return seconds >= seekFrom + 2 && seconds < Self.clipSeconds
         }, "Playing again did not advance from the new position.")
         XCTAssertEqual(app.state, .runningForeground)
     }
@@ -759,7 +759,7 @@ final class StartupSmokeTests: XCTestCase {
         let paused = try XCTUnwrap(baseline)
         // Reach phase three using the real relative scrub, not a test hook.
         if !(22...26).contains(paused.second) {
-            let shift = CGFloat(Double(24 - paused.second) / 36)
+            let shift = CGFloat(Double(24 - paused.second) / Double(Self.clipSeconds))
             let startX: CGFloat = shift < 0 ? 0.94 : 0.12
             let endX = startX + shift
             XCTAssertTrue((0.05...0.95).contains(endX))
@@ -818,7 +818,7 @@ final class StartupSmokeTests: XCTestCase {
         var runningBaseline: ResumeClockReading?
         XCTAssertTrue(Self.eventually(for: 5) {
             guard let sample = Self.resumedClock(in: app, from: returned),
-                  sample.second + 2 < Self.rotationFixtureDuration,
+                  sample.second + 2 < Self.clipSeconds,
                   Self.resumeClockAdvanced(from: returned.second, noEarlierThan: tapBegan, to: sample)
             else { return false }
             runningBaseline = sample
@@ -958,7 +958,11 @@ final class StartupSmokeTests: XCTestCase {
 
     private typealias RotationCandidate = (element: XCUIElement, frame: CGRect)
     private typealias RotationViewport = (window: XCUIElement, frame: CGRect)
-    private static let rotationFixtureDuration = 36
+    /// Long enough that a slow host still finds the controls before the clip
+    /// ends and the player closes; under a minute, past which the clock is
+    /// heard in whole minutes. Same as `duration` in
+    /// `MakeKeptPlaybackFixture.swift`.
+    private static let clipSeconds = 59
 
     private struct RotationReading {
         let viewport: RotationViewport
@@ -1060,7 +1064,7 @@ final class StartupSmokeTests: XCTestCase {
         from prior: Int, noEarlierThan earliest: TimeInterval, to sample: ResumeClockReading
     ) -> Bool {
         guard sample.clockReadBegan >= earliest, sample.clockReadEnded >= sample.clockReadBegan,
-              sample.second < rotationFixtureDuration else { return false }
+              sample.second < clipSeconds else { return false }
         let elapsed = sample.clockReadEnded - earliest
         let advancement = sample.second - prior
         // The fixture plays at stock 1x. The clock rounds to whole seconds;
@@ -1223,9 +1227,9 @@ final class StartupSmokeTests: XCTestCase {
     @MainActor
     private static func heardSecond(_ element: XCUIElement) -> Int? {
         guard element.exists, let value = element.value as? String,
-              value.hasPrefix("已播放 "), value.hasSuffix(" 秒，共 36 秒") else { return nil }
-        let seconds = Int(value.dropFirst("已播放 ".count).dropLast(" 秒，共 36 秒".count))
-        guard let seconds, (0...36).contains(seconds) else { return nil }
+              value.hasPrefix("已播放 "), value.hasSuffix(" 秒，共 \(clipSeconds) 秒") else { return nil }
+        let seconds = Int(value.dropFirst("已播放 ".count).dropLast(" 秒，共 \(clipSeconds) 秒".count))
+        guard let seconds, (0...clipSeconds).contains(seconds) else { return nil }
         return seconds
     }
 
