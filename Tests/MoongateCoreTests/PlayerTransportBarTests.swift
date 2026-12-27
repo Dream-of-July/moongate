@@ -123,50 +123,81 @@ final class PlayerTransportBarTests: XCTestCase {
             CGContext(data: nil, width: width, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
         }
-        let pictures = [picture(1), picture(2), picture(3)]
-        let asked = Asked()
-        // No picture at 90 and later; the others are as wide as their second.
-        let frames = PlayerPreviewFrames { seconds in
-            await asked.add(seconds)
-            try? await Task.sleep(for: .milliseconds(20))
-            return seconds < 4 ? pictures[Int(seconds) - 1] : nil
-        }
-        func settle() async throws { try await Task.sleep(for: .milliseconds(120)) }
+        // Each picture is ready only when the test hands it over.
+        let maker = HeldPictures()
+        let frames = PlayerPreviewFrames { await maker.make($0) }
 
         frames.show(90)
+        try await maker.waitForRequest(1)
         frames.show(1)
-        try await settle()
-        XCTAssertEqual(frames.image?.width, 1, "One place without a picture does not end the others")
-        XCTAssertFalse(frames.isUnavailable)
+        await maker.finish(nil)
+        try await maker.waitForRequest(2)
+        await maker.finish(picture(1))
+        try await waitFor { frames.image?.width == 1 }
+        XCTAssertFalse(frames.isUnavailable, "One place without a picture does not end the others")
 
         frames.show(2)
+        try await maker.waitForRequest(3)
         frames.show(1)
-        try await settle()
+        await maker.finish(picture(2))
+        // Time for the late picture to arrive; it must change nothing.
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(frames.image?.width, 1, "A late picture of a place already left")
-
         frames.show(91)
-        try await settle()
-        XCTAssertNil(frames.image)
-        XCTAssertTrue(frames.isUnavailable, "The words alone")
+        try await maker.waitForRequest(4)
+        await maker.finish(nil)
+        try await waitFor { frames.isUnavailable }
+        XCTAssertNil(frames.image, "The words alone")
+
         frames.show(3)
-        try await settle()
-        XCTAssertEqual(frames.image?.width, 3)
+        try await maker.waitForRequest(5)
+        await maker.finish(picture(3))
+        try await waitFor { frames.image?.width == 3 }
         XCTAssertFalse(frames.isUnavailable)
     }
 
     func testAFileWithoutAnyPictureIsNotAskedForever() async throws {
-        let asked = Asked()
-        let frames = PlayerPreviewFrames { seconds in
-            await asked.add(seconds)
-            return nil
-        }
-        for second in 1...8 {
+        let maker = HeldPictures()
+        let frames = PlayerPreviewFrames { await maker.make($0) }
+        for second in 1...3 {
             frames.show(Double(second))
-            try await Task.sleep(for: .milliseconds(20))
+            try await maker.waitForRequest(second)
+            await maker.finish(nil)
+            try await waitFor { frames.failed.count == second }
+            XCTAssertTrue(frames.isUnavailable)
+            frames.hide()
+        }
+        for second in 4...8 {
+            frames.show(Double(second))
             XCTAssertTrue(frames.isUnavailable)
         }
-        let count = await asked.times.count
+        try await Task.sleep(for: .milliseconds(50))
+        let count = await maker.requests
         XCTAssertEqual(count, 3)
+    }
+
+    private func waitFor(_ condition: @MainActor () -> Bool) async throws {
+        for _ in 0..<1_000 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(condition())
+    }
+
+    private actor HeldPictures {
+        private(set) var requests = 0
+        private var held: CheckedContinuation<CGImage?, Never>?
+
+        func make(_ seconds: Double) async -> CGImage? {
+            await withCheckedContinuation { held = $0; requests += 1 }
+        }
+
+        func finish(_ picture: CGImage?) {
+            held?.resume(returning: picture)
+            held = nil
+        }
+
+        func waitForRequest(_ number: Int) async throws {
+            for _ in 0..<1_000 where requests < number { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(requests, number)
+        }
     }
 
     func testAFileWithoutPicturesFallsBackToTheWords() async throws {

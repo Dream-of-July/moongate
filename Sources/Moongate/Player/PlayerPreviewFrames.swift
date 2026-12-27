@@ -26,7 +26,7 @@ final class PlayerPreviewFrames {
     @ObservationIgnored private let make: Maker
     @ObservationIgnored private var made: [Int: CGImage] = [:]
     @ObservationIgnored private var order: [Int] = []
-    @ObservationIgnored private var failed: Set<Int> = []
+    @ObservationIgnored private(set) var failed: Set<Int> = []
     /// The place under the pointer; nil while no preview shows.
     @ObservationIgnored private var current: Int?
     @ObservationIgnored private var wanted: Int?
