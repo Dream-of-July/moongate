@@ -179,26 +179,71 @@ import XCTest
         }
     }
 
-    func testUnpairedAfterTheWholeFileWasSentNeverStartsASecondRunOnThePhone() async throws {
-        for wholeFile in [true, false] {
+    func testAnUncertainEndAfterTheWholeFileWasSentNeverAllowsASecondRun() async throws {
+        let ends: [(error: Error, shown: PhoneImportError?)] = [
+            (RemoteFailure(.notPaired, "removed"), .receiptLost),
+            (PhoneImportError.pairingChanged, .receiptLost),
+            (RemoteFailure(.hostError, "library"), nil),
+        ]
+        for end in ends {
             let host = try ImportHost()
             defer { host.clean() }
-            host.sendsWholeFile = wholeFile
-            host.uploadError = RemoteFailure(.notPaired, "removed")
+            host.uploadError = end.error
             let job = PhoneVideoImport(host: host, defaults: host.defaults)
             job.location = .automatic
             job.start(host.url, translation: .original)
             await job.worker?.value
-            XCTAssertEqual(host.localCalls, wholeFile ? 0 : 1)
-            guard wholeFile else { continue }
-            XCTAssertEqual(job.state, .failed(.receipt))
+            if let shown = end.shown { XCTAssertEqual(job.state, .failed(shown)) }
+            XCTAssertTrue(job.canRetry)
             XCTAssertFalse(job.canRelocate)
-            let id = host.uploads.first?.0
+
+            // Away from the Mac, a retry still does not move to the phone.
+            host.online = false
+            job.retry()
+            await job.worker?.value
+            XCTAssertEqual(job.state, .failed(.receipt))
+            XCTAssertEqual(host.localCalls, 0)
+
+            // Back with it, the same request, so the Mac can recognise it.
+            host.online = true
             host.uploadError = nil
             job.retry()
             await job.worker?.value
-            XCTAssertEqual(host.uploads.last?.0, id, "The same request, so the Mac can recognise it")
-            XCTAssertEqual(host.localCalls, 0)
+            XCTAssertEqual(host.uploads.count, 2)
+            XCTAssertEqual(host.uploads.first?.0, host.uploads.last?.0)
+            XCTAssertEqual(job.state, .sentToMac(.init(itemID: "mac-clip", taskID: "queued")))
+        }
+    }
+
+    func testAnotherPairingAfterAnUncertainEndGetsNoSecondUpload() async throws {
+        let host = try ImportHost()
+        defer { host.clean() }
+        host.uploadError = RemoteFailure(.notPaired, "removed")
+        let job = PhoneVideoImport(host: host, defaults: host.defaults)
+        job.location = .automatic
+        job.start(host.url, translation: .original)
+        await job.worker?.value
+        host.uploadPairing = .init(UUID())
+        host.uploadError = nil
+        job.retry()
+        await job.worker?.value
+        XCTAssertEqual(job.state, .failed(.receiptLost))
+        XCTAssertEqual(host.uploads.count, 1)
+        XCTAssertEqual(host.localCalls, 0)
+    }
+
+    func testAnEndBeforeTheWholeFileWasSentStillLeavesTheChoice() async throws {
+        for (error, local) in [(RemoteFailure(.notPaired, "removed") as Error, 1), (RemoteFailure(.hostError, "disk"), 0)] {
+            let host = try ImportHost()
+            defer { host.clean() }
+            host.sendsWholeFile = false
+            host.uploadError = error
+            let job = PhoneVideoImport(host: host, defaults: host.defaults)
+            job.location = .automatic
+            job.start(host.url, translation: .original)
+            await job.worker?.value
+            XCTAssertEqual(host.localCalls, local)
+            if local == 0 { XCTAssertTrue(job.canRelocate) }
         }
     }
 

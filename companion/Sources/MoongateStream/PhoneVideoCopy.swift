@@ -4,7 +4,7 @@ import MoongateRemoteCore
 import UniformTypeIdentifiers
 
 public enum PhoneImportError: Error, Equatable, LocalizedError {
-    case space, invalidVideo, unreadable, changed, save, offline, unsupported, pairingChanged, receipt
+    case space, invalidVideo, unreadable, changed, save, offline, unsupported, pairingChanged, receipt, receiptLost
     case notConfigured, serviceChanged, authorization, tooLarge, network, format, noAudio, silence
     case message(String)
 
@@ -19,6 +19,7 @@ public enum PhoneImportError: Error, Equatable, LocalizedError {
         case .unsupported: "这台 Mac 不支持接收视频，请更新后重试。"
         case .pairingChanged: "Mac 配对已更改，请重新选择处理位置。"
         case .receipt: "未能确认 Mac 是否已导入，请重试以核对结果。"
+        case .receiptLost: "配对已更改，无法确认 Mac 是否已导入。请先在 Mac 上查看，再重新选择视频。"
         case .notConfigured: "请单独配置云端语音识别服务和密钥，并解锁设备。"
         case .serviceChanged: "服务配置已更改，请重新确认。"
         case .authorization: "语音识别鉴权失败，请检查密钥和模型权限。"

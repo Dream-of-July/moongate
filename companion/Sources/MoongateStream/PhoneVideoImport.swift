@@ -249,15 +249,16 @@ public final class PhoneVideoImport {
                 state = .needsConfirmation(Offer(kind: .mac(.init(steps: steps, service: failure.paidService))))
                 return
             } catch {
-                // The Mac checks the pairing once more after it takes the
-                // video in. Unpaired by then, it may still be processing the
-                // whole file: no second run starts on the phone.
-                let unpairedAfterSending = sent.isFinished && (error as? RemoteFailure)?.code == .notPaired
-                if unpairedAfterSending || error as? PhoneImportError == .receipt { awaitingReceipt = true }
-                try Task.checkCancellation()
                 let code = (error as? RemoteFailure)?.code
                 let issue = error as? PhoneImportError
-                if awaitingReceipt, unpairedAfterSending || issue == .offline || issue == .unsupported { throw PhoneImportError.receipt }
+                // With the whole file, the Mac may be processing it whatever
+                // went wrong next: the pairing ended, or it failed after
+                // taking the video in. No second run starts from here.
+                let unpaired = code == .notPaired || issue == .pairingChanged
+                if issue == .receipt || sent.isFinished && (unpaired || code == .hostError) { awaitingReceipt = true }
+                try Task.checkCancellation()
+                if awaitingReceipt, unpaired { throw PhoneImportError.receiptLost }
+                if awaitingReceipt, issue == .offline || issue == .unsupported { throw PhoneImportError.receipt }
                 guard !awaitingReceipt else { throw error }
                 guard choice == .automatic, issue == .offline || issue == .unsupported ||
                         code == .unsupported || code == .notPaired else { throw error }
