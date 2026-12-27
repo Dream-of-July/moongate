@@ -422,6 +422,18 @@ jobs:
           MOONGATE_IOS_SEEDED_PHASE: xcui
         run: *seeded_ui_run
 
+      # The recording shows whether a tap reached the app. The clip is synthetic.
+      - name: Keep the recordings of a failed player test
+        if: ${{ !cancelled() && (steps.kept_playback.outcome == 'failure' || steps.rotation.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 4
+        uses: actions/upload-artifact@v4
+        with:
+          name: iphone-player-test-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/moongate-ios-kept.*/*.xcresult
+          if-no-files-found: warn
+          retention-days: 3
+
       - name: Delete only the separate rotation simulator
         if: ${{ always() }}
         timeout-minutes: 2
