@@ -188,7 +188,9 @@ jobs:
 
       - name: Assert normal kept-video playback on a second fresh simulator
         id: kept_playback
-        timeout-minutes: 8
+        # Creating and booting the simulator counts here too, and a slow host
+        # needs over six minutes before the test starts.
+        timeout-minutes: 14
         shell: bash
         env:
           MOONGATE_IOS_SEEDED_CASE: playback
